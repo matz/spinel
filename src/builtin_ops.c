@@ -494,7 +494,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_EXCEPTION, "exit_value", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_exit_value_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "tag", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_tag_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "value", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_throw_value_acc($r)", 0, 0, 0 },
-  { TY_EXCEPTION, "status", 0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "sp_exc_status_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "status", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_status_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "success?", 0, 0, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_exc_success_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "signo", 0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "sp_exc_signo_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "signm", 0, 0, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_exc_signm_acc($r)", 0, 0, 0 },
@@ -1246,7 +1246,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_TIME_RANGE, "equal?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($e0), (sp_bool)0)", 0 },
   { TY_TIME_RANGE, "overlap?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_TimeRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_trange_overlap(_t$T, $e0); })", BOP_K(TY_TIME_RANGE) },
   { TY_TIME_RANGE, "overlap?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_TimeRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_trange_overlap_poly(_t$T, _a$T); })", 0 },
-  { TY_TIME_RANGE, "step", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "({ sp_TimeRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_trange_step_ary(_t$T, $f0); })", BOP_K(TY_INT) | BOP_K(TY_FLOAT) },
+  { TY_TIME_RANGE, "step", 1, 1, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "({ sp_TimeRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_trange_step_enum(_t$T, $b0); })", BOP_K(TY_INT) | BOP_K(TY_FLOAT) },
   { TY_TIME_RANGE, "step", 1, 1, BF_REQUIRED, TY_TIME_RANGE, BOPE_NONE },  /* with a block: the receiver, as CRuby; codegen_iter walks it */
   { TY_TIME_RANGE, "to_s", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_trange_to_s($r)", 0 },
   { TY_TIME_RANGE, "inspect", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_trange_inspect($r)", 0 },

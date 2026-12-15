@@ -8477,10 +8477,48 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
   buf_printf(b, "%s(", oint_of(t)); emit_expr(c, node, b); buf_puts(b, ")");
 }
 
+/* Is `id`, parentheses around it aside, `x & a`, `x | a` or `x ^ a` with x
+   a variable whose Integer may be nil, and the operator Integer's own? The
+   call, or -1. */
+static int cond_nil_bitop(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
+    int pb = nt_ref(nt, id, "body"), pn = 0;
+    const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    id = pn == 1 ? pv[0] : -1;
+  }
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
+  Repr r = repr_of(c, id);
+  if (r.as_ty != TY_INT || r.kind == RK_BOXED) return -1;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  call_args(nt, id, &argc);
+  if (!nm || nm[1] || (nm[0] != '&' && nm[0] != '|' && nm[0] != '^') || recv < 0 || argc != 1 ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return -1;
+  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || repr_as_ty(c, recv) != TY_INT ||
+      repr_opt_kind(c, recv) != TY_INT || !an_name_binder_free(c, nm)) return -1;
+  return id;
+}
+
 /* Ruby truthiness of an Integer or Float node: a plain one is always
    truthy (evaluated for its effect); one with an oint form is truthy
    exactly when it is not nil. */
 void emit_oint_truthy(Compiler *c, int node, TyKind t, Buf *b) {
+  /* `x & a`, `x | a`, `x ^ a` as a test, x a variable whose Integer may be
+     nil: NilClass answers them (`nil & a` false, `nil | a` and `nil ^ a`
+     whether a is true), and a test needs no Integer slot for the answer */
+  int bo = cond_nil_bitop(c, node);
+  if (bo >= 0) {
+    const NodeTable *nt = c->nt;
+    const char *nm = nt_str(nt, bo, "name");
+    int recv = nt_ref(nt, bo, "receiver"), argc;
+    const int *argv = call_args(nt, bo, &argc);
+    buf_puts(b, "(("); emit_oint_expr(c, recv, TY_INT, b); buf_puts(b, ").nil ? ");
+    if (nm[0] == '&') { buf_puts(b, "(("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); }
+    else emit_cond(c, argv[0], b);
+    buf_puts(b, " : (("); emit_expr_for_effect(c, bo, b); buf_puts(b, "), 1))");
+    return;
+  }
   if (repr_has_opt(c, node)) {
     buf_puts(b, "(!("); emit_oint_expr(c, node, t, b); buf_puts(b, ").nil)");
   }

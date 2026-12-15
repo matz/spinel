@@ -78,6 +78,7 @@ typedef struct {
 extern CompVerState g_cver;
 #define comp_ty_edits          (g_cver.ty_edits)
 #define comp_view_ty_edits     (g_cver.view_ty_edits)
+static inline unsigned long comp_settled_ty_edits(void) { return comp_ty_edits - comp_view_ty_edits; }
 #define comp_scope_ver         (g_cver.scope_ver)
 #define comp_class_ver         (g_cver.class_ver)
 #define comp_global_ver        (g_cver.global_ver)
@@ -2371,6 +2372,7 @@ typedef struct {
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
     int ie_rself_done;
+    int ie_bind_lambda;   /* a define_method of a Proc value runs it as a lambda (__ie_bind) */
     int yvt_unify_all;
     int yvt_poly_join;   /* yield_value_type: a site on a boxed receiver joins its unknown block, as poly */
     int yvt_mi[32];
@@ -2832,6 +2834,7 @@ int        comp_class_def_next(const Compiler *c, int k);   /* the next class of
 void       comp_class_set_def(Compiler *c, int k, int node);   /* the one writer after comp_class_new */
 int        comp_any_computed_ivar_set(Compiler *c);
 int        comp_is_wellknown_const(const char *cn);
+void       comp_freeze_top_level_names(Compiler *c);
 const char *comp_wellknown_const_at(int i);
 int        const_name_resolves_top_level(Compiler *c, const char *cn);
 /* Does constant segment node seg (a ConstantReadNode or a path's segment)
@@ -3731,6 +3734,12 @@ void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
+/* The classes whose parent link names cls, by parent link alone (more
+   than is_descendant answers for a class no code names, never fewer):
+   for (k = comp_class_first_kid(c, cls); k >= 0; k = comp_class_next_kid(c, k)).
+   Cached per class count and shape. */
+int comp_class_first_kid(Compiler *c, int cls);
+int comp_class_next_kid(Compiler *c, int kid);
 int class_has_subclass(Compiler *c, int ocid);
 int ivar_name_sub_reach(Compiler *c, int k, int base);
 int is_exc_name(const char *n);

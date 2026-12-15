@@ -1830,6 +1830,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	awk '/^struct sp_Sets_s \{/,/^\}/' "$$tmp/assw.c" | grep -Fq 'sp_bool iv_on;' || { echo "infer-test: FAIL (a __send__ of a method that writes the ivar first, after allocate, boxed the ivar as if it were left unset)"; ok=0; }; \
 	$(SPINEL) test/allocate_ivar_set_run_unset_ivar.rb -c --no-line-map -o "$$tmp/aisr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (allocate_ivar_set_run_unset_ivar: -c)"; ok=0; }; \
 	awk '/^struct sp_Flag_s \{/,/^\}/' "$$tmp/aisr.c" | grep -Fq 'sp_bool iv_on;' && awk '/^struct sp_Leaf_s \{/,/^\}/' "$$tmp/aisr.c" | grep -Fq 'sp_sym iv_tag_class;' || { echo "infer-test: FAIL (a run of instance_variable_set right after allocate, with Symbol names, boxed the ivars it sets as if they were left unset)"; ok=0; }; \
+	$(SPINEL) packages/date/test/datetime_and_time.rb -c --no-line-map -o "$$tmp/dtt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (datetime_and_time: -c)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv_(jd|start|of|hour|min|sec);/ { print $$1 }' "$$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; }; \
 	$(SPINEL) test/object_array_push_element_read.rb -c --no-line-map -o "$$tmp/oap.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (object_array_push_element_read: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Node|Ring|Bin)_s \{/ { c = $$2 } c && /iv_(links|members|items)/ { print c, $$1; c = "" }' "$$tmp/oap.c" | tr '\n' ' ')" = "sp_Node_s sp_PtrArray sp_Ring_s sp_PtrArray sp_Bin_s sp_PolyArray " ] || { echo "infer-test: FAIL (an element read of an Array of one class stored into another gave it no class, or one of a mixed Array narrowed it)"; ok=0; }; \
 	$(SPINEL) test/ptr_array_push_poly_value.rb -c --no-line-map -o "$$tmp/pap.c" >/dev/null 2>&1 && $(SPINEL) test/ptr_array_push_poly_foreign_value.rb -c --no-line-map -o "$$tmp/paf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ptr_array_push_poly_value, ptr_array_push_poly_foreign_value: -c)"; ok=0; }; \
@@ -1838,7 +1840,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	[ "$$(awk '/^struct sp_(Bag|Box|Crate|Tray|Shelf)_s \{/ { c = $$2 } c && /iv_items/ { print c, $$1; c = "" }' "$$tmp/oaw.c" | tr '\n' ' ')" = "sp_Bag_s sp_PtrArray sp_Box_s sp_PtrArray sp_Crate_s sp_PtrArray sp_Tray_s sp_PtrArray sp_Shelf_s sp_PolyArray " ] || { echo "infer-test: FAIL (a walk ending a branch of an if, unless or case whose value is thrown away kept its Array boxed, or one whose value is read narrowed it)"; ok=0; }; \
 	$(SPINEL) test/object_array_tail_walk_return.rb -c --no-line-map -o "$$tmp/oat.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (object_array_tail_walk_return: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Cell|Spot|Tile|Knot)_s \{/ { c = $$2 } c && /iv_links/ { print c, $$1; c = "" }' "$$tmp/oat.c" | tr '\n' ' ')" = "sp_Cell_s sp_PtrArray sp_Spot_s sp_PtrArray sp_Tile_s sp_PtrArray sp_Knot_s sp_PtrArray " ] || { echo "infer-test: FAIL (a method ending in a walk, after an early return, kept an Array of one class boxed)"; ok=0; }; \
-	[ "$$(grep -cE '^static inline sp_PtrArray \* sp_Grid_(open|visit|mark)\(.*\);$$' "$$tmp/oat.c")" = 3 ] && grep -q '^static inline void sp_Grid_first_far(' "$$tmp/oat.c" && grep -q '^static inline sp_RbVal sp_Grid_first_peg(' "$$tmp/oat.c" && grep -qE 'sp_PtrArray \* sp_pick\(sp_PtrArray \* lv_xs' "$$tmp/oat.c" || { echo "infer-test: FAIL (a method ending in a walk, or with a bare return, answered its Array boxed, or a walk that breaks answered it narrowed)"; ok=0; }; \
+	grep -qE '^static inline sp_PtrArray \* sp_Grid_open\(.*\);$$' "$$tmp/oat.c" && [ "$$(grep -cE '^static inline void sp_Grid_(visit|mark)\(.*\);$$' "$$tmp/oat.c")" = 2 ] && grep -q '^static inline void sp_Grid_first_far(' "$$tmp/oat.c" && grep -q '^static inline sp_RbVal sp_Grid_first_peg(' "$$tmp/oat.c" && grep -qE 'sp_PtrArray \* sp_pick\(sp_PtrArray \* lv_xs' "$$tmp/oat.c" || { echo "infer-test: FAIL (a method ending in a walk, or with a bare return, answered its Array boxed, or a walk that breaks answered it narrowed)"; ok=0; }; \
 	$(SPINEL) test/int_table_own_row_moves.rb -c --no-line-map -o "$$tmp/itm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_own_row_moves: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Heap|Plain)_s \{/ { c = $$2 } c && /iv_heap/ { print c, $$1; c = "" }' "$$tmp/itm.c" | tr '\n' ' ')" = "sp_Heap_s sp_PtrArray sp_Plain_s sp_PtrArray " ] || { echo "infer-test: FAIL (a table of Integer rows that moves its own rows stayed boxed under a signature)"; ok=0; }; \
 	$(SPINEL) test/int_table_row_through_second_table.rb -c --no-line-map -o "$$tmp/irt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_row_through_second_table: -c)"; ok=0; }; \
@@ -1885,6 +1887,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	[ "$$(grep -cE "^static .* $$urr" "$$tmp/urr.c")" = 12 ] && ! grep -qE "^static .*void $$urr" "$$tmp/urr.c" || { echo "infer-test: FAIL (unread_return_read: a method whose value a call, a return, a block, a super, a send, a Method or the runtime reads, or that the runtime may call, lost its C result)"; ok=0; }; \
 	$(SPINEL) test/unread_return_receiver.rb -c --no-line-map -o "$$tmp/urx.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_receiver: -c)"; ok=0; }; \
 	[ "$$(grep -cE '^static (inline |[A-Z_]+ )*void sp_(Columns_emit|Lookups_emit|Tag_mark|Layer_lay)\(.*\);$$' "$$tmp/urx.c")" = 4 ] && [ "$$(grep -cE '^static .* sp_(Decision_s_emit|Pen_mark|Ink_mark|Plan_s_lay)\(.*\);$$' "$$tmp/urx.c")" = 4 ] && ! grep -qE '^static .*void sp_(Decision_s_emit|Pen_mark|Ink_mark|Plan_s_lay)\(' "$$tmp/urx.c" || { echo "infer-test: FAIL (unread_return_receiver: a method a kept call's receiver cannot reach stayed read by its name, or one it may reach lost its C result)"; ok=0; }; \
+	$(SPINEL) test/unread_return_block_tail.rb -c --no-line-map -o "$$tmp/ubt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_block_tail: -c)"; ok=0; }; \
+	[ "$$(grep -cE '^static (inline |[A-Z_]+ )*void sp_Fit_(record_draw|note_row)\(.*\);$$' "$$tmp/ubt.c")" = 2 ] && [ "$$(grep -cE '^static .* sp_Fit_(fed|gen_fed|mapped)\(.*\);$$' "$$tmp/ubt.c")" = 3 ] && ! grep -qE '^static .*void sp_Fit_(fed|gen_fed|mapped)\(' "$$tmp/ubt.c" || { echo "infer-test: FAIL (unread_return_block_tail: a block's last call whose answer the C drops kept its value, or one whose answer the C holds lost it)"; ok=0; }; \
+	$(SPINEL) test/unread_return_block_proc.rb -c --no-line-map -o "$$tmp/ubp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_block_proc: -c)"; ok=0; }; \
+	grep -qE '^static (inline |[A-Z_]+ )*void sp_Fit_tallied\(.*\);$$' "$$tmp/ubp.c" || { echo "infer-test: FAIL (unread_return_block_proc: a block's last call kept its value where the block runs as a proc whose answers Ruby throws away)"; ok=0; }; \
 	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
 	grep -qE '^static .* sp_Exp_s_seeded\(.*\);$$' "$$tmp/urr.c" && ! grep -qE '^static .*void sp_Exp_s_seeded\(' "$$tmp/urr.c" || { echo "infer-test: FAIL (unread_return_read: a declared container return the run time checks lost its C result)"; ok=0; }; \
 	$(SPINEL) test/symbol_data_return_narrow.rb -c --no-line-map -o "$$tmp/sdr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (symbol_data_return_narrow: -c)"; ok=0; }; \
@@ -2160,7 +2166,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	rm -rf "$$tmp/uhsig" && mkdir -p "$$tmp/uhsig" && $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --emit-rbs -o "$$tmp/uhsig/uh.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" -o "$$tmp/uh" >/dev/null 2>&1 && "$$tmp/uh" > "$$tmp/uh.out" 2>&1 && cmp -s "$$tmp/uh.out" test/infer/rbs_untyped_hash_reads_back.rb.expected && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" --emit-rbs -o "$$tmp/uh2.rbs" >/dev/null 2>&1 && cmp -s "$$tmp/uhsig/uh.rbs" "$$tmp/uh2.rbs" || { echo "infer-test: FAIL (--rbs read rbs_untyped_hash_reads_back's own Hash[untyped, untyped] as no Hash: refused, or the next --emit-rbs wrote another signature)"; ok=0; }; \
-	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening; do \
+	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives; do \
 	  $(SPINEL) test/$$t.rb --warn-widen -c -o "$$tmp/wwn.c" 2> "$$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $$t)"; cat "$$tmp/wwn.err"; ok=0; }; \
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, or a hidden method the program did not write; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \
 	  $(SPINEL) test/$$t.rb --emit-types -o "$$tmp/wwn.json" >/dev/null 2>&1 && ! grep -q 'widened to untyped' "$$tmp/wwn.json" || { echo "infer-test: FAIL (--emit-types named a slot the C does not hold; $$t)"; ok=0; }; \
@@ -3642,6 +3648,15 @@ CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
 # nt_subtree_contains per guard grew as 3.34x at 2x N; nt_parents / nt_within
 # and the lazy EngineAbsIx index keep it linear (2.10x at 2x N).
 ENGINE_ABSENT_GUARDS_LIMIT ?= 2.6
+# N classes with a method `score` each (half on a parent class with a
+# subclass) and N reading calls of another class's `score`
+# (test/scale/unread_name_sites.sh), compiled to C at N=200 and N=400: the
+# unread-returns phase's work. Each reading call asks of each `score`
+# whether its receiver may reach it, so the work is quadratic (3.80x at 2x
+# N); scanning every class for the method's class family per ask made it
+# cubic (7.75x, 20 s at N=2000), where its parent chain and subclass tree
+# are enough (cplan_value_may_reach).
+UNREAD_NAME_SITES_LIMIT ?= 5.0
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -3869,9 +3884,16 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen container_literal_binds 200 clb2.rb; gen container_literal_binds 400 clb4.rb; \
 	clba=$$(sws an_method_backstops -c -o "$$tmp/clb2.c" "$$tmp/clb2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	clbb=$$(sws an_method_backstops -c -o "$$tmp/clb4.c" "$$tmp/clb4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen type_clone_sites 60 tc1.rb; gen type_clone_sites 120 tc2.rb; \
+	tca=$$(sws make_type_clones -c -o "$$tmp/tc1.c" "$$tmp/tc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	tcb=$$(sws make_type_clones -c -o "$$tmp/tc2.c" "$$tmp/tc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	grep -q 'pick119_ts1(' "$$tmp/tc2.c" || { echo "scale-test: missing type clone"; rm -rf "$$tmp"; exit 1; }; \
 	gen engine_absent_guards 100 eag1.rb; gen engine_absent_guards 200 eag2.rb; \
 	eaga=$$(sws an_desugar_register -c -o "$$tmp/eag1.c" "$$tmp/eag1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	eagb=$$(sws an_desugar_register -c -o "$$tmp/eag2.c" "$$tmp/eag2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen unread_name_sites 200 uns2.rb; gen unread_name_sites 400 uns4.rb; \
+	unsa=$$(sws an_unread_returns -c -o "$$tmp/uns2.c" "$$tmp/uns2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	unsb=$$(sws an_unread_returns -c -o "$$tmp/uns4.c" "$$tmp/uns4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -4066,9 +4088,15 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$clba" -v b="$$clbb" -v lim="$(CONTAINER_LITERAL_BINDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: container-literal work at 2x the parameter bindings is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the container literals a binding asks were walked again after each parameter type set, see container_kept)"; exit 1; }; \
+	awk -v a="$$tca" -v b="$$tcb" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: type clone work at 2x the methods is %.2fx (limit 2.30)\n", r; exit (r > 2.30) }' || \
+	  { echo "scale-test: FAIL (make_type_clones scanned unrelated calls per method)"; exit 1; }; \
 	awk -v a="$$eaga" -v b="$$eagb" -v lim="$(ENGINE_ABSENT_GUARDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: engine-absent guard work at 2x the guards is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_engine_branches rescanned the table per guard: see EngineAbsIx)"; exit 1; }; \
+	awk -v a="$$unsa" -v b="$$unsb" -v lim="$(UNREAD_NAME_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: unread-returns work at 2x the methods of a name and its reading calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (cplan_value_may_reach scanned every class for a method's class family per reading call)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

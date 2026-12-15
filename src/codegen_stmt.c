@@ -3140,6 +3140,10 @@ static int opa_arm_ivar(Compiler *c, int cid, int iv, const char *obj, char *nt,
    Float. `capture` reads the slot ahead of an effectful rhs, as the scalar
    arms do. The caller has emitted the indent. Answers 1 when it emitted the
    write. */
+/* sp_poly_bitop's code for `&`, `|` or `^`; -1 for any other operator */
+static int poly_bitop_code(const char *op) {
+  return !op ? -1 : sp_streq(op, "&") ? 0 : sp_streq(op, "|") ? 1 : sp_streq(op, "^") ? 2 : -1;
+}
 int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
                         int capture, Buf *b) {
   if (!op) return 0;
@@ -13250,7 +13254,9 @@ static int emit_hash_tail_conversion(Compiler *c, int node, Buf *b) {
    void user methods alone. Builtin calls, native calls, and calls with a
    value-returning target return 0 when an unrelated class defines a void
    method of the same name. */
-int call_names_only_void_methods(Compiler *c, int node) {
+/* (unread: each method must also be void because nothing reads its value,
+   Scope.ret_unread, not only by its face) */
+static int call_names_only_void_methods_of(Compiler *c, int node, int unread) {
   const char *nm = nt_str(c->nt, node, "name");
   if (!nm || sp_streq(nm, "initialize")) return 0;
   /* An attribute or index assignment evaluates to its right-hand value when
@@ -13261,7 +13267,7 @@ int call_names_only_void_methods(Compiler *c, int node) {
   if (pl.dispatch == CP_DIRECT) {
     if (pl.vis_cell) return 0;
     const Scope *sc = &c->scopes[pl.mi];
-    return sc->def_node >= 0 && !sc->yields && method_is_void(sc);
+    return sc->def_node >= 0 && !sc->yields && method_is_void(sc) && (!unread || sc->ret_unread);
   }
   /* A boxed or dynamic-class dispatch returns an sp_RbVal; treat it as void
      when repr_as_ty is TY_UNKNOWN and each target in cplan_targets is void. */
@@ -13281,12 +13287,32 @@ int call_names_only_void_methods(Compiler *c, int node) {
   if (n <= 0) return 0;
   for (int i = 0; i < n; i++) {
     const Scope *sc = &c->scopes[tg[i]];
-    if (sc->def_node < 0 || sc->yields || !method_is_void(sc)) return 0;
+    if (sc->def_node < 0 || sc->yields || !method_is_void(sc) || (unread && !sc->ret_unread)) return 0;
   }
+  return 1;
+}
+int call_names_only_void_methods(Compiler *c, int node) { return call_names_only_void_methods_of(c, node, 0); }
+/* A tail call of methods alone that are void because nothing reads their
+   value (Scope.ret_unread, an_unread_returns) where the C still holds the
+   tail's value: a block's last call, in the answer slot of the proc it runs
+   as, which Ruby throws away. Emits it run for its effect, the slot taking
+   its nil, and answers 1; 0 for any other node. (A method void by its face
+   alone, `def proc(*) = nil`, may stand in the plan for a call the C makes
+   of the builtin; a call typed no type is emit_tail_value's.) */
+static int emit_tail_void_call(Compiler *c, int node, Buf *b) {
+  if (nt_kind(c->nt, node) != NK_CallNode || repr_of(c, node).as_ty == TY_UNKNOWN ||
+      !call_names_only_void_methods_of(c, node, 1))
+    return 0;
+  TyKind slot = g_result_var && g_result_ty != TY_UNKNOWN ? g_result_ty : g_ret_type;
+  buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
+  if (g_result_var ? g_result_poly : slot == TY_POLY) buf_puts(b, "sp_box_nil()");
+  else emit_ret_nil(c, slot, b);
+  buf_puts(b, ")");
   return 1;
 }
 void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_const_class_call_wrap(c, node, b, emit_tail_value)) return;
+  if (emit_tail_void_call(c, node, b)) return;
   /* A poly tail slot (a poly return, or a poly result var -- e.g. an inlined
      method's result temp) takes the value as-is: do not rewrite a poly
      `sp_box_nil()` into the scalar emit_ret_nil(g_ret_type) form below. */
@@ -13699,6 +13725,26 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
      spliced method's `return` leaves only that method, whatever body the
      call sits in. */
   int in_inline = g_method_pr_label != NULL;
+
+  /* A body a define_method may run as a lambda: there `return` leaves the
+     body alone, as a lambda's does */
+  if (g_proc_as_lambda && !in_inline && (g_proc_toplevel_return || g_proc_return_home)) {
+    int sv_top = g_proc_toplevel_return;
+    const char *sv_home = g_proc_return_home;
+    emit_indent(b, indent);
+    buf_puts(b, "if (_sp_as_lambda) {\n");
+    g_proc_toplevel_return = 0; g_proc_return_home = NULL;
+    emit_return_1(c, id, b, indent + 1);
+    g_proc_toplevel_return = sv_top; g_proc_return_home = sv_home;
+    emit_indent(b, indent);
+    buf_puts(b, "}\n");
+    emit_indent(b, indent);
+    buf_puts(b, "else\n");
+    int sv_lam = g_proc_as_lambda; g_proc_as_lambda = 0;
+    emit_return_1(c, id, b, indent + 1);
+    g_proc_as_lambda = sv_lam;
+    return;
+  }
 
   /* A non-lambda proc written at top level: `return` is a TOP-LEVEL return,
      which ends the script (#3663). */
@@ -17147,13 +17193,19 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     }
     else if (rr.kind == RK_BOXED || rt == TY_UNKNOWN) {
       emit_indent(b, indent);
-      if (recv_tmp >= 0) buf_printf(b, "sp_poly_arr_set(_t%d, _t%d, ", recv_tmp, key_tmp);
+      /* the receiver may be a Hash, keyed by any value (`h[[1]], x = ...`):
+         a key that is no Integer goes in boxed, where read as an index it
+         raised TypeError */
+      int pk = repr_as_ty(c, argv[0]) != TY_INT;
+      const char *set = pk ? "sp_poly_set_poly" : "sp_poly_arr_set";
+      if (recv_tmp >= 0) buf_printf(b, "%s(_t%d, _t%d, ", set, recv_tmp, key_tmp);
       else {
         int tm = ++g_tmp;
         buf_printf(b, "{ sp_RbVal _t%d = ", tm);
         emit_boxed(c, recv, b);
-        buf_printf(b, "; sp_poly_arr_set(_t%d, ", tm);
-        emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
+        buf_printf(b, "; %s(_t%d, ", set, tm);
+        if (pk) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
+        buf_puts(b, ", ");
       }
       masgn_conv_h(c, id, TY_POLY, 0, vt, vt_h, val, b);
       buf_puts(b, recv_tmp >= 0 ? ");\n" : "); }\n");
@@ -18551,7 +18603,10 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     if (!index && !ty_is_object(rt) && rt != TY_POLY) continue;
     mt->recv[i] = masgn_hoist_part(c, r, poly_r || rr.kind == RK_BOXED ? TY_POLY : rt, hb);
     if (obj_ix) mt->key[i] = masgn_hoist_part_h(c, k, okt == TY_UNKNOWN ? repr_as_ty(c, k) : okt, okt == TY_UNKNOWN ? 0 : okt_h, hb);
-    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r || arr_ix ? TY_INT : ty_hash_key(rt), hb);
+    /* (a boxed receiver may be a Hash: a key that is no Integer is held boxed, for sp_poly_set_poly;
+       a two-key target's start stays an Integer, for the splice) */
+    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r ? (k2 >= 0 || repr_as_ty(c, k) == TY_INT ? TY_INT : TY_POLY)
+                                                      : arr_ix ? TY_INT : ty_hash_key(rt), hb);
     /* a Hash raises for two keys, so its second key is only evaluated */
     if (k2 >= 0 && !obj_ix) {
       TyKind k2t = repr_as_ty(c, k2);
@@ -19122,14 +19177,17 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         /* A container the fixpoint could not type -- an attr read whose name
            several classes own, so the receiver's class is only known at run
            time -- sets through the boxed index path (#3781). */
-        if (ttr[i] >= 0) buf_printf(b, "sp_poly_arr_set(_t%d, _t%d, ", ttr[i], ttk[i]);
+        /* (a key that is no Integer goes in boxed, as masgn_store's does) */
+        int pk = repr_as_ty(c, idx_argv[0]) != TY_INT;
+        const char *set = pk ? "sp_poly_set_poly" : "sp_poly_arr_set";
+        if (ttr[i] >= 0) buf_printf(b, "%s(_t%d, _t%d, ", set, ttr[i], ttk[i]);
         else {
           int tmw = ++g_tmp;
           buf_printf(b, "{ sp_RbVal _t%d = ", tmw);
           emit_boxed(c, recv_id, b);
-          buf_puts(b, "; sp_poly_arr_set(_t");
-          buf_printf(b, "%d, ", tmw);
-          emit_int_expr(c, idx_argv[0], b); buf_puts(b, ", ");
+          buf_printf(b, "; %s(_t%d, ", set, tmw);
+          if (pk) emit_boxed(c, idx_argv[0], b); else emit_int_expr(c, idx_argv[0], b);
+          buf_puts(b, ", ");
         }
         emit_boxed_tmp_h(c, tmpts ? tmpts[i] : repr_as_ty(c, els[i]), tmpts_h ? tmpts_h[i] : 0, tmps[i], b);
         buf_puts(b, ttr[i] >= 0 ? ");\n" : "); }\n");
@@ -21236,6 +21294,17 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         buf_printf(b, "_t%d%siv_%s = %s(_t%d%siv_%s, ", trecv, acc, iv_c(rn), cpf, trecv, acc, iv_c(rn));
         emit_boxed(c, val, b); buf_puts(b, ");\n");
       }
+      else if (ivt == TY_POLY && poly_bitop_code(op) >= 0) {
+        /* `&`, `|`, `^` on a boxed slot: the dynamic operator, which a
+           true, false or nil in the slot answers as its own method does
+           (unbox-op-rebox read a boolean as 1 or 0 and refused nil) */
+        buf_printf(b, "_t%d%siv_%s = sp_poly_bitop(_t%d%siv_%s, ", trecv, acc, iv_c(rn), trecv, acc, iv_c(rn));
+        emit_boxed(c, val, b); buf_printf(b, ", %d);\n", poly_bitop_code(op));
+        /* nil answers these, so this store can be the ivar's first: its assigned mark */
+        char twm[32], mk[300]; snprintf(twm, sizeof twm, "_t%d", trecv);
+        const char *m = ivar_set_mark(c, rdcls, ivn, twm, acc, mk, sizeof mk);
+        if (m) { emit_indent(b, indent); buf_printf(b, "%s\n", m); }
+      }
       else if (ivt == TY_POLY) {
         /* bitwise op-assign on a boxed slot: coerce to int, re-box */
         buf_printf(b, "_t%d%siv_%s = sp_box_int((sp_poly_recv_i(\"%s\", _t%d%siv_%s) %s (",
@@ -21312,6 +21381,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         else if (nany && cpf) {
           buf_printf(b, "%s(_t%d, %s(%s(_t%d), ", nwm->csym, trecv, cpf, nrm->csym, trecv);
           emit_boxed(c, val, b); buf_puts(b, "));\n");
+        }
+        else if (nany && poly_bitop_code(op) >= 0) {
+          buf_printf(b, "%s(_t%d, sp_poly_bitop(%s(_t%d), ", nwm->csym, trecv, nrm->csym, trecv);
+          emit_boxed(c, val, b); buf_printf(b, ", %d));\n", poly_bitop_code(op));
         }
         else if (nany) {
           /* bitwise on a boxed attribute: coerce to int, re-box */
@@ -21449,6 +21522,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           buf_printf(b, " = %s(_o->iv_", cpf); buf_puts(b, iv_c(rn)); buf_puts(b, ", ");
           emit_boxed(c, val, b);
           buf_puts(b, "); break; }\n");
+        }
+        else if (ivt == TY_POLY && poly_bitop_code(op) >= 0) {
+          char mk[300];
+          const char *m = ivar_set_mark(c, pdcls, ivn, "_o", "->", mk, sizeof mk);
+          buf_printf(b, "_o->iv_%s = sp_poly_bitop(_o->iv_%s, ", iv_c(rn), iv_c(rn));
+          emit_boxed(c, val, b); buf_printf(b, ", %d); %s break; }\n", poly_bitop_code(op), m ? m : "");
         }
         else if (ivt == TY_POLY) {
           /* bitwise op-assign on a boxed slot: coerce to int, re-box */
@@ -23726,6 +23805,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      method written `return i if match; ...; nil` (find_index) fell through
      this generic value path and answered 0 instead of nil for "not found"
      on a typed receiver. Mirrors the local-write carve-out above. */
+  if (emit_tail_void_call(c, id, b)) { buf_puts(b, ";\n"); return; }
   if (!want_poly && k == NK_NilNode &&
       (ty_is_int_or_float(tail_slot_ty))) {
     if (!(g_result_var ? g_result_oint : g_ret_oint))

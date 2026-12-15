@@ -3332,6 +3332,8 @@ void check_seed_contradictions(Compiler *c) {
       if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
       if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0))) continue;
       if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1)) continue;
+      /* (a site that raises gives no value, cplan_diverges) */
+      if (cplan_diverges(c, sites[k], -1, -1)) continue;
       /* An EMPTY container literal carries a default kind, not evidence: a
          bare `{}` reads as the String-keyed variant and so contradicted every
          Symbol-keyed seed, though it has no keys to disagree about and the

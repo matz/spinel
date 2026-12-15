@@ -552,6 +552,7 @@ void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv
 int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char *const *argv);   /* lib/sp_process.c: prog NULL unless system([program, argv0], ...); env nil for none */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
 sp_int sp_process_waitpid(sp_int pid);   /* Process.wait / waitpid: the pid reaped */
@@ -7474,6 +7475,15 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
   }
   if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("**", a, b);
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("**", a, b);
+  /* an Integer or a Bignum raised to a Rational with denominator 1 is the
+     exact Rational power (2 ** 2r is (4/1)), as a Rational base's is */
+  if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && sp_poly_is_rational(b) && sp_poly_as_rational(b).den == 1) {
+    sp_int e = sp_poly_as_rational(b).num;
+    if (a.tag == SP_TAG_BIGINT) return sp_poly_brat_pow(a, e);
+    sp_Rational ra = sp_rational_new(a.v.i, 1);
+    sp_RbVal ab = sp_box_rational(ra); SP_GC_ROOT_RBVAL(ab);
+    return SP_POLY_RAT_POW(ab, ra, e);
+  }
   /* An exact receiver keeps its class through `**`, as it does on the typed
      path: a Rational raised to an integer is a Rational, and a Complex is a
      Complex. Falling to pow(double, double) evaluated them in floats, which is
@@ -12052,7 +12062,7 @@ static sp_RbVal sp_poly_sample(sp_RbVal v) {
    nil, matching the NoMethodError gate for an unknown poly method. */
 static sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
   /* (nil has no value: CRuby's NoMethodError, where it answered nil) */
-  if (v.tag == SP_TAG_NIL) sp_raise_nomethod(sp_nomethod_msg("value", v));
+  if (v.tag == SP_TAG_NIL) sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_value((sp_thread *)v.v.p);   /* a green thread carried in a poly slot */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FIBER) {
@@ -12469,7 +12479,7 @@ static sp_RbVal sp_poly_thread_status(sp_RbVal v) {
      exception keeps the NoMethodError below, which carries its receiver */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) && v.v.p &&
       sp_exc_cls_matches(((sp_Exception *)v.v.p)->cls_name, "SystemExit"))
-    return sp_box_int(sp_exc_status_acc((sp_Exception *)v.v.p));
+    return sp_exc_status_acc((sp_Exception *)v.v.p);
   sp_raise_nomethod(sp_nomethod_msg("status", v));
   return sp_box_nil();
 }
@@ -14012,6 +14022,10 @@ static void sp_proc_return(sp_int id, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value carries the returned value (#3024) */
   sp_raise_cls("LocalJumpError", "unexpected return");
 }
+/* A lambda's home leaves the chain by any exit of its C function: a `return`,
+   `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
+   it itself. */
+static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
 /* GC: mark the current fiber's chain of in-flight return values (suspended fibers
    are handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
    is delivered, so this is cheap and safe when no return is in flight. */
@@ -15247,6 +15261,8 @@ static sp_Enumerator *sp_int_step_enum(sp_Range rng, sp_int recv, const char *op
    the call with its arguments (`n` of `lims`): #<Enumerator: "a":upto("c")>,
    #<Enumerator: "a":upto("c", true)> */
 sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *op, const sp_RbVal *lims, int n);
+sp_Enumerator *sp_trange_step_enum(sp_TimeRange *r, sp_RbVal step);   /* a blockless Range#step over Times */
+sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step);
 /* A blockless Integer#upto / #downto (a Bignum's too) or String#upto on a
    boxed receiver, where a program class's own method of the name took the
    dispatch: the Enumerator the no-user-class path makes (#<Enumerator:
@@ -15578,6 +15594,7 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n);
    a generator enumerator never reaches this path. */
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons);
+sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool cons, sp_RbVal recv);
 sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool cons);
 sp_Enumerator *sp_Enumerator_entries_gen(sp_Enumerator *e);
 sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
@@ -15591,6 +15608,7 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons);
 /* The same on a boxed receiver: a boxed generator or endless Enumerator
    regroups as it is pulled, anything else through its elements. */
 sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons);
+sp_Enumerator *sp_poly_window_enum(sp_RbVal v, sp_int n, sp_bool cons);
 sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e);
 /* The blockless walks of a String Range (the rows of builtin_ops.c). The Range
    arrives boxed and held, its operands already evaluated. A bounded range's
@@ -15858,6 +15876,32 @@ static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
     _sp_ie_self = self.v.p;
   else if (p->ie_cls) sp_raise_cls("NotImplementedError", "instance_exec of a proc whose self spinel cannot rebind");
   return p;
+}
+/* A Proc a define_method runs as its body: bound as sp_ie_bind binds, and
+   run as a lambda (strict count, no auto-splat, `return` leaves the body).
+   The literal's function the binding is for takes it as it enters
+   (sp_ie_lambda_take); any literal's entry clears it. */
+static SP_TLS void *_sp_ie_lambda_fn;
+static inline sp_Proc *sp_ie_bind_lambda(sp_Proc *p, sp_RbVal self) {
+  sp_ie_bind(p, self);
+  if (!p->lambda_p) _sp_ie_lambda_fn = p->fn;
+  return p;
+}
+/* The body a define_method was handed as a value (dmp_runtime_proc): a
+   Proc; a Method is run on its own receiver by sp_poly_to_proc, where the
+   method CRuby defines runs on the caller's, so it is refused as it is
+   reached, and any other value is CRuby's TypeError */
+static inline sp_Proc *sp_dmp_proc(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_METHOD)
+    sp_raise_cls("NotImplementedError", "a method define_method made of a Method value spinel could not trace");
+  if (v.tag != SP_TAG_OBJ || (v.cls_id != SP_BUILTIN_PROC && v.cls_id != SP_BUILTIN_CURRY))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Proc/Method/UnboundMethod)", sp_poly_class_name(v)));
+  return sp_poly_to_proc(v);
+}
+static inline sp_bool sp_ie_lambda_take(void *fn) {
+  sp_bool r = _sp_ie_lambda_fn && _sp_ie_lambda_fn == fn;
+  _sp_ie_lambda_fn = NULL;
+  return r;
 }
 static inline sp_RbVal sp_ie_rself(sp_RbVal dflt) {
   if (!_sp_ie_rself_on) return dflt;

@@ -21112,6 +21112,10 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
                /* (a `%` the desugar renamed step keeps its label: step_pct) */
                step_arm->flag || nt_int(nt, id, "step_pct", 0) ? "%" : "step");
     emit_boxed(c, argv[0], b);
+    /* ...and a Range of Times is its Enumerator (sp_trange_step_send) */
+    buf_printf(b, "); else if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE && _t%d.v.p) "
+                  "_t%d = sp_trange_step_send((sp_TimeRange *)_t%d.v.p, ", tv, tv, tv, tr, tv);
+    emit_boxed(c, argv[0], b);
     buf_printf(b, "); else _t%d = ", tr);
     int slot = view_bind_temp(recv, tv);
     int sv = g_endless_step_node; g_endless_step_node = id;

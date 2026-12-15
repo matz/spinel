@@ -80,7 +80,7 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "  }\nelse if (_v.tag == SP_TAG_BOOL && !_v.v.i) { "
       "    sp_PolyArray_push(_t%d, sp_box_int(-1)); "
       "  }\nelse if (_v.tag == SP_TAG_INT) { "
-      "    sp_PolyArray_push(_t%d, _v); "
+      "    sp_PolyArray_push(_t%d, _v.v.i >= 0 && _v.v.i <= 2 ? sp_box_int(sp_process_dup_std((int)_v.v.i, %d, _t%d)) : _v); "   /* (a descriptor of this process: a copy, as the redirects of the other slots do not reach it) */
       "  }\nelse if (_v.tag == SP_TAG_OBJ && _v.cls_id == SP_BUILTIN_IO && _v.v.p) { "
       "    sp_PolyArray_push(_t%d, sp_box_int(sp_File_fileno((sp_File*)_v.v.p))); "
       "  }\nelse if (sp_rbval_is_string(_v)) { "
@@ -110,6 +110,8 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "    } "
       "  }\nelse if (_v.tag == SP_TAG_SYM && _v.v.i == sp_sym_intern(\"close\")) { "
       "    sp_PolyArray_push(_t%d, sp_box_int(-2)); "   /* :close: the child's descriptor is closed (SP_SPAWN_FD_CLOSE) */
+      "  }\nelse if (_v.tag == SP_TAG_SYM && (_v.v.i == sp_sym_intern(\"in\") || _v.v.i == sp_sym_intern(\"out\") || _v.v.i == sp_sym_intern(\"err\"))) { "
+      "    sp_PolyArray_push(_t%d, sp_box_int(sp_process_dup_std(_v.v.i == sp_sym_intern(\"in\") ? 0 : _v.v.i == sp_sym_intern(\"out\") ? 1 : 2, %d, _t%d))); "   /* :in, :out, :err: the parent's descriptor of that name */
       "  }\nelse { "
       "    sp_process_fd_range_box(_v); "   /* (a Bignum, past a C int: RangeError, where sp_int is 32 bits too) */
       "    { const char *_rs = _v.tag == SP_TAG_SYM ? sp_sym_name_str((sp_sym)_v.v.i) : NULL; "   /* a Symbol names itself, as CRuby's message does; */
@@ -118,14 +120,28 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "        sp_sprintf(\"wrong exec redirect symbol: %%s\", _rs)); } "
       "  } "
       "}}\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); } }",
-      tkv, tfd, tkv, tth, i, tfd,
-      tfd, topts, topts, tkv,
+      tkv,
+      tfd,
+      tkv,
+      tth,
+      i,
+      tfd,
+      tfd,
+      topts,
+      topts,
+      tkv,
       topts,
       topts,
       topts,
+      i,
+      town,
       topts,
-      topts, i, town,
-      topts, i, town,
+      topts,
+      i,
+      town,
+      topts,
+      i,
+      town,
       topts,
       topts,
       town,
@@ -133,6 +149,9 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       town,
       town,
       topts,
+      topts,
+      i,
+      town,
       town,
       topts);
   }
@@ -2826,6 +2845,13 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
     if (emit_builtin_op(c, id, recv, TY_RANDOM, name, b)) return 1;
     if ((is_text_conversion(name)) && argc == 0) {
+      /* (nil.to_s is "" where nil.inspect is "nil": a nil slot of a Random) */
+      if (sp_streq(name, "to_s") && repr_of(c, recv).may_nil) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_Random *_t%d = ", tv); emit_expr(c, recv, b);
+        buf_printf(b, "; _t%d ? sp_Random_inspect(_t%d) : sp_str_frozen_empty; })", tv, tv);
+        return 1;
+      }
       buf_puts(b, "sp_Random_inspect("); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }

@@ -5726,7 +5726,7 @@ static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal feed,
     run->exhausted = items->len < run->arg;
   }
   if (!items || !items->len || (run->cons && run->exhausted)) {
-    *out = sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
+    *out = run->memo.tag != SP_TAG_NIL ? run->memo : sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
     return SP_ENUM_RUN_RETURN;
   }
   if (run->cons) {
@@ -5838,12 +5838,26 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
     size = sp_box_int(cons ? (z >= n ? z - n + 1 : 0) : z / n + (z % n != 0));
   }
   else if (e && e->is_aseq && e->size.tag == SP_TAG_FLT) size = e->size;
+  /* the windows of an endless Integer Range are endless too */
+  else if (e && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_RANGE && e->source.v.p &&
+           ((sp_Range *)e->source.v.p)->noend) size = sp_box_float(1.0 / 0.0);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, size);
   SP_GC_ROOT(r);
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
+  return r;
+}
+
+/* regroup_gen over the items of a receiver that is no Enumerator: a walk answers the receiver */
+sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool cons, sp_RbVal recv) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(recv);
+  sp_Enumerator *r = sp_Enumerator_regroup_gen(src, n, cons);
+  SP_GC_ROOT(r);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)r->gen_cap;
+  sp_gc_wb(capture);
+  capture->memo = recv;
   return r;
 }
 
@@ -5957,6 +5971,7 @@ static void sp_loop_gen(sp_Fiber *f) {
 sp_Enumerator *sp_loop_enum(void) {
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_loop_gen, NULL, sp_box_nil());
   e->meth = SPL("loop");
+  e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
 
@@ -8695,15 +8710,6 @@ sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double sec
   sp_Time *n = sp_time_add_f(t, secs);
   return sp_time_cmp(n, t) == 0 ? NULL : n;
 }
-sp_PolyArray *sp_trange_step_ary(const sp_TimeRange *r, double secs) {
-  SP_GC_ROOT(r);
-  sp_trange_step_check(r);
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  if (!r->last) sp_raise_cls("NotImplementedError", "Range#step without a block over an endless Range of Times");
-  sp_Time *t = r->first; SP_GC_ROOT(t);
-  while (sp_trange_step_on(r, t, secs)) { sp_PolyArray_push(a, sp_box_time(t)); t = sp_trange_step_next(r, t, secs); }
-  return a;
-}
 /* Range#min without iterating: the begin, nil for an empty Range */
 sp_RbVal sp_trange_min_v(const sp_TimeRange *r) {
   if (!r->first) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
@@ -10137,6 +10143,9 @@ SP_NORETURN void sp_raise_float_cmp(sp_float with) {
    words it by the conversion the slot makes: 0 rb_num2long's, 1
    rb_convert_type's (and NUM2SIZET's), 2 NUM2OFFT's, an IO offset (rb_num2long's wording where off_t is a long, rb_num2ll's
    where it is wider: a 32-bit build, macOS). */
+SP_NORETURN void sp_raise_nil_bitop(const char *op) {
+  sp_raise_cls("TypeError", sp_sprintf("nil receiver of %s where the answer is used as an Integer (nil %s x is true or false)", op, op));
+}
 SP_NORETURN void sp_raise_nil_to_int(int of_wording) {
   sp_raise_cls("TypeError", of_wording == 2 ? (sizeof(off_t) == sizeof(long) ? "no implicit conversion from nil to integer"
                                                                               : "no implicit conversion from nil")

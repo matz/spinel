@@ -8392,7 +8392,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "matchee")) return sp_exc_matchee_acc(e);
   if (!strcmp(which, "name"))    return sp_exc_name_acc(e);
   if (!strcmp(which, "path"))    return sp_exc_path_acc(e);
-  if (!strcmp(which, "status"))  return sp_box_int(sp_exc_status_acc(e));
+  if (!strcmp(which, "status"))  return sp_exc_status_acc(e);
   if (!strcmp(which, "success?")) return sp_box_bool(sp_exc_success_acc(e));
   if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
   if (!strcmp(which, "signm"))   return sp_box_str_new(sp_exc_signm_acc(e));
@@ -14490,6 +14490,46 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
   return e;
 }
 
+/* A blockless Range#step over Times: the Enumerator CRuby answers
+   (#<Enumerator: t1..t2:step(5)>, of no size), walking as far as it is read,
+   so an endless Range's is pulled a Time at a time. */
+typedef struct { sp_RbVal rng, step; } sp_trange_step_cap;
+static void sp_trange_step_cap_scan(void *p) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)p;
+  sp_mark_rbval(cap->rng); sp_mark_rbval(cap->step);
+}
+static void sp_trange_step_gen(sp_Fiber *f) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)f->user_data;
+  const sp_TimeRange *r = (const sp_TimeRange *)cap->rng.v.p;
+  sp_Time *t = r->first;
+  SP_GC_ROOT(t);
+  /* a step that is no number is refused when the walk starts, as Time#+ refuses it */
+  sp_RbVal st = cap->step;
+  if (!(st.tag == SP_TAG_INT || st.tag == SP_TAG_FLT || st.tag == SP_TAG_BIGINT || sp_poly_is_rational(st)))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(st)));
+  double secs = sp_poly_to_f_with_rational(st);
+  while (sp_trange_step_on(r, t, secs)) {
+    sp_Fiber_yield(sp_box_time(t));
+    t = sp_trange_step_next(r, t, secs);
+  }
+  f->yielded_value = cap->rng;   /* the walk answers the Range */
+}
+sp_Enumerator *sp_trange_step_enum(sp_TimeRange *r, sp_RbVal step) {
+  SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(step);
+  sp_trange_step_check(r);
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_trange_step_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->rng = sp_box_trange(r);
+  cap->step = step;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_trange_step_gen, cap, sp_box_nil());
+  return sp_enum_size_nil(sp_enum_step_labeled(e, cap->rng, "step", &step, 1));
+}
+
+/* ...on a boxed Range of Times */
+sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step) {
+  return sp_box_obj(sp_trange_step_enum(r, step), SP_BUILTIN_ENUMERATOR);
+}
+
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
@@ -14586,15 +14626,38 @@ sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool co
   return r;
 }
 
-sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy);
+sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) { return sp_poly_regroup_x(v, n, cons, FALSE); }
+/* the same, its windows made as the Enumerator is walked: a proc takes each one before the next is made */
+sp_Enumerator *sp_poly_window_enum(sp_RbVal v, sp_int n, sp_bool cons) { return sp_poly_regroup_x(v, n, cons, TRUE); }
+/* the windows over a source that is walked, not listed: as the walk goes when lazy (the receiver is what a
+   walk with a proc answers), else made by the eager constructor over the walk */
+static sp_Enumerator *sp_regroup_walked(sp_Enumerator *src, sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(v);
+  if (!lazy) return sp_Enumerator_regroup(src, n, cons);
+  if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
+  sp_Enumerator *r = sp_Enumerator_regroup_over(src, n, cons, v); SP_GC_ROOT(r);
+  if (src->items && !src->gen && !src->endless) {
+    sp_int len = src->items->len;
+    r->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
+  }
+  return sp_enum_with_src(r, v, r->meth);
+}
+static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
+    if (lazy) return sp_regroup_walked((sp_Enumerator *)v.v.p, v, n, cons, TRUE);
     return sp_Enumerator_regroup_enum((sp_Enumerator *)v.v.p, n, cons);
+  }
   /* an endless Range streams through the generator sp_Enumerator_new_from makes */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->noend)
-    return sp_Enumerator_regroup(sp_Enumerator_new_from(v), n, cons);
+    return sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+  /* ...so does an endless String Range, by succ */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last)
+    return sp_regroup_walked(sp_srange_endless_enum(v, 1), v, n, cons, lazy);
   /* ...and so does one too long to list (sp_range_long_enum) */
-  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_Enumerator_regroup(le, n, cons); }
+  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_regroup_walked(le, v, n, cons, lazy); }
   /* a Float Range cannot iterate from its Float begin (CRuby's TypeError),
      where listing it was NoMethodError */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
@@ -14605,15 +14668,25 @@ sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
   { sp_RbVal g = sp_poly_user_gen(v);
     if (g.tag == SP_TAG_OBJ) {
       SP_GC_ROOT_RBVAL(g);
+      if (lazy) return sp_regroup_walked((sp_Enumerator *)g.v.p, v, n, cons, TRUE);
       sp_Enumerator *r = sp_Enumerator_regroup((sp_Enumerator *)g.v.p, n, cons);
       return r ? sp_enum_with_src(r, v, r->meth) : r;
     } }
   sp_RbVal a = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE ? v
              : sp_box_poly_array(sp_poly_to_a_arr_as(v, cons ? "each_cons" : "each_slice", 0));
-  sp_Enumerator *e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);
+  sp_Enumerator *e;
+  if (lazy) {
+    if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
+    SP_GC_ROOT_RBVAL(a);
+    sp_Enumerator *src = sp_Enumerator_new_from(a); SP_GC_ROOT(src);
+    sp_int len = src->items ? src->items->len : 0;
+    e = sp_Enumerator_regroup_over(src, n, cons, v);
+    e->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
+  }
+  else e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);
   /* labeled with the receiver, not the members laid out from it (a Hash's
      pairs): #<Enumerator: {a: 1}:each_slice(1)> */
-  if (a.v.p != v.v.p) sp_enum_with_src(e, v, e->meth);
+  if (lazy || a.v.p != v.v.p) sp_enum_with_src(e, v, e->meth);
   return e;
 }
 

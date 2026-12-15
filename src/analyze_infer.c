@@ -8,6 +8,8 @@
 #include "holder.h"
 #include "builtin_names.h"
 #include "implicit_calls.h"
+#include "sp_strtab.h"
+static int any_method_named(Compiler *c, const char *name);
 #include <prism/pack.h>
 #include <stdint.h>
 #include <limits.h>
@@ -433,7 +435,8 @@ int builtin_read_ignores_block(const char *nm) {
     "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
     "assoc", "rassoc", "sample", "deconstruct", "to_ary",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "to_s", "inspect", "digits", "to_r", NULL };
+    "to_s", "inspect", "digits", "to_r", "dump", "ord", "hex", "oct", "bytesize", "to_sym", "intern", "to_str",
+    "encoding", "valid_encoding?", "ascii_only?", "to_c", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return builtin_write_ignores_block(nm);
 }
@@ -3271,9 +3274,10 @@ int an_program_builds_methods(Compiler *c) {
   return memo;
 }
 
-/* Does code the program may run name NameError or NoMethodError at all? A
-   boxed value's #name is then a Symbol or nil for one of them, beside a
-   class's String. A method no call reaches, once reachability counts the
+/* Does code the program may run name NameError or NoMethodError at all, or
+   hold an exception it rescued (`rescue => e`, `$!`), which may be one of
+   them? A boxed value's #name is then a Symbol or nil for one of them, beside
+   a class's String. A method no call reaches, once reachability counts the
    methods a send reaches (Compiler.reach_passes: past the send desugars),
    runs none: a guard entry nothing calls holds its no-method arm's
    NoMethodError, which no run raises. The answer is asked anew where the
@@ -3287,16 +3291,40 @@ static unsigned an_reach_print(const Compiler *c) {
     if (c->scopes[s].reachable) h = (h ^ (unsigned)(s + 1)) * 16777619u;
   return h;
 }
+/* May this rescue clause catch a NameError no code names? One with no class
+   list, or one that lists StandardError, Exception or anything but a
+   constant; a clause of other classes catches a NameError only through a
+   class or module the program ties to NameError by name. */
+static int an_rescue_may_hold_name_error(Compiler *c, int rescue) {
+  int n = 0;
+  const int *ex = nt_arr(c->nt, rescue, "exceptions", &n);
+  if (n == 0) return 1;
+  for (int i = 0; i < n; i++) {
+    if (!nt_is_const_ref_kind(nt_kind(c->nt, ex[i]))) return 1;
+    const char *nm = key_name(c, ex[i]);
+    if (!nm || sp_streq(nm, "StandardError") || sp_streq(nm, "Exception")) return 1;
+    /* (a constant that is no class may hold either of those) */
+    if (!is_builtin_exception_name(nm) && const_node_class_index(c, ex[i]) < 0) return 1;
+  }
+  return 0;
+}
 int an_program_names_name_error(Compiler *c) {
   unsigned print = c->reach_passes ? an_reach_print(c) : 0;
   if (c->names_name_error && c->names_name_error_at == c->reach_passes && c->names_name_error_reach == print)
     return c->names_name_error == 2;
   int memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
-    if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
+    int k = nt_kind(c->nt, id);
+    /* a rescue that binds what it caught, and `$!`, hold one the runtime
+       raised (a call of a missing method) with neither class named */
+    int binds = (k == NK_RescueNode && nt_ref(c->nt, id, "reference") >= 0 && an_rescue_may_hold_name_error(c, id)) ||
+                (k == NK_GlobalVariableReadNode && nt_str(c->nt, id, "name") &&
+                 sp_streq(nt_str(c->nt, id, "name"), "$!"));
+    if (!binds && !nt_is_const_ref_kind(k)) continue;
     int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
     const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
     if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
+    if (binds) { memo = 1; break; }
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
   }
@@ -8210,26 +8238,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int has_wrong_fallback = nc == 0 && nwrong > 0 && core_method_vis("Class", name, 1, NULL) != 1;
       if ((nc > 0 || has_wrong_fallback) && !has_blk) {
         if (nc == 0) uret = wret;
-        int oc_ci = comp_core_class(c, CORE_OBJECT);
-        int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
-        int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
-        if (oc_mi < 0) {
-          int tm = call_target(c, id, -1, name, CT_TOP, NULL);
-          if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
-            int tv = cplan_top_def_vis(c, id, name);
-            oc_mi = tm;
-            oc_vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
-          }
-        }
-        int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-        if (oc_mi >= 0 && (ie_self || oc_vis == SP_VIS_PUBLIC) &&
-            !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
-            (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
-            !(c->scopes[oc_mi].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
-            cplan_cls_arm_takes(c, id, oc_mi, argc, splat)) {
-          TyKind or = (TyKind)c->scopes[oc_mi].ret;
-          if (or != uret) uret = TY_POLY;
-        }
+        CplanClsFallback f = cplan_cls_value_fallback(c, id, name, argc, splat);
+        if (f.kind == CF_CALL && (TyKind)c->scopes[f.mi].ret != uret) uret = TY_POLY;
         if (argc == 0 && is_record_block_self_cmethod(name)) {
           TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
           if (uret != rty) uret = TY_POLY;
@@ -8247,24 +8257,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
         int static_struct = ie_rci >= 0 && c->classes[ie_rci].is_struct && (!c->classes[ie_rci].is_data || name[0] == 'm');
         if (!static_struct) {
-          int oc_ci = comp_core_class(c, CORE_OBJECT);
-          int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
-          int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
-          if (oc_mi < 0) {
-            int tm = call_target(c, id, -1, name, CT_TOP, NULL);
-            if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
-              int tv = cplan_top_def_vis(c, id, name);
-              oc_mi = tm;
-              oc_vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
-            }
-          }
-          if (oc_mi >= 0) {
-            int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-            int o_ok = (ie_self || oc_vis == SP_VIS_PUBLIC) &&
-                       !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
-                       (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
-                       !(c->scopes[oc_mi].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
-                       cplan_cls_arm_takes(c, id, oc_mi, argc, splat);
+          CplanClsFallback f = cplan_cls_value_fallback(c, id, name, argc, splat);
+          if (f.mi >= 0) {
+            int oc_mi = f.mi, o_ok = f.kind == CF_CALL;
             if (ie_rci >= 0)
               rty = o_ok && (TyKind)c->scopes[oc_mi].ret != TY_UNKNOWN ? (TyKind)c->scopes[oc_mi].ret : TY_POLY;
             else if (o_ok && (TyKind)c->scopes[oc_mi].ret != rty)
@@ -9943,7 +9938,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       { "exit_value", 0, APR_AC_ANY, 0, TY_POLY }, { "tag", 0, APR_AC_ANY, 0, TY_POLY },
       { "value", 0, APR_AC_ANY, 0, TY_POLY },
       { "private_call?", 0, APR_AC_ANY, 0, TY_BOOL }, { "success?", 0, APR_AC_ANY, 0, TY_BOOL },
-      { "status", 0, APR_AC_ANY, 0, TY_INT }, { "signo", 0, APR_AC_ANY, 0, TY_INT },
+      { "status", 0, APR_AC_ANY, 0, TY_POLY }, { "signo", 0, APR_AC_ANY, 0, TY_INT },
       { "signm", 0, APR_AC_ANY, 0, TY_STRING },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
@@ -11781,6 +11776,29 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (da == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, dv[0]))) return TY_SYMBOL;
     }
   }
+  /* `undef_method(name)` / `remove_method(name)` in a class method on self
+     with a name the run gives answers the class, and `private(name)` (public,
+     protected) its argument, as CRuby's do (emit_dedit_undef) */
+  {
+    const char *dn = nt_str(nt, id, "name");
+    int dr = nt_ref(nt, id, "receiver");
+    int edit = dn && (is_undef_method_name(dn) || is_remove_method_name(dn));
+    int vis = dn && !edit && visibility_of_name(dn) > BVIS_MODULE_FUNCTION;
+    if ((edit || vis) && (dr < 0 || nt_kind(nt, dr) == NK_SelfNode) && nt_ref(nt, id, "block") < 0) {
+      int da; const int *dv = nt_call_args(nt, id, &da);
+      int lit = 1;
+      for (int i = 0; dv && i < da; i++) {
+        NodeKind k = nt_kind(nt, dv[i]);
+        if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
+        if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
+      }
+      const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
+      if (ds && ds->is_cmethod && ds->class_id >= 0) {
+        if (edit) return TY_CLASS;
+        if (da == 1) return TY_POLY;
+      }
+    }
+  }
   /* `e.each { }` over an Enumerator, walked through its marked `to_a` hop:
      it answers the generator's body value or the collection the Enumerator
      was made from, not the hop's array. */
@@ -12267,12 +12285,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       return TY_POLY;
   }
   /* Integer with a Rational/Complex operand: ** Complex is Complex; ** Rational
-     is a Float (by design, see codegen); fdiv is Float, div is the Integer floor. */
+     is what the exponent's denominator makes it at run time; fdiv is Float, div
+     is the Integer floor. */
   if (recv >= 0 && argc == 1 && (a0 == TY_COMPLEX || a0 == TY_RATIONAL) &&
       (sp_streq(name, "**") || sp_streq(name, "fdiv") || sp_streq(name, "div")) &&
       infer_type(c, recv) == TY_INT) {
     if (sp_streq(name, "**") && a0 == TY_COMPLEX) return TY_COMPLEX;
-    if (sp_streq(name, "**") && a0 == TY_RATIONAL) return TY_FLOAT;
+    /* (a Rational exponent with denominator 1 is the exact Rational, any
+       other a Float, and a negative base's a Complex: boxed) */
+    if (sp_streq(name, "**") && a0 == TY_RATIONAL) return TY_POLY;
     if (sp_streq(name, "fdiv") && (a0 == TY_RATIONAL || a0 == TY_COMPLEX)) return TY_FLOAT;
     /* promote lets the exact floor of a Rational quotient pass the word */
     if (is_div_name(name) && a0 == TY_RATIONAL && g_promote_mode) return TY_POLY;
@@ -12348,6 +12369,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) return TY_CLASS;
   /* whether an instance_eval bound the runtime self of the proc it is in (ie_rself_give_self) */
   if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) return TY_BOOL;
+  /* a Proc with the self its body reads at run time bound (dmp_runtime_proc) */
+  if (recv < 0 && sp_streq(name, "__ie_bind") && argc == 2) return TY_PROC;
   { TyKind r; if (infer_kernel_numeric(c, nt, name, recv, argc, argv, &r)) return r; }
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);
@@ -13580,7 +13603,17 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            it emits is boxed into it. Only the operators that helper types:
            for another method on the yield, codegen still emits one site's
            concrete result into the slot unboxed. */
-        if (nt_ref(nt, w, "receiver") != id || nt_ref(nt, w, "block") >= 0) break;
+        if (nt_ref(nt, w, "receiver") != id) break;
+        /* tap / then with a block hands the yield's value to the block and
+           answers it (tap) or the block's (then): a slot typed from the
+           first site's block took the other site's value converted, `yield.tap
+           { }` answering 1 for a block of 1.5. Poly boxes each site's. */
+        if (nt_ref(nt, w, "block") >= 0) {
+          const char *tn = nt_str(nt, w, "name");
+          if (tn && (is_tap_name(tn) || is_then_alias(tn)) && nt_kind(nt, nt_ref(nt, w, "block")) == NK_BlockNode &&
+              yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+          break;
+        }
         const char *op = nt_str(nt, w, "name");
         int an = nt_ref(nt, w, "arguments"), ac = 0;
         if (an >= 0) nt_arr(nt, an, "arguments", &ac);
@@ -13722,6 +13755,12 @@ TyKind builtin_value_kind(const char *n) {
   if (sp_streq(n, "Thread"))  return TY_THREAD;
   if (sp_streq(n, "Fiber"))   return TY_FIBER;
   if (sp_streq(n, "Random"))  return TY_RANDOM;
+  /* the thread primitives, spelled with or without the Thread:: of CRuby's
+     own names (a Monitor is a Mutex only where the monitor feature is on) */
+  if (sp_streq(n, "Mutex") || sp_streq(n, "Thread::Mutex")) return TY_MUTEX;
+  if (sp_streq(n, "ConditionVariable") || sp_streq(n, "Thread::ConditionVariable")) return TY_CONDVAR;
+  if (sp_streq(n, "Queue") || sp_streq(n, "Thread::Queue") || sp_streq(n, "SizedQueue") ||
+      sp_streq(n, "Thread::SizedQueue")) return TY_QUEUE;
   if (io_family_name(n))      return TY_IO;   /* File, IO, the sockets: one handle type */
   if (sp_streq(n, "Class"))   return TY_CLASS;
   if (is_builtin_exception_name(n)) return TY_EXCEPTION;
@@ -15150,6 +15189,15 @@ TyKind infer_uncached(Compiler *c, int id) {
         if ((nt_is_hash_kind(vnode_k) ||
                          vnode_k == NK_ArrayNode))
           vt_elem = TY_POLY;
+        /* So is a call of a name no class of the program or builtin defines
+           (`{ K => arg.to_gid_uri }` under `arg.respond_to?(:to_gid_uri)`):
+           it raises NoMethodError where it runs, and no value of its comes
+           to settle the type. Through a local or in an Array literal it
+           already compiled; here the whole literal went UNKNOWN (#15455). */
+        else if (vnode_k == NK_CallNode) {
+          const char *vm = nt_str(nt, vnode, "name");
+          if (vm && !any_method_named(c, vm)) vt_elem = TY_POLY;
+        }
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
       /* a value stored as the shared handle settles the
@@ -15838,6 +15886,27 @@ int infer_memo_usable(void) {
 /* The generation of the top-level inference tree now open (the memo above), 0 outside one or in a transient mode:
    within one tree the tables do not move, so a lookup may keep its answers for the tree (cplan_bare_lookup) */
 unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable() ? g_imemo_gen : 0; }
+
+/* Does any method of the program (an instance or a class method) or of a
+   builtin class or module (its instances' or its own: `Time.now`) answer
+   this name? (The names, made once for the scopes as they are, as
+   program_defines_method_named's.) */
+static int any_method_named(Compiler *c, const char *name) {
+  static SpStrIntMap names;
+  static const Compiler *kc;
+  static int kn = -1;
+  static unsigned kidx, kedit;
+  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
+      builtin_cmethod_name_any(name))
+    return 1;
+  if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
+    sp_strint_free_refs(&names);
+    for (int si = 1; si < c->nscopes; si++)
+      if (c->scopes[si].name) sp_strint_put_ref(&names, c->scopes[si].name, 1, 1024);
+    kc = c; kn = c->nscopes; kidx = comp_scope_index_gen(); kedit = c->scope_edit_gen;
+  }
+  return sp_strint_get(&names, name, 0);
+}
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;

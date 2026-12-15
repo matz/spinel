@@ -70,8 +70,6 @@ int  poly_kw_any_key(Compiler *c, int kwh);
 int  obj_class_unrelated(Compiler *c, int a, int b);
 int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int *argv,
                           const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
-int  emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mret, Scope *ms, TyKind ret,
-                          int tr, int so, int is_setter_val, Buf *b);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
    publication in, set while its user arms are written (0: none) */
 int  poly_pred_kind(const char *name, int argc);

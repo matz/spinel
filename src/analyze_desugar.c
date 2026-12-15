@@ -16430,12 +16430,16 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
     if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;
+    /* (a call that answers what it answers: the each goes into its receiver,
+       `(t = recv; a = arg; t.each; t).member?(a)`, and the call stays, with its block,
+       typed as it is without the rewrite, never reached) */
+    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0 && ac <= 8;
     int base = nt->count, sc = c->nscope[id];
     int body[8], nb = 0;
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
-    if (form != ENE_LAZY && (nq > 0 || lazy_enum || subtree_has_side_effect(c, recv))) {
+    if (form != ENE_LAZY && (nq > 0 || lazy_enum || in_recv || subtree_has_side_effect(c, recv))) {
       int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
       body[nb++] = w;
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
@@ -16444,7 +16448,20 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* (an argument with no effect is left out: it changes nothing, and the
        value of a raise the paren ends in is typed when it stands alone) */
     int abody[8], na = 0;
-    for (int i = 0; i < ac; i++) if (subtree_has_side_effect(c, av[i])) abody[na++] = av[i];
+    int cargs[8];
+    for (int i = 0; i < ac && i < 8; i++) cargs[i] = av[i];
+    for (int i = 0; i < ac; i++) {
+      int a = i < 8 ? cargs[i] : av[i];
+      if (!subtree_has_side_effect(c, a)) continue;
+      if (!in_recv) { abody[na++] = a; continue; }
+      /* (an argument with an effect runs before the each, held for the call) */
+      char an[176];
+      snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
+      int aw = ast_lvar_write(nt, an, a); nt_node_set_int(nt, aw, "depth", 0);
+      abody[na++] = aw;
+      cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
+      scope_local_intern(comp_scope_of(c, id), an);
+    }
     int each = -1;
     if (form == ENE_EMPTY) {
       /* (first(0): [] before each runs, as Array.new(0), which is typed where an empty literal
@@ -16528,10 +16545,20 @@ int desugar_enum_no_each_call(Compiler *c) {
     else {
       for (int i = 0; i < na; i++) body[nb++] = abody[i];
       body[nb++] = each;
-      int stmts = ast_stmts(nt, body, nb);
-      if (blk >= 0) nt_subtree_blank(nt, blk);
-      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-      nt_node_set_ref(nt, id, "body", stmts);
+      if (in_recv) {
+        int tr = ast_lvar_read(nt, tn); nt_node_set_int(nt, tr, "depth", 0);
+        body[nb++] = tr;
+        nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, body, nb)));
+        nt_node_set_int(nt, id, "ene_kept", 1);
+        int oargs = nt_ref(nt, id, "arguments");
+        if (oargs >= 0 && ac > 0) nt_node_set_arr(nt, oargs, "arguments", cargs, ac);
+      }
+      else {
+        int stmts = ast_stmts(nt, body, nb);
+        if (blk >= 0) nt_subtree_blank(nt, blk);
+        nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+        nt_node_set_ref(nt, id, "body", stmts);
+      }
     }
     comp_grow_node_arrays(c);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

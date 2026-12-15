@@ -5616,8 +5616,9 @@ int enum_call_runs_each_first(const NodeTable *nt, int id) {
   static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
   static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
     "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
+  /* (the predicates' pattern, `any?(1)`, is only compared with what each yields) */
   static const char *const hands_on[] = { "include?", "member?", "count", "sum", "each_with_object", "inject", "reduce",
-    "find", "detect", NULL };
+    "find", "detect", "any?", "all?", "none?", "one?", NULL };
   const char *name = nt_str(nt, id, "name");
   int ar;
   if (!name || !builtin_enumerable_arity(name, &ar)) return 0;

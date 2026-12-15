@@ -31424,6 +31424,226 @@ static int display_port_split(Compiler *c, int id, int t, int port, int write) {
   nt_node_set_ref(nt, ifn, "subsequent", el);
   return ifn;
 }
+/* Kernel#Rational, #Complex, #Integer and #Float of a value whose class is
+   a builtin's subclass or a reopened builtin (or that a module reaches)
+   with a conversion method of the program's own (`class Own < Array; def
+   to_r`, `class Array; def to_f`): CRuby calls the method, which the
+   runtime's conversions, reading the builtin's value, do not. The operand
+   becomes `(t = x; if t.is_a?(Integer) || ... then t elsif t.is_a?(K) ...
+   then (a = t.to_r; a.is_a?(Rational) ? a : raise(TypeError, ...)) ...
+   else t end)`, the methods in CRuby's order, and the call converts what it
+   answers. A number, a String and nil keep their own conversion (CRuby
+   parses a String subclass's text); an object of a plain class of the
+   program converts through the conversion bridge as before. */
+typedef struct { const char *kname, *meth[2], *ans[2]; } KconvRow;
+static const KconvRow kconv_rows[] = {
+  { "Rational", { "to_r", "to_int" }, { "Rational", "Integer" } },
+  { "Complex",  { "to_c", NULL },     { "Complex", NULL } },
+  { "Integer",  { "to_int", "to_i" }, { "Integer", "Integer" } },
+  { "Float",    { "to_f", NULL },     { "Float", NULL } },
+};
+/* Is class k one whose own method can answer for a builtin's value: a
+   module, a reopened builtin, or a builtin's subclass? */
+static int kconv_builtin_owner(Compiler *c, int k) {
+  ClassInfo *ci = &c->classes[k];
+  /* (a number, a String and nil keep their own conversion, and an object
+     of a Numeric subclass converts through the conversion bridge: a method
+     a reopened number class has answers for none of the values the
+     rewrite reaches) */
+  static const char *const own[] = { "Numeric", "Integer", "Float", "Rational", "Complex", "String", "NilClass", NULL };
+  int reopen = !comp_class_in_namespace(c, k) && is_builtin_reopen(ci->name);
+  for (int i = 0; reopen && own[i]; i++) if (sp_streq(ci->name, own[i])) return 0;
+  return comp_class_is_module(c, ci) || reopen || (ci->ary_root > 0 && !ci->ary_str);
+}
+/* Does a class kconv_builtin_owner holds define m itself? */
+static int kconv_builtin_defines(Compiler *c, const char *m) {
+  if (!m || !an_user_defines_method(c, m)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (kconv_builtin_owner(c, k) && class_ruby_name(c, k) && call_target(c, -1, k, m, CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
+/* `a.is_a?(K1) || a.is_a?(K2) ...` of the classes that define m
+   themselves, or -1 for none */
+static int kconv_owner_test(Compiler *c, const char *tn, const char *m) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int cond = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (call_target(c, -1, k, m, CT_OWN, NULL) < 0 || !class_ruby_name(c, k)) continue;
+    int kc = sus_class_const(c, k);
+    if (kc < 0) continue;
+    int test = fwd_new_call(nt, hwi_lread(nt, tn), "is_a?", kc);
+    nt_mark_builtin_call(nt, test);
+    if (cond < 0) cond = test;
+    else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
+  }
+  return cond;
+}
+/* `if cond then then_v else else_v end` */
+static int kconv_if(NodeTable *nt, int cond, int then_v, int else_v) {
+  int ys = ast_stmts(nt, &then_v, 1), es = ast_stmts(nt, &else_v, 1);
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", cond);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
+/* `s.to_s` */
+static int kconv_cls_name(NodeTable *nt, const char *tn) {
+  int k = fwd_new_call(nt, hwi_lread(nt, tn), "class", -1);
+  return fwd_new_call(nt, k, "to_s", -1);
+}
+static int kconv_cat(NodeTable *nt, int a, int b) {
+  int r = fwd_new_call(nt, a, "+", b);
+  nt_mark_builtin_call(nt, r);
+  return r;
+}
+/* `(a = t.m; a.is_a?(Ans) ? a : raise(TypeError, "can't convert #{t.class} to
+   Kname (#{t.class}#m gives #{a.class})"))`, CRuby's rb_convert_type */
+static int kconv_call_checked(Compiler *c, const char *tn, const char *an, const char *m,
+                              const char *ans, const char *kname) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (a private one too, as CRuby calls it: through send) */
+  int priv = 0;
+  for (int k = 0; k < c->nclasses && !priv; k++)
+    if (call_target(c, -1, k, m, CT_OWN, NULL) >= 0 && cplan_method_vis(c, -1, k, m, 0, NULL) != SP_VIS_PUBLIC) priv = 1;
+  int call = priv ? fwd_new_call(nt, hwi_lread(nt, tn), "send", ast_sym(nt, m)) : fwd_new_call(nt, hwi_lread(nt, tn), m, -1);
+  int w = hwi_lwrite(nt, an, call, -1);
+  int ok = fwd_new_call(nt, hwi_lread(nt, an), "is_a?", ast_const_read(nt, ans));
+  nt_mark_builtin_call(nt, ok);
+  char buf[96];
+  int msg = nt_new_frozen_str_like(nt, -1, "can't convert ");
+  msg = kconv_cat(nt, msg, kconv_cls_name(nt, tn));
+  snprintf(buf, sizeof buf, " to %s (", kname);
+  msg = kconv_cat(nt, msg, nt_new_frozen_str_like(nt, -1, buf));
+  msg = kconv_cat(nt, msg, kconv_cls_name(nt, tn));
+  snprintf(buf, sizeof buf, "#%s gives ", m);
+  msg = kconv_cat(nt, msg, nt_new_frozen_str_like(nt, -1, buf));
+  msg = kconv_cat(nt, msg, kconv_cls_name(nt, an));
+  msg = kconv_cat(nt, msg, nt_new_frozen_str_like(nt, -1, ")"));
+  int rargs[2] = { ast_const_read(nt, "TypeError"), msg };
+  int raise = ast_call_args(nt, -1, "raise", rargs, 2);
+  int body[2] = { w, kconv_if(nt, ok, hwi_lread(nt, an), raise) };
+  return ast_paren(nt, ast_stmts(nt, body, 2));
+}
+/* Can a method m that a class of the program defines itself answer for an
+   operand of type t: one of a module, or of a reopened Object, Kernel or
+   BasicObject, any value's; a reopened builtin's, its values' (and its
+   subclasses'); a class's, its own objects' and its descendants'. */
+static int kconv_covers(Compiler *c, TyKind t, const char *m) {
+  if (!m) return 0;
+  int k0 = ty_is_object(t) ? ty_object_class(t) : -1;
+  const char *bn = k0 < 0 ? builtin_class_of_type(t) : NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (call_target(c, -1, k, m, CT_OWN, NULL) < 0) continue;
+    ClassInfo *ci = &c->classes[k];
+    if (ty_is_untyped(t) || comp_class_is_module(c, ci)) return 1;
+    int reopen = !comp_class_in_namespace(c, k) && is_builtin_reopen(ci->name);
+    if (reopen && (sp_streq(ci->name, "Object") || sp_streq(ci->name, "Kernel") || sp_streq(ci->name, "BasicObject")))
+      return 1;
+    if (k0 >= 0 && is_descendant(c, k0, k)) return 1;
+    if (k0 < 0 && reopen && bn && sp_streq(ci->name, bn)) return 1;
+  }
+  return 0;
+}
+int desugar_kernel_conv_builtin_owned(Compiler *c) {
+  static const char *const names[] = { "Rational", "Complex", "Integer", "Float", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "kconv_done", 0) || nt_ref(nt, id, "block") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && !(nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Kernel"))) continue;
+    const char *nm = nt_str(nt, id, "name");
+    const KconvRow *row = NULL;
+    for (size_t r = 0; r < sizeof kconv_rows / sizeof kconv_rows[0]; r++)
+      if (sp_streq(nm, kconv_rows[r].kname)) row = &kconv_rows[r];
+    if (!row || an_user_defines_method(c, nm)) continue;
+    if (!kconv_builtin_defines(c, row->meth[0]) && !kconv_builtin_defines(c, row->meth[1])) continue;
+    int args = nt_ref(nt, id, "arguments");
+    int argc = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    /* the positional operands a conversion method reads: both of Rational's
+       and Complex's, Integer's first (its base is for a String) */
+    int npos = 0, soft = 0;
+    for (int i = 0; i < argc; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak == NK_KeywordHashNode) { soft = 1; continue; }   /* (exception: false) */
+      if (nt_is_nonpos_arg_kind(ak)) { npos = -1; break; }
+      npos++;
+    }
+    /* (Complex(a, b) takes real parts, which no #to_c gives) */
+    if (npos < 1 || npos > (sp_streq(nm, "Float") || sp_streq(nm, "Complex") ? 1 : 2)) continue;
+    int encl = c->nscope[id];
+    if (encl < 0 || encl >= c->nscopes) continue;
+    Scope *sc = &c->scopes[encl];
+    int any = 0, base = nt->count;
+    int lim = sp_streq(nm, "Integer") ? 1 : npos;
+    int newv[8], nnew = 0;
+    for (int i = 0; i < argc && nnew < 8; i++) {
+      int x = av[i];
+      if (nt_kind(nt, x) == NK_KeywordHashNode || nnew >= lim) { newv[nnew++] = x; continue; }
+      TyKind t = infer_type(c, x);
+      /* (a number, a String or nil converts as its own; a plain class's
+         object through the conversion bridge) */
+      if (ty_is_numeric(t) || t == TY_STRING || t == TY_RATIONAL || t == TY_COMPLEX || ty_is_nil_or_void(t) ||
+          (ty_is_object(t) && c->classes[ty_object_class(t)].ary_root <= 0 &&
+                           !kconv_builtin_owner(c, ty_object_class(t)))) { newv[nnew++] = x; continue; }
+      /* (a String subclass's text is read as a String's, whatever its own
+         #to_r; a value no method of the program's reaches converts as its own) */
+      if (ty_is_object(t) && c->classes[ty_object_class(t)].ary_str) { newv[nnew++] = x; continue; }
+      if (!kconv_covers(c, t, row->meth[0]) && !kconv_covers(c, t, row->meth[1])) { newv[nnew++] = x; continue; }
+      char tn[64], an[64];
+      snprintf(tn, sizeof tn, "_spkc%s_%d", comp_node_tag(c, id), i);
+      snprintf(an, sizeof an, "_spka%s_%d", comp_node_tag(c, id), i);
+      int tests[2] = { -1, -1 };
+      for (int m = 0; m < 2; m++) if (row->meth[m]) tests[m] = kconv_owner_test(c, tn, row->meth[m]);
+      scope_local_intern(sc, tn);
+      scope_local_intern(sc, an);
+      /* else: the value itself */
+      int v = hwi_lread(nt, tn);
+      for (int m = 1; m >= 0; m--)
+        if (tests[m] >= 0) v = kconv_if(nt, tests[m], kconv_call_checked(c, tn, an, row->meth[m], row->ans[m], nm), v);
+      /* a value boxed may be a number, a String or nil, which keep their own */
+      if (ty_is_untyped(t)) {
+        static const char *const own[] = { "Integer", "Float", "Rational", "Complex", "String", "NilClass" };
+        int cond = -1;
+        for (int k = 0; k < 6; k++) {
+          int test = fwd_new_call(nt, hwi_lread(nt, tn), "is_a?", ast_const_read(nt, own[k]));
+          nt_mark_builtin_call(nt, test);
+          if (cond < 0) cond = test;
+          else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
+        }
+        v = kconv_if(nt, cond, hwi_lread(nt, tn), v);
+      }
+      int body[2] = { hwi_lwrite(nt, tn, x, -1), v };
+      int conv = ast_paren(nt, ast_stmts(nt, body, 2));
+      /* exception: false answers nil where the conversion raises */
+      if (soft) {
+        int rm = nt_new_node(nt, "RescueModifierNode");
+        nt_node_set_ref(nt, rm, "expression", conv);
+        nt_node_set_ref(nt, rm, "rescue_expression", nt_new_node(nt, "NilNode"));
+        conv = rm;
+      }
+      newv[nnew++] = conv;
+      any = 1;
+    }
+    if (!any) continue;
+    nt_node_set_arr(nt, args, "arguments", newv, nnew);
+    nt_node_set_int(nt, id, "kconv_done", 1);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 int desugar_display_port(Compiler *c) {
   static const char *const names[] = { "display", NULL };
   NodeTable *nt = (NodeTable *)c->nt;

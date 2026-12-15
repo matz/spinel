@@ -1,0 +1,11 @@
+(1/9)
+(5/1)
+[TypeError, "can't convert nil into Rational"]
+(1/9)
+(1/9)
+7
+[ArgumentError, "base specified for non string value"]
+7
+[TypeError, "can't convert Hh into Float"]
+4.5
+(1/3)

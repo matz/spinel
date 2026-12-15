@@ -6925,6 +6925,12 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   if (sp_streq(klass, "Rational")) {
     if (!an_rational_conv_maybe(c))
       buf_printf(b, "else if (!_t%d.v.b && sp_poly_no_rational(_t%d)) _out = sp_box_nil();\n", te, tv);
+    /* (in a program with conversions of its own, a builtin's value: a
+       method of the program's that answers for it was called ahead of the
+       call, desugar_kernel_conv_builtin_owned) */
+    else
+      buf_printf(b, "else if (!_t%d.v.b && !sp_poly_is_user_obj(_t%d) && sp_poly_no_rational(_t%d)) _out = sp_box_nil();\n",
+                 te, tv, tv);
     buf_printf(b, "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
                   " sp_convert_soft = 1; sp_convert_failed = 0;"
                   " sp_RbVal _r = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
@@ -6933,7 +6939,9 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   }
   buf_puts(b, "else { _out = ");
   /* Preserve the existing non-nil single-argument conversion paths. */
-  if (sp_streq(klass, "Rational"))
+  if (sp_streq(klass, "Rational") && an_rational_conv_maybe(c))
+    buf_printf(b, "sp_box_rational(sp_poly_kernel_rational1_conv(_t%d))", tv);
+  else if (sp_streq(klass, "Rational"))
     buf_printf(b, "sp_box_rational(sp_poly_kernel_rational(_t%d))", tv);
   else {
     /* the one-argument form's conversion: a boxed Complex keeps its
@@ -7399,19 +7407,29 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
                     "sp_rbval_string_bytes(_t%d) : \"\") : sp_poly_kernel_rational1(_t%d); })", tv, tv, tv, tv);
       return 1;
     }
-    /* One that is no number, which a #to_r or #to_int (or method_missing)
-       of the program's may answer, but which is boxed as a builtin -- a
-       reopened builtin's value, or an Array or Hash subclass's object: the
-       conversion bridge has no row for its class, and it read as its
-       address. Refused. */
+    /* One that is no number, in a program with a #to_r or #to_int (or
+       method_missing) of its own, but boxed as a builtin -- a reopened
+       builtin's value, or an Array or Hash subclass's object: a method of
+       the program's that answers for it was called ahead of the call
+       (desugar_kernel_conv_builtin_owned), so it has none, and it is the
+       TypeError, where it read as its address. */
     if (argc == 1 && repr_of(c, argv[0]).kind != RK_BOXED && an_rational_conv_maybe(c) &&
         !rat_program_obj(c, argv[0])) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (!ty_is_untyped(t0) && !ty_is_nil_or_void(t0) && !ty_is_numeric(t0) && t0 != TY_STRING &&
-          t0 != TY_RATIONAL && t0 != TY_COMPLEX && t0 != TY_TIME && !repr_of(c, argv[0]).big)
-        unsupported_feature(c, argv[0], "Kernel#Rational of a builtin's value or a builtin subclass's object that "
-                                        "the program's #to_r, #to_int or method_missing may answer: the conversion "
-                                        "has no call of it");
+          t0 != TY_RATIONAL && t0 != TY_COMPLEX && t0 != TY_TIME && !repr_of(c, argv[0]).big) {
+        /* (with exception: false, nil) */
+        if (soft_convert_r && repr_of(c, id).kind == RK_BOXED) {
+          buf_puts(b, "({ (void)("); emit_boxed(c, argv[0], b); buf_puts(b, "); sp_box_nil(); })");
+          return 1;
+        }
+        if (soft_convert_r)
+          unsupported_feature(c, argv[0], "Kernel#Rational of a builtin's value with exception: false where the call is typed a Rational");
+        else {
+          buf_puts(b, "sp_poly_kernel_rational1("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+          return 1;
+        }
+      }
     }
     if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
       TyKind t0 = repr_as_ty(c, argv[0]);

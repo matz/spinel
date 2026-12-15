@@ -2479,6 +2479,11 @@ static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
     if (had) return r;
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
   }
+  /* (a builtin's value no conversion of the program's answered for:
+     desugar_kernel_conv_builtin_owned called any ahead of the call) */
+  if (SP_UNLIKELY(sp_poly_no_rational(v)))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational",
+                                         v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
   return sp_poly_kernel_rational_arg(v);
 }
 /* Unbox a boxed Complex (a real number becomes re+0i). Used to keep a Complex

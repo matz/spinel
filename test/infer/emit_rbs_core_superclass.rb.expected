@@ -1,0 +1,6 @@
+42
+KeyError
+StandardError
+Errno::ENOENT
+AppError
+NoMethodError

@@ -20,12 +20,15 @@ bound = Socket.new(Socket::AF_INET, Socket::SOCK_STREAM)
 bound.bind(Socket.sockaddr_in(0, "127.0.0.1"))
 p attempt { bound.accept }
 
-# (Linux's EOPNOTSUPP is ENOTSUP, whose class inspects as Errno::ENOTSUP)
+# (Linux's EOPNOTSUPP is ENOTSUP, whose class inspects as Errno::ENOTSUP; OpenBSD
+# raises Errno::EINVAL for accept on a datagram socket, and FreeBSD may too)
 datagram = Socket.new(Socket::AF_INET, Socket::SOCK_DGRAM)
+allowed = [Errno::EOPNOTSUPP, Errno::ENOTSUP]
+allowed << Errno::EINVAL if RUBY_PLATFORM =~ /openbsd|freebsd/
 begin
   datagram.accept
 rescue SystemCallError => e
-  p [e.is_a?(Errno::EOPNOTSUPP), e.message.sub(/\A.*?(?= - )/, "")]
+  p [allowed.any? { |c| e.is_a?(c) }, e.message.sub(/\A.*?(?= - )/, "")]
 end
 
 # a listening socket still accepts a pending connection and reads from it

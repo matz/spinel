@@ -1981,6 +1981,9 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
     fx_no_method_args(self, name, argc, argv, why);
   }
+  /* a method of Queue, called on self in a subclass of Thread::Queue */
+  if (fx_is_fx_object(self) && fx_class_by_id(self.cls_id)->qkind != 1 && fx_queue_delegate(self, name, argc, argv, blk, &out))
+    return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
   if (fx_kernel_block(f, name, argc, argv, blk, &out)) return out;
@@ -2101,16 +2104,22 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
   const FxMethod *m = f->method;
-  FxMethod *s = NULL;
-  int found = 0;
-  /* a class method, or a method of a module that the class extends: the
-     singleton path of the class */
-  if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self))
-    s = fx_find_ssuper(fx_class_value(f->self), m, &found);
+  /* a class value: the entries of its singleton class, which go on with
+     those of Class or Module */
+  FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
   const FxEntry *at = NULL;
-  if (!found) s = fx_find_super(fx_lookup_class(f->self), m, f->entry, f->gen, &at);
+  FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
   if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
-  const char *name = sp_sym_to_s(m->name);
+  /* an undef at the entry at: no method after it answers, a builtin one
+     neither */
+  if (at) {
+    const char *undef = sp_sym_to_s(m->orig ? m->orig : m->name);
+    fx_trace_missing("super#", undef, argc);
+    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", undef));
+  }
+  /* the builtin method of the name the method was written with, as the
+     search above: an alias goes on to its first name */
+  const char *name = sp_sym_to_s(m->orig ? m->orig : m->name);
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
@@ -2125,6 +2134,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     else if (fx_hashsub_of(f->self)) fx_hashsub_init(f->self, argc, argv, blk);
     else if (fx_strsub_of(f->self)) fx_strsub_init(f->self, argc, argv, blk);
     else if (fx_is_fx_object(f->self) && fx_record_of(fx_class_of(f->self))) fx_record_init(f->self, argc, argv);
+    else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv);
     return sp_box_nil();
   }
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
@@ -2133,6 +2143,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (fx_is_fx_object(f->self)) {
     /* a method of Enumerable, over the each of the object */
     if (fx_enum_core(f->self, name, argc, argv, blk, &out)) return out;
+    if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
     if (blk) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
@@ -4114,10 +4125,8 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (scope == L.object) return fx_const_scoped_peek(L.object, name, &v) ? "constant" : NULL;
     /* A::X looks in A and its ancestors, but not in Object, as CRuby's
        rb_const_defined_from; a builtin class also has its nested ones */
-    const FxClass *anc[128];
-    int na = fx_ancestors(scope, anc, 128);
-    for (int i = 0; i < na; i++)
-      if (anc[i] != L.object && fx_const_find(anc[i], name, 0)) return "constant";
+    for (const FxEntry *e = fx_anc_first(scope); e; e = fx_anc_next(e))
+      if (e->mod != L.object && fx_const_find(e->mod, name, 0)) return "constant";
     if ((scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) && fx_const_scoped_peek(scope, name, &v)) return "constant";
     return NULL;
   }
@@ -4143,9 +4152,12 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     while (mf && !mf->method) mf = mf->parent;
     const FxMethod *m = mf ? mf->method : NULL;
     if (!m) return NULL;
-    const FxEntry *at;
-    if (fx_find_super(fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
-    return fx_builtin_responds(f->self, sp_sym_to_s(m->name)) ? "super" : NULL;
+    const FxEntry *at = NULL;
+    FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
+    if (fx_find_super(sk ? fx_meta_of(sk) : fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
+    if (at) return NULL;   /* an undef */
+    /* the builtin method of the first name of an alias, as the super does */
+    return fx_builtin_responds(f->self, sp_sym_to_s(m->orig ? m->orig : m->name)) ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:

@@ -1,0 +1,18 @@
+#<IndexError: index -5 out of string>
+#<IndexError: index -4 out of string>
+"Xabc"
+"aXbc"
+"abXc"
+"abcX"
+"Xabc"
+"abcX"
+#<IndexError: index 4 out of string>
+#<IndexError: index -5 out of string>
+#<IndexError: index -4 out of string>
+#<IndexError: index -3 out of string>
+"X日本"
+"日X本"
+"日本X"
+"X日本"
+#<IndexError: index 3 out of string>
+#<IndexError: index 4 out of string>

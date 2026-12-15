@@ -66,6 +66,9 @@ typedef struct {
                                  (an alias of one); 0 for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); 0 for a method of its own name */
+  unsigned char single;       /* a class method of owner: its entry in the ancestors
+                                 is that of the singleton class of owner. An alias
+                                 keeps the answer of the method it copies. */
 } FxMethod;
 
 typedef struct {
@@ -124,19 +127,19 @@ typedef struct FxClass {
   FxMethodTable methods;          /* instance methods */
   FxMethodTable smethods;         /* singleton methods (class methods) */
   struct FxEntry *chain;          /* the first entry of the class: the ancestors
-                                       (fx_ancestors) and the method lookup */
+                                       (fx_anc_first) and the method lookup */
   struct FxEntry **uses;          /* a module: its entries in the lists of the
                                        classes and modules that have it, for an
                                        include or a prepend into it afterwards */
   int nuses, uses_cap;
-  struct FxClass **extends;       /* modules extended into the singleton */
-  int nextends, extends_cap;
   FxConst *consts;
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  int qkind;                        /* 0 not known yet, 1 no Queue among the ancestors, 2 a subclass of
+                                       Thread::Queue, 3 of Thread::SizedQueue (fx_queue_kind) */
   int anon;                         /* made by Class.new or Struct.new and not yet
                                        assigned to a constant: name is "#<Class:0x...>" */
   int record;                       /* a class that Struct.new or Data.define made:
@@ -769,17 +772,17 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_instance(const char *cls, const char *mn);
+static int fx_rs_class_own(const char *cls, const char *mn);
+static int fx_rs_private(const char *cls, const char *mn);
+static void fx_rs_private_names(sp_PolyArray *a, const char *cls);
 static int fx_rs_defined(const FxClass *k, const char *mn, int inherit);
 static void fx_rs_own_names(sp_PolyArray *a, const char *cls);
 static void fx_rs_singleton_names(sp_PolyArray *a, const char *cls);
 static void fx_names_push(sp_PolyArray *a, sp_sym s);   /* object.c */
-/* A function with an array for the ancestors of a class (128 pointers) is
-   not inline. clang puts such an array in the frame of each caller, with
-   no limit as gcc has one: the functions of a call of the program
-   (fx_eval, fx_call, fx_send_v) then take three times the stack for each
-   level of a recursion. */
-#define FX_ANC_FN SP_NOINLINE
-static int fx_ancestors(const FxClass *c, const FxClass **out, int cap);
+/* The ancestors of a class, one entry for each: the first one of c, and
+   the one after e (object.c). The count of the ancestors has no limit. */
+static const FxEntry *fx_anc_first(const FxClass *c);
+static const FxEntry *fx_anc_next(const FxEntry *e);
 static sp_RbVal fx_global_names(void);   /* global.c */
 
 /* global.c */
@@ -925,6 +928,12 @@ static int fx_marshal_responds(const char *name);
    the main program: it can run before that one. */
 enum { FX_RUN_REQUIRED, FX_RUN_MAIN, FX_RUN_API };
 static sp_RbVal fx_run_source_as(const FxSource *s, int main);
+
+/* fiber.c */
+static int fx_queue_kind(FxClass *k);
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv);
+static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
 
 /* hash.c */
 static sp_RbVal fx_hash_box(sp_PolyPolyHash *h);

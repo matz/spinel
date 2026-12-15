@@ -35,11 +35,61 @@ struct RbsState {
   int n_inline_pins;
   int inline_rbs_bad;
   int seed_bad;
+  int range_float_end;
+  unsigned char *range_end_reads;  /* by scope, built after inference */
 };
 
 static struct RbsState *rbs_state(Compiler *c) {
   if (!c->rbs) c->rbs = (struct RbsState *)sp_xcalloc(1, sizeof(*c->rbs));
   return c->rbs;
+}
+
+/* TY_RANGE describes Integer iteration. A Float end survives in Ruby,
+   even when inference cannot see the literal at a reader. Collect the
+   program-wide possibility and affected scopes together so signature
+   emission never has to rescan all calls for each method. */
+static struct RbsState *rbs_range_facts(Compiler *c) {
+  struct RbsState *rs = rbs_state(c);
+  if (rs->range_end_reads) return rs;
+  const NodeTable *nt = c->nt;
+  rs->range_end_reads = sp_xcalloc((size_t)c->nscopes, 1);
+  NT_FOREACH_KIND(nt, NK_RangeNode, id) {
+    int hi = nt_ref(nt, id, "right");
+    if (hi >= 0 && comp_ntype(c, id) == TY_RANGE && comp_ntype(c, hi) == TY_FLOAT) {
+      rs->range_float_end = 1;
+      break;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_str(nt, id, "name");
+    if (!name) continue;
+    int argc;
+    if (is_new_name(name) && comp_ntype(c, id) == TY_RANGE) {
+      const int *av = nt_call_args(nt, id, &argc);
+      if (argc >= 2) {
+        TyKind hi = comp_ntype(c, av[1]);
+        if (hi == TY_FLOAT || hi == TY_POLY) rs->range_float_end = 1;
+      }
+    }
+    /* A direct Float answer is already precise. minmax exposes the
+       endpoint in a pair, whereas last(n) and max(n) select elements. */
+    if (!is_range_end_value(name) && !is_minmax_pair(name)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    nt_call_args(nt, id, &argc);
+    if (argc || recv < 0 || comp_ntype(c, recv) != TY_RANGE || comp_ntype(c, id) == TY_FLOAT) continue;
+    const Scope *owner = comp_scope_of(c, id);
+    if (owner) rs->range_end_reads[owner->idx] = 1;
+  }
+  return rs;
+}
+
+int an_rbs_range_may_end_float(Compiler *c) {
+  return rbs_range_facts(c)->range_float_end;
+}
+
+int an_rbs_range_result_uncertain(Compiler *c, const Scope *s) {
+  const struct RbsState *rs = rbs_range_facts(c);
+  return rs->range_float_end && rs->range_end_reads[s->idx];
 }
 
 /* ---- --rbs advisory type seeds ----
@@ -52,20 +102,6 @@ static struct RbsState *rbs_state(Compiler *c) {
    when g_opt_rbs_seed is unset -- the normal compile path is unchanged. */
 
 static int seed_class_index(Compiler *c, const char *name);
-/* builtin_value_kind for a seed's `_`-joined name: a qualified builtin
-   (`Errno::ENOENT`, `JSON::ParserError`) arrives as `Errno_ENOENT`. */
-static TyKind seed_builtin_kind(const char *name) {
-  TyKind t = builtin_value_kind(name);
-  if (t != TY_UNKNOWN || !strchr(name, '_')) return t;
-  char q[256];
-  size_t j = 0;
-  for (const char *p = name; *p && j + 2 < sizeof q; p++) {
-    if (*p == '_') { q[j++] = ':'; q[j++] = ':'; }
-    else q[j++] = *p;
-  }
-  q[j] = '\0';
-  return builtin_value_kind(q);
-}
 
 /* Set by parse_seed_type when the token carried RBS's trailing `?`. An int or
    float pin keeps the unboxed kind and holds its nil beside the value (an
@@ -140,7 +176,7 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
     /* A builtin the program does not reopen names that kind as well
        (`Time`, `File`, `Errno::ENOENT`). */
     TyKind t = ci >= 0 && is_builtin_reopen(c->classes[ci].name) ? infer_builtin_self(c, ci)
-             : ci < 0 ? seed_builtin_kind(buf + 4) : TY_UNKNOWN;
+             : ci < 0 ? builtin_value_kind(buf + 4) : TY_UNKNOWN;
     /* The type names every value of its class, so a kind that holds only
        some of them pins nothing and the slot keeps its inferred type:
        TY_RANGE is the Integer Range (a Float or a String one is another
@@ -194,10 +230,10 @@ static int seed_obj_array_class(Compiler *c, const char *tok) {
 }
 
 /* Build ci's fully-qualified name as `Outer_Inner_Leaf` -- the module path
-   joined with `_`, matching the form spinel_rbs_extract emits for a seed
-   `class` line. The compiler's class table stores only the leaf name (e.g.
-   `Flash`) plus an enclosing_class link, so a qualified seed name needs this
-   to match. */
+   joined with `_`, matching a seed's `Outer::Inner::Leaf` with `_` put
+   between its segments (seed_class_index, past its Ruby path lookup). The
+   compiler's class table stores only the leaf name (e.g. `Flash`) plus an
+   enclosing_class link, so a qualified seed name needs this to match. */
 static void class_qualified_name(Compiler *c, int ci, char *out, size_t cap) {
   int chain[64];
   int n = 0;
@@ -601,12 +637,13 @@ static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, c
 
 /* A seed parameter field is `type`, applied to the next positional slot, or
    `name:type`, applied to the parameter of that name: a def orders its
-   keywords as it likes, so no position can stand for one. Splits the field;
+   keywords as it likes, so no position can stand for one. A `::` is a
+   type's path (`obj_A::Box`), not the name's colon. Splits the field;
    returns the type and leaves the name (or "") in name. */
 static const char *seed_field_split(const char *field, char *name, size_t n) {
   name[0] = '\0';
   const char *colon = field ? strchr(field, ':') : NULL;
-  if (!colon) return field;
+  if (!colon || colon[1] == ':') return field;
   size_t l = (size_t)(colon - field);
   if (l >= n) l = n - 1;
   memcpy(name, field, l); name[l] = '\0';
@@ -1498,8 +1535,8 @@ static void seed_warn_unknown_classes(Compiler *c, int ci, const char *sep,
     size_t len = e ? (size_t)(e - p) : strlen(p);
     char field[256];
     snprintf(field, sizeof field, "%.*s", (int)len, p);
-    const char *colon = strchr(field, ':');
-    seed_warn_unknown_class(c, ci, sep, meth, colon ? colon + 1 : field);
+    char name[256];
+    seed_warn_unknown_class(c, ci, sep, meth, seed_field_split(field, name, sizeof name));
     p = e ? e + 1 : NULL;
   }
 }
@@ -1757,6 +1794,10 @@ int replaced_ret_seed_gives_way(Compiler *c, int si) {
   return 1;
 }
 static int seed_contradicts(Compiler *c, TyKind slot, TyKind val, int ret) {
+  /* an IO slot is an sp_File *, which no conversion makes of an object
+     (Spinel refuses a subclass of IO, and a bundled class's value is not a
+     stream) */
+  if (!ret && slot == TY_IO && ty_is_object(val)) return 1;
   int fs = ret ? seed_ret_family(c, slot) : seed_repr_family(c, slot);
   int fv = ret ? seed_ret_family(c, val)  : seed_repr_family(c, val);
   if (!fs || !fv) return 0;
@@ -2196,6 +2237,24 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
   if (seed_contradicts(c, slot, val, is_ret)) return 0;
   if (repr_coerce_text_form(c, node, val, slot, CO_HOLD) == CF_REFUSE) return 0;
   return 1;
+}
+
+/* The initialize a `new` call reaches: Cls.new, self.new, or a bare new in a
+   class method, when the class defines no `new` of its own. */
+static int seed_new_initialize(Compiler *c, int id, const char *name) {
+  if (!sp_streq(name, "new")) return -1;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  int rc = -1;
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    rc = const_node_class_index(c, recv);
+    if (rc >= 0 && call_target(c, id, rc, name, CT_CMETHOD, NULL) >= 0) return -1;
+  }
+  else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    Scope *in = comp_scope_of(c, id);
+    if (in && in->is_cmethod && in->class_id >= 0) rc = in->class_id;
+  }
+  return rc >= 0 ? call_target(c, id, rc, "initialize", 0, NULL) : -1;
 }
 
 /* Resolve direct call targets for --strict-rbs: covers ConstantPathNode,
@@ -2742,6 +2801,10 @@ void check_seed_contradictions(Compiler *c) {
     }
     TyKind val = infer_type(c, v);
     if (slot == TY_STR_POLY_HASH && val == TY_STR_STR_HASH) continue;
+    /* a typed Array nothing else holds (`Array.new(2, 0.0)`) is stored as
+       the general Array it is converted into, as an inferred one is: the
+       copy is the only Array there is */
+    if (slot == TY_POLY_ARRAY && ty_is_prim_array(val) && is_fresh_array(c, v)) continue;
     if (!seed_contradicts(c, slot, val, 0)) continue;
     int ln  = (int)nt_int(nt, id, "node_line", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);
@@ -2923,6 +2986,8 @@ void check_seed_contradictions(Compiler *c) {
      argument, or a call whose target cannot be resolved statically leaves the
      mapping in doubt, and a false error breaks a working build. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    /* a respond_to? probe (`recv.m(recv)`) is analysis-only and never emitted */
+    if (nt_int(nt, id, "rt_probe", 0)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */
@@ -2934,9 +2999,14 @@ void check_seed_contradictions(Compiler *c) {
        arm is ever taken rather than refusing the build at synthetic line 0. */
     if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
     int mi = seed_call_target(c, id, name);
+    /* (a `Cls.new` reaches its initialize, judged for an IO slot only) */
+    int io_only = 0;
+    if (mi < 0) { mi = seed_new_initialize(c, id, name); io_only = 1; }
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
     if (m->rest_idx >= 0 || m->kwrest_idx >= 0) continue;
+    int io_class_call = !io_only && !m->is_cmethod && nt_ref(nt, id, "receiver") >= 0 &&
+                        nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver")));
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (!argv || argc > m->nparams) continue;
     /* each parameter against the argument the call's layout hands it */
@@ -2958,6 +3028,10 @@ void check_seed_contradictions(Compiler *c) {
       TyKind slot = (lv->rbs_type != TY_UNKNOWN) ? lv->rbs_type : lv->type;
       TyKind val = infer_type(c, a);
       if (slot == TY_POLY) continue;   /* `untyped` accepts anything */
+      if (io_only && !(slot == TY_IO && ty_is_object(val))) continue;
+      /* (`K.put` falls back to the instance method K#put, which the call
+         never reaches: an object in its IO slot is not this call's) */
+      if (io_class_call && slot == TY_IO && ty_is_object(val)) continue;
       /* a boxed argument read from a parameter the seed leaves untyped: the
          values its call sites hand it, followed back while they are
          parameters too. When every one is of a type the seed contradicts,
@@ -3012,7 +3086,7 @@ void check_seed_contradictions(Compiler *c) {
                 "  An annotation is trusted, so the emitted code would reinterpret the value "
                 "rather than convert it.\n"
                 "  Fix the annotation or the call.\n",
-                file, ln, m->pnames[i], name,
+                file, ln, m->pnames[i], io_only && m->name ? m->name : name,
                 seed_ty_name_into(c, slot, _sn1, sizeof _sn1), by,
                 seed_ty_name_into(c, val, _sn2, sizeof _sn2));
       else
@@ -3149,6 +3223,7 @@ void analyze_rbs_reset(Compiler *c) {
     free(rs->inline_pins[i].params);
   }
   free(rs->inline_pins);
+  free(rs->range_end_reads);
   free(rs);
   c->rbs = NULL;
 }

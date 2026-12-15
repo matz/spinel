@@ -1,0 +1,11 @@
+Hash
+0
+{verify_mode: 0, verify_hostname: true}
+0
+{verify_mode: 1, verify_hostname: true}
+1
+{verify_mode: 1, verify_hostname: true}
+{verify_mode: 0, verify_hostname: false, min_version: :TLS1_2}
+[:verify_mode, :verify_hostname, :min_version, :max_version]
+{verify_mode: 1, verify_hostname: true}
+{verify_mode: 0}

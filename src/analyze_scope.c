@@ -1335,6 +1335,25 @@ static const char *dm_registerable_name(const NodeTable *nt, int id) {
   return dm_defined_name(nt, id);
 }
 
+/* A visibility word as a statement of a class_eval block, which it is in a
+   class body: bare (`private`, the methods after it), around a def
+   (`private def m`) or naming methods by literal (`private :m`). It
+   declares, as the defs do. */
+static int ce_visibility_stmt(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || visibility_of_name(nm) <= BVIS_MODULE_FUNCTION) return 0;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  for (int i = 0; i < an; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (ak == NK_DefNode ? an != 1 || nt_ref(nt, av[i], "receiver") >= 0
+                         : ak != NK_SymbolNode && ak != NK_StringNode)
+      return 0;
+  }
+  return 1;
+}
+
 /* `Klass.class_eval { ... }` / `Klass.module_eval { ... }` (and the bare/`self.`
    forms inside a class body) where the target is a known class and the block body
    is purely method definitions (`def` or a registerable `define_method`). Returns
@@ -1386,6 +1405,7 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
     NodeKind sk = nt_kind(nt, stmts[k]);
     if (sk == NK_DefNode) continue;
     if (dm_registerable_name(nt, stmts[k])) continue;
+    if (ce_visibility_stmt(c, stmts[k])) continue;
     /* (a block on the body's own class, in that body, runs its other
        statements as the body's own: codegen emits them where the call
        stands, #10785) */
@@ -15529,6 +15549,15 @@ static int pivs_local_push_ok(Compiler *c, int u, char *set, int depth) {
     }
     if (!pivs_value(c, av[1], set, depth + 1)) return 0;
   }
+  /* Builtin removals shrink the container and skip adding elements. */
+  else if ((sp_streq(un, "delete") || sp_streq(un, "delete_at") || sp_streq(un, "pop") || sp_streq(un, "shift")) &&
+           nt_ref(nt, u, "block") < 0) {
+    if (cplan_builtin_call(c, u)) return 1;
+    MtabMark mk = mtab_push(c, u);
+    int builtin = cplan_core_method(c, u, CORE_HASH, un) < 0 && cplan_core_method(c, u, CORE_ARRAY, un) < 0;
+    mtab_pop(c, mk);
+    return builtin;
+  }
   /* (a Hash's other stores: `store`, `update`, a default) */
   else if (array_mutator_name(un) || sp_streq(un, "store") || sp_streq(un, "update") ||
            sp_streq(un, "default=") || sp_streq(un, "default_proc=") ||
@@ -16046,6 +16075,11 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
            sp_streq(un, "max")) && ac == 0) || ((sp_streq(un, "fetch") || sp_streq(un, "at")) && ac == 1))
         return (sp_streq(un, "fetch") && nt_ref(nt, v, "block") >= 0)
                  ? 0 : pivs_elems(c, r, set, depth + 1);
+      if ((sp_streq(un, "delete") || sp_streq(un, "delete_at")) && ac == 1 &&
+          !(sp_streq(un, "delete") && nt_ref(nt, v, "block") >= 0) &&
+          (cplan_builtin_call(c, v) ||
+           (cplan_core_method(c, v, CORE_HASH, un) < 0 && cplan_core_method(c, v, CORE_ARRAY, un) < 0)))
+        return pivs_elems(c, r, set, depth + 1);
       /* fetch with a default: an element, or the default itself */
       if (sp_streq(un, "fetch") && ac == 2 && nt_ref(nt, v, "block") < 0) {
         const int *fa = nt_arr(nt, a, "arguments", &ac);
@@ -16717,8 +16751,10 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
         int any = 0;
         for (int k = 0; k < c->nclasses; k++) {
           int hit;
-          if (self_recv) hit = k == scid;
-          else if (ty_is_object(rt)) hit = k == ty_object_class(rt);
+          /* an instance of the class or of a class under it: an inherited
+             method's write reaches the fields a subclass declares */
+          if (self_recv) hit = k == scid || (jside == IVS_INST && ivar_name_sub_reach(c, k, scid));
+          else if (ty_is_object(rt)) hit = k == ty_object_class(rt) || ivar_name_sub_reach(c, k, ty_object_class(rt));
           else if (rt == TY_EXCEPTION) hit = !exc_class_defines(c, id, "instance_variable_set") && class_is_exc_subclass(c, k);
           else if (rt == TY_POLY) hit = poly_ivar_set_class(c, k) && poly_ivar_set_reaches(c, id, k);
           else hit = 0;
@@ -17043,7 +17079,8 @@ int infer_ivar_types(Compiler *c) {
       NodeKind k = nt_kind(nt, id);
       int keep = (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode ||
                   k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode);
+                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+                  nt_is_super_kind(k));
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
@@ -17283,6 +17320,42 @@ int infer_ivar_types(Compiler *c) {
           if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); changed = 1; }
         }
       }
+    }
+    else if (nt_is_super_kind(ty_k)) {
+      Scope *ss = comp_scope_of(c, id);
+      if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) continue;
+      const Scope *st = comp_super_site(c, ss);
+      const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+      if (!un || !sp_streq(un, "instance_variable_set")) continue;
+      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) continue;
+      if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
+      TyKind vt = TY_POLY;
+      if (ty_k == NK_SuperNode) {
+        int sargs = nt_ref(nt, id, "arguments"), san = 0;
+        const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
+        if (san == 2 && sav) vt = infer_type(c, sav[1]);
+      }
+      else if (ss->nparams >= 2 && ss->pnames[1]) {
+        LocalVar *lv = scope_local(ss, ss->pnames[1]);
+        if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
+      }
+      if (vt == TY_UNKNOWN) vt = TY_POLY;
+      int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
+                    ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
+        ClassInfo *ck = &c->classes[k];
+        for (int iv = 0; iv < ck->nivars; iv++) {
+          const char *fn = ck->ivars[iv];
+          if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+          if (vt == TY_NIL) nil_write_note(&nilw, k, fn);
+          else if (!class_ivar_pinned(ck, fn)) {
+            TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+            if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
+          }
+        }
+      }
+      continue;
     }
     else if (ty_k == NK_CallNode) {
       if (sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) {
@@ -17868,6 +17941,9 @@ static void bc_check(Bc *b, int id, int in_defined) {
     if (ln) nt_node_set_int(wnt, id, "node_line", ln);
     if (fl) nt_node_set_int(wnt, id, "node_file", fl);
     nt_node_set_ref(wnt, id, "body", st);
+    /* (what it was, for a Class.new whose superclass it is: the call
+       never runs, desugar_class_new_blocks) */
+    nt_node_set_int(wnt, id, "const_miss_raise", 1);
     return;
   }
   /* the program's own definitions of the name, for the message */

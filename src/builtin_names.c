@@ -1277,6 +1277,9 @@ ClassSuperArm class_super_arm(const char *n) {
   static const struct { const char *name; ClassSuperArm arm; } tbl[] = {
     { "subclasses", CSA_SUBCLASSES }, { "superclass", CSA_SUPERCLASS },
     { "ancestors", CSA_ANCESTORS }, { "include?", CSA_INCLUDE_P },
+    { "instance_variable_get", CSA_IVAR_GET },
+    { "instance_variable_set", CSA_IVAR_SET },
+    { "instance_variable_defined?", CSA_IVAR_DEFINED_P },
   };
   if (!n) return CSA_NONE;
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -2068,6 +2071,10 @@ int is_string_position_mutator(const char *n) {
 
 int is_range_end_reader(const char *n) {
   return sp_streq(n, "end") || sp_streq(n, "last");
+}
+
+int is_range_end_value(const char *n) {
+  return is_range_end_reader(n) || sp_streq(n, "max");
 }
 
 int is_match_family(const char *n) {
@@ -5142,6 +5149,9 @@ int is_hook_protocol_name(const char *n) {
 /* $!: the exception being handled, nil outside a rescue. */
 int is_errinfo_gvar_name(const char *n) { return n && sp_streq(n, "$!"); }
 
+int is_noarg_display_name(const char *n) {
+  return n && (sp_streq(n, "to_s") || sp_streq(n, "inspect"));
+}
 int is_port_gvar_name(const char *n) {
   return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr") || sp_streq(n, "$>"));
 }

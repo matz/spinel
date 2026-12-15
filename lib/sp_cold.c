@@ -2171,6 +2171,11 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
     setproctitle("-%.*s", (int)(lim - 13), t);
   }
 #endif
+#ifdef __OpenBSD__
+  /* ps there reads the kernel's copy too, not this memory: setproctitle(3) shows "<program>: <title>", as it
+     does for CRuby, which passes the whole String to it (libc cuts a title at its own buffer) */
+  if (sp_title_len) setproctitle("%.*s", (int)h->len, t);
+#endif
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
 const char *sp_process_argv0(void) { return sp_env_str(sp_title_argv0); }
@@ -5407,6 +5412,7 @@ void sp_Enumerator_scan(void *p) {
   sp_Enumerator *e = (sp_Enumerator *)p;
   if (e->items) sp_gc_mark(e->items);
   if (e->fib) sp_gc_mark(e->fib);
+  if (e->re_home) sp_gc_mark(e->re_home);
   if (e->gen_cap) sp_gc_mark(e->gen_cap);
   if (e->peeked) sp_mark_rbval(e->peek_val);
   if (e->is_bsearch) sp_mark_rbval(e->bsearch_result);
@@ -5513,6 +5519,16 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   if (!e || !e->gen) return NULL;
   SP_GC_ROOT(e);
   sp_Fiber *f = sp_Fiber_new(e->gen);
+  /* its block reads and writes the `$~` of the frame it was made in, not a
+     fiber's own: the registers of the fiber the Enumerator was made in,
+     whichever fiber of that thread runs #next. Another thread's #next runs
+     it in the registers of the fiber that resumes it: that thread's slot
+     and the maker's would be one, which two workers switch at once. */
+  f->re_shared = 2;
+  if (e->re_home && e->re_thread == sp_thread_cur_id()) {
+    sp_gc_wb(f);
+    f->re_owner = e->re_home;
+  }
   if (e->gen_cap) {
     sp_gc_wb(f);
     f->user_data = e->gen_cap;
@@ -5866,6 +5882,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size) {SP_GC_ROOT_RBVAL(size);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = NULL; e->cursor = 0; e->gen = gen; e->gen_cap = cap; e->fib = NULL; e->peeked = FALSE; e->size = size; e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = sp_box_nil(); e->meth = SPL("each");
+  e->re_home = sp_fiber_re_home();
+  e->re_thread = sp_thread_cur_id();
   return e;
 }
 /* Blockless Dir.foreach and Dir.each_child: each run reads its own entries,
@@ -7168,13 +7186,18 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
   {
     unsigned char m = ((const unsigned char *)s)[-1];
     if (m == 0xfe || m == 0xfd) {
-      sp_str_hash_word_store(((sp_str_hdr *)(s - 1)) - 1, 0);  /* invalidate cached key hash */
-      if (m == 0xfd) sp_str_fd_gen_bump(((sp_str_hdr *)(s - 1)) - 1);
-      (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_ASCII7;  /* and the 7-bit answer */
-      /* and the character count: an invalid byte changes it, and the
-         count is what tells valid UTF-8 (sp_str_check_valid) */
-      sp_str_lcache_drop(s);
+      sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
       ((char *)s)[i] = (char)(v & 0xff);
+      sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
+      /* clear the 7-bit answer and invalidate cached char count/validity
+         (an invalid byte changes both) */
+      if (m == 0xfd) {
+        sp_str_fd_publish_flags(h, 0);
+      } else {
+        sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
+        sp_str_fe_mut_bump();
+      }
+      sp_str_lcache_drop_only(s);
       return s;
     }
   }
@@ -7376,10 +7399,13 @@ sp_bool sp_range_cover_f(sp_Range *r, sp_float x){
 sp_Range sp_range_new_fend(sp_int f, sp_float e, sp_int x) {
   sp_Range r = sp_range_new(f, 0, 0);
   r.fend = e; r.fe = x ? 2 : 1;
+  if (e == HUGE_VAL) { r.last = SP_RANGE_NO_END; r.noend = 1; return r; }
   sp_float fl = floor(e);
   if (e != e) sp_raise_cls("ArgumentError", "bad value for range");   /* NaN compares with nothing */
-  if (fl >= 9.2e18) { r.last = INTPTR_MAX; return r; }  /* past sp_int: no end to walk to */
-  if (fl <= -9.2e18) { r.last = f - 1; return r; }
+  const sp_float lo_lim = (sp_float)INTPTR_MIN;          /* exact -2^(W-1) */
+  const sp_float hi_lim = -lo_lim;                       /* exact +2^(W-1) */
+  if (fl >= hi_lim) { r.last = INTPTR_MAX; return r; }   /* past sp_int: no end to walk to */
+  if (fl < lo_lim) { r.last = f; r.excl = 1; return r; }
   r.last = (sp_int)fl;
   if (x && fl == e) r.excl = 1;                         /* 1...3.0 stops before 3 */
   return r;
@@ -7403,7 +7429,11 @@ const char *sp_range_inspect(sp_Range r) {
   return sp_range_str(r);
 }
 const char *sp_range_str(sp_Range r) {
-  if (r.fe) return sp_sprintf("%lld%s%s", (long long)r.first, r.fe == 2 ? "..." : "..", sp_float_to_s(r.fend));
+  if (r.fe) {
+    const char *dots = r.fe == 2 ? "..." : "..";
+    return r.nobeg ? sp_sprintf("%s%s", dots, sp_float_to_s(r.fend))
+                   : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
+  }
   const char *dots = r.excl ? "..." : "..";
   if (r.nobeg && r.noend) return dots;
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);
@@ -9770,15 +9800,9 @@ static inline int sp_bytes_non_ascii(const char *p, size_t n) {
   return 0;
 }
 
-static inline uint64_t sp_bytes_fnv1a(const char *m, size_t mlen, int m_bin, int *saw_high) {
-  uint64_t hk = 14695981039346656037ULL;
-  int hi = 0;
-  for (size_t i = 0; i < mlen; i++) {
-    unsigned char c = (unsigned char)m[i];
-    hi |= (c >= 0x80);
-    hk ^= c;
-    hk *= 1099511628211ULL;
-  }
+static inline uint64_t sp_bytes_str_hash(const char *m, size_t mlen, int m_bin, int *saw_high) {
+  int hi;
+  uint64_t hk = sp_str_hash_n(m, mlen, &hi);
   if (hi && m_bin) hk ^= 0x9e3779b97f4a7c15ULL;
   if (!hk) hk = 1;
   *saw_high = hi;
@@ -9790,7 +9814,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
   sp_strelem res = h->default_v;
   if (h->len > 0 && h->keys) {
     int hi = 0;
-    uint64_t hk = sp_bytes_fnv1a(m, mlen, m_bin, &hi);
+    uint64_t hk = sp_bytes_str_hash(m, mlen, m_bin, &hi);
     sp_int idx = (sp_int)(hk & (uint64_t)h->mask);
     while (h->keys[idx]) {
       const char *sk = h->keys[idx];

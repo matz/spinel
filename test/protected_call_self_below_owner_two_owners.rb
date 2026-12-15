@@ -1,10 +1,7 @@
-# A compound write (`||=`, `&&=`, `+=`) from a superclass's method on a
-# protected accessor is open to a subclass's self only where both halves are
-# protected in the same class. With the reader and the writer protected in
-# two classes, or one half public, the write raises NoMethodError, as it
-# does where CRuby raises, and the receiver is unchanged. The rows below
-# print the error's class, not its text: CRuby names the writer, and the
-# compiled program the reader.
+# A superclass method may run on a self that can call only the reader.
+# Exercise the error class and receiver state for conditional and arithmetic
+# writes. conditional_write_protected_owners.rb also checks which half of
+# a conditional assignment fails and when the RHS runs.
 class Base
   def or_w(o) = (o.slot ||= 7)
   def and_w(o) = (o.slot &&= 7)

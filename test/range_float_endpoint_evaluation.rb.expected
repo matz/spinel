@@ -1,0 +1,36 @@
+lower
+upper
+2.5
+lower
+upper
+2.5
+lower
+stop
+2.5
+2.5
+2.5
+2.5
+1
+"1..2.5"
+2.5
+2.5
+nil
+"..2.5"
+2.5
+2.5
+2.5
+2.5
+"can't iterate from NilClass"
+"can't iterate from NilClass"
+"can't iterate from NilClass"
+true
+true
+:ok
+NaN
+NaN
+"..NaN"
+false
+false
+"bad value for range"
+FrozenError
+FrozenError

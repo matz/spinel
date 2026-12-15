@@ -75,6 +75,10 @@ typedef struct sp_Exception_s {
                                  keeps it (packages/backtrace_locations);
                                  valid when has_bt_locs */
   sp_bool has_bt_locs;
+  void *bt_frames;            /* a debug build's rescued exception: the return
+                                 addresses of its raise (an sp_IntArray), which
+                                 its backtrace is made of when it is first
+                                 read (sp_exc_backtrace); NULL otherwise */
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class
@@ -176,7 +180,9 @@ const char *sp_exc_msg_counted(const char *m, size_t n);   /* lib/sp_exc.c */
 const char *sp_exc_msg_counted_frozen(const char *m, size_t n);   /* the same, for a frozen String */
 const char *sp_exc_msg_plain(const char *m);   /* a frozen counted message as frozen text */
 const char *sp_exc_cat(int n, ...);   /* parts joined by byte length, NULs kept */
-const char *sp_exc_full_text(volatile sp_Exception *e, const char *msg);       /* "Class: msg" */
+const char *sp_exc_full_text(volatile sp_Exception *e, const char *msg);       /* the report, no call site, default options */
+const char *sp_exc_full_render(volatile sp_Exception *e, const char *msg,
+                               const struct sp_raise_site_s *site, int highlight, int bottom);
 const char *sp_exc_detailed_text(volatile sp_Exception *e, const char *msg);   /* "msg (Class)" */
 const char *sp_exc_detailed_highlight(volatile sp_Exception *e, const char *msg);
 /* m is a Spinel String here (the generated code gives only those), so its header's

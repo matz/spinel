@@ -2811,21 +2811,15 @@ static int infer_endpoint_is_infinite(Compiler *c, int ep) {
    caller wrote, which the sp_int fields cannot hold (#3896). */
 int range_lit_float_end(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  int rnode = recv;
-  for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
-    int pb = nt_ref(nt, rnode, "body");
-    int pn = 0; const int *ps = pb >= 0 ? nt_arr(nt, pb, "body", &pn) : NULL;
-    rnode = (pn == 1 && ps) ? ps[0] : -1;
-  }
-  /* a local holding only such a literal reads the same (sole assignment) */
-  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
-    int sl = local_sole_range_node(c, rnode);
-    if (sl >= 0) rnode = sl;
-  }
-  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return -1;
+  int rnode = range_lit_node(c, recv);
+  if (rnode < 0) return -1;
   int lo = nt_ref(nt, rnode, "left"), hi = nt_ref(nt, rnode, "right");
   if (lo < 0 || hi < 0) return -1;
-  if (infer_type(c, lo) != TY_INT) return -1;
+  /* A boxed begin (including a promoted Integer) is checked when
+     constructing the Range. A successful construction keeps the Float
+     end just as it does with an unboxed Integer begin. */
+  TyKind lt = infer_type(c, lo);
+  if (lt != TY_INT && lt != TY_POLY) return -1;
   if (infer_type(c, hi) != TY_FLOAT || infer_endpoint_is_infinite(c, hi)) return -1;
   return hi;
 }
@@ -2835,22 +2829,14 @@ int range_lit_float_end(Compiler *c, int recv) {
    the receiver or held by a local whose only assignment it is. */
 static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
-  int rnode = recv;
-  for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
-    int pb = nt_ref(nt, rnode, "body");
-    int pn = 0; const int *ps = pb >= 0 ? nt_arr(nt, pb, "body", &pn) : NULL;
-    rnode = (pn == 1 && ps) ? ps[0] : -1;
-  }
-  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
-    int sl = local_sole_range_node(c, rnode);
-    if (sl >= 0) rnode = sl;
-  }
-  if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode && nt_ref(nt, rnode, "left") >= 0 &&
-      inf && infer_end_is_float_inf(c, nt_ref(nt, rnode, "right")) &&
-      infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT)
-    return 1;
-  return rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode &&
-         nt_ref(nt, rnode, "left") >= 0 && nt_ref(nt, rnode, "right") < 0;
+  int rnode = range_lit_node(c, recv);
+  if (rnode < 0 || nt_ref(nt, rnode, "left") < 0) return 0;
+  int hi = nt_ref(nt, rnode, "right");
+  return hi < 0 || (inf && infer_end_is_float_inf(c, hi) && infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT);
+}
+int range_lit_beginless(Compiler *c, int recv) {
+  int node = range_lit_node(c, recv);
+  return node >= 0 && nt_ref(c->nt, node, "left") < 0 && nt_ref(c->nt, node, "right") >= 0;
 }
 int range_lit_endless(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 0); }
 /* the same for Range#each, which walks an Integer begin up to Float::INFINITY
@@ -3638,15 +3624,13 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
    Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
    chain held in a local, has its own emitter.) */
 static int an_to_a_result_returned(Compiler *c, int id) {
-  int sc = id < c->nt->count ? c->nscope[id] : -1, leaves[64], recv = nt_ref(c->nt, id, "receiver");
+  int sc = id < c->nt->count ? c->nscope[id] : -1, recv = nt_ref(c->nt, id, "receiver");
   if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
   if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
   const char *rn = nt_str(c->nt, recv, "name");
   LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
   if (!lv || !lv->is_param) return 0;
-  int n = method_value_leaves_or_nil(c, sc, leaves, 64);
-  for (int i = 0; i < n; i++) if (leaves[i] == id) return 1;
-  return 0;
+  return method_returns_node(c, sc, id);
 }
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
@@ -4158,8 +4142,8 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int noraise) {
   static const char *const names[] = { "to_int", "to_i" };
   TyKind at = infer_type(c, arg);
   /* promote mode reads a String too wide for sp_int as a Bignum
-     (sp_str_to_i_promote) */
-  if (g_promote_mode && at == TY_STRING) return TY_POLY;
+     (sp_str_to_i_promote), a String a box holds too */
+  if (g_promote_mode && (at == TY_STRING || at == TY_POLY)) return TY_POLY;
   if (!ty_is_object(at)) return TY_INT;
   for (int k = 0; k < 2; k++) {
     int mi = cplan_implied_target(c, id, arg, ty_object_class(at), names[k], 0, NULL);
@@ -6590,8 +6574,13 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
           nt_kind(nt, argv[1]) != NK_NilNode) { *out = TY_POLY; return 1; }
       *out = TY_FLOAT; return 1;
     }
-    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt"))
-      { *out = (argc == 1 && infer_type(c, argv[0]) == TY_BIGINT) ? TY_BIGINT : TY_INT; return 1; }
+    /* (under --int-overflow=promote a boxed argument may be a Bignum, whose
+       root may be one too: the answer is boxed, sp_poly_isqrt_v) */
+    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt")) {
+      TyKind at = argc == 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
+      *out = at == TY_BIGINT ? TY_BIGINT : g_promote_mode && at == TY_POLY ? TY_POLY : TY_INT;
+      return 1;
+    }
     /* Math.sqrt of a Complex is a Complex (rb_math_sqrt); a boxed argument
        that may hold one, in a program that makes one, gives a boxed result */
     if (bcore == CORE_MATH && sp_streq(name, "sqrt") && argc == 1) {
@@ -6836,7 +6825,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
       if (a0 == TY_FLOAT || a0 == TY_FLOAT_RANGE) { *out = TY_FLOAT; return 1; }   /* rand(Float range) -> Float (#2521) */
       if (a0 == TY_BIGINT) { *out = TY_BIGINT; return 1; }   /* rand(Bignum bound) -> Bigint (#3058) */
       /* a boxed argument draws by its run-time kind (sp_rand_poly) */
-      if (a0 == TY_POLY) { *out = TY_POLY; return 1; }
+      /* (an argument not inferred yet may be one: a poly dispatch arm reads it out of an Array of arguments) */
+      if (a0 == TY_POLY || a0 == TY_UNKNOWN) { *out = TY_POLY; return 1; }
       /* rand(Float range) -> Float (#2521), either bound a Float */
       if (rand_lit_range_float(c, argv[0])) { *out = TY_FLOAT; return 1; }
       { *out = TY_INT; return 1; }
@@ -7049,12 +7039,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     }
     /* String-endpoint range accessors read/return strings, not ints (#2467) */
     {
-      int rn = nt_paren_single(nt, recv);
-      if (rn >= 0 && nt_type(nt, rn) && nt_kind(nt, rn) != NK_RangeNode) {
-        int sl = local_sole_range_node(c, rn);
-        if (sl >= 0) rn = sl;
-      }
-      if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+      int rn = range_lit_node(c, recv);
+      if (rn >= 0) {
         int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
         if (lo >= 0 && hi >= 0 &&
             infer_type(c, lo) == TY_STRING && infer_type(c, hi) == TY_STRING) {
@@ -7069,20 +7055,22 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     }
     if (is_to_array_alias(name)) { *out = TY_INT_ARRAY; return 1; }  /* (#2414) */
     if (sp_streq(name, "minmax")) { *out = TY_POLY_ARRAY; return 1; }   /* [nil, nil] when empty (#2412) */
-    /* `x..Float::INFINITY`: the int range records only "unbounded", but the
-       literal says what the bound was, so #end answers the Float (#3670) */
-    if (sp_streq(name, "end") && argc == 0) {
-      int _ri = nt_paren_single(nt, recv);
-      if (_ri >= 0 && nt_kind(nt, _ri) == NK_RangeNode &&
-          infer_endpoint_is_infinite(c, nt_ref(nt, _ri, "right")) &&
-          nt_ref(nt, _ri, "right") >= 0)
-        { *out = TY_FLOAT; return 1; }
+    /* An explicit infinity and an absent bound both permit an unbounded
+       walk. Only the absent bound answers nil to #end (#3670, #2413). */
+    if (argc == 0 && is_range_end_value(name)) {
+      if (sp_streq(name, "end")) {
+        int rn = nt_paren_single(nt, recv);
+        if (nt_kind(nt, rn) == NK_RangeNode) {
+          int hi = nt_ref(nt, rn, "right");
+          if (hi < 0 || nt_kind(nt, hi) == NK_NilNode) { *out = TY_POLY; return 1; }
+          if (infer_endpoint_is_infinite(c, hi)) { *out = TY_FLOAT; return 1; }
+        }
+      }
+      /* Widen the result of a scalar reader while retaining the Integer
+         walk for counted readers and iteration. */
+      if (nt_ref(nt, id, "block") < 0 && range_may_end_float(c, recv))
+        { *out = TY_POLY; return 1; }
     }
-    /* an ENDLESS literal range: #end is nil (#2413), its end left out or
-       written as nil (`(0..nil)`) */
-    if (sp_streq(name, "end") && argc == 0 && ({ int _rn = nt_paren_single(nt, recv);
-        int _e = _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode ? nt_ref(nt, _rn, "right") : -2;
-        _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode && (_e < 0 || nt_kind(nt, _e) == NK_NilNode); })) { *out = TY_POLY; return 1; }
     /* step { } in value position returns the receiver range (#2415) */
     if (sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_RANGE; return 1; }
     if (sp_streq(name, "include?") || sp_streq(name, "member?") ||
@@ -7339,6 +7327,8 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     /* promote mode: a String#to_i, #hex or #oct past sp_int is a Bignum
        (sp_str_to_i_promote). It reads the mode, so it sits ahead of the rows. */
     if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
+    /* ...and so is #to_r past sp_int a big Rational (sp_str_to_r_v) */
+    if (g_promote_mode && sp_streq(name, "to_r") && argc == 0) { *out = TY_POLY; return 1; }
     /* builtin-op rows (builtin_ops.c): the calls typed by name, arity, block
        form and, for the rows that guard it, the argument's kind (casecmp's
        and lines' separator) */
@@ -7362,6 +7352,8 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
          emitter takes the same shape test, so both agree. */
       if (ty_is_object(at0) && class_has_to_str_shape(c, id, argv[0], ty_object_class(at0)))
         { *out = TY_POLY; return 1; }
+      /* a String subclass instance is compared as the String it is */
+      if (ty_is_object(at0) && comp_ary_is_str(c, ty_object_class(at0))) { *out = TY_POLY; return 1; }
       { *out = TY_NIL; return 1; }
     }
     if (sp_streq(name, "unpack1") && (argc == 1 || argc == 2)) { *out = an_unpack1_lit_type(nt, argv[0]); return 1; }
@@ -7906,15 +7898,12 @@ static ANameHash g_sga_any_asked;
 static signed char *g_sga_any_ans; static int g_sga_any_ans_cap;
 static const Compiler *g_sga_c; static const NodeTable *g_sga_nt;   /* the asked names are its strings */
 static unsigned g_sga_gen, g_sga_shape;
-static long g_sga_n = -1; static int g_sga_socket = -1;
+static int g_sga_nclasses = -1, g_sga_feats = -1;
 static void sga_index(Compiler *c) {
-  /* the lists only grow: their total length says whether one did */
-  long n = c->nclasses;
-  for (int k = 0; k < c->nclasses; k++)
-    n += c->classes[k].nsg_readers + c->classes[k].nsg_writers + c->classes[k].naliases;
-  int sock = sp_feature_required("socket");
-  if (g_sga_c == c && g_sga_nt == c->nt && g_sga_gen == comp_table_gen && g_sga_n == n &&
-      g_sga_shape == comp_class_shape_gen() && g_sga_socket == sock) return;
+  int nfeats = sp_features_required_count();
+  if (g_sga_c == c && g_sga_nt == c->nt && g_sga_gen == comp_table_gen &&
+      g_sga_nclasses == c->nclasses && g_sga_shape == comp_class_shape_gen() &&
+      g_sga_feats == nfeats) return;
   anh_free(&g_sga_names); memset(&g_sga_names, 0, sizeof g_sga_names);
   anh_free(&g_sga_aliases); memset(&g_sga_aliases, 0, sizeof g_sga_aliases);
   anh_free(&g_sga_asked); memset(&g_sga_asked, 0, sizeof g_sga_asked);
@@ -7925,8 +7914,8 @@ static void sga_index(Compiler *c) {
     for (int j = 0; j < ci->nsg_writers; j++) if (!anh_has(&g_sga_names, ci->sg_writers[j])) anh_add(&g_sga_names, ci->sg_writers[j]);
     for (int j = 0; j < ci->naliases; j++) if (!anh_has(&g_sga_aliases, ci->alias_new[j])) anh_add(&g_sga_aliases, ci->alias_new[j]);
   }
-  g_sga_c = c; g_sga_nt = c->nt; g_sga_gen = comp_table_gen; g_sga_n = n;
-  g_sga_shape = comp_class_shape_gen(); g_sga_socket = sock;
+  g_sga_c = c; g_sga_nt = c->nt; g_sga_gen = comp_table_gen; g_sga_nclasses = c->nclasses;
+  g_sga_shape = comp_class_shape_gen(); g_sga_feats = nfeats;
 }
 /* May some class have a `class << self` accessor `name` (`x`, or `x=`)?
    0 when no class holds the name, nor an alias that may stand for one. */
@@ -8288,7 +8277,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
       int ci = class_recv_static_ci(c, recv);
-      if (ci < 0 || call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0)
+      if ((ci < 0 || call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0) &&
+          !root_reopen_defines(c, id, name) && !cplan_kernel_def(c, name))
         { *out = TY_POLY; return 1; }
     }
   }
@@ -10639,6 +10629,12 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
+  /* a poly receiver's walk of the iterator a forwarded `&blk` drives hands back the boxed receiver as the literal block's does */
+  if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY && nt_ref(nt, id, "block") >= 0 &&
+      nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&
+      (sp_streq(name, "each_index") || sp_streq(name, "each_pair") || sp_streq(name, "each_key") ||
+       sp_streq(name, "each_value")))
+    { *out = TY_POLY; return 1; }
   /* A block each-family call returns its receiver (each, each_value/each_key/
      each_pair, each_with_index, reverse_each), so the value form composes:
      r = arr.each { }; arr.each { }.map { }. Gated to receivers that define
@@ -12213,6 +12209,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (!c->classes[k].ctor_reachable) continue;
       if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
     }
+    /* (a Hash or a Range the program reopens with the method has
+       instances with no `new` of the program's: a Hash literal beside
+       the Array) */
+    if (reopen_owner_of(c, id, CORE_HASH, name) >= 0 || reopen_owner_of(c, id, CORE_RANGE, name) >= 0) return TY_POLY;
   }
   /* promote: a reducer whose total can leave the word (above) */
   { TyKind pr; if (infer_promote_reducer(c, id, rt, &pr)) return pr; }
@@ -13232,7 +13232,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   }
   enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
   unsigned char grp = 0;
-  if (comp_const_path_on_math(c, par_id)) grp = SC_MATH;
+  if (comp_const_path_on_math(c, par_id) || (par_id < 0 && par_nm && sp_streq(par_nm, "Math"))) grp = SC_MATH;
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
   else if (par_nm && sp_streq(par_nm, "Regexp")) grp = SC_REGEXP;
   else if (par_nm && sp_streq(par_nm, "Complex")) grp = SC_COMPLEX;
@@ -13656,10 +13656,9 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
        neither need be the backing ivar's type (`def v=(x); @v = x * 10; end`
        stores an Integer while the expression answers what was assigned).
        Unify the two arms, the way the emitter does (#4148). */
-    MethodLookup rml = { .def_class = -1 }, wml = { .def_class = -1 };
-    /* (each half as the version live at this write: the node is asked) */
-    int rmi2 = call_target(c, id, cid2, attr, 0, &rml);
-    int wmi2 = call_target(c, id, cid2, attr, CT_WRITER, &wml);
+    CplanAttrPair pair = cplan_attr_pair(c, id, cid2, attr);
+    MethodLookup rml = pair.read;
+    int rmi2 = pair.reader, wmi2 = pair.writer;
     if (rmi2 >= 0 || wmi2 >= 0) {
       int v3 = nt_ref(nt, id, "value");
       TyKind at = v3 >= 0 ? infer_type(c, v3) : TY_UNKNOWN;
@@ -14340,12 +14339,15 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     switch (class_super_arm(uname)) {
     case CSA_SUPERCLASS: return TY_CLASS;
     case CSA_SUBCLASSES: case CSA_ANCESTORS: return TY_POLY_ARRAY;
-    case CSA_INCLUDE_P: return TY_BOOL;
+    case CSA_INCLUDE_P: case CSA_IVAR_DEFINED_P: return TY_BOOL;
+    case CSA_IVAR_GET: case CSA_IVAR_SET: return TY_POLY;
     default: return TY_UNKNOWN;
     }
   case BSUP_RESPOND_TO: case BSUP_IS_A: case BSUP_INSTANCE_OF: case BSUP_SAME: case BSUP_FALSE: case BSUP_FROZEN:
-  case BSUP_INCLUDE_P:
+  case BSUP_INCLUDE_P: case BSUP_IVAR_DEFINED_P:
     return TY_BOOL;
+  case BSUP_IVAR_GET: case BSUP_IVAR_SET:
+    return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;
@@ -14422,7 +14424,9 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   int dt = ec >= 0 ? ec : (df ? 0 : comp_defined_guard_true(c, dpred));
   if (df || dt) {
     int take_then = is_unless ? df : dt;
-    return take_then ? (then_b >= 0 ? infer_type(c, then_b) : TY_NIL) : (else_b >= 0 ? infer_type(c, else_b) : TY_NIL);
+    /* (the live arm alone is the value: an empty `[]` / `{}` there is the
+       container, as a lone arm beside a diverging one is) */
+    return take_then ? (then_b >= 0 ? an_lone_arm_ty(c, then_b) : TY_NIL) : (else_b >= 0 ? an_lone_arm_ty(c, else_b) : TY_NIL);
   }
   int tdiv = branch_diverges(c, then_b);
   int ediv = branch_diverges(c, else_b);
@@ -14522,11 +14526,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        stays on the ordinary int TY_RANGE path, which serves it well (its
        #to_a, #sum and #cover? are all right there and its iteration is the
        integer one CRuby performs).
-       An INFINITE bound is the exception: sp_int has no value for it, so the
-       int range can only record "unbounded" and #begin / #end then answer nil
-       where CRuby answers +/-Infinity. Such a range takes the float
-       representation, which holds the infinity -- at the cost of reporting the
-       other (finite) bound as a Float (see docs/limitations.md). #3670 */
+       An infinite begin needs the Float representation. An infinite
+       end fits the Integer walk with its Float endpoint retained. */
     if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_FLOAT)
       return TY_FLOAT_RANGE;
     /* A FLOAT begin with an Integer end (1.5..5) is a Float range too: it
@@ -14557,8 +14558,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     /* Only when the BEGIN is the infinite one: `(2..Float::INFINITY)` is the
        canonical lazy source and its integer enumeration is what the fused
-       pipeline walks, so that shape keeps the int representation and reports
-       its end through the literal arm instead. */
+       pipeline walks, so that shape keeps the int representation. */
     if (lo >= 0 && hi >= 0 &&
         (ty_is_int_or_float(lt)) && (ty_is_int_or_float(ht)) &&
         infer_endpoint_is_infinite(c, lo))
@@ -15132,6 +15132,9 @@ TyKind infer_uncached(Compiler *c, int id) {
         /* so does an Integer or Float key that can be nil (nil out of band:
            a typed key slot has no nil) */
         if ((ty_is_int_or_float(kt_elem)) && nullable_int_value(c, knode)) kt_elem = TY_POLY;
+        /* ... and a String key a nil the program writes reaches (a String
+           slot holds nil as NULL, which a String-keyed Hash has no room for) */
+        if (kt_elem == TY_STRING && nil_fact_written(c, knode)) kt_elem = TY_POLY;
         kt = ty_unify(kt, kt_elem);
       }
       int vnode = nt_ref(nt, els[k], "value");
@@ -16198,7 +16201,7 @@ void analyze_infer_caches_free(const Compiler *c) {
     free(g_sga_ans); g_sga_ans = NULL; g_sga_ans_cap = 0;
     anh_free(&g_sga_any_asked); memset(&g_sga_any_asked, 0, sizeof g_sga_any_asked);
     free(g_sga_any_ans); g_sga_any_ans = NULL; g_sga_any_ans_cap = 0;
-    g_sga_c = NULL; g_sga_nt = NULL; g_sga_gen = g_sga_shape = 0; g_sga_n = -1; g_sga_socket = -1;
+    g_sga_c = NULL; g_sga_nt = NULL; g_sga_gen = g_sga_shape = 0; g_sga_nclasses = -1; g_sga_feats = -1;
   }
   if (g_yu_nt == c->nt) {
     free(g_yu_head); free(g_yu_next); free(g_yu_node); free(g_yu_kind);

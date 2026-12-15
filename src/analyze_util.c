@@ -440,6 +440,12 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
   *missing = 1;
   return -1;
 }
+/* See compiler.h. */
+int class_lacks_const(Compiler *c, int k, const char *nm) {
+  int sub = -1;
+  if (k < 0 || k >= c->nclasses || !nm || c->classes[k].is_builtin_const) return 0;
+  return !class_may_have_const(c, k, nm, &sub, 0) && !program_places_const_dynamically(c, nm);
+}
 /* `P::...::NAME` where some segment names a class or module of the program
    that holds no such constant: the path names nothing, though each segment
    resolves by its own name (JSON::Coder, with only Cache::Coder defined). */
@@ -7271,6 +7277,57 @@ int method_obj_target_mi(Compiler *c, int node) {
 }
 
 /* See analyze.h. */
+int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
+  const NodeTable *nt = c->nt;
+  *cls_out = NULL; *mi_out = NULL;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode || !sp_streq(nt_str(nt, node, "name"), "method")) return 0;
+  const char *sym = method_sym_arg(c, node);
+  if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
+  /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
+  if (nt_int(nt, node, "public_capture", 0)) return 0;
+  int recv = nt_ref(nt, node, "receiver"), sk;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    Scope *ss = comp_scope_of(c, node);
+    if (!ss || ss->is_cmethod || ss->class_id < 0) return 0;
+    sk = ss->class_id;
+  }
+  else {
+    /* (a local's or an ivar's read, which the switch reads again at no cost, holding an object of the program's) */
+    NodeKind rk = nt_kind(nt, recv);
+    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) return 0;
+    TyKind rt = infer_type(c, recv);
+    if (!ty_is_object(rt)) return 0;
+    sk = ty_object_class(rt);
+    if (sk < 0) return 0;
+  }
+  const ClassInfo *ki = &c->classes[sk];
+  /* (self an object of the program's, whose head carries its class id) */
+  if (comp_class_is_module(c, ki) || ki->is_value_type || is_builtin_reopen(ki->name)) return 0;
+  int base = method_obj_target_mi(c, node), n = 0, kept = 0;
+  CplanClassArm *arms = cplan_capture_class_arms(c, node, sym, &n);
+  int *cls = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
+  for (int i = 0; i < n; i++) {
+    int k = arms[i].cls;
+    if (k == sk || !is_descendant(c, k, sk)) continue;
+    const ClassInfo *di = &c->classes[k];
+    if (comp_class_is_module(c, di) || di->is_value_type) continue;
+    /* (an accessor or a version entry of a subclass keeps the capture's own path) */
+    if (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0) continue;
+    int pf = scope_proc_form_of(c, arms[i].mi), ami = pf >= 0 ? pf : arms[i].mi;
+    if (ami == base || comp_scope_is_private_helper(c, ami)) continue;
+    /* (an override an included or prepended module copies in keeps the capture's own path: its function takes
+       the includer as self, which a bind of the Method to an object of another class would not hand it) */
+    if (c->scopes[arms[i].mi].origin_module_ci > 0 || c->scopes[arms[i].mi].is_include_copy ||
+        c->scopes[arms[i].mi].is_prepend_copy) continue;
+    cls[kept] = k; mis[kept] = ami; kept++;
+  }
+  free(arms);
+  if (!kept) { free(cls); free(mis); return 0; }
+  *cls_out = cls; *mi_out = mis;
+  return kept;
+}
+
+/* See analyze.h. */
 int method_obj_from_class(Compiler *c, int node) {
   int from;
   (void)method_obj_lookup(c, node, &from, NULL);
@@ -7920,7 +7977,10 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) 
   }
   return val;
 }
-int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1, 0); }
+int range_lit_node(Compiler *c, int recv) {
+  int node = nt_paren_single(c->nt, recv);
+  return nt_kind(c->nt, node) == NK_RangeNode ? node : local_sole_range_node_x(c, node, 1, 0);
+}
 /* ...whatever its endpoints, for a caller that reads only its shape */
 int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0, 0); }
 /* ...passing over same-name locals of scopes that cannot reach it */
@@ -9406,13 +9466,36 @@ static int ext_class_listed(Compiler *c, int k) {
   return 0;
 }
 
+/* Whether definition node d is in a builtins/ file, which the parser splices
+   ahead of a program that calls one of its methods: the compiler's, not the
+   program's */
+int ext_def_in_builtins(const NodeTable *nt, int d) {
+  const char *fp = d >= 0 ? nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)) : NULL;
+  return fp && strstr(fp, "/builtins/") != NULL;
+}
+
+/* Whether every definition of class ci is in a builtins/ file */
+static int ext_class_only_builtins(Compiler *c, const ClassInfo *ci) {
+  const NodeTable *nt = c->nt;
+  if (!ext_def_in_builtins(nt, ci->def_node)) return 0;
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  for (int w = 0; w < 2; w++)
+    NT_FOREACH_KIND(nt, kinds[w], d) {
+      const char *key = class_def_key(c, d);
+      if (key && sp_streq(key, ci->name) && !ext_def_in_builtins(nt, d)) return 0;
+    }
+  return 1;
+}
+
 /* Whether class_id is one the list can export: a class or module of the
-   program (not a reopened builtin, not a package's native class). A module
-   exports its singleton methods only. */
+   program (not a reopened builtin, not a package's native class, not one
+   only a builtins/ file defines). A module exports its singleton methods
+   only. */
 static int ext_class_exportable(Compiler *c, int class_id) {
   if (class_id < 0 || class_id >= c->nclasses) return 0;
   ClassInfo *ci = &c->classes[class_id];
-  return ci->name && !is_builtin_reopen(ci->name) && !ci->is_native_class;
+  return ci->name && !is_builtin_reopen(ci->name) && !ci->is_native_class &&
+         !ext_class_only_builtins(c, ci);
 }
 
 int ext_item_classes(Compiler *c, const char *item, int *a, int *b) {

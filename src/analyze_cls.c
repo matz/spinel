@@ -1619,6 +1619,8 @@ static int cf_protocol_name(const char *nm) {
   return 0;
 }
 
+int an_protocol_method_name(const char *nm) { return cf_protocol_name(nm); }
+
 /* the statements' value: the last one, -1 for none */
 static int cf_tail(CF *f, int st) {
   if (st < 0) return -1;
@@ -8284,10 +8286,13 @@ static int cfj_local_key(Compiler *c, int v, const char *nm, char *out, size_t c
    which each of its reads carries: the slot takes such a value where a read
    of it is not followed, or where it is a parameter or a target that no
    read shows. An @ivar, a @@cvar, a $global or an attribute is asked by its
-   name, in any class. */
+   name, in any class. A local node whose scope has no such local yet (a
+   block parameter nothing reads is declared once inference binds it) is
+   asked by its name alone: a local's name is its slot (comp_name_locals),
+   so it is no operator write's unless one writes that name. */
 static int cfj_opw_reads_unfollowed(Compiler *c) {
   const NodeTable *nt = c->nt;
-  SpStrSet opw = {0}, seen = {0}, decl = {0};
+  SpStrSet opw = {0}, opwn = {0}, seen = {0}, decl = {0};
   char key[192];
   int any = 0;
   for (int w = 0; w < nt->count; w++) {
@@ -8297,7 +8302,8 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     char sk = cfj_write_slot(k, &rmw);
     const char *nm = nt_str(nt, w, "name");
     if (sk == 'l' ? cfj_local_key(c, w, nm, key, sizeof key) : cfj_slot_key(sk, nm, key, sizeof key)) { sp_strset_add_copy(&opw, key, 64); any = 1; }
-    else { sp_strset_free_owned(&opw); return 1; }   /* (a slot of no name: denies) */
+    else { sp_strset_free_owned(&opw); sp_strset_free_owned(&opwn); return 1; }   /* (a slot of no name: denies) */
+    if (sk == 'l') sp_strset_add_copy(&opwn, nm, 64);
   }
   int hit = 0;
   for (int w = 0; any && !hit && w < nt->count; w++) {
@@ -8308,7 +8314,7 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     switch (k) {
     case NK_LocalVariableReadNode:
       /* (the local's fact: every value written to it, its parameter's too) */
-      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = 1; continue; }   /* (a read of no local: denies) */
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = !nm || sp_strset_has(&opwn, nm); continue; }   /* (a read of no local: by its name) */
       sp_strset_add_copy(&seen, key, 64);
       if (sp_strset_has(&opw, key) && !cfj_value_followed(c, w)) hit = 1;
       continue;
@@ -8316,7 +8322,7 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     case NK_RestParameterNode: case NK_RequiredKeywordParameterNode: case NK_OptionalKeywordParameterNode:
     case NK_KeywordRestParameterNode: case NK_BlockParameterNode:
       /* (asked by its reads, after the walk; one no read shows denies) */
-      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = 1;
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = !nm || sp_strset_has(&opwn, nm);
       else if (sp_strset_has(&opw, key)) sp_strset_add_copy(&decl, key, 64);
       continue;
     case NK_InstanceVariableTargetNode: sk = 'i'; break;
@@ -8334,12 +8340,13 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
       if (!sk || rmw) continue;
       if (cfj_value_followed(c, nt_ref(nt, w, "value"))) continue;
     }
-    if (sk == 'l') { if (!cfj_local_key(c, w, nm, key, sizeof key) || sp_strset_has(&opw, key)) hit = 1; }
+    if (sk == 'l') { if (cfj_local_key(c, w, nm, key, sizeof key) ? sp_strset_has(&opw, key) : !nm || sp_strset_has(&opwn, nm)) hit = 1; }
     else if (cfj_slot_key(sk, nm, key, sizeof key) && sp_strset_has(&opw, key)) hit = 1;
   }
   for (int i = 0; !hit && i < decl.cap; i++)
     if (decl.slots[i] && !sp_strset_has(&seen, decl.slots[i])) hit = 1;
   sp_strset_free_owned(&opw);
+  sp_strset_free_owned(&opwn);
   sp_strset_free_owned(&seen);
   sp_strset_free_owned(&decl);
   return hit;
@@ -8616,6 +8623,30 @@ int cls_fact_unbounded(Compiler *c, int node) {
     if (p >= s->nw || s->wi[p] != q || (cfu_req[q] & ~s->w[p])) return 0;
   }
   return 1;
+}
+
+const ClsSet *forwarded_record_new_classes(Compiler *c, int recv, const int *argv, int argc, int *rest_out) {
+  const NodeTable *nt = c->nt;
+  if (argc != 3 || !argv) return NULL;
+  if (nt_kind(nt, argv[0]) == NK_SplatNode ||
+      nt_kind(nt, argv[1]) != NK_SplatNode ||
+      nt_kind(nt, argv[2]) != NK_KeywordHashNode ||
+      !nt_kwh_splats_only(nt, argv[2]))
+    return NULL;
+  int rest = nt_ref(nt, argv[1], "expression");
+  if (rest < 0) return NULL;
+  const ClsSet *rc = cls_fact_node(c, recv);
+  if (!rc || rc->all || rc->bc) return NULL;
+  if (rest_out) *rest_out = rest;
+  return rc;
+}
+
+int cls_fact_names_record_class(Compiler *c, const ClsSet *rc, int id, int ci) {
+  if (!rc || rc->all || rc->bc || ci < 0 || ci >= c->nclasses || ci >= c->cls_fact_ncls) return 0;
+  ClassInfo *k = &c->classes[ci];
+  return k->is_struct && !k->is_anon_struct &&
+         cls_set_has(rc, ci + c->cls_fact_ncls) &&
+         dynamic_new_may_reach(c, id, ci);
 }
 
 void analyze_cls_caches_free(const Compiler *c) {

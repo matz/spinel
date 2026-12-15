@@ -1,5 +1,6 @@
 # The last method is past the former 64-target limit of both binders.
 class Many
+  def unused = -1
   def m0 = 0; def m1 = 1; def m2 = 2; def m3 = 3; def m4 = 4
   def m5 = 5; def m6 = 6; def m7 = 7; def m8 = 8; def m9 = 9
   def m10 = 10; def m11 = 11; def m12 = 12; def m13 = 13; def m14 = 14
@@ -43,3 +44,6 @@ methods = [
 last = methods[64]
 p last.bind_call(Many.new)
 p last.bind(Many.new).call
+
+# An unreachable capture has no C function for either binder to name.
+def never_called = Many.instance_method(:unused)

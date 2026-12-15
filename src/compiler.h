@@ -144,7 +144,8 @@ static inline void comp_touch_key(int key) {
 #define CLS_BK_WORDS ((CORE_N + 64) / 64)
 typedef struct { unsigned char all, bv, os, pr, bc, ec; unsigned long long bk[CLS_BK_WORDS]; int n, nw; unsigned long long *w; int *wi; } ClsSet;
 /* A hashed name set (keys borrowed, not copied); zero-initialize to start (anh_*, analyze_internal.h). */
-typedef struct { const char **key; int *next, *head, n, cap, nb; } ANameHash;
+typedef struct { const char *key; unsigned hash; int idx; } AnhSlot;
+typedef struct { const char **key; int *next; AnhSlot *tab; int n, cap, nb, ndistinct; } ANameHash;
 static inline int cls_bk_has(const ClsSet *s, int k) { return (int)((s->bk[k >> 6] >> (k & 63)) & 1); }
 /* does the builtin part by class hold any class (a literal's seed has it with bv 0)? */
 static inline int cls_bk_any(const ClsSet *s) {
@@ -309,6 +310,7 @@ typedef struct {
                        retracted when that parameter stops being a general Array */
   int widen_from_scope;
   unsigned char widen_blocked; /* (params) retracted once: the reverse binding does not widen it again */
+  unsigned char range_float_end; /* a TY_RANGE reaching this slot may retain a Float end */
   unsigned char range_held; /* a value that may be a Range was written into it
                        (slot_set, value_may_be_range): a boxed index read
                        from it may be a Range at run time */
@@ -594,6 +596,9 @@ typedef struct {
      (method_is_void). It is set whether or not the super's value is read,
      a superset that costs only a returned value nothing reads */
   unsigned char init_value;
+  /* nothing reads the method's value (an_unread_returns): compiled as a
+     void C function whatever its body answers (method_is_void) */
+  unsigned char ret_unread;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments
@@ -2616,11 +2621,13 @@ LocalVar *scope_local(Scope *s, const char *name);
    degrades. slot_set is the same with the merged type already decided. */
 int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node);
 int value_may_be_range(Compiler *c, int node);
+int range_may_end_float(Compiler *c, int node);
 /* ... or by its own sources, followed by form: a local written such a
    value, and an element read out of an Array that holds one (a literal
    with a Range beside other kinds, `[1..2, "s"][i]`, a local written one,
    or a rest whose calls pass one, which a splat spreads into the call).
    An index that may be a Range takes the slice. */
+int array_may_yield_range(Compiler *c, int recv);
 int index_may_be_range(Compiler *c, int node);
 /* Whether a value of a kind other than Integer (or nil) can reach node by
    form: narrow_poly_int_locals keeps such a local boxed. */
@@ -2730,6 +2737,11 @@ int socket_table_path(Compiler *c, int v);
 /* a constant path whose leaf is no member of the class or module its parent
    names (analyze_util.c) */
 int const_path_misses_member(Compiler *c, int id);
+/* Is NAME sure to be no constant that program class or module k holds, nor
+   one of those above it, with no write the analysis cannot place that may
+   define it? What const_path_misses_member asks of each segment, for a
+   scope reached another way (a constant that holds the module). */
+int class_lacks_const(Compiler *c, int k, const char *nm);
 int const_path_reaches_leaf_const(Compiler *c, int id);   /* the constant the leaf-keyed table holds */
 int const_node_match_class(Compiler *c, int node);   /* the class a raise or rescue operand matches by (analyze_util.c) */
 const char *const_node_match_class_name(Compiler *c, int node);   /* ...by name: a builtin class an alias holds too */
@@ -3204,6 +3216,7 @@ int        ext_method_exported(Compiler *c, int class_id, int si, int typed);
 int        ext_scope_host_callable(Compiler *c, int si);
 int        ext_class_def_wanted(Compiler *c, const char *key);
 int        ext_mixin_def_wanted(Compiler *c, int def);
+int        ext_def_in_builtins(const NodeTable *nt, int d);
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block);
 int ext_fwd_kw(const char *name);
 int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
@@ -3224,6 +3237,11 @@ int        comp_is_nested_int_array_literal(Compiler *c, int node); /* `[[ints],
    pass did not see, a value it cannot bound). A class the set leaves out
    is one no instance of which reaches the node (analyze_cls.c, #8530). */
 const ClsSet *cls_fact_node(Compiler *c, int node);
+/* Class facts for a 3-argument forwarded `(pos, *rest, **kw)` call whose
+   receiver resolves to a finite set of named program classes, or NULL. */
+const ClsSet *forwarded_record_new_classes(Compiler *c, int recv, const int *argv, int argc, int *rest_out);
+/* 1 when `rc` positively identifies named Struct/Data class `ci` at call `id`. */
+int cls_fact_names_record_class(Compiler *c, const ClsSet *rc, int id, int ci);
 /* May the value of node be the Enumerator Class object: a set that names
    it (ec), one of any builtin class's Class object, or no bound at all */
 int cls_fact_may_be_enum_class(Compiler *c, int node);
@@ -3712,6 +3730,7 @@ void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
 int class_has_subclass(Compiler *c, int ocid);
+int ivar_name_sub_reach(Compiler *c, int k, int base);
 int is_exc_name(const char *n);
 int class_has_exc_name(Compiler *c, int ci);
 int class_is_exc_reopen(Compiler *c, int ci);

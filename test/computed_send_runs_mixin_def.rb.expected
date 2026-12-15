@@ -1,0 +1,3 @@
+:hi
+helper runs
+NotImplementedError: spinel: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)

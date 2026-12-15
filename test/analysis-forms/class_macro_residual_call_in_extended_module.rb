@@ -1,9 +1,9 @@
-# spinel: reject-define-method-name
 # `timestamps` expands everywhere and goes, but `attribute` is a name two
 # modules define, so its expansion leaves `attribute :created_at, :datetime`
 # as written, in Todo's body. That call runs at run time: Macros#attribute
-# stays, and its computed define_method is refused. CRuby prints "rule",
-# "created_at" and true.
+# stays, and its define_method acts on Todo, the class that extends Macros,
+# as does the define_method in `timestamps`.
+
 module Macros
   def attribute(name, type) = define_method(name) { name.to_s }
 

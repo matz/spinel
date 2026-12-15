@@ -117,8 +117,6 @@ registry, or stack reification -- none of which exist in a flat compiled binary.
 | An ivar write in an Object or Kernel method with boxed `self` | uses the existing reflective setter; refused if a possible receiver has no writable slot, or a possible receiver has no writable slot; the setter carries the String itself | ordinary user-class slots are registered by the existing boxed-receiver analysis, including a class that starts with no ivars; its indexed call sites bound the receiver layouts, while calls it cannot follow remain conservative; an unused setter adds no instance slots; no write is silently dropped |
 | `defined?(@x)` in an Object or Kernel method whose receiver is boxed | refused when the existing layout facts cannot track whether a possible receiver's slot has been assigned | an initialized slot, a slot whose value distinguishes unset, or a slot with an explicit presence bit is supported; a slot introduced by a root setter keeps its presence bit even if an unrelated class writes an ivar of the same name; mixed ordinary/reflective nil writes to related layouts can leave presence untracked |
 | General reflection (`methods`, `instance_variables`) and `instance_variable_get` / `instance_variable_set` / `instance_variable_defined?` with a **non-literal** name | a non-literal `instance_variable_get` or `instance_variable_set` on a user-class instance (typed, boxed, an exception, main) dispatches by name over the ivars its class declares, each as its literal form does: a read boxes the field and a write stores into it, after the analysis joined the written value's type into every field the write can reach (a field that may take a value of another type widens to a box). A name the class does not declare lives in a table keyed by the object, where the rest of the reflection finds it as CRuby does: `instance_variable_get` (literal or computed), `instance_variable_defined?` (literal or computed), `instance_variables` (after the declared names), the default `inspect`, `dup`, `clone` and `remove_instance_variable`. A name without `@` raises NameError, a frozen receiver (a Data, an immediate) FrozenError. Refused when a boxed receiver may be an instance of a class that defines its own `instance_variable_get` / `instance_variable_set`, and for a computed write on a by-value object | user-class ivars are C struct offsets; a literal name resolves to the known offset, a computed one to a switch over the class's names, and the table takes the rest. Builtin reflective paths and ordinary ivar access in Object methods keep working. `instance_variables` can list the declared fields. A **literal** `instance_variable_get(:@x)` / `instance_variable_set(:@x, v)` *is* supported, like `send(:literal)` below. `methods` and `public_methods` (no argument, or `true`) on nil, true, false, an Integer, a Float, a Symbol, a String, an Array, a Hash, a Range, a Regexp, a Rational, a Proc, a Time or an `Object.new` list CRuby's names for its class, with the methods the program's reopenings of the class and its ancestors add; those are listed from the start of the run, before the reopening has run. On a boxed value of another builtin class (Complex, MatchData, ...) they raise NotImplementedError. |
-| User-defined `#hash` / `#eql?` for hash *keys* | not dispatched (identity probe) | the hash machinery can't call back into a user method per key |
-| A method that **uses its block** (`yield` or `block.call`) **and recurses into itself** (`def rec(n, &b); ...; rec(n-1, &b); yield n; end`) | compile error (loud, was a hang / undefined-symbol) | a block-using method is inlined at each call site (there is no standalone function that takes the block), so a self-call inlines its own body unboundedly -- the runtime base case is invisible at compile time. Recursion *through a yielded block* (`with_state { with_state { } }`, finite source nesting) does work |
 | `Monitor#class` | reports `Thread::Mutex` | a Monitor IS a mutex here, with reentrancy switched on per object, and the class name for a `TY_MUTEX` value is decided at compile time from the type rather than read off the object. `#synchronize` (including reentrant use), `#try_enter` and mutual exclusion across threads all behave as CRuby's do; only the name differs. The `MonitorMixin` module is modelled for an includer (`synchronize`, `mon_*`, `new_cond` and its `wait` / `wait_while` / `wait_until` / `signal` / `broadcast`). `Monitor#mon_owned?` and `Monitor#new_cond` also work on a statically typed Monitor; a condition variable retains its monitor and restores its reentrant lock depth after a wait. |
 | A compact class path under a builtin class or a Struct constant (`class String::Helper`; `class Point::Helper` where `Point = Struct.new`) | refused at compile time when another definition has the same leaf name and the path is written inside a class or module body, or the other definition is in the same body with another parent. Also refused for a Struct constant when the path is written outside the body that writes the constant or before a `class Point` body | the compiler places a class under the parent a compact path names only when the program defines that parent as a class or module. A builtin class and a Struct constant are not such a definition, so the class stays under the body it is written in and takes its leaf as its name. Two classes of one leaf name would be one class, so the compiler refuses them. Defining the parent with a `class` body, or writing the path in the body of the Struct constant after its `class` body, avoids the refusal |
 | `require` of stdlib `.rb` that leans on metaprogramming / C extensions (e.g. `json/pure`) | unsupported | such stdlib code runs off the AOT path. A `require` is resolved at parse time by splicing a bundled `lib/X.rb`; the libraries that ship this way -- `set`, `forwardable`, `optparse` (ruby/optparse's release with a few hunks, listed in `packages/optparse/README.md`; no `ARGV.options` or `ARGV.getopts`), `erb`, `csv`, `pathname`, `stringio`, `strscan`, `date` (ruby/date's pure-Ruby Date and DateTime, pinned in `packages/date/README.md`; a Range of Dates is a Range of objects, as below), `ipaddr` (CRuby's ipaddr.rb; an IPv6 address past 2**64 needs `--int-overflow=promote`, and `IPAddr#to_range` is a Range of objects, as below), `getoptlong` (ruby/getoptlong's release, unchanged, pinned in `packages/getoptlong/README.md`), `time` (CRuby's time.rb, unchanged, spliced in only for `Time.parse` / `Time.strptime`, as below), `observer` (ruby/observer's release, unchanged, pinned in `packages/observer/README.md`), `abbrev`, and `tsort` (ruby/tsort's code without its documentation) -- do work. |
@@ -175,10 +173,10 @@ context's certificate and key to a server that asks for one. A server asks
 only once the program sets `verify_mode` (or calls `set_params`), and checks
 what it gets against its `cert_store`, which is empty unless one is given
 (CRuby's `set_params` gives it the system's); `verify_mode` reads
-`VERIFY_PEER` before it is set, where CRuby's reads nil. `set_params` reads
-`verify_mode`, `verify_hostname`, `min_version` and `max_version` from its
-params and no other key, and answers the context, where CRuby's answers the
-params.
+`VERIFY_PEER` before it is set, and a client's connect verifies then, where
+CRuby's reads `VERIFY_NONE` (nil before openssl 4.0) and does not verify.
+`set_params` reads `verify_mode`, `verify_hostname`, `min_version` and
+`max_version` from its params and no other key.
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")`,
 `update` / `<<`, `digest` / `hexdigest` / `base64digest` and their `!` forms,
@@ -494,10 +492,11 @@ Limited today, but additively fixable; listed roughly easiest-first.
 | A def a `class_eval` block makes under a condition, whose name a builtin method of the class answers (`def b`, String#b), run with its condition false | a call and `respond_to?` of it answer as if the block ran | such a name gets no version cell; the same shape under any other name is read from its cell |
 | A visibility word that takes a def as an argument past a name a method's body or a block may or may not have made (`private :zz, def tail ... end`, `zz` defined under an `if`) | the def is made private where CRuby's NameError at `zz` leaves it public: the word's visibility is applied to it whether or not the word reached it (the NameError itself is raised) | the def's visibility is the word's by construction, with no cell of its own to test |
 | A module's method a method body defines later (`def self.setup = (def j = ...)`), in a class that mixes the module in with `prepend`, `include` or `extend` | a call before that body runs finds the method behind the module's copy (the class's own def, the superclass's) or none (`method_missing`, NoMethodError), as does a `super` from a method in front of it, and a Method's `super_method` finds the method behind it or is `nil` (it never calls `method_missing` or raises), for a later prepend's copy and a prepend in the class body in front of its own def, and for an include's copy behind a later mixin's; not covered: an include or an extend in a class body in front of no method of the class's own; a class's own def that is itself a method body's version behind such a prepend; a conditional prepend behind another prepend (the table takes it for a copy that is always there); a `super` that finds no method, which raises NoMethodError where CRuby calls the class's `method_missing`; and a program that defines `respond_to_missing?`, where the body's version is not late (the row above) | the call plan holds one entry for each late position of the class's chain and answers each from its versions' cells (docs/internals/load-model.md, "Late layers of a class's chain"); each gap is a position kind or a `super` target the entries do not read yet |
+| A method the syntax calls by itself, redefined while the program runs: a pattern's `deconstruct` or `deconstruct_keys`, an interpolation's `to_s`, a `when` clause's or a pattern's `===` (an object's, or a class's `self.===`), where the call may run both before the name's first definition and after it (a def that follows the call in a loop), where a method body or a `class_eval` block in one makes a definition, where a `when` names a class held as a value (`when k`), or, for `to_s`, where the definitions take optional parameters | the call runs the last definition; elsewhere it runs the definition live where it runs, as a written call does | the state with no definition yet needs an answer of its own per call (no match for a pattern, Kernel#to_s, Object#===); a definition a method body makes, one the class value's run-time dispatch can tell; an optional-parameter `to_s` an entry that takes none |
 | `Exception#backtrace` / `Kernel#caller` | a release build's `Exception#backtrace` is the raise point's frame alone, `file:line:in 'label'` as CRuby's first line reads (and so is the first line of `full_message` and of the report of an uncaught exception, with no `from` lines). The raise point is a `raise` / `fail` with arguments, `Hash#fetch`'s KeyError, and the ZeroDivisionError of an Integer `/`, `%`, `div`, `modulo` or `divmod` on an Integer the compiler holds unboxed (`/=` and `%=` too); an exception any other builtin method raises (`nil.foo`'s NoMethodError, `Array#fetch`'s IndexError, a boxed Integer's division, which is every Integer's under `--int-overflow=promote`) has `[]`, as a raise in a `builtins/` method's own code has. A file a program requires is named by its full path, as CRuby's. `Kernel#caller` returns `[]` in a release build, and `--exceptions=abort` reports `Class: message` alone. A `--debug` build, or `-g` with `-O0` / `-O1`, names each frame `file:line:in 'Class#method'` with the file the method was written in and the line of the call. A frame on a line of a block that runs in its method (a block given to a yielder or an iterator the compiler expands in place) reads `block in Class#method`, or `block (2 levels) in ...`, as CRuby's does; the yielder's or iterator's own frame between them is not shown, and a line holding both a one-line block and other code of the method counts as the block's. The line comes from the build's own debug info, through `addr2line` on Linux (which must be installed) and `atos` on macOS (reading the `.dSYM` the build leaves beside the program); without them a frame has no line. `-g` at the default `-O2` drops the frames the C compiler inlined (a method called from one place usually is), so use `--debug` for a backtrace | a release build keeps no frame stack: its raise point stores its one frame as static data, and every frame would need a pc→line table in every binary (#7658) |
 | `Exception#backtrace_locations` | Thread::Backtrace::Location objects of the frames `Exception#backtrace` answers, so a release build's is the raise point's alone (and `[]` where `backtrace` is `[]`); a `--debug` build's are its frames. `absolute_path` is the path expanded against the directory the program runs in | the Locations are made of the frames' Strings when they are read, so a program that never asks keeps none |
 | `SystemExit#status` of a subclass whose `initialize` never calls `super` | answers 0, where CRuby answers nil: the reader is typed as an Integer. |
-| `rescue P::Name` where `P` holds no constant `Name` and `P` is a builtin or native class or module (`Comparable::Missing`), a constant that holds a module or a Struct class (`Al = Outer`), or a first name that several modules nest (`Inner::Err` written inside one of them), and any such path in a program that defines `const_missing` | the clause matches by the last name: it catches a class `Name` of the top level or of another module, and otherwise passes to the next clause, where CRuby raises NameError from the clause (or calls `const_missing`). Under a class or module the program writes under its own name the clause raises that NameError, as CRuby does. A module that includes `Errno`, `Math` or a package's module does not reach their exception classes under its own name (`rescue MyErrno::ENOENT` catches nothing) | resolve the clause's class through the path, not by its last name |
+| `rescue P::Name` where `P` holds no constant `Name`, in a program that defines `const_missing` or names a constant through `const_set` or `autoload` with a computed name, or where `P` is a native class or one of the namespaces the runtime raises exceptions under (`Errno`, `IO`, `Encoding`, `Socket`, `OpenSSL`, `JSON`, `Zlib` and the like) | the clause matches by the last name: it catches a class `Name` of the top level or of another module, and otherwise passes to the next clause, where CRuby raises NameError from the clause (or calls `const_missing`). Elsewhere the clause raises that NameError, as CRuby does: under a class or module the program writes, a builtin one (`Comparable::Missing`, `String::ArgumentError`), a constant that holds a module or a Struct class (`Al = Outer`), and a first name that several modules nest. A module that includes `Errno`, `Math` or a package's module does not reach their exception classes under its own name (`rescue MyErrno::ENOENT` catches nothing), and a constant under a builtin class that holds no class (`rescue Float::INFINITY`) passes to the next clause where CRuby raises TypeError | resolve the clause's class through the path, not by its last name |
 | `Process.daemon` | works as CRuby's (fork, new session, `chdir("/")` and stdio on `/dev/null` unless `nochdir` / `noclose`) in a program that has not started a thread yet, which is where servers call it; after the first `Thread.new` it raises `NotImplementedError`, since the worker pool and the collector's helpers are OS threads a fork leaves behind. It raises `NotImplementedError` on wasm32-wasi and Windows, where there is no fork, as CRuby does | rebuild the scheduler's workers and helpers in the child, keeping only the calling thread, as CRuby does after a fork |
 | `#name` on a boxed value, in a program that names neither `NameError` nor `NoMethodError` and builds no Method object | is typed as a String, so a NameError rescued by a bare `rescue` and held boxed raises NoMethodError from it | |
 | A bare `name` in `instance_eval` on a boxed exception, in a program with a `name` reader of its own | answers nil, where CRuby answers the exception's name: `instance_eval` drops the value of the builtin arm. |
@@ -507,7 +506,7 @@ Limited today, but additively fixable; listed roughly easiest-first.
 | `class Thread` / `class Fiber` reopenings, `Thread.attr_accessor :x` / `Fiber.attr_accessor :x` (activesupport's IsolatedExecutionState) | supported | a reopening's instance methods take the runtime handle as self (a yielding one, or one a module it mixes in defines, is called through its proc form with the call's block, as a String reopening's is), and `Thread.current` / `Fiber.current` reach them (also through a class value or a class held in a poly slot). A thread's attribute lives in its thread-local table under a private key; a fiber's in a table of the fiber's own that a new fiber does not inherit (an attribute on a fresh fiber is nil). An instance variable of a reopening's instance method, or of a module only Fiber (or only Thread) includes or prepends, lives in that same store under the attribute's key, so `@x` and an `attr_accessor :x` there agree (fiber-annotation's `Fiber::Annotation`); an `initialize` a module prepended onto Fiber defines runs on each new fiber before its body can start, and its one `super(**opts, &block)` applies the keywords Fiber.new takes (`blocking:`, `storage:`; another raises ArgumentError as in CRuby), where the super names its keywords as a keyword hash and hands on the method's own block; one in a block that runs with another self, or in a module also mixed in elsewhere, is not rewritten. `thread_variable_get` / `_set` / `?` share the store `Thread#[]` / `[]=` / `key?` keep: one table per thread for both, where CRuby's `[]` is fiber-local |
 | `Thread` real parallelism | implemented as a true M:N runtime (no GVL): N OS workers (`min(online cores, SPINEL_WORKERS)`) run green threads in parallel over a stop-the-world GC, with real `Mutex`/`Queue`/`SizedQueue`/`ConditionVariable`. A monitor thread timeslices CPU-bound threads (~10ms quantum) so a thread looping without yielding cannot starve its siblings (it signals the worker with `SIGURG`, overridable via `SPINEL_PREEMPT_SIGNAL`). The single-threaded archive is unchanged (a non-`Thread` program is byte-identical) | the N workers run per-worker run queues with work stealing, and `Kernel#sleep` and blocking I/O are scheduler-aware (a sleeping / I/O-blocked thread frees its OS worker). preemption is taken at safepoint polls (loop back-edges), so a thread spending a long time inside a single runtime call with no poll yields only when that call returns, and a nested `while i < a.length` loop that stores no element yields at its enclosing loop's back-edge, up to one pass over the array late, as a builtin iterator such as `map` yields when it returns (a pass that reads what a String holds polls at that pass), and a loop that counts over a body that runs no code yields ahead of its next run of up to 1024 passes; concurrent allocation is thread-safe (heap-lock-protected allocators, atomic heap byte counters, per-worker object pools) but every allocation still crosses one global heap lock; remaining work: fully async (signal-interrupted) preemption of such regions, and per-worker allocation buffers (TLAB) to make allocation-heavy parallel code scale. See [docs/thread.md](thread.md) |
 | `Marshal` of user objects | primitives + Array + Hash + Bignum + Complex + Rational + plain user objects work, including cyclic and shared references (`Marshal.dump`/`load`, CRuby 4.8 wire format, byte-compatible for the supported subset) | a user object dumps/loads through a compile-time-generated per-class dispatcher. Supported ivar types: scalars (Integer/Float/String/true/false/Symbol/Bignum), `poly` (mixed) ivars, nested user objects, and Arrays and Hashes of any element kind. An ivar typed as an Array or Hash of one element kind loads as a copy of the loaded container (one copy, shared by every such ivar that held it); a container one of those ivars and also an untyped ivar or an element held is a `TypeError` on load, as the two would come back as two objects; value-type objects are out of scope. Complex's components are float-only, so they round-trip as Floats |
-| Mixin lifecycle hooks (`def self.included(base)` / `def self.extended(base)` with one required parameter) | fired for `include M` in a class body and `extend M` in a class or module body, with a literal module name | the compiler splices the hook body after the declaration and substitutes the receiving class/module for `base`; this is static expansion, not general runtime hook dispatch. A hook body with a `return` of its own (not one in a `def`, a lambda or a `define_method` block) is not spliced: the declaration calls `M.__send__(:included, self)` (or `:extended`), so `base` is a value there and a call that shapes it (`base.attr_accessor`, `base.extend`, `base.class_eval`) is refused |
+| Mixin lifecycle hooks (`def self.included(base)` / `def self.extended(base)` with one required parameter) | fired for `include M` in a class body and `extend M` in a class or module body, with a literal module name | the compiler splices the hook body after the declaration and substitutes the receiving class/module for `base`; this is static expansion, not general runtime hook dispatch. A hook body with a `return` of its own (not one in a `def`, a lambda or a `define_method` block) is not spliced: the declaration calls `M.__send__(:included, self)` (or `:extended`), so `base` is a value there and a call that shapes it (`base.attr_accessor`, `base.extend`, `base.class_eval`) is refused. An `included`, `prepended` or `extended` hook whose body mixes in a module that re-enters an enclosing hook (`base.include M` in `M.included`, directly, through a cycle of modules, or through a `class_eval` / `module_eval` string) is refused as a recursive mixin hook, also when a run-time condition such as a global flag ends the recursion in CRuby |
 | Inheritance lifecycle hook (`def self.inherited(sub)`, `def inherited` in `class << self`, or `def inherited` in a module the class extends) | fired once per subclass, before its body runs, for `class A < Base` with a constant superclass (one built by `Struct.new(...) do ... end` too), through the nearest ancestor that defines it (a private hook too), with the hook the superclass has where the class is made: a class made before the hook is defined (or before the module that brings it is extended), or after the hook was removed, fires nothing, as in CRuby, and a later reopening of a class fires nothing. A hook under a run-time condition, or one a class method defines, fires once its branch or that method has run | the compiler places `Base.__send__(:inherited, self)` first in the subclass's body; this is static expansion, not runtime hook dispatch. `X = Class.new(Base) do ... end` fires it before the block runs, with the class not yet named, as CRuby does; a superclass held in a variable, and a module extended through anything but a constant, do not fire it. When a hook comes from modules extended at different points, a class made between them calls the hook of the module extended last as well (calls are bound to the chain the program ends with) |
 | Method lifecycle hooks (`def self.method_added(name)`, `singleton_method_added`, `method_undefined` and `singleton_method_removed`, in the class, its singleton class or a module it extends) | fired where CRuby fires them, for the class or module whose body adds, undefines or removes the method: a `def`, `attr_*`, `define_method`, `alias` and `alias_method`, `module_function`, a `def` given to `private` and `undef` / `undef_method`, in a class or module body or in a `class << X` body (the hook is called on the class), and `remove_method` in a `class << X` body (`singleton_method_removed`), and a visibility word that gives the class an entry of its own for an inherited method and changes its visibility, with the hook the class has at that point (a def before the hook is defined, or after it was removed, fires nothing) | the compiler places the call after the statement that adds the method in the class's body; this is static expansion, not runtime hook dispatch. A `def self.m` in a class method's body, or a `def K.m` in a method body, a lambda or a proc, fires `singleton_method_added` each time it runs, with the hook the class has then. That holds for a def the record can follow as a version of its class (docs/internals/load-model.md, "Versions bodies make"): a def of a name the program also makes a non-public entry of, in any class, or names in a visibility word, fires none. A method added from a method body in another way (a `def m`, a def in a `class << self` there, a def in a block an iterator runs, or one whose value the body keeps: `x = def self.m`), from a `define_method` of a computed name, or by `class_eval` in a frame of its own (a top-level `K.class_eval do ... end`) does not fire it; `remove_method` of an instance method is refused, except where a method of the program's of that name (an unrelated class's `def remove_method`) makes the call compile: `method_removed` then fires and the removal has no effect |
 | Methods added to `Class` (`class Class; include M; end`, `Class.class_eval { include M }`, a `def` in either) | a class method of every class: `Klass.m`, `String.m`, and a bare `m` in any class body. Refused at compile time, naming the line: `Class.class_eval` anywhere but a top-level statement, and `class Class < ...`. On a builtin class a class-level `@ivar` of such a method is one slot shared by every builtin class | a nested or conditional addition would need the methods to exist only once it has run; a builtin class has no class-ivar storage of its own |
@@ -528,7 +527,6 @@ Limited today, but additively fixable; listed roughly easiest-first.
 | `IO::Buffer` | the full in-memory API, CRuby-faithful: `new` (INTERNAL/MAPPED flags), `get_value`/`set_value`/`get_values`/`set_values` over all 18 type symbols (little/big-endian, `u64` round-trips Bignums under `--int-overflow=promote`), `get_string`/`set_string` (NUL-safe binary), `resize`/`clear`/`copy`/`size`, `slice` (live views, safe across a source `resize`), `transfer`/`free`/`dup`, `<=>`/`==`, `hexdump`/`inspect`/`to_s`, the predicates, the tiling bitwise family (`&` `\|` `^` `~` and `and!`/`or!`/`xor!`/`not!`), `locked`, `IO::Buffer.for(string)`/.string/.size_of, the CRuby exception classes (`IO::Buffer::AccessError` etc.), and the IO integration: `#read`/`#write`/`#pread`/`#pwrite` against an IO (one syscall each, answering the count, 0 at EOF or -errno; a blocking read on a socket or pipe parks the green thread, and the buffer is locked for the duration) and `IO::Buffer.map(file, size, offset, flags)` as an mmap view (READONLY / SHARED / PRIVATE, default 0: writable and shared, as in CRuby; munmap'd by the finalizer; `resize` refused as for EXTERNAL). Passed to an `ffi_func` pointer argument, a buffer hands C its base address for the call ([FFI.md](FFI.md)). No `require` needed, as in CRuby. A literal type symbol compiles to a direct typed accessor (the wasm-runtime / binary-protocol hot path) | `#read` serves the bytes the IO's own stream already buffered before reading the descriptor (a `getc` followed by a `read` sees the next bytes); CRuby's reads the descriptor directly and can skip what its buffer holds. The block form of `IO::Buffer.for(string)` borrows the bytes for the duration of the block. Mutable strings are locked during the borrow, and frozen strings give a read-only view. Slices and transferred views retain the String after the block and stay valid while their bytes remain in the original allocation and within the String's current length. The form without a block returns a read-only copy; `each`/`each_byte`/`values` are block-form only (no Enumerator, as with StringIO); `get_string`'s third (encoding) argument is not accepted |
 | The value of `super` in `initialize` (`c = super`, `super.frozen?`, `c = if f then super else [] end`) when the parent's `initialize` is the program's own, and the value of an explicit call of the program's `initialize` (`x = o.send(:initialize)`, `p o.initialize(2)` after `public :initialize`, `def reset = o.initialize`) unless that `initialize` answers nil | refused at compile time, naming the line | an `initialize` is compiled to return nothing, since `new` drops its value; one whose value a subclass's `super` or an explicit call asks for would return its last value instead. An explicit call made for its effect (`o.send(:initialize, 5)` as a statement) runs it, and one whose visibility refuses it (a private `initialize` called on another object, a protected one from outside its classes, `public_send(:initialize)`) raises NoMethodError as in CRuby. A call in a method the program never calls is not refused |
 | A call the program writes of a method an Array, a Hash, a String, an Integer, a Float, a Symbol or a Range has, on a value of that type, that the compiler has no route for (`h.transform_values` with no block) | refused at compile time, naming the class and the method; with `--defer-refusals` the call raises `NotImplementedError` where it runs. It used to raise `NoMethodError`, which CRuby does not | each such call is its own missing route, additive |
-| `Array#hash` (and arrays as hash keys) | unsupported | a builtin is additive, but array *keys* need the fundamental key-dispatch above |
 | `IO.popen` without a block, or with a mode that both reads and writes (`"r+"`), is known only at run time, or names an encoding to convert to (`"w:UTF-16LE"`; UTF-8 and BINARY are taken) | refused at compile time, naming it (a block with a read or a write mode is supported) | the bundled `open3` package's `Open3.popen3` / `popen2` / `popen2e` hold pipes open over a child, `Open3.capture2` / `capture3` (with `stdin_data:`) collect its output, and `Process.spawn` with pipes covers the rest. They carry the bytes as they are: none converts to an encoding such as UTF-16LE (see *Mixed / non-UTF-8 encodings* under [Fundamental limits](#fundamental-limits-inherent-to-aot)). The method itself, an IO that is both the child's input and output, is not routed yet |
 | `File.read` with an options hash other than an encoding (`mode:`, `open_args:`, a transcoding encoding) | refused at compile time, naming it | `encoding:` / `external_encoding:` of UTF-8 reads as the call without it, and of BINARY / ASCII-8BIT as `File.binread`; `File.open` takes a mode |
 | Sockets | TCP / UDP / UNIX-domain, as IO handles -- see below | additive: each missing class and method is its own runtime binding |
@@ -607,15 +605,6 @@ The parameter's inferred type therefore includes Symbol (a scalar parameter
 widens to a boxed one), and a caller passing that very symbol is taken as
 omitting the argument.
 
-A module method's optional parameter default is typed in the MODULE's own
-scope, which cannot see the including class's instance-variable types. A
-default reading such an ivar is therefore coerced into the parameter's
-module-inferred slot: `module M; def m(a, b = @o); [a, b]; end; end` included
-by a class with a String `@o` answers `[1, 0]`, not `[1, "hi"]`, and
-`def m(a, b = @f + a)` with a Float `@f` answers `[1, 2]`, not `[1, 2.5]`.
-The bound-Method routes box the field correctly; the loss is the parameter's
-inferred Integer width, shared with the ordinary direct call.
-
 A typed-array adapter Method (`arr.method(:push)`) reports the CRuby arity of
 the Array op it stands in for (`-1`) except for `[]`, whose adapter Method still
 reports `1` through a poly slot where CRuby answers `-1`.
@@ -631,29 +620,6 @@ as the positional Hash CRuby hands it. Three forms differ:
 - A class with a `self.new` of its own has no `exception`, since `new` is what the
   call is built with: the program is refused.
 - `raise K` and `raise K, msg` build `K` without calling a program's `self.exception`.
-
-#### Exception protocol from a genuinely poly value
-
-An `Exception` subclass instance held in a genuinely poly value -- read out of
-a heterogeneous container, or returned through a poly `Proc` -- dispatches
-`#class` and `#inspect`, but `#message` raises `NoMethodError` and `#to_s` falls
-back to `#<MyErr:0x...>` instead of the message, where CRuby answers the message
-from both:
-
-```ruby
-class MyErr < StandardError; end
-arr = [MyErr.new("boom"), 5]
-e = arr[0]
-e.class      # => MyErr          (as CRuby)
-e.inspect    # => #<MyErr: boom> (as CRuby)
-e.message    # => NoMethodError  (CRuby: "boom")
-e.to_s       # => #<MyErr:0x...> (CRuby: "boom")
-```
-
-The class and message are carried on the boxed value, but the `#message`/`#to_s`
-arm is only emitted for a receiver whose static type names the exception class.
-The behavior predates and is independent of the bound-Method work above: it
-reproduces through a poly `Proc` result as well.
 
 ### Sockets
 
@@ -1030,11 +996,10 @@ the member:
   runs is asked to its next safe point when the raise is queued, as the
   monitor asks it past a quantum, where CRuby raises at the thread's next
   check. A raise from a `Signal.trap` proc, which the threaded runtime runs
-  on a thread of its own, reaches main the same way. `Thread#kill` of the
-  main thread is a no-op, where CRuby ends the process. An `exit` or `abort`
-  that ends another thread reaches main the same way. Main holds one raise
-  until it takes it: a later one replaces it, except that a waiting `exit`
-  stays and the later one is dropped, where CRuby raises each in turn.
+  on a thread of its own, reaches main the same way. An `exit` or `abort`
+  that ends another thread reaches main the same way, and so does a
+  `Thread#kill` of the main thread, which is an `exit` in the thread that
+  asks, as CRuby's is. Raises queued on main are raised each in turn.
 - **An `--incremental` build is slower code than a release build.** It is a
   development-build mode: the program is compiled as many units, so methods
   are not inlined across units, and short methods lose the inline hint they
@@ -1135,23 +1100,6 @@ NotImplementedError at the call, as the `define_method` rows above describe.
 A class method that calls `define_method` with its parameter as the name
 (`def loosen(name) = define_method(name) { ... }` in a module String extends)
 is refused the same way.
-
-#### Two DISTINCT self-containing Sets compare equal
-
-A container walk that meets an object it is already inside stops there and
-calls the pair equal, which is what makes `a = []; a << a; a == a` terminate
-at all. For Arrays, Hashes, Structs and plain objects that agrees with CRuby.
-For two *distinct* Sets that each contain themselves it does not: Spinel
-answers `true` where CRuby answers `false`, and everything reaching `==` or
-`eql?` follows -- `include?`, `subset?`, `superset?`, `intersect?` answer
-true, `disjoint?` false, `<=>` 0 rather than nil, and a Hash keyed by one
-finds the other, as do `Array#uniq`, `Array#-` and `Array#include?`.
-
-CRuby's Set is a hash table, and an element's hash is stored when it is added
--- while that Set is still empty -- so its later membership probe misses.
-Spinel's Set is Array-backed with a linear `eql?` scan and has no stored
-per-element hash to miss with. The same Set compared with itself, and every
-non-recursive Set, agree with CRuby.
 
 #### `Set::RecursionGuard`
 
@@ -1898,15 +1846,10 @@ fold (`"ab" "c"`) is the object the plain `"abc"` is, and a literal in a
 loop yields one object on every pass. An interpolated string (`"#{x}"`) is
 built anew each time, in CRuby too.
 
-What still differs is the run-time intern table behind `String#-@` /
-`dedup`. CRuby puts every frozen literal in it when the code is loaded, so
-`-("ab" + "c")` returns the literal `"abc"` itself. Spinel's table holds
-only what `-@` / `dedup` has been called on: two run-time strings dedup to
-one object, and `-"abc"` returns the literal when the literal is the first
-of its content to be deduped, but a run-time string deduped before that is
-not the literal (`(-("ab" + "c")).equal?("abc")` is `false`), and the
-literal's own `-@` then returns that earlier object. `str.dup.freeze` is
-never deduplicated, in CRuby either.
+`String#-@` / `dedup` answer the literal of the same content where the
+program has one, whichever is deduped first (`(-("ab" + "c")).equal?("abc")`
+is `true`), and two run-time strings dedup to one object. `str.dup.freeze`
+is never deduplicated, in CRuby either.
 
 **Aliased in-place mutation is observed.** A mutable string (from
 `String.new`, `+"lit"`, interpolation, or `dup`) that is both aliased and mutated in
@@ -1928,40 +1871,16 @@ subclass instance is stored as it is, as in CRuby). Strings never
 mutated in place, or mutated but never aliased, keep the plain value
 representation (no cost).
 
-#### `Range#step`, `Range#%` and `Numeric#step` return a materialized Array, not an ArithmeticSequence
+#### `Range#step` with a step held as a boxed value
 
-CRuby's blockless `(1..10).step(2)`, `(1..10) % 2` and `1.step(5)` all return
-an `Enumerator::ArithmeticSequence`: a lazy object with its own `inspect`
-(`((1..10).%(2))`) and its own readers. Spinel has no ArithmeticSequence class
-and materializes the stepped values at the call, as an Array. The values are
-CRuby's, and so is everything computed from them: `to_a`, `each`, `map`,
-`select`, `first`, `first(n)`, `size`, `sum`, `include?`, `each_slice`,
-`reverse_each` and `==` all agree.
-
-What differs is the object, not the values. `.class` answers `Array`, `p` on
-the unforced sequence prints the array rather than `((1..10).%(2))`, and the
-readers only an ArithmeticSequence has -- `begin`, `end`, `step`,
-`exclude_end?`, `with_index` -- are not Array methods, so they raise
-`NoMethodError` naming Array. A sequence that has to be described rather than
-enumerated should be asked of the source range, which is unchanged.
-
-Materializing also bounds what can be stepped at all. CRuby's sequence is lazy,
-so `(1..).step(2).first(3)` and `(1..3_000_000_000).step(2).size` cost it
-nothing; spinel would have to build every element, and refuses past 2**30 of
-them with `RangeError: range too large to materialize`. An endless range hits
-the same limit, its end being the largest representable integer.
-
-Materializing at the call also decides *when* a bad stride is rejected. CRuby
-defers the check to the point the sequence is enumerated, so `(1..10).step("x")`
-returns an Enumerator, `.size` answers `nil`, and the `TypeError` arrives only
-on `to_a` / `each` / `first`. Spinel raises the same `TypeError`, with CRuby's
-message, at the call itself. A `String` stride on a String range differs
-further: since 3.4 CRuby steps a non-numeric range by repeated `+`, so
-`("a".."e").step("x")` diverges, while spinel takes every Nth element -- a
-stride a String cannot name -- and raises.
-
-An endless String range yields a fresh String at each step. `peek` and
-the following `next` return the same item.
+A blockless `(1..10).step(2)`, `(1..10) % 2` or `1.step(5)` answers an
+`Enumerator::ArithmeticSequence`, as in CRuby, endless and very long ranges
+included, and a step that is no number (`(1..10).step("x")`, a Range's
+`step(nil)`) answers CRuby's plain Enumerator, whose walk raises the
+`TypeError`. A step the compiler holds as a boxed value (read out of an Array
+of mixed values) is walked at the call instead: a number answers an Array of
+the values, where CRuby answers an ArithmeticSequence, and anything else
+raises the `TypeError` there, where CRuby's Enumerator raises it when walked.
 
 #### Conditional prepends on String
 
@@ -2003,8 +1922,7 @@ precision as well) carry the NUL and its tail, as do `IO#write`,
 `#syswrite`, `#print`, `#puts` and `#pwrite`. For `write`, `syswrite` and `pwrite`,
 the String returned by an operand's `to_s` supplies its full byte count.
 `pwrite` converts the operand before the offset and reads the String
-after both conversions, so it sees any mutation made during `to_int`. `inspect` renders `\x00` where CRuby
-prints `\u0000`. `test/embedded_nul_method_partition.rb` pins which
+after both conversions, so it sees any mutation made during `to_int`. `test/embedded_nul_method_partition.rb` pins which
 method is which, and `test/format_interp_binary.rb` the formatting.
 
 Float directives (`%f`, `%e`, `%E`, `%g`, `%G`, `%a`, `%A`) in `format`,
@@ -2100,9 +2018,10 @@ Rational(10**18, 1) * Rational(10**18, 1)   # RangeError (CRuby: a Bigint Ration
 1.0e-23.to_r                                # RangeError (CRuby: 6805647338418769/2**129)
 ```
 
-`Float#to_r` follows the same rule: a Float whose exact denominator does not
-fit `sp_int` raises `RangeError`. Under `--int-overflow=promote` both answer
-CRuby's Bignum Rational. A Rational made from a Bignum (`Rational(1, 2**70)`)
+`Float#to_r` and `String#to_r` follow the same rule: a Float whose exact
+denominator does not fit `sp_int`, or a text whose value does not, raises
+`RangeError`. Under `--int-overflow=promote` all three answer CRuby's Bignum
+Rational. A Rational made from a Bignum (`Rational(1, 2**70)`)
 is a Bignum Rational in every mode.
 
 `Complex` stores its components as `sp_float` plus a per-component class tag,
@@ -2376,9 +2295,9 @@ object, as in CRuby (see the identity note under the frozen-string-literal
 section): `"x".equal?("x")` is `true`, and re-evaluating a literal (one in
 a loop) yields the same object. Everything else about identity is
 truthful: `s.freeze.equal?(s)` is `true` (freeze marks in place), aliasing
-compares equal, `-str` dedups interned content to one object (but not
-always to the literal of that content, as noted there), and
-distinct-valued strings compare `false`.
+compares equal, `-str` dedups interned content to one object (the literal
+of that content where the program has one), and distinct-valued strings
+compare `false`.
 
 #### `defined?`
 
@@ -2401,7 +2320,7 @@ and a block supplied for `yield`:
 | `{a: 1}`, `1..3` (hash/range expressions) | `"expression"` | `"expression"` |
 | `x = 1` (assignment) | `"assignment"` | `"assignment"` |
 | `yield` | `"yield"` | `"yield"` |
-| `super` in a subclass method with a parent implementation | `"super"` | `nil` |
+| `super` in a subclass method with a parent implementation | `"super"` | `"super"` |
 | Multi-encoding strings | Strings are UTF-8 or ASCII-8BIT, and one rule says which: a string is ASCII-8BIT when the program ASKED FOR BYTES (`pack`, `String#b`, `Marshal.dump`, `Marshal.load` of a String dumped as ASCII-8BIT, `Random#bytes`, `Integer#chr` naming it, `binread`, `unpack`'s byte directives, the `Base64` decoders, `force_encoding`, `encode` or `encode!` naming it). Everything else is UTF-8, including what CRuby calls US-ASCII (see below). A string carries one bit, not an encoding object; `#length`, `#[]`, `#inspect`, `#encoding` and the comparisons read it. A compiled binary's string paths (indexing, regexp, hashing) assume the two share a byte representation, and that assumption is load-bearing for their performance | write UTF-8; transcode at the boundary before the data enters the program |
 
 The static instance-variable path can report `"instance-variable"` before a
@@ -2441,10 +2360,13 @@ nanosecond value, so `Time.at(12345.678).to_f` is `12345.677999999`), and
 #### `Time` range
 
 The `int64` second count holds instants up to about 2.9e11 years from the
-epoch, and CRuby uses a Bignum second count past it. `#to_i` covers the
-whole `int64` range; `#year`, `#to_s` and `#strftime` return year 1900 after
-year 2147485547 and before year -2147481748, since `struct tm`'s `tm_year`
-is an `int`. `Time.at` with an `Integer` second count past `sp_int` (the
+epoch, and CRuby uses a Bignum second count past it. `#to_i`, `#year`,
+`#to_s`, `#inspect`, `#strftime` and the other civil readers cover the whole
+`int64` range; the week-based directives (`%G`, `%g`, `%U`, `%W`, `%V`) of
+a year past a C `int` (after 2147485547, before -2147481748) are not right.
+A local Time past the C library's years takes the offset its zone has at
+the same place in a year between 2000 and 2400, or for one before them the
+zone's first offset, as CRuby does. `Time.at` with an `Integer` second count past `sp_int` (the
 machine word: `int64` on a 64-bit target, 32 bits on a 32-bit target) raises
 `RangeError` (`bignum too big to convert into 'long'`), `Time.at` with a
 `Float` raises `RangeError` when the second count falls outside `int64`
@@ -2698,12 +2620,16 @@ now work on current master:
 | Closures flowing through containers (`{op: ->(a,b){a+b}}[:op].call(2,3)`) | works |
 | `String#oct` (`0x`/`0b`/`0o` prefixes) and `Array#first` on empty → `nil` | works |
 | `send(:literal)` / `__send__("literal")` / `public_send(:literal)` on **implicit self** | works (resolved on the AST, so a `send(:` inside a string literal is left untouched) |
-| `alias` / `alias_method` inside a reopened `String` / `Integer` / `Float` / `Symbol` (`class String; alias starts_with? start_with?`), naming a builtin method or one the reopen defined | works on a concretely typed or implicit-self receiver; a poly (run-time-typed) receiver does not see the alias yet |
+| `alias` / `alias_method` inside a reopened `String` / `Integer` / `Float` / `Symbol` (`class String; alias starts_with? start_with?`), naming a builtin method or one the reopen defined | works, on a concretely typed, implicit-self or poly (run-time-typed) receiver |
 | A program's own instance methods on `Range`, `Time`, `File` and `Class` (`class Range; def blank? = false`, `def span = last - first`), and class methods on `File` | works on a concretely typed receiver, with `self` the builtin value and a receiverless builtin call (`last`) resolving on it; a poly (run-time-typed) receiver reaches a `Range` / `Time` method too. Used to be a C typedef collision (`sp_Range`) before any call |
 | activesupport's `blank.rb` shape: reopens of `Object`, `NilClass`, `TrueClass` / `FalseClass`, `Array`, `Hash`, `Symbol`, `String`, `Numeric` and `Time` each defining `blank?` / `present?`, `present?` calling the reopen's own `blank?` bare, `alias_method :blank?, :empty?` on `Array` / `Hash` / `Symbol`, and `Object#blank?` asking `respond_to?(:empty?)` of a self that may be anything | works: every receiver kind, concretely typed or poly, reaches its own class's definition (nil is blank, `[]` is blank, a user object answers through `Object`'s), and `Integer` / `Float` fall to `Numeric`'s. Inside an `Object` / `Numeric` reopen a bare call goes through `self`, so `present?` inside `Object#presence` reaches `String#present?` for a String as Ruby's lookup does. An `Array` / `Hash` reopen method is reached on a concretely typed receiver and through a poly receiver holding a container of any element kind |
 | Hash variant inference (a wrong initial guess widens to poly transparently) | correct (a perf cost, not a correctness limit) |
 | A synthesized `attr_writer` inherited by sibling user classes and called through a boxed receiver | works when the candidate classes share one effective attribute family; inherited writer copies use the common ancestor's slot. An explicit writer override and an unrelated same-named attribute stay separate; Spinel does not infer their ivar types from the writer name alone. |
-| `return` and `break` in a literal `Dir.chdir` block | `return` leaves the enclosing method and `break` answers the `Dir.chdir` call (not an outer iterator), and the saved working directory is restored on both exits; a `return` or `break` inside a tail `if`/`else` or ternary, and `retry` in a body that breaks, are still refused at compile time |
+| `return` and `break` in a literal `Dir.chdir` block | `return` leaves the enclosing method and `break` answers the `Dir.chdir` call (not an outer iterator), and the saved working directory is restored on both exits, also from inside a tail `if`/`else` or ternary, and a `retry` in a body that breaks works |
+| A user-defined `#hash` / `#eql?` for Hash keys and Set members, and Arrays as Hash keys (`h[[1, 2]]`) | works: lookups, `uniq`, `merge` and `Set` call the program's methods |
+| A method that uses its block (`yield`, `&b`) and recurses into itself (`def rec(n, &b) = (rec(n - 1, &b); yield n)`, a tree's `each`) | works |
+| A module method's optional parameter default reading an ivar of the including class (`def m(a, b = @o)`) | works: the default answers the ivar's value and type |
+| `#message` and `#to_s` of an exception held as a poly value (read out of a mixed Array, a poly `Proc` result) | works |
 
 There is no Ruby self-host "bootstrap fixpoint" constraint: the C compiler is
 the master implementation.

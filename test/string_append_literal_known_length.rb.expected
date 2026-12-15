@@ -1,0 +1,22 @@
+"<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>!"
+#<Encoding:UTF-8>
+true
+37
+"x日本"
+3
+false
+"\xFFabc"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+Encoding::CompatibilityError
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+"\xFFabc"
+#<Encoding:UTF-8>
+2
+FrozenError
+"can't modify frozen String: \"lit\""
+FrozenError
+"can't modify frozen String: \"lit\""
+"<p>0</p><p>1</p><p>2</p>"
+"f00 b00"
+"poly-cat"

@@ -171,23 +171,17 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* (1..5.5): the end readers answer the Float the caller wrote; the integer
      representation truncated it (#3896). */
   if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (sp_streq(name, "end") || sp_streq(name, "last") || sp_streq(name, "max")) &&
-      range_lit_float_end(c, recv) >= 0)
+      is_range_end_value(name) && range_lit_float_end(c, recv) >= 0)
     { *out = TY_FLOAT; return 1; }
   if (rt == TY_RANGE && recv >= 0) {
-    int rnA = nt_paren_single(nt, recv);
-    /* a local holding only such a literal counts too (sole-assignment) */
-    if (rnA >= 0 && nt_type(nt, rnA) && nt_kind(nt, rnA) != NK_RangeNode) {
-      int slA = local_sole_range_node(c, rnA);
-      if (slA >= 0) rnA = slA;
-    }
+    int rnA = range_lit_node(c, recv);
     /* a beginless one's #count is Infinity too (#size raises, served below) */
-    if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
+    if (rnA >= 0 &&
         (nt_ref(nt, rnA, "left") < 0 || nt_kind(nt, nt_ref(nt, rnA, "left")) == NK_NilNode) &&
         sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") < 0)
       { *out = TY_FLOAT; return 1; }
-    if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
-        (nt_ref(nt, rnA, "right") < 0 ||
+    if (rnA >= 0 &&
+        (nt_ref(nt, rnA, "right") < 0 || nt_kind(nt, nt_ref(nt, rnA, "right")) == NK_NilNode ||
          infer_end_is_float_inf(c, nt_ref(nt, rnA, "right"))) &&
         nt_ref(nt, rnA, "left") >= 0) {
       if ((is_size_or_count(name)) && argc == 0 &&
@@ -2046,6 +2040,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (ncc == 0) { *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : TY_POLY; return 1; }
     }
     if (argc == 1 && is_casecmp_family(name)) { *out = TY_POLY; return 1; }
+    /* promote mode: a String's #to_i, #hex or #oct past sp_int is a Bignum,
+       as on a String receiver (infer_string_recv_call) */
+    if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
     static const AnPolyRule AN_POLY_UDR_RULES[] = {
       { "ancestors",        0, 0,          0, TY_POLY_ARRAY },
       { "included_modules", 0, 0,          0, TY_POLY_ARRAY },
@@ -2066,6 +2063,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     const AnPolyRule *ur = an_poly_rule_find(c, AN_POLY_UDR_RULES, name, argc, argv, has_blk);
     if (ur) { *out = ur->ret; return 1; }
   }
+  /* poly.gsub(pattern) / poly.gsub!(pattern) with no block: an Enumerator of
+     the matches, as the typed String receiver's (infer_string_recv_call) */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
+      !an_user_defines_or_reads(c, name))
+    { *out = TY_ENUMERATOR; return 1; }
   /* The String value-form mutators on a boxed receiver answer the mutated
      string (NULL for the no-change bang contract), like the typed path. */
   if (recv >= 0 && rt == TY_POLY && !an_user_defines_or_reads(c, name)) {

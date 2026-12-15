@@ -11263,7 +11263,7 @@ static void emit_with_member_arg(Compiler *c, ClassInfo *sc, int i, int t, Scope
     buf_printf(b, "(%s ? %s : %s(%s))", nb, oint_nil(pt), oint_of(pt), fld);
   }
   else if (slot_is_oint(p)) buf_printf(b, "%s(%s)", oint_of(pt), fld);
-  else emit_coerce_text_h(c, -1, mt, mt_h, pt, pt_h, CO_HOLD, fld, "Data#with", b);
+  else emit_text_conversion(c, -1, repr_rendered(c, mt, mt_h), repr_rendered(c, pt, pt_h), CO_HOLD, fld, "Data#with", b);
 }
 
 /* Shared Data#with version-entry copy-update: seed a keyword hash from `obj`'s
@@ -19882,8 +19882,7 @@ static void emit_poly_str_transform_answer(Compiler *c, int id, int recv, int ar
   Buf text = {0};
   emit_poly_str_transform(c, recv, argc, argv, name, fn, 0, &text);
   Repr ir = repr_of(c, id);
-  emit_coerce_text_h(c, id, TY_STRING, 0, ir.as_ty, native_handle_wanted(c, id), CO_HOLD,
-                     text.p, "a boxed receiver's String transform", b);
+  emit_text_conversion(c, id, repr_rendered(c, TY_STRING, 0), repr_rendered(c, ir.as_ty, native_handle_wanted(c, id)), CO_HOLD, text.p, "a boxed receiver's String transform", b);
   free(text.p);
 }
 

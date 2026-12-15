@@ -1305,9 +1305,7 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(&nv, "((void)(%s), %s)", nb.p,
                nil_method_zero(c, id, want));
   else if (want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p, &nv);
-  else emit_coerce_text_h(c, id, repr_method_ret_ty(s), repr_method_ret_is_handle(s),
-                          want.as_ty, native_handle_wanted(c, id),
-                          CO_HOLD, nb.p, "an Object method result", &nv);
+  else emit_text_conversion(c, id, repr_of_ret(c, s), repr_rendered(c, want.as_ty, native_handle_wanted(c, id)), CO_HOLD, nb.p, "an Object method result", &nv);
   Buf rb; memset(&rb, 0, sizeof rb);
   if (boxed) emit_expr(c, r, &rb);
   else emit_oint_expr(c, r, repr_as_ty(c, r), &rb);

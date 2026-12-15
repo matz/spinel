@@ -1219,7 +1219,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */
     else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty))
-      emit_coerce_text_h(c, un, repr_of(c, un).as_ty, 0, res, 0, CO_HOLD, ab.p, "a ternary arm's value", b);
+      emit_coerce_text(c, un, repr_of(c, un).as_ty, res, CO_HOLD, ab.p, "a ternary arm's value", b);
     /* a boxed nil standing for a value that is never read (the raise ran in
        the arm's prelude) in a typed result: the slot's own nil, where
        the boxed one does not convert to a C scalar */
@@ -1876,7 +1876,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     /* (one-String mode: the other face of the same String) */
     else if (rdt_h && want == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", sv);
     /* (an object of a class below the node's, through its cast) */
-    else if (slot_takes_subclass(c, want, rdt)) emit_coerce_text_h(c, -1, rdt, 0, want, 0, CO_HOLD, sv, "a reader's value", b);
+    else if (slot_takes_subclass(c, want, rdt)) emit_coerce_text(c, -1, rdt, want, CO_HOLD, sv, "a reader's value", b);
     /* nil-preserving: the reader can answer nil, and this arm is exactly the
        one taken when it did (`&&=` on a nil attribute). Plain unboxing lands
        on the payload under the tag -- 0 for an int slot, where nil is
@@ -1950,7 +1950,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
          lifted (`self.count ||= 0` on an Integer? writer) */
       if (vo) buf_puts(b, sw);
       else if (pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "%s(%s)", oint_of(vt), sw);
-      else emit_coerce_text_h(c, v, vt, vt_h, pt, pvr.handle, CO_HOLD, sw, "a conditional attribute writer's argument", b);
+      else emit_text_conversion(c, v, repr_rendered(c, vt, vt_h), repr_rendered(c, pt, pvr.handle), CO_HOLD, sw, "a conditional attribute writer's argument", b);
     }
     buf_puts(b, ")");
   }
@@ -1969,7 +1969,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
       emit_ivar_text_nilbit(c, cid, wiv, pfx, value, b);
     }
     else if ((wivt == TY_POLY && vt != TY_POLY) || wivt_h || vt_h)
-      emit_coerce_text_h(c, v, vt, vt_h, wivt, wivt_h, CO_HOLD, sw, "a conditional attribute writer's argument", b);
+      emit_text_conversion(c, v, repr_rendered(c, vt, vt_h), repr_rendered(c, wivt, wivt_h), CO_HOLD, sw, "a conditional attribute writer's argument", b);
     else buf_puts(b, sw);
   }
   buf_puts(b, "); ");
@@ -1992,7 +1992,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else if (want == TY_POLY) emit_boxed_text_h(c, vt, vt_h, sw, b);
     else if (vt_h && want == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", sw);
     /* (an object of a class below the reader's, through its cast) */
-    else if (slot_takes_subclass(c, want, vt)) emit_coerce_text_h(c, -1, vt, 0, want, 0, CO_HOLD, sw, "a written value", b);
+    else if (slot_takes_subclass(c, want, vt)) emit_coerce_text(c, -1, vt, want, CO_HOLD, sw, "a written value", b);
     else emit_unbox_text(c, want, sw, b);
     if (wo) buf_puts(b, ")");
   }
@@ -2345,9 +2345,9 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
   else if (emit_arm_text_as_bigint(res, lt, le.p ? le.p : default_value_from_compiler(c, lt), g_pre)) { }
   else if (le.p && ty_is_string(res) && lr.kind == RK_BOXED) buf_printf(g_pre, "sp_strface_b_box(%s)", le.p);
   /* an arm answering an object of a class below the result's: the store
-     spells the cast C needs (emit_coerce_text_h's fit) */
+     spells the cast C needs (repr_text_conversion's fit) */
   else if (le.p && lr.kind != RK_BOXED && slot_takes_subclass(c, res, lt))
-    emit_coerce_text_h(c, last, lt, 0, res, 0, CO_HOLD, le.p, "an if arm's value", g_pre);
+    emit_coerce_text(c, last, lt, res, CO_HOLD, le.p, "an if arm's value", g_pre);
   else buf_puts(g_pre, le.p ? le.p : default_value_from_compiler(c, res));
   buf_puts(g_pre, ";\n");
   free(le.p);
@@ -2842,7 +2842,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     else {
       /* a subclass instance stored into an ancestor-typed ivar slot (#3418) */
       emit_obj_upcast_prefix(c, ivt2, repr_of(c, v).as_ty, b);
-      emit_coerce_h(c, v, ivt2, ivt2_h, CO_HOLD, "an instance variable write", b);
+      emit_coerce_into(c, v, repr_rendered(c, ivt2, ivt2_h), CO_HOLD, "an instance variable write", b);
     }
     emit_ivar_write_result(c, id, v, ivt2, ref2e, b);
     return 1;
@@ -4939,7 +4939,7 @@ static void emit_str_lit_late(Compiler *c, const int *els, int n, int t) {
     hnd[j] = (char)lit_elem_carries_handle(c, els[j]);
     /* (one representation: the element's text may be bytes whatever
        carries the handle, so the handle is taken through its face) */
-    if (hnd[j]) emit_expr_face_h(c, els[j], TY_STRING, 1, &el);
+    if (hnd[j]) emit_expr_into(c, els[j], repr_rendered(c, TY_STRING, 1), &el);
     else emit_coerce(c, els[j], TY_STRING, CO_HOLD, "an Array literal's element", &el);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s; SP_GC_ROOT%s(_t%d);\n", hnd[j] ? "sp_String *" : "const char *", tmp[j],
@@ -6303,7 +6303,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
                 both sides share: cast up, as the right arm is) */ \
              else if (slot_takes_subclass(c, res, lt)) { \
                char kept[32]; snprintf(kept, sizeof kept, "_t%d", t); \
-               emit_coerce_text_h(c, -1, lt, 0, res, 0, CO_HOLD, kept, "an and/or arm's value", (TB)); } \
+               emit_coerce_text(c, -1, lt, res, CO_HOLD, kept, "an and/or arm's value", (TB)); } \
              else buf_printf((TB), "_t%d", t); } \
     } while (0)
     EMIT_ARM(0, &larm);
@@ -7940,7 +7940,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       buf_printf(b, "%s %s= ", ref, op ? op : "+");
       /* a Float slot's operator converts its operand as Float's does, as
          the statement form (emit_scalar_op_assign) takes it */
-      emit_coerce_storage(c, nt_ref(nt, id, "value"), vt, vt == TY_FLOAT ? CO_CONVERT : CO_HOLD,
+      emit_coerce_into(c, nt_ref(nt, id, "value"), repr_rendered(c, vt, repr_storage_is_handle(vt)), vt == TY_FLOAT ? CO_CONVERT : CO_HOLD,
                           "the operand of an `op=`", b);
       char mk[300];
       const char *m = ivar_write_mark(c, id, mk, sizeof mk);

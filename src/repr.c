@@ -1651,8 +1651,9 @@ static int repr_store_nil_fits(Compiler *c, int node, TyKind slot, int how) {
           (how == CO_CONVERT && repr_store_class(c, slot) == SC_ARITH));
 }
 
-int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h) {
-  if (from == TY_STRING && to == TY_STRING) return !to_h || from_h;
+int repr_values_fit(Compiler *c, Repr source, Repr dest) {
+  TyKind from = source.as_ty, to = dest.as_ty;
+  if (from == TY_STRING && to == TY_STRING) return source.handle == dest.handle;
   if (from == to || ty_is_unknown_or_void(to) || from == TY_UNKNOWN) return 1;
   int fc = repr_store_class(c, from), tc = repr_store_class(c, to);
   if (from == TY_NIL) return 0;   /* see store_nil_fits */
@@ -1667,7 +1668,7 @@ int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h)
   return src && dst && src->ctype && dst->ctype && sp_streq(src->ctype, dst->ctype);
 }
 int repr_store_fits(Compiler *c, TyKind from, TyKind to) {
-  return repr_store_fits_h(c, from, 0, to, 0);
+  return repr_values_fit(c, repr_rendered(c, from, 0), repr_rendered(c, to, 0));
 }
 
 /* Would emit_empty_literal_as build `v` at the slot's kind? An empty
@@ -1737,8 +1738,11 @@ static int repr_poly_rhs_ok(TyKind slot) {
          slot == TY_SYMBOL || slot == TY_STRING;
 }
 
-int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how) {
-  if (repr_store_fits_h(c, from, from_h, slot, slot_h) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
+int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how) {
+  TyKind from = source.as_ty, slot = dest.as_ty;
+  if (from == TY_STRING && slot == TY_STRING && source.handle != dest.handle)
+    return dest.handle ? CF_STRBUF_HANDLE : CF_STR_BYTES;
+  if (repr_values_fit(c, source, dest) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
     return CF_FIT;
   if (slot == TY_POLY) return CF_BOX;
   if (ty_is_nil_or_void(from)) return CF_NIL_SENT;
@@ -1755,18 +1759,19 @@ int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKi
   return CF_REFUSE;
 }
 int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int how) {
-  return repr_coerce_text_form_h(c, node, from, 0, slot, 0, how);
+  return repr_text_conversion(c, node, repr_rendered(c, from, 0), repr_rendered(c, slot, 0), how);
 }
 
-int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, TyKind *from_out, int *from_h_out) {
+int repr_plan_store(Compiler *c, int node, Repr dest, int how, TyKind *from_out) {
+  TyKind slot = dest.as_ty;
+  int slot_h = dest.handle;
   if (from_out) *from_out = TY_UNKNOWN;
-  if (from_h_out) *from_h_out = 0;
   if (how == CO_CONVERT && slot == TY_BOOL) return CF_CONVERT;
   TyKind from = store_value_kind(c, node);
   if (from_out) *from_out = from;
   int container = ty_is_array(slot) || ty_is_ptr_array(slot) || ty_is_hash(slot);
   if (from == TY_UNKNOWN && container && repr_empty_lit_as(c, node, slot)) return CF_EMPTY_LIT;
-  if (repr_store_fits_h(c, from, 0, slot, slot_h) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
+  if (repr_values_fit(c, repr_rendered(c, from, 0), dest) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
     return CF_FIT;
   if (slot == TY_POLY) return CF_BOX;
   if (container && repr_empty_lit_as(c, node, slot)) return CF_EMPTY_LIT;
@@ -1783,23 +1788,20 @@ int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, 
         slot == TY_CLASS || slot == TY_TIME || (ty_is_object(slot) && !repr_value_obj(c, slot)))
       return CF_CHECKED_UNBOX;
   }
-  return repr_coerce_text_form_h(c, node, from, 0, slot, slot_h, how);
+  return repr_text_conversion(c, node, repr_rendered(c, from, 0), dest, how);
 }
 int repr_coerce_plan(Compiler *c, int node, TyKind slot, int how, TyKind *from_out) {
-  return repr_coerce_plan_h(c, node, slot, 0, how, from_out, NULL);
+  return repr_plan_store(c, node, repr_rendered(c, slot, 0), how, from_out);
 }
 
-int repr_coerce_form_h(Compiler *c, int node, TyKind slot, int slot_h, int how) {
-  return repr_coerce_plan_h(c, node, slot, slot_h, how, NULL, NULL);
-}
 int repr_coerce_form(Compiler *c, int node, TyKind slot, int how) {
-  return repr_coerce_plan_h(c, node, slot, 0, how, NULL, NULL);
+  return repr_coerce_plan(c, node, slot, how, NULL);
 }
 
 const char *repr_coerce_form_name(int form) {
   static const char *const names[CF__COUNT] = {
     "FIT", "BOX", "EMPTY_LIT", "NIL_SENT", "INT2BIG", "EXC_UP", "POLY_RHS", "CHECKED_UNBOX", "STRBUF_HANDLE",
-    "HASH_WIDEN", "ARRAY_WIDEN", "CONVERT", "REFUSE",
+    "STR_BYTES", "HASH_WIDEN", "ARRAY_WIDEN", "CONVERT", "REFUSE",
   };
   return form >= 0 && form < CF__COUNT ? names[form] : "?";
 }

@@ -13612,7 +13612,7 @@ static void emit_disp_arm_assign(Compiler *c, const Scope *s, const char *call,
   /* an arm answering an object of a class below the switch's: the
      coercion spells the cast C needs */
   else if (slot_takes_subclass(c, disp_ret, arm_ret))
-    emit_coerce_text_h(c, -1, arm_ret, 0, disp_ret, 0, CO_HOLD, call, "a dispatch arm's value", b);
+    emit_coerce_text(c, -1, arm_ret, disp_ret, CO_HOLD, call, "a dispatch arm's value", b);
   else buf_puts(b, call);
   buf_puts(b, "; ");
 }

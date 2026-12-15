@@ -5837,20 +5837,34 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
 }
 static int store_recv_passes_value(Compiler *c, int recv);
 /* Does the def of scope q yield, and yield nothing but its self as the one argument (`def tap2; yield self; self; end`)? */
+/* Not a walk of every yield per ask: tap_param_recv asks every scope at every store receiver, most of a Rails program's analysis */
+static signed char *g_yso;   /* per scope: 0 no yield, 1 only `yield self`, 2 another yield */
+static int g_yso_cap, g_yso_count, g_yso_nscopes;
+static const NodeTable *g_yso_nt;
+static unsigned long g_yso_edits;
+static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
 static int yields_self_only(Compiler *c, int q) {
   const NodeTable *nt = c->nt;
-  int def = c->scopes[q].def_node, ny = 0, bad = 0;
   if (!c->scopes[q].yields) return 0;
-  NT_FOREACH_KIND(nt, NK_YieldNode, y) {
-    Scope *ys = comp_scope_of(c, y);
-    if (!ys || ys != &c->scopes[q]) continue;
-    int a = nt_ref(nt, y, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    ny++;
-    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) bad = 1;
+  if (g_yso_nt != nt || g_yso_ver != nt->version || g_yso_edits != nt->edits || g_yso_count != nt->count ||
+      g_yso_nscopes != c->nscopes || g_yso_gen != comp_scope_index_gen() || g_yso_sedit != c->scope_edit_gen ||
+      g_yso_rewrites != c->nscope_rewrites) {
+    g_yso_nt = nt; g_yso_ver = nt->version; g_yso_edits = nt->edits; g_yso_count = nt->count;
+    g_yso_nscopes = c->nscopes; g_yso_gen = comp_scope_index_gen(); g_yso_sedit = c->scope_edit_gen;
+    g_yso_rewrites = c->nscope_rewrites;
+    SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
+    memset(g_yso, 0, (size_t)c->nscopes);
+    NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+      Scope *ys = comp_scope_of(c, y);
+      if (!ys) continue;
+      int a = nt_ref(nt, y, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int yi = (int)(ys - c->scopes);
+      if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) g_yso[yi] = 2;
+      else if (!g_yso[yi]) g_yso[yi] = 1;
+    }
   }
-  (void)def;
-  return ny > 0 && !bad;
+  return g_yso[q] == 1;
 }
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`

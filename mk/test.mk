@@ -243,7 +243,8 @@ TL_MODE := $(if $(filter promote wrap,$(SPINEL_INT_OVERFLOW)),$(SPINEL_INT_OVERF
 TL_SKIP_FILE := test/int-overflow/$(TL_MODE)-skip.txt
 # A skip file's lines are gaps after a comment that begins "Gaps" and by
 # design after one that begins "By design".
-TL_SKIP_GAPS = $(if $(INT_OV_SKIP),$(shell awk '/^\# *Gaps/ { g = 1 } /^\# *By design/ { g = 0 } !/^\#/ && NF && g' $(TL_SKIP_FILE)))
+SKIP_GAPS_AWK := /^\# *Gaps/ { g = 1 } /^\# *By design/ { g = 0 } !/^\#/ && NF && g
+TL_SKIP_GAPS = $(if $(INT_OV_SKIP),$(shell awk '$(SKIP_GAPS_AWK)' $(TL_SKIP_FILE)))
 TL_CATS := pins skipgap skippin wrappins promoteonly int64 rbsparser linux ipv6
 TL_SET_pins = $(if $(filter-out raise,$(TL_MODE)),$(RAISE_MODE_PINS))
 TL_WHY_pins := pin	RAISE_MODE_PINS (mk/test.mk)
@@ -275,6 +276,35 @@ ifeq ($(LIST),run)
 else
 	@: $(foreach t,$(TL_OUT),$(info $(call tl_line,$(t),$(call tl_cat,$(t)))))
 endif
+
+# ---- gap-check ----
+# `make gap-check` runs every test under a "Gaps" heading of the two skip
+# files, each in its mode, and fails when one passes: the gap is fixed and
+# its line is stale, so the lane should run the test again. It fails too for
+# a line that names no test. A test that still fails is the expected answer.
+# The pins are not checked: they answer otherwise by design. One of
+# gate-nightly's legs, not the gate's: it compiles every gap, and a stale
+# line can wait a day.
+gate-nightly-legs: gap-check
+gap-check:
+	+@fail=0; n=0; \
+	for m in promote wrap; do \
+	  f=test/int-overflow/$$m-skip.txt; d=build/gap-check/$$m; \
+	  gaps=$$(awk '$(SKIP_GAPS_AWK)' $$f); \
+	  [ -n "$$gaps" ] || continue; \
+	  oks=""; for t in $$gaps; do b=$${t#test/}; oks="$$oks $$d/$${b%.rb}.ok"; done; \
+	  rm -f $$oks; \
+	  $(MAKE) --no-print-directory -s -k SPINEL_INT_OVERFLOW=$$m TEST_RESULT_DIR=$$d TEST_SHARD= $$oks >/dev/null 2>&1; \
+	  for t in $$gaps; do \
+	    n=$$((n + 1)); b=$${t#test/}; r=$$(cat $$d/$${b%.rb}.ok 2>/dev/null); \
+	    case "$$r" in \
+	      PASS) echo "gap-check: $$t passes under --int-overflow=$$m: remove this line from $$f"; fail=1;; \
+	      FAIL|ERR) ;; \
+	      *) echo "gap-check: $$t ($$f) did not run: no such test?"; fail=1;; \
+	    esac; \
+	  done; \
+	done; \
+	if [ $$fail = 0 ]; then echo "gap-check: pass ($$n gaps, none passes)"; else echo "gap-check: FAIL ($$n gaps)"; exit 1; fi
 
 pkg_of = $(word 2,$(subst /, ,$(1)))
 PKG_TEST_TARGETS := $(foreach t,$(PKG_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)

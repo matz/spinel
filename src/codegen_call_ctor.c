@@ -456,9 +456,9 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
   int npos = is_new && argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0 ? argc - 1 : argc;
   if ((is_new ? npos >= 6 : argc == 6) && time_sec_fractional(c, argv[5])) {
     int ts = ++g_tmp;
-    buf_printf(b, "({ int32_t _t%d = 0; SP_TIME_TMP(_t%da) = ", ts, ts);
+    buf_printf(b, "({ sp_TimeFrac _t%d = {0, 0, 0}; SP_TIME_TMP(_t%da) = ", ts, ts);
     emit_time_civil_fields(c, argv, argc, is_utc, is_new, ts, b);
-    buf_printf(b, "; _t%da->tv_nsec = _t%d; _t%da; })", ts, ts, ts);
+    buf_printf(b, "; sp_time_frac_set(_t%da, &_t%d); _t%da; })", ts, ts, ts);
     return 1;
   }
   return emit_time_civil_fields(c, argv, argc, is_utc, is_new, 0, b);
@@ -514,7 +514,7 @@ else if (argc == 7) {
     TyKind ut = utr.as_ty;
     /* a boxed one is any real number, read through the same float helper */
     buf_printf(b, "%s(sp_time_new%s(",
-               (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_f" : "sp_time_with_usec",
+               (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec",
                is_utc ? "_utc" : "");
   }
 else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
@@ -537,12 +537,10 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   }
   if (argc == 7) {
     buf_puts(b, is_new ? ", " : "), ");
-    if (repr_of(c, argv[6]).kind == RK_BOXED) {
-      buf_puts(b, "sp_poly_to_f_with_rational("); emit_expr(c, argv[6], b); buf_puts(b, ")");
-    }
-    else if (repr_as_ty(c, argv[6]) == TY_RATIONAL) {
-      buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[6], b); buf_puts(b, ")");
-    }
+    /* a Float, Rational or boxed count of microseconds is taken exactly
+       (sp_time_with_usec_v) */
+    TyKind u6 = repr_as_ty(c, argv[6]);
+    if (repr_of(c, argv[6]).kind == RK_BOXED || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
   }
   buf_puts(b, ")");
@@ -944,7 +942,7 @@ int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rti
 /* The nil bytes a Struct arm sets for the arguments it was given that turn
    out nil (`k.new("x", nil)`), statements on `_s` (emit_ctor_arm_case) */
 void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int self_t, const char *pre,
-                               const char *args, int given, const char *rtid, Buf *b) {
+                               const char *args, int given, const char *rtid, const char *member_fills, Buf *b) {
   const char *cn = c->classes[ci].c_name;
   /* A version the constructor does not run (ctor_site_allocates: the site's plan
      answers none, or another one) runs on the object allocated here, as
@@ -970,8 +968,8 @@ void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int sel
      their nil bytes set as the direct `S.new` sets them (#9093) */
   Buf fills; memset(&fills, 0, sizeof fills);
   if (given >= 0 && self_t < 0 && !c->classes[ci].is_value_type) struct_nil_fill_stmts(c, ci, given, "_s->", &fills);
-  if (g_arm_member_fills && g_arm_member_fills[0] && self_t < 0 && !c->classes[ci].is_value_type)
-    buf_puts(&fills, g_arm_member_fills);
+  if (member_fills && member_fills[0] && self_t < 0 && !c->classes[ci].is_value_type)
+    buf_puts(&fills, member_fills);
   if (fills.p) {
     buf_printf(b, "case %d: { %ssp_%s *_s = %s(%s); %s_t%d=sp_box_obj(_s,", ci, pre ? pre : "", cn, ctor.p, cargs, fills.p, rt2);
     arysub_box_id(c, ty_object(ci), b);
@@ -2287,7 +2285,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     g_nren = pd_base;
     cg_pre_restore(sv_pre);
     if (ctor_init_takes_block(c, initm)) buf_puts(&ab, is->nparams > 0 ? ", NULL" : "NULL");
-    emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
+    emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, NULL, b);
     free(pdpre.p); free(ab.p);
   }
   ctor_arity_emit(&aerr, b);
@@ -4640,7 +4638,7 @@ static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
   buf_printf(g_pre, "else { sp_int _t%d = sp_ary_new_size_chk(sp_poly_arg_int_chk(_t%d));"
                     " _t%d = sp_PolyArray_new(); for (sp_int _i = 0; _i < _t%d; _i++) sp_PolyArray_push(_t%d, sp_box_nil()); }\n",
              ti, tv, tr, ti, tr);
-  buf_printf(b, "_t%d", tr);
+  emit_rooted_pre_result(b, tr);
   return 1;
 }
 
@@ -5766,7 +5764,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int vtmp = ++g_tmp;
         char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
         emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
-        emit_block_value_into(c, hblk, dst, 1, 1);
+        emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
         emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
         bn = 0;
       }
@@ -5851,7 +5849,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, sp_box_nil());\n",
                  ti, ti, tn, ti, tr);
-      buf_printf(b, "_t%d", tr); { *out = 1; return 1; }
+      emit_rooted_pre_result(b, tr); { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Array") && anblk >= 0) {
       /* Array.new(n) { |i| body } / Array.new(0) { body } */
@@ -5987,7 +5985,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       g_indent--;
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       if (fresh) { g_indent--; emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-      buf_printf(b, "_t%d", tr);
+      emit_rooted_pre_result(b, tr);
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Array") && argc == 2) {
@@ -6081,7 +6079,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                      ti, ti, tn, ti, k, str_fill_h ? typed_elem_store_sfx(at) : "", tr, tv);
         }
         free(vb.p);
-        buf_printf(b, "_t%d", tr);
+        emit_rooted_pre_result(b, tr);
         { *out = 1; return 1; }
       }
     }
@@ -6210,7 +6208,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            (Holder::Target, though a top-level Target exists, #10577; and
            Other::Top2, though M holds a Top2) */
         char wn[512] = "";
-        if ((comp_class_c_name_exists(c, cn) || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
+        if ((comp_class_c_name_exists(c, cn) || holder_const(c, -1, cn, NULL)) && const_node_class_index(c, recv) < 0)
           const_path_written(nt, recv, wn, sizeof wn);
         /* a scoped path is read first: the read raises with the parent's
            name (AS::Missing, and AS::Nope for AS::Nope::Deep), as the path

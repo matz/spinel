@@ -924,11 +924,14 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
   if (rnp < 1) return 0;
   const char *bv = nt_str(nt, reqs[0], "name");
   if (!bv) return 0;
-  /* block body must be a single define_method call */
+  /* block body must be a single define_method call (after the writes that
+     keep a Proc value it runs, dmp_runtime_proc, which the loop runs) */
   int body = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn != 1) return 0;
-  int dc = bb[0];
+  int b0 = 0;
+  while (b0 < bn - 1 && nt_int(nt, bb[b0], "dmp_write", 0)) b0++;
+  if (bn - b0 != 1) return 0;
+  int dc = bb[b0];
   if (nt_kind(nt, dc) != NK_CallNode) return 0;
   const char *dcn = nt_str(nt, dc, "name");
   if (!dcn || !sp_streq(dcn, "define_method") || nt_ref(nt, dc, "receiver") >= 0) return 0;
@@ -2058,9 +2061,9 @@ static void wcn_add(char *out, size_t cap, const char *t) { strncat(out, t, cap 
    leading underscores, then the class's owner, as the record holds it,
    and the owner's enclosing chain, each by the last name of its Ruby
    path, then the leaf, joined by `__` (`_Outer__Foo`). A compact header
-   under a builtin (`module Comparable::Ext`) is nested in nothing, so the
-   builtin is no part of the name. Its Ruby path in rb when asked
-   (A::B::Foo). The owner the name is built from. */
+   under a builtin the program has not opened (`module Comparable::Ext`)
+   takes the builtin's name for its owner's (Comparable__Ext). Its Ruby
+   path in rb when asked (A::B::Foo). The owner the name is built from. */
 int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_t cap, char *rb, size_t rcap) {
   const NodeTable *nt = c->nt;
   int owner = -2;
@@ -2084,12 +2087,16 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
     for (const char *p = strstr(rn, "::"); p; p = strstr(p + 2, "::")) q = p + 2;
     seg[ns++] = q;
   }
+  int bcore = elab_header_core_owner(c, id);
+  const char *bown = bcore >= 0 && builtin_class_at(bcore) ? builtin_class_at(bcore)->name : NULL;
+  if (bown) { wcn_add(out, cap, bown); wcn_add(out, cap, "__"); }
   while (ns > 0) { wcn_add(out, cap, seg[--ns]); wcn_add(out, cap, "__"); }
   const char *leaf = nt_str(nt, np, "name");
   if (leaf) wcn_add(out, cap, leaf);
   /* and its Ruby path, when asked: the owner's, then the leaf */
   if (rb && rcap > 1) {
     rb[0] = 0;
+    if (bown) { wcn_add(rb, rcap, bown); wcn_add(rb, rcap, "::"); }
     if (owner >= 0) { wcn_add(rb, rcap, class_ruby_name(c, owner)); wcn_add(rb, rcap, "::"); }
     if (leaf) wcn_add(rb, rcap, leaf);
   }
@@ -4954,6 +4961,25 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   }
 }
 
+/* The program modules an `extend` of module `mod_ci` puts in front of the object's class, nearest first, appended to
+   out[0..*n): the modules it prepends (the latest first, each with its own), itself, then the modules it includes
+   (the latest first, each with its own), each once. Read from the load record: this pass runs ahead of
+   register_includes, which fills included_mods. */
+static void sg_module_ancestry(Compiler *c, int mod_ci, int **out, int *n, int *cap, int depth) {
+  if (mod_ci < 0 || mod_ci >= c->nclasses || depth > c->nclasses) return;
+  for (int i = 0; i < *n; i++)
+    if ((*out)[i] == mod_ci) return;
+  int nm = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_PREPEND && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+  SP_VEC_ENSURE(*out, *cap, *n + 1, 8);
+  (*out)[(*n)++] = mod_ci;
+  mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_INCLUDE && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+}
+
 /* Stamp the node that BRINGS a synthesized singleton subclass into being with
    that subclass's index. Codegen emits the runtime activation there (the object
    carries its parent's cls_id until then, #4084) and cannot re-derive which
@@ -5433,10 +5459,17 @@ void register_singleton_defs(Compiler *c) {
       /* `extend(A, B)` leaves A nearest the object (CRuby inserts the list so
          the FIRST argument ends up closest), so build the links back to front:
          the last one made is the one the binding points at. */
+      /* A module the extended one includes or prepends gets a link of its own too, behind it or in front of it as
+         in CRuby's ancestry, so a `super` from one reaches the next. */
       int newci = -1;
       for (int j = an - 1; j >= 0; j--) {
-        newci = sg_chain_link(c, &m, wnode, parent_ci);
-        sg_transplant_module(c, const_node_class_index(c, args[j]), newci);
+        int *anc = NULL, na = 0, acap = 0;
+        sg_module_ancestry(c, const_node_class_index(c, args[j]), &anc, &na, &acap, 0);
+        for (int i = na - 1; i >= 0; i--) {
+          newci = sg_chain_link(c, &m, wnode, parent_ci);
+          sg_transplant_module(c, anc[i], newci);
+        }
+        free(anc);
       }
       sg_mark_activation(nt, id, newci);
       continue;
@@ -13244,6 +13277,15 @@ static int node_inside_block(Compiler *c, int id) {
   return 0;
 }
 
+/* The class operand of a `raise` or `fail` (a Thread's or a Fiber's too):
+   its first argument, which the raise asks `exception` of. -1 for any other
+   call and for a raise with no argument. */
+static int raise_class_operand(const NodeTable *nt, int id) {
+  const char *n = nt_str(nt, id, "name");
+  if (!n || !(sp_streq(n, "raise") || sp_streq(n, "fail")) || nt_ref(nt, id, "block") >= 0) return -1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac >= 1 && av ? av[0] : -1;
+}
 /* Is the class method mi called anywhere, on one of the classes `from`, with
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
@@ -13255,8 +13297,16 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
   int found = 0;
+  int is_exception = c->scopes[mi].name && sp_streq(c->scopes[mi].name, "exception");
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
+    /* (`raise k` asks k.exception: an operand that is no constant and no
+       message may hold any class) */
+    if (is_exception) {
+      int ro = raise_class_operand(nt, id);
+      if (ro >= 0 && !nt_is_const_ref_kind(nt_kind(nt, ro)) && nt_kind(nt, ro) != NK_StringNode &&
+          nt_kind(nt, ro) != NK_InterpolatedStringNode) { found = 1; break; }
+    }
     const char *nm = cls_call_name(c, id);
     /* (`k.public_send(:m)` runs a program's own `public_send` by the name
        as written) */
@@ -13459,7 +13509,19 @@ void specialize_inherited_cls_new(Compiler *c) {
       }
       continue;
     }
-    if (recv < 0 ||
+    /* `raise K` and `raise K, m` call K.exception (desugar_raise_own_exception
+       spells it later): where K inherits a `self.exception` of the program's,
+       its `new` builds a K, as that call written out has it */
+    int raise_ci = -1;
+    if (recv < 0 && nt_ref(nt, id, "block") < 0) {
+      const char *rn = nt_str(nt, id, "name");
+      int rac = 0; const int *rav = nt_call_args(nt, id, &rac);
+      if (rn && (sp_streq(rn, "raise") || sp_streq(rn, "fail")) && rac >= 1 && rav &&
+          nt_is_const_ref_kind(nt_kind(nt, rav[0])))
+        raise_ci = const_node_class_index(c, rav[0]);
+    }
+    if (raise_ci >= 0) ci = raise_ci;
+    else if (recv < 0 ||
         (nt_kind(nt, recv) == NK_SelfNode)) {
       /* a bare (or explicit-self: this pass runs before the desugar that
          drops such receivers) call inside a class-method body: self is the
@@ -13485,7 +13547,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (ci < 0) continue;
     }
     int it = 0;
-    for (const char *mname; (mname = cm_call_next_name(c, id, ci, &it, 0)); ) {
+    for (const char *mname; (mname = raise_ci >= 0 ? (it++ ? NULL : "exception") : cm_call_next_name(c, id, ci, &it, 0)); ) {
       if (sp_streq(mname, "new")) continue;
       if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
       MethodLookup ml = { .def_class = -1 };
@@ -13716,6 +13778,14 @@ void specialize_inherited_cls_new(Compiler *c) {
       Scope *es = comp_scope_of(c, id);
       if (es && es->is_cmethod && es->class_id >= 0 && cplan_super_target(c, id, es, NULL) == s) called_direct = 1;
     }
+    /* ... or if a `raise K` names a class whose `exception` it is
+       (desugar_raise_own_exception spells the call later) */
+    if (!called_direct && src->name && sp_streq(src->name, "exception"))
+      for (int id = 0; id < node_count && !called_direct; id++) {
+        int ro = nt_kind(nt, id) == NK_CallNode ? raise_class_operand(nt, id) : -1;
+        int rci = ro >= 0 && nt_is_const_ref_kind(nt_kind(nt, ro)) ? const_node_class_index(c, ro) : -1;
+        if (rci >= 0 && call_target(c, id, rci, "exception", CT_CMETHOD, NULL) == s) called_direct = 1;
+      }
     /* ... or if the defining class itself escapes as a value a dynamic
        receiver's call can reach */
     if (!called_direct && class_value_escapes(c, src->class_id) &&
@@ -17544,9 +17614,10 @@ int infer_changed_store_types(Compiler *c, const NodeTypes *before) {
    nil instead, as CRuby does. Anything the model cannot follow -- an include
    of a computed module, an include into an unknown receiver, a builtin
    ancestor that carries constants of its own, a class written in `class <<`,
-   a namespace reopened through a constant alias -- leaves the reference as it
-   was rather than guess. Names defined at the top level, and the builtins',
-   are never touched: Object is always in the lookup. */
+   a namespace reopened through a constant alias -- leaves the references it
+   can bear on as they were rather than guess. Names defined at the top
+   level, and the builtins', are never touched: Object is always in the
+   lookup. */
 
 typedef SpStrSet BcSet;
 
@@ -17559,6 +17630,7 @@ typedef struct {
   char *super;          /* resolved superclass; NULL = Object (or none for a module) */
   int is_module, super_unknown, inc_unknown, ext_unknown, builtin_reopen;
   int dyn_consts;       /* const_set with a computed name: any constant may be here */
+  int aliased;          /* named through an assigned constant (bc_aliased) */
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
   char **ext; int next;   /* extends: ancestors of the singleton class */
   int const_missing;    /* defines `def self.const_missing` in its body */
@@ -17641,6 +17713,7 @@ static char *bc_own(Bc *b, char *s) {
 #define BC_FOUND 1
 #define BC_UNSURE -1
 static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, int depth);
+static int bc_aliased(const Bc *b, const char *full);
 
 static int bc_merge(int a, int r) {
   if (a == BC_FOUND || r == BC_FOUND) return BC_FOUND;
@@ -17680,6 +17753,7 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   int builtin = !strchr(k, ':') ? is_toplevel_const_name(k) : is_builtin_exception_name(k);
   if (builtin && !is_constless_builtin_name(k)) r = bc_merge(r, BC_UNSURE);
   if (!m && !builtin) return bc_merge(r, BC_UNSURE);   /* not a namespace the program defines */
+  if (m && m->aliased) r = bc_merge(r, BC_UNSURE);     /* another namespace's body, under a second name */
   int is_module = m ? m->is_module == 1 : is_builtin_module_const_name(k);
   if (m) {
     if (m->inc_unknown) r = bc_merge(r, BC_UNSURE);
@@ -17690,9 +17764,20 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   /* a class with no superclass written (or a builtin one) ends at Object */
   if (!is_module && !(m && (m->super || m->super_unknown)) && !sp_streq(k, "BasicObject"))
     r = bc_merge(r, bc_anc(b, "", n, seen, hit, depth + 1));
-  /* a builtin class's own superclass chain is not modelled: a reopened
-     builtin holding the name may sit on it */
-  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) r = bc_merge(r, BC_UNSURE);
+  /* a builtin class's own superclass chain is not walked above: a builtin
+     the program gives the name (`class Integer::Unit`) may sit on it. One
+     of k's ancestors in CRuby's tables is asked for the name; a class the
+     tables lack may have any of them above it */
+  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) {
+    int held = !builtin_ancestor_at(k, 0);
+    const char *a;
+    for (int i = 0; !held && (a = builtin_ancestor_at(k, i)) != NULL; i++) {
+      char *fn = bc_join(a, n);
+      held = bc_has(&b->defs, fn);
+      free(fn);
+    }
+    if (held) r = bc_merge(r, BC_UNSURE);
+  }
   return r;
 }
 
@@ -17724,7 +17809,7 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
     if (inner[0] == '?') r = BC_UNSURE;
     if (b->ext_global_unknown) r = bc_merge(r, BC_UNSURE);
     for (BcMod *m = bc_mod(b, inner, 0); m; ) {
-      if (m->ext_unknown || m->super_unknown) r = bc_merge(r, BC_UNSURE);
+      if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = bc_merge(r, BC_UNSURE);
       for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, &seen, hit, 1));
       char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", m->name);
       r = bc_merge(r, bc_own_table(b, sc, n, hit));
@@ -17847,19 +17932,64 @@ static int bc_anon_super(Bc *b, int v, char **out) {
 }
 
 /* `Al = A::B` then `class Al` / `Al.include M` / `Al::Z = 1`: the body or
-   constant lands in A::B, which the model would credit to Al. A namespace
-   named through an assigned constant (or under one) is not followed: the
-   whole pass gives up. */
-static void bc_check_alias(Bc *b, const char *full) {
-  if (!full || full[0] == '?' || full[0] == '#') return;
+   constant lands in A::B, which the model would credit to Al. Is `full` a
+   namespace named through an assigned constant, or under one? Which
+   namespace that is the model does not follow, so what is written through
+   the alias is taken as written somewhere unknown (bc_mark_aliased, and the
+   walk's "?" for such a body), and every other name is still looked up.
+   A singleton class (`#<Class:Al>`, and what is under it) is its owner's:
+   aliased where the owner is, and BC_UNSURE for an owner the walk could not
+   name (`#<Class:?>`), which a body opened through an alias leaves too.
+   Asked once the first walk has collected the assigned constants. */
+static int bc_aliased(const Bc *b, const char *full) {
+  if (!full || !*full || full[0] == '?') return 0;
   char buf[600];
-  snprintf(buf, sizeof buf, "%s", full);
+  while (!strncmp(full, "#<Class:", 8)) full += 8;
+  if (full[0] == '?') return BC_UNSURE;
+  snprintf(buf, sizeof buf, "%.*s", (int)strcspn(full, ">"), full);
+  if (!*buf) return 0;
   for (;;) {                                /* buf, then each enclosing prefix */
     char *cut = NULL;
     for (char *q = buf; (q = strstr(q, "::")); q += 2) cut = q;
-    if (bc_has(&b->written, buf) || bc_has(&b->written_leaf, cut ? cut + 2 : buf)) { b->give_up = 1; return; }
-    if (!cut) return;
+    if (bc_has(&b->written, buf) || bc_has(&b->written_leaf, cut ? cut + 2 : buf)) return 1;
+    if (!cut) return 0;
     *cut = 0;
+  }
+}
+
+/* Something is written through an alias. A const_missing it may bring to a
+   namespace is not followed, and a read one can take is refused, not left:
+   the whole pass gives up. */
+static void bc_alias_seen(Bc *b) {
+  if (b->has_const_missing) b->give_up = 1;
+}
+
+/* `full`, a constant set through an alias, may be in any namespace. */
+static void bc_alias_const(Bc *b, const char *full) {
+  const char *leaf = strrchr(full, ':');
+  if (leaf) bc_add(&b->unknown_set, leaf + 1);
+}
+
+/* After the first walk: the namespaces and constants it credited to an alias. */
+static void bc_mark_aliased(Bc *b) {
+  for (int i = 0; i < b->nmods; i++) {
+    BcMod *m = &b->mods[i];
+    int al = bc_aliased(b, m->name);
+    if (!al) continue;
+    m->aliased = 1;
+    if (m->dyn_consts) b->global_unknown = 1;
+    if (al > 0) bc_alias_seen(b);
+  }
+  for (int i = 0; i < b->defs.cap; i++) {
+    const char *d = b->defs.slots[i];
+    const char *leaf = d ? strrchr(d, ':') : NULL;
+    if (!leaf || leaf - d < 2) continue;
+    char *ns = sp_xstrdup(d);
+    ns[leaf - d - 1] = 0;
+    int al = bc_aliased(b, ns);
+    if (al) bc_alias_const(b, d);
+    if (al > 0) bc_alias_seen(b);
+    free(ns);
   }
 }
 
@@ -18034,9 +18164,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       full = bc_resolve(b, cp);
       if (mode == 2) bc_walk(b, nt_ref(nt, cp, "parent"), self, mode);
     }
+    int al = mode != 0 ? bc_aliased(b, full) : 0;
+    if (al) { free(full); full = NULL; }
+    if (al > 0) bc_alias_seen(b);
     if (!full) full = sp_xstrdup("?");
     bc_own(b, full);
-    if (mode == 1) bc_check_alias(b, full);
     if (full[0] != '?') {
       if (mode == 0 && *full) {
         bc_define(b, full);
@@ -18155,7 +18287,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (mode == 1 && full) {
         char *par = sp_xstrdup(full), *cut = NULL;
         for (char *q = par; (q = strstr(q, "::")); q += 2) cut = q;
-        if (cut) { *cut = 0; bc_check_alias(b, par); }
+        if (cut) { *cut = 0; if (bc_aliased(b, par)) { bc_alias_const(b, full); bc_alias_seen(b); } }
         free(par);
       }
       free(full);
@@ -18245,11 +18377,20 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else if (target_known) bc_mod(b, target, 1)->dyn_consts = 1;
       else b->global_unknown = 1;
     }
+    /* `Al.include M`, `Al.const_set(:X, v)`: on a receiver not known */
+    int al = 0;
     if (mode == 1 && target_known && *target && m2 &&
         (sp_streq(m2, "include") || sp_streq(m2, "prepend") || sp_streq(m2, "extend") || sp_streq(m2, "const_set") ||
          sp_streq(m2, "class_eval") || sp_streq(m2, "module_eval") || sp_streq(m2, "class_exec") ||
-         sp_streq(m2, "module_exec")))
-      bc_check_alias(b, target);
+         sp_streq(m2, "module_exec")) && (al = bc_aliased(b, target)) != 0) {
+      target_known = 0;
+      if (sp_streq(m2, "const_set") && ac > a0) {
+        const char *cn = bc_sym_arg(nt, av[a0]);
+        if (cn) bc_add(&b->unknown_set, cn);
+        else b->global_unknown = 1;
+      }
+      if (al > 0) bc_alias_seen(b);
+    }
     if (mode == 1 && m2 && (sp_streq(m2, "include") || sp_streq(m2, "prepend") || sp_streq(m2, "extend"))) {
       int ext = sp_streq(m2, "extend");
       for (int i = a0; i < ac; i++) {
@@ -18284,7 +18425,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     char *bown = NULL;
     if (nm && is_eval_exec_family(nm)) {
       if (on_self) bself = self;
-      else if (bc_is_const_node(nt, rv)) { bown = bc_resolve(b, rv); bself = bown ? bc_own(b, bown) : NULL; }
+      else if (bc_is_const_node(nt, rv)) {
+        bown = bc_resolve(b, rv); bself = bown ? bc_own(b, bown) : NULL;
+        if (mode != 0 && bc_aliased(b, bself)) bself = "?";
+      }
     }
     bc_walk(b, rv, self, mode);
     bc_walk(b, args, self, mode);
@@ -18312,6 +18456,7 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   /* each pass reads every file's tree */
   int nr = nt_nroots(c->nt);
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
+  bc_mark_aliased(b);
   if ((b->nested.n > 0 || b->scoped_defined) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
     for (int r = 0; r < nr && !b->give_up; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 2); }

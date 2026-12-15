@@ -64,3 +64,17 @@ th = Thread.new do
 end
 p th.value
 p $1
+
+# an Enumerator's block runs in the registers of the fiber it was made in,
+# whichever fiber calls #next
+"a" =~ /(a)/
+e3 = Enumerator.new { |y| p [:gen, $1]; "e" =~ /(e)/; y << 1; y << 2 }
+Fiber.new { "f" =~ /(f)/; e3.next; p [:consumer, $1] }.resume
+p [:creator, $1]
+
+# a Thread's match outlives a Fiber of its own that passes to another thread
+"a" =~ /(a)/
+t2 = Thread.new { "w" =~ /(w)/; Fiber.new { Thread.pass }.resume; p [:thread, $1] }
+Thread.pass
+t2.join
+p [:main, $1]

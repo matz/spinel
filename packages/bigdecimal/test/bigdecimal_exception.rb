@@ -1,3 +1,4 @@
+# spinel: int64
 # BigDecimal(..., exception: false) and exception: true across valid and
 # invalid values, precisions, to_str/to_int coercions, null bytes, and
 # BigDecimal.mode exception flags.

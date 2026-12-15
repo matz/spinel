@@ -157,11 +157,11 @@ static void emit_match_param_bind(Compiler *c, int mblk, int tm, Buf *b) {
    slot took the box), as the value's other readers take it. */
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b) {
   const char *urn = comp_resolve_gvar(c, "_");
-  LocalVar *ugv = urn ? comp_gvar(c, urn) : NULL;
-  if (!ugv) { buf_puts(b, "sp_box_nil()"); return; }
-  if (ugv->type == TY_POLY) buf_printf(b, "gv_%s", urn);
-  else if (repr_of_slot(c, ugv).handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
-  else if (ugv->type == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
+  HolderRef gh;
+  if (!holder_gvar(c, urn, &gh)) { buf_puts(b, "sp_box_nil()"); return; }
+  if (gh.r.as_ty == TY_POLY) buf_printf(b, "gv_%s", urn);
+  else if (gh.r.handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
+  else if (gh.r.as_ty == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
   else buf_puts(b, "sp_box_nil()");
 }
 
@@ -456,8 +456,9 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
      held in a value: a Regexp, a String, or either one boxed (a splat's
      element read back out of a mixed array). gsub!'s each block is the edit,
      which a stored one gets as the block form (desugar_stored_enum_each).
-     The #inspect names the pattern, as CRuby's does. */
-  if (recv >= 0 && rt == TY_STRING && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
+     The #inspect names the pattern, as CRuby's does. A boxed receiver is
+     the String it holds, NoMethodError for any other value. */
+  if (recv >= 0 && (rt == TY_STRING || rt == TY_POLY) && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
       nt_ref(nt, id, "block") < 0 && repr_as_ty(c, id) == TY_ENUMERATOR) {
     int gre = re_lit_index(c, argv[0]);
     Repr pr = repr_of(c, argv[0]);
@@ -465,7 +466,13 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     if (gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED) goto no_gsub_enum;
     int tsg = ++g_tmp, tpat = ++g_tmp, ten = ++g_tmp;
     buf_printf(b, "({ const char *_t%d = ", tsg);
-    emit_expr(c, recv, b);
+    if (rt == TY_POLY) {
+      /* (gsub! refuses a frozen String at the call, as CRuby's does) */
+      buf_puts(b, name[4] == '!' ? "sp_poly_recv_s_mut(" : "sp_poly_recv_s(");
+      emit_expr(c, recv, b);
+      buf_printf(b, ", \"%s\")", name);
+    }
+    else emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tsg, tpat);
     emit_boxed(c, argv[0], b);
     /* The Enumerator is held in a rooted temporary: the label sp_sprintf
@@ -1035,7 +1042,10 @@ no_gsub_enum:
        `"unknown: %s" % x.class`, is its name) */
     if (at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL ||
         at == TY_NIL || at == TY_BOOL || at == TY_RATIONAL || at == TY_COMPLEX || at == TY_BIGINT ||
-        at == TY_CLASS) {
+        at == TY_CLASS ||
+        /* (a Hash the literal path above did not take -- a format only the run knows, or one with no named
+           reference: the formatter reads its named references from the one argument, as format(f, h) does) */
+        ty_is_hash(at) || at == TY_RANGE || at == TY_REGEX) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
       if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       /* the one-element list is held by `_fa` alone while an argument that
@@ -1665,11 +1675,12 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
         }
         else {
           for (int j = 0; j < argc; j++) {
-            buf_printf(b, " sp_String_append_bin(_t%d, ", tb2);
-            { char rt[48]; snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2);
-              if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, b);
-              else emit_str_append_arg(c, argv[j], rt, b); }
-            buf_puts(b, ");");
+            { char rt[48], rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
+              snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2); snprintf(rf, sizeof rf, "_t%d", tb2);
+              if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, &ab);
+              else emit_str_append_arg(c, argv[j], rt, &ab);
+              buf_puts(b, " "); emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+            buf_puts(b, ";");
           }
         }
         /* an append marked to hand out the handle (`r = obj.buf << x`)
@@ -2356,10 +2367,14 @@ static int emit_append_byteslice(Compiler *c, const BopCtx *x, Buf *b) {
       nt_ref(nt, sl, "block") >= 0 || nt_safe_nav(nt, sl) || user_defines_or_reads(c, "byteslice")) return 0;
   int src = nt_ref(nt, sl, "receiver"), sn;
   const int *sv = call_args(nt, sl, &sn);
-  if (src < 0 || sn != 2 || !ty_is_string(comp_ntype(c, src)) || repr_of(c, src).kind == RK_BOXED) return 0;
-  for (int i = 0; i < 2; i++)
-    if (comp_ntype(c, sv[i]) != TY_INT || repr_of(c, sv[i]).kind == RK_BOXED || repr_opt_producer(c, sv[i]) ||
+  if (src < 0 || sn != 2) return 0;
+  Repr sr = repr_of(c, src);
+  if (!ty_is_string(sr.as_ty) || sr.kind == RK_BOXED) return 0;
+  for (int i = 0; i < 2; i++) {
+    Repr vr = repr_of(c, sv[i]);
+    if (vr.as_ty != TY_INT || vr.kind == RK_BOXED || vr.opt_producer ||
         subtree_has_side_effect(c, sv[i])) return 0;
+  }
   int chk, t = str_mut_open(c, x, &chk, b), ts = ++g_tmp, to = ++g_tmp, tl = ++g_tmp;
   buf_printf(b, " const char *_t%d = ", ts); emit_str_expr(c, src, b);
   buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, to); emit_expr(c, sv[0], b);

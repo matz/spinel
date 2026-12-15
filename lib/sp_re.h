@@ -228,7 +228,14 @@ typedef struct sp_re_frame {
   int kind;
   uint64_t home;
   struct sp_re_frame *lex;
+  /* The registers a frame leaves when it returns, for a proc made in it
+     that runs after (sp_re_home): a method's frame allocates its box when
+     the first such proc is made, and its pop saves the registers into it;
+     a proc's frame (kind 1, or 3 for a home that has returned) holds its
+     home's box. */
+  struct sp_re_home_box *box;
 } sp_re_frame;
+typedef struct sp_re_home_box sp_re_home_box;
 void sp_re_frame_push(sp_re_frame *f);
 /* A method's own frame: saves the caller's registers as sp_re_frame_push
    does, then clears them, so the method starts with no match ($~ nil). */
@@ -239,9 +246,11 @@ void sp_re_frame_pop(sp_re_frame *f);
    it was made in, not the caller's. A proc whose body touches them records
    sp_re_home() when it is made and enters with sp_re_lex_enter, which
    switches to that frame's registers (popping with sp_re_frame_pop writes
-   the proc's changes back to it). */
-uint64_t sp_re_home(void);
-void sp_re_lex_enter(sp_re_frame *f, uint64_t home);
+   the proc's changes back to it). The home is a box on the heap (NULL for
+   the top level), which keeps the frame's registers once it has returned:
+   a proc called after runs in those, as CRuby's keeps its home's svar. */
+sp_re_home_box *sp_re_home(void);
+void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *home);
 /* A raise or a throw longjmps past the cleanups that pop the frames of the
    methods it leaves, so it pops them first: every frame pushed inside the
    handler it lands in, the rescue handler at index `idx`, or the catch at

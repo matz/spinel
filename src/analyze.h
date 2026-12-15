@@ -259,6 +259,7 @@ void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a for
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
 int elab_source_values_const(Compiler *c, const char *name);   /* ...one of them gives `name` a value (`K = e.class`), not a class or module header */
 int elab_source_const_opaque(Compiler *c, const char *name);   /* ...one of them gives `name` a value that no constant spells (`K = e.class`), not an alias of a constant or `Class.new(C)` */
+int elab_const_names_open(Compiler *c);   /* may a failed constant lookup be answered or a name be added unseen: a const_missing however defined, a const_set or autoload of a computed name (what elab_const_path_fails declines on)? */
 int elab_consts_by_value(Compiler *c, int unheld);   /* may it write a constant by a name it computes (const_set, eval; unheld: autoload, const_missing)? */
 int elab_lexical_header(const NodeTable *nt, const int *par, int id);   /* the header whose body is id's lexical scope, -1 for the top level */
 extern int g_dump_load_record;   /* --dump-load-record */
@@ -1293,6 +1294,10 @@ int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a 
    Object's; below -1 not known) and the name (NULL outside the load
    phase's walk) */
 int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf);
+/* The core slot of the builtin that owns the entity of the header at node,
+   written under a builtin the program has not opened (`class
+   String::Helper`); -1 for any other header */
+int elab_header_core_owner(const Compiler *c, int node);
 /* The name a class or module header's constant path (or a read) is keyed by,
    asked of the compiler: nt_key_name, where the readers move from the name
    the header was stamped with to the class it opened (#10793). */
@@ -1502,6 +1507,9 @@ enum {
   NFW_GUARDED    /* (nil_fact_why only) not nil: a guard narrowed the read */
 };
 int nil_fact_why(const Compiler *c, int node);
+/* May node's value be a nil the program itself leaves: one of NFW_NIL ..
+   NFW_UNSET, not a nil the fact cannot bound? */
+int nil_fact_written(const Compiler *c, int node);
 /* Can an element of Array node `node`'s value be nil: one whose elements
    are pointers that the program stores nil into or leaves a gap in
    (NFW_ELEM_NIL's Arrays)? */
@@ -1529,6 +1537,14 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
    (0 or 1) defs of that name: read ahead of the desugars, by absence. */
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
+/* May a Symbol or a String of the program run a method named `nm`? Read ahead of the desugars: unless the program
+   names methods by a computed name (Compiler.names_by_value) or runs code the load record has not seen
+   (elab_runs_unseen), only a Symbol that a by-name word takes as its argument or receiver (a send, a Method maker,
+   an enum_for, an inject, a to_proc, an alias_method or a delegator), an alias's or a block-pass's runs one; a String
+   at such a site is a computed name. A Symbol held as data (a Hash key, `p :name`), an attribute declaration's, a
+   visibility call's or a define_method's names a method it does not run. A Symbol or a String a pass made, which
+   the program's text does not spell, may run its method. NULL: yes. */
+int an_name_run_spelled(Compiler *c, const char *nm);
 /* Kernel itself as call id's constant receiver (analyze_util.c) */
 int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_default);
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
@@ -1738,14 +1754,23 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    array). Excludes range-native methods (each/map/select/sum/min/count-no-arg). */
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
+int prog_may_own_name(const NodeTable *nt, const char *nm, int an);   /* may the program give an object its own nm? */
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
+/* Settled Range facts for signature output. An Integer Range can
+   retain a Float endpoint that is invisible through its carrier. */
+int an_rbs_range_may_end_float(Compiler *c);
+int an_rbs_range_result_uncertain(Compiler *c, const Scope *s);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
 int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end untyped yet or an object: maybe no Integer Range (2: endless) */
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
+/* A literal or a local whose sole value is a literal with reusable
+   endpoints. The receiver itself may still have effects. */
+int range_lit_node(Compiler *c, int recv);
+int range_lit_beginless(Compiler *c, int recv);
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */
@@ -1885,6 +1910,7 @@ int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a blo
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
+int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
 int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
@@ -1948,6 +1974,13 @@ const char *block_param_multi_leaf(Compiler *c, int block, int idx, int leaf_idx
 const char *method_sym_arg(Compiler *c, int node);   /* :sym arg name, or NULL */
 int is_method_obj_call(Compiler *c, int node);        /* is node a method(:sym) call? */
 int method_obj_target_mi(Compiler *c, int node);      /* target method scope idx, or -1 */
+/* A `method(:sym)` on self (bare or `self.`) in an instance method, or on a local's or an
+   ivar's read holding an object of the program's: the subclasses of the receiver's class on
+   whose instances sym binds another method than the capture's own target
+   (method_obj_target_mi; the proc form of a yielding one), as CRuby's lookup starts from
+   the receiver's class at run time. Their class ids and methods in *cls and *mi (the caller frees both),
+   their count the answer; 0 with NULLs for none or any other capture. */
+int method_obj_self_family(Compiler *c, int node, int **cls, int **mi);
 int method_obj_alias_owner(Compiler *c, int node, int *sg); /* the class an alias it names was made in, or -1 */
 /* The class whose chain a `method(:sym)` node's lookup searched: its
    receiver's (a constant's, self's, an object's class), which a Method of a

@@ -31,6 +31,7 @@ static inline int sp_utf8_advance(const char*p){int cn=sp_utf8_char_len((unsigne
 static inline int sp_utf8_valid_len(const unsigned char*p,size_t avail){unsigned c=p[0];int n=(c>=0xC2&&c<=0xDF)?2:(c>=0xE0&&c<=0xEF)?3:(c>=0xF0&&c<=0xF4)?4:0;if(!n||avail<(size_t)n)return 0;for(int i=1;i<n;i++)if((p[i]&0xC0)!=0x80)return 0;if(n==3&&((c==0xE0&&p[1]<0xA0)||(c==0xED&&p[1]>=0xA0)))return 0;if(n==4&&((c==0xF0&&p[1]<0x90)||(c==0xF4&&p[1]>=0x90)))return 0;return n;}
 /* At a known byte position inside the payload, malformed bytes take one unit. */
 static inline size_t sp_utf8_unit_len(const char *p, size_t available) {
+  if ((unsigned char)p[0] < 0x80) return 1;
   int width = sp_utf8_valid_len((const unsigned char *)p, available);
   return width > 0 ? (size_t)width : 1;
 }
@@ -45,15 +46,12 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    every mutation goes through sp_fd_publish, which drops the entry -- without
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
-  unsigned char m = ((const unsigned char *)s)[-1];
-#ifdef SP_THREADS
-  /* sp_str_lcache is per-worker TLS and sp_str_lcache_drop only clears the
-     mutating worker's slots, so mutable strings (0xfd, 0xfe) cannot safely
-     live in sp_str_lcache under SP_THREADS. */
-  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
-#else
-  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfd || m == 0xfb || m == 0xfa;
-#endif
+  unsigned char m = sp_str_marker_load(s);
+  if (m == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    return !(sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_EXT_WRITABLE);
+  }
+  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfb || m == 0xfa;
 }
 /* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
    Uses memcpy into uint64_t for strict-aliasing and alignment safety. */
@@ -274,6 +272,7 @@ sp_IntArray*sp_str_codepoints_all(const char*s);
 sp_StrArray*sp_str_chars(const char*s);
 const char*sp_str_tr(const char*s,const char*from,const char*to);
 const char*sp_str_tr_s(const char*s,const char*from,const char*to);
+extern SP_TLS int sp_str_tr_hit;   /* the last tr / tr_s found a character of its set: tr! and tr_s! answer self */
 const char*sp_str_delete(const char*s,const char*chars);
 const char*sp_str_squeeze(const char*s);
 const char*sp_str_squeeze_chars(const char*s,const char*cs);
@@ -400,33 +399,58 @@ static inline sp_bool sp_str_eq_cstr(const char *marked, const char *plain) {
    hash together, "caf\xC3\xA9" and "café" are neither. The high-byte question
    is answered inside the walk the hash already makes, so this costs one
    register. */
-/* The walk stops at the first NUL, which ends a String without a header. One
-   with a header can hold bytes past it ("\0" + packed bytes), and its length
-   carries the walk on (sp_str_hash_walk_on), or every key that agreed up to
-   the NUL hashed alike. */
-static inline const char*sp_str_hash_walk(const char*s,uint64_t*hp,int*hip){
-  uint64_t h=14695981039346656037ULL;int hi=0;
-  while(*s){unsigned char c=(unsigned char)*s++;hi|=(c>=0x80);h^=c;h*=1099511628211ULL;}
-  *hp=h;*hip=hi;return s;
+/* The hash of n bytes at s, eight at a time: each word is folded in with a
+   rotate, an xor and a multiply, and a closing mix spreads every bit to the
+   low ones a table's mask keeps. The words are read little-endian, so a
+   literal's hash the compiler bakes in (fzl_raw_hash in codegen_util.c,
+   which must stay the same function) is the one the runtime computes. A
+   tail shorter than a word is read as the last eight bytes (overlapping the
+   word before it) or, under eight, from both ends, so no read leaves the
+   bytes. *hip answers whether any byte is 0x80 or above. */
+static inline uint64_t sp_str_hash_rd64(const char*p){
+  uint64_t w;memcpy(&w,p,8);
+#if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+  w=__builtin_bswap64(w);
+#endif
+  return w;
 }
-/* The byte length of a String with a header that goes on past the NUL at q,
-   else 0 */
-static inline size_t sp_str_hash_past_nul(const char*s,unsigned char m,const char*q){
+static inline uint64_t sp_str_hash_rd32(const char*p){
+  uint32_t w;memcpy(&w,p,4);
+#if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+  w=__builtin_bswap32(w);
+#endif
+  return w;
+}
+#define SP_STR_HASH_STEP(h,w) ((h)=(((h)<<5|(h)>>59)^(w))*0x517cc1b727220a95ULL)
+static inline uint64_t sp_str_hash_n(const char*s,size_t n,int*hip){
+  uint64_t h=0xcbf29ce484222325ULL^(uint64_t)n,a=0,w;
+  if(n>=8){
+    const char*e=s+n-8;
+    for(;s<e;s+=8){w=sp_str_hash_rd64(s);a|=w;SP_STR_HASH_STEP(h,w);}
+    w=sp_str_hash_rd64(e);a|=w;SP_STR_HASH_STEP(h,w);
+  }else if(n>=4){
+    w=sp_str_hash_rd32(s)|sp_str_hash_rd32(s+n-4)<<32;a=w;SP_STR_HASH_STEP(h,w);
+  }else if(n){
+    const unsigned char*u=(const unsigned char*)s;
+    w=(uint64_t)u[0]<<16|(uint64_t)u[n>>1]<<8|u[n-1];a=u[0]|u[n>>1]|u[n-1];SP_STR_HASH_STEP(h,w);
+  }
+  h^=h>>32;h*=0x9e3779b97f4a7c15ULL;h^=h>>29;
+  *hip=(a&0x8080808080808080ULL)!=0;
+  return h;
+}
+/* The bytes end at the first NUL in a String without a header. One with a
+   header can hold bytes past it ("\0" + packed bytes), and its length
+   carries them on, or every key that agreed up to the NUL hashed alike. */
+static inline size_t sp_str_hash_len(const char*s,unsigned char m){
+  size_t n=strlen(s);
   if(sp_str_marker_has_hdr(m)){
     uint32_t l=(((const sp_str_hdr*)(s-1))-1)->len;
-    if(l!=SP_STR_LEN_UNSET&&l>(size_t)(q-s))return l;
+    if(l!=SP_STR_LEN_UNSET&&l>n)return l;
   }
-  return 0;
-}
-static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_walk_on(const char*s,const char*q,size_t n,uint64_t h,int*saw_high){
-  int hi=*saw_high;
-  for(const char*e=s+n;q<e;){unsigned char c=(unsigned char)*q++;hi|=(c>=0x80);h^=c;h*=1099511628211ULL;}
-  *saw_high=hi;return h;
+  return n;
 }
 static inline uint64_t sp_str_hash_bytes(const char*s,int*saw_high){
-  uint64_t h;const char*q=sp_str_hash_walk(s,&h,saw_high);
-  size_t n=sp_str_hash_past_nul(s,((const unsigned char*)s)[-1],q);
-  return n?sp_str_hash_walk_on(s,q,n,h,saw_high):h;
+  return sp_str_hash_n(s,sp_str_hash_len(s,((const unsigned char*)s)[-1]),saw_high);
 }
 static inline uint64_t sp_str_hash_compute(const char*s){
   int hi=0;uint64_t h=sp_str_hash_bytes(s,&hi);
@@ -454,7 +478,7 @@ static inline int sp_str_fd_hash_kept(const char*s){
 #endif
 #endif
 }
-/* Cold path: compute (and, for a heap/heap-frozen string, cache) the FNV
+/* Cold path: compute (and, for a heap/heap-frozen string, cache) the
    hash. Kept out-of-line so sp_str_hash's inline fast path -- a cached-hash
    read -- stays tiny and doesn't bloat every call site's code layout. A
    String that goes on past a NUL is hashed by sp_str_hash_miss_nul, a tail
@@ -476,14 +500,15 @@ static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss_nul(const char*s,unsig
 }
 static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
   int keep=m!=0xf9&&(m!=0xfd||sp_str_fd_hash_kept(s));
-  uint64_t h;int hi;const char*q=sp_str_hash_walk(s,&h,&hi);
+  size_t n=strlen(s);
   /* one marker test for the three questions a header answers: whether the
      String goes on past the NUL (an unset length goes to
      sp_str_hash_miss_nul too, which reads it), whether it is BINARY, and
      whether it keeps its hash */
   if(sp_str_marker_has_hdr(m)){
     sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
-    if(SP_UNLIKELY(hd->len>(size_t)(q-s)))return sp_str_hash_miss_nul(s,m);
+    if(SP_UNLIKELY(hd->len>n))return sp_str_hash_miss_nul(s,m);
+    int hi;uint64_t h=sp_str_hash_n(s,n,&hi);
     if(hi&&(sp_str_hdr_size_load(hd)&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
     /* A retired view uses the hash word for its mark generation. */
     if(!keep)return h;
@@ -492,7 +517,7 @@ static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned 
     sp_str_hash_word_store(hd,stored);
     return stored;
   }
-  return h;
+  int hi;return sp_str_hash_n(s,n,&hi);
 }
 static inline uint64_t sp_str_hash(const char*s){
   /* nil hashes like any other absent key: a String-keyed lookup with a nil

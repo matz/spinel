@@ -15250,6 +15250,7 @@ static int cplan_handle_emitter(const BuiltinOp *op) {
   return op && bop_returns_handle(op) && (op->emit == BOPE_TEMPLATE || op->emit == BOPE_KERNEL_STRING);
 }
 
+static PolyPlan cplan_poly_arms_fresh(Compiler *c, int id);
 static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fresh) {
   const NodeTable *nt = c->nt;
   if (id < 0) return NULL;
@@ -15280,7 +15281,7 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
                                       : cplan_builtin_op_row(c, id, rt, name, 0, NULL);
   if (!cplan_handle_emitter(op)) return NULL;
   if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (view_builtin_arm_call(id))) return op;
-  if (rt == TY_POLY && (an_user_defines_or_reads(c, name) || ostruct_member_read(c, id, rt))) return NULL;
+  if (rt == TY_POLY && ((fresh ? cplan_poly_arms_fresh(c, id) : cplan_poly_arms(c, id)).n > 0 || ostruct_member_read(c, id, rt))) return NULL;
   return (fresh ? cplan_user_fresh(c, id) : cplan_user(c, id)).dispatch == CP_NONE ? op : NULL;
 }
 
@@ -20496,6 +20497,14 @@ PolyPlan cplan_poly_fresh(Compiler *c, int id) {
 #ifndef NDEBUG
   assert(g_tmp == tmp0);   /* resolving emits nothing */
 #endif
+  return cpoly_keep(c, r);
+}
+
+/* cplan_poly_arms without the memo, for inference */
+static PolyPlan cplan_poly_arms_fresh(Compiler *c, int id) {
+  PolyPlan r = {0};
+  if (id < 0 || id >= c->node_cap) return r;
+  cpoly_resolve(c, id, &r, 0);
   return cpoly_keep(c, r);
 }
 

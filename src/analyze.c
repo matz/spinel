@@ -42366,9 +42366,20 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
 /* The Symbols the program puts into a container (`@h[k] = v`, `list << v`, `h.merge!(other)`) beyond the writes
    psb_collect follows: the values of the calls that change it, where the container is the instance variable `vn`
    of class `key` or the local `vn` of scope `key`. */
-/* Not every call of the program per read: the calls of the names below on a local or an ivar, read off once per table */
-static int *g_pmu; static int g_pmu_n, g_pmu_cap, g_pmu_count = -1;
+/* Not every call of the program per read: the calls of the names below on a local or an ivar, read off once per table,
+   sorted by the receiver's kind and name and then by node, so a read finds its own calls by a binary search, in the
+   order a walk of every call met them. Each read had walked every such call of the program, so a walk that reached
+   many reads took the reads times the calls. */
+typedef struct { int kind; const char *name; int call; } PsbMut;
+static PsbMut *g_pmu; static int g_pmu_n, g_pmu_cap, g_pmu_count = -1;
 static const NodeTable *g_pmu_nt; static unsigned g_pmu_ver; static unsigned long g_pmu_edits;
+static int psb_mut_cmp(const void *a, const void *b) {
+  const PsbMut *x = a, *y = b;
+  if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+  int r = strcmp(x->name, y->name);
+  if (r) return r;
+  return x->call < y->call ? -1 : x->call > y->call;
+}
 static void psb_mutation_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_pmu_nt == nt && g_pmu_ver == nt->version && g_pmu_count == nt->count && g_pmu_edits == nt->edits) return;
@@ -42381,16 +42392,27 @@ static void psb_mutation_calls(Compiler *c) {
       int rv = nt_ref(nt, call, "receiver");
       NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
       if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
+      const char *rn = nt_str(nt, rv, "name");
+      if (!rn) continue;
       SP_VEC_ENSURE(g_pmu, g_pmu_cap, g_pmu_n + 1, 256);
-      g_pmu[g_pmu_n++] = call;
+      g_pmu[g_pmu_n++] = (PsbMut){ (int)rk, rn, call };
     }
-  qsort(g_pmu, (size_t)g_pmu_n, sizeof *g_pmu, psb_int_cmp);
+  qsort(g_pmu, (size_t)g_pmu_n, sizeof *g_pmu, psb_mut_cmp);
 }
 static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, int by_class, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   psb_mutation_calls(c);
-  int n = g_pmu_n, *calls = n ? sp_xmalloc(sizeof *calls * (size_t)n) : NULL;
-  if (n) memcpy(calls, g_pmu, sizeof *calls * (size_t)n);   /* (psb_collect may ask again and rebuild the list) */
+  int lo = 0, hi = g_pmu_n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (g_pmu[mid].kind < recv_kind || (g_pmu[mid].kind == recv_kind && strcmp(g_pmu[mid].name, vn) < 0)) lo = mid + 1;
+    else hi = mid;
+  }
+  int n = 0;
+  while (lo + n < g_pmu_n && g_pmu[lo + n].kind == recv_kind && sp_streq(g_pmu[lo + n].name, vn)) n++;
+  if (!n) return;
+  int *calls = sp_xmalloc(sizeof *calls * (size_t)n);
+  for (int ci = 0; ci < n; ci++) calls[ci] = g_pmu[lo + ci].call;   /* (psb_collect may ask again and rebuild the list) */
   for (int ci = 0; ci < n; ci++) {
     int call = calls[ci];
     int rv = nt_ref(nt, call, "receiver");

@@ -570,18 +570,20 @@ TEST_HEAVY := $(patsubst $(TEST_TIME_DIR)/%,$(TEST_RESULT_DIR)/%,$(shell [ -d $(
 TEST_ALL_TARGETS := $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 test-corpus-results: $(filter $(TEST_HEAVY),$(TEST_ALL_TARGETS)) $(filter-out $(TEST_HEAVY),$(TEST_ALL_TARGETS))
 # Batch the paths because absolute names for every stamp can exceed ARG_MAX.
-# Count one matching line per file so newlines in a name cannot add to the count.
+# Count each status once per file, without printing the file names.
 test-corpus-summary: test-corpus-results
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
 	@$(if $(IPV6_SKIPPED),echo "Note: this host has no IPv6; skipped $(words $(IPV6_SKIPPED)) tests: $(IPV6_SKIPPED)",:)
 	@if [ -t 1 ]; then printf '\n'; fi
-	@count_stamps() { find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
-	  grep -hm 1 "$$1" {} + 2>/dev/null | wc -l; }; \
+	@stamps=$$(find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
+	  awk 'match($$0, /^(PASS|FAIL|ERR)/) { s=substr($$0,1,RLENGTH); if (!seen[FILENAME,s]++) print s }' {} +) || exit 1; \
+	count_stamps() { printf '%s\n' "$$stamps" | grep "$$1" | wc -l; }; \
 	pass=$$(count_stamps '^PASS'); fail=$$(count_stamps '^FAIL'); err=$$(count_stamps '^ERR'); \
 	if [ $$pass -eq 0 ] || [ $$fail -ne 0 ] || [ $$err -ne 0 ]; then \
 		for f in "$(TEST_RESULT_DIR)"/*.ok; do \
-		  bn=$$(basename "$$f" .ok); \
-		  status=$$(cat "$$f"); \
+		  [ -f "$$f" ] || continue; \
+		  status=; IFS= read -r status < "$$f" || [ -n "$$status" ] || continue; \
+		  bn=$${f##*/}; bn=$${bn%.ok}; \
 		  if [ "$$status" = FAIL ]; then \
 		    echo "FAIL: $$bn"; \
 		    head -40 "$$f.diff"; \

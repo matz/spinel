@@ -1905,12 +1905,12 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
       const char *cs_key;
       const_set_slot(c, id, cs_qm, &cs_key);
-      LocalVar *cv = cs_key ? comp_const(c, cs_key) : NULL;
+      HolderRef ch;
+      LocalVar *cv = holder_const(c, -1, cs_key, &ch) ? ch.lv : NULL;
       TyKind cs_vt = repr_as_ty(c, argv[1]);
-      Repr cv_r = cv ? repr_of_slot(c, cv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-      TyKind cv_st = cv ? cv_r.as_ty : TY_UNKNOWN;
-      int cs_hdl = cv && cv_r.handle && cs_vt == TY_STRING;
-      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
+      TyKind cv_st = ch.r.as_ty;
+      int cs_hdl = ch.r.handle && cs_vt == TY_STRING;
+      if (cv && cv_st != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
         buf_printf(b, "(cst_%s = ", cs_key);
         if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
         else emit_expr(c, argv[1], b);
@@ -2058,7 +2058,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                    t, t, t, t, t, cg_qm, cg_qm, t);
       }
       if (cg_key) {
-        LocalVar *cgv = comp_const(c, cg_key);
+        HolderRef cgh;
+        LocalVar *cgv = holder_const(c, -1, cg_key, &cgh) ? cgh.lv : NULL;
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
@@ -2068,7 +2069,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && repr_of_slot(c, cgv).handle && !cgv->init_guarded) {
+        if (cgv && cgh.r.handle && !cgv->init_guarded) {
           size_t sref_len = strlen(cg_key) + 5;
           char *sref = sp_xmalloc(sref_len);
           snprintf(sref, sref_len, "cst_%s", cg_key);
@@ -2245,9 +2246,10 @@ static int ffi_plain_read_method(Compiler *c, int k, int mi, TyKind want) {
   switch (nt_kind(nt, bd[0])) {
     case NK_InstanceVariableReadNode: {
       const char *ivn = nt_str(nt, bd[0], "name");
-      int iv = ivn ? comp_ivar_index(&c->classes[k], ivn) : -1;
-      TyKind it = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
-      return iv >= 0 && (it == want || (want == TY_POLY && it == TY_STRING)) && !operand_may_allocate(c, bd[0]);
+      HolderRef h;
+      if (!holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h)) return 0;
+      TyKind it = h.r.as_ty;
+      return (it == want || (want == TY_POLY && it == TY_STRING)) && !operand_may_allocate(c, bd[0]);
     }
     case NK_ConstantReadNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode:
     case NK_TrueNode: case NK_FalseNode:
@@ -2484,10 +2486,10 @@ static int boxed_writer_defs(Compiler *c, int call, const char *wn, const char *
 }
 
 /* The ivar slot of an attribute assignment `obj.x = v` of one plain value
-   that an attr writer makes: its class in *cid and ivar index in *iv, or 0
-   for any other call. The assignment's value is v itself (the slot's String
-   too,: repr_write_share). */
-int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
+   that an attr writer makes: its holder in *out, or 0 for any other call.
+   The assignment's value is v itself (the slot's String too:
+   repr_write_share). */
+int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
@@ -2508,32 +2510,28 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
     int wmi, wcls;
     if (boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
     snprintf(ivn, sizeof ivn, "@%s", base);
-    *cid = wcls;
-    *iv = comp_ivar_index(&c->classes[wcls], ivn);
-    return *iv >= 0;
+    return holder_ivar_named(c, wcls, ivn, IVS_INST | IVS_CLASS, out);
   }
   if (!ty_is_object(rt)) return 0;
   int defc;
   if (!attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
   snprintf(ivn, sizeof ivn, "@%s", base);
-  *cid = defc < 0 ? ty_object_class(rt) : defc;
-  *iv = comp_ivar_index(&c->classes[*cid], ivn);
-  return *iv >= 0;
+  return holder_ivar_named(c, defc < 0 ? ty_object_class(rt) : defc, ivn, IVS_INST | IVS_CLASS, out);
 }
 
 /* The ivar slot of an attribute's `obj.x ||= v` or `obj.x &&= v` (node id)
    that reads and stores the field itself: the reader and the writer are
-   both attr accessors the caller may call. Its class in *cid and ivar index
-   in *iv, or 0 for any other node: a half written out is called and one the
-   caller may not call raises (emit_call_or_write_via_methods), and a
-   receiver of no one class takes the two calls (desugar_call_or_write_reopen).
+   both attr accessors the caller may call. Its holder in *out, or 0 for
+   any other node: a half written out is called and one the caller may not
+   call raises (emit_call_or_write_via_methods), and a receiver of no one
+   class takes the two calls (desugar_call_or_write_reopen).
    The write's value is what the field holds after it (the slot's String
    too,: repr_write_share). The receiver's class is
    read off its Repr's stored type, which is the node's type itself
    (repr_of sets as_ty from comp_ntype and nothing else): the type the
    write's emitter reads for the field it stores through, so the field
    named here is that one. */
-int attr_orw_slot(Compiler *c, int id, int *cid, int *iv) {
+int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   int recv = nt_ref(nt, id, "receiver");
@@ -2549,9 +2547,7 @@ int attr_orw_slot(Compiler *c, int id, int *cid, int *iv) {
                                         method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
     return 0;
   snprintf(ivn, sizeof ivn, "@%s", attr);
-  *cid = rc;
-  *iv = comp_ivar_index(&c->classes[rc], ivn);
-  return *iv >= 0;
+  return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
 }
 
 /* Is call id an attribute assignment of one plain String to an explicit
@@ -3521,13 +3517,14 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         int _awins = attr_writer_field(c, id, _arc, base, name, &_adefc);
         if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
         int owner = _adefc < 0 ? _arc : _adefc;
-        int _aiv = _awins ? comp_attr_ivar_index(&c->classes[owner], base) : -1;
+        HolderRef _ah;
+        int _aiv = _awins && holder_ivar_attr(c, owner, base, &_ah) ? _ah.idx : -1;
         if (base != local) free(base);
         if (_aiv >= 0) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
-          const char *_aivn = c->classes[owner].ivars[_aiv], *_abase = _aivn + 1;
-          TyKind _aivt = c->classes[owner].ivar_types[_aiv];
-          int _aiv_h = repr_ivar_is_handle(_aivt);
+          const char *_aivn = _ah.name, *_abase = _aivn + 1;
+          TyKind _aivt = _ah.r.as_ty;
+          int _aiv_h = _ah.r.handle;
           /* materialize the receiver so a frozen instance raises FrozenError
              before the store, even in value position (#3078) */
           int _atmp = ++g_tmp;
@@ -3698,9 +3695,9 @@ void struct_nil_fill_stmts(Compiler *c, int ci, int given, const char *obj, Buf 
   if (!k->is_struct) return;
   for (int m = given < 0 ? 0 : given; m < k->nmembers; m++) {
     char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", k->readers[m]);
-    int iv = comp_ivar_index(k, mvn);
-    if (iv < 0 || !ivar_has_nilbit(c, ci, iv)) continue;
-    char set[160]; ivar_nilbit_set(c, ci, iv, obj, set, sizeof set);
+    HolderRef mh;
+    if (!holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) || mh.r.kind != RK_OPT) continue;
+    char set[160]; ivar_nilbit_set(c, ci, mh.idx, obj, set, sizeof set);
     buf_printf(out, "%s; ", set);
   }
 }
@@ -3820,10 +3817,11 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
     /* a generated member constructor takes the member's own slot type */
     if (gen_ctor || c->classes[ci].is_struct) {
       char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
-      mvi = comp_ivar_index(&c->classes[ci], mvn);
-      if (mvi >= 0 && c->classes[ci].ivar_types[mvi] != TY_UNKNOWN) {
-        pt = c->classes[ci].ivar_types[mvi];
-        pt_h = repr_ivar_is_handle(pt);
+      HolderRef mh;
+      mvi = holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) ? mh.idx : -1;
+      if (mvi >= 0 && mh.r.as_ty != TY_UNKNOWN) {
+        pt = mh.r.as_ty;
+        pt_h = mh.r.handle;
       }
     }
     if (kw_ctor) {
@@ -4641,23 +4639,20 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
   free(ks);
   return done;
 }
-static int sg_civ_ivar_index(ClassInfo *cls, const char *base, char *ivn, size_t cap) {
-  snprintf(ivn, cap, "@%s", base);
-  return comp_ivar_index(cls, ivn);
-}
-
 /* The value class k's `class << self` accessor slot for `base` holds, boxed:
    the civ_ static a class-level @ivar backs it with, or its own sg_ slot. */
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
   if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
   char ivn[256], ref[600];
+  snprintf(ivn, sizeof ivn, "@%s", base);
   snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
-  int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
-  TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
+  HolderRef h;
+  int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+  TyKind t = ivi >= 0 ? h.r.as_ty : TY_POLY;
   if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "%s(%s)", oint_box(t), ref);
   else if (ty_is_untyped(t)) buf_puts(b, ref);
-  else emit_boxed_text_h(c, t, repr_ivar_is_handle(t), ref, b);
+  else emit_boxed_text_h(c, t, h.r.handle, ref, b);
 }
 
 /* `klass.x` / `klass.x = v` on a class value only the run time knows, where x
@@ -4913,10 +4908,11 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       else emit_boxed_text_h(c, at, ah, src, b);
       buf_puts(b, "; ");
     } else {
-      char ivn[260];
-      int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
-      TyKind ivt = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
-      int ivt_h = ivi >= 0 && repr_ivar_is_handle(ivt);
+      char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
+      HolderRef h;
+      int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+      TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
+      int ivt_h = h.r.handle;
       int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
       buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
       if (so) {
@@ -5029,7 +5025,8 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
   for (int k = 0; k < n; k++) {
     if (skip_errno && errno_const_listed(shown[k])) continue;
     /* a constant not assigned yet is not listed */
-    if (const_has_flag(comp_const(c, names[k]))) buf_printf(b, " if (cst_%s__set)", names[k]);
+    HolderRef ch;
+    if (holder_const_slot(c, -1, names[k], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", names[k]);
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
@@ -5179,7 +5176,8 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (cvn && ccid >= 0) {
     int rcid = ccid;   /* the receiver, which the NameError names */
     ccid = comp_cvar_owner(c, ccid, cvn);
-    int cvi = comp_cvar_index(&c->classes[ccid], cvn);
+    HolderRef ch;
+    int cvi = holder_cvar(c, ccid, cvn, &ch) ? ch.idx : -1;
     /* (a module the class only extends lends its variables to the copies of
        its methods, comp_cvar_owner's, but is none of the class's ancestors:
        asked of the class, the variable is not there) */
@@ -5191,7 +5189,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
     if (cvi >= 0) {
-      Repr slot = repr_of_cvar(c, ccid, cvi);
+      Repr slot = ch.r;
       TyKind ct = slot.as_ty;
       /* a variable not set yet raises, as an undeclared one does */
       if (is_cvar_get_name(name)) {

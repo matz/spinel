@@ -157,11 +157,11 @@ static void emit_match_param_bind(Compiler *c, int mblk, int tm, Buf *b) {
    slot took the box), as the value's other readers take it. */
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b) {
   const char *urn = comp_resolve_gvar(c, "_");
-  LocalVar *ugv = urn ? comp_gvar(c, urn) : NULL;
-  if (!ugv) { buf_puts(b, "sp_box_nil()"); return; }
-  if (ugv->type == TY_POLY) buf_printf(b, "gv_%s", urn);
-  else if (repr_of_slot(c, ugv).handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
-  else if (ugv->type == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
+  HolderRef gh;
+  if (!holder_gvar(c, urn, &gh)) { buf_puts(b, "sp_box_nil()"); return; }
+  if (gh.r.as_ty == TY_POLY) buf_printf(b, "gv_%s", urn);
+  else if (gh.r.handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
+  else if (gh.r.as_ty == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
   else buf_puts(b, "sp_box_nil()");
 }
 

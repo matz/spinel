@@ -5494,6 +5494,7 @@ int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cu
 sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_GC_ROOT(e);
   if (e->meth && (strcmp(e->meth, "map") == 0 || strcmp(e->meth, "collect") == 0))
     return sp_box_poly_array(mapped);
+  /* (a sequence's source is not its receiver) */
   if (e->is_aseq) return sp_aseq_receiver(e);
   if (sp_enum_returns_source(e))
     return e->source;
@@ -5674,7 +5675,9 @@ static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal fe
   sp_RbVal value;
   sp_EnumRunStep step = sp_enum_derived_pull(run, feed, &value);
   if (step != SP_ENUM_RUN_YIELD) {
-    if (step == SP_ENUM_RUN_RETURN) *out = value;
+    /* (an arithmetic sequence's each answers the sequence, its with_index
+       the step's receiver) */
+    if (step == SP_ENUM_RUN_RETURN) *out = run->walk && run->walk->is_aseq ? sp_aseq_receiver(run->walk) : value;
     return step;
   }
   SP_GC_ROOT_RBVAL(value);

@@ -97,8 +97,11 @@ e = 1.step(10, 3)
 p e.each { |x| x }.equal?(e), e.each_with_index { |x, i| x }, e.with_index(1) { |x, i| x }
 r = (1..10).step(3)
 p r.each { |x| x }, r.each_with_index { |x, i| x }, r.with_index { |x, i| x }
-p (1..10).step(3).each_with_index { |x, i| x }, 10.step(1, -3).each_with_index { |x, i| x }
-p 1.0.step(2.0, 0.5).each_with_index { |x, i| x }, ((1..10) % 3).with_index { |x, i| x }
+p 10.step(1, -3).each_with_index { |x, i| x }
+f = 1.0.step(2.0, 0.5)
+p f.each { |x| x }.equal?(f), f.each_with_index { |x, i| x }, ((1..10) % 3).with_index { |x, i| x }
+w = r.with_index(5)
+p w.each { |x, i| x }, r.each_with_index.each { |x, i| x }
 p r.each_with_index { |x, i| break x * 10 if x > 3 }
 e = 1.step(2)
 2.times { e.next }

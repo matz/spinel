@@ -6489,7 +6489,6 @@ static sp_EnumRunStep sp_aseq_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVa
   q->cur = next;
   return SP_ENUM_RUN_YIELD;
 done:
-  /* the walk answers what the sequence's each answers: the sequence */
   *out = sp_box_obj(q->seq, SP_BUILTIN_ENUMERATOR);
   return SP_ENUM_RUN_RETURN;
 }
@@ -6625,8 +6624,8 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
 }
 
 /* what the step call written with a block answers, its receiver: the value
-   of the sequence's with_index and each_with_index */
-sp_RbVal sp_aseq_receiver(sp_Enumerator *e) { return sp_aseq_of(e, "with_index")->recv; }
+   of the sequence's with_index and each_with_index (e is a sequence) */
+sp_RbVal sp_aseq_receiver(sp_Enumerator *e) { return ((sp_ArithSeq *)e->gen_cap)->recv; }
 
 int sp_aseq_boxed_step(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form, sp_RbVal *out) {
   int npos = form & SP_ASEQ_NPOS, kw = form & (SP_ASEQ_KW_TO | SP_ASEQ_KW_BY);

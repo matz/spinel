@@ -7582,9 +7582,14 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       if (bex >= 0 && nt_kind(nt, bex) == NK_CallNode) {
         const char *lname = nt_str(nt, bex, "name");
         int lblk = nt_ref(nt, bex, "block");
+        /* (a `break` in a proc given to loop raises LocalJumpError, as a proc in a local does, and a lambda's
+           `return` or `break` leaves the lambda: the callable stays a value, called by the block
+           desugar_value_callable_forwards makes) */
         if (lname && (is_proc_constructor(lname)) &&
             nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
-            nt_kind(nt, lblk) == NK_BlockNode)
+            nt_kind(nt, lblk) == NK_BlockNode &&
+            !(recv < 0 && sp_streq(nm, "loop") &&
+              (is_lambda_constructor(lname) || vp_first_jump(nt, lblk, VJ_BREAK) >= 0)))
           nt_node_set_ref(nt, id, "block", nt_int(nt, bex, "stp_arity", 0) ? sym_proc_yield_block(c, bex, lblk) : lblk);
       }
     }
@@ -11912,9 +11917,20 @@ static int desugar_hash_block_arg(Compiler *c) {
     if (ex < 0 || nt_kind(nt, ex) == NK_NONE) continue;
     NodeKind exk = nt_kind(nt, ex);
     int ex_is_lit = nt_is_hash_kind(exk);
+    /* Kernel#loop yields no value, and the Hash's lambda takes one: `&h.to_proc`, whose call raises ArgumentError
+       (a Hash from an instance variable, a constant or a call too: the forward reads it once) */
+    int kloop = cplan_kernel_loop(c, id);
     if (!ex_is_lit &&
-        !(exk == NK_LocalVariableReadNode && ty_is_hash(infer_type(c, ex)))) continue;
-    wrap_one_param_block(c, id, "__bhp", ex, "[]");
+        !((exk == NK_LocalVariableReadNode || kloop) && ty_is_hash(infer_type(c, ex)))) continue;
+    if (kloop) {
+      int base = nt->count, tp = te_call(nt, ex, "to_proc", -1, -1);
+      if (tp < 0) continue;
+      /* a program that reopens Hash#to_proc answers the call itself */
+      if (!elab_reopen_answers(c, "Hash", "to_proc")) nt_mark_builtin_call(nt, tp);
+      nt_node_set_ref(nt, blk, "expression", tp);
+      comp_stamp_scope_from(c, base, id);
+    }
+    else wrap_one_param_block(c, id, "__bhp", ex, "[]");
     changed = 1;
   }
   free(calls);

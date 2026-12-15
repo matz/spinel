@@ -8209,6 +8209,14 @@ int iter_fwd_proc_to_driver(Compiler *c, int id) {
 }
 
 /* The block attached to Kernel#loop breaks out of its own loop. */
+/* The body Kernel#loop's emitters run, a literal block's. A `&x` that desugar_value_callable_forwards left as
+   written has none, and the loop would run with an empty body. */
+int kernel_loop_body(Compiler *c, int id, int blk) {
+  if (nt_kind(c->nt, blk) != NK_BlockNode)
+    unsupported_feature(c, id, "loop with this block-pass value is not supported; write the block out, "
+                               "`loop { value.call }`");
+  return nt_ref(c->nt, blk, "body");
+}
 static void emit_kernel_loop_body(Compiler *c, int body, Buf *b, int indent) {
   const char *saved_serial = g_brk_ser_var, *saved_result = g_loop_break_var;
   g_brk_ser_var = NULL;
@@ -8685,7 +8693,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 
   /* loop { ... } -- infinite loop, exited by break */
   if (cplan_kernel_loop(c, id)) {
-    int lbody = nt_ref(nt, block, "body");
+    int lbody = kernel_loop_body(c, id, block);
     /* a body nothing in which can raise StopIteration is a plain C loop: no
        handler to open, and its locals stay out of memory */
     if (!loop_may_stop(c, id)) {

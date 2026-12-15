@@ -69,4 +69,24 @@ rescue NoMethodError => e
   p e.message
 end
 p obj_or_nil(PATH_A, false).hi
+# a nil answer inside a begin with an ensure, under a rescue modifier
+e = (begin
+  File.open(PATH_A) { nil }
+ensure
+  puts "closed"
+end) rescue (1..3)
+p e
+fs = (begin; File.open(PATH_A) { nil }; ensure; 0; end) rescue "s"
+p fs
+fo = (begin; File.open(PATH_A) { nil }; rescue IOError; nil; end) rescue Greeter.new
+p fo.nil?
+# an Array answer keeps its elements' nil
+rows = File.open(PATH_A) { |f| [str_or_nil(PATH_A, true), str_or_nil(PATH_A, false)] }
+rows.each do |v|
+  begin
+    p v.size
+  rescue NoMethodError => e
+    p e.message
+  end
+end
 File.delete(PATH_A)

@@ -18,3 +18,9 @@ nil
 "undefined method 'size' for nil"
 "undefined method 'hi' for nil"
 "hi"
+closed
+nil
+nil
+true
+"undefined method 'size' for nil"
+2

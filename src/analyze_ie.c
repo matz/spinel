@@ -556,6 +556,30 @@ static int ie_receiverless_self_class(Compiler *c, int id) {
 int ie_receiverless_self_class_of(Compiler *c, int id) { return ie_receiverless_self_class(c, id); }
 int ie_block_self_class_of(Compiler *c, int id) { return ie_class_of(c, id); }
 
+/* Is the proc of local vn of scope sc called as it is (`pr.call`, `pr.()`,
+   `pr[]`, `pr.yield`, `pr === x`), or run by more than one instance_eval or
+   instance_exec? It then runs on another self as well, and is no literal of
+   one receiver's class: it reads its self at run time, as an untraced one
+   does. */
+static int ie_local_read_elsewhere(Compiler *c, const Scope *sc, const char *vn) {
+  const NodeTable *nt = c->nt;
+  int ie = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const char *nm = nt_str(nt, call, "name");
+    if (!nm) continue;
+    int recv = nt_ref(nt, call, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), vn) &&
+        comp_scope_of(c, recv) == sc &&
+        (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "===")))
+      return 1;
+    int blk = nt_ref(nt, call, "block");
+    if (!is_instance_eval_family(nm) || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    int x = nt_ref(nt, blk, "expression");
+    if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, x, "name"), vn) && comp_scope_of(c, x) == sc) ie++;
+  }
+  return ie > 1;
+}
+
 /* The block (a BlockNode, or a LambdaNode) of the proc literal local read x
    holds: the value of its one write in its scope, -1 for another local. */
 static int ie_local_proc_block(Compiler *c, int x) {
@@ -571,6 +595,7 @@ static int ie_local_proc_block(Compiler *c, int x) {
     if (pb >= 0 || !is_proc_create(c, v)) return -1;
     pb = nt_kind(nt, v) == NK_LambdaNode ? v : nt_ref(nt, v, "block");
   }
+  if (pb >= 0 && ie_local_read_elsewhere(c, sc, vn)) return -1;
   return pb;
 }
 int ie_block_body(Compiler *c, int blk) {

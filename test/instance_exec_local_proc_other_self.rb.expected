@@ -1,0 +1,9 @@
+:main
+:other
+:a
+:b
+[:main, 1]
+[:a, 2]
+[:main, 3]
+[:main]
+:b

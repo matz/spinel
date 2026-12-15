@@ -363,8 +363,12 @@ module Zlib
       0
     end
 
+    # libz's strm->data_type: 0 before the stream, 64 (its last block
+    # decoded) once it has ended. Between, libz answers its bit buffer's
+    # state, which depends on how the input came in pieces; 0 stands for it.
     def data_type
-      Zlib::UNKNOWN
+      ready
+      @stage == :ended ? 64 : 0
     end
 
     # The output not handed over yet
@@ -646,8 +650,10 @@ module Zlib
       0
     end
 
+    # libz's guess at the input from the first block it wrote: TEXT or BINARY
     def data_type
-      Zlib::UNKNOWN
+      ready
+      Native.deflater_info(@z, 4)
     end
 
     # Output written and not handed over yet (#<<'s and #params')

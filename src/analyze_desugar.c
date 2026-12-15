@@ -15758,7 +15758,7 @@ static int defined_operand(const NodeTable *nt, int id) {
    for a boxed receiver) has one of the program's and no reader or no writer
    of attr? The op-assign is then the two calls, which
    desugar_missing_method_calls splits. */
-static int cow_reaches_mm(Compiler *c, int id, int recv, const char *attr, const char *wname) {
+static int cow_reaches_mm(Compiler *c, int id, int recv, const char *attr) {
   /* (the classes the receiver can hold, by the class facts, which the
      fixpoint's early rounds have before the receiver's type) */
   const ClsSet *set = cls_fact_node(c, recv);
@@ -15768,9 +15768,8 @@ static int cow_reaches_mm(Compiler *c, int id, int recv, const char *attr, const
   for (int k = 0; k < c->nclasses; k++) {
     if (set && !set->all ? !cls_set_has(set, k) : cls >= 0 && k != cls && !is_descendant(c, k, cls)) continue;
     if (comp_class_is_module(c, &c->classes[k]) || mm_user(c, id, k) < 0) continue;
-    MethodLookup rl = { .def_class = -1 }, wl = { .def_class = -1 };
-    int rm = call_target(c, id, k, attr, 0, &rl), wm = call_target(c, id, k, wname, 0, &wl);
-    if ((rm < 0 && rl.kind != ML_ATTR) || (wm < 0 && wl.kind != ML_ATTR)) return 1;
+    CplanAttrPair p = cplan_attr_pair(c, id, k, attr);
+    if ((p.reader < 0 && p.read.kind != ML_ATTR) || (p.writer < 0 && p.write.kind != ML_ATTR)) return 1;
   }
   return 0;
 }
@@ -15855,7 +15854,7 @@ int desugar_call_op_write(Compiler *c, int settled) {
       if (call_target(c, id, k, wname, 0, NULL) >= 0 || call_target(c, id, k, attr, 0, NULL) >= 0) has_def_writer = 1;
     free(aname);
     aname = name_dup(attr);
-    int via_mm = cow_reaches_mm(c, id, recv, attr, wname);
+    int via_mm = cow_reaches_mm(c, id, recv, attr);
     if (!has_def_writer &&
         (cow_half_differs_below(c, id, recv, attr) || cow_half_differs_below(c, id, recv, wname)))
       has_def_writer = 1;
@@ -16042,7 +16041,7 @@ int desugar_call_or_write_reopen(Compiler *c, int settled) {
       /* (or a class with a method_missing that misses a half: the two calls
          reach it; or a class below that answers a half otherwise: the two
          calls dispatch on the class the object is) */
-      if (!native_pair && !cow_reaches_mm(c, id, recv, attr, wname) &&
+      if (!native_pair && !cow_reaches_mm(c, id, recv, attr) &&
           !cow_half_differs_below(c, id, recv, attr) && !cow_half_differs_below(c, id, recv, wname)) continue;
       if (!native_pair) {
         int under_defined = 0;
@@ -42280,7 +42279,7 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
 }
 /* the program's method_missing class k answers with, or -1 (mm_chain) */
 int mm_user(Compiler *c, int id, int k) {
-  int mi = call_target(c, id, k, "method_missing", 0, NULL);
+  int mi = k < 0 ? -1 : cplan_mm_method(c, id, k, 0);
   if (mi < 0 || mi >= c->nscopes) return -1;
   return mm_chain(c, mi) ? mi : -1;
 }

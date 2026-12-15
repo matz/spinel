@@ -1726,6 +1726,39 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
 /* The same for a read of `nm` through class `ci` (a path's scope, or the
    class a value holds): 1, with CRuby's message in `msg`, when the nearest
    class of ci's superclass chain that holds nm makes it private. */
+/* const_class_private's question of one class or module k: 1 when k makes
+   nm private (msg set), 0 when k holds nm otherwise (the lookup ends
+   there), -1 when the lookup goes on past k */
+static int const_one_private(Compiler *c, int k, const char *nm, const int *calls, int ncalls, char *msg, size_t msg_n) {
+  const NodeTable *nt = c->nt;
+  if (k < 0 || k >= c->nclasses) return -1;
+  int priv = 0, pub = 0, holds = 0;
+  for (int i = 0; i < ncalls; i++)
+    if (calls[i] < c->node_cap && c->node_cbody[calls[i]] == k && const_visibility_names(nt, calls[i], nm)) priv = 1;
+  if (priv) {
+    NT_FOREACH_KIND(nt, NK_CallNode, cid) {
+      const char *cn = nt_str(nt, cid, "name");
+      if (cn && sp_streq(cn, "public_constant") && nt_ref(nt, cid, "receiver") < 0 && cid < c->node_cap &&
+          c->node_cbody[cid] == k && const_visibility_names(nt, cid, nm)) pub = 1;
+    }
+    if (!pub) {
+      snprintf(msg, msg_n, "private constant %s::%s referenced", class_ruby_name(c, k), nm);
+      return 1;
+    }
+    return 0;
+  }
+  /* a nearer class that holds the name answers the read with its own */
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, wid) {
+    const char *wn = nt_str(nt, wid, "name");
+    if (wn && sp_streq(wn, nm) && wid < c->node_cap && c->node_cbody[wid] == k) holds = 1;
+  }
+  for (int x = 0; x < c->nclasses && !holds; x++) {
+    int dn = c->classes[x].def_node;
+    const char *xn = dn >= 0 ? nt_str(nt, nt_ref(nt, dn, "constant_path"), "name") : NULL;
+    if (xn && sp_streq(xn, nm) && dn < c->node_cap && c->node_cbody[dn] == k) holds = 1;
+  }
+  return holds ? 0 : -1;
+}
 int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (!c->node_cbody || !nm) return 0;
@@ -1744,32 +1777,19 @@ int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t m
   for (int i = 0; i < ncalls && !named; i++) named = const_visibility_names(nt, calls[i], nm);
   if (!named) return 0;
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
-    int priv = 0, pub = 0, holds = 0;
-    for (int i = 0; i < ncalls; i++)
-      if (calls[i] < c->node_cap && c->node_cbody[calls[i]] == k && const_visibility_names(nt, calls[i], nm)) priv = 1;
-    if (priv) {
-      NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-        const char *cn = nt_str(nt, cid, "name");
-        if (cn && sp_streq(cn, "public_constant") && nt_ref(nt, cid, "receiver") < 0 && cid < c->node_cap &&
-            c->node_cbody[cid] == k && const_visibility_names(nt, cid, nm)) pub = 1;
-      }
-      if (!pub) {
-        snprintf(msg, msg_n, "private constant %s::%s referenced", class_ruby_name(c, k), nm);
-        return 1;
-      }
-      return 0;
+    /* the class's prepended modules, the class, then its included ones, the
+       last included first, as the constant lookup walks them */
+    const ClassInfo *ki = &c->classes[k];
+    for (int i = ki->nprepended_mods - 1; i >= 0; i--) {
+      int r = const_one_private(c, ki->prepended_mods[i], nm, calls, ncalls, msg, msg_n);
+      if (r >= 0) return r;
     }
-    /* a nearer class that holds the name answers the read with its own */
-    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, wid) {
-      const char *wn = nt_str(nt, wid, "name");
-      if (wn && sp_streq(wn, nm) && wid < c->node_cap && c->node_cbody[wid] == k) holds = 1;
+    int r = const_one_private(c, k, nm, calls, ncalls, msg, msg_n);
+    if (r >= 0) return r;
+    for (int i = ki->nincluded_mods - 1; i >= 0; i--) {
+      r = const_one_private(c, ki->included_mods[i], nm, calls, ncalls, msg, msg_n);
+      if (r >= 0) return r;
     }
-    for (int x = 0; x < c->nclasses && !holds; x++) {
-      int dn = c->classes[x].def_node;
-      const char *xn = dn >= 0 ? nt_str(nt, nt_ref(nt, dn, "constant_path"), "name") : NULL;
-      if (xn && sp_streq(xn, nm) && dn < c->node_cap && c->node_cbody[dn] == k) holds = 1;
-    }
-    if (holds) return 0;
   }
   return 0;
 }

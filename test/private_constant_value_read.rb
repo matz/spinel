@@ -51,3 +51,11 @@ rescue NameError => e
   p e.message
 end
 p defined?(Kid::X)
+module M; Y = 3; private_constant :Y; end
+class D; include M; end
+begin; p D::Y; rescue NameError => e; p e.message; end
+m = [M, D][ARGV.size]
+begin; p m::Y; rescue NameError => e; p e.message; end
+class E; include M; Y = 5; end
+k = [E, D][ARGV.size]
+p k::Y

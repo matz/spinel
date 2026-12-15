@@ -9,3 +9,6 @@
 "private constant Kid::X referenced"
 "private constant Kid::X referenced"
 nil
+"private constant M::Y referenced"
+"private constant M::Y referenced"
+5

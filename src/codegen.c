@@ -30827,6 +30827,8 @@ char *codegen_program(const NodeTable *nt) {
     LocalVar *lv = &c->gvars[i];
     if (!is_scalar_ret(lv->type) || cplan_cell_dropped(c, lv)) continue;   /* (a version cell nothing reads) */
     int goint = gvar_is_oint(c, lv);
+    { char gn[256]; snprintf(gn, sizeof gn, "$%s", lv->name);
+      if (gvar_defined_probed(c, gn)) buf_printf(&b, "static unsigned char gvdef_%s;\n", lv->name); }
     emit_gvar_decl_head(c, lv, &b);
     buf_printf(&b, " = %s;\n",
                lv->type == TY_RANGE ? "{0}" :

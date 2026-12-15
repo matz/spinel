@@ -2536,6 +2536,77 @@ void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *
   buf_printf(b, "cvar_%s_%s__set = 1%s", c->classes[cid].name, nm + 2, as_expr ? ", " : "; ");
 }
 
+/* Does the program ask `defined?($g)` of global `gn` ("$g"), where the
+   answer turns on whether a write has run, and can each write of the global
+   mark that it ran? A plain write, an op-write, `||=` and a multiple
+   assignment's target can (a rescue's `=> $g` and a `for $g`, which the
+   desugar rewrites into plain writes, leave their targets detached); a
+   global that any other target writes, or any program with an
+   `alias $a $b`, keeps the answer of whether some write exists
+   (emit_defined_value). Only such a global carries a gvdef_<g> flag, so
+   every other program's writes stay plain stores. */
+int gvar_defined_probed(Compiler *c, const char *gn) {
+  const NodeTable *nt = c->nt;
+  if (!gn || gn[0] != '$') return 0;
+  /* (the run time's globals are defined from the start: $_, $~, $0, $-w,
+     $stdout, $LOAD_PATH, $VERBOSE, $FILENAME and their kin) */
+  if (!gn[1] || (!gn[2] && !isalpha((unsigned char)gn[1])) || gn[1] == '-' || is_load_path_global(gn) || is_loaded_features_global(gn) ||
+      is_program_name_global(gn) || comp_gvar_is_interp_flag(gn + 1) || sp_streq(gn, "$stdin") ||
+      sp_streq(gn, "$stdout") || sp_streq(gn, "$stderr") || sp_streq(gn, "$FILENAME"))
+    return 0;
+  int asked = 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, k) {
+    int v = nt_ref(nt, k, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_GlobalVariableReadNode && nt_str(nt, v, "name") &&
+        sp_streq(nt_str(nt, v, "name"), gn)) { asked = 1; break; }
+  }
+  if (!asked) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasGlobalVariableNode, k) { (void)k; return 0; }
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableTargetNode, k) {
+    const char *tn = nt_str(nt, k, "name");
+    if (!tn || !sp_streq(tn, gn)) continue;
+    if (!par) par = comp_parent_map(c);
+    int p = par[k];
+    while (p >= 0 && (nt_kind(nt, p) == NK_MultiTargetNode || nt_kind(nt, p) == NK_SplatNode)) p = par[p];
+    if (p >= 0 && nt_kind(nt, p) != NK_MultiWriteNode) return 0;
+  }
+  return 1;
+}
+/* The gvdef_<g> flag of the global write or multiple assignment `id` sets
+   once the write has run: a statement (`gvdef_g = 1; `) for each global it
+   writes that gvar_defined_probed holds. `$g &&= v` sets none: it writes
+   only a global that holds a true value, which a write gave it already. */
+static void gvar_set_flags_rec(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
+      k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableTargetNode) {
+    HolderRef h;
+    if (gvar_defined_probed(c, nt_str(nt, id, "name")) && holder_of_node_in(c, id, g_class_body_id, &h) && h.lv)
+      buf_printf(b, "gvdef_%s = 1; ", h.lv->name);
+    return;
+  }
+  if (k != NK_MultiWriteNode && k != NK_MultiTargetNode) return;
+  static const char *const lists[] = { "lefts", "rights" };
+  for (int l = 0; l < 2; l++) {
+    int n = 0; const int *xs = nt_arr(nt, id, lists[l], &n);
+    for (int i = 0; i < n; i++) gvar_set_flags_rec(c, xs[i], b);
+  }
+  int r = nt_ref(nt, id, "rest");
+  if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) r = nt_ref(nt, r, "expression");
+  if (r >= 0) gvar_set_flags_rec(c, r, b);
+}
+/* The flags statement `id` sets after it runs, or NULL for none */
+char *gvar_set_flags(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_GlobalVariableWriteNode && k != NK_GlobalVariableOperatorWriteNode &&
+      k != NK_GlobalVariableOrWriteNode && k != NK_MultiWriteNode) return NULL;
+  Buf f = {0};
+  gvar_set_flags_rec(c, id, &f);
+  return f.p;
+}
+
 /* CRuby's NameError for class variable `nm` that class `cid` neither
    declares nor has set yet, "uninitialized class variable @@x in C", its
    receiver (the class) and name staged inside the message argument, so

@@ -7668,18 +7668,66 @@ enum { GC_NO_FRAME, GC_FRAME, GC_FRAME_WITH_CONTEXT };
    `&&` or `||`), whose push and pop it saves on
    every pass. A function whose frame grows keeps its other roots
    (ptr_slots 3), and one whose frame grows with no such loop slot keeps
-   them all. (ptr_slots 2: a dry run that answers base_peak.) */
-static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, int context, int ptr_slots) {
-  /* the frame is decided by the function's text: its marks go first */
-  if (ins >= b->len) return 0;
+   them all. (gc_frame_base_peak: dry run that answers base_peak.) */
+/* Dry-run peak slot count for convertible sp_RbVal temporaries alone (base_peak),
+   without allocating or formatting a rewrite buffer. Resets ts->v[*].slot = -1. */
+static int gc_frame_base_peak(const char *p, size_t ins, size_t end, FrameTemps *ts) {
+  int depth = 1, wm = 0, peak = 0;
+  int saved[FRAME_DEPTH_MAX];
+  size_t i = ins;
+  while (i < end) {
+    size_t j = frame_skip_noncode(p, i, end);
+    if (j != i) { i = j; continue; }
+    char c = p[i];
+    if (c == '{') {
+      if (depth < FRAME_DEPTH_MAX) saved[depth] = wm;
+      depth++;
+      i++; continue;
+    }
+    if (c == '}') {
+      depth--;
+      if (depth >= 1 && depth < FRAME_DEPTH_MAX) wm = saved[depth];
+      i++; continue;
+    }
+    if (!frame_idch(c) || isdigit((unsigned char)c)) { i++; continue; }
+    size_t k = i;
+    while (k < end && frame_idch(p[k])) k++;
+    size_t n = k - i;
+    if (n >= 10 && !strncmp(p + i, "SP_GC_ROOT", 10) && k < end && p[k] == '(' &&
+        (n == 10 || (n == 16 && !strncmp(p + i, "SP_GC_ROOT_RBVAL", 16)) ||
+         (n == 14 && !strncmp(p + i, "SP_GC_ROOT_STR", 14)))) {
+      size_t m = k + 1, tl = n == 16 ? frame_temp_len(p + m, end - m) : 0;
+      if (tl && m + tl + 1 < end && p[m + tl] == ')' && p[m + tl + 1] == ';' &&
+          frame_convertible(frame_temp(ts, p + m, tl, 0))) {
+        i = m + tl + 2; continue;
+      }
+      if (depth == 1) {
+        size_t q = m; int pd = 1;
+        while (q < end && pd) { if (p[q] == '(') pd++; else if (p[q] == ')') pd--; q++; }
+        if (pd == 0 && q < end && p[q] == ';') { i = q + 1; continue; }
+      }
+      i = k; continue;
+    }
+    size_t tl = frame_temp_len(p + i, end - i);
+    FrameTemp *t = tl ? frame_temp(ts, p + i, tl, 0) : NULL;
+    if (frame_convertible(t)) {
+      int decl = frame_preceded_by(p, i, ins, "sp_RbVal") != 0;
+      if (decl || t->slot < 0) {
+        t->slot = wm++;
+        if (wm > peak) peak = wm;
+      }
+      i = k; continue;
+    }
+    i = k;
+  }
+  for (int ti = 0; ti < ts->n; ti++) ts->v[ti].slot = -1;
+  return peak;
+}
+static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *site, int context, int ptr_slots,
+                                FrameTemps *ts, int base_peak) {
   const char *p = b->p;
   size_t end = b->len;
-  FrameTemps ts; memset(&ts, 0, sizeof ts);
-  frame_collect(p, ins, end, &ts);
-  int any = 0;
-  for (int i = 0; i < ts.n; i++) if (frame_convertible(&ts.v[i])) { any = 1; break; }
-  if (!any && !text_has_code(p, ins, end, "SP_GC_ROOT")) { free(ts.v); free(ts.h); return 0; }
-  int base_peak = ptr_slots == 1 || ptr_slots == 3 ? gc_frame_build_x(c, b, ins, site, context, 2) : 0;
+  for (int ti = 0; ti < ts->n; ti++) ts->v[ti].slot = -1;
 
   Buf nb; memset(&nb, 0, sizeof nb);
   int depth = 1, wm = 0, peak = 0, np = 0, nptr = 0, nval = 0, nloop = 0;
@@ -7779,7 +7827,7 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
          (n == 14 && !strncmp(p + i, "SP_GC_ROOT_STR", 14)))) {
       size_t m = k + 1, tl = n == 16 ? frame_temp_len(p + m, end - m) : 0;
       if (tl && m + tl + 1 < end && p[m + tl] == ')' && p[m + tl + 1] == ';' &&
-          frame_convertible(frame_temp(&ts, p + m, tl, 0))) {
+          frame_convertible(frame_temp(ts, p + m, tl, 0))) {
         GCF_FLUSH(i);
         if (nb.len && nb.p[nb.len-1] == ' ') nb.len--;
         i = m + tl + 2; raw = i; continue;
@@ -7791,7 +7839,7 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
       int take = (ptr_slots == 1 || ptr_slots == 3) && depth > 1 && depth < FRAME_DEPTH_MAX && ptl && m + ptl + 1 < end &&
                  p[m + ptl] == ')' && p[m + ptl + 1] == ';' &&
                  (inloop[depth] || (ptr_slots == 1 && wm < base_peak)) &&
-                 frame_ptr_convertible(frame_temp(&ts, p + m, ptl, 0));
+                 frame_ptr_convertible(frame_temp(ts, p + m, ptl, 0));
       if (take && guarded[depth]) take = 0;
       if (take && !sexpr[depth]) {
         if (!jknown[depth]) { jlast[depth] = frame_scope_last_jump(p, ins, open_src[depth] + 1, end); jknown[depth] = 1; }
@@ -7830,7 +7878,7 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
       i = k; continue;
     }
     size_t tl = frame_temp_len(p + i, end - i);
-    FrameTemp *t = tl ? frame_temp(&ts, p + i, tl, 0) : NULL;
+    FrameTemp *t = tl ? frame_temp(ts, p + i, tl, 0) : NULL;
     if (frame_convertible(t)) {
       GCF_FLUSH(i);
       int decl = frame_preceded_by(p, i, ins, "sp_RbVal") != 0;
@@ -7866,17 +7914,16 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
     }
     i = k;
   }
-  free(ts.v); free(ts.h); free(pslot);
-  if (ptr_slots == 2) { free(nb.p); return peak; }
-  if (nptr && !nval && !np) { free(nb.p); return gc_frame_build_x(c, b, ins, site, context, 0); }
-  if (nptr && peak > base_peak && (ptr_slots == 1 || !nloop)) { free(nb.p); return gc_frame_build_x(c, b, ins, site, context, nloop ? 3 : 0); }
+  free(pslot);
+  if (nptr && !nval && !np) { free(nb.p); return gc_frame_build_inner(c, b, ins, site, context, 0, ts, base_peak); }
+  if (nptr && peak > base_peak && (ptr_slots == 1 || !nloop)) { free(nb.p); return gc_frame_build_inner(c, b, ins, site, context, nloop ? 3 : 0, ts, base_peak); }
   if (peak == 0 && np == 0) { free(nb.p); return 0; }
   GCF_FLUSH(end);
 #undef GCF_FLUSH
   if (!decide_fn("root-frame", site, NULL)) { free(nb.p); return 0; }
   if (context && !decide_fn("root-context", site, NULL)) {
     free(nb.p);
-    return gc_frame_build_x(c, b, ins, site, 0, ptr_slots);
+    return gc_frame_build_inner(c, b, ins, site, 0, ptr_slots, ts, base_peak);
   }
   /* b is the whole program's text so far, the function its tail: the
      frame replaces the tail in place, not by copying the program */
@@ -7891,7 +7938,19 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
   return context ? GC_FRAME_WITH_CONTEXT : GC_FRAME;
 }
 static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const char *site, int context) {
-  return gc_frame_build_x(c, b, ins, site, context, 1);
+  /* the frame is decided by the function's text: its marks go first */
+  if (ins >= b->len) return 0;
+  const char *p = b->p;
+  size_t end = b->len;
+  FrameTemps ts; memset(&ts, 0, sizeof ts);
+  frame_collect(p, ins, end, &ts);
+  int any = 0;
+  for (int i = 0; i < ts.n; i++) if (frame_convertible(&ts.v[i])) { any = 1; break; }
+  if (!any && !text_has_code(p, ins, end, "SP_GC_ROOT")) { free(ts.v); free(ts.h); return 0; }
+  int base_peak = any ? gc_frame_base_peak(p, ins, end, &ts) : 0;
+  int r = gc_frame_build_inner(c, b, ins, site, context, 1, &ts, base_peak);
+  free(ts.v); free(ts.h);
+  return r;
 }
 static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
   gc_frame_build_with_context(c, b, ins, site, 0);
@@ -8637,12 +8696,27 @@ static void wb_put_stores_barriered(Compiler *c, int hc, Buf *ins, const Buf *b,
    barrier: the lending site pins a heap cell or an ivar owner it lends
    (sp_gc_pin_remembered), and a stack local is rooted by the caller's frame.
    So a `_cell_x` that is the enclosing function's parameter is skipped. */
+typedef struct { size_t end; char *suf; size_t len; } WbCellPend;
+static void wb_cells_flush(const Buf *b, Buf *out, size_t *raw, WbCellPend *pend, int *npend, size_t to) {
+  if (!out->cap) buf_reserve(out, b->len + 1024);
+  while (*npend > 0 && pend[*npend - 1].end <= to) {
+    size_t e = pend[*npend - 1].end;
+    if (e > *raw) { buf_putn(out, b->p + *raw, e - *raw); *raw = e; }
+    buf_putn(out, pend[*npend - 1].suf, pend[*npend - 1].len);
+    free(pend[*npend - 1].suf);
+    (*npend)--;
+  }
+  if (to > *raw) { buf_putn(out, b->p + *raw, to - *raw); *raw = to; }
+}
 static void gc_wb_cells(Compiler *c, Buf *b) {
   WbCells cs; memset(&cs, 0, sizeof cs);
   wb_cells_collect(&cs, b->p, b->len);
   if (!cs.n) { free(cs.v); return; }
   size_t hdr_at = 0, hdr_h = (size_t)-1, seg_to = 0;   /* seg_to: the text before it was searched for segment lines */
   WbLazyCells lz; memset(&lz, 0, sizeof lz); lz.h = (size_t)-1;
+  Buf out; memset(&out, 0, sizeof out);
+  size_t raw = 0;
+  WbCellPend *pend = NULL; int npend = 0, cpend = 0;
   g_tmp = 0;
   for (size_t i = 0; i + 3 < b->len; i++) {
     if (b->p[i] != '(' || b->p[i+1] != '*') continue;
@@ -8690,7 +8764,6 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
     for (size_t k = bol2; k < i; k++)
       if (b->p[k] != ' ' && b->p[k] != '\t') { at_stmt2 = 0; break; }
     size_t send = at_stmt2 ? wb_stmt_end(b, q) : 0;
-    Buf ins; memset(&ins, 0, sizeof ins);
     if (send) {
       /* The temps are numbered from 1 in each segment (a top-level `static`
          line starts one, as in gc_wb_insert), so a segment's names depend on
@@ -8703,55 +8776,53 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
              (g_incremental && seg_to + 21 <= i && !strncmp(b->p + seg_to + 1, "#pragma spinel unit ", 20))))
           g_tmp = 0;
       int wid = ++g_tmp;
-      buf_printf(&ins, "{ __typeof__(");
-      buf_putn(&ins, b->p + is, ie - is);
-      buf_printf(&ins, ") _wc%d = ", wid);
-      buf_putn(&ins, b->p + is, ie - is);
-      buf_printf(&ins, "; (*_wc%d)", wid);
-      size_t eq_at = ins.len + (q - (j + 1));
-      buf_putn(&ins, b->p + j + 1, send - j);
+      wb_cells_flush(b, &out, &raw, pend, &npend, i);
+      buf_puts(&out, "{ __typeof__(");
+      buf_putn(&out, b->p + is, ie - is);
+      buf_printf(&out, ") _wc%d = ", wid);
+      buf_putn(&out, b->p + is, ie - is);
+      buf_printf(&out, "; (*_wc%d)", wid);
+      buf_putn(&out, b->p + j + 1, q - j);
+      raw = q + 1;
+      Buf suf; memset(&suf, 0, sizeof suf);
       if (lazy) {
-        buf_puts(&ins, " sp_gc_wb((void *)_cellh_");
-        buf_putn(&ins, nm, nn);
-        buf_puts(&ins, "); }");
+        buf_puts(&suf, " sp_gc_wb((void *)_cellh_");
+        buf_putn(&suf, nm, nn);
+        buf_puts(&suf, "); }");
       }
-      else buf_printf(&ins, " sp_gc_wb((void *)_wc%d); }", wid);
-      size_t grew2 = ins.len - (send + 1 - i);
-      size_t tail2 = b->len - (send + 1);
-      for (size_t g = 0; g < grew2; g++) buf_putn(b, "\0", 1);
-      memmove(b->p + i + ins.len, b->p + i + (send + 1 - i), tail2);
-      memcpy(b->p + i, ins.p, ins.len);
-      b->p[b->len] = '\0';
+      else buf_printf(&suf, " sp_gc_wb((void *)_wc%d); }", wid);
+      SP_VEC_ENSURE(pend, cpend, npend + 1, 8);
+      pend[npend++] = (WbCellPend){ send + 1, suf.p, suf.len };
       /* Go on scanning from the value, not past the statement: the value can
          hold stores into other cells of its own (`t = s.upcase!.to_s` in a
          proc stores the bang's result back into `s` inside `t`'s value), and
          the allocation that builds the rest of the value collects with such
          a store unrecorded. */
-      i = i + eq_at;
-      free(ins.p);
+      i = q;
       continue;
     }
+    wb_cells_flush(b, &out, &raw, pend, &npend, is);
     if (lazy) {
-      buf_puts(&ins, "(sp_gc_wb((void *)_cellh_");
-      buf_putn(&ins, nm, nn);
-      buf_puts(&ins, "), ");
-      buf_putn(&ins, b->p + is, ie - is);
-      buf_puts(&ins, ")");
+      buf_puts(&out, "(sp_gc_wb((void *)_cellh_");
+      buf_putn(&out, nm, nn);
+      buf_puts(&out, "), ");
+      buf_putn(&out, b->p + is, ie - is);
+      buf_puts(&out, ")");
     }
     else {
-      buf_puts(&ins, "SP_WBO(");
-      buf_putn(&ins, b->p + is, ie - is);
-      buf_puts(&ins, ")");
+      buf_puts(&out, "SP_WBO(");
+      buf_putn(&out, b->p + is, ie - is);
+      buf_puts(&out, ")");
     }
-    size_t grew = ins.len - (ie - is);
-    size_t tail = b->len - ie;
-    for (size_t g = 0; g < grew; g++) buf_putn(b, "\0", 1);
-    memmove(b->p + is + ins.len, b->p + is + (ie - is), tail);
-    memcpy(b->p + is, ins.p, ins.len);
-    b->p[b->len] = '\0';
-    i = is + ins.len;
-    free(ins.p);
+    raw = ie;
+    i = ie;
   }
+  if (out.p) {
+    wb_cells_flush(b, &out, &raw, pend, &npend, b->len);
+    free(b->p);
+    *b = out;
+  }
+  free(pend);
   sp_owned_strlist_free(&cs);
   sp_owned_strlist_free(&lz.names);
   (void)c;

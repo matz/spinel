@@ -106,6 +106,9 @@ TEST_SKIP += test/process_spawn_failure_names_path.rb test/process_spawn_file_re
 TEST_SKIP += test/process_spawn_splat_and_pair.rb test/std_stream_stat.rb
 # the user database knows the current user alone, as uid 0, and no group
 TEST_SKIP += packages/etc/test/etc_each.rb packages/etc/test/etc_getgr.rb packages/etc/test/etc_getpw.rb
+TEST_SKIP += packages/etc/test/etc_getent.rb
+# uname, sysconf and confstr are POSIX's: NotImplementedError on Windows
+TEST_SKIP += packages/etc/test/etc_sysconf.rb
 TEST_SKIP += test/file_expand_path_user.rb
 # Process.daemon and a real fork are unavailable on native Windows.
 TEST_SKIP += test/process_daemon.rb test/fork_hook.rb

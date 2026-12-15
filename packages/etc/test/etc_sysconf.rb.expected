@@ -1,0 +1,14 @@
+[:sysname, :nodename, :release, :version, :machine]
+true
+true
+true
+true
+true
+true
+true
+Errno::EINVAL
+true
+Errno::EINVAL
+true
+true
+true

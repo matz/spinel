@@ -5297,6 +5297,27 @@ static void emit_exc_cls_name_pick(Compiler *c, int id, const CplanExcClassArm *
   buf_printf(b, " } if (_xi%d >= 0) break; } ", t);
 }
 
+/* A class method and the inherited Object default write the same switch
+   slot. An unread method runs for its effects and leaves the initial value. */
+static void emit_class_arm_result(Compiler *c, const Scope *s, const char *call,
+                                  int tr, TyKind slot, int slot_h, int onil, Buf *b) {
+  Repr from = repr_of_ret(c, s);
+  if (!is_scalar_ret(from.as_ty)) { buf_puts(b, call); return; }
+  buf_printf(b, "_t%d = ", tr);
+  if (slot == TY_POLY && from.as_ty != TY_POLY) emit_boxed_ret_call(c, s, call, b);
+  else if (onil && from.as_ty == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(slot), call);
+  else if (onil && from.kind != RK_OPT) buf_printf(b, "%s(%s)", oint_of(slot), call);
+  else if (slot != TY_POLY && from.as_ty == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call, b);
+  else if (slot_h && !from.handle) {
+    Buf box = {0};
+    emit_boxed_ret_call(c, s, call, &box);
+    buf_printf(b, "sp_poly_as_strbuf(%s)", box.p);
+    free(box.p);
+  }
+  else if (slot == TY_STRING && !slot_h && from.handle) str_read_handle(b, call);
+  else buf_puts(b, call);
+}
+
 /* A class value without a class-id arm may still reach an exception
    override by name. Otherwise the ordinary Module reader answers. */
 static void emit_class_reader_default(Compiler *c, int id, const char *name, int tk, int tr,
@@ -5385,7 +5406,6 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
     buf_puts(b, " break;");
     return 1;
   }
-  TyKind kr = (TyKind)os->ret;
   Buf cb; memset(&cb, 0, sizeof cb);
   buf_printf(&cb, "%s(", mc_method(c, os));
   const char *lead = "";
@@ -5396,26 +5416,7 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
   g_pre = sv_apre;
   buf_puts(&cb, ")");
   if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
-  /* a void function (nothing reads the call's value, an_unread_returns)
-     runs for its effect, the slot left at its default, as the switch's
-     class arms do */
-  int void_os = method_is_void(os);
-  if (!void_os) buf_printf(b, "_t%d = ", tr);
-  if (void_os) buf_puts(b, cb.p ? cb.p : "");
-  else if (onil && !method_ret_is_oint(os))
-    buf_printf(b, "%s(%s)", slot == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", cb.p ? cb.p : "");
-  else if (onil) buf_puts(b, cb.p ? cb.p : "");
-  else if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, os, cb.p ? cb.p : "", b);
-  else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, cb.p ? cb.p : "", b);
-  else if (slot_h && !repr_of_ret(c, os).handle) {
-    Buf box = {0};
-    emit_boxed_ret_call(c, os, cb.p, &box);
-    buf_printf(b, "sp_poly_as_strbuf(%s)", box.p);
-    free(box.p);
-  }
-  else if (slot == TY_STRING && !slot_h && repr_of_ret(c, os).handle)
-    buf_printf(b, "sp_strbuf_read(%s)", cb.p ? cb.p : "");
-  else buf_puts(b, cb.p ? cb.p : "");
+  emit_class_arm_result(c, os, cb.p, tr, slot, slot_h, onil, b);
   if (apre.p && apre.p[0]) buf_puts(b, "; }");
   free(apre.p);
   free(cb.p);
@@ -6886,7 +6887,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              method (one defined beside the accessor, after it) */
           int sg9 = emit_cls_value_sg_arms(c, id, name, argc, argv, 0, NULL);
           if (sg9 || repr_of(c, id).kind == RK_BOXED) slot9 = TY_POLY;
-          int slot9_h = (slot9 == TY_STRING);
+          int slot9_h = repr_storage_is_handle(slot9);
           int tk9 = ++g_tmp, tr9 = ++g_tmp, argsN9 = nt_ref(nt, id, "arguments");
           buf_puts(b, "({ ");
           /* The receiver, then each argument once, as the boxed class value's
@@ -6963,7 +6964,6 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
               buf_puts(b, " break;");
               continue;
             }
-            TyKind kr = (TyKind)c->scopes[kmi].ret;
             Buf cb9; memset(&cb9, 0, sizeof cb9);
             buf_puts(&cb9, mc_method(c, &c->scopes[kmi]));
             buf_printf(&cb9, "(");
@@ -6985,24 +6985,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             g_pre = sv_apre9;
             buf_puts(&cb9, ")");
             if (apre9.p && apre9.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre9.p); }
-            /* a void function (nothing reads the call's value,
-               an_unread_returns) runs for its effect, the slot left at its
-               default, as the plan's arms do (PC_VOID) */
-            int void9 = method_is_void(&c->scopes[kmi]);
-            if (!void9) buf_printf(b, "_t%d = ", tr9);
-            if (void9) buf_puts(b, cb9.p ? cb9.p : "");
-            else if (onil9 && !method_ret_is_oint(&c->scopes[kmi]))
-              buf_printf(b, "%s(%s)", slot9 == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", cb9.p ? cb9.p : "");
-            else if (onil9) buf_puts(b, cb9.p ? cb9.p : "");
-            else if (slot9 == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[kmi], cb9.p ? cb9.p : "", b);
-            else if (slot9 != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot9, slot9_h, cb9.p ? cb9.p : "", b);
-            else if (slot9_h && !repr_method_ret_is_handle(&c->scopes[kmi])) {
-              Buf box = {0};
-              emit_boxed_ret_call(c, &c->scopes[kmi], cb9.p, &box);
-              buf_printf(b, "sp_poly_as_strbuf(%s)", box.p);
-              free(box.p);
-            }
-            else buf_puts(b, cb9.p ? cb9.p : "");
+            emit_class_arm_result(c, &c->scopes[kmi], cb9.p, tr9, slot9, slot9_h, onil9, b);
             if (apre9.p && apre9.p[0]) buf_puts(b, "; }");
             free(apre9.p);
             free(cb9.p);
@@ -7128,7 +7111,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           TyKind slot_r9 = is_scalar_ret(uret_r9) && !ty_is_unknown_or_void(uret_r9)
                            ? uret_r9 : (ty_is_object(uret_r9) ? uret_r9 : TY_POLY);
           if (repr_of(c, id).kind == RK_BOXED) slot_r9 = TY_POLY;
-          int slot_r9_h = slot_r9 == TY_STRING;
+          int slot_r9_h = repr_storage_is_handle(slot_r9);
           int tk_r9 = ++g_tmp, tr_r9 = ++g_tmp;
           buf_puts(b, "({ ");
           Buf hp_r9 = {0}, rb_r9 = {0};

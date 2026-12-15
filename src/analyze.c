@@ -14940,18 +14940,44 @@ static int desugar_yielder_block_arg(Compiler *c) {
   return changed;
 }
 
+static int cmp_int_asc_scp(const void *a, const void *b) {
+  return *(const int *)a - *(const int *)b;
+}
+
 /* `recv.slice_before(pat)` / `slice_after(pat)` where `pat` is a Proc, a
    Method or a curried one -> `recv.slice_before(&pat)`: the pattern is
    asked `pat === element`, which calls it with the element, as the block
    form calls its block. A lambda keeps its count check either way. */
 static int desugar_slice_callable_pattern(Compiler *c) {
+  unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  static const char *const names[2] = { "slice_before", "slice_after" };
+  int stk[16], *cids = stk, n = 0, cap = 16;
+  for (int ni = 0; ni < 2; ni++) {
+    for (int id = an_calls_named_first(c, names[ni]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, names[ni])) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+      if (n >= cap) {
+        int ncap = cap * 2;
+        int *nb = (int *)sp_xmalloc(sizeof(int) * (size_t)ncap);
+        memcpy(nb, cids, sizeof(int) * (size_t)n);
+        if (cids != stk) free(cids);
+        cids = nb; cap = ncap;
+      }
+      cids[n++] = id;
+    }
+  }
+  if (n > 1) qsort(cids, (size_t)n, sizeof cids[0], cmp_int_asc_scp);
+  for (int ci = 0; ci < n; ci++) {
+    int id = cids[ci];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "slice_before") && !sp_streq(nm, "slice_after"))) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    if (!nm || recv < 0 || (!sp_streq(nm, "slice_before") && !sp_streq(nm, "slice_after"))) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (an != 1 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
@@ -14963,7 +14989,7 @@ static int desugar_slice_callable_pattern(Compiler *c) {
        call as written) */
     if (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), nm, 0, NULL) >= 0) continue;
     int ba = nt_new_node(nt, "BlockArgumentNode");
-    if (ba < 0) return changed;
+    if (ba < 0) { if (cids != stk) free(cids); nt_work_step("desugar_slice_callable_pattern", work); return changed; }
     nt_node_set_ref(nt, ba, "expression", av[0]);
     nt_node_set_ref(nt, id, "arguments", -1);
     nt_node_set_ref(nt, id, "block", ba);
@@ -14971,6 +14997,8 @@ static int desugar_slice_callable_pattern(Compiler *c) {
     c->nscope[ba] = c->nscope[id];
     changed = 1;
   }
+  if (cids != stk) free(cids);
+  nt_work_step("desugar_slice_callable_pattern", work);
   return changed;
 }
 

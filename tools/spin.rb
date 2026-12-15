@@ -1874,12 +1874,14 @@ def cmd_pack(prj, targets, outdir)
       cflags += " " + val
       threaded = true if val == "-DSP_THREADS"
     elsif kind == "lib"
-      # -lcrypt is the one ingredient the compiler reports for ITS platform
-      # rather than the program's: String#crypt is libc crypt(3), which glibc
-      # ships as a separate library and Darwin folds into libSystem. A pack
-      # made on a Mac would omit it and fail to link on Linux, so the Makefile
-      # decides it from the recipient's uname instead (below).
-      libs += " " + val unless val == "-lcrypt"
+      # -lcrypt and -landroid-execinfo are the ingredients the compiler
+      # reports for ITS platform rather than the program's: String#crypt is
+      # libc crypt(3), which glibc ships as a separate library and Darwin
+      # folds into libSystem, and Android's libc has backtrace(3) only from
+      # API 33. A pack made on a Mac would omit -lcrypt and fail to link on
+      # Linux, so the Makefile decides both from the recipient's uname
+      # instead (below).
+      libs += " " + val unless val == "-lcrypt" || val == "-landroid-execinfo"
     elsif kind == "include"
       # every include pointed into the compiler's tree; the pack has its own
     elsif kind == "source"
@@ -1991,6 +1993,11 @@ def cmd_pack(prj, targets, outdir)
 "        "# decides, not the packer's.
 "        "ifeq ($(filter Darwin OpenBSD,$(shell uname -s)),)
 "        "LIBS += -lcrypt
+"        "endif
+"        "# backtrace(3), which the runtime calls, is in Android's libc from API
+"        "# 33; Termux, whose clang targets an older one, has it in a library.
+"        "ifeq ($(shell uname -o 2>/dev/null),Android)
+"        "LIBS += -landroid-execinfo
 "        "endif
 "        "
 "        "RT := $(wildcard lib/*.c) $(wildcard lib/regexp/*.c)

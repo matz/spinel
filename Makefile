@@ -165,6 +165,9 @@ BUNDLED_NATIVE_OBJS = packages/json/sp_json.o packages/stringio/sp_stringio.o pa
 ifeq ($(OPENSSL_AVAILABLE),yes)
 BUNDLED_NATIVE_OBJS += packages/openssl/sp_openssl.o
 endif
+# Only the OpenSSL path above is recorded in the compiler. A build of
+# bin/spinel alone needs neither the ffi package nor the sqlite3 extension.
+ifneq ($(MAKECMDGOALS),$(SPINEL))
 # ffi is glue over the SYSTEM libffi (and dlopen), so like openssl it is built
 # only where the headers are: without its object `require "ffi"` is the
 # builtin FFI DSL's, as before the package. -lffi reaches the link line
@@ -197,6 +200,7 @@ endif
 ifeq ($(FFI_AVAILABLE),yes)
 BUNDLED_NATIVE_OBJS += packages/ffi/sp_ffi.o
 endif
+endif
 # A package the target has no such facility for (pty on Windows, as CRuby
 # builds no ext/pty there): PLATFORM_NO_PKG_OBJS, set by win32.mk.
 BUNDLED_NATIVE_OBJS := $(filter-out $(PLATFORM_NO_PKG_OBJS),$(BUNDLED_NATIVE_OBJS))
@@ -216,9 +220,11 @@ PKG_MT_FLAGS = -DSP_THREADS -ftls-model=initial-exec
 # archive and the libraries, which the driver and RUN_ONE_TEST link. racc's
 # cparse needs nothing of the system; sqlite3 is built where pkg-config
 # finds libsqlite3, and `require "sqlite3"` fails to load elsewhere.
+ifneq ($(MAKECMDGOALS),$(SPINEL))
 SQLITE3_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
 SQLITE3_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
 SQLITE3_AVAILABLE := $(shell d=$$(mktemp -d) && printf '\043include <sqlite3.h>\nint main(void){return sqlite3_libversion_number()==0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(SQLITE3_CFLAGS) $$d/p.c $(SQLITE3_LIBS) -o $$d/p >/dev/null 2>&1 && echo yes; rm -rf $$d)
+endif
 BUNDLED_CEXT_PKGS := racc
 ifeq ($(SQLITE3_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += sqlite3

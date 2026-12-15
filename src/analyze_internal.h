@@ -1555,6 +1555,8 @@ int prune_unnamed_methods(Compiler *c);   /* blank the methods nothing names and
 int program_called_names(Compiler *c, ANameHash *named);
 /* Does the program never name def d (named: program_called_names's)? */
 int def_never_named(Compiler *c, const ANameHash *named, int d);
+/* The nodes that may make a method's name at run time, or -1 (program_name_makers) */
+int program_name_makers(Compiler *c, int **out);
 /* The nodes that name nm as program_called_names counts (the caller
    frees *out); their number. */
 int name_mention_nodes(Compiler *c, const char *nm, int **out);

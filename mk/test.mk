@@ -3478,7 +3478,13 @@ endif
 GATE_CACHE ?= 1
 export GATE_CACHE
 RESULT_CACHE_HARNESS := 2
-RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $(shell RC_CC="$(CC)" tools/result_cache.sh fp $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(SPINEL_TIMEOUT) -- pch $(PCH_ROOT) $(PCH_FLAGS)))$(RESULT_CACHE_FP))
+# Older GNU Make runs $(shell ...) without the paths the Makefile exports
+# to recipes. Fingerprint the paths the compiler and test program will use.
+# Leave inherited paths alone: expanding $ORIGIN here would lose the dollar.
+result_cache_path = $(if $(filter environment,$(origin $(1))),,$(1)='$(subst ','\'',$($(1)))')
+result_cache_fp = $(shell RC_CC="$(CC)" $(call result_cache_path,LIBRARY_PATH) \
+  $(call result_cache_path,LD_LIBRARY_PATH) tools/result_cache.sh fp $(1))
+RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $(call result_cache_fp,$(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(SPINEL_TIMEOUT) -- pch $(PCH_ROOT) $(PCH_FLAGS)))$(RESULT_CACHE_FP))
 # result-cache-env-test: a cached pass is not reused under another value of
 # the environment a bundled package reads. Unset and set POSIXLY_CORRECT, and
 # a COLUMNS, each give their own fingerprint; a variable no package reads
@@ -3486,7 +3492,11 @@ RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $
 # bash 3.2 in POSIX mode, rewrites any value to "y", and the tests it starts
 # see that same "y".)
 .PHONY: result-cache-env-test
+result-cache-env-test: export LIBRARY_PATH := /_spinel_link$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
+result-cache-env-test: export LD_LIBRARY_PATH := /_spinel_load$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
 result-cache-env-test:
+	@actual=$$(RC_CC="$(CC)" tools/result_cache.sh fp -- t) && [ "$$actual" = "$(call result_cache_fp,-- t)" ] || \
+	  { echo "result-cache-env-test: FAIL (make and the recipe disagree on library paths)"; exit 1; }
 	@fp() { env -u POSIXLY_CORRECT -u COLUMNS "$$@" sh tools/result_cache.sh fp -- t; }; \
 	base=$$(fp) && on=$$(fp POSIXLY_CORRECT=1) && \
 	cols=$$(fp COLUMNS=40) && other=$$(fp SPINEL_RESULT_CACHE_ENV_TEST=1) || { echo "result-cache-env-test: FAIL (fp failed)"; exit 1; }; \

@@ -2666,16 +2666,37 @@ int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
 }
 /* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
    code names: more than it answers, never fewer), of the class count and shape they were read at */
-static struct { const Compiler *c; int ncls; unsigned shape; unsigned char *kid; } smk;
-static int sm_class_has_kid(Compiler *c, int cls) {
-  if (smk.c != c || smk.ncls != c->nclasses || smk.shape != comp_class_shape_gen() || !smk.kid) {
-    free(smk.kid);
-    smk.kid = sp_xcalloc((size_t)c->nclasses + 1, 1);
-    for (int k = 0; k < c->nclasses; k++)
-      for (int x = c->classes[k].parent; x >= 0 && x < c->nclasses && !smk.kid[x]; x = c->classes[x].parent) smk.kid[x] = 1;
-    smk.c = c; smk.ncls = c->nclasses; smk.shape = comp_class_shape_gen();
+/* (and each class's direct subclasses by parent link, a list from head[]
+   through next[]) */
+static struct { const Compiler *c; int ncls; unsigned shape; unsigned char *kid; int *head, *next; } smk;
+static void smk_sync(Compiler *c) {
+  if (smk.c == c && smk.ncls == c->nclasses && smk.shape == comp_class_shape_gen() && smk.kid) return;
+  free(smk.kid); free(smk.head); free(smk.next);
+  smk.kid = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  smk.head = sp_xmalloc(((size_t)c->nclasses + 1) * sizeof *smk.head);
+  smk.next = sp_xmalloc(((size_t)c->nclasses + 1) * sizeof *smk.next);
+  for (int k = 0; k < c->nclasses; k++) smk.head[k] = -1;
+  for (int k = c->nclasses - 1; k >= 0; k--) {
+    int p = c->classes[k].parent;
+    smk.next[k] = -1;
+    if (p >= 0 && p < c->nclasses && p != k) { smk.next[k] = smk.head[p]; smk.head[p] = k; }
   }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int x = c->classes[k].parent; x >= 0 && x < c->nclasses && !smk.kid[x]; x = c->classes[x].parent) smk.kid[x] = 1;
+  smk.c = c; smk.ncls = c->nclasses; smk.shape = comp_class_shape_gen();
+}
+static int sm_class_has_kid(Compiler *c, int cls) {
+  smk_sync(c);
   return cls >= 0 && cls < c->nclasses && smk.kid[cls];
+}
+/* See compiler.h. */
+int comp_class_first_kid(Compiler *c, int cls) {
+  smk_sync(c);
+  return cls >= 0 && cls < c->nclasses ? smk.head[cls] : -1;
+}
+int comp_class_next_kid(Compiler *c, int kid) {
+  smk_sync(c);
+  return kid >= 0 && kid < c->nclasses ? smk.next[kid] : -1;
 }
 /* See compiler.h. */
 int comp_scope_has_other_body(Compiler *c, int mi) {
@@ -2887,7 +2908,7 @@ void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
 /* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
    linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
-typedef struct { char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
+typedef struct { const char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
 typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
 static int *cmc_snext; static unsigned char *cmc_sbits;
@@ -2937,7 +2958,6 @@ static void cmc_put(int sid, int k, int mi, int dc) {
   cmc_pair[h] = (CmcPair){ sid, k, mi, dc };
 }
 static void cmc_clear(void) {
-  for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) free(cmc_slots[i].name);
   free(cmc_slots); free(cmc_snext); free(cmc_sbits);
   cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
   for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
@@ -2966,13 +2986,13 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   unsigned mask = (unsigned)(cmc_cap - 1);
   unsigned j = h0 & mask;
   while (cmc_slots[j].name) {
-    if (cmc_slots[j].hash == h0 && sp_streq(cmc_slots[j].name, name)) {
+    if (cmc_slots[j].hash == h0 && (cmc_slots[j].name == name || sp_streq(cmc_slots[j].name, name))) {
       cmc_slots[j].def_mask |= mask_bits;
       return (int)j;
     }
     j = (j + 1) & mask;
   }
-  cmc_slots[j].name = sp_xstrdup(name);
+  cmc_slots[j].name = name;
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
   cmc_slots[j].aliased = 0; cmc_slots[j].shead = -1;
@@ -2985,7 +3005,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
    anywhere in the program. Lookups for undefined names then return -2 in O(1)
    without allocating a slot or polluting cmc_pair. */
 static void cmc_def_populate(Compiler *c) {
-  int est = c->nscopes + 64;
+  int est = c->nscopes / 4 + 64;
   int cap = 512;
   while (cap < est * 4) cap *= 2;
   cmc_slots = sp_xcalloc((size_t)cap, sizeof(CmcSlot));
@@ -3010,7 +3030,8 @@ static void cmc_def_populate(Compiler *c) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
       unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
-      cmc_slots[cmc_slot_add(an, bits)].aliased = 1;
+      int j = cmc_slot_add(an, bits);
+      cmc_slots[j].aliased = 1;
     }
     for (int i = 0; i < ci->nreaders; i++)
       if (ci->readers[i]) cmc_slot_add(ci->readers[i], 1u << 3);
@@ -3050,7 +3071,7 @@ static int cmc_slot_idx(Compiler *c, const char *name) {
   unsigned mask = (unsigned)(cmc_cap - 1);
   unsigned j = h0 & mask;
   while (cmc_slots[j].name) {
-    if (cmc_slots[j].hash == h0 && sp_streq(cmc_slots[j].name, name)) {
+    if (cmc_slots[j].hash == h0 && (cmc_slots[j].name == name || sp_streq(cmc_slots[j].name, name))) {
       cmc_pcache[pi].name = name; cmc_pcache[pi].j = (int)j; cmc_pcache[pi].epoch = cmc_epoch;
       return (int)j;
     }
@@ -4184,18 +4205,26 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
    half of a Rails app's C generation */
-static struct { const NodeTable *nt; unsigned ver; unsigned long edits; int count; ANameHash names; } g_top_names;
+static struct { const NodeTable *nt; unsigned ver; unsigned long edits; int count, settled; ANameHash names; } g_top_names;
 static const ANameHash *const_top_level_names(const NodeTable *nt) {
+  if (g_top_names.settled && g_top_names.nt == nt)
+    return &g_top_names.names;
+  unsigned ver = nt->version - nt->str_swap_ver;
+  unsigned long edits = nt->edits - nt->int_edits;
   /* (edits too: the walk follows the links, which a ref or array edit moves
      without a version bump) */
-  if (g_top_names.nt != nt || g_top_names.ver != nt->version || g_top_names.edits != nt->edits ||
+  if (g_top_names.nt != nt || g_top_names.ver != ver || g_top_names.edits != edits ||
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
     for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
       const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names, 0);
-    g_top_names.nt = nt; g_top_names.ver = nt->version; g_top_names.edits = nt->edits; g_top_names.count = nt->count;
+    g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;
+}
+void comp_freeze_top_level_names(Compiler *c) {
+  (void)const_top_level_names(c->nt);
+  g_top_names.settled = 1;
 }
 static const char *const wellknown[] = {
     "Object", "BasicObject", "Kernel", "Module", "Class", "Array", "Hash",
@@ -4552,9 +4581,11 @@ int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   return 0;
 }
 void comp_add_sg_reader(ClassInfo *ci, const char *name) {
+  comp_table_gen++;
   name_add(&ci->sg_readers, &ci->nsg_readers, &ci->csg_readers, name);
 }
 void comp_add_sg_writer(ClassInfo *ci, const char *name) {
+  comp_table_gen++;
   name_add(&ci->sg_writers, &ci->nsg_writers, &ci->csg_writers, name);
 }
 void comp_add_sg_decl(ClassInfo *ci, const char *base, int writer, int node) {
@@ -6878,15 +6909,18 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
   }
   return found;
 }
+static struct { const Compiler *c; const NodeTable *nt; unsigned ver; int count, settled, ans; } g_bare_gets;
 static int bare_gets_facts(Compiler *c) {
-  static const NodeTable *memo_nt = NULL;
-  static unsigned memo_ver = 0;
-  static int memo_count = -1, memo_ans = 0;
-  if (memo_nt != c->nt || memo_ver != c->nt->version || memo_count != c->nt->count) {
-    memo_nt = c->nt; memo_ver = c->nt->version; memo_count = c->nt->count;
-    memo_ans = bare_gets_scan(c, c->nt);
+  if (g_scopes_settled && g_bare_gets.c == c && g_bare_gets.nt == c->nt && g_bare_gets.settled)
+    return g_bare_gets.ans;
+  unsigned ver = c->nt->version - c->nt->str_swap_ver;
+  if (g_bare_gets.c != c || g_bare_gets.nt != c->nt || g_bare_gets.ver != ver ||
+      g_bare_gets.count != c->nt->count) {
+    g_bare_gets.c = c; g_bare_gets.nt = c->nt; g_bare_gets.ver = ver; g_bare_gets.count = c->nt->count;
+    g_bare_gets.ans = bare_gets_scan(c, c->nt);
   }
-  return memo_ans;
+  g_bare_gets.settled = g_scopes_settled;
+  return g_bare_gets.ans;
 }
 /* Does the program read $_ as bare_gets_scan asks, so that no gets of
    Kernel's is compiled in it? */
@@ -7841,7 +7875,7 @@ const char *poly_enum_op_for(const char *name) {
     {"each","SP_PENUM_EACH"}, {"each_with_index","SP_PENUM_EACH_WITH_INDEX"},
     {"map","SP_PENUM_MAP"}, {"collect","SP_PENUM_MAP"},
     {"select","SP_PENUM_SELECT"}, {"filter","SP_PENUM_SELECT"},
-    {"find_all","SP_PENUM_SELECT"}, {"reject","SP_PENUM_REJECT"},
+    {"find_all","SP_PENUM_FIND_ALL"}, {"reject","SP_PENUM_REJECT"},
     {"find","SP_PENUM_FIND"}, {"detect","SP_PENUM_FIND"},
     {"find_index","SP_PENUM_FIND_INDEX"},
     {"sort_by","SP_PENUM_SORT_BY"},
@@ -8269,6 +8303,10 @@ static void comp_static_caches_free(const Compiler *c) {
     memset(&smb, 0, sizeof smb);
   }
   if (smx.c == c) smx_reset();
+  if (smk.c == c) {
+    free(smk.kid); free(smk.head); free(smk.next);
+    memset(&smk, 0, sizeof smk);
+  }
   if (cmc_c == c) {
     cmc_clear();
     cmc_c = NULL; cmc_nscopes = cmc_nclasses = -1;
@@ -8286,6 +8324,8 @@ static void comp_static_caches_free(const Compiler *c) {
     anh_free(&g_top_names.names);
     memset(&g_top_names, 0, sizeof g_top_names);
   }
+  if (g_bare_gets.c == c || g_bare_gets.nt == c->nt)
+    memset(&g_bare_gets, 0, sizeof g_bare_gets);
   cv_leaf_free();
   comp_poly_candidates_reset();
   if (bs_c == c) {

@@ -693,8 +693,10 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb
   if (!b->changed) return -1;
   if (view_sp >= VIEW_MAX) view_too_deep();
   unsigned long e0 = comp_ty_edits;
+  view_nodes++;
   ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);
   arm_bind_slots(b, 0);
+  view_nodes--;
   int tok = binding_open(c, block, b, read);
   comp_view_ty_edits += comp_ty_edits - e0;
   return tok;
@@ -705,9 +707,11 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb
 int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
   if (view_sp >= VIEW_MAX) view_too_deep();
   unsigned long e0 = comp_ty_edits;
+  view_nodes++;
   ArmBinding b = pair < 0 ? iteration_binding(c, block, kind) : (ArmBinding){0};
   arm_bind_slots(&b, 0);
   ArmRead read = iteration_read(c, block, kind, pair);
+  view_nodes--;
   int tok = binding_open(c, block, &b, read);
   comp_view_ty_edits += comp_ty_edits - e0;
   return tok;
@@ -770,6 +774,12 @@ void view_pop(Compiler *c, int tok) {
 }
 
 int view_depth(void) { return view_nodes; }
+int view_depth_beside(const Compiler *c, int id) {
+  int n = view_nodes;
+  for (int i = view_sp - 1; i >= 0 && n > 0; i--)
+    if (view_stack[i].kind == VK_CALL_NIL_TESTED && view_stack[i].c == c && view_stack[i].id != id) n--;
+  return n;
+}
 
 /* the stack's position and the bindings' fill, for view_unwind: every
    entry opened since, the arm context's too, and every binding */

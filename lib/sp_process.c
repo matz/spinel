@@ -261,6 +261,13 @@ int sp_process_open_redirect(const char *path, int slot, int *owned) {
 /* The same for `[path, mode]` and `[path, mode, perm]`, with the flags and
    the permission the caller read from them (sp_process_open_redirect_array,
    lib/sp_poly_cold.c). */
+int sp_process_dup_std(int fd, int slot, int *owned) {
+  int n = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  if (n < 0) sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
+  if (owned[slot] >= 0) close(owned[slot]);
+  owned[slot] = n;
+  return n;
+}
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned) {
   int fd = open(path, flags, (mode_t)perm);
   if (fd < 0) {

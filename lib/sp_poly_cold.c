@@ -1613,6 +1613,34 @@ sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen)
   return r;
 }
 
+sp_sym sp_OpenStruct_key(sp_RbVal v)
+{
+  if(v.tag==SP_TAG_SYM) return (sp_sym)v.v.i;
+  if(sp_rbval_is_string(v)) return sp_sym_intern(sp_rbval_string_bytes(v));
+  sp_raise_cls("NoMethodError",sp_sprintf("undefined method 'to_sym' for %s",sp_nomethod_recv_desc(v)));
+  return (sp_sym)-1;
+}
+sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k)
+{
+  if(SP_UNLIKELY(!o)) sp_nil_recv("delete_field");
+  if(sp_gc_is_frozen(o)){
+    SP_GC_ROOT(o);
+    sp_raise_frozen_obj(sp_box_obj(o,SP_BUILTIN_OPENSTRUCT),(&("\xff" "can't modify frozen OpenStruct")[1]));
+  }
+  return o->tbl&&sp_SymPolyHash_has_key(o->tbl,k);
+}
+sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k)
+{
+  if(!sp_OpenStruct_deletable(o,k)){
+    SP_GC_ROOT(o);
+    const char *nm=sp_sym_to_s(k);
+    const char *msg=sp_sprintf("no field '%s' in %s",nm,sp_OpenStruct_inspect(o));
+    sp_exc_stage_name(nm);
+    sp_raise_cls("NameError",msg);
+  }
+  return sp_SymPolyHash_delete_value(o->tbl,k);
+}
+
 const char *sp_OpenStruct_inspect(sp_OpenStruct *o)
 {
   SP_GC_ROOT(o);      /* o may be the caller's bare temporary; the rendering allocates */
@@ -7697,7 +7725,7 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
     }
     case SP_BUILTIN_TIME: {
       sp_Time *x = (sp_Time *)a.v.p, *y = (sp_Time *)b.v.p;
-      return x->tv_sec == y->tv_sec && x->tv_nsec == y->tv_nsec;
+      return x->tv_sec == y->tv_sec && x->tv_nsec == y->tv_nsec && x->rn == y->rn && x->rd == y->rd;
     }
     case SP_BUILTIN_TMS: {
       sp_Tms *x = (sp_Tms *)a.v.p, *y = (sp_Tms *)b.v.p;
@@ -8392,7 +8420,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "matchee")) return sp_exc_matchee_acc(e);
   if (!strcmp(which, "name"))    return sp_exc_name_acc(e);
   if (!strcmp(which, "path"))    return sp_exc_path_acc(e);
-  if (!strcmp(which, "status"))  return sp_box_int(sp_exc_status_acc(e));
+  if (!strcmp(which, "status"))  return sp_exc_status_acc(e);
   if (!strcmp(which, "success?")) return sp_box_bool(sp_exc_success_acc(e));
   if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
   if (!strcmp(which, "signm"))   return sp_box_str_new(sp_exc_signm_acc(e));
@@ -10631,6 +10659,52 @@ sp_Time sp_timev_at_sec(sp_RbVal sec) {
   return t;
 }
 
+/* t + sub / per seconds (per: the units in a second), sub a Rational or a
+   Float: exact for a Rational whose terms fit, and for a Float through the
+   Rational it is exactly where that fits; else by the Float */
+sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
+  sp_Rational r = {0, 1};
+  int have = 0;
+  if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * (1000000000 / per));
+  if (sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub) && !sp_poly_is_brat(sub) && sub.tag != SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));
+  if (sp_poly_is_rational(sub)) { r = sp_poly_as_rational(sub); have = 1; }
+#if SP_HAVE_INT128 && INTPTR_MAX > INT32_MAX
+  else if (sub.tag == SP_TAG_FLT && isfinite(sub.v.f)) {
+    int e;
+    double m = frexp(sub.v.f, &e);
+    int64_t mi = (int64_t)(m * 9007199254740992.0);
+    e -= 53;
+    while (mi && !(mi & 1)) { mi >>= 1; e++; }
+    if (e <= 0 && -e <= 62) { r.num = (sp_int)mi; r.den = (sp_int)((int64_t)1 << -e); have = 1; }
+    else if (e > 0 && e < 10 && (mi < 0 ? -mi : mi) < ((int64_t)1 << 52)) { r.num = (sp_int)(mi << e); r.den = 1; have = 1; }
+  }
+#endif
+  if (have && r.den > 0 && r.den <= INT64_MAX / per) return sp_timev_add_rat(t, (int64_t)r.num, (int64_t)r.den * per, 0);
+  /* past what the exact terms hold: whole seconds and the rest apart (the
+     rest's bits below the nanosecond are dropped) */
+  double f = sp_poly_to_f_with_rational(sub);
+  if (SP_UNLIKELY(!isfinite(f))) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
+  double m = fmod(f, (double)per), q = (f - m) / (double)per;
+  if (SP_UNLIKELY(q >= 9223372036854775808.0 || q < -9223372036854775808.0))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  if (SP_UNLIKELY(__builtin_add_overflow(t.tv_sec, (int64_t)q, &t.tv_sec)))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_timev_add_nsec(t, (int64_t)floor(m * (double)(1000000000 / per)));
+}
+/* Time.utc / Time.local's seventh argument, a count of microseconds of any
+   real kind: an Integer as it is, a Float or a Rational exactly */
+sp_Time *sp_time_with_usec_v(const sp_Time *t, sp_RbVal usec) {
+  if (usec.tag == SP_TAG_NIL) return sp_time_with_usec(t, 0);
+  /* (a String reads as Integer(str, 10) does) */
+  if (sp_rbval_is_string(usec)) { SP_GC_ROOT(t); usec = sp_kernel_Integer_val(usec, 10, 1); }
+  if (usec.tag == SP_TAG_INT) return sp_time_with_usec(t, usec.v.i);
+  double f = sp_poly_to_f_with_rational(usec);
+  if (!(f >= 0 && f < 1000000)) sp_raise_cls("ArgumentError", "subsecx out of range");
+  sp_Time x = *t;
+  x.lfix = 0; x.tv_nsec = 0; x.rn = x.rd = 0;
+  return sp_time_ref(sp_timev_add_sub_unit(x, usec, 1000000));
+}
 sp_Time sp_timev_at_args(sp_RbVal args) {
   sp_int n = 0;
   if (args.tag == SP_TAG_OBJ && sp_poly_is_array_kind(args.cls_id)) n = sp_poly_length(args);
@@ -10653,7 +10727,8 @@ sp_Time sp_timev_at_args(sp_RbVal args) {
   if (sub.tag != SP_TAG_INT && sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub))
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));
   if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * mult);
-  return sp_timev_add_nsec(t, (int64_t)(sp_poly_to_f_with_rational(sub) * (double)mult));
+  /* a Rational or a Float count of the unit: exact, as CRuby keeps it */
+  return sp_timev_add_sub_unit(t, sub, 1000000000 / mult);
 }
 
 sp_RbVal sp_poly_to_c_m(sp_RbVal v) {
@@ -11641,14 +11716,14 @@ static sp_Time *sp_time_new_list(sp_int argc, const sp_RbVal *av) {
   if (argc == 0) return sp_time_now();
   if (argc == 1 && sp_rbval_is_string(av[0])) return sp_time_parse(sp_rbval_string_bytes(av[0]));
   int64_t f[6] = {0, 1, 1, 0, 0, 0};
-  int32_t ns = 0;
+  sp_TimeFrac ns = {0, 0, 0};
   for (int i = 0; i < 6 && i < argc; i++) f[i] = sp_time_list_field(av[i], i, &ns);
   int isu = 0, local = argc < 7 || av[6].tag == SP_TAG_NIL;
   int64_t off = local ? 0 : sp_time_zone_val_off(av[6], &isu);
   sp_Time *t = isu ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
               : local ? sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5])
               : sp_time_new_off(f[0], f[1], f[2], f[3], f[4], f[5], off);
-  t->tv_nsec = ns;
+  sp_time_frac_set(t, &ns);
   return t;
 }
 /* Time.new(..., in: zone, precision: n) with its arguments boxed: the zone
@@ -12414,7 +12489,7 @@ sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc) {
   sp_int n = a->len;
   if (n != 10) sp_arity_check(n, 1, 8, NULL);
   int64_t f[6] = {0, 1, 1, 0, 0, 0};
-  int32_t ns = 0;
+  sp_TimeFrac ns = {0, 0, 0};
   for (int i = 0; i < 6; i++) {
     sp_int k = n == 10 ? 5 - i : i;
     if (k < n) f[i] = sp_time_list_field(a->data[k], i, &ns);
@@ -12422,10 +12497,10 @@ sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc) {
   sp_Time *t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
                       : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
   SP_GC_ROOT(t);
-  t->tv_nsec = ns;
+  sp_time_frac_set(t, &ns);
   /* with eight, the seventh is ignored along with the eighth */
   if (n == 7 && a->data[6].tag != SP_TAG_NIL)
-    t = sp_time_with_usec_f(t, sp_poly_to_f_with_rational(a->data[6]));
+    t = sp_time_with_usec_v(t, a->data[6]);
   return t;
 }
 
@@ -13547,6 +13622,36 @@ sp_RbVal sp_poly_slot_set(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val
   return val;
 }
 
+/* `q[i] = val` where q is a parameter the body never assigns, so the array
+   is the caller's: a typed array takes the value in place or refuses it
+   with TypeError, as `q << val` does. The promoted copy
+   sp_poly_arr_widen_and_set writes back to q would leave the caller's array
+   without the store, and say nothing. (An Integer is refused by a Float
+   array too: stored there it would read back a Float.) */
+sp_RbVal sp_poly_arr_set_callers(sp_RbVal v, sp_int idx, sp_RbVal val) {
+  if (v.tag == SP_TAG_OBJ &&
+      (v.cls_id == SP_BUILTIN_INT_ARRAY || v.cls_id == SP_BUILTIN_FLT_ARRAY ||
+       v.cls_id == SP_BUILTIN_STR_ARRAY || v.cls_id == SP_BUILTIN_PTR_ARRAY)) {
+    if (v.cls_id == SP_BUILTIN_FLT_ARRAY && val.tag == SP_TAG_INT) sp_raise_typed_elem(val, "Float");
+    (void)sp_poly_arr_set_hash(v, idx, val);
+    return v;
+  }
+  return sp_poly_arr_widen_and_set(v, idx, val);
+}
+/* ...and `r[i][k] = val` where r is a rest parameter: its elements are the
+   caller's values, and a promoted copy stored back into the rest, which is
+   the call's own Array, is the same loss. */
+sp_RbVal sp_poly_slot_set_callers(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
+  if (inner.tag == SP_TAG_OBJ &&
+      (inner.cls_id == SP_BUILTIN_INT_ARRAY || inner.cls_id == SP_BUILTIN_FLT_ARRAY ||
+       inner.cls_id == SP_BUILTIN_STR_ARRAY || inner.cls_id == SP_BUILTIN_PTR_ARRAY)) {
+    (void)sp_poly_arr_set_callers(inner, ikey, val);
+    return val;
+  }
+  return sp_poly_slot_set(outer, oidx, ikey, val);
+}
+
 sp_oint sp_poly_str_index_from_val(sp_RbVal recv, sp_RbVal sub, sp_RbVal offset, int from_end) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(sub);
   sp_int len = (sp_int)sp_str_length(sp_rbval_string_bytes(recv));
@@ -13669,8 +13774,7 @@ sp_SymPolyHash *sp_timev_deconstruct_all(sp_Time t) {
   sp_SymPolyHash_set(h, sp_sym_intern("min"), sp_box_int(sp_timev_min(t)));
   sp_SymPolyHash_set(h, sp_sym_intern("sec"), sp_box_int(sp_timev_sec(t)));
   sp_SymPolyHash_set(h, sp_sym_intern("subsec"),
-                     t.tv_nsec == 0 ? sp_box_int(0)
-                                    : sp_box_rational(sp_rational_new((sp_int)t.tv_nsec, 1000000000)));
+                     sp_time_subsec_box(&t));
   sp_SymPolyHash_set(h, sp_sym_intern("dst"), sp_box_bool(sp_timev_isdst(t) != 0));
   sp_SymPolyHash_set(h, sp_sym_intern("zone"), sp_box_str_new(sp_timev_zone(t)));
   return h;
@@ -14490,6 +14594,46 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
   return e;
 }
 
+/* A blockless Range#step over Times: the Enumerator CRuby answers
+   (#<Enumerator: t1..t2:step(5)>, of no size), walking as far as it is read,
+   so an endless Range's is pulled a Time at a time. */
+typedef struct { sp_RbVal rng, step; } sp_trange_step_cap;
+static void sp_trange_step_cap_scan(void *p) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)p;
+  sp_mark_rbval(cap->rng); sp_mark_rbval(cap->step);
+}
+static void sp_trange_step_gen(sp_Fiber *f) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)f->user_data;
+  const sp_TimeRange *r = (const sp_TimeRange *)cap->rng.v.p;
+  sp_Time *t = r->first;
+  SP_GC_ROOT(t);
+  /* a step that is no number is refused when the walk starts, as Time#+ refuses it */
+  sp_RbVal st = cap->step;
+  if (!(st.tag == SP_TAG_INT || st.tag == SP_TAG_FLT || st.tag == SP_TAG_BIGINT || sp_poly_is_rational(st)))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(st)));
+  double secs = sp_poly_to_f_with_rational(st);
+  while (sp_trange_step_on(r, t, secs)) {
+    sp_Fiber_yield(sp_box_time(t));
+    t = sp_trange_step_next(r, t, secs);
+  }
+  f->yielded_value = cap->rng;   /* the walk answers the Range */
+}
+sp_Enumerator *sp_trange_step_enum(sp_TimeRange *r, sp_RbVal step) {
+  SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(step);
+  sp_trange_step_check(r);
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_trange_step_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->rng = sp_box_trange(r);
+  cap->step = step;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_trange_step_gen, cap, sp_box_nil());
+  return sp_enum_size_nil(sp_enum_step_labeled(e, cap->rng, "step", &step, 1));
+}
+
+/* ...on a boxed Range of Times */
+sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step) {
+  return sp_box_obj(sp_trange_step_enum(r, step), SP_BUILTIN_ENUMERATOR);
+}
+
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
@@ -14586,15 +14730,38 @@ sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool co
   return r;
 }
 
-sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy);
+sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) { return sp_poly_regroup_x(v, n, cons, FALSE); }
+/* the same, its windows made as the Enumerator is walked: a proc takes each one before the next is made */
+sp_Enumerator *sp_poly_window_enum(sp_RbVal v, sp_int n, sp_bool cons) { return sp_poly_regroup_x(v, n, cons, TRUE); }
+/* the windows over a source that is walked, not listed: as the walk goes when lazy (the receiver is what a
+   walk with a proc answers), else made by the eager constructor over the walk */
+static sp_Enumerator *sp_regroup_walked(sp_Enumerator *src, sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(v);
+  if (!lazy) return sp_Enumerator_regroup(src, n, cons);
+  if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
+  sp_Enumerator *r = sp_Enumerator_regroup_over(src, n, cons, v); SP_GC_ROOT(r);
+  if (src->items && !src->gen && !src->endless) {
+    sp_int len = src->items->len;
+    r->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
+  }
+  return sp_enum_with_src(r, v, r->meth);
+}
+static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
+    if (lazy) return sp_regroup_walked((sp_Enumerator *)v.v.p, v, n, cons, TRUE);
     return sp_Enumerator_regroup_enum((sp_Enumerator *)v.v.p, n, cons);
+  }
   /* an endless Range streams through the generator sp_Enumerator_new_from makes */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->noend)
-    return sp_Enumerator_regroup(sp_Enumerator_new_from(v), n, cons);
+    return sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+  /* ...so does an endless String Range, by succ */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last)
+    return sp_regroup_walked(sp_srange_endless_enum(v, 1), v, n, cons, lazy);
   /* ...and so does one too long to list (sp_range_long_enum) */
-  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_Enumerator_regroup(le, n, cons); }
+  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_regroup_walked(le, v, n, cons, lazy); }
   /* a Float Range cannot iterate from its Float begin (CRuby's TypeError),
      where listing it was NoMethodError */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
@@ -14605,15 +14772,25 @@ sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
   { sp_RbVal g = sp_poly_user_gen(v);
     if (g.tag == SP_TAG_OBJ) {
       SP_GC_ROOT_RBVAL(g);
+      if (lazy) return sp_regroup_walked((sp_Enumerator *)g.v.p, v, n, cons, TRUE);
       sp_Enumerator *r = sp_Enumerator_regroup((sp_Enumerator *)g.v.p, n, cons);
       return r ? sp_enum_with_src(r, v, r->meth) : r;
     } }
   sp_RbVal a = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE ? v
              : sp_box_poly_array(sp_poly_to_a_arr_as(v, cons ? "each_cons" : "each_slice", 0));
-  sp_Enumerator *e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);
+  sp_Enumerator *e;
+  if (lazy) {
+    if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
+    SP_GC_ROOT_RBVAL(a);
+    sp_Enumerator *src = sp_Enumerator_new_from(a); SP_GC_ROOT(src);
+    sp_int len = src->items ? src->items->len : 0;
+    e = sp_Enumerator_regroup_over(src, n, cons, v);
+    e->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
+  }
+  else e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);
   /* labeled with the receiver, not the members laid out from it (a Hash's
      pairs): #<Enumerator: {a: 1}:each_slice(1)> */
-  if (a.v.p != v.v.p) sp_enum_with_src(e, v, e->meth);
+  if (lazy || a.v.p != v.v.p) sp_enum_with_src(e, v, e->meth);
   return e;
 }
 
@@ -16004,16 +16181,13 @@ SP_UNUSED sp_bool sp_range_cover_srange(sp_Range a, sp_StrRange b) {
   return a.excl ? b.last != NULL : 1;
 }
 
-SP_UNUSED int64_t sp_time_sec_split_f(double s, int32_t *nsec) {
+SP_UNUSED int64_t sp_time_sec_split_f(double s, sp_TimeFrac *nsec) {
   if (SP_UNLIKELY(!isfinite(s))) sp_raise_cls("FloatDomainError", isnan(s) ? "NaN" : s > 0 ? "Infinity" : "-Infinity");
   double w = floor(s);
   if (SP_UNLIKELY(w >= 9223372036854775808.0 || w < -9223372036854775808.0))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  double f = s - w, n = floor(f * 1e9);
-  /* f * 1e9 rounds, so the floor of the exact product may be one off */
-  if (fma(f, 1e9, -n) < 0) n -= 1;
-  else if (fma(f, 1e9, -(n + 1)) >= 0) n += 1;
-  *nsec = (int32_t)n;
+  /* (s - w is exact: the fraction of a double is a double) */
+  sp_timev_frac_of_f(s - w, nsec);
   return (int64_t)w;
 }
 
@@ -18242,10 +18416,58 @@ sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b) {
   return a;
 }
 sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("rindex"); for (sp_int i = a->len - 1; i >= 0; i--) if (sp_poly_rb_equal(a->data[i], v)) return i; return -1; }
+/* Array#delete(v) for a needle the typed delete cannot read (a program
+   object, a Rational), as CRuby's rb_ary_delete runs it: each element in
+   turn compared by rb_equal(element, v) -- an object's own == answers, and
+   Integer#== and Float#== hand it the compare -- the unequal ones moved down
+   in place, the length cut at the end. The last element removed is the
+   answer, nil for none. A frozen array raises at the first move or the cut,
+   so only once an element matched; an == that changes the array is read
+   as it left it, element by element, and the cut only ever shortens it, as
+   CRuby's ary_resize_smaller does. */
+sp_oint sp_IntArray_delete_eq(sp_IntArray *a, sp_RbVal v) {
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
+  sp_int w = 0;
+  sp_oint e = sp_oint_nil();
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_oint x = sp_IntArray_oget(a, i);
+    if (sp_poly_rb_equal(x.nil ? sp_box_nil() : sp_box_int(x.v), v)) { e = x; continue; }
+    if (i != w) sp_IntArray_oset(a, w, x);
+    w++;
+  }
+  if (a->len == w) return sp_oint_nil();
+  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);
+  if (w < a->len) sp_IntArray_cut(a, w);
+  return e;
+}
+sp_ofloat sp_FloatArray_delete_eq(sp_FloatArray *a, sp_RbVal v) {
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
+  sp_int w = 0;
+  sp_ofloat e = sp_ofloat_nil();
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_ofloat x = sp_FloatArray_oget(a, i);
+    if (sp_poly_rb_equal(x.nil ? sp_box_nil() : sp_box_float(x.v), v)) { e = x; continue; }
+    if (i != w) sp_FloatArray_oset(a, w, x);
+    w++;
+  }
+  if (a->len == w) return sp_ofloat_nil();
+  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);
+  if (w < a->len) sp_FloatArray_cut(a, w);
+  return e;
+}
+/* Float Array#delete of a boxed needle: a Float, an Integer or nil by the
+   typed delete, an object (a program's, a Rational) by Ruby's == */
+sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
+}
+/* (the forward scan reads the length again after each ==, which may grow
+   or shrink the array, as CRuby's rb_ary_index does) */
 sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
   sp_int n = sp_poly_arr_len(a);
   if (rev) { for (sp_int i = n - 1; i >= 0; i--) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
-  else     { for (sp_int i = 0; i < n; i++)      if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
+  else     { for (sp_int i = 0; i < sp_poly_arr_len(a); i++) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
   return sp_oint_nil();
 }
 sp_bool sp_PolyArray_include_eql(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("include?"); for (sp_int i = 0; i < a->len; i++) if (sp_poly_eql(a->data[i], v)) return TRUE; return FALSE; }
@@ -20625,14 +20847,15 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       }
       return sp_box_poly_array(out);
     }
-    case SP_PENUM_SELECT: case SP_PENUM_REJECT: {
+    case SP_PENUM_FIND_ALL: case SP_PENUM_SELECT: case SP_PENUM_REJECT: {
+      int keep_true = op != SP_PENUM_REJECT;
       /* Hash#select / #reject answer a Hash, not the pair array every other
-         name here answers. */
-      if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+         name here answers (find_all included). */
+      if (op != SP_PENUM_FIND_ALL && recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
         sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
         for (sp_int i = 0; i < n; i++) {
           sp_RbVal e = src->data[i];
-          if (sp_poly_truthy(sp_penum_call1(blk, e)) != (op == SP_PENUM_SELECT)) continue;
+          if (sp_poly_truthy(sp_penum_call1(blk, e)) != keep_true) continue;
           sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
         }
         return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
@@ -20643,8 +20866,8 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
         sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
         int t = sp_poly_truthy(sp_penum_call1(blk, e));
-        if (t == (op == SP_PENUM_SELECT))
-          sp_PolyArray_push(out, live && op == SP_PENUM_SELECT ? SP_PENUM_AT(i) : e);
+        if (t == keep_true)
+          sp_PolyArray_push(out, live && keep_true ? SP_PENUM_AT(i) : e);
       }
       return sp_box_poly_array(out);
     }

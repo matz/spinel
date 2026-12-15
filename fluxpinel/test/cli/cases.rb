@@ -1,12 +1,19 @@
 # The cases of test/cli.rb. Each one runs in test/cli.
 
 require "rbconfig"
+require "fileutils"
 require "tmpdir"
 
 # the version of irb in IRB_LIBS, and the directories of the CRuby that
 # runs the cases: its prefix and the gems of the user
 IRB_VERSION = File.read(File.expand_path("../../IRB_LIBS", __dir__))[/^irb (\S+)/, 1]
 CRUBY_DIRS = [RbConfig::CONFIG["prefix"], Gem.user_dir].freeze
+
+# the caches of the ffi_source cases: one of the user, and one that others
+# can write, which Fluxpinel refuses
+FFI_SOURCE_CACHE = Dir.mktmpdir("fx-ffi-source")
+FFI_SOURCE_OPEN_CACHE = Dir.mktmpdir("fx-ffi-source-open").tap { |d| File.chmod(0o777, d) }
+at_exit { [FFI_SOURCE_CACHE, FFI_SOURCE_OPEN_CACHE].each { |d| FileUtils.rm_rf(d) } }
 
 DESCRIPTION = /\Afluxpinel \d+ \(spinel \h+, ruby \d+\.\d+\.\d+\) \[[^\]]+\]\n/
 
@@ -183,4 +190,15 @@ CLI_CASES = [
   # irb: the same as --irb
   { as: "irb", args: ["-f", "--nocolorize", "--noprompt"], stdin: "1 + 1\n[$0, ARGV]\n",
     env: { "HOME" => Dir.tmpdir }, out: /^2\n.*^\["irb", \[\]\]\n/m },
+  # ffi_source (test/m3/ffi_source.rb has the calls): a fragment that does
+  # not compile names the log of the compiler, and a cache directory that
+  # others can write is refused
+  { args: ["-e", "module M; ffi_source 'int m_f(void) { return nope; }'; ffi_func :m_f, [], :int; end\n" \
+                 "begin; M.m_f; rescue NotImplementedError => e; puts e.message; end"],
+    env: { "FLUXPINEL_CACHE" => FFI_SOURCE_CACHE },
+    out: %r{\AFFI function m_f not found \(an ffi_source did not compile: #{Regexp.escape(FFI_SOURCE_CACHE)}/\h{16}\.log\)\n\z} },
+  { args: ["-e", "module M; ffi_source 'int m_g(void) { return 1; }'; ffi_func :m_g, [], :int; end\n" \
+                 "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
+    env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
+    out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
 ].freeze

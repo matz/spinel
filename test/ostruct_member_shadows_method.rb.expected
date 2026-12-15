@@ -1,0 +1,71 @@
+1
+2
+"ts"
+"ins"
+5
+6
+[7]
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+OpenStruct
+21
+OpenStruct
+true
+Integer
+OpenStruct
+"#<OpenStruct name=\"n\">"
+"#<OpenStruct name=\"n\">"
+{name: "n"}
+false
+false
+true
+true
+"n"
+"n"
+"n"
+"n"
+"n"
+true
+"no method name given"
+"wrong number of arguments (given 0, expected 1)"
+5
+OpenStruct
+1
+"later"
+OpenStruct
+{}
+nil
+{dup: nil}
+[1, "ts", 10, 11]
+[5, "later", false, false]
+[Integer, "5", false, true]
+[String, "s", false, true]
+[NilClass, "", true, true]
+[Array, "[1]", false, false]
+[Symbol, "sym", false, true]
+[Float, "2.5", false, true]
+1
+5
+Integer
+"ts"
+"3"
+1
+5
+Integer
+NilClass
+:member
+1
+OpenStruct
+2

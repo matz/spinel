@@ -766,7 +766,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   /* an ivar tested in its slot raises through sp_nil_recv, which does not
      return: the C compiler drops the NULL test of the runtime call after it
      (an element read's), which reads the slot again */
-  else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode)
+  /* (but a name Kernel defines private takes sp_nil_recv_raise, whose
+     message is "private method 'puts' called for nil") */
+  else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode &&
+           !kernel_private_method(enum_walk_name(c, id, r, cplan_call_name(nt, id))))
     buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
   else
     buf_printf(b, "sp_nil_recv_raise(\"%s\");%s",
@@ -1302,9 +1305,7 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(&nv, "((void)(%s), %s)", nb.p,
                nil_method_zero(c, id, want));
   else if (want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p, &nv);
-  else emit_coerce_text_h(c, id, repr_method_ret_ty(s), repr_method_ret_is_handle(s),
-                          want.as_ty, native_handle_wanted(c, id),
-                          CO_HOLD, nb.p, "an Object method result", &nv);
+  else emit_text_conversion(c, id, repr_of_ret(c, s), repr_rendered(c, want.as_ty, native_handle_wanted(c, id)), CO_HOLD, nb.p, "an Object method result", &nv);
   Buf rb; memset(&rb, 0, sizeof rb);
   if (boxed) emit_expr(c, r, &rb);
   else emit_oint_expr(c, r, repr_as_ty(c, r), &rb);

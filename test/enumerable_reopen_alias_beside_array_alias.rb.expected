@@ -1,0 +1,12 @@
+[:enumerable, [1, 2, 4]]
+[:enumerable, [3, 4, 5]]
+[:enumerable, [2, 3]]
+[:array, [1, 2, 4]]
+[:array, [2, 3]]
+[:enumerable, [1, 2, 4, 5]]
+[:enumerable, [3, 4, 5]]
+[2, 4]
+:arr
+:arr
+[2, 4]
+[2, 4]

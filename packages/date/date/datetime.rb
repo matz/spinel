@@ -1008,23 +1008,23 @@ class DateTime < Date
   end
 
   def _init_datetime(jd, h, m, s, sf, of, sg)
-    jd = Integer(jd)
+    jd_i = Integer(jd)
     start = Float(sg.to_f)
-    h = Integer(h)
-    m = Integer(m)
-    s = Integer(s)
-    sf = Rational(sf)
-    of = of.to_i
-    @jd            = jd
+    h_i = Integer(h)
+    m_i = Integer(m)
+    s_i = Integer(s)
+    sf_r = Rational(sf)
+    of_i = of.to_i
+    @jd            = jd_i
     # Store the cutover as a Float so #start/#hash/marshal stay consistent
     # (see Date#initialize).
     @start         = start
     @day_fraction  = nil
-    @hour          = h
-    @min           = m
-    @sec           = s
-    @sec_fraction  = sf
-    @of            = of
+    @hour          = h_i
+    @min           = m_i
+    @sec           = s_i
+    @sec_fraction  = sf_r
+    @of            = of_i
     # Initialize lazily-computed (inherited from Date) civil ivars up front so
     # every DateTime instance shares a single object shape.
     @year          = nil

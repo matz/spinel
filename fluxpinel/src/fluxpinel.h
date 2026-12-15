@@ -66,6 +66,8 @@ typedef struct {
                                  (an alias of one); 0 for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); 0 for a method of its own name */
+  unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
+                                 definition (an alias, a module_function copy); NULL for another kind */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
@@ -138,6 +140,11 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  int qkind;                        /* 0 not known yet, 1 no Queue among the ancestors, 2 a subclass of
+                                       Thread::Queue, 3 of Thread::SizedQueue (fx_queue_kind) */
+  int tmpname;                      /* anon, and set_temporary_name or a constant of an
+                                       anonymous module gave it the name */
+  int name_walk;                    /* the fx_name_nested walk that renamed it last */
   int anon;                         /* made by Class.new or Struct.new and not yet
                                        assigned to a constant: name is "#<Class:0x...>" */
   int record;                       /* a class that Struct.new or Data.define made:
@@ -218,6 +225,7 @@ typedef struct FxBlock {
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   sp_sym sym;                     /* &:sym */
   int lambda;
+  struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */
@@ -498,6 +506,7 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv);
 static sp_RbVal fx_block_proc(const FxBlock *b);
 static __attribute__((noreturn)) void fx_arity_error(int argc, int nreq, int nopt, int rest);
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_proc_frozen(sp_RbVal r);
 static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -808,6 +817,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 static int fx_is_proc(sp_RbVal v);
 static int fx_is_range(sp_RbVal v);
 static int fx_is_hash(sp_RbVal v);
+static sp_RbVal fx_clone_kwargs(sp_RbVal h);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
@@ -828,6 +838,7 @@ static void fx_autoload_ran(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+static int fx_lib_exists(const char *name);
 static int fx_frozen_literals = 1;
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
@@ -927,8 +938,24 @@ static int fx_marshal_responds(const char *name);
 enum { FX_RUN_REQUIRED, FX_RUN_MAIN, FX_RUN_API };
 static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 
+/* fiber.c */
+static int fx_queue_kind(FxClass *k);
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv);
+static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
+
 /* hash.c */
 static sp_RbVal fx_hash_box(sp_PolyPolyHash *h);
 static sp_PolyPolyHash *fx_hash_dup(sp_PolyPolyHash *h);
+static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **locals, const pm_node_t **params,
+                           const pm_node_t **body);
+static int fx_r2k_flagged(sp_RbVal v);
+static sp_RbVal fx_r2k_flag_copy(sp_PolyPolyHash *h);
+static sp_RbVal fx_r2k_flag(sp_RbVal v);
+/* whether a Hash was flagged or a method ruby2_keywords, so a call checks for the flag */
+static int fx_r2k_used;
+
+/* array.c */
+static FxMethod *fx_hook_method(sp_RbVal v, const char *name);
 
 #endif

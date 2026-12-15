@@ -268,10 +268,13 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
-/* The complete set of class methods reached through a singleton reader.
-   Analysis owns the scratch arms. Emission borrows the settled plan. */
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Descendants overriding an instance reader, including inherited overrides.
+   The caller frees arm. The field read is the default. */
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
+/* The complete set of class methods reached through a singleton reader.
+   Analysis owns the scratch arms. Emission borrows the settled plan. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id);
 void cplan_record_accessors(Compiler *c);
 const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
@@ -1374,8 +1377,12 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
    rule out mi's class and each class above or below it. Elsewhere the
    facts only order a dispatch's arms (a class outside them keeps a cold
    arm); a deny here rests on that widening to related classes and on the
-   arms the dispatch emits. */
-int cplan_value_may_reach(Compiler *c, int call, int mi);
+   arms the dispatch emits. arms, when not NULL, holds the call's arms
+   between asks about one call's methods (set its call to -1 before the
+   first): a reader that asks of every method of the name builds them once
+   per call. */
+typedef struct { int call, n, tg[CPT_MAX]; } CplanValueArms;
+int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose
@@ -1484,6 +1491,13 @@ int cplan_builtin_init_empty(Compiler *c, int ci);
    binds through the gather, which judges the count there. Codegen's arms
    and the inference of their answer both ask this. */
 int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat);
+/* Object or top-level default for a dynamic class value. Only a callable
+   arm contributes to the result type and its nullability. */
+typedef struct {
+  int mi, vis;
+  enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
+} CplanClsFallback;
+CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.
@@ -1635,6 +1649,13 @@ int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyK
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
+/* Has diagnose_unsupported_call walked call id's receiver chain and met no
+   documented limit or plan refusal on it? Each link of a chain of n calls is
+   diagnosed as it is emitted, with the chain below it, so walked again each
+   time the chain cost n^2/2 (test/scale/str_chain.sh). cplan_limits_clear
+   records a walk that met none. */
+int cplan_limits_cleared(Compiler *c, int id);
+void cplan_limits_clear(Compiler *c, int id);
 /* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a

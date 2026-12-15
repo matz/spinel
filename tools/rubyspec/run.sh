@@ -20,6 +20,7 @@
 #   RUBYSPEC_GATE=1       skip the CRuby oracle (gate runs re-check examples
 #                         already known oracle-clean; CRuby need not be present)
 #   RUBYSPEC_JOBS=<n>     parallelism (default: nproc-2, min 1)
+#   RUBYSPEC_OPT=-O0      override Spinel's default -O2 for these examples
 #   GATE_CACHE=0          compile and run every example: by default an example
 #                         whose generated C, source and build inputs are those
 #                         of an earlier PASS reuses that PASS (the result
@@ -31,6 +32,10 @@ OUT="${2:-$DIR/results.tsv}"
 SPINEL="${SPINEL:-bin/spinel}"
 ONLY="${RUBYSPEC_ONLY:-}"
 GATE="${RUBYSPEC_GATE:-}"
+case "${RUBYSPEC_OPT:-}" in
+  ''|-O[0123gs]) ;;
+  *) echo "rubyspec: invalid RUBYSPEC_OPT: $RUBYSPEC_OPT" >&2; exit 2 ;;
+esac
 JOBS="${RUBYSPEC_JOBS:-}"
 if [ -z "$JOBS" ]; then
   JOBS=$(( $(nproc 2>/dev/null || echo 4) - 2 )); [ "$JOBS" -lt 1 ] && JOBS=1
@@ -65,7 +70,7 @@ if [ "${GATE_CACHE:-1}" != 0 ]; then
   # next gate another fingerprint and every example ran again.
   RC_FP=$(cd "$RC_ROOT" && RC_CC=cc "$RC" fp lib/libspinel_rt.a lib/libspinel_rt_mt.a \
     $(ls packages/*/*.o 2>/dev/null | grep -v '_pic\.o$') \
-    src/main.c src/csplit.c -- "rubyspec $RC_HARNESS $GATE")
+    src/main.c src/csplit.c -- "rubyspec $RC_HARNESS $GATE${RUBYSPEC_OPT:+ $RUBYSPEC_OPT}")
   if [ -n "$RC_FP" ] && [[ $("$SPINEL" --help 2>&1) == *'SPINEL_SKIP_BUILD_IF='* ]]; then
     CACHE_HIT="$CACHE_SCRIPT"
   fi
@@ -76,20 +81,24 @@ fi
 build_one() {
   local f="$1" bin="$2"
   local -x RUBYSPEC_CACHE_SLOT="$bin"
+  local -a compile=("$SPINEL" "$f")
+  # Older drivers only accept the separated spelling.
+  if [ -n "${RUBYSPEC_OPT:-}" ]; then compile+=(-O "${RUBYSPEC_OPT#-O}"); fi
   if [ -n "$RC_FP" ] && [ -z "$CACHE_HIT" ]; then
     local hit=0
-    if "$SPINEL" "$f" -c -o "$bin.c" >/dev/null 2>&1 && sh "$CACHE_SCRIPT" "$f" "$bin.c"; then hit=1; fi
+    if "${compile[@]}" -c -o "$bin.c" >/dev/null 2>&1 && sh "$CACHE_SCRIPT" "$f" "$bin.c"; then hit=1; fi
     rm -f "$bin.c"
     [ "$hit" = 0 ] || return 0
   fi
-  SPINEL_SKIP_BUILD_IF="$CACHE_HIT" "$SPINEL" "$f" -o "$bin"
+  SPINEL_SKIP_BUILD_IF="$CACHE_HIT" "${compile[@]}" -o "$bin"
 }
 
 # classify_one FILE: write the example's TSV row to $TDIR/rows/<bn>.
 # Runs in a parallel worker, so it writes its own file (no shared append).
 classify_one() {
   local f="$1"
-  local bn; bn=$(basename "$f" .rb)
+  local bn=${f##*/}
+  bn=${bn%.rb}
   local row="$TDIR/rows/$bn"
   local bin="$TDIR/bin-$bn"
   if [ -z "$GATE" ]; then
@@ -97,7 +106,7 @@ classify_one() {
     # REF_RUBY names the reference Ruby (CRuby 4.0): under an older one an example 4.0 passes is
     # called skewed and drops out of the manifest. Unset, the first `ruby` on PATH.
     local cr; cr=$("$TO" 10 ${REF_RUBY:-ruby} "$f" 2>/dev/null | tail -1)
-    if ! grep -q "fail=0" <<<"$cr"; then
+    if [[ $cr != *fail=0* ]]; then
       echo -e "$bn\tHARNESS-SKEW\t${cr:-crash}" > "$row"; return
     fi
   fi
@@ -105,7 +114,7 @@ classify_one() {
   # from that same file; a frontend refusal reaches the classifier directly.
   local diag ckey=""
   if diag=$(build_one "$f" "$bin" 2>&1 >/dev/null) && [ -s "$bin.hit" ] && [ ! -x "$bin" ]; then
-    { printf '%s\t' "$bn"; cat "$bin.hit"; } > "$row"; return
+    printf '%s\t%s\n' "$bn" "$(<"$bin.hit")" > "$row"; return
   fi
   if [ ! -x "$bin" ]; then
     local reason; reason=$(grep -oE "unsupported [^:]*|syntax errors? found|Parse errors|cannot [a-z ]*|error: [^(]*" <<<"$diag" | head -1)
@@ -131,13 +140,13 @@ classify_one() {
   "$TO" 10 "$bin" > "$run_out" 2>&1; rc=$?
   last=$(tail -c 4096 "$run_out" | tail -1)
   rm -f "$bin" "$run_out"
-  if [ $rc -ne 0 ] || ! grep -q "MSPEC-DONE" <<<"$last"; then
+  if [ $rc -ne 0 ] || [[ $last != *MSPEC-DONE* ]]; then
     # the last line is what the program died with (an uncaught exception's
     # message, if it raised one): gen_manifest's ledger reads it, as it reads
     # a reject's reason
     last=${last//$'\t'/ }; last=${last//$'\r'/}
     printf '%s\tERROR\trc=%s %s\n' "$bn" "$rc" "${last:0:200}" > "$row"
-  elif grep -q "fail=0" <<<"$last"; then
+  elif [[ $last == *fail=0* ]]; then
     echo -e "$bn\tPASS\t$last" > "$row"
     if [ -f "$bin.key" ]; then IFS= read -r ckey < "$bin.key"; fi
     [ -n "$ckey" ] && echo -e "PASS\t$last" | "$RC" put "$ckey"
@@ -166,9 +175,13 @@ fi
 
 xargs -P "$JOBS" -I{} bash -c 'classify_one "$@"' _ {} < "$TDIR/files"
 
-# stitch rows in stable (example-name) order
-: > "$OUT"
-for row in $(ls "$TDIR/rows" | sort); do cat "$TDIR/rows/$row" >> "$OUT"; done
+# The glob orders the rows by example name. Batch them within the argv limit.
+rows=("$TDIR"/rows/*)
+if [ -f "${rows[0]:-}" ]; then
+  printf '%s\0' "${rows[@]}" | xargs -0 cat > "$OUT" || exit 1
+else
+  : > "$OUT" || exit 1
+fi
 
 pass=$(awk -F'\t'   '$2=="PASS"' "$OUT" | wc -l)
 fail=$(awk -F'\t'   '$2=="FAIL"' "$OUT" | wc -l)

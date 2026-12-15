@@ -5726,7 +5726,7 @@ static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal feed,
     run->exhausted = items->len < run->arg;
   }
   if (!items || !items->len || (run->cons && run->exhausted)) {
-    *out = sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
+    *out = run->memo.tag != SP_TAG_NIL ? run->memo : sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
     return SP_ENUM_RUN_RETURN;
   }
   if (run->cons) {
@@ -5838,12 +5838,26 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
     size = sp_box_int(cons ? (z >= n ? z - n + 1 : 0) : z / n + (z % n != 0));
   }
   else if (e && e->is_aseq && e->size.tag == SP_TAG_FLT) size = e->size;
+  /* the windows of an endless Integer Range are endless too */
+  else if (e && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_RANGE && e->source.v.p &&
+           ((sp_Range *)e->source.v.p)->noend) size = sp_box_float(1.0 / 0.0);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, size);
   SP_GC_ROOT(r);
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
+  return r;
+}
+
+/* regroup_gen over the items of a receiver that is no Enumerator: a walk answers the receiver */
+sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool cons, sp_RbVal recv) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(recv);
+  sp_Enumerator *r = sp_Enumerator_regroup_gen(src, n, cons);
+  SP_GC_ROOT(r);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)r->gen_cap;
+  sp_gc_wb(capture);
+  capture->memo = recv;
   return r;
 }
 
@@ -5957,6 +5971,7 @@ static void sp_loop_gen(sp_Fiber *f) {
 sp_Enumerator *sp_loop_enum(void) {
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_loop_gen, NULL, sp_box_nil());
   e->meth = SPL("loop");
+  e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
 
@@ -6884,6 +6899,51 @@ void *sp_proc_bound_method(sp_Proc *p);
 void (*sp_sig_default_handler_fn)(int);
 /* the handler of a signal was given as a Method, which reads back as itself */
 static unsigned char sp_trap_method_given[SP_SIG_MAX];
+/* The default of SIGINT and SIGTERM in a program that starts threads: the
+   signal may reach any OS thread of the scheduler, so it is taken as a trap
+   is (sp_sig_c_handler records it, and main or the trap thread runs its
+   proc), by a proc of the runtime's that raises the Interrupt or the
+   SignalException, which lands in the main thread as a trap proc's raise
+   does. sp_sig_thr_dflt marks a signal whose proc is that one: it reads back
+   as "DEFAULT", and a "DEFAULT" command puts it back. */
+static void (*sp_sig_thr_raiser)(int);
+static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];
+static sp_int sp_sig_thr_int_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)cap; (void)argc; (void)args;
+  sp_sig_thr_raiser(SIGINT);
+  return 0;
+}
+static sp_int sp_sig_thr_term_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)cap; (void)argc; (void)args;
+  sp_sig_thr_raiser(SIGTERM);
+  return 0;
+}
+static void sp_sig_thr_arm(int no) {
+  sp_trap_proc[no] = sp_proc_of_cfn(no == SIGINT ? (void *)sp_sig_thr_int_fn : (void *)sp_sig_thr_term_fn);
+  sp_sig_thr_dflt[no] = 1;
+#ifdef SP_THREADS
+  sp_sig_trapped = 1;
+  if (sp_sched_threads_started()) sp_sig_thread_start();
+#endif
+  struct sigaction sa; memset(&sa, 0, sizeof sa);
+  sa.sa_handler = sp_sig_c_handler;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_RESTART;
+  sigaction(no, &sa, NULL);
+}
+void sp_sig_threads_default(void (*raiser)(int)) {
+  static const int sigs[] = { SIGINT, SIGTERM };
+  sp_sig_thr_raiser = raiser;
+  for (int i = 0; i < 2; i++) {
+    int no = sigs[i];
+    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
+    /* a signal the process started with ignored stays ignored, as CRuby's
+       does (sp_sig_install_defaults) */
+    struct sigaction o;
+    if (sigaction(no, NULL, &o) == 0 && o.sa_handler == SIG_IGN) continue;
+    sp_sig_thr_arm(no);
+  }
+}
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_RBVAL(handler);
   int no = sp_signal_resolve(sig);
   if (no == SIGKILL || no == SIGSTOP)
@@ -6898,12 +6958,14 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
      ignored (nohup, a job a shell runs in the background) reads "IGNORE",
      as CRuby's does: the runtime left it ignored (sp_sig_install_defaults) */
   const char *untouched = NULL;
+  int thr_dflt = no != 0 && pp && sp_sig_thr_dflt[no];
   if (no != 0 && !pp && !sp_trap_state[no]) {
     struct sigaction o;
     if (sigaction(no, NULL, &o) == 0 && o.sa_handler == SIG_IGN) untouched = (&("\xff" "IGNORE")[1]);
   }
   sp_RbVal prev = sp_trap_state[no] == sp_trap_exit_state ? sp_box_str_fresh(sp_trap_exit_state)
                 : sp_trap_state[no] == sp_trap_nil_state ? sp_box_nil()
+                : thr_dflt ? sp_box_str_fresh(dflt)
                 : pp && sp_trap_method_given[no] ? sp_box_obj(sp_proc_bound_method(pp), SP_BUILTIN_METHOD)
                 : pp ? sp_box_proc(pp)
                 : sp_trap_state[no] ? sp_box_str_fresh(sp_trap_state[no])
@@ -6916,6 +6978,7 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
   int exit_cmd = hs0 && strcmp(hs0, "EXIT") == 0 && no != 0;
   int method_given = handler.tag == SP_TAG_OBJ && handler.cls_id == SP_BUILTIN_METHOD && handler.v.p;
   sp_trap_method_given[no] = (unsigned char)method_given;
+  sp_sig_thr_dflt[no] = 0;
   if (method_given) handler = sp_box_proc(sp_proc_of_method(handler.v.p));
   else if (exit_cmd) handler = sp_box_proc(sp_proc_of_cfn((void *)sp_trap_exit_fn));
   if (handler.tag == SP_TAG_OBJ && handler.cls_id == SP_BUILTIN_PROC && handler.v.p) {
@@ -6954,7 +7017,8 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
     if (no != 0) {
       /* DEFAULT on SIGINT or SIGTERM puts back the handler that raises
          Interrupt or SignalException, as an untrapped signal has */
-      if (!ignore && !sysdef && (no == SIGINT || no == SIGTERM) && sp_sig_default_handler_fn) {
+      if (!ignore && !sysdef && (no == SIGINT || no == SIGTERM) && sp_sig_thr_raiser) sp_sig_thr_arm(no);
+      else if (!ignore && !sysdef && (no == SIGINT || no == SIGTERM) && sp_sig_default_handler_fn) {
         struct sigaction sa; memset(&sa, 0, sizeof sa);
         sa.sa_handler = sp_sig_default_handler_fn;
         sigemptyset(&sa.sa_mask);
@@ -8695,15 +8759,6 @@ sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double sec
   sp_Time *n = sp_time_add_f(t, secs);
   return sp_time_cmp(n, t) == 0 ? NULL : n;
 }
-sp_PolyArray *sp_trange_step_ary(const sp_TimeRange *r, double secs) {
-  SP_GC_ROOT(r);
-  sp_trange_step_check(r);
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  if (!r->last) sp_raise_cls("NotImplementedError", "Range#step without a block over an endless Range of Times");
-  sp_Time *t = r->first; SP_GC_ROOT(t);
-  while (sp_trange_step_on(r, t, secs)) { sp_PolyArray_push(a, sp_box_time(t)); t = sp_trange_step_next(r, t, secs); }
-  return a;
-}
 /* Range#min without iterating: the begin, nil for an empty Range */
 sp_RbVal sp_trange_min_v(const sp_TimeRange *r) {
   if (!r->first) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
@@ -10137,6 +10192,9 @@ SP_NORETURN void sp_raise_float_cmp(sp_float with) {
    words it by the conversion the slot makes: 0 rb_num2long's, 1
    rb_convert_type's (and NUM2SIZET's), 2 NUM2OFFT's, an IO offset (rb_num2long's wording where off_t is a long, rb_num2ll's
    where it is wider: a 32-bit build, macOS). */
+SP_NORETURN void sp_raise_nil_bitop(const char *op) {
+  sp_raise_cls("TypeError", sp_sprintf("nil receiver of %s where the answer is used as an Integer (nil %s x is true or false)", op, op));
+}
 SP_NORETURN void sp_raise_nil_to_int(int of_wording) {
   sp_raise_cls("TypeError", of_wording == 2 ? (sizeof(off_t) == sizeof(long) ? "no implicit conversion from nil to integer"
                                                                               : "no implicit conversion from nil")

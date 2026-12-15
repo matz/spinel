@@ -127,8 +127,11 @@ if [ -z "$LIST" ] && [ ! -f build/optcarrot-single.rb ]; then
     stop 2 "build/optcarrot-single.rb is missing and build/optcarrot is not checked out: run make optcarrot"
   fi
 fi
-OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-method-table-check.XXXXXX")
-PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-parts.XXXXXX")
+OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-method-table-check.XXXXXX") || stop 2 "cannot create output file"
+PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-parts.XXXXXX") || {
+  rm -f "$OUT"
+  stop 2 "cannot create compile directory"
+}
 # one file per program: the parallel jobs' lines must not interleave. The
 # paths go NUL-delimited, so a quote or a space in one stays in it.
 { if [ -n "$LIST" ]; then cat "$LIST"
@@ -140,26 +143,43 @@ PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-parts.XXXXXX")
   while IFS= read -r path || [ -n "$path" ]; do
     if [ -n "$path" ]; then printf '%s\0' "$path"; fi
   done |
-  xargs -0 -P "$JOBS" -I{} sh -c '
-    T=$4 L=$5
-    # each compile under the time limit, when there is one
+  xargs -0 -P "$JOBS" -n 8 sh -c '
+    sp=$1 T=$3 L=$4
+    dir=$(mktemp -d "$2/batch.XXXXXX") || exit 1
+    shift 4
+    # Share the shell, not the timeout or the diagnostics, across programs.
     lim() { if [ -n "$T" ]; then "$T" "$L" "$@"; else "$@"; fi; }
-    out=$(lim "$2" -c --no-line-map --method-table-check "$1" -o /dev/null 2>&1); rc=$?
-    { printf "%s\n" "$out" | grep "^method-table-check:" | P=$1 awk "{ print ENVIRON[\"P\"] \": \" \$0 }"
-      # a program that fails under the flag but not without it is a failure
-      # (a run the time limit stopped under the flag is a slow program, not one the flag broke: the flag
-      # only adds the lines above, so it is counted with the programs that did not compile)
+    n=0
+    for path do
+      n=$((n+1))
+      out=$(lim "$sp" -c --no-line-map --method-table-check "$path" -o /dev/null 2>&1); rc=$?
+      # A timeout is a slow program, not evidence that the flag broke it.
+      status=ok
       if [ "$rc" -ne 0 ]; then
-        if [ "$rc" -ne 124 ] && lim "$2" -c --no-line-map "$1" -o /dev/null >/dev/null 2>&1; then echo "$1: method-table-check-flag-exit: $rc"
-        else echo "$1: method-table-check-exit: $rc"; fi
-      fi; } > "$(mktemp "$3/part.XXXXXX")"
-  ' _ {} "$SP" "$PARTS" "$TO" "$LIMIT"
+        if [ "$rc" -ne 124 ] && lim "$sp" -c --no-line-map "$path" -o /dev/null >/dev/null 2>&1; then
+          status="method-table-check-flag-exit: $rc"
+        else
+          status="method-table-check-exit: $rc"
+        fi
+      fi
+      printf "%s\n" "$path" "$status" "$out" > "$dir/$n" || exit 1
+    done
+  ' _ "$SP" "$PARTS" "$TO" "$LIMIT"
 if [ $? -ne 0 ]; then
   rm -rf "${PARTS:?}"
   rm -f "$OUT"
   stop 2 "a compile job could not run"
 fi
-find "$PARTS" -type f -exec cat {} + > "$OUT"
+# Prefix diagnostics in bulk instead of starting grep and awk per program.
+find "$PARTS" -type f -exec awk '
+  FNR == 1 { path = $0; next }
+  FNR == 2 { if ($0 != "ok") print path ": " $0; next }
+  /^method-table-check:/ { print path ": " $0 }
+' {} + > "$OUT" || {
+  rm -rf "${PARTS:?}"
+  rm -f "$OUT"
+  stop 2 "could not collect compile results"
+}
 PROGS=$(find "$PARTS" -type f | wc -l | tr -d ' ')
 rm -rf "${PARTS:?}"
 # a read line: <program>: method-table-check: read <family> <pass|-> <file>:<line> <side>:<Class>#<name> <prim> [versioned]

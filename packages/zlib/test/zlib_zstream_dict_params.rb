@@ -1,3 +1,4 @@
+# spinel: int64
 # ZStream: set_dictionary both ways, params mid-stream, adler, crc_table,
 # checksum start range, incompressible input stored (zlib's 16383-byte
 # blocks), read(0) at the end of a gzip member.

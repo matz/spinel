@@ -8,6 +8,6 @@ src positions.rbs:8
 meth first int -
 src positions.rbs:8
 meth second string -
-class Outer_Inner
+class Outer::Inner
 src positions.rbs:4
 meth nested string -

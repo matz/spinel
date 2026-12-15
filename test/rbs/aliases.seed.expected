@@ -1,6 +1,6 @@
 class Outer
 cmeth row_of str_int_hash -
-class Outer_Box
+class Outer::Box
 meth words str_array str_array
 meth pay int sym_poly_hash
 meth patch poly_array str_array
@@ -14,4 +14,4 @@ meth unknown int -
 meth cyclic int -
 meth nil_cyclic - -
 meth undeclared int poly
-class Outer_Inner
+class Outer::Inner

@@ -751,7 +751,10 @@ sp_Rational sp_rational_new_i64(int64_t n, int64_t d) { return sp_rational_new_w
    zero: 0/<huge> is 0/1 and <huge>/0 is a ZeroDivisionError. */
 #define SP_RATW_TOP ((sp_rat_wide)1 << (sizeof(sp_rat_wide) * 8 - 2))
 #define SP_RATW_MAX (SP_RATW_TOP - 1 + SP_RATW_TOP)
-typedef struct { sp_rat_wide m; sp_rat_wide e; int ovf; } sp_str_to_r_q;
+/* (ib..ie, fb..fe and eb..ee are the text of the integer digits, the fraction
+   digits and the signed exponent, each NULL when the number has none; huge is
+   an exponent past the wide type) */
+typedef struct { sp_rat_wide m; sp_rat_wide e; int ovf, huge; const char *ib, *ie, *fb, *fe, *eb, *ee; } sp_str_to_r_q;
 static sp_rat_wide sp_str_to_r_step(sp_rat_wide m, sp_int add, sp_int mul, int *ovf) {
   if (*ovf) return m;
   if (m > (SP_RATW_MAX - add) / mul) { *ovf = 1; return m; }
@@ -801,17 +804,23 @@ static int sp_str_to_r_number(const char **pp, sp_str_to_r_q *q) {
   sp_int z = 0, nd = 0, fd = 0;
   sp_rat_wide e = 0;
   int ovf = 0, eneg = 0, ehuge = 0;
+  q->ib = q->ie = q->fb = q->fe = q->eb = q->ee = NULL;
   if (*p != '.') {
+    q->ib = p;
     p = sp_str_to_r_run(p, &m, &z, &nd, &ovf);
     if (!nd) return 0;
+    q->ie = p;
   }
   if (*p == '.') {
     p++;
+    q->fb = p;
     p = sp_str_to_r_run(p, &m, &z, &fd, &ovf);
-    if (!fd) goto scaled;
+    if (!fd) { q->fb = NULL; goto scaled; }
+    q->fe = p;
   }
   if ((*p == 'e' || *p == 'E') && p[1]) {
     p++;
+    const char *es = p;
     if (*p == '+') p++;
     else if (*p == '-') { eneg = 1; p++; }
     sp_rat_wide ev = 0;
@@ -819,6 +828,7 @@ static int sp_str_to_r_number(const char **pp, sp_str_to_r_q *q) {
     int eovf = 0;
     const char *t = sp_str_to_r_run(p, &ev, &ez, &ed, &eovf);
     if (ed) {
+      q->eb = es; q->ee = t;
       p = t;
       for (; ez > 0 && !eovf; ez--) ev = sp_str_to_r_step(ev, 0, 10, &eovf);
       if (eovf || ev > (SP_RATW_TOP >> 1)) {
@@ -831,14 +841,40 @@ static int sp_str_to_r_number(const char **pp, sp_str_to_r_q *q) {
   }
 scaled:
   *pp = p;
-  q->m = 0; q->e = 0; q->ovf = 0;
+  q->m = 0; q->e = 0; q->ovf = 0; q->huge = ehuge;
   if (m == 0 && !ovf) return 1;
   if (ovf || ehuge) { q->ovf = 1; return 1; }
   q->m = m;
   q->e = (sp_rat_wide)z - fd + (eneg ? -e : e);
   return 1;
 }
-sp_Rational sp_str_to_r(const char *s) {SP_GC_ROOT_STR(s);
+/* a number's text with no `_`, digits[.digits][e[sign]digits], at *o */
+static char *sp_str_to_r_q_text(const sp_str_to_r_q *q, char *o) {
+  const char *p;
+  if (!q->ib) *o++ = '0';
+  for (p = q->ib; p && p < q->ie; p++) if (*p != '_') *o++ = *p;
+  if (q->fb) { *o++ = '.'; for (p = q->fb; p < q->fe; p++) if (*p != '_') *o++ = *p; }
+  if (q->eb) { *o++ = 'e'; for (p = q->eb; p < q->ee; p++) if (*p != '_') *o++ = *p; }
+  return o;
+}
+/* The text String#to_r read, as the strict reader takes it ([-]number[/number]),
+   for a value past sp_int: --int-overflow=promote reads it into a big Rational
+   (sp_str_to_r_v). NULL for an exponent past the wide type, which stays the
+   RangeError. */
+static char *sp_str_to_r_text(const char *s, int neg, const sp_str_to_r_q *a, const sp_str_to_r_q *b) {
+  if (a->huge || (b && b->huge)) return NULL;
+  /* (the text of s less its `_`s, with a sign and a leading 0 a side may lack) */
+  char *t = sp_str_alloc(strlen(s) + 8), *o = t;
+  if (neg) *o++ = '-';
+  o = sp_str_to_r_q_text(a, o);
+  if (b) { *o++ = '/'; o = sp_str_to_r_q_text(b, o); }
+  *o = 0;
+  sp_str_set_len(t, (size_t)(o - t));
+  return t;
+}
+/* With `big`, a value past sp_int sets *big to its text (sp_str_to_r_text)
+   and answers 0/1, where sp_str_to_r raises RangeError. */
+sp_Rational sp_str_to_r_ex(const char *s, char **big) {SP_GC_ROOT_STR(s);
   if (!s) return sp_rational_new(0, 1);
   const char *p = s;
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
@@ -851,7 +887,11 @@ sp_Rational sp_str_to_r(const char *s) {SP_GC_ROOT_STR(s);
   if (*p == '/') { const char *t = p + 1; hb = sp_str_to_r_number(&t, &b); }
   if (hb && !b.ovf && b.m == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
   if (!a.ovf && a.m == 0) return sp_rational_new(0, 1);
-  if (a.ovf || (hb && b.ovf)) sp_raise_cls("RangeError", "Rational out of sp_int range");
+#define SP_STR_TO_R_BIG() do { \
+    if (big && (*big = sp_str_to_r_text(s, neg, &a, hb ? &b : NULL)) != NULL) return sp_rational_new(0, 1); \
+    sp_raise_cls("RangeError", "Rational out of sp_int range"); \
+  } while (0)
+  if (a.ovf || (hb && b.ovf)) SP_STR_TO_R_BIG();
   sp_rat_wide n = a.m, d = 1;
   sp_rat_wide k = a.e;
   if (hb) {
@@ -875,18 +915,20 @@ sp_Rational sp_str_to_r(const char *s) {SP_GC_ROOT_STR(s);
     for (sp_rat_wide i = c2; i < kk && !ovf; i++) d = sp_str_to_r_step(d, 0, 2, &ovf);
     for (sp_rat_wide i = c5; i < kk && !ovf; i++) d = sp_str_to_r_step(d, 0, 5, &ovf);
   }
-  if (ovf) sp_raise_cls("RangeError", "Rational out of sp_int range");
+  if (ovf) SP_STR_TO_R_BIG();
   /* -INTPTR_MAX - 1 fits sp_int but not sp_rat_fit's symmetric range */
   sp_Rational r;
   if (sizeof(sp_rat_wide) > sizeof(sp_int) && neg && n - 1 == (sp_rat_wide)INTPTR_MAX) {
-    if (d > (sp_rat_wide)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    if (d > (sp_rat_wide)INTPTR_MAX) SP_STR_TO_R_BIG();
     r.num = (sp_int)(-INTPTR_MAX - 1); r.den = (sp_int)d;
     return r;
   }
-  if (n > (sp_rat_wide)INTPTR_MAX || d > (sp_rat_wide)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
+  if (n > (sp_rat_wide)INTPTR_MAX || d > (sp_rat_wide)INTPTR_MAX) SP_STR_TO_R_BIG();
+#undef SP_STR_TO_R_BIG
   r.num = neg ? -(sp_int)n : (sp_int)n; r.den = (sp_int)d;
   return r;
 }
+sp_Rational sp_str_to_r(const char *s) { return sp_str_to_r_ex(s, NULL); }
 sp_Rational sp_rational_add(sp_Rational a, sp_Rational b) {
   return sp_rational_new_wide(SP_RAT_ADD(SP_RAT_MUL(a.num, b.den), SP_RAT_MUL(b.num, a.den)),
                               SP_RAT_MUL(a.den, b.den));

@@ -1,0 +1,34 @@
+3
+1
+[:each, [3, 1]]
+1
+3
+[:reverse_each, [3, 1]]
+0
+1
+[:each_index, [3, 1]]
+[3, 0]
+[1, 1]
+[:each_with_index, [3, 1]]
+[:each, :enumerator]
+[:reverse_each, :enumerator]
+[:each_index, :enumerator]
+[1, 2]
+[3, 4]
+[:each, {1 => 2, 3 => 4}]
+[[1, 2], 0]
+[[3, 4], 1]
+[:each_with_index, {1 => 2, 3 => 4}]
+1
+3
+[:each_key, {1 => 2, 3 => 4}]
+2
+4
+[:each_value, {1 => 2, 3 => 4}]
+[:each, :enumerator]
+[:each_key, :enumerator]
+0
+1
+[:splat, [:each_index, [3, 1]]]
+:nomethod
+:nomethod

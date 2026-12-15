@@ -547,6 +547,15 @@ void rb_check_type(VALUE value,int type) {
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
+/* the extension is about to write the bytes: what was cached of them is dropped now */
+static inline void cext_mark_str_ext_writable(sp_String *s) {
+    sp_str_hdr *h=(sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+    SP_ATOMIC_FETCH_OR(&h->size,SP_STR_SIZE_EXT_WRITABLE,__ATOMIC_RELEASE);
+#else
+    h->size|=SP_STR_SIZE_EXT_WRITABLE;
+#endif
+}
 static sp_String *cext_str_alloc(const char *s,long len,long cap_hint,int binary) {
     if(len<0)rb_raise(rb_eArgError,"negative string size");
     uint64_t max_u64=(uint64_t)(SIZE_MAX-sizeof(sp_String)-SP_FD_OVH-16)/2;
@@ -569,6 +578,7 @@ static sp_String *cext_str_alloc(const char *s,long len,long cap_hint,int binary
         data[len]=0;
         str->len=len;str->cap=cap;str->data=data;str->binary=(unsigned)(binary!=0);
         sp_fd_own(str);
+        if(!s)cext_mark_str_ext_writable(str);
         sp_fd_publish(str);
         return str;
     }
@@ -588,6 +598,7 @@ static sp_String *cext_str_alloc(const char *s,long len,long cap_hint,int binary
         h->size+=(size_t)str->cap+SP_FD_OVH;
         sp_gc_bytes_add((size_t)str->cap+SP_FD_OVH);
     }
+    if(!s)cext_mark_str_ext_writable(str);
     sp_fd_publish(str);
     return str;
 }
@@ -788,21 +799,30 @@ VALUE rb_str_resize(VALUE v,long len) {
     if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
     sp_String *s=writable_string(v);
     if(len>s->len) { string_room(s,len);memset(s->data+s->len,0,(size_t)(len-s->len)); }
-    s->len=len;s->data[len]=0;sp_fd_publish(s);
+    s->len=len;s->data[len]=0;
+    cext_mark_str_ext_writable(s);
+    sp_fd_publish(s);
     return v;
 }
-/* the extension is about to write the bytes: what was cached of them is dropped now */
-void rb_str_modify(VALUE v) { sp_fd_publish(writable_string(v)); }
+void rb_str_modify(VALUE v) {
+    sp_String *s=writable_string(v);
+    cext_mark_str_ext_writable(s);
+    sp_fd_publish(s);
+}
 void rb_str_modify_expand(VALUE v,long expand) {
     if(expand<0)rb_raise(rb_eArgError,"negative expanding string size");
     sp_String *s=writable_string(v);
     if(expand>INT64_MAX/2-64-s->len)rb_raise(rb_eArgError,"string size too big");
-    string_room(s,s->len+expand);sp_fd_publish(s);
+    string_room(s,s->len+expand);
+    cext_mark_str_ext_writable(s);
+    sp_fd_publish(s);
 }
 void rb_str_set_len(VALUE v,long len) {
     sp_String *s=writable_string(v);
     if(len<0||len>s->cap)rb_raise(rb_eArgError,"probable buffer overflow: %ld for %ld",len,(long)s->cap);
-    s->len=len;s->data[len]=0;sp_fd_publish(s);
+    s->len=len;s->data[len]=0;
+    cext_mark_str_ext_writable(s);
+    sp_fd_publish(s);
 }
 VALUE rb_str_buf_new(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative string size (or size too big)");

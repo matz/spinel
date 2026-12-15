@@ -4403,9 +4403,11 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
   char tv[24]; snprintf(tv, sizeof tv, "_t%d", t);
   for (int i = 0; i < n; i++) {
     const ClassInfo *k = &c->classes[ks[i]];
-    if (!k->instantiated || k->is_native_class || !comp_deconstruct_callable(c, mis[i])) continue;
+    /* (a version that yields runs its proc-form clone with no block, scope_unspliced_fn) */
+    int fn = scope_unspliced_fn(c, mis[i]);
+    if (!k->instantiated || k->is_native_class || fn < 0 || !comp_deconstruct_callable(c, fn)) continue;
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) _t%d = ", t, t, ks[i], t, t);
-    emit_obj_deconstruct_call(c, mis[i], c->scopes[mis[i]].class_id, tv, b);
+    emit_obj_deconstruct_call(c, fn, c->scopes[fn].class_id, tv, b);
     buf_puts(b, "; else ");
   }
   free(ks); free(mis);
@@ -4518,10 +4520,12 @@ static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
   int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct_keys", ks, mis, c->nclasses + 1), t = -1;
   for (int i = 0; i < n; i++) {
     const ClassInfo *k = &c->classes[ks[i]];
-    /* (a version that yields has no function of its own, scope_is_emitted, and one that takes no nil keys
-       none to call with: the dispatcher's answer) */
-    if (!k->instantiated || k->is_native_class || comp_class_is_module(c, k) || !comp_deconstruct_keys_callable(c, mis[i]) ||
-        !scope_is_emitted(c, mis[i]) || !pm_keys_fit(c, mis[i], pat)) continue;
+    /* (a version that yields runs its proc-form clone with no block, scope_unspliced_fn; one that takes no nil
+       keys has none to call with: the dispatcher's answer) */
+    mis[i] = scope_unspliced_fn(c, mis[i]);
+    if (!k->instantiated || k->is_native_class || comp_class_is_module(c, k) || mis[i] < 0 ||
+        !comp_deconstruct_keys_callable(c, mis[i]) || !scope_is_emitted(c, mis[i]) || !pm_keys_fit(c, mis[i], pat))
+      continue;
     if (t < 0) {
       t = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", t, v, t);
@@ -6932,7 +6936,8 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         }
         else { emit_ctype(c, drt, b); buf_puts(b, " "); }
         buf_printf(b, "_t%d = ", arm_t);
-        if (array_cache < 0) emit_obj_deconstruct_open(c, pt, rrt, t, b);
+        /* (guarded on the Array it is read as: a boxed answer is checked into drt) */
+        if (array_cache < 0) emit_obj_deconstruct_open(c, pt, drt, t, b);
         Buf dc; memset(&dc, 0, sizeof dc);
         const char *dblk = bridge_blk_arg(c, dm);
         if (isv) buf_printf(&dc, "%s(_t%d%s)", mc_method(c, &c->scopes[dm]), t, dblk);
@@ -6946,14 +6951,14 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
           buf_puts(b, ")");
         }
         free(dc.p);
-        if (array_cache < 0) emit_obj_deconstruct_close(c, pt, rrt, b);
+        if (array_cache < 0) emit_obj_deconstruct_close(c, pt, drt, b);
         if (array_cache >= 0) buf_printf(b, "; _pm_array_ready%d = 1; }\n", array_cache);
         else {
           buf_puts(b, ";\n");
           if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm_t, b); buf_puts(b, "\n"); }
         }
         arm_pt = drt;
-        if (obj_deconstruct_guarded(c, pt, rrt)) live_subject = t;
+        if (obj_deconstruct_guarded(c, pt, drt)) live_subject = t;
       }
       else if (c->classes[ty_object_class(pt)].is_struct) {
         /* Struct/Data classes have no explicit #deconstruct method, but pattern
@@ -7007,7 +7012,8 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         Buf kab2; memset(&kab2, 0, sizeof kab2);
         emit_pm_deconstruct_keys_call_arg(c, dm, pat, &kab2);
         buf_printf(b, " _t%d = ", arm_t);
-        emit_obj_deconstruct_open(c, pt, rrt, t, b);
+        /* (guarded on the Hash it is read as: a boxed answer is unboxed into drt) */
+        emit_obj_deconstruct_open(c, pt, drt, t, b);
         /* a method that may answer nil beside its Hash answers boxed
            (repr_of_ret): the Hash is read out of the box */
         Buf dkc; memset(&dkc, 0, sizeof dkc);
@@ -7029,12 +7035,12 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         }
         else buf_puts(b, dkc.p);
         free(dkc.p);
-        emit_obj_deconstruct_close(c, pt, rrt, b);
+        emit_obj_deconstruct_close(c, pt, drt, b);
         buf_puts(b, ";\n");
         free(kab2.p);
         if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm_t, b); buf_puts(b, "\n"); }
         arm_pt = drt;
-        if (obj_deconstruct_guarded(c, pt, rrt)) live_subject = t;
+        if (obj_deconstruct_guarded(c, pt, drt)) live_subject = t;
       }
       else if (c->classes[ty_object_class(pt)].is_struct) {
         /* Struct/Data #deconstruct_keys synthesized inline: members keyed by
@@ -7844,9 +7850,9 @@ static void emit_when_eqq_gone_raise(Compiler *c, int cond, int t, Buf *b) {
 /* The scope whose function a `when`, a pin or a pattern's value calls for the planned === (or ==) version mi
    (cplan_case_eqq_target), in the shape it calls (eqq_takes_one), with no block: mi, or a yielding one's
    proc-form clone (scope_unspliced_fn), whose block parameter the call passes NULL, so block_given? is false as in
-   CRuby's call. make_yield_proc_forms makes the clone where such a site may run the version (pf_case_eqq_wanted);
-   a site it did not foresee is refused at node, a guard for analysis and emission disagreeing, never answered
-   by another method. -1 then. */
+   CRuby's call. make_yield_proc_forms makes the clone where such a site may run the version
+   (pf_implied_version_wanted); a site it did not foresee is refused at node, a guard for analysis and emission
+   disagreeing, never answered by another method. -1 then. */
 static int when_eqq_fn(Compiler *c, int node, int mi) {
   int fn = scope_unspliced_fn(c, mi);
   if (fn < 0 && mi >= 0)

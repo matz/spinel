@@ -16044,12 +16044,14 @@ static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
   if (defc) *defc = dc;
   return mi;
 }
-/* Can a boxed value's #deconstruct_keys call method mi: an instance method
-   this TU emits that answers a Hash, of no parameter or of one the keys
-   (an Array, or nil) fit. */
+/* Can a boxed value's #deconstruct_keys call method mi (the scope whose function it calls,
+   comp_deconstruct_keys_method): an instance method this TU emits, or a yielding one's proc-form clone where
+   its source is reached (proc_form_live), that answers a Hash, or a boxed value (a clone answers its yield's
+   value boxed beside the Hash), of no parameter or of one the keys (an Array, or nil) fit. */
 int comp_deconstruct_keys_callable(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || !ty_is_hash(m->ret) || !m->reachable) return 0;
+  if (m->is_cmethod || !(ty_is_hash(m->ret) || m->ret == TY_POLY) ||
+      !(m->is_proc_form ? proc_form_live(c, mi) : m->reachable)) return 0;
   if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return 0;
   if (m->nparams == 1) {
     LocalVar *plv = scope_local(m, m->pnames[0]);
@@ -16764,14 +16766,18 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
    #deconstruct with its members but has no #to_a at all, so the to_a dispatch
    deliberately skips it and a nested array sub-pattern never matched a Data
    element (#3882). Everything else defers to that dispatch. */
-/* The scope a #deconstruct call on class cid runs, and the class defining
-   it, else -1. An alias resolves to its target's scope, so the C function
-   is named after the scope (`alias deconstruct child_nodes` runs
-   sp_K_child_nodes). An alias of an inherited method is a forwarder
+/* The scope whose function a #deconstruct call on class cid runs, and the
+   class defining it, else -1. An alias resolves to its target's scope, so
+   the C function is named after the scope (`alias deconstruct child_nodes`
+   runs sp_K_child_nodes). An alias of an inherited method is a forwarder
    `def deconstruct(*a, &b)` to the hidden alias `deconstruct#inherited`
    (desugar_inherited_aliases): that answers with the method it reaches.
    Only the forwarder is followed: a `def deconstruct` written after the
-   alias replaces it, and is the method that runs. */
+   alias replaces it, and is the method that runs. A pattern calls it with
+   no block, so a version that yields runs its proc-form clone
+   (scope_unspliced_fn), which make_yield_proc_forms makes where a pattern
+   or the dispatcher may run it (pf_implied_version_wanted); -1 where it has
+   none. */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
   /* (site, a pattern node, makes the call on the value matched and is the plan's site; -1: a dispatcher's, with
      none) */
@@ -16788,13 +16794,15 @@ int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
       dc = ml_fwd.def_class;
       break;
     }
+  mi = scope_unspliced_fn(c, mi);
   if (mi >= 0 && defcls) *defcls = dc;
   return mi;
 }
-/* Class cid's #deconstruct_keys: the pattern pat's call (see comp_deconstruct_method). */
+/* Class cid's #deconstruct_keys: the pattern pat's call (see comp_deconstruct_method), the scope whose function
+   it runs with no block. */
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls) {
   MethodLookup ml_mi = { .def_class = defcls ? *defcls : -1 };
-  int mi = cplan_implied_target(c, site, NTI_MATCHED, cid, "deconstruct_keys", 0, &ml_mi);
+  int mi = scope_unspliced_fn(c, cplan_implied_target(c, site, NTI_MATCHED, cid, "deconstruct_keys", 0, &ml_mi));
   if (defcls) *defcls = ml_mi.def_class;
   return mi;
 }

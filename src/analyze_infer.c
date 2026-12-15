@@ -8303,7 +8303,7 @@ int eqq_takes_one(Compiler *c, int mi) {
 }
 /* The same, only for a method those can call (eqq_takes_one), as the scope whose function they call:
    a yielding one's proc-form clone, which they call with no block (block_given? false, as CRuby's call is), -1
-   while it has none (make_yield_proc_forms makes it where a site may run it, pf_case_eqq_wanted). */
+   while it has none (make_yield_proc_forms makes it where a site may run it, pf_implied_version_wanted). */
 int class_own_cmethod_eqq(Compiler *c, int host, int op, int ci) {
   int mi = class_any_cmethod_eqq(c, host, op, ci);
   if (mi < 0 || !eqq_takes_one(c, mi)) return -1;

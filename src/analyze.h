@@ -1542,6 +1542,9 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
    (0 or 1) defs of that name: read ahead of the desugars, by absence. */
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
+/* ...by a word that gives, takes away, renames or hides a method (an alias, an undef,
+   define_method, a visibility word), or names methods by a computed name at all */
+int an_prog_meta_names_method(const char *nm);
 /* May a Symbol or a String of the program run a method named `nm`? Read ahead of the desugars: unless the program
    names methods by a computed name (Compiler.names_by_value) or runs code the load record has not seen
    (elab_runs_unseen), only a Symbol that a by-name word takes as its argument or receiver (a send, a Method maker,

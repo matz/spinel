@@ -5138,7 +5138,7 @@ int an_bi_generic_splat(Compiler *c, int id) {
      that gives a builtin class or module a method of its own (String,
      Comparable, Kernel ...): CRuby's builtin then answers through that
      method (an Integer's own `<=>`), which the entry's arms do not call */
-  if (an_prog_names_method(name) || an_prog_extends_builtin(c)) return 0;
+  if (an_prog_meta_names_method(name) || an_prog_extends_builtin(c)) return 0;
   int lo, hi;
   return builtin_recv_arity_span(name, &lo, &hi);
 }

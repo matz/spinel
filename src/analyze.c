@@ -333,6 +333,9 @@ static const struct { const char *nm; int how; } an_by_name[] = {
   { "append_features", AN_MIX_HOOK }, { "prepend_features", AN_MIX_HOOK }, { "extend_object", AN_MIX_HOOK },
   { "load", AN_WORD }, { "autoload", AN_WORD }, { "ERB", AN_WORD }, { NULL, 0 } };
 static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names, g_run_names, g_string_names;
+/* the names a word that gives, takes away, renames or hides a method spells
+   (an alias, an undef, define_method, a visibility word, also sent) */
+static ANameHash g_meta_names;
 static int g_written_by_value, g_meta_by_value;
 static void an_written_add(ANameHash *st, const char *nm) {
   if (nm && !anh_has(st, nm)) anh_add(st, sp_xstrdup(nm));
@@ -396,6 +399,11 @@ static int an_own_block_passes(const NodeTable *nt, int n, const char *bp) {
   }
   return cnt;
 }
+static void an_meta_name_add(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+  if (v && !anh_has(&g_meta_names, v)) anh_add(&g_meta_names, v);
+}
 static void an_note_written_names(Compiler *c) {
   const NodeTable *nt = c->nt;
   int by_value = 0, passes = 0, own_passes = 0, erb = 0, mixes = 0, loads = g_require_unread;
@@ -406,13 +414,15 @@ static void an_note_written_names(Compiler *c) {
       case NK_AliasMethodNode:
         if (nt_kind(nt, nt_ref(nt, id, "new_name")) != NK_SymbolNode || !an_name_spelled(nt, nt_ref(nt, id, "old_name")))
           by_value = 1;
+        an_meta_name_add(nt, nt_ref(nt, id, "new_name"));
+        an_meta_name_add(nt, nt_ref(nt, id, "old_name"));
         an_run_name_add(nt, nt_ref(nt, id, "new_name"));
         an_run_name_add(nt, nt_ref(nt, id, "old_name"));
         break;
       case NK_UndefNode: {
         int n = 0;
         const int *v = nt_arr(nt, id, "names", &n);
-        for (int i = 0; i < n; i++) if (nt_kind(nt, v[i]) != NK_SymbolNode) by_value = 1;
+        for (int i = 0; i < n; i++) { if (nt_kind(nt, v[i]) != NK_SymbolNode) by_value = 1; an_meta_name_add(nt, v[i]); }
         break;
       }
       case NK_StringNode: {
@@ -470,6 +480,11 @@ static void an_note_written_names(Compiler *c) {
         if (!how || how == AN_WORD) break;
         int an = 0, blk = nt_ref(nt, id, "block");
         const int *av = nt_call_args(nt, id, &an);
+        { int mh = how, m0 = 0;
+          /* (`send(:define_method, :m)`: the word sent names them) */
+          if (how == AN_CALLS && an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode) { mh = an_by_name_how(nt_str(nt, av[0], "value")); m0 = 1; }
+          if (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES || mh == AN_VIS)
+            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]); }
         int lit_blk = nt_kind(nt, blk) == NK_BlockNode;
         int by_value_before = by_value;
         by_value = 0;
@@ -541,6 +556,10 @@ int an_prog_never_gives(const char *nm, int defs) {
    hide a method by a name it computes? */
 int an_prog_names_method(const char *nm) {
   return g_meta_by_value || anh_has(&g_symbol_names, nm);
+}
+/* See analyze.h */
+int an_prog_meta_names_method(const char *nm) {
+  return g_meta_by_value || anh_has(&g_meta_names, nm);
 }
 /* The names the Symbols and Strings a pass made spell, the program's text
    not (a Method's capture retargeted at the wrapper it binds, `:__bam_N`):

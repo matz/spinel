@@ -1261,8 +1261,10 @@ static int collect_compiler_state(Compiler *c, int id, int class_id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   const char *kind = cs_macro_kind(name);
-  if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 ||
-      elab_method_at(c, class_id, name, 1, elab_point_of(c, id), NULL) != ELAB_NO ||
+  if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region < 0 || elab_stmt_list(c, id, NULL) < 0 || elab_self_at(c, id) != class_id ||
+      elab_method_at(c, class_id, name, 1, p, NULL) != ELAB_NO ||
       elab_name_body_held(c, name, class_id)) return 0;
   int an; const int *argv = nt_call_args(nt, id, &an);
   if (!an) return 0;
@@ -2734,8 +2736,12 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        the inner define_method isn't also processed as a normal call. */
     if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
-       init/dump/set methods (the metaprogramming is native, not define_method). */
-    if (w.slot && !dead && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
+       init/dump/set methods (the metaprogramming is native, not define_method).
+       Only direct class/module body statements placed in the load record
+       qualify (never non-frame blocks, skipped blocks, method bodies, or
+       post-elab cloned method re-walks). */
+    if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
+        !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
       return;
     }

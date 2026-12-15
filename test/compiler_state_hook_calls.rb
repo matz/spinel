@@ -37,3 +37,23 @@ end
 fields = Fields.new
 fields.init_compiler_state
 p fields.dump_compiler_state_ir(+"")
+
+module IncludedStateCall
+  def compiler_state_int(key) = p(key)
+  def call_state_int
+    compiler_state_int :from_include
+  end
+end
+
+class IncludedStateHost
+  include IncludedStateCall
+  p(Noise.new.instance_eval { compiler_state_int :from_ieval })
+  def compiler_state_sa(key) = p(key)
+  def call_state_sa
+    compiler_state_sa :from_method
+  end
+end
+
+host = IncludedStateHost.new
+host.call_state_int
+host.call_state_sa

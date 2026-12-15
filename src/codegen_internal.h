@@ -3277,10 +3277,10 @@ static inline int native_handle_wanted(const Compiler *c, int id) {
   if (id < 0) return 0;
   return g_native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
 }
-/* Does a site that emits call `id`'s String handle read it as bytes? No native handle was asked for, and the call is
-   not emitted as a builtin default arm (its dispatch boxes it, asking for the handle where it knows the face). */
+/* A native String result is read as bytes unless the consumer
+   explicitly requests its handle, including inside a dispatch arm. */
 static inline int call_reads_bytes_face(const Compiler *c, int id) {
-  return !native_handle_wanted(c, id) && !view_builtin_arm_call(id);
+  return !native_handle_wanted(c, id);
 }
 /* Whether emit_call_lifted wraps call `id`'s handle result in sp_strbuf_read(...). */
 static inline int call_lifted_reads_bytes(Compiler *c, int id) {

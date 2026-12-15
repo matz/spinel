@@ -8957,6 +8957,180 @@ static int bam_class_new(Compiler *c, int id, int recv, const char *sym) {
   return 1;
 }
 
+/* The receiver of a bound Method wrapper's body: `__bam_r`, or a boxed one's `__bam_r[0]` */
+static int bam_recv_read(NodeTable *nt, int poly_self) {
+  int r = ast_lvar_read(nt, "__bam_r");
+  if (!poly_self) return r;
+  int zero = ast_int(nt, 0);
+  return ast_call(nt, r, "[]", ast_args(nt, &zero, 1));
+}
+/* `raise K, msg` */
+static int bam_raise(NodeTable *nt, const char *k, int msg) {
+  int ra[2] = { ast_const_read(nt, k), msg };
+  return ast_call_args(nt, -1, "raise", ra, 2);
+}
+/* `pred ? a : b` as a statement */
+static int bam_if(NodeTable *nt, int pred, int a, int b) {
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &b, 1));
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &a, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
+/* The body of the wrapper a Method of a builtin's private method calls (builtin_private_method, owner the
+   class or module that defines it, cls the receiver's class): what CRuby's method does to the value it is
+   bound to, which is already built. Array#initialize replaces the elements with what Array.new answers
+   for the arguments and the block, String#initialize the bytes with its argument's (none leaves them),
+   Hash#initialize sets the default or the default proc, the copy family of the three replaces the
+   contents with the argument's, BasicObject#initialize answers nil, respond_to_missing? false; Range's
+   and Regexp's raise FrozenError, Time's TypeError, as CRuby's do on a value already built. A method or
+   a call form with none of these (an exception's message, a keyword argument) raises NotImplementedError
+   where it runs. Each answers the value it is bound to where CRuby's does. */
+static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, const char *sym, int poly_self, int cargs) {
+  int an = 0; const int *ae = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &an) : NULL;
+  int kw = 0, splat = an > 0 && nt_kind(nt, ae[0]) == NK_SplatNode;
+  for (int i = 0; i < an; i++) kw |= nt_kind(nt, ae[i]) == NK_KeywordHashNode;
+  int copy = sp_streq(sym, "initialize_copy") || sp_streq(sym, "initialize_dup") || sp_streq(sym, "initialize_clone");
+  int stmt = -1;
+  /* the first argument: a fixed one's read, or a rest's first element */
+  #define BAM_ARG0() (splat ? ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "[]", \
+                                       ast_args(nt, (int[]){ ast_int(nt, 0) }, 1)) : nt_clone_subtree(nt, ae[0]))
+  /* String#initialize's keywords: encoding: is the String's encoding after it (capacity: changes nothing
+     one can see) */
+  if (kw && sp_streq(sym, "initialize") && sp_streq(owner, "String") && an - kw <= 1) {
+    int pn = an - kw, st[2], ns = 0;
+    if (pn == 1) {
+      int a0 = BAM_ARG0();
+      int rep = ast_call_args(nt, bam_recv_read(nt, poly_self), "replace", &a0, 1);
+      st[ns++] = splat ? bam_if(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "empty?", -1),
+                                bam_recv_read(nt, poly_self), rep)
+                       : rep;
+    }
+    int ek = ast_sym(nt, "encoding");
+    int has = ast_call_args(nt, ast_lvar_read(nt, "__bam_k"), "key?", &ek, 1);
+    int ek2 = ast_sym(nt, "encoding");
+    int ev = ast_call_args(nt, ast_lvar_read(nt, "__bam_k"), "[]", &ek2, 1);
+    int fe = ast_call_args(nt, bam_recv_read(nt, poly_self), "force_encoding", &ev, 1);
+    st[ns++] = bam_if(nt, has, fe, bam_recv_read(nt, poly_self));
+    return ast_paren(nt, ast_stmts(nt, st, ns));
+  }
+  if (kw) stmt = -1;
+  else if (sp_streq(sym, "respond_to_missing?")) stmt = nt_new_node(nt, "FalseNode");
+  else if (sp_streq(sym, "initialize") && sp_streq(owner, "BasicObject")) stmt = nt_new_node(nt, "NilNode");
+  else if (sp_streq(sym, "initialize") && sp_streq(owner, "Array")) {
+    /* R.clear.push(*Array.new(args, &b)); a rest's by its length, Array.new taking at most two */
+    int mk[2];
+    for (int k = 0; k < 2; k++) {
+      int nw;
+      if (splat) {
+        int arms[3];
+        for (int n = 0; n < 3; n++) {
+          int el[2];
+          for (int e = 0; e < n; e++) {
+            int ix = ast_int(nt, e);
+            el[e] = ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "[]", ast_args(nt, &ix, 1));
+          }
+          arms[n] = ast_call(nt, ast_const_read(nt, "Array"), "new", n ? ast_args(nt, el, n) : -1);
+          if (k == 0) nt_node_set_ref(nt, arms[n], "block", bam_blk_fwd(nt));
+        }
+        /* n == 0 ? arms[0] : n == 1 ? arms[1] : arms[2] (Array.new's own ArgumentError past two) */
+        int sz[2];
+        for (int q = 0; q < 2; q++) {
+          int lim = ast_int(nt, q);
+          sz[q] = ast_call_args(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "size", -1), "==", &lim, 1);
+        }
+        nw = ast_paren(nt, ast_stmts(nt, (int[]){ bam_if(nt, sz[0], arms[0], bam_if(nt, sz[1], arms[1], arms[2])) }, 1));
+      }
+      else {
+        int nargs = cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1;
+        nw = ast_call(nt, ast_const_read(nt, "Array"), "new", nargs);
+        if (k == 0) nt_node_set_ref(nt, nw, "block", bam_blk_fwd(nt));
+      }
+      /* (clear then concat: a typed Array takes the new elements one by one, where replace takes an Array
+         of its own kind) */
+      int sp = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, sp, "expression", nw);
+      mk[k] = ast_call_args(nt, ast_call(nt, bam_recv_read(nt, poly_self), "clear", -1), "push", &sp, 1);
+    }
+    stmt = bam_if(nt, ast_lvar_read(nt, "__bam_b"), mk[0], mk[1]);
+  }
+  else if (sp_streq(sym, "initialize") && sp_streq(owner, "String")) {
+    if (an == 0) stmt = bam_recv_read(nt, poly_self);
+    else if (an > 1 && !splat) stmt = -1;
+    else {
+      int a0 = BAM_ARG0();
+      int rep = ast_call_args(nt, bam_recv_read(nt, poly_self), "replace", &a0, 1);
+      stmt = splat ? bam_if(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "empty?", -1),
+                            bam_recv_read(nt, poly_self), rep)
+                   : rep;
+    }
+  }
+  else if (sp_streq(sym, "initialize") && sp_streq(owner, "Hash") && (splat || an <= 1)) {
+    /* `b ? R.default_proc = b : R.default = ifnone`, then R */
+    int dp = ast_lvar_read(nt, "__bam_b");
+    int w1 = ast_call_args(nt, bam_recv_read(nt, poly_self), "default_proc=", &dp, 1);
+    nt_set_attr_write(nt, w1, 1);
+    int dv = an > 0 ? BAM_ARG0() : nt_new_node(nt, "NilNode");
+    int w2 = ast_call_args(nt, bam_recv_read(nt, poly_self), "default=", &dv, 1);
+    nt_set_attr_write(nt, w2, 1);
+    int st[2] = { bam_if(nt, ast_lvar_read(nt, "__bam_b"), w1, w2), bam_recv_read(nt, poly_self) };
+    return ast_paren(nt, ast_stmts(nt, st, 2));
+  }
+  else if (sp_streq(sym, "initialize") && (sp_streq(owner, "Range") || sp_streq(owner, "Regexp"))) {
+    char pre[64];
+    snprintf(pre, sizeof pre, "can't modify frozen %s: ", owner);
+    int ins = ast_call(nt, bam_recv_read(nt, poly_self), "inspect", -1);
+    int msg = ast_call_args(nt, ast_str(nt, pre), "+", &ins, 1);
+    stmt = bam_raise(nt, "FrozenError", msg);
+  }
+  else if (sp_streq(sym, "initialize") && sp_streq(owner, "Time"))
+    stmt = bam_raise(nt, "TypeError", ast_str(nt, "already initialized Time"));
+  else if (copy && cls && (sp_streq(cls, "Array") || sp_streq(cls, "String") || sp_streq(cls, "Hash")) && (an == 1 || splat)) {
+    int a0 = BAM_ARG0();
+    stmt = ast_call_args(nt, bam_recv_read(nt, poly_self), "replace", &a0, 1);
+  }
+  /* a plain object's (no builtin class: a boxed receiver's last arm): Object#initialize answers nil,
+     initialize_copy and its kin the receiver, of the argument's class, else TypeError */
+  else if (!cls && sp_streq(sym, "initialize") && sp_streq(owner, "Exception")) stmt = -1;
+  else if (!cls && sp_streq(sym, "initialize")) stmt = nt_new_node(nt, "NilNode");
+  else if (!cls && copy && (an == 1 || splat)) {
+    int a0 = BAM_ARG0();
+    int c1 = ast_call(nt, bam_recv_read(nt, poly_self), "class", -1);
+    int c2 = ast_call(nt, a0, "class", -1);
+    int same = ast_call_args(nt, c1, "==", &c2, 1);
+    stmt = bam_if(nt, same, bam_recv_read(nt, poly_self),
+                  bam_raise(nt, "TypeError", ast_str(nt, "initialize_copy should take same class object")));
+  }
+  #undef BAM_ARG0
+  if (stmt < 0)
+    stmt = bam_raise(nt, "NotImplementedError",
+                     ast_str(nt, "spinel: a call through a Method of this builtin's private method is not supported"));
+  return stmt;
+}
+/* The body of the wrapper a Method of a builtin's private method calls (bam_priv_stmt): on a boxed
+   receiver, one arm for each builtin class with a form of its own, by the value's class, then an
+   exception's and a plain object's */
+static int bam_priv_body(NodeTable *nt, const char *owner, const char *cls, const char *sym, int poly_self, int cargs) {
+  if (cls || !poly_self) { int st = bam_priv_stmt(nt, owner, cls, sym, poly_self, cargs); return ast_stmts(nt, &st, 1); }
+  static const char *const ks[] = { "Array", "String", "Hash", "Range", "Regexp", "Time", "Exception", NULL };
+  int tail = -1;
+  {
+    const BuiltinPrivMethod *ov = builtin_private_method("Object", sym);
+    tail = bam_priv_stmt(nt, ov ? ov->owner : "Kernel", NULL, sym, poly_self, cargs);
+  }
+  for (int i = 6; i >= 0; i--) {
+    const BuiltinPrivMethod *kv = builtin_private_method(ks[i], sym);
+    if (!kv) continue;
+    /* (an exception has no form: NotImplementedError) */
+    int arm = i == 6 ? bam_priv_stmt(nt, "Exception", NULL, "initialize", poly_self, cargs) : bam_priv_stmt(nt, kv->owner, ks[i], sym, poly_self, cargs);
+    if (i == 6 && !sp_streq(sym, "initialize")) continue;
+    int kc = ast_const_read(nt, ks[i]);
+    int test = ast_call_args(nt, bam_recv_read(nt, poly_self), "is_a?", &kc, 1);
+    tail = bam_if(nt, test, arm, tail);
+  }
+  return ast_stmts(nt, &tail, 1);
+}
 /* The builtin exception class of `K.new(...)`, a receiver whose class the capture knows where its type,
    an exception's, does not tell it; NULL for any other receiver */
 static const char *bam_exc_new_class(const NodeTable *nt, int recv) {
@@ -8975,25 +9149,44 @@ static const char *bam_priv_value_cls(const NodeTable *nt, int node, TyKind t) {
        : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : t == TY_RANGE ? "Range" : t == TY_TIME ? "Time"
        : t == TY_REGEX ? "Regexp" : t == TY_EXCEPTION ? bam_exc_new_class(nt, node) : NULL;
 }
-/* `v.method(:initialize).unbind.bind(obj)` and `K.instance_method(:initialize).bind(obj)`, a private builtin
-   method (builtin_private_method) whose owner is a class, with obj a value of the class the Method was taken
-   from: the Method bound is the one obj's own capture makes, `(v; obj.method(:initialize))`, as CRuby's bind
-   checks obj against the owner and keeps the class. Any other bind is left as it was. */
+/* A node through the one write of the locals that hold it (local_sole_write): `u = m.unbind; u.bind(x)` */
+static int bam_through_locals(Compiler *c, int n, int *via_local) {
+  for (int k = 0; k < 4 && n >= 0 && nt_kind(c->nt, n) == NK_LocalVariableReadNode; k++) {
+    n = local_sole_write(c, n);
+    *via_local = 1;
+  }
+  return n;
+}
+/* `v.method(:initialize).unbind.bind(obj)`, `K.instance_method(:initialize).bind(obj)` and their
+   bind_call(obj, args), a private builtin method (builtin_private_method), the UnboundMethod perhaps held
+   in a local: the Method bound is the one obj's own capture makes, `(v; obj.method(:initialize))`, where
+   obj is a value of the class the Method was taken from, or of any class whose method of the name is the
+   same module's (Kernel's initialize_copy, respond_to_missing?) where the owner is a module; a value of
+   another class raises CRuby's TypeError. Any other bind is left as it was. */
 static int bam_priv_rebind(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  int ub = nt_ref(nt, id, "receiver");
-  if (ac != 1 || ub < 0 || nt_ref(nt, id, "block") >= 0 || nt_kind(nt, ub) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
+  const char *bn = nt_str(nt, id, "name");
+  int bcall = bn && sp_streq(bn, "bind_call");
+  int ub = nt_ref(nt, id, "receiver"), via_local = 0;
+  if ((bcall ? ac < 1 : ac != 1) || ub < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
+  ub = bam_through_locals(c, ub, &via_local);
+  if (ub < 0 || nt_kind(nt, ub) != NK_CallNode) return 0;
   const char *un = nt_str(nt, ub, "name");
   int cap = -1, src = -1;
   const char *from = NULL;
+  int obj_src = 0;
   int uac = 0; nt_call_args(nt, ub, &uac);
   if (un && sp_streq(un, "unbind") && uac == 0 && nt_ref(nt, ub, "block") < 0) {
-    cap = nt_ref(nt, ub, "receiver");
+    cap = bam_through_locals(c, nt_ref(nt, ub, "receiver"), &via_local);
     if (cap < 0 || nt_kind(nt, cap) != NK_CallNode || !nt_str(nt, cap, "name") || !sp_streq(nt_str(nt, cap, "name"), "method")) return 0;
     src = nt_ref(nt, cap, "receiver");
     if (src < 0) return 0;
-    from = bam_priv_value_cls(nt, src, infer_type(c, src));
+    TyKind st = infer_type(c, src);
+    from = bam_priv_value_cls(nt, src, st);
+    /* (a plain object's: Object's, where no class of the program's defines the name) */
+    if (!from && (st == TY_POLY || ty_is_object(st))) { from = "Object"; obj_src = 1; }
   }
   else if (un && sp_streq(un, "instance_method")) {
     cap = ub; src = nt_ref(nt, cap, "receiver");
@@ -9007,28 +9200,58 @@ static int bam_priv_rebind(Compiler *c, int id) {
   if (!from || cac != 1 || nt_kind(nt, cav[0]) != NK_SymbolNode || nt_ref(nt, cap, "block") >= 0) return 0;
   const char *sym = nt_str(nt, cav[0], "value");
   const BuiltinPrivMethod *pv = sym ? builtin_private_method(from, sym) : NULL;
-  if (!pv || sp_streq(pv->owner, "Kernel") || elab_reopen_answers(c, from, sym)) return 0;
-  const char *to = bam_priv_value_cls(nt, av[0], infer_type(c, av[0]));
-  if (!to || !sp_streq(to, from)) return 0;
+  if (!pv || elab_reopen_answers(c, from, sym) || an_user_defines_method(c, sym)) return 0;
+  int module_owner = sp_streq(pv->owner, "Kernel");
+  if (obj_src && !module_owner) return 0;
+  TyKind ot = infer_type(c, av[0]);
+  const char *to = bam_priv_value_cls(nt, av[0], ot);
+  if (!to && (ot == TY_POLY || ty_is_object(ot))) to = "Object";
+  if (!to) return 0;
+  const BuiltinPrivMethod *tv = builtin_private_method(to, sym);
+  int same = module_owner ? tv && sp_streq(tv->owner, pv->owner) : sp_streq(to, from);
+  /* (another class's value where the owner is a class: CRuby's TypeError, when the value's class is one
+     the compile knows) */
+  int mismatch = !module_owner && !same && !sp_streq(to, "Object");
+  if (!same && !mismatch) return 0;
   int base = nt->count;
   int ksym = nt_new_node(nt, "SymbolNode");
   nt_node_set_str(nt, ksym, "value", sym);
-  if (!subtree_has_side_effect(c, src)) {
+  int stmts[3], ns = 0;
+  /* (the receiver the capture read runs where it was written: here, unless a local holds the Method) */
+  if (!via_local && subtree_has_side_effect(c, src)) stmts[ns++] = src;
+  int m;
+  if (mismatch) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "bind argument must be an instance of %s", from);
+    stmts[ns++] = av[0];
+    int ra[2] = { ast_const_read(nt, "TypeError"), ast_str(nt, msg) };
+    stmts[ns++] = ast_call_args(nt, -1, "raise", ra, 2);
+    int st = ast_stmts(nt, stmts, ns);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", st);
+    comp_stamp_scope_from(c, base, id);
+    comp_grow_node_arrays(c);
+    return 1;
+  }
+  if (bcall) {
+    /* obj.method(:S).call(args) */
+    int cm = te_call(nt, av[0], "method", te_args1(nt, ksym), -1);
+    int an = nt_new_node(nt, "ArgumentsNode");
+    if (ac > 1) nt_node_set_arr(nt, an, "arguments", av + 1, ac - 1);
+    m = te_call(nt, cm, "call", ac > 1 ? an : -1, -1);
+  }
+  else m = te_call(nt, av[0], "method", te_args1(nt, ksym), -1);
+  if (ns == 0 && !bcall) {
     /* (the bind is the capture: a reader of the Method finds it where the value goes) */
-    int obj = av[0];
     nt_node_set_str(nt, id, "name", "method");
-    nt_node_set_ref(nt, id, "receiver", obj);
+    nt_node_set_ref(nt, id, "receiver", av[0]);
     nt_node_set_ref(nt, id, "arguments", te_args1(nt, ksym));
     comp_stamp_scope_from(c, base, id);
     comp_grow_node_arrays(c);
     return 1;
   }
-  int m = te_call(nt, av[0], "method", te_args1(nt, ksym), -1);
-  int stmts[2], ns = 0;
-  if (subtree_has_side_effect(c, src)) stmts[ns++] = src;
   stmts[ns++] = m;
-  int body = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, body, "body", stmts, ns);
+  int body = ast_stmts(nt, stmts, ns);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);
@@ -9038,6 +9261,8 @@ static int bam_priv_rebind(Compiler *c, int id) {
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
+    if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
+  for (int id = an_calls_named_first(c, "bind_call"); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = rebound;
@@ -9325,7 +9550,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *bclasses = NULL;   /* the builtin classes the receiver may be of */
     int reopen_def = 0;   /* the method is a def the program adds to the builtin (cplan_builtin_reopen_def) */
     int reopen_scope = -1;   /* ...that def's scope */
-    int priv_wrap = 0;       /* a builtin's private method (builtin_private_method), which no call reaches */
+    int priv_wrap = 0;       /* a builtin's private method (builtin_private_method), its call the body bam_priv_body builds */
+    const char *priv_owner = NULL, *priv_cls = NULL;
     /* an undefined name must reach codegen's immediate NameError, not become
        a wrapper whose body call aborts the build (#2752). A name the builtin
        tables lack is defined all the same where the program's reopening of
@@ -9356,16 +9582,20 @@ static int desugar_builtin_method_obj(Compiler *c) {
              builtin_comparable_owns(bcls, sym) ||
              builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym)));
       MethodLookup rml = { .def_class = -1 };
-      if (!main_sg && !bown && (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
+      /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
+      int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
+      if (!main_sg && !bown && !bpriv && (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
       /* Comparable's methods (between?, clamp) and Numeric's (abs2, quo,
          positive?) are the class's through the module or the superclass,
          which the class's own table leaves out */
       if (bcls && !bool_op && !bown) {
         int rd = rt == TY_BOOL ? -1 : cplan_builtin_reopen_def(c, id, bcls, sym, NULL);
         if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) rd = -1;
-        if (rd < 0) continue;
-        reopen_def = 1;
-        reopen_scope = rd;
+        if (rd < 0 && !bpriv) continue;
+        if (rd >= 0) {
+          reopen_def = 1;
+          reopen_scope = rd;
+        }
       }
       cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
       num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
@@ -9377,9 +9607,17 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* (a private one, `Array.instance_method(:initialize)`: the class or module the private method facts
          name, and its arity) */
       const char *pcls = bcls ? bcls : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? bam_exc_new_class(nt, recv) : NULL;
+      /* (an exception a local holds: its one write's class, else Exception's where no class of the
+         program's defines the name) */
+      if (!pcls && rt == TY_EXCEPTION && recv >= 0) {
+        pcls = bam_exc_new_class(nt, local_sole_write(c, recv));
+        if (!pcls && !an_user_defines_method(c, sym)) pcls = "Exception";
+      }
       const BuiltinPrivMethod *pv = pcls && !reopen_def && !builtin_method_known(pcls, sym) ? builtin_private_method(pcls, sym) : NULL;
       if (pv) {
         priv_wrap = 1;
+        priv_owner = pv->owner;
+        priv_cls = pcls;
         owner_name = pv->owner;
         sym_arity = pv->arity;
         have_arity = 1;
@@ -9529,17 +9767,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
     if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
     if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
-    /* (a builtin's private method, initialize and its kin, has no route a call takes: the call raises
-       NotImplementedError, as a Method of one a capture binds does, sp_bm_private_builtin_call) */
-    if (priv_wrap) {
-      int ra[2] = { te_const(nt, "NotImplementedError"),
-                    nt_new_str_like(nt, -1, "spinel: a call through a Method of a builtin's private method (initialize, "
-                                    "initialize_copy, initialize_dup, initialize_clone, respond_to_missing?) is not supported") };
-      int rargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, rargs, "arguments", ra, 2);
-      call = te_call(nt, -1, "raise", rargs, -1);
-    }
+    /* (a boxed receiver's too, where no class of the program's defines the name) */
+    if (!priv_wrap && poly_self && rt == TY_POLY && !binop && builtin_private_method("Object", sym) &&
+        !an_user_defines_method(c, sym)) priv_wrap = 1;
     int body = -1;
+    /* (a builtin's private method, initialize and its kin: what CRuby's does to the value it is bound to,
+       bam_priv_body) */
+    if (priv_wrap) body = bam_priv_body(nt, priv_owner, priv_cls, sym, poly_self, cargs);
     /* A Kernel function's name on a boxed receiver is Kernel's private method on every object whose class has none
        of its own: the body chooses by the receiver's class, `__bam_r[0].is_a?(Random) ? __bam_r[0].rand(*__bam_a)
        : rand(*__bam_a)` over the classes that answer it (bam_kfn_owners), Kernel's function alone where none does.

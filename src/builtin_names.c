@@ -5293,6 +5293,20 @@ const char *kernel_fn_counted_at(int i) {
 int kernel_private_method(const char *name) {
   return bn_has(name, BN_KERNEL_PRIVATE);
 }
+/* The names the program's aliases of Kernel functions give every object
+   (`alias say puts` at the top level): private methods too, for the
+   NoMethodError an explicit receiver gets */
+static char *kernel_fn_aliases[32];
+int kernel_fn_alias_name(const char *name);
+static int nkernel_fn_aliases;
+void kernel_fn_alias_add(const char *name) {
+  if (!name || kernel_fn_alias_name(name) || nkernel_fn_aliases >= 32) return;
+  kernel_fn_aliases[nkernel_fn_aliases++] = strdup(name);
+}
+int kernel_fn_alias_name(const char *name) {
+  for (int i = 0; name && i < nkernel_fn_aliases; i++) if (sp_streq(kernel_fn_aliases[i], name)) return 1;
+  return 0;
+}
 /* ...the i-th of them, NULL past the last */
 const char *kernel_private_method_at(int i) {
   static const char *const names[] = {

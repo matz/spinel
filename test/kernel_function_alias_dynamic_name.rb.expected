@@ -1,0 +1,14 @@
+dyn
+true
+false
+str
+true
+plain
+lit
+private method 'say' called for an instance of Integer
+private method 'say' called for an instance of Integer
+via1
+true
+nil
+in Holder
+true

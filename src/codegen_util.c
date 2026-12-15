@@ -5010,11 +5010,13 @@ int typed_array_lit_flag_free(Compiler *c, int node) {
    and an element read is typed as a number even where the receiver holds nil
    (a gap a computed index wrote past the end), so their stores take the
    flag-setting form and their boxes the _or_nil one, whatever the element. */
-/* An explicit receiver that does not define a Kernel private method gets
+/* An explicit receiver that does not define a Kernel private method (or
+   the program's alias of one every object has) gets
    "private method 'select' called for ...", not "undefined method". Answers
    the format's head, with the name and `for` in place. */
 const char *nomethod_head(const char *name) {
-  return kernel_private_method(name) ? "private method '%s' called for" : "undefined method '%s' for";
+  return kernel_private_method(name) || kernel_fn_alias_name(name) ? "private method '%s' called for"
+                                                                   : "undefined method '%s' for";
 }
 int enum_builtin_node(Compiler *c, int node) {
   Scope *s = node >= 0 ? comp_scope_of(c, node) : NULL;

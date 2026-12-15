@@ -1,4 +1,4 @@
 class Geo
-class Geo_Point
-meth base obj_Geo_Base -
-meth twin obj_Geo_Point obj_Geo_Point
+class Geo::Point
+meth base obj_Geo::Base -
+meth twin obj_Geo::Point obj_Geo::Point

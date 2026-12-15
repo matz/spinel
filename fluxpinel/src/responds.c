@@ -2,7 +2,8 @@
    the builtin classes of CRuby (tools/responds_gen.rb writes the table).
 
    A row gives the own public instance methods of a class, the own public
-   methods of its singleton class, its superclass and its ancestors. The
+   methods of its singleton class, its own private instance methods, its
+   superclass and its ancestors. The
    lists are sorted for strcmp. The answer is the answer of CRuby, also
    for a method that Fluxpinel lacks: a call of it then shows as a gap. */
 
@@ -16,6 +17,7 @@ typedef struct {
   const char *const *sing;          /* the own public singleton methods */
   const char *const *feat_inst;     /* the instance methods a feature of the runtime adds */
   const char *const *feat_sing;     /* the singleton methods a feature adds */
+  const char *const *priv;          /* the own private instance methods */
   const char *const *anc;           /* the ancestors after the class */
 } FxRespondRow;
 
@@ -53,6 +55,33 @@ static int fx_rs_in(const char *const *list, const char *mn) {
     else lo = mid + 1;
   }
   return 0;
+}
+
+/* Whether the builtin class cls has the public instance method mn of its
+   own, not of an ancestor. */
+static int fx_rs_class_own(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && fx_rs_has(row->inst, row->feat_inst, mn);
+}
+
+/* Whether an instance of the builtin class or module cls has the private
+   method mn: of cls, or of an ancestor (Random#marshal_dump, and sqrt
+   for a class that includes Math). */
+static int fx_rs_private(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row) return 0;
+  if (fx_rs_in(row->priv, mn)) return 1;
+  for (int i = 0; row->anc[i]; i++) {
+    const FxRespondRow *a = fx_rs_row(row->anc[i]);
+    if (a && fx_rs_in(a->priv, mn)) return 1;
+  }
+  return 0;
+}
+
+/* The own private instance methods of cls, as Symbols into a. */
+static void fx_rs_private_names(sp_PolyArray *a, const char *cls) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  for (int i = 0; row && row->priv[i]; i++) fx_names_push(a, sp_sym_intern(row->priv[i]));
 }
 
 /* Whether an instance of the builtin class cls has the public method mn:
@@ -139,7 +168,7 @@ static const FxClass *fx_rs_builtin_of(const FxClass *c) {
    of CRuby, for method_defined?: of k itself when k is builtin and not
    inherit, else of the builtin modules that k includes and of its nearest
    builtin class. -1 when the table cannot tell (k has no row). */
-static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
+static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   /* a builtin class of the runtime has a negative id; a class of the
      kernel (0 and up) or of the walker (FX_CLS_BASE and up) has methods of
      its own, which the caller looks up first, and a builtin superclass */
@@ -149,10 +178,8 @@ static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit
     return inherit ? fx_rs_instance(k->name, mn) : fx_rs_has(row->inst, row->feat_inst, mn);
   }
   if (!inherit) return 0;
-  const FxClass *anc[128];
-  int n = fx_ancestors(k, anc, 128);
-  for (int i = 0; i < n; i++)
-    if (anc[i]->cls_id < FX_CLS_BASE && anc[i]->is_module && fx_rs_instance(anc[i]->name, mn)) return 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(k);
   if (!b) return 0;
   return fx_rs_row(b->name) ? fx_rs_instance(b->name, mn) : -1;
@@ -160,7 +187,7 @@ static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit
 
 /* Whether r has the public method mn as a builtin method of CRuby. A
    method of the program is not here: fx_respond_to looks it up first. */
-static FX_ANC_FN int fx_rs_responds(sp_RbVal r, const char *mn) {
+static int fx_rs_responds(sp_RbVal r, const char *mn) {
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (!k) return 0;
@@ -173,10 +200,8 @@ static FX_ANC_FN int fx_rs_responds(sp_RbVal r, const char *mn) {
   /* a value of a class of the program (an object, or an exception): the
      builtin modules that its class includes, then the nearest builtin
      superclass */
-  const FxClass *anc[128];
-  int n = fx_ancestors(fx_class_of(r), anc, 128);
-  for (int i = 0; i < n; i++)
-    if (anc[i]->cls_id < FX_CLS_BASE && anc[i]->is_module && fx_rs_instance(anc[i]->name, mn)) return 1;
+  for (const FxEntry *e = fx_anc_first(fx_class_of(r)); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(fx_class_of(r));
   return b && fx_rs_instance(b->name, mn);
 }
@@ -196,7 +221,7 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
   const FxClass *b;
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
-    if (!k || k->nextends) return 0;
+    if (!k || (k->meta && k->meta->chain->next)) return 0;
     b = k->is_module && k->cls_id >= FX_CLS_BASE ? NULL : fx_rs_builtin_of(k);
   } else if (fx_is_fx_object(r)) {
     b = fx_rs_builtin_of(fx_class_of(r));
@@ -213,6 +238,9 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
    or of a value whose class has no row (the table cannot tell). A miss of
    such a method is a gap of Fluxpinel, not NoMethodError. */
 static int fx_rs_known(sp_RbVal r, const char *mn) {
-  if (fx_feature_loaded || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
+  /* an object of a class of the program: a required feature gives it no
+     method that the lookup of the program does not find */
+  int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
+  if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
   return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
 }

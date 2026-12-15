@@ -35,6 +35,8 @@ typedef struct IcCall {
   const char *target;  /* a syntax row's conversion: the builtin class whose values
                           it leaves as they are, receiving no call
                           (implied_calls.yml `conversions`); NULL for none */
+  unsigned char side;  /* a planned syntax row's NTS_ sides (call_node_implied_names):
+                          an instance, a class object or both receive the call */
 } IcCall;
 
 /* What node `id` makes CRuby call without naming it: its kind's rows, and for a
@@ -55,8 +57,11 @@ int ic_node_calls_name(Compiler *c, int id, const char *name, int class_side);
 
 /* The node whose implied call an operand receives: the call, super, yield or
    when that node `op` is an argument, the receiver or a condition of,
-   through the argument list, parentheses, a keyword hash and its pairs; op
-   itself where it is none of these. The node a reader of the operand's conversion
+   through the argument list, parentheses, a keyword hash and its pairs, the
+   interpolation `#{op}` it is the value of, or the `in` clause or pattern it
+   is a pattern of (a hash pattern's through its pairs, a guarded clause's
+   through the guard, nt_unguarded_pattern); op itself where it
+   is none of these. The node a reader of the operand's conversion
    asks the plan at (cplan_implied_target), and the node the method table
    check tests a read under the operand against. */
 int ic_operand_host(Compiler *c, int op);

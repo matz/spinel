@@ -1,8 +1,9 @@
 class NoEql < String
   def eql?(o) = false
 end
+$n = 0
 class YesEql < String
-  def eql?(o) = true
+  def eql?(o) = ($n += 1; true)
   def hash = 1
 end
 class Plain < String; end
@@ -11,8 +12,12 @@ p [NoEql.new("a")].eql?([NoEql.new("a")])
 p [YesEql.new("a")].eql?([YesEql.new("b")])
 p [NoEql.new("a"), NoEql.new("a")].uniq.size
 p({ NoEql.new("k") => 1 }[NoEql.new("k")])
-p [YesEql.new("a"), YesEql.new("b")].uniq.size
-p({ YesEql.new("a") => 1 }[YesEql.new("b")])
+$n = 0
+p [YesEql.new("a"), YesEql.new("a")].uniq.size
+p $n
+$n = 0
+p({ YesEql.new("a") => 1 }[YesEql.new("a")])
+p $n
 p({ YesEql.new("a") => 1 }.key?(YesEql.new("a")))
 p NoEql.new("a").eql?(NoEql.new("a")), YesEql.new("a").eql?(YesEql.new("b"))
 p [Plain.new("a"), Plain.new("a")].uniq.size

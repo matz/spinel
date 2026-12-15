@@ -1,0 +1,23 @@
+arr [2, 3]
+hash {j: 2} Hash
+arr [2, 3] Array
+hash {j: 2} Hash
+6
+9
+find [5, 6]
+hash {z: 9} Hash
+arr [7, 8]
+cap {q: 1} Hash
+narr [2, 3]
+nhash {x: 1} Hash
+{j: 2}
+{j: 2}
+Hash
+[2]
+{j: 2}
+Hash
+[2]
+[5, 6]
+[:z]
+8
+:none

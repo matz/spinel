@@ -34,6 +34,7 @@ src/analyze_scope.c:specialize_inherited_cls_new
 src/analyze_scope.c:include_module_methods
 src/analyze_scope.c:extend_class_with
 src/analyze.c:make_yield_proc_forms
+src/analyze.c:noarg_link_singleton_defs
 src/analyze_elab.c:lr_sg_makers
 src/analyze_rbs.c:inline_replacing_def
 src/analyze_rbs.c:check_seed_contradictions

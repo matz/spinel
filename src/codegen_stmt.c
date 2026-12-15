@@ -1753,12 +1753,27 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   }
   emit_strbuf_value(c, v, b);
 }
+/* Every text strbuf_text_is_box_nil answers yes for ends, past its trailing
+   blanks and closing parentheses, in `sp_box_nil(` (the call's own `)`
+   stripped with them) or in `sp_box_nil(); }`: the arms of a conditional
+   end where the whole text does, and a stripped layer of parentheses only
+   adds `)` and blanks. A text that does not end so is answered at once,
+   without the walks below: a chain of N `<<` nests its receiver's text once
+   per level, and walking it again at every level was quadratic in N. */
+static int strbuf_box_nil_tail(const char *s) {
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n' || s[n - 1] == ')')) n--;
+  static const char call[] = "sp_box_nil(", stmt[] = "sp_box_nil(); }";
+  return (n >= sizeof call - 1 && memcmp(s + n - (sizeof call - 1), call, sizeof call - 1) == 0) ||
+         (n >= sizeof stmt - 1 && memcmp(s + n - (sizeof stmt - 1), stmt, sizeof stmt - 1) == 0);
+}
 /* True when emitted C expression text s produces sp_box_nil() as its own
    value (a bare sp_box_nil(), a GCC statement expression ending in
    `sp_box_nil(); })`, or a parenthesized comma expression ending in
    `, sp_box_nil()` at depth 0), and false for a C call whose last argument
    happens to be sp_box_nil() (e.g. `sp_StringIO_read(io, sp_box_nil())`). */
 static int strbuf_text_is_box_nil(const char *s) {
+  if (!strbuf_box_nil_tail(s)) return 0;
   while (*s == ' ' || *s == '\t' || *s == '\n') s++;
   size_t n = strlen(s);
   while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;

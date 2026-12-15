@@ -2078,12 +2078,47 @@ static int stmt_expr_gotos_local(const char *start, const char *end) {
   return 1;
 }
 
+/* Long statement expressions whose walk (stmt_expr_diverges) found no
+   diverging statement, kept with whether they hold a `goto`: a chain of N
+   `<<` (`t = (s << "a" << "b" ...)`) nests each level's text in the next
+   one's first statement, and walking that text again at every level was
+   quadratic in N. A walk that meets the same bytes again takes the answer
+   and steps over them; the bytes are compared, never assumed. */
+#define SE_SEEN_N 8
+#define SE_SEEN_MIN 256
+static struct { char *text; size_t len; int has_goto; } se_seen[SE_SEEN_N];
+static int se_seen_next;
+/* the length of the kept `({ .. })` that p starts with, or 0 */
+static size_t se_seen_at(const char *p, int *has_goto) {
+  if (p[0] != '(' || p[1] != '{') return 0;
+  for (int i = 0; i < SE_SEEN_N; i++)
+    if (se_seen[i].text && strncmp(p, se_seen[i].text, se_seen[i].len) == 0) {
+      *has_goto = se_seen[i].has_goto;
+      return se_seen[i].len;
+    }
+  return 0;
+}
+static void se_seen_put(const char *p, size_t len, int has_goto) {
+  if (len < SE_SEEN_MIN) return;
+  int has;
+  if (se_seen_at(p, &has) == len) return;
+  free(se_seen[se_seen_next].text);
+  se_seen[se_seen_next].text = sp_xmalloc(len + 1);
+  memcpy(se_seen[se_seen_next].text, p, len);
+  se_seen[se_seen_next].text[len] = '\0';
+  se_seen[se_seen_next].len = len;
+  se_seen[se_seen_next].has_goto = has_goto;
+  se_seen_next = (se_seen_next + 1) % SE_SEEN_N;
+}
+
 /* Does a statement expression or block (from p past its `{`) unconditionally
    diverge? Any top-level diverging statement diverges unless an earlier
    statement contains a `goto` (at any nesting depth) whose target label is
    not already defined before it (so the jump could bypass the diverging
-   statement, as emit_super_inline's early-return exit label does). */
-static int stmt_expr_diverges(const char *p) {
+   statement, as emit_super_inline's early-return exit label does).
+   keep: the expression is the whole of a text that starts `({` (p two
+   past that), kept (se_seen_put) when nothing in it diverges. */
+static int stmt_expr_diverges(const char *p, int keep) {
   const char *start = p;
   int has_goto = 0;
   for (;;) {
@@ -2104,6 +2139,15 @@ static int stmt_expr_diverges(const char *p) {
        where the call is the unresolved gate's raise, emit_boxed_blank_slate_guard) */
     int d = 0, compound = 0;
     for (; *p && (*p != ';' || d > 0); p++) {
+      size_t seen;
+      int seen_goto;
+      /* a kept statement expression: balanced, nothing in it ends the
+         statement, and it holds a `goto` or not */
+      if (*p == '(' && (seen = se_seen_at(p, &seen_goto)) > 0) {
+        if (seen_goto) has_goto = 1;
+        p += seen - 1;
+        continue;
+      }
       if (*p == '"' || *p == '\'') {
         char q = *p++;
         while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
@@ -2124,6 +2168,7 @@ static int stmt_expr_diverges(const char *p) {
     if (*p != ';') break;
     p++;
   }
+  if (keep && p[0] == '}' && p[1] == ')') se_seen_put(start - 2, (size_t)(p + 2 - (start - 2)), has_goto);
   return 0;
 }
 
@@ -2136,11 +2181,14 @@ static int stmt_expr_diverges(const char *p) {
    of another (`a.b && a.b.c`). */
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b);
 int text_diverges(const char *txt) {
+  /* a statement expression a walk has kept (se_seen_put): it found nothing */
+  int seen_goto;
+  if (se_seen_at(txt, &seen_goto)) return 0;
   const char *p = past_open_parens(txt);
   /* a statement expression whose first or last statement raises: `({ sp_raise_..` */
   for (int k = 0; k < 8; k++) {
     if (strncmp(p, "void)", 5) == 0) { p = past_open_parens(p + 5); continue; }
-    if (*p == '{') return stmt_expr_diverges(p + 1);
+    if (*p == '{') return stmt_expr_diverges(p + 1, p == txt + 1);
     break;
   }
   return strncmp(p, "sp_raise_", 9) == 0 || strncmp(p, "sp_raise(", 9) == 0 ||   /* Kernel#raise with a message */

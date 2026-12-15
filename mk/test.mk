@@ -82,7 +82,8 @@ else ifeq ($(SPINEL_INT_OVERFLOW),wrap)
 # `1 + deep(n + 1)` is a checked add in raise mode, which keeps the
 # recursion a call, and a plain add here, which lets clang turn it into a
 # loop that never overflows the stack and runs until the test's timeout.
-TESTS := $(filter-out $(RAISE_MODE_PINS) test/promote_%.rb test/stack_overflow_unhandled.rb test/stack_overflow_rescued.rb test/thread_stack_overflow_unhandled.rb test/thread_stack_overflow_rescued.rb,$(TESTS))
+WRAP_MODE_PINS := test/stack_overflow_unhandled.rb test/stack_overflow_rescued.rb test/thread_stack_overflow_unhandled.rb test/thread_stack_overflow_rescued.rb
+TESTS := $(filter-out $(RAISE_MODE_PINS) test/promote_%.rb $(WRAP_MODE_PINS),$(TESTS))
 SP_OV_FLAG := --int-overflow=wrap
 SP_OV_DEFINE := -DSP_INT_OVERFLOW_MODE_WRAP
 else
@@ -156,6 +157,7 @@ endif
 # make printed "/bin/sh: Argument list too long" and the pick answered
 # nothing. Every CI lane then ran only the packages' tests and still passed.
 # macOS has no such per-argument limit, so a local run never showed it.
+TESTS_UNSHARDED := $(TESTS)
 ifneq ($(TEST_SHARD),)
 SHARD_K := $(word 1,$(subst /, ,$(TEST_SHARD)))
 SHARD_N := $(word 2,$(subst /, ,$(TEST_SHARD)))
@@ -224,11 +226,67 @@ endif
 ifneq ($(TEST_SKIP),)
 PKG_TESTS := $(filter-out $(TEST_SKIP),$(PKG_TESTS))
 endif
+PKG_TESTS_UNSHARDED := $(PKG_TESTS)
 ifneq ($(TEST_SHARD),)
 ifeq ($(TEST_ALWAYS),)
 PKG_TESTS := $(call shard_pick,$(PKG_TESTS))
 endif
 endif
+
+# ---- test-list ----
+# `make test-list` prints each test this run leaves out, with why, one a
+# line: reason, test, and where the reason is written, tab-separated. The
+# run is the one SPINEL_INT_OVERFLOW (raise when unset), SPINEL_INT_BITS and
+# this host and build pick, so `make test-list SPINEL_INT_OVERFLOW=promote`
+# answers for the promote lane. `make test-list LIST=run` prints the tests
+# that run instead. The reasons:
+#   pin     the test pins an answer another mode gives by design
+#   gap     the mode answers it wrongly today; the line goes with the fix
+#   int64   `# spinel: int64`: not run where the Integer is 32 bits
+#   marker  another `# spinel:` marker this host or build does not meet
+#   host    this host or build cannot give the test its subject
+# A test with two reasons is listed under the first of them. The packages
+# whose tests run on demand (PKG_ONDEMAND) are in neither list. The target
+# reads the lists above and decides nothing: TESTS is what runs.
+TL_MODE := $(if $(filter promote wrap,$(SPINEL_INT_OVERFLOW)),$(SPINEL_INT_OVERFLOW),raise)
+TL_SKIP_FILE := test/int-overflow/$(TL_MODE)-skip.txt
+# A skip file's lines are gaps after a comment that begins "Gaps" and by
+# design after one that begins "By design".
+TL_SKIP_GAPS = $(if $(INT_OV_SKIP),$(shell awk '/^\# *Gaps/ { g = 1 } /^\# *By design/ { g = 0 } !/^\#/ && NF && g' $(TL_SKIP_FILE)))
+TL_CATS := pins gaps skipgap skippin wrappins promoteonly int64 rbsparser linux ipv6
+TL_SET_pins = $(if $(filter-out raise,$(TL_MODE)),$(RAISE_MODE_PINS))
+TL_WHY_pins := pin	RAISE_MODE_PINS (mk/test.mk)
+TL_SET_gaps = $(if $(filter promote,$(TL_MODE)),$(PROMOTE_GAPS))
+TL_WHY_gaps := gap	PROMOTE_GAPS (mk/test.mk)
+TL_SET_skipgap = $(TL_SKIP_GAPS)
+TL_WHY_skipgap := gap	$(TL_SKIP_FILE)
+TL_SET_skippin = $(filter-out $(TL_SKIP_GAPS),$(INT_OV_SKIP))
+TL_WHY_skippin := pin	$(TL_SKIP_FILE)
+TL_SET_wrappins = $(if $(filter wrap,$(TL_MODE)),$(WRAP_MODE_PINS))
+TL_WHY_wrappins := pin	WRAP_MODE_PINS (mk/test.mk)
+TL_SET_promoteonly = $(if $(filter promote,$(TL_MODE)),,test/promote_%.rb)
+TL_WHY_promoteonly := pin	promote_*.rb runs under promote only
+TL_SET_int64 = $(if $(filter 32,$(SPINEL_INT_BITS)),$(call rb_grep,-l '^\# spinel: int64',test) $(call rb_grep,-l '^\# spinel: int64',packages/*/test))
+TL_WHY_int64 := int64	\# spinel: int64
+TL_SET_rbsparser = $(if $(wildcard $(RBS_INC)/rbs/parser.h),,$(call rb_grep,-l '^\# spinel: needs-rbs-parser',test))
+TL_WHY_rbsparser := marker	\# spinel: needs-rbs-parser
+TL_SET_linux = $(if $(filter Linux,$(shell uname -s)),,$(call rb_grep,-l '^\# spinel: linux',test) $(call rb_grep,-l '^\# spinel: linux',packages/*/test))
+TL_WHY_linux := marker	\# spinel: linux
+TL_SET_ipv6 = $(IPV6_SKIPPED)
+TL_WHY_ipv6 := marker	\# spinel: ipv6
+TL_WHY_ := host	this host or build (mk/test.mk)
+TL_OUT = $(sort $(filter-out $(TESTS_UNSHARDED),$(wildcard test/*.rb)) \
+                $(filter-out $(PKG_ONDEMAND_TESTS) $(PKG_TESTS_UNSHARDED),$(wildcard packages/*/test/*.rb)))
+tl_cat = $(firstword $(foreach c,$(TL_CATS),$(if $(filter $(TL_SET_$(c)),$(1)),$(c))))
+tl_line = $(word 1,$(TL_WHY_$(2)))	$(1)	$(wordlist 2,99,$(TL_WHY_$(2)))
+.PHONY: test-list
+test-list:
+ifeq ($(LIST),run)
+	@: $(foreach t,$(TESTS) $(PKG_TESTS),$(info $(t)))
+else
+	@: $(foreach t,$(TL_OUT),$(info $(call tl_line,$(t),$(call tl_cat,$(t)))))
+endif
+
 pkg_of = $(word 2,$(subst /, ,$(1)))
 PKG_TEST_TARGETS := $(foreach t,$(PKG_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)
 PKG_ONDEMAND_TARGETS := $(foreach t,$(PKG_ONDEMAND_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)

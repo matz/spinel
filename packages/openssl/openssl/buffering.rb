@@ -87,10 +87,11 @@ module OpenSSL
     # Returns as soon as ANY bytes are available: what is buffered if there is
     # anything, otherwise one sysread.
     # With `buf`, CRuby's second argument, the bytes replace its contents
-    # and `buf` itself is the answer.
+    # and `buf` itself is the answer; at EOF the answer is nil, as it is
+    # without one, and `buf` stays as it was.
     def readpartial(maxlen, buf = nil)
       got = readpartial_bytes(maxlen)
-      return got if buf.nil?
+      return got if buf.nil? || got.nil?
       buf.replace(got)
       buf
     end

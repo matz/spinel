@@ -12745,10 +12745,10 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           /* a later argument that runs code can change the list the splat
              handed over (`*keys, (keys[0] = 2)`): the arms read the elements
              the splat had when it ran */
-          int later_runs = 0;
-          for (int z = a + 1; z < argc && !later_runs; z++) later_runs = subtree_has_side_effect(c, argv[z]);
-          buf_printf(b, "sp_PolyArray *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", atmp[a], later_runs ? "sp_PolyArray_dup(" : "",
-                     sval.p ? sval.p : "NULL", later_runs ? ")" : "", atmp[a]);
+          int splat_later = block_pass;
+          for (int z = a + 1; z < argc && !splat_later; z++) splat_later = subtree_has_side_effect(c, argv[z]);
+          buf_printf(b, "sp_PolyArray *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", atmp[a], splat_later ? "sp_PolyArray_dup(" : "",
+                     sval.p ? sval.p : "NULL", splat_later ? ")" : "", atmp[a]);
           free(sval.p);
           ran |= subtree_has_side_effect(c, argv[a]);
           continue;

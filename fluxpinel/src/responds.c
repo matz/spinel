@@ -238,6 +238,9 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
    or of a value whose class has no row (the table cannot tell). A miss of
    such a method is a gap of Fluxpinel, not NoMethodError. */
 static int fx_rs_known(sp_RbVal r, const char *mn) {
-  if (fx_feature_loaded || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
+  /* an object of a class of the program: a required feature gives it no
+     method that the lookup of the program does not find */
+  int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
+  if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
   return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
 }

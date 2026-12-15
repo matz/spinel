@@ -127,14 +127,17 @@ nodes:
 
   # ---- iteration and comparison ----
   ForNode:                 {calls: [{name: each, operand: collection, side: inst, planned: true}]}
-  WhenNode:                {calls: [{name: "===", operand: conditions.*, side: both, planned: true, args: 1}]}
+  WhenNode:                {calls: [{name: "===", operand: conditions.*, side: both, planned: true, args: 1},
+                                    {name: "==", operand: conditions.*, side: inst, planned: true, args: 1}]}
   RescueNode:              {calls: [{name: "===", operand: exceptions.*, side: class}]}
   RangeNode:               {calls: [{name: "<=>", operand: left, side: inst, when: nonliteral, planned: true},
                                     {name: "<=>", operand: right, side: inst, when: nonliteral, planned: true}]}
   CaseMatchNode:           {calls: [{name: inspect, operand: predicate, side: inst, when: no_else}]}
   MatchRequiredNode:       {calls: [{name: inspect, operand: value, side: inst},
-                                    {name: "===", operand: pattern, side: both, planned: true, args: 1}]}
-  MatchPredicateNode:      {calls: [{name: "===", operand: pattern, side: both, planned: true, args: 1}]}
+                                    {name: "===", operand: pattern, side: both, planned: true, args: 1},
+                                    {name: "==", operand: pattern, side: inst, planned: true, args: 1}]}
+  MatchPredicateNode:      {calls: [{name: "===", operand: pattern, side: both, planned: true, args: 1},
+                                    {name: "==", operand: pattern, side: inst, planned: true, args: 1}]}
   # `defined?(a.b.c)` asks each receiver of the chain whether it answers the
   # next name (a.rtm(b), then b.rtm(c); the inner calls are made, with
   # method_missing, on the way); `defined?(zz)` asks self. The arguments of the
@@ -144,23 +147,38 @@ nodes:
 
   # ---- patterns: the matched value is asked to deconstruct itself, a value
   # pattern is compared with ===, and a constant is checked with its === ----
-  InNode:                  {calls: [{name: "===", operand: pattern, side: both, planned: true, args: 1}]}
+  # (beside each object's ===, the == Kernel#=== runs where its class has
+  # none, rb_equal: cplan_case_eqq_target asks the plan for either)
+  InNode:                  {calls: [{name: "===", operand: pattern, side: both, planned: true, args: 1},
+                                    {name: "==", operand: pattern, side: inst, planned: true, args: 1}]}
   AlternationPatternNode:  {calls: [{name: "===", operand: left, side: both, planned: true, args: 1},
-                                    {name: "===", operand: right, side: both, planned: true, args: 1}]}
-  CapturePatternNode:      {calls: [{name: "===", operand: value, side: both, planned: true, args: 1}]}
+                                    {name: "==", operand: left, side: inst, planned: true, args: 1},
+                                    {name: "===", operand: right, side: both, planned: true, args: 1},
+                                    {name: "==", operand: right, side: inst, planned: true, args: 1}]}
+  CapturePatternNode:      {calls: [{name: "===", operand: value, side: both, planned: true, args: 1},
+                                    {name: "==", operand: value, side: inst, planned: true, args: 1}]}
   ArrayPatternNode:        {calls: [{name: deconstruct, operand: matched, side: inst, planned: true, args: 0},
                                     {name: "===", operand: constant, side: both, planned: true, args: 1},
+                                    {name: "==", operand: constant, side: inst, planned: true, args: 1},
                                     {name: "===", operand: requireds.*, side: both, planned: true, args: 1},
-                                    {name: "===", operand: posts.*, side: both, planned: true, args: 1}]}
+                                    {name: "==", operand: requireds.*, side: inst, planned: true, args: 1},
+                                    {name: "===", operand: posts.*, side: both, planned: true, args: 1},
+                                    {name: "==", operand: posts.*, side: inst, planned: true, args: 1}]}
   FindPatternNode:         {calls: [{name: deconstruct, operand: matched, side: inst, planned: true, args: 0},
                                     {name: "===", operand: constant, side: both, planned: true, args: 1},
-                                    {name: "===", operand: requireds.*, side: both, planned: true, args: 1}]}
+                                    {name: "==", operand: constant, side: inst, planned: true, args: 1},
+                                    {name: "===", operand: requireds.*, side: both, planned: true, args: 1},
+                                    {name: "==", operand: requireds.*, side: inst, planned: true, args: 1}]}
   # a pinned value is compared as a value pattern is, `value === subject`
-  PinnedVariableNode:      {calls: [{name: "===", operand: expression, side: both, planned: true, args: 1}]}
-  PinnedExpressionNode:    {calls: [{name: "===", operand: expression, side: both, planned: true, args: 1}]}
+  PinnedVariableNode:      {calls: [{name: "===", operand: expression, side: both, planned: true, args: 1},
+                                    {name: "==", operand: expression, side: inst, planned: true, args: 1}]}
+  PinnedExpressionNode:    {calls: [{name: "===", operand: expression, side: both, planned: true, args: 1},
+                                    {name: "==", operand: expression, side: inst, planned: true, args: 1}]}
   HashPatternNode:         {calls: [{name: deconstruct_keys, operand: matched, side: inst, planned: true, args: 1},
                                     {name: "===", operand: constant, side: both, planned: true, args: 1},
-                                    {name: "===", operand: elements.*.value, side: both, planned: true, args: 1}]}
+                                    {name: "==", operand: constant, side: inst, planned: true, args: 1},
+                                    {name: "===", operand: elements.*.value, side: both, planned: true, args: 1},
+                                    {name: "==", operand: elements.*.value, side: inst, planned: true, args: 1}]}
 
   # ---- assignments that read or write through a method ----
   CallTargetNode:          {calls: [{name_field: name, operand: receiver, side: inst}]}

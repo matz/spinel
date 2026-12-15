@@ -220,3 +220,16 @@ def nq(x) = [(case [x]; in [Nq] then true; else false; end), (case {a: x}; in {a
              (case x; in String | Nq then true; else false; end), (x in Nq)]
 p nq(nil), nq(1)
 
+
+# with no === of its own, a `when` value or a pin runs the == live there
+class EqLater
+  def ==(x) = true
+end
+el = EqLater.new
+p(case 1; when el then :hit; else :miss; end)
+p(case 1; in ^el then :hit; else :miss; end)
+class EqLater
+  def ==(x) = false
+end
+p(case 1; when el then :hit; else :miss; end)
+p(case 1; in ^el then :hit; else :miss; end)

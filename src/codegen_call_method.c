@@ -885,6 +885,36 @@ static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what,
     emit_priv_value(c, ov, method_desc_class_name(c, k), sym, what, b);
     buf_puts(b, " : ");
   }
+  /* (any other value by the builtin class it is, or is under, with a row of its own, a subclass ahead of its
+     superclass: a Regexp, an exception, an IO ...; #inspect names the value's class, read at run time) */
+  static const char *const by_kind[] = { "NoMethodError", "NoMatchingPatternKeyError", "FrozenError", "KeyError",
+    "UncaughtThrowError", "Interrupt", "NameError", "SignalException", "SyntaxError", "SystemCallError", "SystemExit",
+    "Exception", "File", "IO", "Dir", "Regexp", "Struct", "Data", "Set", "MatchData", "Enumerator", "Thread::Mutex",
+    "Thread", "Random", "Class", "Module", NULL };
+  for (int q = 0; by_kind[q]; q++) {
+    const char *k = by_kind[q];
+    if (cplan_builtin_reopen_def(c, site, k, sym, NULL) != -1) continue;
+    const BuiltinPrivMethod *pv = builtin_private_method(k, sym);
+    if (!pv) continue;
+    buf_printf(b, "sp_poly_is_a_named(_t%d, \"%s\", 0) ? ", tbr, k);
+    if (what != PRA_DESC) emit_priv_value(c, pv, k, sym, what, b);
+    else {
+      char *same = private_builtin_desc(pv->owner, pv, sym, 0), *other = private_builtin_desc("\x01", pv, sym, 0);
+      Buf t = {0};
+      for (const char *p = other; *p; p++) {
+        if (*p == '\x01') buf_puts(&t, "%s");
+        else if (*p == '%') buf_puts(&t, "%%");
+        else { char ch[2] = { *p, 0 }; buf_puts(&t, ch); }
+      }
+      buf_printf(b, "(strcmp(sp_poly_class_name(_t%d), \"%s\") == 0 ? ", tbr, pv->owner);
+      emit_str_literal(b, same);
+      buf_puts(b, " : sp_sprintf(");
+      emit_str_literal(b, t.p ? t.p : "");
+      buf_printf(b, ", sp_poly_class_name(_t%d)))", tbr);
+      free(t.p); free(same); free(other);
+    }
+    buf_puts(b, " : ");
+  }
   return 1;
 }
 /* The rendering (#inspect) of a boxed receiver's wrapper mi (bam_poly_wrapper)
@@ -4065,6 +4095,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           buf_puts(b, ")), 0)");
         bam_raise_done:;
         }
+        /* (a private builtin's: one whose call raises NotImplementedError, sp_bm_private_builtin_call) */
+        else if (priv) buf_puts(b, "(sp_int)(uintptr_t)&sp_bm_private_builtin_call");
         else buf_puts(b, "(sp_int)0");  /* builtin/Kernel method: no callable address */
       }
     }
@@ -4149,6 +4181,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         snprintf(_bth, sizeof _bth, "_bmt_%sArray_%s", bk, bop);
         _th = _bth; _tmin = 0; _tmax = -1;
       }
+      /* (a private builtin's: its call raises, whatever the count, sp_bm_private_builtin_thunk) */
+      if (mi < 0 && priv) { _th = "sp_bm_private_builtin_thunk"; _tmin = 0; _tmax = -1; }
       emit_bm_abi_args(b, _rbb, mi_legacy, mi >= 0 ? mi_sig : bop_sig,
                        mi >= 0 ? mi_fixed : bop_argc, mi >= 0 ? mi_rest : bop_rest,
                        mi >= 0 ? (mi_legacy ? mi_ret : mi_pret) : bop_ret, mi_poly, mi_pfixed, _th, _tmin, _tmax); }

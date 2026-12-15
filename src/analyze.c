@@ -8966,13 +8966,85 @@ static const char *bam_exc_new_class(const NodeTable *nt, int recv) {
   return kn && is_builtin_exception_name(kn) ? kn : NULL;
 }
 
-static int desugar_builtin_method_obj(Compiler *c) {
+/* The builtin class whose private methods a value of type t has (builtin_private_method), NULL for none */
+static const char *bam_priv_value_cls(const NodeTable *nt, int node, TyKind t) {
+  /* (an empty literal has no type until a use gives it one) */
+  if (t == TY_UNKNOWN && nt_kind(nt, node) == NK_ArrayNode) return "Array";
+  if (t == TY_UNKNOWN && nt_kind(nt, node) == NK_HashNode) return "Hash";
+  return t == TY_STRING ? "String" : t == TY_INT ? "Integer" : t == TY_FLOAT ? "Float" : t == TY_SYMBOL ? "Symbol"
+       : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : t == TY_RANGE ? "Range" : t == TY_TIME ? "Time"
+       : t == TY_REGEX ? "Regexp" : t == TY_EXCEPTION ? bam_exc_new_class(nt, node) : NULL;
+}
+/* `v.method(:initialize).unbind.bind(obj)` and `K.instance_method(:initialize).bind(obj)`, a private builtin
+   method (builtin_private_method) whose owner is a class, with obj a value of the class the Method was taken
+   from: the Method bound is the one obj's own capture makes, `(v; obj.method(:initialize))`, as CRuby's bind
+   checks obj against the owner and keeps the class. Any other bind is left as it was. */
+static int bam_priv_rebind(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  int ub = nt_ref(nt, id, "receiver");
+  if (ac != 1 || ub < 0 || nt_ref(nt, id, "block") >= 0 || nt_kind(nt, ub) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
+  const char *un = nt_str(nt, ub, "name");
+  int cap = -1, src = -1;
+  const char *from = NULL;
+  int uac = 0; nt_call_args(nt, ub, &uac);
+  if (un && sp_streq(un, "unbind") && uac == 0 && nt_ref(nt, ub, "block") < 0) {
+    cap = nt_ref(nt, ub, "receiver");
+    if (cap < 0 || nt_kind(nt, cap) != NK_CallNode || !nt_str(nt, cap, "name") || !sp_streq(nt_str(nt, cap, "name"), "method")) return 0;
+    src = nt_ref(nt, cap, "receiver");
+    if (src < 0) return 0;
+    from = bam_priv_value_cls(nt, src, infer_type(c, src));
+  }
+  else if (un && sp_streq(un, "instance_method")) {
+    cap = ub; src = nt_ref(nt, cap, "receiver");
+    if (src < 0 || (nt_kind(nt, src) != NK_ConstantReadNode && nt_kind(nt, src) != NK_ConstantPathNode)) return 0;
+    int kc = const_node_class_index(c, src);
+    if (kc >= 0 && !c->classes[kc].is_builtin_const) return 0;   /* (a class of the program's: its own capture) */
+    from = nt_str(nt, src, "name");
+  }
+  else return 0;
+  int cac = 0; const int *cav = nt_call_args(nt, cap, &cac);
+  if (!from || cac != 1 || nt_kind(nt, cav[0]) != NK_SymbolNode || nt_ref(nt, cap, "block") >= 0) return 0;
+  const char *sym = nt_str(nt, cav[0], "value");
+  const BuiltinPrivMethod *pv = sym ? builtin_private_method(from, sym) : NULL;
+  if (!pv || sp_streq(pv->owner, "Kernel") || elab_reopen_answers(c, from, sym)) return 0;
+  const char *to = bam_priv_value_cls(nt, av[0], infer_type(c, av[0]));
+  if (!to || !sp_streq(to, from)) return 0;
+  int base = nt->count;
+  int ksym = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, ksym, "value", sym);
+  if (!subtree_has_side_effect(c, src)) {
+    /* (the bind is the capture: a reader of the Method finds it where the value goes) */
+    int obj = av[0];
+    nt_node_set_str(nt, id, "name", "method");
+    nt_node_set_ref(nt, id, "receiver", obj);
+    nt_node_set_ref(nt, id, "arguments", te_args1(nt, ksym));
+    comp_stamp_scope_from(c, base, id);
+    comp_grow_node_arrays(c);
+    return 1;
+  }
+  int m = te_call(nt, av[0], "method", te_args1(nt, ksym), -1);
+  int stmts[2], ns = 0;
+  if (subtree_has_side_effect(c, src)) stmts[ns++] = src;
+  stmts[ns++] = m;
+  int body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", stmts, ns);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
+  return 1;
+}
+static int desugar_builtin_method_obj(Compiler *c) {
+  int rebound = 0;
+  for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
+    if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = rebound;
   int n0 = nt->count;
   static const char *const mnames[] = { "method", "instance_method", NULL };
   int *mcalls, nmcalls = an_calls_named_any(c, mnames, n0, &mcalls);
-  if (nmcalls == 0) { free(mcalls); return 0; }
+  if (nmcalls == 0) { free(mcalls); return rebound; }
   elab_hold(c, 1);
   /* (the main-chain fact of every receiverless capture, asked before the rewrites below add nodes: an ask after one
      would re-walk the program's points per capture) */
@@ -9253,6 +9325,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *bclasses = NULL;   /* the builtin classes the receiver may be of */
     int reopen_def = 0;   /* the method is a def the program adds to the builtin (cplan_builtin_reopen_def) */
     int reopen_scope = -1;   /* ...that def's scope */
+    int priv_wrap = 0;       /* a builtin's private method (builtin_private_method), which no call reaches */
     /* an undefined name must reach codegen's immediate NameError, not become
        a wrapper whose body call aborts the build (#2752). A name the builtin
        tables lack is defined all the same where the program's reopening of
@@ -9306,6 +9379,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       const char *pcls = bcls ? bcls : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? bam_exc_new_class(nt, recv) : NULL;
       const BuiltinPrivMethod *pv = pcls && !reopen_def && !builtin_method_known(pcls, sym) ? builtin_private_method(pcls, sym) : NULL;
       if (pv) {
+        priv_wrap = 1;
         owner_name = pv->owner;
         sym_arity = pv->arity;
         have_arity = 1;
@@ -9455,6 +9529,16 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
     if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
     if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
+    /* (a builtin's private method, initialize and its kin, has no route a call takes: the call raises
+       NotImplementedError, as a Method of one a capture binds does, sp_bm_private_builtin_call) */
+    if (priv_wrap) {
+      int ra[2] = { te_const(nt, "NotImplementedError"),
+                    nt_new_str_like(nt, -1, "spinel: a call through a Method of a builtin's private method (initialize, "
+                                    "initialize_copy, initialize_dup, initialize_clone, respond_to_missing?) is not supported") };
+      int rargs = nt_new_node(nt, "ArgumentsNode");
+      nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+      call = te_call(nt, -1, "raise", rargs, -1);
+    }
     int body = -1;
     /* A Kernel function's name on a boxed receiver is Kernel's private method on every object whose class has none
        of its own: the body chooses by the receiver's class, `__bam_r[0].is_a?(Random) ? __bam_r[0].rand(*__bam_a)

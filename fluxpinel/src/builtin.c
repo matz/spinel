@@ -1647,6 +1647,12 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;
+    if (!m && k && k->is_module &&
+        (!strcmp(name, "append_features") || !strcmp(name, "prepend_features") || !strcmp(name, "extend_object"))) {
+      /* the builtin feature methods are private, and an undef hides them */
+      if (fx_undef_hides(recv, fx_name_sym(name))) fx_no_method(recv, name, FX_MISS_METHOD);
+      if (check) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+    }
     if (!m) {
       /* a method of a builtin class itself is in the backtrace too */
       int singleton = 0;

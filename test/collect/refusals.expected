@@ -2538,10 +2538,6 @@ spinel: 1 refusal, nothing written
 == test/reject/method_defined_unlisted_builtin_superclass.rb [promote] rc=1
 spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
-== test/reject/method_made_before_late_override.rb [default] rc=1
-spinel: test/reject/method_made_before_late_override.rb:11: nil written into a non-nullable Integer slot: parameter b of __spinel_reinit
-spinel: 1 refusal, nothing written
-== test/reject/method_made_before_late_override.rb [promote] rc=0
 == test/reject/method_of_builtin_module.rb [default] rc=1
 spinel: test/reject/method_of_builtin_module.rb:6: ENV.method(:each) is not supported: a Method object of a builtin module or class function has no compiled function to bind. Call ENV.each directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
@@ -2750,6 +2746,12 @@ spinel: test/reject/range_reopened_member_answer.rb:9: a method the program defi
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
 == test/reject/range_reopened_time_range.rb [promote] rc=1
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
+== test/reject/rational_array_subclass_to_r.rb [default] rc=1
+spinel: test/reject/rational_array_subclass_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/rational_array_subclass_to_r.rb [promote] rc=1
+spinel: test/reject/rational_array_subclass_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
 == test/reject/rational_include_method.rb [default] rc=1
 spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written
@@ -2758,6 +2760,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/rational_pow_bignum.rb:7: the receiver of a Float `**` given a Rational, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
 == test/reject/rational_pow_bignum.rb [promote] rc=0
+== test/reject/rational_reopened_array_to_r.rb [default] rc=1
+spinel: test/reject/rational_reopened_array_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/rational_reopened_array_to_r.rb [promote] rc=1
+spinel: test/reject/rational_reopened_array_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [default] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written

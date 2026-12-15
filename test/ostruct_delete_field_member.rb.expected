@@ -1,0 +1,44 @@
+1
+nil
+false
+{b: "two", c: nil}
+"two"
+#<OpenStruct c=nil>
+nil
+{}
+false
+NameError
+"no field 'zz' in #<OpenStruct>"
+:zz
+:dflt
+nil
+5
+7
+nil
+FrozenError
+FrozenError
+"can't modify frozen OpenStruct: #<OpenStruct a=1, b=2, c=3, d=4>"
+FrozenError
+"can't modify frozen OpenStruct: #<OpenStruct a=1, b=2, c=3, d=4>"
+1
+2
+#<OpenStruct c=3, d=4>
+#<OpenStruct d=4>
+4
+#<OpenStruct>
+1
+1
+1
+[]
+NameError
+"no field 'gone' in #<OpenStruct>"
+:gone
+false
+"S"
+2
+{}
+1
+2
+2
+#<OpenStruct u=1>
+"undefined method 'to_sym' for an instance of Integer"

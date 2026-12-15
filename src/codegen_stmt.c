@@ -20066,8 +20066,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, 0, -1, b);
             if (bi_arm) {
               buf_puts(b, " default: {\n");
-              int vb = view_bind(recv, "_t%d", tv);
-              view_bind(argv[0], "_t%d", tval);
+              int vb = view_substitute_temp(recv, tv);
+              view_substitute_temp(argv[0], tval);
               emit_effect_stmt(c, id, b, indent + 1);   /* (its temps inside the arm) */
               view_unbind(vb);
               emit_indent(b, indent); buf_puts(b, "break; }");

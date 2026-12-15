@@ -10159,7 +10159,7 @@ static int emit_kernel_fn_whole_splat(Compiler *c, int kc, const char *name, int
   const int *args = nt_call_args(nt, kc, &argc);
   if (argc != 1) return 0;
   int lv = nt_ref(nt, args[0], "expression");
-  int slot = view_bind(lv, "_t%d", lt);
+  int slot = view_substitute_temp(lv, lt);
   Buf one; memset(&one, 0, sizeof one);
   Buf *sv_pre = g_pre, pre; memset(&pre, 0, sizeof pre);
   g_pre = &pre;

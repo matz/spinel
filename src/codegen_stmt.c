@@ -21791,6 +21791,9 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       emit_builder_write(c, id, b, indent);
       return 1;
     }
+    /* `A::B = Struct.new(:a)` with no block: the class the walk made at
+       the write has no run-time value to store, as `B = Struct.new(:a)` */
+    if (class_def_record(nt, id) >= 0 && elab_header_class(c, id, NULL, NULL) >= 0) return 1;
     HolderRef ch;
     if (!holder_of_node_in(c, id, g_class_body_id, &ch) || ch.lv->type == TY_UNKNOWN) {
       unsupported(c, id, "constant path write"); return 1;

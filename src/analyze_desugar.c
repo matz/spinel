@@ -37813,7 +37813,8 @@ int desugar_inline_struct_blocks(Compiler *c) {
     }
     int par = parent[id];
     NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
-    if ((pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode) && nt_ref(nt, par, "value") == id)
+    if ((pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || pk == NK_ConstantPathWriteNode) &&
+        nt_ref(nt, par, "value") == id)
       continue;
     if (pk == NK_ClassNode && nt_ref(nt, par, "superclass") == id) continue;
     /* the receiver of a call (`Struct.new(:x) { ... }.new(1)`): that call is

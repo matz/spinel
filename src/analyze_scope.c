@@ -2261,6 +2261,12 @@ static int record_write_class(Compiler *c, int id, int hdr) {
     const char *cname = nt_str(c->nt, id, "name");
     return cname && is_c_ident(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
   }
+  /* (`Geo::Point = Struct.new(:x)`: named by the path, as a builder's write) */
+  if (nt_kind(c->nt, id) == NK_ConstantPathWriteNode) {
+    const char *cname = class_def_key(c, id);
+    int t = nt_ref(c->nt, id, "target");
+    return cname && t >= 0 ? elab_rec_open(c, id, t, cname, NULL, hdr) : -1;
+  }
   char an[128];
   snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
   ClassInfo *cls = comp_class_new(c, an, id);
@@ -3518,6 +3524,9 @@ int class_def_builder(const NodeTable *nt, int def_node) {
 /* The constant node a definition writes: a header's path, a builder's
    write itself (`X = Class.new`) or its path target (`A::B = Class.new`) */
 int class_def_path(const NodeTable *nt, int def_node) {
+  /* (a record's path write, `A::B = Struct.new(:a)`: its target, as a builder's) */
+  if (nt_kind(nt, def_node) == NK_ConstantPathWriteNode && class_def_is_record_call(nt, nt_ref(nt, def_node, "value")))
+    return nt_ref(nt, def_node, "target");
   if (class_def_builder(nt, def_node) < 0) return nt_ref(nt, def_node, "constant_path");
   return nt_kind(nt, def_node) == NK_ConstantPathWriteNode ? nt_ref(nt, def_node, "target") : def_node;
 }
@@ -3587,7 +3596,7 @@ int class_def_is_record_call(const NodeTable *nt, int val) {
    `k = Data.define(:a) do ... end`). -1 for any other node. */
 int class_def_record(const NodeTable *nt, int def_node) {
   NodeKind k = def_node >= 0 ? nt_kind(nt, def_node) : NK_NONE;
-  int v = k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode ? nt_ref(nt, def_node, "value") : -1;
+  int v = k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_ConstantPathWriteNode ? nt_ref(nt, def_node, "value") : -1;
   return class_def_is_record_call(nt, v) ? v : -1;
 }
 
@@ -3610,7 +3619,7 @@ int class_def_body(const NodeTable *nt, int def_node) {
   if (k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode && k != NK_ConstantPathWriteNode)
     return nt_ref(nt, def_node, "body");
   int val = nt_ref(nt, def_node, "value");
-  if (class_def_builder(nt, def_node) < 0 && (k == NK_ConstantPathWriteNode || !class_def_is_record_call(nt, val))) return -1;
+  if (class_def_builder(nt, def_node) < 0 && !class_def_is_record_call(nt, val)) return -1;
   int blk = nt_ref(nt, val, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   int bb = nt_ref(nt, blk, "body");
@@ -5554,7 +5563,7 @@ void register_structs(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
-    if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode) {
+    if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode || ty_k == NK_ConstantPathWriteNode) {
       int val = class_def_record(nt, id), ci = val >= 0 ? elab_header_class(c, id, NULL, NULL) : -1;
       if (ci < 0) continue;
       ClassInfo *cls = &c->classes[ci];
@@ -5575,7 +5584,8 @@ void register_structs(Compiler *c) {
       NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
       int is_recv = p >= 0 && pk == NK_CallNode && nt_ref(nt, p, "receiver") == id;
       int is_write_value = p >= 0 &&
-          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p)) &&
+          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p) ||
+           (pk == NK_ConstantPathWriteNode && elab_header_class(c, p, NULL, NULL) >= 0)) &&
           (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id);
       if (is_recv || !is_write_value) {
         char an[128];

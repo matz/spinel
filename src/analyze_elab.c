@@ -2746,6 +2746,10 @@ static int lr_class_of(Compiler *c, const LrDef *d, int *core) {
      (register_ffi_decls) */
   const char *ns = k == NK_CallNode ? lr_native_struct_name(c->nt, d->node) : NULL;
   if (ns) return lr_native_decl_class(c, d->node, ns);
+  if (k == NK_ConstantPathWriteNode && class_def_is_record_call(c->nt, nt_ref(c->nt, d->node, "value"))) {
+    int ci = elab_header_class(c, d->node, NULL, NULL);   /* (`Geo::Line = Struct.new(:a)`) */
+    return ci >= 0 ? ci : LR_UNKNOWN_CLASS;
+  }
   if (k != NK_ConstantWriteNode) return LR_UNKNOWN_CLASS;
   int v = nt_ref(c->nt, d->node, "value");
   if (class_def_is_record_call(c->nt, v)) {   /* `S = Struct.new(:a)`, its block or none: the class made at the write */

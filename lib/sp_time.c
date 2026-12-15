@@ -831,6 +831,10 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
   struct tm tmv;
   int32_t tm_off;
   int64_t tm_yr = sp_timev_vtm(t, &tmv, &tm_off, NULL);
+  /* libc may shift tm_year by one for the ISO week year before adding 1900.
+     Keep both operations in range with an equivalent Gregorian calendar. */
+  if (tmv.tm_year == INT_MIN || tm_yr >= INT_MAX)
+    tmv.tm_year = 100 + (int)(tm_yr % 400);
   /* one buffer per thread: threads run in parallel, and a shared one
      handed a thread another thread's result (#11352) */
   static SP_TLS char out[8192];

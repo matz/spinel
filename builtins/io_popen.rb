@@ -31,7 +31,16 @@ class IO
     cmd = a[0]
     mode = a[1] || "r"
     mode = opts.delete(:mode) if opts.key?(:mode)
-    access, enc = mode.split(":", 2)
+    if mode.is_a?(Integer)
+      # File::RDONLY / WRONLY / RDWR flags, as CRuby's popen takes them
+      # (File::BINARY, where the platform has one, is the "b")
+      acc = mode & (File::RDONLY | File::WRONLY | File::RDWR)
+      access = acc == File::RDWR ? "r+" : acc == File::WRONLY ? "w" : "r"
+      access += "b" if File::BINARY != 0 && mode & File::BINARY != 0
+      enc = nil
+    else
+      access, enc = mode.split(":", 2)
+    end
     if enc && !%w[UTF-8 BINARY ASCII-8BIT].include?(enc.upcase)
       raise NotImplementedError, "IO.popen with mode #{mode.inspect}: only UTF-8 and BINARY are read as they are"
     end

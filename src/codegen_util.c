@@ -3318,12 +3318,6 @@ void typed_elem_getf(char *out, size_t n, TyKind rt, const char *k, const char *
   va_end(ap);
   if (len >= 0 && (size_t)len < n) snprintf(out + len, n - (size_t)len, h ? "))" : ")");
 }
-/* Is v an element read, pop or shift of a String Array of handles, which
-   answers the String's handle (strh_elem_handle_text)? */
-/* One representation: is v an element read, pop or shift of a typed String
-   Array (sp_StrArray holds handles under the mode), or a read of a String
-   Hash's value, which the runtime answers as the handle the container
-   keeps? The handle element emitters then render v as the call it is. */
 /* g_one_elem_raw lives in g_cg.arm (codegen_internal.h) */
 /* One representation: the temps held by face (__auto_type, a handle or
    bytes), which view_bind reads through sp_strbuf_read wherever the node held is
@@ -3346,35 +3340,10 @@ void one_face_mark(int t, int node) {
   g_one_face_node[t] = node + 1;
 }
 int one_face_is(int t, int node) { return t >= 0 && t < g_one_face_cap && g_one_face_node[t] == node + 1; }
-/* Is v an element read of a String Array of handles that reads like a
-   variable's slot: a variable's Array at an index that is an Integer literal
-   or a local's read, so its handle text
-   can be read again where it is used? */
-int strh_elem_slot(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  int recv = nt_ref(nt, v, "receiver"), argc = 0;
-  const int *argv = call_args(nt, v, &argc);
-  /* One representation: an element read of any typed String container
-     (one_str_elem_call) is a slot of the container when reading it again
-     runs no code: the container is a variable, or a call without arguments
-     on one (an attr_reader), and the index a literal or a local. */
-  if (one_str_elem_call(c, v, TY_UNKNOWN)) {
-    int r = recv;
-    if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "block") < 0 &&
-        nt_ref(nt, r, "receiver") >= 0)
-      r = nt_ref(nt, r, "receiver");
-    if (r < 0 || !strh_var_read(nt, r)) return 0;
-    if (argc == 0) return 1;
-    NodeKind ik = nt_kind(nt, argv[0]);
-    return argc == 1 && (ik == NK_IntegerNode || ik == NK_LocalVariableReadNode || ik == NK_StringNode || ik == NK_SymbolNode);
-  }
-  return 0;
-}
 static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   HolderRef h;
   /* an element of a String Array of handles is a slot of the Array */
-  if (strh_elem_slot(c, recv)) {
+  if (repr_string_element_slot(c, recv)) {
     if (!b) return 1;
     Buf t; memset(&t, 0, sizeof t);
     strh_elem_handle_text(c, recv, &t);

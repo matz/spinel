@@ -341,11 +341,8 @@ int emit_strbuf_local_write_handle(Compiler *c, int node, Buf *out);
 int emit_str_equal(Compiler *c, int id, Buf *b);
 /* Node v into a slot that holds a String handle. */
 void emit_str_form_handle(Compiler *c, int v, Buf *b);
-/* The sp_String * an element read, pop or shift of a String Array of
-   handles answers (codegen_util.c), and whether an element read reads like
-   a variable's slot (a local's Array at a literal or local index) */
+/* Render the element handle supplied by a typed String container. */
 void strh_elem_handle_text(Compiler *c, int v, Buf *b);
-int strh_elem_slot(Compiler *c, int v);
 /* ...and boxed: the element's own box (a handle box under the mode, which keeps
    the String's identity where a box of its bytes made a second object) */
 #define ONE_SA_BOX ("SP_SEBOX(_sa->data[_si])")

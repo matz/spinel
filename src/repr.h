@@ -250,6 +250,8 @@ TyKind comp_recv_type(Compiler *c, int recv);
 /* Is v a String-element read/removal on a String Array or String-valued Hash
    that answers the container's handle directly? */
 int one_str_elem_call(Compiler *c, int v, TyKind rt);
+/* Can this element handle be read like a variable slot? */
+int repr_string_element_slot(Compiler *c, int v);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts

@@ -8807,11 +8807,17 @@ int comp_value_dropped(Compiler *c, int n) {
 
 int strh_call_op(Compiler *c, int call, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (rt != TY_STR_ARRAY || call < 0 || nt_kind(nt, call) != NK_CallNode) return STRH_NONE;
+  int hash = rt == TY_STR_STR_HASH || rt == TY_INT_STR_HASH;
+  if ((!hash && rt != TY_STR_ARRAY) || call < 0 || nt_kind(nt, call) != NK_CallNode) return STRH_NONE;
   const char *nm = nt_str(nt, call, "name");
-  int ca = nt_ref(nt, call, "arguments"), argc = 0, blk = nt_ref(nt, call, "block");
-  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &argc) : NULL;
-  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return STRH_NONE;
+  int argc, blk = nt_ref(nt, call, "block");
+  const int *av = nt_call_args(nt, call, &argc);
+  if (!nm || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return STRH_NONE;
+  if (hash) {
+    if (argc != 1 || blk >= 0 || cplan_builtin_overridden(c, "Hash", nm)) return STRH_NONE;
+    if (sp_streq(nm, "delete")) return STRH_DELETE;
+    return is_aref_name(nm) || is_fetch_name(nm) ? STRH_ELEM : STRH_NONE;
+  }
   int op = strh_op(nm, argc, blk < 0 ? 0 : nt_kind(nt, blk) == NK_BlockNode ? 1 : 2);
   if (op == STRH_NONE || cplan_builtin_overridden(c, "Array", nm)) return STRH_NONE;
   if (argc == 1) {

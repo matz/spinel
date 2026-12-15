@@ -1235,30 +1235,42 @@ TyKind comp_recv_type(Compiler *c, int recv) {
   return t;
 }
 
-int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+static StrhOp string_element_op(Compiler *c, int v, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (v < 0) return 0;
+  if (v < 0) return STRH_NONE;
   /* (a parenthesized sequence is its last statement) */
   while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
     int body = nt_ref(nt, v, "body"), n = 0;
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     v = n >= 1 ? st[n - 1] : -1;
   }
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return STRH_NONE;
   /* (a read whose emitter answers a box, a fetch with a default or a poly
      index's, is no handle source) */
-  { TyKind vt0 = comp_ntype(c, v); if (!ty_is_string(vt0)) return 0; }
-  int recv0 = nt_ref(nt, v, "receiver");
-  if (rt == TY_UNKNOWN && recv0 >= 0) rt = comp_ntype(c, recv0);
-  /* (an Array's reads and removals of one element, which the runtime
-     answers as the element, are the builtin's unless the program gives
-     Array a method of the name: strh_call_op) */
-  if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
-  if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int argc; const int *av = nt_call_args(nt, v, &argc);
-  if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
-  return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
+  if (!ty_is_string(comp_ntype(c, v))) return STRH_NONE;
+  int recv = nt_ref(nt, v, "receiver");
+  if (rt == TY_UNKNOWN && recv >= 0) rt = comp_ntype(c, recv);
+  return strh_call_op(c, v, rt);
+}
+
+int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+  return string_element_op(c, v, rt) != STRH_NONE;
+}
+
+/* Returning the stored String does not make the expression a slot.
+   Removals, sampling, computed receivers and indices must run once.
+   Keep the whole expression for sequences, even when their tail is a
+   simple element read. */
+int repr_string_element_slot(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, v, "receiver");
+  if (!strh_var_read(nt, recv) || string_element_op(c, v, TY_UNKNOWN) != STRH_ELEM) return 0;
+  int argc;
+  const int *argv = nt_call_args(nt, v, &argc);
+  if (!argc) return is_endpoint_query(nt_str(nt, v, "name"));
+  NodeKind k = nt_kind(nt, argv[0]);
+  return k == NK_IntegerNode || k == NK_LocalVariableReadNode || k == NK_StringNode || k == NK_SymbolNode;
 }
 
 /* A builtin receiver conversion on a String keeps its handle, and so does

@@ -1715,6 +1715,27 @@ static int cplan_sclass_self_local(Compiler *c, int rv, const Scope *cs) {
    (a non-literal define_method or attr_* name, a `&` of a non-literal) defines nothing in a program that compiles.
    Else the name it defines: a literal one that is `name`, or a run-time one that may be (an interpolation whose literal
    parts cannot spell `name` is not); a receiver on a variable is untraced, so may be any class. */
+/* May a method that class k defines answer a call on owner? k is owner, a class below it, or a class that includes it
+   (when owner is a module) or is below one that does, or a module that such a class includes. An unknown k may. */
+static int cplan_class_may_answer(Compiler *c, int k, int owner) {
+  if (k < 0 || k >= c->nclasses) return 1;
+  for (int cur = k, d = 0; cur >= 0 && cur < c->nclasses && d < 64; d++) {
+    if (cur == owner || class_includes_module(c, cur, owner)) return 1;
+    if (c->classes[cur].parent == cur) break;
+    cur = c->classes[cur].parent;
+  }
+  /* (a module k answers for owner and for a class below it that includes k) */
+  if (comp_class_is_module(c, &c->classes[k]))
+    for (int x = 0; x < c->nclasses; x++) {
+      if (!class_includes_module(c, x, k)) continue;
+      for (int cur = x, d = 0; cur >= 0 && cur < c->nclasses && d < 64; d++) {
+        if (cur == owner) return 1;
+        if (c->classes[cur].parent == cur) break;
+        cur = c->classes[cur].parent;
+      }
+    }
+  return 0;
+}
 static int cplan_definer_may_hit(Compiler *c, int owner, const char *name) {
   static const char *const mk[] = { "define_method", "define_singleton_method", "alias_method", "attr", "attr_reader",
                                     "attr_writer", "attr_accessor" };
@@ -1734,12 +1755,7 @@ static int cplan_definer_may_hit(Compiler *c, int owner, const char *name) {
       if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) k = cs ? cs->class_id : -1;
       else if (nt_is_const_ref_kind(nt_kind(nt, rv))) k = const_node_class_index(c, rv);
       else if (nt_kind(nt, rv) == NK_LocalVariableReadNode && cs && cplan_sclass_self_local(c, rv, cs)) k = cs->class_id;
-      if (k < 0 || k >= c->nclasses) return 1;
-      for (int cur = k, d = 0; cur >= 0 && cur < c->nclasses && d < 64; d++) {
-        if (cur == owner || class_includes_module(c, cur, owner)) return 1;
-        if (c->classes[cur].parent == cur) break;
-        cur = c->classes[cur].parent;
-      }
+      if (cplan_class_may_answer(c, k, owner)) return 1;
     }
   return 0;
 }
@@ -1779,22 +1795,35 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
   /* (no other method may answer the name: the program has one def of it, and no define_method, define_singleton_method,
      alias_method or attr_* spells it; the name is bound, so a method_missing is not asked) */
   if (cplan_name_defined_twice(nt, sc->name) || cplan_definer_may_hit(c, sc->class_id, sc->name)) return 0;
+  /* (nor an `alias name other` in a class that may answer the call) */
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    const char *an = nt_str(nt, nt_ref(nt, al, "new_name"), "value");
+    if (!an) return 0;
+    if (!sp_streq(an, sc->name)) continue;
+    /* (the class of the method or the class body the alias is in) */
+    int k = comp_scope_of(c, al)->class_id;
+    if (k < 0 && c->node_cbody && al < c->node_cap) k = c->node_cbody[al];
+    if (cplan_class_may_answer(c, k, sc->class_id)) return 0;
+  }
   int pn = nt_ref(nt, sc->def_node, "parameters");
   int rn = 0; const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
   int ac = 0; const int *av = nt_call_args(nt, site, &ac);
   if (!reqs || !av) return 0;
   int stm[32], nst = 0, stack[32], sp = 0;
   stack[sp++] = sc->body;
-  while (sp > 0 && nst < 32) {
+  while (sp > 0) {
     int n = stack[--sp];
     NodeKind k = nt_kind(nt, n);
     if (k == NK_StatementsNode) {
       int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
-      for (int i = bn - 1; i >= 0 && sp < 31; i--) stack[sp++] = bb[i];
+      /* (a body past the stack is no proof: its first statements would go unread) */
+      if (sp + bn > 32) return 0;
+      for (int i = bn - 1; i >= 0; i--) stack[sp++] = bb[i];
     } else if (k == NK_ParenthesesNode) {
       int b = nt_ref(nt, n, "body");
       if (b >= 0) stack[sp++] = b;
-    } else stm[nst++] = n;
+    } else if (nst < 32) stm[nst++] = n;
+    else return 0;
   }
   for (int i = 0; i < nst; i++) {
     int st = stm[i], neg = 0, pr;
@@ -1813,10 +1842,24 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
     }
     const char *pnm = nt_str(nt, pr, "name");
     int arg = -1;
-    for (int j = 0; j < rn && j < ac; j++)
+    for (int j = 0; j < rn && j < ac; j++) {
+      /* (a splat before it moves the argument the parameter binds) */
+      NodeKind ak = nt_kind(nt, av[j]);
+      if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) return 0;
       if (nt_str(nt, reqs[j], "name") && pnm && sp_streq(nt_str(nt, reqs[j], "name"), pnm)) { arg = av[j]; break; }
+    }
     if (arg < 0 || (nt_kind(nt, arg) != NK_FalseNode && nt_kind(nt, arg) != NK_NilNode)) return 0;
+    /* (the parameter holds the literal: nothing in the method's scope, a default or a block included, writes it) */
+    static const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+                                   NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode };
+    for (int q = 0; q < 5; q++)
+      NT_FOREACH_KIND(nt, wk[q], w) {
+        const char *wn = nt_str(nt, w, "name");
+        if (wn && sp_streq(wn, pnm) && comp_scope_of(c, w) == sc) return 0;
+      }
     int th = nt_ref(nt, st, "statements");
+    /* (a return in the branch answers a value before its last statement raises) */
+    if (th >= 0 && nt_subtree_has_kind(nt, th, NK_ReturnNode)) return 0;
     while (th >= 0 && (nt_kind(nt, th) == NK_StatementsNode)) {
       int bn = 0; const int *bb = nt_arr(nt, th, "body", &bn);
       if (bn < 1 || !bb) return 0;

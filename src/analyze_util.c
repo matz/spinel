@@ -1777,15 +1777,17 @@ int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t m
   for (int i = 0; i < ncalls && !named; i++) named = const_visibility_names(nt, calls[i], nm);
   if (!named) return 0;
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
-    /* the class's prepended modules, the class, then its included ones, the
-       last included first, as the constant lookup walks them */
+    /* the class's own table, then its prepended modules, then its included
+       ones, the last included first, as the constant lookup walks them: a
+       constant lives in the class, not in the origin a prepend puts after
+       the prepended modules, so its own table comes first */
     const ClassInfo *ki = &c->classes[k];
-    for (int i = ki->nprepended_mods - 1; i >= 0; i--) {
-      int r = const_one_private(c, ki->prepended_mods[i], nm, calls, ncalls, msg, msg_n);
-      if (r >= 0) return r;
-    }
     int r = const_one_private(c, k, nm, calls, ncalls, msg, msg_n);
     if (r >= 0) return r;
+    for (int i = ki->nprepended_mods - 1; i >= 0; i--) {
+      r = const_one_private(c, ki->prepended_mods[i], nm, calls, ncalls, msg, msg_n);
+      if (r >= 0) return r;
+    }
     for (int i = ki->nincluded_mods - 1; i >= 0; i--) {
       r = const_one_private(c, ki->included_mods[i], nm, calls, ncalls, msg, msg_n);
       if (r >= 0) return r;

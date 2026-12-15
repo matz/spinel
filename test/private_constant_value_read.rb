@@ -59,3 +59,8 @@ begin; p m::Y; rescue NameError => e; p e.message; end
 class E; include M; Y = 5; end
 k = [E, D][ARGV.size]
 p k::Y
+module Pp; V = 6; private_constant :V; W = 8; end
+class F; prepend Pp; V = 7; end
+k = [F, Pp][ARGV.size]
+p((k::V rescue $!.message))
+p F::W, (k::W)

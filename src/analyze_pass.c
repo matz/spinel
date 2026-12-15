@@ -23811,17 +23811,17 @@ int desugar_block_capture_wrap(Compiler *c) {
    the same materialize-then-dispatch the Enumerable methods already take on a
    Range or a user each (#3366). #each / #each_child / #read and the handle
    readers keep their dedicated arms. */
+static const char *const dir_enum_names[] = {
+  "to_a", "map", "collect", "select", "filter", "reject", "sort", "sort_by",
+  "min", "max", "min_by", "max_by", "count", "include?", "member?", "find",
+  "detect", "each_entry", "each_with_index", "each_with_object", "group_by",
+  "partition", "flat_map", "reduce", "inject", "sum", "tally", "first",
+  "take", "drop", "take_while", "drop_while", "zip", "each_slice",
+  "each_cons", "any?", "all?", "none?", "one?", "filter_map", "find_index",
+  "chunk_while", "slice_when", "uniq", "reverse_each", "lazy", NULL };
 static int dir_enumerable_name(const char *nm) {
   if (!nm) return 0;
-  static const char *const E[] = {
-    "to_a", "map", "collect", "select", "filter", "reject", "sort", "sort_by",
-    "min", "max", "min_by", "max_by", "count", "include?", "member?", "find",
-    "detect", "each_entry", "each_with_index", "each_with_object", "group_by",
-    "partition", "flat_map", "reduce", "inject", "sum", "tally", "first",
-    "take", "drop", "take_while", "drop_while", "zip", "each_slice",
-    "each_cons", "any?", "all?", "none?", "one?", "filter_map", "find_index",
-    "chunk_while", "slice_when", "uniq", "reverse_each", "lazy", NULL };
-  return str_in(nm, E);
+  return str_in(nm, dir_enum_names);
 }
 /* Whether an argument the streaming File.foreach evaluates after opening the
    file reads the same as one evaluated before it, as CRuby does: a literal or
@@ -24033,19 +24033,114 @@ int desugar_open_block_ensure(Compiler *c) {
   return changed;
 }
 
+static int ds_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+static int ds_maybe_dir_recv_kind(NodeKind rk, int has_dir_reopen) {
+  return !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+           rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+           rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+           rk == NK_RangeNode || rk == NK_LambdaNode || (rk == NK_SelfNode && !has_dir_reopen));
+}
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  int count, nclasses, has_dir_reopen, has_foreach_first, has_pipe_block;
+  unsigned version, shape, cpgen;
+  unsigned long edits;
+  int *calls, ncalls, ccalls;
+} ds_cache;
+
 int desugar_dir_surface(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first), builtins/io_pipe.rb (IO.pipe { }) */
-  int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST), has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
-  int has_dir_reopen = 0;
-  for (int k = 0; k < c->nclasses; k++)
-    if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
-  int ncalls = 0;
-  const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
-  int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
-  if (ncalls > 0) memcpy(calls, cids, sizeof(int) * (size_t)ncalls);
+  unsigned shape = comp_class_shape_gen(), cpgen = comp_class_path_gen();
+  if (ds_cache.c != c || ds_cache.nt != nt || ds_cache.count != n0 ||
+      ds_cache.version != nt->version || ds_cache.edits != nt->edits ||
+      ds_cache.nclasses != c->nclasses || ds_cache.shape != shape ||
+      ds_cache.cpgen != cpgen) {
+    /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first), builtins/io_pipe.rb (IO.pipe { }) */
+    int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST);
+    int has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
+    int has_dir_reopen = 0;
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
+    ds_cache.has_dir_reopen = has_dir_reopen;
+    ds_cache.has_foreach_first = has_foreach_first;
+    ds_cache.has_pipe_block = has_pipe_block;
+    ds_cache.ncalls = 0;
+    /* All call names that can match any arm of desugar_dir_surface directly:
+       dir_enum_names[] (which includes "lazy" and "first"), plus Kernel#open,
+       IO/File/Dir surface methods, and dir_surface_alias(). */
+    static const char *const ds_extra[] = {
+      "open", "pipe", "read", "write", "binread", "binwrite", "readlines",
+      "foreach", "each_child", "glob", "chdir", "getwd", "delete", "unlink", "[]"
+    };
+    size_t n_enum = (sizeof dir_enum_names / sizeof dir_enum_names[0]) - 1;
+    size_t n_extra = sizeof ds_extra / sizeof ds_extra[0];
+    for (size_t ni = 0; ni < n_enum + n_extra; ni++) {
+      const char *dn = ni < n_enum ? dir_enum_names[ni] : ds_extra[ni - n_enum];
+      int is_dir_enum = ni < n_enum;
+      int is_lazy = sp_streq(dn, "lazy");
+      int is_open = sp_streq(dn, "open");
+      int is_first = sp_streq(dn, "first");
+      for (int id = an_calls_named_first(c, dn); id >= 0 && id < n0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        int keep = 0;
+        if (is_dir_enum && recv >= 0 && ds_maybe_dir_recv_kind(nt_kind(nt, recv), has_dir_reopen)) keep = 1;
+        else if (is_lazy && recv >= 0 && nt_ref(nt, id, "block") < 0) keep = 1;
+        else if (is_open && recv < 0 && nt_ref(nt, id, "arguments") >= 0) keep = 1;
+        else if (is_first && has_foreach_first && lower_row_nt(nt, id, LR_FOREACH_FIRST)) keep = 1;
+        else if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode) {
+          const char *rn = key_name(c, recv);
+          if (rn && (sp_streq(rn, "IO") || sp_streq(rn, "File") || sp_streq(rn, "Dir"))) keep = 1;
+        }
+        if (!keep) continue;
+        SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
+        ds_cache.calls[ds_cache.ncalls++] = id;
+      }
+    }
+    /* Calls chained onto an ENV mutator (`ENV.clear.x`): locate via the inner
+       ENV mutator's parent instead of scanning every CallNode. */
+    static const char *const env_muts[6] = {
+      "clear", "delete_if", "keep_if", "update", "merge!", "replace" };
+    const int *par = NULL;
+    for (int ei = 0; ei < 6; ei++) {
+      for (int r = an_calls_named_first(c, env_muts[ei]); r >= 0 && r < n0; r = an_calls_named_next(r)) {
+        if (nt_kind(nt, r) != NK_CallNode) continue;
+        int mrecv = nt_ref(nt, r, "receiver");
+        if (mrecv < 0 || nt_kind(nt, mrecv) != NK_ConstantReadNode) continue;
+        const char *mrn = key_name(c, mrecv);
+        if (!mrn || !sp_streq(mrn, "ENV")) continue;
+        if (!par) par = comp_parent_map(c);
+        int p = (par && r < nt->count) ? par[r] : -1;
+        if (p >= 0 && p < n0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == r) {
+          SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
+          ds_cache.calls[ds_cache.ncalls++] = p;
+        }
+      }
+    }
+    if (ds_cache.ncalls > 1) {
+      qsort(ds_cache.calls, (size_t)ds_cache.ncalls, sizeof(int), ds_int_cmp);
+      int out = 0;
+      for (int i = 0; i < ds_cache.ncalls; i++)
+        if (i == 0 || ds_cache.calls[i] != ds_cache.calls[i - 1])
+          ds_cache.calls[out++] = ds_cache.calls[i];
+      ds_cache.ncalls = out;
+    }
+    ds_cache.c = c; ds_cache.nt = nt; ds_cache.count = n0;
+    ds_cache.version = nt->version; ds_cache.edits = nt->edits;
+    ds_cache.nclasses = c->nclasses; ds_cache.shape = shape;
+    ds_cache.cpgen = cpgen;
+  }
+  int has_foreach_first = ds_cache.has_foreach_first;
+  int has_pipe_block = ds_cache.has_pipe_block;
+  int has_dir_reopen = ds_cache.has_dir_reopen;
+  int ncalls = ds_cache.ncalls;
+  const int *calls = ds_cache.calls;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (id >= n0) break;
@@ -24054,10 +24149,7 @@ int desugar_dir_surface(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (nm && recv >= 0 && dir_enumerable_name(nm)) {
       NodeKind rk = nt_kind(nt, recv);
-      int maybe_dir = !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
-                        rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
-                        rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
-                        rk == NK_RangeNode || rk == NK_LambdaNode || (rk == NK_SelfNode && !has_dir_reopen));
+      int maybe_dir = ds_maybe_dir_recv_kind(rk, has_dir_reopen);
       if (maybe_dir && rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
         Scope *sc = comp_scope_of(c, recv);
         const char *ln = nt_str(nt, recv, "name");
@@ -24561,7 +24653,6 @@ int desugar_dir_surface(Compiler *c) {
       changed = 1; continue;
     }
   }
-  free(calls);
   return changed;
 }
 
@@ -32459,4 +32550,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(bi_rw.ce_kind); free(bi_rw.ce_done);
   free(bi_rw.ce_l); free(bi_rw.ce_r); free(bi_rw.ce_a);
   memset(&bi_rw, 0, sizeof bi_rw);
+
+  free(ds_cache.calls);
+  memset(&ds_cache, 0, sizeof ds_cache);
 }

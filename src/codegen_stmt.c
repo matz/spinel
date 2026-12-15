@@ -4159,8 +4159,9 @@ static void emit_class_val_when(const char *cn, int t, Buf *b) {
 /* One case/in's pattern emission context, made by emit_case_match and passed down its condition, binding and
    message emitters: elem_ty, the static type of the element a typed Array's check boxed for its sub-pattern
    (TY_UNKNOWN elsewhere), whose matcher is called with it only where its parameter takes that type
-   (when_eqq_param_ok) */
-typedef struct { TyKind elem_ty; } PmCx;
+   (when_eqq_param_ok); checks, the temps its checks left their answers in, as pattern node / temp pairs
+   (pm_find_pos_of), which end with the case */
+typedef struct { TyKind elem_ty; struct { int *v; int n, cap; } checks; } PmCx;
 static int emit_pm_cond(Compiler *c, PmCx *px, int pat, int t, TyKind pt, Buf *b);
 static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp, Buf *b);
 static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b);
@@ -4631,10 +4632,36 @@ static void emit_pm_find_scan_poly(Compiler *c, PmCx *px, int pat, int ta, int t
    form: scan for the first window whose elements all match the requireds.
    Used for nested find patterns; the top-level case-arm form keeps its own
    statement emitter (it must also expose the window position for binding). */
+static Buf *pm_stmt_sink(int *indent);
+/* The temp find pattern pat's condition left its matched window's position in (PmCx.checks), else 0 */
+static int pm_find_pos_of(const PmCx *px, int pat) {
+  for (int i = px->checks.n - 1; i >= 0; i--)
+    if (px->checks.v[2 * i] == pat) return px->checks.v[2 * i + 1];
+  return 0;
+}
+static void pm_find_pos_set(PmCx *px, int pat, int tmp) {
+  if (px->checks.n == px->checks.cap) {
+    px->checks.cap = px->checks.cap ? 2 * px->checks.cap : 16;
+    px->checks.v = sp_xrealloc(px->checks.v, sizeof *px->checks.v * 2 * (size_t)px->checks.cap);
+  }
+  px->checks.v[2 * px->checks.n] = pat;
+  px->checks.v[2 * px->checks.n + 1] = tmp;
+  px->checks.n++;
+}
 static void emit_pm_find_cond_poly(Compiler *c, PmCx *px, int pat, const char *aexpr, Buf *b) {
-  int ta = ++g_tmp, tp = ++g_tmp;
+  int ta = ++g_tmp, tp = ++g_tmp, tk = 0, ki = 0;
+  /* the matched window's position, kept in a temp of the statement for the binder, which then binds from that
+     window without running its checks again (pm_find_pos_of) */
+  Buf *ks = pm_stmt_sink(&ki);
+  if (ks) {
+    tk = ++g_tmp;
+    emit_indent(ks, ki);
+    buf_printf(ks, "sp_int _t%d = -1; (void)_t%d;\n", tk, tk);
+    pm_find_pos_set(px, pat, tk);
+  }
   buf_printf(b, "({ sp_RbVal _t%d = %s; sp_int _t%d = -1; ", ta, aexpr, tp);
   emit_pm_find_scan_poly(c, px, pat, ta, tp, b);
+  if (tk) buf_printf(b, " _t%d = _t%d;", tk, tp);
   buf_printf(b, " _t%d >= 0; })", tp);
 }
 
@@ -5129,6 +5156,12 @@ static void emit_obj_deconstruct_close(Compiler *c, TyKind pt, TyKind rt, Buf *b
 }
 
 static int g_pm_hash_sink_indent = 0;
+/* Where a pattern's statement-form helpers go, at *indent: the arm's own block when a sink is set, else the
+   statement's prologue (g_pre); NULL outside a statement */
+static Buf *pm_stmt_sink(int *indent) {
+  *indent = g_pm_hash_sink ? g_pm_hash_sink_indent : g_indent;
+  return g_pm_hash_sink ? g_pm_hash_sink : g_pre;
+}
 
 /* Does hash pattern pat hand #deconstruct_keys nil, as one that can take
    everything (`**rest`) does, in place of the Array of its keys? */
@@ -6238,19 +6271,24 @@ static void emit_pm_bind_hash_poly(Compiler *c, PmCx *px, int pat, const char *h
   }
 }
 
-/* Bind the names inside a find pattern whose scrutinee is a BOXED array:
-   re-run the window scan the condition performed (its position temp lived
-   inside an expression scope), then bind the splats and window targets. */
+/* Bind the names inside a find pattern whose scrutinee is a BOXED array: from
+   the window the condition matched, whose position it kept (pm_find_pos_of),
+   else from the window scan run again; then bind the splats and window
+   targets. */
 static void emit_pm_bind_find_poly(Compiler *c, PmCx *px, int pat, const char *aexpr, int indent, Buf *b, Scope *sc) {
   const NodeTable *nt = c->nt;
   int rn = 0;
   const int *reqs = nt_arr(nt, pat, "requireds", &rn);
-  int ta = ++g_tmp, tp = ++g_tmp;
+  int ta = ++g_tmp, tp = ++g_tmp, tk = pm_find_pos_of(px, pat);
   emit_indent(b, indent);
-  buf_printf(b, "{ sp_RbVal _t%d = %s; sp_int _t%d = -1;\n", ta, aexpr, tp);
-  emit_indent(b, indent + 1);
-  emit_pm_find_scan_poly(c, px, pat, ta, tp, b);
-  buf_puts(b, "\n");
+  buf_printf(b, "{ sp_RbVal _t%d = %s; sp_int _t%d = ", ta, aexpr, tp);
+  if (tk) buf_printf(b, "_t%d;\n", tk);
+  else {
+    buf_puts(b, "-1;\n");
+    emit_indent(b, indent + 1);
+    emit_pm_find_scan_poly(c, px, pat, ta, tp, b);
+    buf_puts(b, "\n");
+  }
   emit_indent(b, indent + 1);
   buf_printf(b, "if (_t%d >= 0) {\n", tp);
   int sides[2] = { nt_ref(nt, pat, "left"), nt_ref(nt, pat, "right") };
@@ -7754,6 +7792,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
      instead, and every such case/in raised NoMatchingPatternError however well
      it had just matched (#4016). The goto after a return is dead, and free. */
   { emit_indent(b, indent); buf_printf(b, "_pm_%d:;\n", lbl); }
+  free(pmx.checks.v);
 }
 
 /* case/when -> an if / else-if chain. Statement form. */

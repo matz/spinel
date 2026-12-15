@@ -49987,6 +49987,11 @@ static void an_phase_post_fixpoint(Compiler *c) {
   /* Promote loop-multiplication variables to bigint */
   detect_bigint_loop_vars(c);
   AN_STEP_V("propagate_bigint_cascade", propagate_bigint_cascade(c));
+  /* A box the backstops above made (an ivar holding an empty `{}` nothing
+     typed) reaches a container seed only now, after the fixpoint judged
+     the seeds: judge it on these types, as there, so the parameter takes
+     the caller's object and not a copy of it. */
+  while (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) an_phase_infer_fixpoint(c);
 }
 
 /* The lowering of yielding methods into functions taking their block as a

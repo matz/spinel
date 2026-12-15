@@ -20688,7 +20688,8 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
         int is_enc = (rty2_k == NK_SourceEncodingNode) ||
                      (rty2_k == NK_CallNode &&
                       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "encoding"));
-        if (is_enc) { buf_puts(b, "sp_poly_to_s("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1; }
+        /* (a program's own `name`, on a class whose instances the receiver may hold, takes the dispatch) */
+        if (is_enc && !user_defines_or_reads(c, name)) { buf_puts(b, "sp_poly_to_s("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1; }
       }
       break;
     }

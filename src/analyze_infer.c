@@ -8423,7 +8423,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   /* <enc>.encoding.name -> the encoding name string */
   if (recv >= 0 && argc == 0 && sp_streq(name, "name") && rt == TY_POLY &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "encoding"))
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "encoding") &&
+      !an_user_defines_method(c, name))
     { *out = TY_STRING; return 1; }
 
   /* Module#constants on a boxed value that is a class answers its names
@@ -12783,7 +12784,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* <str>.encoding.name -> the encoding name string */
   if (sp_streq(name, "name") && argc == 0 && recv >= 0 &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "encoding"))
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "encoding") &&
+      !an_user_defines_method(c, name))
     return TY_STRING;
 
   { TyKind r; if (infer_string_recv_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }

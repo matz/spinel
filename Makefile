@@ -122,12 +122,17 @@ SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\n
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)
 # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
-# hardcoded pair below does not. The pair is the fallback for a host with
+# default pair below does not. The pair is the fallback for a host with
 # the install but without brew on PATH (a CI image that untars it, say).
+# There too openssl@3 comes first, then the unversioned keg, then the last
+# versioned one: a host can have openssl@4 and no openssl@3.
+HOMEBREW_PREFIXES := /opt/homebrew /usr/local
 OPENSSL_PREFIX := $(firstword $(wildcard \
     $(shell brew --prefix openssl@3 2>/dev/null) \
     $(shell brew --prefix openssl 2>/dev/null) \
-    /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3))
+    $(HOMEBREW_PREFIXES:%=%/opt/openssl@3) \
+    $(HOMEBREW_PREFIXES:%=%/opt/openssl)) \
+    $(foreach p,$(HOMEBREW_PREFIXES),$(lastword $(sort $(wildcard $(p)/opt/openssl@*)))))
 ifneq ($(OPENSSL_PREFIX),)
 OPENSSL_CPPFLAGS := -I$(OPENSSL_PREFIX)/include
 OPENSSL_LDFLAGS  := -L$(OPENSSL_PREFIX)/lib

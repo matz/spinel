@@ -311,7 +311,7 @@ sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);
 sp_RbVal sp_exc_exit_value_acc(sp_Exception *e);
 sp_RbVal sp_exc_throw_value_acc(sp_Exception *e);
-sp_int sp_exc_status_acc(sp_Exception *e);
+sp_RbVal sp_exc_status_acc(sp_Exception *e);
 sp_bool sp_exc_success_acc(sp_Exception *e);
 sp_int sp_exc_signo_acc(sp_Exception *e);
 const char *sp_exc_signm_acc(sp_Exception *e);

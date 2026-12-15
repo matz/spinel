@@ -8,6 +8,8 @@
 #include "holder.h"
 #include "builtin_names.h"
 #include "implicit_calls.h"
+#include "sp_strtab.h"
+static int any_method_named(Compiler *c, const char *name);
 #include <prism/pack.h>
 #include <stdint.h>
 #include <limits.h>
@@ -3272,9 +3274,10 @@ int an_program_builds_methods(Compiler *c) {
   return memo;
 }
 
-/* Does code the program may run name NameError or NoMethodError at all? A
-   boxed value's #name is then a Symbol or nil for one of them, beside a
-   class's String. A method no call reaches, once reachability counts the
+/* Does code the program may run name NameError or NoMethodError at all, or
+   hold an exception it rescued (`rescue => e`, `$!`), which may be one of
+   them? A boxed value's #name is then a Symbol or nil for one of them, beside
+   a class's String. A method no call reaches, once reachability counts the
    methods a send reaches (Compiler.reach_passes: past the send desugars),
    runs none: a guard entry nothing calls holds its no-method arm's
    NoMethodError, which no run raises. The answer is asked anew where the
@@ -3288,16 +3291,40 @@ static unsigned an_reach_print(const Compiler *c) {
     if (c->scopes[s].reachable) h = (h ^ (unsigned)(s + 1)) * 16777619u;
   return h;
 }
+/* May this rescue clause catch a NameError no code names? One with no class
+   list, or one that lists StandardError, Exception or anything but a
+   constant; a clause of other classes catches a NameError only through a
+   class or module the program ties to NameError by name. */
+static int an_rescue_may_hold_name_error(Compiler *c, int rescue) {
+  int n = 0;
+  const int *ex = nt_arr(c->nt, rescue, "exceptions", &n);
+  if (n == 0) return 1;
+  for (int i = 0; i < n; i++) {
+    if (!nt_is_const_ref_kind(nt_kind(c->nt, ex[i]))) return 1;
+    const char *nm = key_name(c, ex[i]);
+    if (!nm || sp_streq(nm, "StandardError") || sp_streq(nm, "Exception")) return 1;
+    /* (a constant that is no class may hold either of those) */
+    if (!is_builtin_exception_name(nm) && const_node_class_index(c, ex[i]) < 0) return 1;
+  }
+  return 0;
+}
 int an_program_names_name_error(Compiler *c) {
   unsigned print = c->reach_passes ? an_reach_print(c) : 0;
   if (c->names_name_error && c->names_name_error_at == c->reach_passes && c->names_name_error_reach == print)
     return c->names_name_error == 2;
   int memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
-    if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
+    int k = nt_kind(c->nt, id);
+    /* a rescue that binds what it caught, and `$!`, hold one the runtime
+       raised (a call of a missing method) with neither class named */
+    int binds = (k == NK_RescueNode && nt_ref(c->nt, id, "reference") >= 0 && an_rescue_may_hold_name_error(c, id)) ||
+                (k == NK_GlobalVariableReadNode && nt_str(c->nt, id, "name") &&
+                 sp_streq(nt_str(c->nt, id, "name"), "$!"));
+    if (!binds && !nt_is_const_ref_kind(k)) continue;
     int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
     const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
     if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
+    if (binds) { memo = 1; break; }
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
   }
@@ -9911,7 +9938,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       { "exit_value", 0, APR_AC_ANY, 0, TY_POLY }, { "tag", 0, APR_AC_ANY, 0, TY_POLY },
       { "value", 0, APR_AC_ANY, 0, TY_POLY },
       { "private_call?", 0, APR_AC_ANY, 0, TY_BOOL }, { "success?", 0, APR_AC_ANY, 0, TY_BOOL },
-      { "status", 0, APR_AC_ANY, 0, TY_INT }, { "signo", 0, APR_AC_ANY, 0, TY_INT },
+      { "status", 0, APR_AC_ANY, 0, TY_POLY }, { "signo", 0, APR_AC_ANY, 0, TY_INT },
       { "signm", 0, APR_AC_ANY, 0, TY_STRING },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
@@ -12235,12 +12262,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       return TY_POLY;
   }
   /* Integer with a Rational/Complex operand: ** Complex is Complex; ** Rational
-     is a Float (by design, see codegen); fdiv is Float, div is the Integer floor. */
+     is what the exponent's denominator makes it at run time; fdiv is Float, div
+     is the Integer floor. */
   if (recv >= 0 && argc == 1 && (a0 == TY_COMPLEX || a0 == TY_RATIONAL) &&
       (sp_streq(name, "**") || sp_streq(name, "fdiv") || sp_streq(name, "div")) &&
       infer_type(c, recv) == TY_INT) {
     if (sp_streq(name, "**") && a0 == TY_COMPLEX) return TY_COMPLEX;
-    if (sp_streq(name, "**") && a0 == TY_RATIONAL) return TY_FLOAT;
+    /* (a Rational exponent with denominator 1 is the exact Rational, any
+       other a Float, and a negative base's a Complex: boxed) */
+    if (sp_streq(name, "**") && a0 == TY_RATIONAL) return TY_POLY;
     if (sp_streq(name, "fdiv") && (a0 == TY_RATIONAL || a0 == TY_COMPLEX)) return TY_FLOAT;
     /* promote lets the exact floor of a Rational quotient pass the word */
     if (is_div_name(name) && a0 == TY_RATIONAL && g_promote_mode) return TY_POLY;
@@ -15136,6 +15166,15 @@ TyKind infer_uncached(Compiler *c, int id) {
         if ((nt_is_hash_kind(vnode_k) ||
                          vnode_k == NK_ArrayNode))
           vt_elem = TY_POLY;
+        /* So is a call of a name no class of the program or builtin defines
+           (`{ K => arg.to_gid_uri }` under `arg.respond_to?(:to_gid_uri)`):
+           it raises NoMethodError where it runs, and no value of its comes
+           to settle the type. Through a local or in an Array literal it
+           already compiled; here the whole literal went UNKNOWN (#15455). */
+        else if (vnode_k == NK_CallNode) {
+          const char *vm = nt_str(nt, vnode, "name");
+          if (vm && !any_method_named(c, vm)) vt_elem = TY_POLY;
+        }
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
       /* a value stored as the shared handle settles the
@@ -15824,6 +15863,27 @@ int infer_memo_usable(void) {
 /* The generation of the top-level inference tree now open (the memo above), 0 outside one or in a transient mode:
    within one tree the tables do not move, so a lookup may keep its answers for the tree (cplan_bare_lookup) */
 unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable() ? g_imemo_gen : 0; }
+
+/* Does any method of the program (an instance or a class method) or of a
+   builtin class or module (its instances' or its own: `Time.now`) answer
+   this name? (The names, made once for the scopes as they are, as
+   program_defines_method_named's.) */
+static int any_method_named(Compiler *c, const char *name) {
+  static SpStrIntMap names;
+  static const Compiler *kc;
+  static int kn = -1;
+  static unsigned kidx, kedit;
+  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
+      builtin_cmethod_name_any(name))
+    return 1;
+  if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
+    sp_strint_free_refs(&names);
+    for (int si = 1; si < c->nscopes; si++)
+      if (c->scopes[si].name) sp_strint_put_ref(&names, c->scopes[si].name, 1, 1024);
+    kc = c; kn = c->nscopes; kidx = comp_scope_index_gen(); kedit = c->scope_edit_gen;
+  }
+  return sp_strint_get(&names, name, 0);
+}
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;

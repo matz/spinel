@@ -3475,18 +3475,26 @@ static int fw_const_splat_names(const NodeTable *nt, const int *par, int par_n, 
     return -1;
   int bn = 0;
   const int *bb = nt_arr(nt, stmts_id, "body", &bn);
-  int wnode = -1, at = bn;
+  int wnode = -1, wi = -1, at = bn;
   for (int i = 0; i < bn; i++) {
     if (bb[i] == stmt) { at = i; break; }
     const char *wn = nt_kind(nt, bb[i]) == NK_ConstantWriteNode ? nt_str(nt, bb[i], "name") : NULL;
     if (wn && sp_streq(wn, cname)) {
       if (wnode >= 0) return -1;
-      wnode = bb[i];
+      wnode = bb[i]; wi = i;
     }
   }
   if (wnode < 0 || at >= bn) return -1;
   int arr = fw_names_array(nt, nt_ref(nt, wnode, "value"), 0);
   if (arr < 0) return -1;
+  /* def_delegators reads the names when it runs. With nothing but defs
+     between the constant's literal write and it, no code runs in between,
+     so nothing anywhere else in the file -- a later const_set, a computed
+     const_get (Active Support's constantize), a mutating read -- can
+     change the names it reads. */
+  { int inert = 1;
+    for (int i = wi + 1; i < at && inert; i++) inert = nt_kind(nt, bb[i]) == NK_DefNode;
+    if (inert) return fw_extract_array_names(nt, arr, 1, out); }
   int all_syms = 1;
   { int en = 0; const int *ev = nt_arr(nt, arr, "elements", &en);
     for (int j = 0; j < en; j++) if (nt_kind(nt, ev[j]) != NK_SymbolNode) { all_syms = 0; break; } }

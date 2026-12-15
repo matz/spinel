@@ -13823,10 +13823,9 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
      receiver held before its argument ran: such a receiver is read into a
      rooted temp first. */
   NodeKind rk = nt_kind(c->nt, recv);
-  int rt0 = -1;
   if (((rk == NK_InstanceVariableReadNode && subtree_may_reassign_state(c, arg)) ||
        (rk == NK_LocalVariableReadNode && operand_local_rebound_by(c, recv, arg))) &&
-      sscanf(selfb.p, "_t%d", &rt0) != 1) {
+      view_rendered_temp(recv, 0, selfb.p, NULL) < 0) {
     int ts = ++g_tmp;
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -13838,9 +13837,9 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
   }
   /* emit_cmp_self reads a local, an ivar or self in place; anything else it
      evaluates into a fresh `_tN`, which the dispatch then reads */
-  int t0 = g_tmp, tn = -1;
-  Buf argb = emit_cmp_self(c, arg, at, NULL);
-  int mark = sscanf(argb.p, "_t%d", &tn) == 1 && tn > t0 ? view_bind_temp(arg, tn) : -1;
+  int tn;
+  Buf argb = emit_cmp_self(c, arg, at, &tn);
+  int mark = tn >= 0 ? view_bind_temp(arg, tn) : -1;
   buf_puts(b, eq ? "(" : "(!(");
   if (ar.kind == RK_BOXED)
     buf_printf(b, "((%s).tag == SP_TAG_OBJ && (void *)(%s).v.p == (void *)(%s))", argb.p, argb.p, selfb.p);

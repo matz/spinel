@@ -176,6 +176,16 @@ static BoundTemps bound_temps(int node) {
     if (g_argov_node[i] == node) return g_argov.temps[i];
   return (BoundTemps){ -1, -1, 0 };
 }
+int view_rendered_temp(int node, int from, const char *text, char *is_o) {
+  for (int i = g_n_argov - 1; text && i >= from; i--) {
+    if (g_argov_node[i] != node) continue;
+    if (!sp_streq(g_argov_text[i], text)) return -1;
+    if (is_o) *is_o = (char)(g_argov_flag[i] & ARGOV_OINT);
+    return g_argov.temps[i].value;
+  }
+  return -1;
+}
+
 int ran_first_temp_of(int node) { return bound_temps(node).value; }
 int ran_first_handle(int node) { return bound_temps(node).handle; }
 int ran_first_read_handle(int node) {

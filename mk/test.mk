@@ -3598,7 +3598,7 @@ openssl-prefix-test:
 	printf 'include Makefile\nopenssl-prefix-show:\n\t@echo "found:$$(OPENSSL_PREFIX)"\n' > $$d/show.mk && \
 	want() { c=$$d/$$1; w=$${2:+$$c/$$2}; shift 2; mkdir -p $$c/a/opt $$c/b/opt; \
 	  for k in "$$@"; do mkdir -p $$c/$$k; done; \
-	  got=$$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL PATH="$$d/bin:$$PATH" $(MAKE) -s -f $$d/show.mk \
+	  got=$$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u TESTS PATH="$$d/bin:$$PATH" $(MAKE) -s -f $$d/show.mk \
 	    CC=false HOMEBREW_PREFIXES="$$c/a $$c/b" openssl-prefix-show 2>/dev/null); \
 	  if [ "$$got" != "found:$$w" ]; then echo "openssl-prefix-test: FAIL (kegs '$$*': $$got, want '$$w')"; exit 1; fi; }; \
 	want none "" && \

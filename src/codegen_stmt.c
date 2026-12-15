@@ -19849,7 +19849,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                  rebuilds it (a promote join widens the field so) */
               else if (emit_array_into_poly_slot(c, ivt, argv[0], val_out)) { }
               else if (!ty_is_untyped(ivt))
-                emit_coerce_h(c, argv[0], ivt, ivt_h, CO_HOLD, "an attribute writer", val_out);
+                emit_coerce_into(c, argv[0], repr_rendered(c, ivt, ivt_h), CO_HOLD, "an attribute writer", val_out);
               else emit_expr(c, argv[0], val_out);
               char mk[300];
               const char *m = fo && iv >= 0 ? ivar_set_mark(c, ivc, ivn, twn, "->", mk, sizeof mk) : NULL;
@@ -21737,7 +21737,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       buf_puts(b, "), 0)");
     }
     else if (!emit_named_slot_container(c, v, lv, b)) {
-      emit_coerce_h(c, v, h.r.as_ty, h.r.handle, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
+      emit_coerce_into(c, v, h.r, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
     }
     buf_puts(b, ";\n");
     if (!isg && lv->init_guarded) {
@@ -21889,7 +21889,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
       buf_printf(b, "cst_%s = ", nm);
-      emit_coerce_h(c, v, ch.r.as_ty, ch.r.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
     }
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
@@ -21915,14 +21915,14 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (cv->type == TY_BOOL) {
       emit_indent(b, indent);
       buf_printf(b, "if (%scst_%s) { cst_%s = ", is_or ? "!" : "", nm, nm);
-      emit_coerce_h(c, v, ch.r.as_ty, ch.r.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
+      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
     }
     else if (!is_or || const_has_flag(cv)) {  /* &&= on an always-truthy constant: always assign */
       emit_indent(b, indent);
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
       buf_printf(b, "cst_%s = ", nm);
-      emit_coerce_h(c, v, ch.r.as_ty, ch.r.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
     }
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
@@ -21946,7 +21946,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (emit_slot_op_assign(c, gref, lv->type, op, v, gvar_is_oint(c, lv), b)) { }
     else {
       buf_printf(b, "gv_%s %s= ", rn, op ? op : "+");
-      emit_coerce_h(c, v, gh.r.as_ty, gh.r.handle, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ";\n");
+      emit_coerce_into(c, v, gh.r, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ";\n");
     }
     return 1;
   }
@@ -21990,7 +21990,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          into a global that also holds a bool assigned the bare C 0 */
       if (lv->type == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, b);
       else if (gvar_is_oint(c, lv)) emit_oint_expr(c, v, lv->type, b);
-      else { Repr lvr = repr_of_slot(c, lv); emit_coerce_h(c, v, lvr.as_ty, lvr.handle, CO_HOLD, "a global variable's `||=` or `&&=`", b); }
+      else { Repr lvr = repr_of_slot(c, lv); emit_coerce_into(c, v, lvr, CO_HOLD, "a global variable's `||=` or `&&=`", b); }
       buf_puts(b, "; }\n"); }
     return 1;
   }

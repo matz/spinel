@@ -1461,15 +1461,12 @@ int store_fits(Compiler *c, TyKind from, TyKind to);
 void store_check(Compiler *c, int node, TyKind slot, const char *what, Buf *b);
 /* How emit_coerce may convert (CO_HOLD, CO_CONVERT in repr.h): see codegen_util.c. */
 void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b);
-void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b);
-static inline void emit_coerce_storage(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, slot, repr_storage_is_handle(slot), how, what, b);
-}
+void emit_coerce_into(Compiler *c, int node, Repr dest, int how, const char *what, Buf *b);
 static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
-  emit_coerce_storage(c, node, lv ? lv->type : TY_UNKNOWN, how, what, b);
+  emit_coerce_into(c, node, repr_of_slot(c, lv), how, what, b);
 }
 void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b);
-void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b);
+void emit_expr_into(Compiler *c, int node, Repr dest, Buf *b);
 void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
                       const char *text, const char *what, Buf *b);
 void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how,

@@ -988,7 +988,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       TyKind rvk = store_value_kind(c, recv);
       int hold_h = nt_kind(nt, recv) != NK_StringNode && (rvk == TY_STRING || rvk == TY_POLY);
       buf_printf(b, "({ %s _t%d = (", hold_h ? "sp_String *" : "const char *", tr);
-      emit_coerce_h(c, recv, TY_STRING, hold_h, CO_HOLD, "a comparison operand", b);
+      emit_coerce_into(c, recv, repr_rendered(c, TY_STRING, hold_h), CO_HOLD, "a comparison operand", b);
       buf_puts(b, "); ");
       if (operand_may_allocate(c, argv[0])) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
       buf_printf(b, "const char *_t%d = (", ta);

@@ -142,7 +142,7 @@ static void emit_attr_writer_converted(Compiler *c, int arg, TyKind ivt, int iv_
      does rather than reading the slot as an ordinary number. */
   if (ty_is_nil_or_void(avk)) {
     buf_printf(b, "_t%d->iv_%s = ", tmp, iv_c(name));
-    emit_coerce_h(c, arg, ivt, iv_h, CO_HOLD, "an attribute writer", b);
+    emit_coerce_into(c, arg, repr_rendered(c, ivt, iv_h), CO_HOLD, "an attribute writer", b);
     buf_printf(b, "; %s%s0; })", mark ? mark : "", mark ? " " : "");
     return;
   }

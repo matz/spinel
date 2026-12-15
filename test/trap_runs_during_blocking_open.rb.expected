@@ -1,0 +1,11 @@
+trap ran
+[:read, "data\n"]
+trap ran
+[:readlines, ["data\n"]]
+trap ran
+[:open_read, "data\n"]
+trap ran
+[:open_write, :written]
+[RuntimeError, "from trap"]
+trap ran
+"data\n"

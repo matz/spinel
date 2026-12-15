@@ -26,7 +26,6 @@
 #include <link.h>       /* dl_iterate_phdr (the static TLS size, for a thread's stack) */
 #endif
 #include <sys/wait.h>   /* waitpid (sp_sched_wait_child) */
-#include <sys/file.h>   /* flock (sp_sched_flock_poll) */
 #include <signal.h>     /* preemption signal (SIGURG by default) */
 #include <strings.h>    /* strcasecmp (SPINEL_PREEMPT_SIGNAL by name) */
 #include <stdint.h>     /* intptr_t (worker id passed via pthread arg) */
@@ -2393,27 +2392,6 @@ int sp_sched_wait_child_flags(int pid, int *status, int flags) {
 #endif
       if (back < 0.005) back *= 2.0;
     } }
-}
-/* A blocking flock(2) in a program with a trap set and one thread: the
-   trap handler only records the delivery, and its SA_RESTART keeps flock
-   waiting, so the proc ran only once the lock was taken, where CRuby's runs
-   while the call waits. Here it runs between two asks, as in
-   sp_sched_wait_child_flags. Answers flock's result, errno set on -1. */
-int sp_sched_flock_poll(int fd, int op) {
-  double back = 0.0002;
-  for (;;) {
-    int r;
-    do { r = flock(fd, op | LOCK_NB); } while (r != 0 && errno == EINTR);
-    if (r == 0 || (errno != EWOULDBLOCK && errno != EAGAIN)) return r;
-    sp_sig_run_if_pending();
-    sp_Thread_pass();
-#ifdef SP_THREADS
-    sp_sched_sleep(back);
-#else
-    sp_sleep_plain(back, 0, NULL);
-#endif
-    if (back < 0.005) back *= 2.0;
-  }
 }
 static void reg_remove(sp_thread *t) {
   REG_LOCK();

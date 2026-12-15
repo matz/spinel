@@ -834,7 +834,9 @@ static int sp_net_connect_wait(int fd, const struct sockaddr *sa, socklen_t len)
     if (!sp_sched_wait_io(fd, POLLOUT)) return -1;
 #else
     struct pollfd pf = { fd, POLLOUT, 0 };
-    while (SP_SIG_BLOCKING(poll(&pf, 1, -1)) < 0) if (errno != EINTR) return -1;
+    /* (a trap proc runs on the EINTR, and the wait goes on) */
+    { extern void sp_sig_after_wait(void);   /* lib/sp_cold.c */
+    while (SP_SIG_BLOCKING(poll(&pf, 1, -1)) < 0) { if (errno != EINTR) return -1; sp_sig_after_wait(); } }
 #endif
     int err = 0;
     socklen_t elen = sizeof err;

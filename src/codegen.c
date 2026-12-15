@@ -19994,6 +19994,42 @@ void emit_super(Compiler *c, int id, Buf *b) {
   }
   if (read) buf_puts(b, ")");
 }
+/* `super` in a class method const_missing that reaches Module's: the name
+   (the super's argument, or the method's first parameter for a bare super)
+   raises CRuby's NameError, naming the class it runs on. 0 when the name
+   cannot be read. */
+static int emit_super_const_missing(Compiler *c, int id, Scope *s, Buf *b) {
+  const NodeTable *nt = c->nt;
+  Buf nb; memset(&nb, 0, sizeof nb);
+  if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+    LocalVar *p0 = s->nparams >= 1 && s->pnames[0] ? scope_local(s, s->pnames[0]) : NULL;
+    if (!p0) return 0;
+    Buf lb; memset(&lb, 0, sizeof lb);
+    emit_local_ref(c, id, s->pnames[0], &lb);
+    emit_boxed_text(c, p0->type, lb.p ? lb.p : "sp_box_nil()", &nb);
+    free(lb.p);
+  }
+  else {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1) { free(nb.p); return 0; }
+    emit_boxed(c, av[0], &nb);
+  }
+  char own[48];
+  snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
+  int tc = ++g_tmp, tn = ++g_tmp, tk = ++g_tmp;
+  const char *tail = raise_tail_value_node(c, id);
+  buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(%s); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); "
+                "const char *_t%d = sp_sym_to_s_frozen(sp_thread_local_key(_t%d)); ",
+             tc, cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : own, tc, tn, nb.p ? nb.p : "sp_box_nil()", tn, tk, tn);
+  free(nb.p);
+  buf_printf(b, "sp_exc_stage_recv(_t%d); sp_exc_stage_name(_t%d); "
+                "sp_raise_cls(\"NameError\", sp_class_val_display(_t%d) && strcmp(sp_class_val_display(_t%d), \"Object\") != 0 "
+                "? sp_sprintf(\"uninitialized constant %%s::%%s\", sp_class_val_display(_t%d), _t%d) "
+                ": sp_sprintf(\"uninitialized constant %%s\", _t%d)); %s; })",
+             tc, tk, tc, tc, tc, tk, tk, tail);
+  return 1;
+}
+
 static void emit_super_value(Compiler *c, int id, Buf *b) {
   refuse_from_plan(c, id, CRF_LIMIT, "super-refusal");
   if (g_plan_check) ucall_emitted(id);
@@ -20308,6 +20344,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       buf_printf(b, " %s; })", repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0)" : "0");
       return;
     }
+    /* a class's own const_missing at the end of the chain: Module#const_missing, CRuby's NameError for
+       the name, with the class as its receiver ("uninitialized constant K::NAME", NAME alone for Object) */
+    if (cmi < 0 && sp_streq(uname, "const_missing") && emit_super_const_missing(c, id, s, b)) return;
     if (cmi < 0) {
       /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
          (a subclass's call; a spliced body's call site holds it), its message built when it is read

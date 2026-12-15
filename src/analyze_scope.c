@@ -17701,7 +17701,6 @@ typedef struct {
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
   char **ext; int next;   /* extends: ancestors of the singleton class */
   int const_missing;    /* defines `def self.const_missing` in its body */
-  int cm_super;         /* ... one that calls super (Module#const_missing, not modelled) */
   int cm_seen;          /* ... one the last walk has passed: defined where the load is */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
 } BcMod;
@@ -18105,7 +18104,6 @@ static void bc_follow_aliases(Bc *b) {
       BcMod *tm = bc_mod(b, b->al[i].to, 0);
       if (fm->dyn_consts) tm->dyn_consts = 1;
       if (fm->const_missing) tm->const_missing = 1;
-      if (fm->cm_super) tm->cm_super = 1;
       if (fm->inst_const_missing) tm->inst_const_missing = 1;
     }
   }
@@ -18195,7 +18193,7 @@ static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
   for (int g = 0; k && *k && g < 64; g++) {
     BcMod *m = bc_mod(b, k, 0);
     if (!m || m->super_unknown || m->ext_unknown || m->aliased) return 0;
-    if (m->const_missing) { if (m->cm_super) return 0; *owner = m; return 1; }
+    if (m->const_missing) { *owner = m; return 1; }
     for (int e = 0; e < m->next; e++) {
       BcMod *x = bc_mod(b, m->ext[e], 0);
       if (!x || x->inst_const_missing || x->inc_unknown || x->ninc > 0) return 0;
@@ -18457,7 +18455,6 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (rk == NK_SelfNode && self && *self && *self != '?') {
         BcMod *cm = bc_mod(b, self, 1);
         if (cm) cm->const_missing = 1; else b->cm_unattributed = 1;
-        if (cm && (nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode))) cm->cm_super = 1;
       }
       /* an instance `def const_missing` in a module body reaches the classes
          that extend the module */

@@ -552,6 +552,7 @@ void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv
 int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char *const *argv);   /* lib/sp_process.c: prog NULL unless system([program, argv0], ...); env nil for none */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
 sp_int sp_process_waitpid(sp_int pid);   /* Process.wait / waitpid: the pid reaped */
@@ -14012,6 +14013,10 @@ static void sp_proc_return(sp_int id, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value carries the returned value (#3024) */
   sp_raise_cls("LocalJumpError", "unexpected return");
 }
+/* A lambda's home leaves the chain by any exit of its C function: a `return`,
+   `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
+   it itself. */
+static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
 /* GC: mark the current fiber's chain of in-flight return values (suspended fibers
    are handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
    is delivered, so this is cheap and safe when no return is in flight. */
@@ -15578,6 +15583,7 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n);
    a generator enumerator never reaches this path. */
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons);
+sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool cons, sp_RbVal recv);
 sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool cons);
 sp_Enumerator *sp_Enumerator_entries_gen(sp_Enumerator *e);
 sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
@@ -15591,6 +15597,7 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons);
 /* The same on a boxed receiver: a boxed generator or endless Enumerator
    regroups as it is pulled, anything else through its elements. */
 sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons);
+sp_Enumerator *sp_poly_window_enum(sp_RbVal v, sp_int n, sp_bool cons);
 sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e);
 /* The blockless walks of a String Range (the rows of builtin_ops.c). The Range
    arrives boxed and held, its operands already evaluated. A bounded range's
@@ -15859,6 +15866,32 @@ static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
   else if (p->ie_cls) sp_raise_cls("NotImplementedError", "instance_exec of a proc whose self spinel cannot rebind");
   return p;
 }
+/* A Proc a define_method runs as its body: bound as sp_ie_bind binds, and
+   run as a lambda (strict count, no auto-splat, `return` leaves the body).
+   The literal's function the binding is for takes it as it enters
+   (sp_ie_lambda_take); any literal's entry clears it. */
+static SP_TLS void *_sp_ie_lambda_fn;
+static inline sp_Proc *sp_ie_bind_lambda(sp_Proc *p, sp_RbVal self) {
+  sp_ie_bind(p, self);
+  if (!p->lambda_p) _sp_ie_lambda_fn = p->fn;
+  return p;
+}
+/* The body a define_method was handed as a value (dmp_runtime_proc): a
+   Proc; a Method is run on its own receiver by sp_poly_to_proc, where the
+   method CRuby defines runs on the caller's, so it is refused as it is
+   reached, and any other value is CRuby's TypeError */
+static inline sp_Proc *sp_dmp_proc(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_METHOD)
+    sp_raise_cls("NotImplementedError", "a method define_method made of a Method value spinel could not trace");
+  if (v.tag != SP_TAG_OBJ || (v.cls_id != SP_BUILTIN_PROC && v.cls_id != SP_BUILTIN_CURRY))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Proc/Method/UnboundMethod)", sp_poly_class_name(v)));
+  return sp_poly_to_proc(v);
+}
+static inline sp_bool sp_ie_lambda_take(void *fn) {
+  sp_bool r = _sp_ie_lambda_fn && _sp_ie_lambda_fn == fn;
+  _sp_ie_lambda_fn = NULL;
+  return r;
+}
 static inline sp_RbVal sp_ie_rself(sp_RbVal dflt) {
   if (!_sp_ie_rself_on) return dflt;
   _sp_ie_rself_on = 0;
@@ -15924,6 +15957,18 @@ static SP_INLINE SP_UNUSED sp_RbVal sp_rbs_need_ary(sp_RbVal v) {
   if (SP_UNLIKELY(!(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)))))
     sp_rbs_ary_fail(v);
   return v;
+}
+/* an Array or String a seed types, taken boxed where a subclass value can reach it: nil, the
+   builtin or a subclass of it passes, and another class raises the TypeError the typed slot's
+   conversion raises (a Hash seed has no check, boxed or typed) */
+static SP_NOINLINE SP_COLD SP_UNUSED void sp_rbs_box_fail(sp_RbVal v, int kind) {
+  if (kind == 1) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(v)));
+}
+static SP_INLINE SP_UNUSED void sp_rbs_need_box(sp_RbVal v, int kind) {
+  if (v.tag == SP_TAG_NIL) return;
+  if (kind == 3 ? sp_rbval_is_string(v) : (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return;
+  sp_rbs_box_fail(v, kind);
 }
 #ifdef SP_RBS_CHECK
 static sp_RbVal sp_rbs_check(sp_RbVal v, int want, const char *slot, const char *wantname) {

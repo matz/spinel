@@ -5,10 +5,12 @@
 # value typed only after the last round (`@cell0 = @cells[0]`) narrowed
 # late, under a return still the boxed Array of the earlier rounds, and
 # the C did not compile. infer-test greps the C: each class's @links is an
-# sp_PtrArray *, and so is the return of each method ending in a walk and
-# of pick. first_far's value is thrown away, so it is a void function
-# (an_unread_returns); first_peg's walk breaks with another value and its
-# answer is held, so it answers an sp_RbVal, not the Array.
+# sp_PtrArray *, and so is the return of open (a core method's name, whose
+# value the runtime may read) and of pick. visit and mark are void
+# functions: their every call ends a block whose answers the walk throws
+# away (an_unread_returns), and so is first_far, whose value is thrown away;
+# first_peg's walk breaks with another value and its answer is held, so it
+# answers an sp_RbVal, not the Array.
 class Cell
   attr_reader :x, :links
   attr_accessor :seen

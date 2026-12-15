@@ -924,11 +924,14 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
   if (rnp < 1) return 0;
   const char *bv = nt_str(nt, reqs[0], "name");
   if (!bv) return 0;
-  /* block body must be a single define_method call */
+  /* block body must be a single define_method call (after the writes that
+     keep a Proc value it runs, dmp_runtime_proc, which the loop runs) */
   int body = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn != 1) return 0;
-  int dc = bb[0];
+  int b0 = 0;
+  while (b0 < bn - 1 && nt_int(nt, bb[b0], "dmp_write", 0)) b0++;
+  if (bn - b0 != 1) return 0;
+  int dc = bb[b0];
   if (nt_kind(nt, dc) != NK_CallNode) return 0;
   const char *dcn = nt_str(nt, dc, "name");
   if (!dcn || !sp_streq(dcn, "define_method") || nt_ref(nt, dc, "receiver") >= 0) return 0;
@@ -2058,9 +2061,9 @@ static void wcn_add(char *out, size_t cap, const char *t) { strncat(out, t, cap 
    leading underscores, then the class's owner, as the record holds it,
    and the owner's enclosing chain, each by the last name of its Ruby
    path, then the leaf, joined by `__` (`_Outer__Foo`). A compact header
-   under a builtin (`module Comparable::Ext`) is nested in nothing, so the
-   builtin is no part of the name. Its Ruby path in rb when asked
-   (A::B::Foo). The owner the name is built from. */
+   under a builtin the program has not opened (`module Comparable::Ext`)
+   takes the builtin's name for its owner's (Comparable__Ext). Its Ruby
+   path in rb when asked (A::B::Foo). The owner the name is built from. */
 int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_t cap, char *rb, size_t rcap) {
   const NodeTable *nt = c->nt;
   int owner = -2;
@@ -2084,12 +2087,16 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
     for (const char *p = strstr(rn, "::"); p; p = strstr(p + 2, "::")) q = p + 2;
     seg[ns++] = q;
   }
+  int bcore = elab_header_core_owner(c, id);
+  const char *bown = bcore >= 0 && builtin_class_at(bcore) ? builtin_class_at(bcore)->name : NULL;
+  if (bown) { wcn_add(out, cap, bown); wcn_add(out, cap, "__"); }
   while (ns > 0) { wcn_add(out, cap, seg[--ns]); wcn_add(out, cap, "__"); }
   const char *leaf = nt_str(nt, np, "name");
   if (leaf) wcn_add(out, cap, leaf);
   /* and its Ruby path, when asked: the owner's, then the leaf */
   if (rb && rcap > 1) {
     rb[0] = 0;
+    if (bown) { wcn_add(rb, rcap, bown); wcn_add(rb, rcap, "::"); }
     if (owner >= 0) { wcn_add(rb, rcap, class_ruby_name(c, owner)); wcn_add(rb, rcap, "::"); }
     if (leaf) wcn_add(rb, rcap, leaf);
   }
@@ -4954,6 +4961,25 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   }
 }
 
+/* The program modules an `extend` of module `mod_ci` puts in front of the object's class, nearest first, appended to
+   out[0..*n): the modules it prepends (the latest first, each with its own), itself, then the modules it includes
+   (the latest first, each with its own), each once. Read from the load record: this pass runs ahead of
+   register_includes, which fills included_mods. */
+static void sg_module_ancestry(Compiler *c, int mod_ci, int **out, int *n, int *cap, int depth) {
+  if (mod_ci < 0 || mod_ci >= c->nclasses || depth > c->nclasses) return;
+  for (int i = 0; i < *n; i++)
+    if ((*out)[i] == mod_ci) return;
+  int nm = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_PREPEND && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+  SP_VEC_ENSURE(*out, *cap, *n + 1, 8);
+  (*out)[(*n)++] = mod_ci;
+  mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_INCLUDE && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+}
+
 /* Stamp the node that BRINGS a synthesized singleton subclass into being with
    that subclass's index. Codegen emits the runtime activation there (the object
    carries its parent's cls_id until then, #4084) and cannot re-derive which
@@ -5433,10 +5459,17 @@ void register_singleton_defs(Compiler *c) {
       /* `extend(A, B)` leaves A nearest the object (CRuby inserts the list so
          the FIRST argument ends up closest), so build the links back to front:
          the last one made is the one the binding points at. */
+      /* A module the extended one includes or prepends gets a link of its own too, behind it or in front of it as
+         in CRuby's ancestry, so a `super` from one reaches the next. */
       int newci = -1;
       for (int j = an - 1; j >= 0; j--) {
-        newci = sg_chain_link(c, &m, wnode, parent_ci);
-        sg_transplant_module(c, const_node_class_index(c, args[j]), newci);
+        int *anc = NULL, na = 0, acap = 0;
+        sg_module_ancestry(c, const_node_class_index(c, args[j]), &anc, &na, &acap, 0);
+        for (int i = na - 1; i >= 0; i--) {
+          newci = sg_chain_link(c, &m, wnode, parent_ci);
+          sg_transplant_module(c, anc[i], newci);
+        }
+        free(anc);
       }
       sg_mark_activation(nt, id, newci);
       continue;
@@ -17690,9 +17723,20 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   /* a class with no superclass written (or a builtin one) ends at Object */
   if (!is_module && !(m && (m->super || m->super_unknown)) && !sp_streq(k, "BasicObject"))
     r = bc_merge(r, bc_anc(b, "", n, seen, hit, depth + 1));
-  /* a builtin class's own superclass chain is not modelled: a reopened
-     builtin holding the name may sit on it */
-  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) r = bc_merge(r, BC_UNSURE);
+  /* a builtin class's own superclass chain is not walked above: a builtin
+     the program gives the name (`class Integer::Unit`) may sit on it. One
+     of k's ancestors in CRuby's tables is asked for the name; a class the
+     tables lack may have any of them above it */
+  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) {
+    int held = !builtin_ancestor_at(k, 0);
+    const char *a;
+    for (int i = 0; !held && (a = builtin_ancestor_at(k, i)) != NULL; i++) {
+      char *fn = bc_join(a, n);
+      held = bc_has(&b->defs, fn);
+      free(fn);
+    }
+    if (held) r = bc_merge(r, BC_UNSURE);
+  }
   return r;
 }
 

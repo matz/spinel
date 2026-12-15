@@ -433,7 +433,8 @@ int builtin_read_ignores_block(const char *nm) {
     "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
     "assoc", "rassoc", "sample", "deconstruct", "to_ary",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "to_s", "inspect", "digits", "to_r", NULL };
+    "to_s", "inspect", "digits", "to_r", "dump", "ord", "hex", "oct", "bytesize", "to_sym", "intern", "to_str",
+    "encoding", "valid_encoding?", "ascii_only?", "to_c", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return builtin_write_ignores_block(nm);
 }
@@ -8210,26 +8211,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int has_wrong_fallback = nc == 0 && nwrong > 0 && core_method_vis("Class", name, 1, NULL) != 1;
       if ((nc > 0 || has_wrong_fallback) && !has_blk) {
         if (nc == 0) uret = wret;
-        int oc_ci = comp_core_class(c, CORE_OBJECT);
-        int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
-        int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
-        if (oc_mi < 0) {
-          int tm = call_target(c, id, -1, name, CT_TOP, NULL);
-          if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
-            int tv = cplan_top_def_vis(c, id, name);
-            oc_mi = tm;
-            oc_vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
-          }
-        }
-        int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-        if (oc_mi >= 0 && (ie_self || oc_vis == SP_VIS_PUBLIC) &&
-            !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
-            (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
-            !(c->scopes[oc_mi].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
-            cplan_cls_arm_takes(c, id, oc_mi, argc, splat)) {
-          TyKind or = (TyKind)c->scopes[oc_mi].ret;
-          if (or != uret) uret = TY_POLY;
-        }
+        CplanClsFallback f = cplan_cls_value_fallback(c, id, name, argc, splat);
+        if (f.kind == CF_CALL && (TyKind)c->scopes[f.mi].ret != uret) uret = TY_POLY;
         if (argc == 0 && is_record_block_self_cmethod(name)) {
           TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
           if (uret != rty) uret = TY_POLY;
@@ -8247,24 +8230,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
         int static_struct = ie_rci >= 0 && c->classes[ie_rci].is_struct && (!c->classes[ie_rci].is_data || name[0] == 'm');
         if (!static_struct) {
-          int oc_ci = comp_core_class(c, CORE_OBJECT);
-          int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
-          int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
-          if (oc_mi < 0) {
-            int tm = call_target(c, id, -1, name, CT_TOP, NULL);
-            if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
-              int tv = cplan_top_def_vis(c, id, name);
-              oc_mi = tm;
-              oc_vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
-            }
-          }
-          if (oc_mi >= 0) {
-            int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-            int o_ok = (ie_self || oc_vis == SP_VIS_PUBLIC) &&
-                       !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
-                       (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
-                       !(c->scopes[oc_mi].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
-                       cplan_cls_arm_takes(c, id, oc_mi, argc, splat);
+          CplanClsFallback f = cplan_cls_value_fallback(c, id, name, argc, splat);
+          if (f.mi >= 0) {
+            int oc_mi = f.mi, o_ok = f.kind == CF_CALL;
             if (ie_rci >= 0)
               rty = o_ok && (TyKind)c->scopes[oc_mi].ret != TY_UNKNOWN ? (TyKind)c->scopes[oc_mi].ret : TY_POLY;
             else if (o_ok && (TyKind)c->scopes[oc_mi].ret != rty)
@@ -12348,6 +12316,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) return TY_CLASS;
   /* whether an instance_eval bound the runtime self of the proc it is in (ie_rself_give_self) */
   if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) return TY_BOOL;
+  /* a Proc with the self its body reads at run time bound (dmp_runtime_proc) */
+  if (recv < 0 && sp_streq(name, "__ie_bind") && argc == 2) return TY_PROC;
   { TyKind r; if (infer_kernel_numeric(c, nt, name, recv, argc, argv, &r)) return r; }
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);
@@ -13580,7 +13550,17 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            it emits is boxed into it. Only the operators that helper types:
            for another method on the yield, codegen still emits one site's
            concrete result into the slot unboxed. */
-        if (nt_ref(nt, w, "receiver") != id || nt_ref(nt, w, "block") >= 0) break;
+        if (nt_ref(nt, w, "receiver") != id) break;
+        /* tap / then with a block hands the yield's value to the block and
+           answers it (tap) or the block's (then): a slot typed from the
+           first site's block took the other site's value converted, `yield.tap
+           { }` answering 1 for a block of 1.5. Poly boxes each site's. */
+        if (nt_ref(nt, w, "block") >= 0) {
+          const char *tn = nt_str(nt, w, "name");
+          if (tn && (is_tap_name(tn) || is_then_alias(tn)) && nt_kind(nt, nt_ref(nt, w, "block")) == NK_BlockNode &&
+              yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+          break;
+        }
         const char *op = nt_str(nt, w, "name");
         int an = nt_ref(nt, w, "arguments"), ac = 0;
         if (an >= 0) nt_arr(nt, an, "arguments", &ac);
@@ -13722,6 +13702,12 @@ TyKind builtin_value_kind(const char *n) {
   if (sp_streq(n, "Thread"))  return TY_THREAD;
   if (sp_streq(n, "Fiber"))   return TY_FIBER;
   if (sp_streq(n, "Random"))  return TY_RANDOM;
+  /* the thread primitives, spelled with or without the Thread:: of CRuby's
+     own names (a Monitor is a Mutex only where the monitor feature is on) */
+  if (sp_streq(n, "Mutex") || sp_streq(n, "Thread::Mutex")) return TY_MUTEX;
+  if (sp_streq(n, "ConditionVariable") || sp_streq(n, "Thread::ConditionVariable")) return TY_CONDVAR;
+  if (sp_streq(n, "Queue") || sp_streq(n, "Thread::Queue") || sp_streq(n, "SizedQueue") ||
+      sp_streq(n, "Thread::SizedQueue")) return TY_QUEUE;
   if (io_family_name(n))      return TY_IO;   /* File, IO, the sockets: one handle type */
   if (sp_streq(n, "Class"))   return TY_CLASS;
   if (is_builtin_exception_name(n)) return TY_EXCEPTION;

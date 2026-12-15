@@ -149,6 +149,9 @@ Repr repr_array_operand(Compiler *c, int node);
 Repr repr_of_ivar(const Compiler *c, int cid, int iv);
 Repr repr_of_cvar(const Compiler *c, int cid, int idx);
 TyKind repr_poly_result_slot(TyKind result);
+/* The joined result of a dispatch. Pass -1 when the slot does not
+   belong to the call node (e.g. a delegated operator). */
+Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle);
 TyKind repr_method_ret_ty(const Scope *sc);
 int repr_method_ret_is_handle(const Scope *sc);
 Repr repr_of_ret(const Compiler *c, const Scope *sc);
@@ -191,13 +194,11 @@ typedef enum {
 typedef struct {
   ScopeSelfKind self_kind;
   const char *self_deref;    /* "." for SA_SELF_VOBJ, "->" for other instance methods, NULL when !takes_self */
-  TyKind ret_ty;             /* repr_method_ret_ty(s) */
+  Repr ret;                  /* Ruby result and settled C return representation */
   unsigned takes_self:1;     /* instance method taking `self` parameter */
   unsigned takes_self_cls:1; /* class method taking `sp_Class _sp_cls` */
   unsigned has_blk_param:1;  /* escaping `&blk` passed as `sp_Proc *const` */
   unsigned ret_void:1;       /* C function returns `void` */
-  unsigned ret_oint:1;       /* C function returns `sp_oint` / `sp_ofloat` */
-  unsigned ret_handle:1;     /* C function returns `sp_String *` handle */
 } ScopeAbi;
 
 /* Classify the C representation of `self` for instance method `mi` (or -1)

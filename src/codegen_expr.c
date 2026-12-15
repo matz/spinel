@@ -1039,13 +1039,15 @@ static int value_jump_away(Compiler *c, int r) {
   int j = vp_value_jump(c->nt, r);
   return j >= 0 && !(nt_kind(c->nt, j) == NK_NextNode && next_is_block_value(c, j)) ? j : -1;
 }
-/* The value a jump's expression form ends in (emit_next_expr; the break arm
-   of emit_expr_node): never reached, at the jump's own type, a placeholder
+/* The value a jump's expression form ends in (emit_next_expr; the break and
+   return arm of emit_expr_node): never reached, at the jump's own type, a placeholder
    for the C type of the expression. */
 static const char *jump_placeholder(Compiler *c, int j) {
   const NodeTable *nt = c->nt;
   const char *dv = NULL;
-  if (nt_kind(nt, j) == NK_BreakNode) {
+  /* (a bare `return` has no value of its own to type the slot by) */
+  if (nt_kind(nt, j) == NK_ReturnNode && nt_ref(nt, j, "arguments") < 0) dv = "sp_box_nil()";
+  else if (nt_kind(nt, j) == NK_BreakNode || nt_kind(nt, j) == NK_ReturnNode) {
     TyKind bt = repr_as_ty(c, j);
     dv = repr_of(c, j).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
   }
@@ -8120,8 +8122,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
      `a.map { |x| if c then break 0 else x end }` -- leaves the iteration
      from there, by the statement emitter's lowering inside a statement
      expression (as emit_next_expr does for `next`). The value after it is
-     never reached and gives the expression the C type it had. */
-  if (ty_k == NK_BreakNode) {
+     never reached and gives the expression the C type it had. A `return`
+     there (a comparator block's tail) leaves the method the same way. */
+  if (ty_k == NK_BreakNode || ty_k == NK_ReturnNode) {
     buf_puts(b, "({\n");
     emit_stmt(c, id, b, g_indent + 1);
     emit_indent(b, g_indent + 1);

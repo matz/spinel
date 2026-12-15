@@ -37,6 +37,18 @@ def __enumw_filter_map(recv)
   acc
 end
 
+def __enumw_sum0(recv)
+  acc = 0
+  recv.each { |x| acc += yield(x) }
+  acc
+end
+
+def __enumw_sum1(recv, init)
+  acc = init
+  recv.each { |x| acc += yield(x) }
+  acc
+end
+
 def __enumw_each_with_object(recv, memo)
   recv.each { |x| yield x, memo }
   memo

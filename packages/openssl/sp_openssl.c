@@ -2027,8 +2027,9 @@ const char *sp_aes_gcm_decrypt(const char *name, const char *key, const char *iv
     sp_ssl_note("AES-GCM ciphertext too large");
     return sp_str_from_bytes("", 0);
   }
-  if (sp_str_byte_len(tag) != SP_GCM_TAG) {
-    sp_ssl_note("auth tag must be 16 bytes");
+  size_t tl = sp_str_byte_len(tag);   /* 1 to 16 bytes, as OpenSSL takes a short GCM tag */
+  if (tl < 1 || tl > SP_GCM_TAG) {
+    sp_ssl_note("auth tag must be 1 to 16 bytes");
     return sp_str_from_bytes("", 0);
   }
   if (!(ctx = sp_gcm_begin(name, key, iv, 0))) return sp_str_from_bytes("", 0);
@@ -2038,8 +2039,7 @@ const char *sp_aes_gcm_decrypt(const char *name, const char *key, const char *iv
   ok = sp_gcm_aad(ctx, aad) &&
        EVP_CipherUpdate(ctx, (unsigned char *)out + 1, &n1,
                         (const unsigned char *)ct, (int)cn) &&
-       EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, SP_GCM_TAG,
-                           (void *)tag);
+       EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, (int)tl, (void *)tag);
   if (ok) {
     ok = EVP_CipherFinal_ex(ctx, (unsigned char *)out + 1 + n1, &n2);
     auth_failed = !ok;

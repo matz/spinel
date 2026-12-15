@@ -479,7 +479,44 @@ static char *method_params_str(Compiler *c, int mi) {
   free(v);
   return d.p;
 }
+/* The global read (or its keyed read) whose Proc method mi runs as its body, where mi is a
+   define_method of a Proc value (dmp_runtime_proc); -1 for any other */
+int scope_dmp_gread(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return -1;
+  const NodeTable *nt = c->nt;
+  /* (its body is the one statement `__ie_bind($g, self).call(...)`) */
+  int bd = c->scopes[mi].body;
+  if (bd >= 0 && nt_kind(nt, bd) == NK_BeginNode) bd = nt_ref(nt, bd, "statements");
+  int n = 0; const int *st = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &n) : NULL;
+  if (n != 1 || nt_kind(nt, st[0]) != NK_CallNode) return -1;
+  int ib = nt_ref(nt, st[0], "receiver");
+  if (ib < 0 || nt_kind(nt, ib) != NK_CallNode || nt_ref(nt, ib, "receiver") >= 0 ||
+      !nt_str(nt, ib, "name") || !sp_streq(nt_str(nt, ib, "name"), "__ie_bind")) return -1;
+  int an = 0; const int *av = nt_call_args(nt, ib, &an);
+  if (an != 2) return -1;
+  if (nt_kind(nt, av[0]) == NK_GlobalVariableReadNode) return av[0];
+  /* (a name an unrolled loop gave keys the global: `$g[:name]`) */
+  int kn = 0; const int *kv = nt_kind(nt, av[0]) == NK_CallNode ? nt_call_args(nt, av[0], &kn) : NULL;
+  int kr = kv ? nt_ref(nt, av[0], "receiver") : -1;
+  return kn == 1 && kr >= 0 && nt_kind(nt, kr) == NK_GlobalVariableReadNode &&
+         (nt_kind(nt, kv[0]) == NK_SymbolNode || nt_kind(nt, kv[0]) == NK_StringNode) ? av[0] : -1;
+}
+/* That Proc, as an sp_Proc * */
+void emit_dmp_proc(Compiler *c, int g, Buf *b) {
+  if (repr_as_ty(c, g) == TY_PROC && repr_of(c, g).kind != RK_BOXED) emit_expr(c, g, b);
+  else { buf_puts(b, "sp_poly_to_proc("); emit_boxed(c, g, b); buf_puts(b, ")"); }
+}
+/* `, (sp_int)<arity>` of method mi for a Method's maker: -1 where none is
+   known, the Proc's as a lambda for a define_method of a Proc value */
+static void emit_scope_arity_arg(Compiler *c, int mi, Buf *b) {
+  int ar, g = scope_dmp_gread(c, mi);
+  if (g >= 0) { buf_puts(b, ", sp_proc_lambda_arity("); emit_dmp_proc(c, g, b); buf_puts(b, ")"); }
+  else if (method_scope_arity(c, mi, &ar)) buf_printf(b, ", (sp_int)%d", ar);
+  else buf_puts(b, ", (sp_int)-1");
+}
 static void emit_method_params_literal(Compiler *c, int mi, Buf *b) {
+  int g = scope_dmp_gread(c, mi);
+  if (g >= 0) { buf_puts(b, "sp_proc_lambda_params_text("); emit_dmp_proc(c, g, b); buf_puts(b, ")"); return; }
   char *p = method_params_str(c, mi);
   emit_str_literal(b, p ? p : "");
   free(p);
@@ -540,6 +577,7 @@ static void arm_params_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, v
 static void arm_arity_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
   int ar;
   (void)a;
+  if (scope_dmp_gread(c, mi) >= 0) { buf_puts(b, "sp_proc_lambda_arity("); emit_dmp_proc(c, scope_dmp_gread(c, mi), b); buf_puts(b, ")"); return; }
   buf_printf(b, "(sp_int)%d", mi >= 0 && method_scope_arity(c, mi, &ar) ? ar : (int)(intptr_t)ud);
 }
 /* Method#parameters of a boxed receiver's wrapper mi (bam_poly_wrapper) for method
@@ -943,7 +981,7 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
   buf_puts(b, mc_method(c, &c->scopes[fmip]));
   buf_puts(b, ", ");
   emit_str_literal(b, comp_scope_user_name(&c->scopes[pmip]));
-  { int ar; if (method_scope_arity(c, pmip, &ar)) buf_printf(b, ", (sp_int)%d", ar); else buf_puts(b, ", (sp_int)-1"); }
+  emit_scope_arity_arg(c, pmip, b);
   buf_puts(b, ", ");
   emit_method_desc_args(c, -1, pmip, -1, comp_scope_user_name(&c->scopes[pmip]), sup_unb, 0, b);
   buf_puts(b, ")");
@@ -1292,7 +1330,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   buf_puts(b, mc_method(c, &c->scopes[t2]));
   buf_puts(b, ", ");
   emit_str_literal(b, osym);
-  { int ar; if (method_scope_arity(c, t2, &ar)) buf_printf(b, ", (sp_int)%d", ar); else buf_puts(b, ", (sp_int)-1"); }
+  emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
   emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, 0, 0, b);
   buf_puts(b, ")");
@@ -1679,6 +1717,11 @@ int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
+  if (tg4 >= 0 && scope_dmp_gread(c, tg4) >= 0) {
+    buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "); sp_proc_parameters("); emit_dmp_proc(c, scope_dmp_gread(c, tg4), b); buf_puts(b, "); })");
+    return 1;
+  }
   if (tg4 >= 0) {
     int tr4 = ++g_tmp;
     buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
@@ -1974,6 +2017,11 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
     int tr = ++g_tmp;
     emit_held_method_open(c, recv, tr, "arity", b);
     buf_printf(b, "_t%d->arity; })", tr);
+    return 1;
+  }
+  if (target >= 0 && scope_dmp_gread(c, target) >= 0) {
+    buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "), sp_proc_lambda_arity("); emit_dmp_proc(c, scope_dmp_gread(c, target), b); buf_puts(b, "))");
     return 1;
   }
   /* (a capture on self in a class method a subclass runs too: the Method
@@ -3099,7 +3147,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   else { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[umi])); }
   buf_puts(b, ", ");
   emit_str_literal(b, udisp);
-  { int ar; if (method_scope_arity(c, umi, &ar)) buf_printf(b, ", (sp_int)%d", ar); else buf_puts(b, ", (sp_int)-1"); }
+  emit_scope_arity_arg(c, umi, b);
   buf_puts(b, ", ");
   emit_method_desc_args(c, id, umi, -1, udisp, 1, 0, b);
   buf_puts(b, ")");

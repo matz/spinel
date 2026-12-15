@@ -480,6 +480,7 @@ typedef struct {
   const char   *proc_brk_home;
   const char   *proc_return_home;
   int           proc_toplevel_return;
+  int           proc_as_lambda;   /* the body declares _sp_as_lambda: a define_method may run it as a lambda */
   int           proc_lost_yield_scope;
   int           current_scope_is_lowered;
   const char   *lowered_blk_name;
@@ -671,6 +672,7 @@ static inline void cg_ie_leave(CgIeGuard s) {
 #define g_proc_brk_home                    (g_cg.fn.proc_brk_home)
 #define g_proc_return_home                 (g_cg.fn.proc_return_home)
 #define g_proc_toplevel_return             (g_cg.fn.proc_toplevel_return)
+#define g_proc_as_lambda                   (g_cg.fn.proc_as_lambda)
 #define g_proc_lost_yield_scope            (g_cg.fn.proc_lost_yield_scope)
 #define g_current_scope_is_lowered         (g_cg.fn.current_scope_is_lowered)
 #define g_lowered_blk_name                 (g_cg.fn.lowered_blk_name)
@@ -2191,6 +2193,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
+int scope_dmp_gread(Compiler *c, int mi);
+void emit_dmp_proc(Compiler *c, int g, Buf *b);
 /* A call of a method whose frames a warn(uplevel:) counts (upl_site,
    mark_warn_uplevel): 1 when it records its site, written by emit_upl_call
    as a declaration whose scope's end drops it, around the call; a call it refuses

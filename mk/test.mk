@@ -3585,6 +3585,29 @@ result-cache-env-test:
 	if [ "$$other" != "$$base" ]; then echo "result-cache-env-test: FAIL (an unrelated variable changed the fingerprint)"; exit 1; fi; \
 	echo "result-cache-env-test: pass"
 gate-props: result-cache-env-test
+# The OpenSSL keg the Makefile finds with no brew on PATH (a `brew` that fails
+# stands in for that), among empty kegs under two scratch prefixes, a and b:
+# openssl@3, else the unversioned keg, else the last versioned one, else none.
+# CC=false fails the bare probe, so the search runs on every host. Each case
+# has a directory of its own: want CASE EXPECTED KEG...
+OPENSSL_PREFIX_TEST_DIR = build/openssl-prefix-test
+.PHONY: openssl-prefix-test
+openssl-prefix-test:
+	@d=$(CURDIR)/$(OPENSSL_PREFIX_TEST_DIR); mkdir -p $$d/bin && \
+	printf '#!/bin/sh\nexit 1\n' > $$d/bin/brew && chmod +x $$d/bin/brew && \
+	printf 'include Makefile\nopenssl-prefix-show:\n\t@echo "found:$$(OPENSSL_PREFIX)"\n' > $$d/show.mk && \
+	want() { c=$$d/$$1; w=$${2:+$$c/$$2}; shift 2; mkdir -p $$c/a/opt $$c/b/opt; \
+	  for k in "$$@"; do mkdir -p $$c/$$k; done; \
+	  got=$$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL PATH="$$d/bin:$$PATH" $(MAKE) -s -f $$d/show.mk \
+	    CC=false HOMEBREW_PREFIXES="$$c/a $$c/b" openssl-prefix-show 2>/dev/null); \
+	  if [ "$$got" != "found:$$w" ]; then echo "openssl-prefix-test: FAIL (kegs '$$*': $$got, want '$$w')"; exit 1; fi; }; \
+	want none "" && \
+	want three a/opt/openssl@3 a/opt/openssl@3 a/opt/openssl a/opt/openssl@4 && \
+	want three-second b/opt/openssl@3 a/opt/openssl@4 b/opt/openssl@3 && \
+	want plain a/opt/openssl a/opt/openssl a/opt/openssl@4 && \
+	want versioned b/opt/openssl@4 b/opt/openssl@1.1 b/opt/openssl@4 && \
+	echo "openssl-prefix-test: pass"
+gate-props: openssl-prefix-test
 # A `<test>.rb.opt` file beside a test names the C optimization flag it is
 # compiled with (`-O0`), for a test whose C is a shape the optimizer does not
 # finish: test/cmethod_chain_reachability.rb's 24-deep static-inline chain,

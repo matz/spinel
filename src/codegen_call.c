@@ -8926,7 +8926,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
         char rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
         snprintf(rf, sizeof rf, "_m%d", tv2);
         emit_str_expr(c, argv[j], &ab);
-        emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p);
+        emit_str_append_text(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p);
         buf_puts(b, "; ");
       }
     }

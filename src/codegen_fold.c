@@ -2245,7 +2245,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   else emit_iter_step_tail(c, &st, &vb);
   g_indent = save;
   emit_indent(g_pre, g_indent + 1);
-  { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tout); emit_str_append_text(g_pre, rf, vb.p ? vb.p : "\"\""); }
+  { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tout); emit_str_append_text(c, !st.slot && gvt == TY_STRING ? bb[bn - 1] : -1, g_pre, rf, vb.p ? vb.p : "\"\""); }
   buf_puts(g_pre, ";\n"); free(vb.p);
   if (!once && g_sub_bang.chk_id == id) {
     emit_indent(g_pre, g_indent + 1);

@@ -22,17 +22,22 @@
 /* Time#floor / #ceil / #round, shared by the typed and the boxed receiver so
    the two cannot drift. The no-argument form is ndigits 0: scale is 10^9 and
    every mode lands the value on a whole second. */
+static sp_Time sp_time_round_rem(sp_Time t, int64_t ndigits, int mode);
 sp_Time sp_timev_round_to(sp_Time t, int64_t ndigits, int mode) {
   t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   /* CRuby names no number here, and a supported method's message is part of
      what it means to be a subset of it. */
   if (ndigits < 0) sp_raise_cls("ArgumentError", "negative ndigits given");
-  if (ndigits >= 9) return t;                 /* full nanosecond resolution */
+  if (ndigits >= 9) return t.rd ? sp_time_round_rem(t, ndigits, mode) : t;
   int64_t scale = 1;
   for (int64_t k = ndigits; k < 9; k++) scale *= 10;
   int64_t ns = t.tv_nsec;
+  /* (what the instant has below the nanosecond rounds a ceil up; a half is
+     rounded up with or without it) */
+  int below = t.rd != 0;
+  t.rn = t.rd = 0;
   if (mode == 0)      ns = ns / scale * scale;
-  else if (mode == 1) { if (ns % scale) ns = (ns / scale + 1) * scale; }
+  else if (mode == 1) { if (ns % scale || below) ns = (ns / scale + 1) * scale; }
   else                ns = (ns + scale / 2) / scale * scale;
   if (ns >= 1000000000) { t.tv_sec += 1; ns -= 1000000000; }
   t.tv_nsec = (int32_t)ns;
@@ -70,6 +75,205 @@ sp_Time sp_timev_at_int(int64_t sec) {
   return (sp_Time){ sec, 0, 0 };
 }
 
+/* ---- below the nanosecond (sp_Time.rn / rd, sp_time.h) ---- */
+#if SP_HAVE_INT128
+typedef unsigned __int128 sp_tu128;
+static sp_tu128 sp_time_gcd128(sp_tu128 a, sp_tu128 b) {
+  while (b) { sp_tu128 r = a % b; a = b; b = r; }
+  return a;
+}
+/* t's remainder becomes n/d of a nanosecond (n < d), reduced; one whose
+   denominator does not fit is dropped */
+static void sp_time_rem_set(sp_Time *t, sp_tu128 n, sp_tu128 d) {
+  t->rn = t->rd = 0;
+  if (n == 0 || d == 0) return;
+  sp_tu128 g = sp_time_gcd128(n, d);
+  n /= g; d /= g;
+  if (d > (sp_tu128)INT64_MAX) return;
+  t->rn = (int64_t)n; t->rd = (int64_t)d;
+}
+/* one more nanosecond, carried into the second; 0 where the second count overflows */
+static int sp_time_ns_carry(sp_Time *t) {
+  if (t->tv_nsec < 999999999) { t->tv_nsec += 1; return 1; }
+  if (t->tv_sec == INT64_MAX) return 0;
+  t->tv_nsec = 0; t->tv_sec += 1;
+  return 1;
+}
+/* t += n/d of a nanosecond (n < d); 0 where the second count overflows */
+static int sp_time_rem_add(sp_Time *t, sp_tu128 n, sp_tu128 d) {
+  if (n == 0) return 1;
+  if (t->rd == 0) { sp_time_rem_set(t, n, d); return 1; }
+  sp_tu128 g0 = sp_time_gcd128(n, d);
+  n /= g0; d /= g0;
+  if (d > (sp_tu128)INT64_MAX) return 1;                /* (too fine to keep: floored) */
+  sp_tu128 g = sp_time_gcd128((sp_tu128)t->rd, d);
+  sp_tu128 dq = d / g;                                  /* lcm = rd * dq */
+  sp_tu128 den = (sp_tu128)t->rd * dq;
+  sp_tu128 num = (sp_tu128)t->rn * dq + n * ((sp_tu128)t->rd / g);
+  int ok = 1;
+  if (num >= den) { num -= den; ok = sp_time_ns_carry(t); }
+  sp_time_rem_set(t, num, den);
+  return ok;
+}
+/* -1, 0, 1: a's remainder against b's */
+static int sp_time_rem_cmp(sp_Time a, sp_Time b) {
+  if (!a.rd && !b.rd) return 0;
+  sp_tu128 x = (sp_tu128)a.rn * (sp_tu128)(b.rd ? b.rd : 1), y = (sp_tu128)b.rn * (sp_tu128)(a.rd ? a.rd : 1);
+  return x < y ? -1 : x > y;
+}
+/* A 256-bit magnitude, enough for a second count in nanoseconds times a
+   remainder's denominator. */
+typedef struct { uint64_t w[4]; } sp_tu256;
+static sp_tu256 sp_time_mul_128_64(sp_tu128 a, uint64_t b) {
+  sp_tu256 r = {{0, 0, 0, 0}};
+  sp_tu128 lo = (sp_tu128)(uint64_t)a * b, hi = (sp_tu128)(uint64_t)(a >> 64) * b;
+  r.w[0] = (uint64_t)lo;
+  sp_tu128 mid = (lo >> 64) + (uint64_t)hi;
+  r.w[1] = (uint64_t)mid;
+  r.w[2] = (uint64_t)((mid >> 64) + (hi >> 64));
+  return r;
+}
+static void sp_time_u256_add(sp_tu256 *r, sp_tu128 v) {
+  sp_tu128 c = (sp_tu128)r->w[0] + (uint64_t)v;
+  r->w[0] = (uint64_t)c;
+  c = (c >> 64) + r->w[1] + (uint64_t)(v >> 64);
+  r->w[1] = (uint64_t)c;
+  c = (c >> 64) + r->w[2];
+  r->w[2] = (uint64_t)c;
+  r->w[3] += (uint64_t)(c >> 64);
+}
+static void sp_time_u256_sub(sp_tu256 *r, sp_tu128 v) {   /* r >= v */
+  uint64_t lo = (uint64_t)v, hi = (uint64_t)(v >> 64);
+  uint64_t b0 = r->w[0] < lo;
+  r->w[0] -= lo;
+  uint64_t b1 = r->w[1] < hi || (r->w[1] == hi && b0);
+  r->w[1] = r->w[1] - hi - b0;
+  uint64_t b2 = r->w[2] < b1;
+  r->w[2] -= b1;
+  r->w[3] -= b2;
+}
+/* n / d as the nearest double (ties to even), by long division: d is below 2**126 */
+static double sp_time_ratio_to_f(int neg, sp_tu256 n, sp_tu128 d) {
+  int top = -1;
+  for (int i = 255; i >= 0; i--) if (n.w[i >> 6] >> (i & 63) & 1) { top = i; break; }
+  if (top < 0) return 0.0;
+  sp_tu128 rem = 0;
+  uint64_t q = 0;
+  int qbits = 0, low = 0, sticky = 0;
+  for (int i = top; i > -1200; i--) {
+    int bit = i >= 0 ? (int)(n.w[i >> 6] >> (i & 63) & 1) : 0;
+    rem = (rem << 1) | (sp_tu128)bit;
+    int qb = rem >= d;
+    if (qb) rem -= d;
+    if (qbits == 0 && !qb) continue;
+    if (qbits < 55) { q = (q << 1) | (uint64_t)qb; qbits++; low = i; }
+    else sticky |= qb;
+    if (i < 0 && (rem == 0 || qbits >= 55)) break;
+  }
+  if (rem != 0) sticky = 1;
+  if (qbits == 55) {
+    unsigned low2 = (unsigned)(q & 3);
+    q >>= 2; low += 2;
+    if (low2 == 3 || (low2 == 2 && (sticky || (q & 1)))) q++;
+  }
+  double r = ldexp((double)q, low);
+  return neg ? -r : r;
+}
+/* (a - b) in seconds, b NULL for a itself: exact, then rounded once */
+static double sp_time_diff_to_f(sp_Time a, const sp_Time *b) {
+  sp_int128 s = (sp_int128)a.tv_sec * 1000000000 + a.tv_nsec;
+  uint64_t ad = a.rd ? (uint64_t)a.rd : 1, bd = 1, bn = 0;
+  if (b) {
+    s -= (sp_int128)b->tv_sec * 1000000000 + b->tv_nsec;
+    if (b->rd) { bd = (uint64_t)b->rd; bn = (uint64_t)b->rn; }
+  }
+  sp_tu128 g = sp_time_gcd128(ad, bd);
+  sp_tu128 l = (sp_tu128)ad / g * bd;
+  if (l > (sp_tu128)INT64_MAX) {
+    /* no common denominator in a word: the remainders as doubles */
+    double base = (double)s / 1e9;
+    return base + ((double)a.rn / (double)ad - (double)bn / (double)bd) * 1e-9;
+  }
+  sp_int128 r = (sp_int128)((sp_tu128)a.rn * (l / ad)) - (sp_int128)((sp_tu128)bn * (l / bd));   /* |r| < l */
+  int neg = s < 0 || (s == 0 && r < 0);
+  sp_tu256 n = sp_time_mul_128_64(neg ? (sp_tu128)(-s) : (sp_tu128)s, (uint64_t)l);
+  if (neg) { if (r > 0) sp_time_u256_sub(&n, (sp_tu128)r); else sp_time_u256_add(&n, (sp_tu128)(-r)); }
+  else { if (r >= 0) sp_time_u256_add(&n, (sp_tu128)r); else sp_time_u256_sub(&n, (sp_tu128)(-r)); }
+  return sp_time_ratio_to_f(neg, n, l * 1000000000);
+}
+#endif
+/* round / floor / ceil to ndigits >= 9 places of a Time with a remainder:
+   the remainder to ndigits - 9 places of a nanosecond (past 27 places it
+   is kept as it is) */
+static sp_Time sp_time_round_rem(sp_Time t, int64_t ndigits, int mode) {
+#if SP_HAVE_INT128
+  if (ndigits - 9 > 18) return t;
+  sp_tu128 p = 1;
+  for (int64_t k = 9; k < ndigits; k++) p *= 10;
+  sp_tu128 x = (sp_tu128)t.rn * p, d = (sp_tu128)t.rd, q = x / d, m = x % d;
+  if (mode == 1 ? m != 0 : mode != 0 && m * 2 >= d) q++;
+  t.rn = t.rd = 0;
+  if (q >= p) {
+    if (!sp_time_ns_carry(&t)) sp_raise_cls("RangeError", "time out of range");
+    q -= p;
+  }
+  sp_time_rem_set(&t, q, p);
+#else
+  (void)ndigits; (void)mode;
+#endif
+  return t;
+}
+double sp_timev_to_f(sp_Time t) {
+#if SP_HAVE_INT128
+  if (t.rd) return sp_time_diff_to_f(t, NULL);
+#endif
+  return sp_time_ns_to_f(t.tv_sec, t.tv_nsec);
+}
+int sp_timev_subsec_parts(sp_Time t, int64_t *num, int64_t *den) {
+#if SP_HAVE_INT128
+  sp_tu128 d = (sp_tu128)(t.rd ? t.rd : 1), n = (sp_tu128)t.tv_nsec * d + (sp_tu128)t.rn;
+  d *= 1000000000;
+  sp_tu128 g = sp_time_gcd128(n, d);
+  if (g) { n /= g; d /= g; }
+  if (d > (sp_tu128)INT64_MAX) return 0;
+  *num = (int64_t)n; *den = (int64_t)d;
+#else
+  int64_t n = t.tv_nsec, d = 1000000000, a = n, b = d;
+  while (b) { int64_t r = a % b; a = b; b = r; }
+  *num = n / a; *den = d / a;
+#endif
+  return 1;
+}
+int sp_timev_to_r_parts(sp_Time t, int64_t *num, int64_t *den) {
+  int64_t sn, sd;
+  if (!sp_timev_subsec_parts(t, &sn, &sd)) return 0;
+#if SP_HAVE_INT128
+  sp_int128 n = (sp_int128)t.tv_sec * sd + sn;
+  if (n > INT64_MAX || n < INT64_MIN) return 0;
+  *num = (int64_t)n;
+#else
+  if (t.tv_sec > INT64_MAX / sd - 1 || t.tv_sec < INT64_MIN / sd + 1) return 0;
+  *num = t.tv_sec * sd + sn;
+#endif
+  *den = sd;
+  return 1;
+}
+/* the digits of the remainder past the ninth of the fraction, n of them */
+static void sp_time_rem_digits(sp_Time t, char *out, int n) {
+#if SP_HAVE_INT128
+  sp_tu128 r = (sp_tu128)t.rn, d = (sp_tu128)t.rd;
+  for (int i = 0; i < n; i++) {
+    if (!d) { out[i] = '0'; continue; }
+    r *= 10;
+    out[i] = (char)('0' + (int)(r / d));
+    r %= d;
+  }
+#else
+  (void)t;
+  memset(out, '0', (size_t)n);
+#endif
+}
+
 /* Time.at(Rational): the exact num/den epoch, floored to the nanosecond
    (Time.at(-1r/3) is second -1, nanosecond 666666666). den is positive by
    sp_Rational's normalized-sign invariant. */
@@ -82,11 +286,15 @@ sp_Time sp_timev_at_div(int64_t num, int64_t den) {
      a 128-bit product where the compiler has one, long double otherwise
      (a 32-bit build; the quotient is below 1e9 either way) */
 #if SP_HAVE_INT128
-  int64_t ns = (int64_t)(((sp_int128)rem * 1000000000) / den);
+  sp_tu128 scaled = (sp_tu128)rem * 1000000000;
+  int64_t ns = (int64_t)(scaled / (sp_tu128)den);
+  sp_Time r = { sec, (int32_t)ns, 0 };
+  sp_time_rem_set(&r, scaled % (sp_tu128)den, (sp_tu128)den);   /* what the nanosecond leaves */
+  return r;
 #else
   int64_t ns = (int64_t)(((long double)rem * 1000000000.0L) / (long double)den);
-#endif
   return (sp_Time){ sec, (int32_t)ns, 0 };
+#endif
 }
 
 /* Exact Float -> (sec, nsec) shift. CRuby converts the Float through to_r,
@@ -97,8 +305,9 @@ sp_Time sp_timev_at_div(int64_t num, int64_t den) {
    mantissa-nanoseconds product to 128 bits, and arithmetic-shift (which
    floors negatives) instead of multiplying in double precision. Returns 0
    when the second count falls outside int64 (about +-2.9e11 years). */
-static int sp_time_shift_ns(double secs, int64_t base_sec, int32_t base_ns,
-                            int64_t *out_sec, int32_t *out_ns) {
+static int sp_time_shift_ns(double secs, sp_Time *t) {
+  int64_t base_sec = t->tv_sec;
+  int32_t base_ns = t->tv_nsec;
   /* CRuby routes the Float through to_r, so a non-finite value raises
      FloatDomainError (Time.at(Float::INFINITY), t + Float::NAN, ...) rather
      than reaching frexp -- where (int64_t)(NaN/Inf * 2^53) would be UB. */
@@ -113,10 +322,17 @@ static int sp_time_shift_ns(double secs, int64_t base_sec, int32_t base_ns,
   sp_int128 ns = (sp_int128)mi * 1000000000;
   if (e > 0) ns <<= e;
   /* Floor toward -inf (arithmetic shift), matching CRuby's #nsec/#usec, which
-     truncate the exact rational. spinel stores nanosecond resolution, so the
-     sub-nanosecond bits CRuby keeps for #to_f round-tripping are lost by
-     design (see docs/limitations.md). */
-  else if (e < 0) ns = (-e > 126) ? (ns < 0 ? -1 : 0) : ns >> -e;
+     truncate the exact rational. What the shift drops is the remainder
+     below the nanosecond, kept beside it (sp_Time.rn / rd). */
+  sp_tu128 frac = 0, fden = 0;
+  if (e < 0) {
+    if (-e > 126) ns = ns < 0 ? -1 : 0;
+    else {
+      fden = (sp_tu128)1 << -e;
+      frac = (sp_tu128)ns & (fden - 1);
+      ns >>= -e;
+    }
+  }
   sp_int128 total = ((sp_int128)base_sec * 1000000000 + base_ns) + ns;
   sp_int128 sec128 = total / 1000000000;
   int64_t rem = (int64_t)(total % 1000000000);
@@ -135,9 +351,22 @@ static int sp_time_shift_ns(double secs, int64_t base_sec, int32_t base_ns,
   int64_t rem = (int64_t)(totd - (long double)sec * 1000000000.0L);
   if (rem < 0) { sec -= 1; rem += 1000000000; }
 #endif
-  *out_sec = sec;
-  *out_ns = (int32_t)rem;
+  t->tv_sec = sec;
+  t->tv_nsec = (int32_t)rem;
+#if SP_HAVE_INT128
+  if (frac && !sp_time_rem_add(t, frac, fden)) return 0;
+#endif
   return 1;
+}
+
+void sp_timev_frac_of_rat(int64_t m, int64_t den, sp_TimeFrac *f) {
+  sp_Time t = sp_timev_at_div(m, den);
+  f->ns = t.tv_nsec; f->rn = t.rn; f->rd = t.rd;
+}
+void sp_timev_frac_of_f(double frac, sp_TimeFrac *f) {
+  sp_Time t = { 0, 0, 0 };
+  (void)sp_time_shift_ns(frac, &t);
+  f->ns = t.tv_nsec; f->rn = t.rn; f->rd = t.rd;
 }
 
 /* POSIX convention: keep tv_nsec in [0, 1e9). For negative epoch with
@@ -145,7 +374,7 @@ static int sp_time_shift_ns(double secs, int64_t base_sec, int32_t base_ns,
    into the positive nsec range -- so Time.at(-0.5).to_i returns -1, not 0. */
 sp_Time sp_timev_at_float(double epoch) {
   sp_Time r = { 0, 0, 0 };
-  if (!sp_time_shift_ns(epoch, 0, 0, &r.tv_sec, &r.tv_nsec))
+  if (!sp_time_shift_ns(epoch, &r))
     sp_raise_cls("RangeError", sp_sprintf("float %.10g out of range of Time", epoch));
   return r;
 }
@@ -183,11 +412,30 @@ static int32_t sp_time_tm_offset(const struct tm *l, time_t s) {
                                        l->tm_hour, l->tm_min, l->tm_sec) - (int64_t)s);
 }
 
+/* The seconds of 400 Gregorian years: a whole number of weeks, so a second
+   moved by a multiple of it keeps its weekday, its place in the year and
+   the zone rules that depend on them. */
+#define SP_TIME_400Y INT64_C(12622780800)
+/* A local second the C library cannot break down (its tm_year is an int):
+   the zone offset of the same place in a year between 2000 and 2400, which
+   CRuby reads off a compatible year too, or for a second before the zone's
+   records the offset they start with (its local mean time, read at year 1).
+   Answers 0 where even that fails. */
+static int sp_time_far_local(int64_t sec, struct tm *probe, int32_t *off) {
+  int64_t base = INT64_C(946684800);   /* 2000-01-01 00:00:00 UTC */
+  int64_t r = (sec - base) % SP_TIME_400Y;
+  if (r < 0) r += SP_TIME_400Y;
+  time_t s = sec < 0 ? (time_t)INT64_C(-62135596800) : (time_t)(base + r);
+  if (!sp_time_local_tm(s, probe)) return 0;
+  *off = sp_time_tm_offset(probe, s);
+  return 1;
+}
 /* Not mktime(gmtime(s)) - s: macOS mktime answers -1 for any year before 1900. */
 static int32_t sp_time_local_offset(time_t s) {
   struct tm local;
   struct tm *l = sp_time_local_tm(s, &local);
-  if (!l) return 0;
+  int32_t far = 0;
+  if (!l) return sp_time_far_local((int64_t)s, &local, &far) ? far : 0;
   return sp_time_tm_offset(l, s);
 }
 
@@ -404,6 +652,7 @@ sp_Time sp_timev_with_usec(sp_Time t, int64_t usec) {
   if (usec < 0 || usec >= 1000000)
     sp_raise_cls("ArgumentError", "subsecx out of range");
   t.tv_nsec = (int32_t)(usec * 1000);
+  t.rn = t.rd = 0;
   return t;
 }
 /* a Float microsecond argument carries into the nanosecond field (#3092). */
@@ -412,6 +661,7 @@ sp_Time sp_timev_with_usec_f(sp_Time t, double usec) {
   if (usec < 0 || usec >= 1000000)
     sp_raise_cls("ArgumentError", "subsecx out of range");
   t.tv_nsec = (int32_t)(usec * 1000.0);
+  t.rn = t.rd = 0;
   return t;
 }
 
@@ -543,9 +793,10 @@ sp_Time sp_timev_getlocal_off(sp_Time t, int64_t off) {
 
 /* Exact inverse of sp_time_civil_epoch: convert epoch seconds to broken-down
    UTC civil fields in O(1) using Howard Hinnant's civil_from_days algorithm.
-   Returns 1 on success, 0 if tm_year would overflow int (leaving bd zeroed,
-   matching gmtime_r returning NULL). */
-static int sp_time_epoch_to_tm(int64_t sec, struct tm *bd) {
+   The full year goes to *year (when given): tm_year is an int, which a year
+   past about 2.1e9 does not fit, and holds 0 then (the other fields are
+   right for any second). */
+static void sp_time_epoch_to_tm(int64_t sec, struct tm *bd, int64_t *year) {
   memset(bd, 0, sizeof(*bd));
   /* Floored Euclidean division by 86400; avoids sec - 86399 underflow at INT64_MIN. */
   int64_t days = sec / 86400;
@@ -565,7 +816,8 @@ static int sp_time_epoch_to_tm(int64_t sec, struct tm *bd) {
   int64_t m = mp + (mp < 10 ? 3 : -9);                                 /* [1, 12] */
   y += (m <= 2);
   int64_t tm_yr = y - 1900;
-  if (tm_yr < INT_MIN || tm_yr > INT_MAX) return 0;
+  if (year) *year = y;
+  if (tm_yr < INT_MIN || tm_yr > INT_MAX) tm_yr = 0;
 
   /* 1970-01-01 was Thursday (wday = 4). Reduce days % 7 first to avoid overflow. */
   int wday = (int)(days % 7) + 4;
@@ -592,7 +844,6 @@ static int sp_time_epoch_to_tm(int64_t sec, struct tm *bd) {
   bd->tm_wday  = wday;
   bd->tm_yday  = yday;
   bd->tm_isdst = 0;
-  return 1;
 }
 
 static inline int sp_time_add_off(int64_t sec, int32_t off, int64_t *out) {
@@ -604,39 +855,58 @@ static inline int sp_time_add_off(int64_t sec, int32_t off, int64_t *out) {
 /* is_utc selects civil conversion vs localtime, off is UTC offset in seconds,
    zbuf is the timezone abbreviation (SP_TIME_ZBUF bytes). The offset is computed
    (sp_time_local_offset), not read from %z: MSVCRT's %z emits the
-   timezone name, not ±HHMM. */
-void sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf) {
+   timezone name, not ±HHMM. Answers the full year, which tm_year (an int)
+   cannot hold past about 2.1e9: bd->tm_year is 0 for such a year. */
+int64_t sp_timev_vtm_y(sp_Time t, struct tm *bd, int32_t *off, char *zbuf) {
+  int64_t year = 1900;
   if (t.is_utc == 2) {
     /* fixed offset: the civil value is the UTC civil value shifted east */
     int64_t sh;
-    if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh) || !sp_time_epoch_to_tm(sh, bd))
-      memset(bd, 0, sizeof(*bd));
+    if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh)) memset(bd, 0, sizeof(*bd));
+    else sp_time_epoch_to_tm(sh, bd, &year);
     if (off) *off = t.utc_off;
     if (zbuf) zbuf[0] = 0;
   } else if (t.is_utc) {
-    sp_time_epoch_to_tm(t.tv_sec, bd);
+    sp_time_epoch_to_tm(t.tv_sec, bd, &year);
     if (off) *off = 0;
     if (zbuf) { zbuf[0]='U'; zbuf[1]='T'; zbuf[2]='C'; zbuf[3]=0; }
   } else if (sp_time_lfixed(t)) {
     /* a local Time whose zone was fixed: the UTC civil value shifted by the kept offset */
     int64_t sh;
-    if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh) || !sp_time_epoch_to_tm(sh, bd))
-      memset(bd, 0, sizeof(*bd));
+    if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh)) memset(bd, 0, sizeof(*bd));
+    else sp_time_epoch_to_tm(sh, bd, &year);
     bd->tm_isdst = t.ldst;
     if (off) *off = t.utc_off;
     if (zbuf) snprintf(zbuf, SP_TIME_ZBUF, "%s", t.lzn ? t.lzn : "");
   } else {
     time_t s = (time_t)t.tv_sec;
     int ok = sp_time_local_tm(s, bd) != NULL;
-    if (!ok) memset(bd, 0, sizeof(*bd));
-    if (off) *off = ok ? sp_time_tm_offset(bd, s) : 0;
-    if (zbuf) {
-      if (strftime(zbuf, SP_TIME_ZBUF, "%Z", bd) == 0) zbuf[0] = 0;
+    int32_t lo = 0;
+    int64_t sh;
+    if (ok) {
+      year = (int64_t)bd->tm_year + 1900;
+      lo = sp_time_tm_offset(bd, s);
+      if (zbuf && strftime(zbuf, SP_TIME_ZBUF, "%Z", bd) == 0) zbuf[0] = 0;
     }
+    else {
+      /* past the C library's years: the civil value shifted by the offset
+         the zone has at the same place in a year it does know */
+      struct tm probe;
+      ok = sp_time_far_local(t.tv_sec, &probe, &lo) && sp_time_add_off(t.tv_sec, lo, &sh);
+      if (!ok) { memset(bd, 0, sizeof(*bd)); lo = 0; if (zbuf) zbuf[0] = 0; }
+      else {
+        sp_time_epoch_to_tm(sh, bd, &year);
+        bd->tm_isdst = probe.tm_isdst;
+        if (zbuf && strftime(zbuf, SP_TIME_ZBUF, "%Z", &probe) == 0) zbuf[0] = 0;
+      }
+    }
+    if (off) *off = lo;
   }
+  return year;
 }
+void sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf) { (void)sp_timev_vtm_y(t, bd, off, zbuf); }
 
-int64_t sp_timev_year(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_year+1900);}
+int64_t sp_timev_year(sp_Time t){struct tm b;return sp_timev_vtm_y(t,&b,NULL,NULL);}
 int64_t sp_timev_mon(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_mon+1);}
 int64_t sp_timev_mday(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)b.tm_mday;}
 int64_t sp_timev_hour(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)b.tm_hour;}
@@ -653,7 +923,7 @@ int64_t sp_timev_utc_offset(sp_Time t){if(t.is_utc==2||sp_time_lfixed(t))return 
 sp_Time sp_timev_add(sp_Time t, double secs) {
   t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   sp_Time r = t;
-  if (!sp_time_shift_ns(secs, t.tv_sec, t.tv_nsec, &r.tv_sec, &r.tv_nsec))
+  if (!sp_time_shift_ns(secs, &r))
     sp_raise_cls("RangeError", "time out of range");
   return r;
 }
@@ -763,8 +1033,8 @@ static int sp_time_year_str(char *buf, size_t cap, int64_t yr) {
 /* Write "<year>-MM-DD<sep>HH:MM:SS" directly from broken-down fields
    (sep is ' ' for to_s/inspect, 'T' for ISO 8601), avoiding strftime
    and snprintf on the common path. */
-static size_t sp_time_civil_fmt(char *buf, size_t cap, const struct tm *b, char sep) {
-  int year = sp_time_year_str(buf, cap, (int64_t)b->tm_year + 1900);
+static size_t sp_time_civil_fmt(char *buf, size_t cap, const struct tm *b, int64_t y, char sep) {
+  int year = sp_time_year_str(buf, cap, y);
   if (year < 0 || (size_t)year + 16 > cap) return 0;
   char *p = buf + year;
   p[0] = '-';
@@ -804,7 +1074,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
      resolves all three kinds. */
   struct tm tmv;
   int32_t tm_off;
-  sp_timev_vtm(t, &tmv, &tm_off, NULL);
+  int64_t tm_year64 = sp_timev_vtm_y(t, &tmv, &tm_off, NULL);
   /* one buffer per thread: threads run in parallel, and a shared one
      handed a thread another thread's result (#11352) */
   static SP_TLS char out[8192];
@@ -917,7 +1187,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     }
     case 'D':
     case 'x': {
-      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t yr = tm_year64;
       int64_t cen = yr >= 0 ? yr / 100 : (yr - 99) / 100;
       sp_time_put2(val, tmv.tm_mon + 1);
       val[2] = '/';
@@ -928,7 +1198,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       break;
     }
     case 'F': {
-      int yn = sp_time_year_str(val, sizeof val, (int64_t)tmv.tm_year + 1900);
+      int yn = sp_time_year_str(val, sizeof val, tm_year64);
       if (yn > 0 && (size_t)yn + 7 <= sizeof val) {
         val[yn] = '-';
         sp_time_put2(val + yn + 1, tmv.tm_mon + 1);
@@ -955,7 +1225,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       val[16] = ':';
       sp_time_put2(val + 17, tmv.tm_sec);
       val[19] = ' ';
-      int yn = sp_time_year_str(val + 20, sizeof val - 20, (int64_t)tmv.tm_year + 1900);
+      int yn = sp_time_year_str(val + 20, sizeof val - 20, tm_year64);
       vl = yn > 0 && 20 + (size_t)yn < sizeof val ? 20 + (size_t)yn : 20;
       width_pad_space = 1; downcase = 0; nopad = 0;
       break;
@@ -968,7 +1238,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       val[2] = '-';
       memcpy(val + 3, sp_mon_abbr_up[mo], 3);
       val[6] = '-';
-      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t yr = tm_year64;
       int yn = (yr >= 0 && yr <= 9999)
         ? sp_time_year_str(val + 7, sizeof val - 7, yr)
         : sp_time_year_field(val + 7, sizeof val - 7, yr, 4);
@@ -993,7 +1263,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       } else {
         int lim = w < 120 ? w : 120;
         memcpy(val, nb, 9);
-        memset(val + 9, '0', (size_t)(lim - 9));
+        sp_time_rem_digits(t, val + 9, lim - 9);
         vl = (size_t)lim;
       }
       width = -1;  /* width consumed by the subsecond precision */
@@ -1068,7 +1338,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       }
       break;
     case 'C': {
-      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t yr = tm_year64;
       int64_t cen = yr >= 0 ? yr / 100 : (yr - 99) / 100;
       if (cen >= 0 && cen <= 99) { sp_time_put2(val, (int)cen); vl = 2; }
       else vl = sp_time_i64_str(val, cen);
@@ -1076,7 +1346,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       break;
     }
     case 'y': {
-      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t yr = tm_year64;
       int64_t cen = yr >= 0 ? yr / 100 : (yr - 99) / 100;
       sp_time_put2(val, (int)(yr - cen * 100));
       vl = 2;
@@ -1085,7 +1355,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     }
     case 'Y':
     case 'G': {
-      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t yr = tm_year64;
       if (d == 'G') {
         /* the ISO 8601 week-based year: C computes it, Ruby formats it */
         char gb[32];
@@ -1108,7 +1378,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       char gb[32];
       int64_t gy = strftime(gb, sizeof gb, "%G", &tmv)
         ? (int64_t)strtoll(gb, NULL, 10)
-        : (int64_t)tmv.tm_year + 1900;
+        : tm_year64;
       int64_t gc = gy >= 0 ? gy / 100 : (gy - 99) / 100;
       sp_time_put2(val, (int)(gy - gc * 100));
       vl = 2;
@@ -1275,7 +1545,7 @@ static size_t sp_time_iso_zone(char *buf, size_t n, size_t cap, sp_Time t, int32
 
 /* Write "<Wday>, DD <Mon> <Year> HH:MM:SS " (RFC 1123 / RFC 2822 prefix)
    into buf, returning length written (0 on overflow). */
-static size_t sp_time_rfc_prefix(char *buf, size_t cap, const struct tm *b) {
+static size_t sp_time_rfc_prefix(char *buf, size_t cap, const struct tm *b, int64_t y) {
   if (cap < 32) return 0;
   unsigned wd = (unsigned)b->tm_wday < 7 ? (unsigned)b->tm_wday : 0;
   unsigned mo = (unsigned)b->tm_mon < 12 ? (unsigned)b->tm_mon : 0;
@@ -1287,7 +1557,7 @@ static size_t sp_time_rfc_prefix(char *buf, size_t cap, const struct tm *b) {
   *p++ = ' ';
   memcpy(p, sp_mon_abbr[mo], 3); p += 3;
   *p++ = ' ';
-  int yn = sp_time_year_str(p, cap - (size_t)(p - buf), (int64_t)b->tm_year + 1900);
+  int yn = sp_time_year_str(p, cap - (size_t)(p - buf), y);
   if (yn <= 0 || (size_t)(p - buf) + (size_t)yn + 11 > cap) return 0;
   p += yn;
   *p++ = ' ';
@@ -1305,8 +1575,8 @@ static size_t sp_time_rfc_prefix(char *buf, size_t cap, const struct tm *b) {
 const char *sp_timev_httpdate(sp_Time t) {
   char buf[64];
   struct tm b;
-  sp_timev_vtm(sp_timev_utc(t), &b, NULL, NULL);
-  size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b);
+  int64_t by = sp_timev_vtm_y(sp_timev_utc(t), &b, NULL, NULL);
+  size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b, by);
   if (n == 0 || n + 4 > sizeof(buf)) return sp_str_empty;
   memcpy(buf + n, "GMT", 4);
   n += 3;
@@ -1318,8 +1588,8 @@ const char *sp_timev_rfc2822(sp_Time t) {
   char buf[64];
   struct tm b;
   int32_t off;
-  sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b);
+  int64_t by = sp_timev_vtm_y(t, &b, &off, NULL);
+  size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b, by);
   if (n == 0) return sp_str_empty;
   if (t.is_utc == 1) {
     if (n + 6 > sizeof(buf)) return sp_str_empty;
@@ -1352,8 +1622,8 @@ const char *sp_timev_iso8601(sp_Time t) {
   size_t cap = sizeof(buf);
   struct tm b;
   int32_t off;
-  sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_civil_fmt(buf, cap, &b, 'T');
+  int64_t by = sp_timev_vtm_y(t, &b, &off, NULL);
+  size_t n = sp_time_civil_fmt(buf, cap, &b, by, 'T');
   if (n == 0) return sp_str_empty;
   n += sp_time_iso_zone(buf, n, cap, t, off);
   return sp_str_from_bytes(buf, n);
@@ -1368,8 +1638,8 @@ const char *sp_timev_iso8601_frac(sp_Time t, int64_t digits) {
   size_t cap = sizeof(buf);
   struct tm b;
   int32_t off;
-  sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_civil_fmt(buf, cap, &b, 'T');
+  int64_t by = sp_timev_vtm_y(t, &b, &off, NULL);
+  size_t n = sp_time_civil_fmt(buf, cap, &b, by, 'T');
   if (n == 0) return sp_str_empty;
   if (n + 1 + (size_t)digits < cap) {
     buf[n++] = '.';
@@ -1380,7 +1650,7 @@ const char *sp_timev_iso8601_frac(sp_Time t, int64_t digits) {
     memcpy(buf + n, fb, (size_t)copy);
     n += (size_t)copy;
     if (digits > 9) {
-      memset(buf + n, '0', (size_t)(digits - 9));
+      sp_time_rem_digits(t, buf + n, (int)(digits - 9));
       n += (size_t)(digits - 9);
     }
     buf[n] = 0;
@@ -1406,21 +1676,30 @@ const char *sp_timev_zone(sp_Time t) {
    sp_Time_inspect; this value-taking variant is for the scalar
    p/puts/to_s codegen path. */
 static const char *sp_time_fmt(sp_Time t, int frac) {
-  char buf[64];
+  char buf[128];
   size_t cap = sizeof(buf);
   struct tm b;
   int32_t off;
-  sp_timev_vtm(t, &b, &off, NULL);
+  int64_t by = sp_timev_vtm_y(t, &b, &off, NULL);
   /* Format civil fields directly: Time.utc(1,1,1).to_s is "0001-01-01 ..."
      in CRuby, whereas C's %Y omits leading zeros. */
-  size_t n = sp_time_civil_fmt(buf, cap, &b, ' ');
+  size_t n = sp_time_civil_fmt(buf, cap, &b, by, ' ');
   if (n == 0) {
     int fn = snprintf(buf, cap, "Time(%lld)", (long long)t.tv_sec);
     if (fn < 0) return sp_str_empty;
     size_t len = (size_t)fn < cap ? (size_t)fn : cap - 1;
     return sp_str_from_bytes(buf, len);
   }
-  if (frac && t.tv_nsec != 0 && n + 11 < cap) {
+  if (frac && t.rd) {
+    /* a fraction no count of nanoseconds is: the subsec Rational, as CRuby
+       writes it */
+    int64_t sn, sd;
+    if (sp_timev_subsec_parts(t, &sn, &sd)) {
+      int fn = snprintf(buf + n, cap - n, " %lld/%lld", (long long)sn, (long long)sd);
+      if (fn > 0 && (size_t)fn < cap - n) n += (size_t)fn;
+    }
+  }
+  else if (frac && t.tv_nsec != 0 && n + 11 < cap) {
     /* fractional seconds, trailing zeros trimmed (".123456", ".5") */
     uint32_t ns = (uint32_t)t.tv_nsec;
     buf[n++] = '.';
@@ -1442,7 +1721,7 @@ static const char *sp_time_fmt(sp_Time t, int frac) {
       buf[n++]=' '; buf[n++]=sign;
       sp_time_put2(buf + n, oh); n += 2;
       sp_time_put2(buf + n, om); n += 2;
-      if (os) { /* CRuby renders a sub-minute offset as +HHMMSS */
+      if (os && frac) { /* CRuby's inspect renders a sub-minute offset as +HHMMSS; to_s is %z, +HHMM */
         sp_time_put2(buf + n, os); n += 2;
       }
       buf[n]=0;
@@ -1461,6 +1740,9 @@ int sp_timev_cmp(sp_Time a, sp_Time b) {
   if (a.tv_sec > b.tv_sec) return 1;
   if (a.tv_nsec < b.tv_nsec) return -1;
   if (a.tv_nsec > b.tv_nsec) return 1;
+#if SP_HAVE_INT128
+  if (a.rd | b.rd) return sp_time_rem_cmp(a, b);
+#endif
   return 0;
 }
 sp_Time sp_timev_add_f(sp_Time t, double secs) {
@@ -1473,22 +1755,36 @@ sp_Time sp_timev_add_f(sp_Time t, double secs) {
    the Float. */
 sp_Time sp_timev_add_rat(sp_Time t, int64_t num, int64_t den, int neg) {
   t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
-  if (den <= 0 || den > INT64_MAX / 1000000000 || num == INT64_MIN)
+  if (den <= 0 || num == INT64_MIN
+#if !SP_HAVE_INT128
+      || den > INT64_MAX / 1000000000
+#endif
+      )
     return sp_timev_add_f(t, (neg ? -1.0 : 1.0) * (double)num / (double)den);
   if (neg) num = -num;
   int64_t q = num / den, r = num % den;
   if (r < 0) { q -= 1; r += den; }
-  int64_t ns = r * 1000000000 / den;
   sp_Time x = sp_timev_add_i(t, q);
+#if SP_HAVE_INT128
+  sp_tu128 scaled = (sp_tu128)r * 1000000000;
+  int64_t ns = (int64_t)(scaled / (sp_tu128)den);
+#else
+  int64_t ns = r * 1000000000 / den;
+#endif
   int64_t tot = (int64_t)x.tv_nsec + ns;
   if (tot >= 1000000000) { x = sp_timev_add_i(x, 1); tot -= 1000000000; }
   x.tv_nsec = (int32_t)tot;
+#if SP_HAVE_INT128
+  /* what the nanosecond leaves of the fraction, kept exactly */
+  if (!sp_time_rem_add(&x, scaled % (sp_tu128)den, (sp_tu128)den)) sp_raise_cls("RangeError", "time out of range");
+#endif
   return x;
 }
 /* Value hash: equal (tv_sec, tv_nsec) pairs must hash equal regardless of
    zone kind, mirroring Time#== which compares the instant only. */
 int64_t sp_timev_hash(sp_Time t) {
   uint64_t h = (uint64_t)t.tv_sec * 1000000007ULL + (uint64_t)(uint32_t)t.tv_nsec;
+  if (t.rd) h = (h ^ (uint64_t)t.rn) * 1000003ULL + (uint64_t)t.rd;
   h ^= h >> 33;
   return (int64_t)(h & 0x3fffffffffffffffULL);
 }
@@ -1509,6 +1805,9 @@ sp_Time sp_timev_sub_i(sp_Time t, int64_t secs) {
   return r;
 }
 double sp_timev_sub_t(sp_Time a, sp_Time b) {
+#if SP_HAVE_INT128
+  if (a.rd | b.rd) return sp_time_diff_to_f(a, &b);
+#endif
   return sp_time_ns_to_f(a.tv_sec - b.tv_sec, (int64_t)a.tv_nsec - b.tv_nsec);
 }
 
@@ -1929,8 +2228,7 @@ sp_Time *sp_time_with_usec_f(const sp_Time *t, double usec) { return sp_time_ref
 const char *sp_time_mdump(const sp_Time *t) {
   sp_Time u = sp_timev_utc(*t);
   struct tm tm;
-  sp_timev_vtm(u, &tm, NULL, NULL);
-  int64_t year = (int64_t)tm.tm_year + 1900;
+  int64_t year = sp_timev_vtm_y(u, &tm, NULL, NULL);
   if (year < 1900 || year >= 1900 + 0xffff) sp_raise_cls("ArgumentError", "year too big to marshal");
   uint32_t p = 1UL << 31 | (uint32_t)(t->is_utc == 1) << 30 | (uint32_t)(year - 1900) << 14 |
                (uint32_t)tm.tm_mon << 10 | (uint32_t)tm.tm_mday << 5 | (uint32_t)tm.tm_hour;

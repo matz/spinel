@@ -7,7 +7,8 @@
 # src/fx_tu.c), each class and module at the top level of CRuby, the
 # nested classes in EXTRA, and each ancestor of them. A row
 # gives the own public instance methods of a class, the own public methods
-# of its singleton class, its superclass and its ancestors. src/responds.c
+# of its singleton class, its own private instance methods, its
+# superclass and its ancestors. src/responds.c
 # walks the ancestors, so a method is in the row of its owner only.
 
 EXTRA = %w[MatchData Set Thread Thread::Queue Thread::SizedQueue Thread::Mutex
@@ -23,7 +24,8 @@ require "socket"
 # feature, so that respond_to? answers them after a require only.
 base = {}
 ObjectSpace.each_object(Module) do |m|
-  base[m] = [m.public_instance_methods(false), m.singleton_class.public_instance_methods(false)]
+  base[m] = [m.public_instance_methods(false), m.singleton_class.public_instance_methods(false),
+             m.private_instance_methods(false)]
 end
 require "io/console"
 require "time"
@@ -53,14 +55,17 @@ rows = mods.each_with_index.map do |m, i|
   inst = m.public_instance_methods(false)
   sing = m.singleton_class.public_instance_methods(false)
   # a class that a feature brings has all its methods as its own
-  base_inst, base_sing = base[m] || [inst, sing]
+  priv = m.private_instance_methods(false)
+  base_inst, base_sing, base_priv = base[m] || [inst, sing, priv]
   puts c_list("fx_rs_i#{i}", inst & base_inst)
   puts c_list("fx_rs_s#{i}", sing & base_sing)
   puts c_list("fx_rs_f#{i}", inst - base_inst)
   puts c_list("fx_rs_g#{i}", sing - base_sing)
+  # the private methods that a feature adds are not listed
+  puts c_list("fx_rs_p#{i}", priv & base_priv)
   puts c_list("fx_rs_a#{i}", m.ancestors.drop(1).filter_map(&:name))
   sup = m.is_a?(Class) && m.superclass&.name
-  "  { #{c_str(m.name)}, #{m.is_a?(Class) ? 0 : 1}, #{sup ? c_str(sup) : 'NULL'}, fx_rs_i#{i}, fx_rs_s#{i}, fx_rs_f#{i}, fx_rs_g#{i}, fx_rs_a#{i} },"
+  "  { #{c_str(m.name)}, #{m.is_a?(Class) ? 0 : 1}, #{sup ? c_str(sup) : 'NULL'}, fx_rs_i#{i}, fx_rs_s#{i}, fx_rs_f#{i}, fx_rs_g#{i}, fx_rs_p#{i}, fx_rs_a#{i} },"
 end
 puts "static const FxRespondRow fx_rs_rows[] = {"
 puts rows

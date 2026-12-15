@@ -1,7 +1,7 @@
 # Unqualified type resolution: inside `module Geo; class Point`, a bare
-# `Base` resolves to obj_Geo_Base via single-level parent fallback, and
-# `Point` resolves to obj_Geo_Point. The enclosing class name is
-# flattened to Geo_Point.
+# `Base` resolves to obj_Geo::Base via single-level parent fallback, and
+# `Point` resolves to obj_Geo::Point. The enclosing class name is
+# Geo::Point.
 module Geo
   class Base
   end

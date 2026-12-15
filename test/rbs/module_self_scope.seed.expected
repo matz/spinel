@@ -1,10 +1,10 @@
 class Rails
-cmeth application obj_Rails_Application -
+cmeth application obj_Rails::Application -
 cmeth top obj_Application -
-class Rails_Application
+class Rails::Application
 meth name string -
 class Views
-class Views_Helpers
+class Views::Helpers
 meth app obj_Application -
 class Application
 meth name string -

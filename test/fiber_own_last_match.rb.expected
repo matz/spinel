@@ -1,0 +1,34 @@
+nil
+"a"
+"b"
+:done
+"a"
+nil
+"m"
+["n", "n", ""]
+"o"
+"a"
+nil
+"x"
+"a"
+"y"
+"x"
+"a"
+"q"
+"q"
+"a"
+"t"
+:t
+"a"
+"e"
+"e"
+"e"
+nil
+:k
+"w"
+"e"
+[:gen, "a"]
+[:consumer, "f"]
+[:creator, "e"]
+[:thread, "w"]
+[:main, "a"]

@@ -1,0 +1,11 @@
+[:mp, Enumerator, [3, 1, 2]]
+[:sl, Enumerator, [3, 1, 2]]
+[:ea, Enumerator, [3, 1, 2]]
+[:rj, Enumerator, [3, 1, 2]]
+[:sb, Enumerator, [3, 1, 2]]
+[:fm, Enumerator, [3, 1, 2]]
+[:wi, Enumerator, [[3, 0], [1, 1], [2, 2]]]
+Enumerator
+[1, 2, 3]
+3
+[[3, 0], [1, 1], [2, 2]]

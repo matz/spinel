@@ -5150,6 +5150,9 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   sp_names_add(w->s, "u:", nm, strlen(nm));
 }
 
+/* Is the file whose names are being read one of the program's own, not a
+   library's (sp_graph_scan_sites sets it)? */
+static int sp_names_program_file = 1;
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5165,6 +5168,26 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
         if (rc->length == 5 && !memcmp(rc->start, "Class", 5)) sp_names_subclassed(w, cn->arguments->arguments.nodes[0]);
       }
+      /* A file of the program's own that can make an Enumerator of code's
+         steps (to_enum, enum_for, each_entry; Enumerator.new by the
+         constant, below) or one with no end to read to (cycle, a blockless
+         `loop`, a call on an endless Range, `(1..).each_slice(2)`) walks it
+         one step at a time under map, select, inject and the rest, whether
+         or not the block breaks: the walks (builtins/enumerator.rb's
+         __enumw_*) load with it, for desugar_enum_walk_calls. Not asked of
+         a library's files, whose Enumerators the program's blocks do not
+         meet that way: a program that only requires one compiles as before. */
+      if (sp_names_program_file) { const pm_node_t *er = cn->receiver;
+        while (er && PM_NODE_TYPE(er) == PM_PARENTHESES_NODE) {
+          const pm_node_t *pb = ((const pm_parentheses_node_t *)er)->body;
+          if (!pb || PM_NODE_TYPE(pb) != PM_STATEMENTS_NODE || ((const pm_statements_node_t *)pb)->body.size != 1) break;
+          er = ((const pm_statements_node_t *)pb)->body.nodes[0];
+        }
+        if ((er && PM_NODE_TYPE(er) == PM_RANGE_NODE && !((const pm_range_node_t *)er)->right) ||
+            (!cn->receiver && !cn->block && !cn->arguments && nm->length == 4 && !memcmp(nm->start, "loop", 4)) ||
+            (nm->length == 7 && !memcmp(nm->start, "to_enum", 7)) || (nm->length == 8 && !memcmp(nm->start, "enum_for", 8)) ||
+            (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)))
+          sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map")); }
       sp_names_call(w, cn);
       break;
     }
@@ -5196,7 +5219,13 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
     case PM_SUPER_NODE: case PM_FORWARDING_SUPER_NODE:
       if (w->def) sp_names_const(w, "m:", w->def);
       break;
-    case PM_CONSTANT_READ_NODE: sp_names_const(w, "c:", ((const pm_constant_read_node_t *)n)->name); break;
+    case PM_CONSTANT_READ_NODE: {
+      const pm_constant_t *kn = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)n)->name);
+      if (sp_names_program_file && kn->length == 10 && !memcmp(kn->start, "Enumerator", 10))
+        sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map"));
+      sp_names_const(w, "c:", ((const pm_constant_read_node_t *)n)->name);
+      break;
+    }
     case PM_CONSTANT_WRITE_NODE: sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name); break;
     case PM_CONSTANT_PATH_NODE: {
       /* `A::B` names A (its own read) and the path, not a top-level B */
@@ -6658,6 +6687,7 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
   SpGraphFile *r = sp_graph_rec(g, f);
   r->had_pre_fold = 0;
   r->has_gvar_alias = 0;
+  sp_names_program_file = sp_load_tier(g, f) == SP_LIB_NONE;
   sp_au_forget(f);
   sp_roots_set(g, r->dirs, r->ndirs);
   if (r->has_data_src) {

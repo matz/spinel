@@ -1,0 +1,19 @@
+[:x, :-]
+[:-, :y]
+[:hit, :miss]
+[:-, :y]
+[:x, :-]
+[:miss, :hit]
+[:hit, :miss, :hit]
+[:alt, [:cap, 1], :sub, :deep, :when, true]
+[:no, :no, :no, :no, :no, false]
+[:alt, :no, :no, :no, :when, false]
+[:no, :no, :no, :no, :no, false]
+[:alt, [:cap, 9], :sub, :deep, :when, true]
+[:no, :no, :no, :no, :no, false]
+[:alt, :no, :no, :no, :when, false]
+:hit
+:k
+:k
+:miss
+:k

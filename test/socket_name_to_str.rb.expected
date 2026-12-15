@@ -1,0 +1,25 @@
+arg SOCKET
+arg TYPE
+SOCKET
+TYPE
+true
+arg SOCKET
+arg KEEPALIVE
+SOCKET
+KEEPALIVE
+0
+can't convert BadName to String (BadName#to_str gives Integer)
+arg WR
+WR
+0
+""
+nil to_str
+to_int
+0
+no implicit conversion of Name into Integer
+no implicit conversion of Name into Integer
+boom_str_good_int to_int
+boom_str_good_int to_int
+closed stream
+boom to_str
+boom

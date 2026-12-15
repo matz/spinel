@@ -1,0 +1,21 @@
+["\"a\\tb\"", "pl-dump"]
+[97, 7]
+[10, 8]
+[0, 9]
+[3, 10]
+[:"a\tb", :pl]
+["a\tb", "pl-str"]
+[#<Encoding:UTF-8>, "pl-enc"]
+[true, :pl_valid]
+[true, :pl_ascii]
+[(0+0i), "pl-c"]
+"\"a\\tb\""
+nil
+nil
+"pl-dump"
+nil
+3
+nil
+nil
+10
+nil

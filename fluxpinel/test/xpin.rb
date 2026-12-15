@@ -809,10 +809,10 @@ def section_select(checks, root, _prefix, _sources)
   want_define, = Open3.capture2("ruby", "bin/define.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "defined", "bin/define.rb", "-o", "define", dir: dir)
   note = "the interpreter runs the define_method (the compiled part does not see a method that it defines)\n"
-  places = [17, 35, 38].map { |n| "xpin: bin/define.rb:#{n}: #{note}" }.join +
-           "xpin: bin/define.rb:48: the interpreter runs the load\n" \
+  places = [17, 35, 38, 55].map { |n| "xpin: bin/define.rb:#{n}: #{note}" }.join +
+           "xpin: bin/define.rb:73: the interpreter runs the load\n" \
            "xpin: lib/fields.rb:7: #{note}" \
-           "xpin: built define with the interpreter for those 5 places in "
+           "xpin: built define with the interpreter for those 6 places in "
   checks << ["select: a program with define_method calls of names of the run", st.success? && err.start_with?(places), err]
   out, err, st = run(File.join(dir, "define"), dir: dir)
   checks << ["select: the interpreter defines the methods, and the file that it runs calls them",
@@ -833,7 +833,9 @@ def section_select(checks, root, _prefix, _sources)
                                 "",
                                 ")",
                                 '        ::Fluxpinel.eval_with(self, "Shop Shop::Item", "self.class.define_method(\"\#{kind}_it\") { @base * by }", ' \
-                                '["kind", "by"], [kind, by], __FILE__, 35)'],
+                                '["kind", "by"], [kind, by], __FILE__, 35)',
+                                '      ::Fluxpinel.eval_with(self, "Object Object::Tag", "define_method(\"\#{name}_unit\") { UNIT }", ' \
+                                '["name"], [name], __FILE__, 55)'],
             "lib/fields.rb" => ['    ::Fluxpinel.eval_with(self, "Fields", "define_method(\"\#{kind}_field\") ' \
                                 "{ \\\"\\\#{kind}:\\\#{at}:\\\#{File.basename(#{fields.inspect.inspect[1...-1]})}\\\" }\", " \
                                 "[\"kind\", \"at\"], [kind, at], #{fields.inspect}, 7)"] }

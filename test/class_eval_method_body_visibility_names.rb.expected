@@ -1,0 +1,14 @@
+false
+2
+true
+true
+true
+true
+true
+4
+"private method 'v' called for an instance of A"
+true
+"undefined method 'nope' for class 'C'"
+1
+false
+1

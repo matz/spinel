@@ -354,6 +354,7 @@ int is_encoding_mutator(const char *n); /* encode! force_encoding */
    refusal), encode!'s two encodings and its option hash */
 int encoding_mutator_max_argc(const char *n);
 int is_range_end_reader(const char *n); /* end last */
+int is_range_end_value(const char *n); /* end last max, without a count */
 int is_raise_alias(const char *n); /* fail raise */
 int is_unary_plus(const char *n); /* +@ */
 int is_loop_name(const char *n); /* loop */
@@ -386,7 +387,6 @@ int is_identifier_method_name(const char *n); /* a method name written as an ide
 int is_binary_operator(const char *n); /* == != eql? equal? === =~ <=> < <= > >= + - * / % ** << >> & | ^ */
 int is_object_receiver_handoff(const char *n); /* to_enum enum_for instance_eval instance_exec method public_method */
 int is_div_or_mod(const char *n); /* % / */
-int is_div_or_modulo(const char *n); /* div modulo: the named floored quotient and remainder */
 int is_div_name(const char *n); /* div: the named floored quotient */
 int is_divmod_name(const char *n); /* divmod: the [quotient, modulo] pair */
 int is_modulo_name(const char *n); /* modulo: the named method, not the % operator */
@@ -703,9 +703,13 @@ typedef enum {
   OSA_KERNEL_FALSE, OSA_FROZEN, OSA_SELF
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
-/* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?.
+/* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
+   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?.
    CSA_NONE for any other name. */
-typedef enum { CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P } ClassSuperArm;
+typedef enum {
+  CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P,
+  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P
+} ClassSuperArm;
 ClassSuperArm class_super_arm(const char *n);
 int is_backtick_name(const char *n);   /* ` (Kernel#`) */
 int is_with_name(const char *n);   /* with (Data#with) */
@@ -898,6 +902,7 @@ enum {
   LR_INDEX_BLOCK,      /* desugar_builtin_enum_calls: Array#index with a block */
   LR_WITH_OBJECT,      /* a stored Enumerator's with_object */
   LR_STR_STOP,         /* a String's each_char walk an early answer may leave (desugar_str_stop_calls) */
+  LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
   LR_BT_LOCATIONS      /* desugar_backtrace_locations */
 };
@@ -1032,6 +1037,7 @@ int is_checked_gvar_name(const char *n);   /* a global whose write CRuby checks 
    calls each), what a Struct's to_a and deconstruct read (its members; CRuby
    calls nothing), so it answers for each, to_a and deconstruct. */
 int synth_stands_for(const char *name, int i, const char **proto);
+int is_noarg_display_name(const char *n);   /* to_s inspect: a def of one with all-optional parameters gets a `__noarg` sibling */
 int is_method_list_call(const char *n);    /* attr attr_reader attr_writer attr_accessor remove_method undef_method: every argument names a method */
 /* The builtin classes whose `allocate` raises TypeError "allocator undefined for K" in CRuby: the predicate, and the i-th name (NULL past the end) for a
    caller that emits one compare each. */

@@ -1,8 +1,8 @@
 # A conditional whose value is a String's bytes reads an arm the
 # representation holds as a handle (a fresh String: a format call, an
-# interpolation) through the String face: SP_STR_B, which reads a handle and
-# keeps bytes. It read it through sp_strbuf_read, a handle reader, and an arm
-# that rendered as bytes did not compile in a large application program's
+# interpolation) through sp_strbuf_read, and an arm held as bytes as it is.
+# With every arm read through sp_strbuf_read, a handle reader, an arm that
+# rendered as bytes did not compile in a large application program's
 # YAML emitter (`put(o <= 0xFF ? format("x%02X", o) : o <= 0xFFFF ?
 # format("u%04X", o) : format("U%08X", o))`, the inner conditional's arms) and
 # in its URI builder (`path = cond ? "/%2F#{path[1..-1]}" : "/#{path}"`).

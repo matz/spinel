@@ -77,7 +77,23 @@ struct sp_str_lcache_entry {
   const char *s;
   size_t byte_len;
   sp_int char_len;
+#ifdef SP_THREADS
+  uintptr_t mut_epoch;  /* sp_str_fe_mut_epoch snapshot for 0xfe entries */
+  uint32_t hdr_tag;     /* for 0xfd: BINARY | GEN; for 0xfe: BINARY */
+  unsigned char marker; /* marker byte at insert time */
+#endif
 };
+#ifdef SP_THREADS
+/* Monotonic counter bumped only on rare in-place mutations of 0xfe strings
+   (setbyte). Stays read-only in normal traffic so cross-worker 0xfe lcache
+   hits never contend on a shared cache line. */
+extern uintptr_t sp_str_fe_mut_epoch;
+static inline void sp_str_fe_mut_bump(void) {
+  SP_ATOMIC_FETCH_ADD(&sp_str_fe_mut_epoch, 1, __ATOMIC_RELEASE);
+}
+#else
+static inline void sp_str_fe_mut_bump(void) {}
+#endif
 /* Per-worker (SP_TLS) in the threaded build: this string-length cache is keyed
    by string pointer and written without the heap lock (sp_str_byte_len is on the
    hot path), so a shared copy would be a data race across workers -- a torn read
@@ -109,18 +125,52 @@ static inline int sp_str_has_hdr(const char *s) {
    the result is still known to contain only ASCII. The flag is independent
    of the String's encoding, and malformed UTF-8 never sets it. */
 #define SP_STR_SIZE_ASCII7 0x40000000u
+static inline uint32_t sp_str_hdr_size_load(const sp_str_hdr *h) {
+#ifdef SP_THREADS
+  return SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+#else
+  return h->size;
+#endif
+}
+static inline uint32_t sp_str_hdr_size_load_acq(const sp_str_hdr *h) {
+#ifdef SP_THREADS
+  return SP_ATOMIC_LOAD(&h->size, __ATOMIC_ACQUIRE);
+#else
+  return h->size;
+#endif
+}
+static inline void sp_str_hdr_size_or(sp_str_hdr *h, uint32_t mask) {
+#ifdef SP_THREADS
+  SP_ATOMIC_FETCH_OR(&h->size, mask, __ATOMIC_RELAXED);
+#else
+  h->size |= mask;
+#endif
+}
+static inline void sp_str_hdr_size_and(sp_str_hdr *h, uint32_t mask) {
+#ifdef SP_THREADS
+  SP_ATOMIC_FETCH_AND(&h->size, mask, __ATOMIC_RELAXED);
+#else
+  h->size &= mask;
+#endif
+}
 static inline void sp_str_ascii7_clear(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
-  (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_ASCII7;
+  sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
+  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7)
+    sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
+}
+static inline void sp_str_lcache_drop_only(const char *s) {
+  if (!s) return;
+  unsigned h = sp_str_lcache_slot(s);
+  for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++)
+    if (sp_str_lcache[h + w].s == s) sp_str_lcache[h + w].s = NULL;
 }
 /* Forget what we know about `s`: its bytes are about to change, or its buffer
    is about to be freed and the address handed to something else. */
 static inline void sp_str_lcache_drop(const char *s) {
   if (!s) return;
   sp_str_ascii7_clear(s);
-  unsigned h = sp_str_lcache_slot(s);
-  for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++)
-    if (sp_str_lcache[h + w].s == s) sp_str_lcache[h + w].s = NULL;
+  sp_str_lcache_drop_only(s);
 }
 void sp_str_lcache_clear(void);
 int  sp_gc_collection_wanted(void);
@@ -268,11 +318,73 @@ static inline char *sp_str_alloc_raw(size_t total_with_null) {
   return s;
 }
 
-static inline uint32_t sp_str_hdr_size_load(const sp_str_hdr *h) {
-#ifdef SP_THREADS
-  return SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+/* A 0xfd payload's size word carries only the two flag bits above, so its
+   low 30 bits hold a write generation: every write of the payload's bytes
+   or encoding tag bumps it (the same places that zero the header hash).
+   The gsub and scan walks compare it across a block call to tell a write
+   from no write, which the hash word no longer can now that a lookup may
+   repopulate it. A retired view (0xf9) keeps its generation bits unused;
+   a 0xfe header's low bits are its allocation size, so only 0xfd payloads
+   are bumped or read. */
+#define SP_STR_SIZE_EXT_WRITABLE 0x20000000u
+#define SP_STR_SIZE_GEN_MASK 0x1fffffffu
+static inline uint32_t sp_str_fd_gen(const sp_str_hdr *h) {
+  return sp_str_hdr_size_load(h) & SP_STR_SIZE_GEN_MASK;
+}
+/* The header hash word, read and written atomically in the threaded
+   build (a 32-bit target writes it plainly, as the retired-view mark
+   store in sp_gc.c does: its atomic store is a libatomic call the
+   runtime does not link). The marker byte loads with acquire so a
+   retirement published with a release store is observed before the
+   hash word is trusted or written. */
+static inline uint64_t sp_str_hash_word_load(const sp_str_hdr *h) {
+#if defined(SP_THREADS) && UINTPTR_MAX > 0xffffffffu
+  return SP_ATOMIC_LOAD(&h->hash, __ATOMIC_RELAXED);
 #else
-  return h->size;
+  return h->hash;
+#endif
+}
+static inline void sp_str_hash_word_store(sp_str_hdr *h, uint64_t v) {
+#if defined(SP_THREADS) && UINTPTR_MAX > 0xffffffffu
+  SP_ATOMIC_STORE(&h->hash, v, __ATOMIC_RELAXED);
+#else
+  h->hash = v;
+#endif
+}
+static inline unsigned char sp_str_marker_load(const char *s) {
+#ifdef SP_THREADS
+  return SP_ATOMIC_LOAD(&((const unsigned char *)s)[-1], __ATOMIC_ACQUIRE);
+#else
+  return ((const unsigned char *)s)[-1];
+#endif
+}
+static inline void sp_str_fd_gen_bump(sp_str_hdr *h) {
+#ifdef SP_THREADS
+  uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+  for (;;) {
+    uint32_t nv = (old & ~SP_STR_SIZE_GEN_MASK) | ((old + 1) & SP_STR_SIZE_GEN_MASK);
+    if (SP_ATOMIC_CAS(&h->size, &old, nv, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+  }
+#else
+  h->size = (h->size & ~SP_STR_SIZE_GEN_MASK) | ((h->size + 1) & SP_STR_SIZE_GEN_MASK);
+#endif
+}
+/* Single-CAS publish for 0xfd headers: bump generation, clear ASCII7, and
+   optionally set BINARY in one atomic operation under SP_THREADS. */
+static inline void sp_str_fd_publish_flags(sp_str_hdr *h, int binary) {
+#ifdef SP_THREADS
+  uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+  for (;;) {
+    uint32_t nv = (old & ~(SP_STR_SIZE_GEN_MASK | SP_STR_SIZE_ASCII7)) |
+                  ((old + 1) & SP_STR_SIZE_GEN_MASK);
+    if (binary) nv |= SP_STR_SIZE_BINARY;
+    if (SP_ATOMIC_CAS(&h->size, &old, nv, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+  }
+#else
+  uint32_t nv = (h->size & ~(SP_STR_SIZE_GEN_MASK | SP_STR_SIZE_ASCII7)) |
+                ((h->size + 1) & SP_STR_SIZE_GEN_MASK);
+  if (binary) nv |= SP_STR_SIZE_BINARY;
+  h->size = nv;
 #endif
 }
 
@@ -282,7 +394,12 @@ static inline int sp_str_is_binary(const char *s) {
 }
 static inline void sp_str_mark_binary(char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
-  (((sp_str_hdr *)(s - 1)) - 1)->size |= SP_STR_SIZE_BINARY;
+  sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
+  sp_str_hdr_size_or(h, SP_STR_SIZE_BINARY);
+  /* the BINARY tag feeds the hash of a non-ASCII String; a retired
+     view (0xf9) keeps its mark generation in the hash word instead */
+  if (((const unsigned char *)s)[-1] != 0xf9) sp_str_hash_word_store(h, 0);
+  if (((const unsigned char *)s)[-1] == 0xfd) sp_str_fd_gen_bump(h);
 }
 /* For a fixed-width String, read the byte length and the flags from
    one header. The encoding flag tells a character slice which bytes to
@@ -290,7 +407,7 @@ static inline void sp_str_mark_binary(char *s) {
 static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
-    uint32_t flags = sp_str_hdr_size_load(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
+    uint32_t flags = sp_str_hdr_size_load_acq(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
     if (flags && h->len != SP_STR_LEN_UNSET) {
       *out = h->len;
       return flags;
@@ -310,7 +427,12 @@ static inline const char *sp_str_as_binary(const char *s) {
 }
 /* The inverse, for force_encoding back to the text side. */
 static inline const char *sp_str_as_text(const char *s) {
-  if (s && sp_str_has_hdr(s)) (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_BINARY;
+  if (s && sp_str_has_hdr(s)) {
+    sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
+    sp_str_hdr_size_and(h, ~SP_STR_SIZE_BINARY);
+    if (((const unsigned char *)s)[-1] != 0xf9) sp_str_hash_word_store(h, 0);
+    if (((const unsigned char *)s)[-1] == 0xfd) sp_str_fd_gen_bump(h);
+  }
   return s;
 }
 static inline int sp_str_is_ascii7(const char *s) {
@@ -320,15 +442,28 @@ static inline int sp_str_is_ascii7(const char *s) {
 static inline void sp_str_mark_ascii7(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
   sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
-  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) return;
+  unsigned char mk = sp_str_marker_load(s);
   /* a frozen literal's header is read-only (fzl_emit_defs): a 7-bit one has
      the bit from the start. Non-ASCII literals are left unmarked. The test, the
      marker and the link sp_String_of_literal reads, also passes over a
      frozen slab String whose stale link is odd: that one is walked again. */
-  if (((const unsigned char *)s)[-1] == 0xf1 && ((uintptr_t)h->next & 1)) return;
+  if (mk == 0xf1 && ((uintptr_t)h->next & 1)) return;
 #ifdef SP_THREADS
+  if (mk == 0xfd) {
+    uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+    for (;;) {
+      /* An externally writable 0xfd payload can be mutated directly via
+         RSTRING_PTR without clearing ASCII7. */
+      if (old & (SP_STR_SIZE_ASCII7 | SP_STR_SIZE_EXT_WRITABLE)) return;
+      if (SP_ATOMIC_CAS(&h->size, &old, old | SP_STR_SIZE_ASCII7, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+    }
+  }
+  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) return;
   SP_ATOMIC_FETCH_OR(&h->size, SP_STR_SIZE_ASCII7, __ATOMIC_RELAXED);
 #else
+  uint32_t sz = sp_str_hdr_size_load(h);
+  if (sz & SP_STR_SIZE_ASCII7) return;
+  if (mk == 0xfd && (sz & SP_STR_SIZE_EXT_WRITABLE)) return;
   h->size |= SP_STR_SIZE_ASCII7;
 #endif
 }
@@ -349,8 +484,12 @@ static inline void sp_str_set_len(char *s, size_t len) {
   if (marker == 0xfe || marker == 0xfd || marker == 0xf1 || marker == 0xfb || marker == 0xfa) {
     sp_str_hdr *hd = ((sp_str_hdr *)(s - 1)) - 1;
     hd->len = (uint32_t)len;
-    hd->hash = 0;  /* length change implies content change: invalidate cached hash */
-    hd->size &= ~SP_STR_SIZE_ASCII7;   /* ...and the verified-7-bit answer */
+    sp_str_hash_word_store(hd, 0);  /* length change implies content change: invalidate cached hash */
+    if (marker == 0xfd) {
+      sp_str_fd_publish_flags(hd, 0);
+    } else if (sp_str_hdr_size_load(hd) & SP_STR_SIZE_ASCII7) {
+      sp_str_hdr_size_and(hd, ~SP_STR_SIZE_ASCII7);   /* ...and the verified-7-bit answer */
+    }
   }
 }
 
@@ -698,6 +837,10 @@ static inline void *sp_nil_recv_named(const void *p, const char *meth) { if (SP_
 /* the RECEIVER of `op` (`x + 1`, `x.abs`, `x < y`): NoMethodError for nil */
 static inline sp_int    sp_oint_val(sp_oint o, const char *op)     { if (SP_UNLIKELY(o.nil)) sp_nil_recv(op); return o.v; }
 static inline sp_float  sp_ofloat_val(sp_ofloat o, const char *op) { if (SP_UNLIKELY(o.nil)) sp_nil_recv(op); return o.v; }
+/* the receiver of & | ^, which NilClass answers true or false: no Integer
+   slot holds that, so the nil is a TypeError naming the operator */
+SP_NORETURN SP_COLD void sp_raise_nil_bitop(const char *op);
+static inline sp_int    sp_oint_bitrecv(sp_oint o, const char *op) { if (SP_UNLIKELY(o.nil)) sp_raise_nil_bitop(op); return o.v; }
 /* a strict Integer ARGUMENT (an index, a count, a width): the conversion TypeError */
 static inline sp_int    sp_oint_arg(sp_oint o)                     { if (SP_UNLIKELY(o.nil)) sp_raise_nil_to_int(0); return o.v; }
 static inline sp_int    sp_oint_arg_of(sp_oint o)                  { if (SP_UNLIKELY(o.nil)) sp_raise_nil_to_int(1); return o.v; }
@@ -951,7 +1094,13 @@ static inline const char *sp_rs_default(void) { return sp_rs_set ? sp_rs : SPL("
    A Hash keeps a frozen handle's payload as its key (sp_hash_key_str). */
 static inline sp_bool sp_str_fd_owner_frozen(const char *s) {
   void *owner = (void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
-  return owner && ((sp_gc_hdr *)((char *)owner - sizeof(sp_gc_hdr)))->frozen;
+  if (!owner || !((sp_gc_hdr *)((char *)owner - sizeof(sp_gc_hdr)))->frozen) return FALSE;
+#ifdef SP_THREADS
+  /* pairs with the release fence in sp_String_freeze: a frozen payload's
+     bytes and header are the ones its owner last wrote */
+  SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
+#endif
+  return TRUE;
 }
 /* The handle that owns a String's own bytes (marker 0xfd, whose header
    names it), or NULL for any other bytes or a payload nothing owns. */
@@ -1006,11 +1155,27 @@ static inline const char *sp_str_keep(const char *s) {
    it allocates. (one representation: the copy is a frozen handle's payload,
    so the key's handle, sp_String_key_handle, is that one String each time) */
 const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin);
+/* The same frozen key made from a marked Spinel String: the source is
+   rooted across the copy and a verified cached hash is carried to it. */
+const char *sp_hash_key_from_str(const char *s);
 static inline const char *sp_hash_key_str(const char *s) {
   /* Static byte results are unfrozen too; storage that cannot be modified
-     is not itself the frozen String object a Hash key must be. */
-  if (sp_str_is_frozen_val(s)) return s;
-  return sp_hash_key_from_bytes(s, sp_str_byte_len(s), sp_str_is_binary(s));
+     is not itself the frozen String object a Hash key must be. A 0xfd
+     payload a concurrent replace has swapped out of its owner (retired
+     to 0xf9, or a stale inline payload after a grow) also reads frozen
+     through that owner, but its bytes are the pre-replace snapshot while
+     its handle answers the new bytes: copy it, as a mutable key. */
+  if (!s) return s;
+  if (sp_str_is_frozen_val(s)) {
+    unsigned char m = sp_str_marker_load(s);
+    if (m == 0xf9) return sp_hash_key_from_str(s);
+    if (m == 0xfd) {
+      const struct sp_String_s *o = sp_str_fd_owner(s);
+      if (!o || o->data != s) return sp_hash_key_from_str(s);
+    }
+    return s;
+  }
+  return sp_hash_key_from_str(s);
 }
 
 /* ---- relocated from spinel_rt.h: integer add/sub/mul overflow-check
@@ -1225,7 +1390,6 @@ void sp_trange_iterate_raise(void);
    it walks, so an endless one is refused there */
 void sp_trange_step_check(const sp_TimeRange *r);
 void sp_trange_step_check_blk(const sp_TimeRange *r);
-sp_PolyArray *sp_trange_step_ary(const sp_TimeRange *r, double secs);
 sp_bool sp_trange_step_more(const sp_TimeRange *r, const sp_Time *t);
 sp_bool sp_trange_step_on(const sp_TimeRange *r, const sp_Time *t, double secs);
 sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double secs);

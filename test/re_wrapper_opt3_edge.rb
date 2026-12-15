@@ -57,6 +57,19 @@ p $~&.to_a
 p "abcdef".rpartition(/(\d+)/)
 p $~
 
+# $~ after index(re, pos)
+"xyz" =~ /(y)/
+p "a1b2".index(/(\d)/, 2)
+p $~&.to_a
+p "a1b".index(/\d/, 2)
+p $~
+"xyz" =~ /(y)/
+p "a1b".index(/\d/, 9)
+p $~
+"xyz" =~ /(y)/
+p "é1b2".index(/(\d)/, 2)
+p $~&.pre_match
+
 # --- 2. start_with? ---
 puts "=== start_with? ==="
 "xyz" =~ /(y)/

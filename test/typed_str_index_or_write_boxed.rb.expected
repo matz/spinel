@@ -1,0 +1,9 @@
+["hi", true]
+["a", "hi!"]
+["a", nil]
+:arr_stmt_type_error
+["ok", true]
+:arr_expr_type_error
+["val", true]
+"val!"
+:hash_expr_type_error

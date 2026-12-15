@@ -53,8 +53,12 @@ static void fx_host_init(void) {
     FxClass *k = fx_class_alloc(id, fx_name_dup(fx_host_class_name(id)), is_module, NULL, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, k);
   }
-  /* the superclasses, once each class of the kernel has its FxClass */
-  for (int i = first; i < L.nbuiltins; i++) {
+  /* the superclasses, once each class of the kernel has its FxClass. A
+     superclass can be a builtin class that the kernel reopened, which the
+     walker makes at this first use, after the classes of the kernel:
+     such a class has its superclass already, and the loops end before it */
+  int last = L.nbuiltins;
+  for (int i = first; i < last; i++) {
     FxClass *k = L.builtins[i];
     if (k->is_module) continue;
     sp_Class s = sp_class_superclass((sp_Class){ k->cls_id, NULL });
@@ -75,7 +79,7 @@ static void fx_host_init(void) {
      own (a class the flag does not name), which the class defines itself;
      an entry of the name keeps its wrapper, which converts a Hash to the
      kind of the parameter */
-  for (int i = first; i < L.nbuiltins; i++) {
+  for (int i = first; i < last; i++) {
     FxClass *k = L.builtins[i];
     for (const sp_ext_method *row = sp_ext_methods((int)k->cls_id); row && row->name; row++) {
       if (row->owner != (int)k->cls_id && sp_ext_methods(row->owner)) continue;

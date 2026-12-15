@@ -719,8 +719,8 @@ work that each call does again on each run:
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.
-- **Lookup.** `fx_find_method` builds the list of the ancestors
-  (`fx_ancestors`) and searches each method table. The record of a call
+- **Lookup.** `fx_find_method` goes over the entries of the ancestors
+  and searches each method table. The record of a call
   node keeps the last answer for an object of the program (measure 3).
   One global cache keeps the answer for each (class, Symbol), a miss
   included. A change of a method table or of the ancestors increments one
@@ -1692,13 +1692,37 @@ others). A class that the walker defines has no place in those tables.
 Fluxpinel gives walker classes their own object kind (`src/object.c`):
 
 - **Class.** A `FxClass` holds the method table, the singleton method
-  table, the included and extended modules, the constants and the ivar
-  slot names. Its runtime id starts at `FX_CLS_BASE` (0x100000), far
+  table, the entries of its ancestors, the
+  constants and the ivar slot names. Its runtime id starts at
+  `FX_CLS_BASE` (0x100000), far
   above the ids of AOT classes. A builtin class (Integer, Object,
   StandardError, ...) gets a `FxClass` on first use, with the builtin
   hierarchy, so that a program can reopen it. An alias of a builtin
   method is an entry that calls the builtin method by its name, with the
   visibility that Kernel gives it.
+- **Ancestors.** A class or a module keeps a list of entries
+  (`FxEntry`): itself, then the modules that it includes. The list of
+  the superclass follows it. An `include` or a `prepend` adds the entries
+  of the module at that time, with the rule of CRuby
+  (`fx_include_module`, `fx_prepend_module`), and an entry keeps its
+  place. Thus a module can be in the ancestors two times. A class with a
+  prepended module has an entry before the modules and a second entry
+  after them, which has the methods. A module keeps the entries that
+  stand for it in other lists, so a later `include` or `prepend` into
+  the module reaches those lists. A `super` goes on from the entry of
+  its method (`fx_find_super`): the frame keeps the entry that a `super`
+  found. For a method of a call, it is the first entry of the owner that
+  was there at the call.
+- **Class methods.** The singleton class of a class (`fx_meta_of`) has
+  a list of entries too. Its superclass is the singleton class of the
+  superclass, then Class or Module. An `extend` is an `include` into the
+  singleton class. An entry of a singleton class reads the singleton
+  method table of its class (`fx_entry_table`). The lookup of a class
+  method (`fx_find_smethod`) goes along the entries up to the last
+  singleton class. A builtin method of Class or Module comes next, then
+  a method that the program gives to Class, Module or Object. A `super`
+  in a class method goes along all the entries, and stops at Class or
+  Module when the builtin class has the method.
 - **Object.** A `FxObject` is `{ cls_id, sp_PolyArray *iv }` on the spinel
   heap, allocated with `sp_gc_alloc` and a scan function. It starts with
   the class id, as an AOT object does. An instance of Object (`main`,
@@ -2053,7 +2077,8 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
   - `scope` has the paths from the top level of the classes and modules
     around the place, the outermost first, such as `"A A::B"`. The last
     one is the lexical class. The code reads its constants in each of
-    them.
+    them. A `def` of the code makes a public method of the lexical
+    class, as a `def` in a method body does.
   - `names` and `values` are two Arrays: the names of the locals of the
     place, and their values at the call. The code reads those locals. A
     write of one of them stays in the code.
@@ -2090,6 +2115,11 @@ same program runs there for the answer of a test.
   the classes in that case (`KERNEL_EXT_CLASS`).
 - The kernel names only its own classes in `sp_class_to_s`.
   `kernel_prelude.h` works around this.
+- For a builtin class that the kernel reopens (`class Object`),
+  Fluxpinel uses its own class of that name. Fluxpinel reads a constant
+  that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
+  read the rows of a method that the kernel adds to the builtin class. A
+  call of such a method from Fluxpinel raises NoMethodError.
 - A script does not replace a method that AOT code calls directly
   (section 5.1).
 

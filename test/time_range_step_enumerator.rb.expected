@@ -1,0 +1,32 @@
+Enumerator
+nil
+3
+#<Enumerator: 1970-01-01 00:00:00 UTC..1970-01-01 00:00:10 UTC:step(5)>
+0
+5
+10
+0
+[0, 5, 10]
+[0.0, 2.5, 5.0, 7.5, 10.0]
+2
+[0, 60, 120]
+nil
+[0, 60]
+[[0, 0], [4, 1], [8, 2]]
+[[0, 3], [6, 9]]
+true
+3
+0 5 10 
+true
+#step for non-numeric beginless ranges is meaningless
+[]
+[10, 5, 0]
+Enumerator
+[0, 5, 10]
+#<Enumerator: 1970-01-01 00:00:00 UTC..1970-01-01 00:00:10 UTC:step(2)>
+[1, 3, 5]
+3
+Enumerator
+nil
+can't convert String into an exact number
+[]

@@ -245,8 +245,8 @@ module OpenSSL
     # (#9341): there is no setup step, and nothing to free. A client sends
     # them to a server that asks for a certificate.
     #
-    # verify_mode reads VERIFY_PEER until it is set, where CRuby's reads nil,
-    # and a server asks for a client certificate only once the program has
+    # verify_mode reads VERIFY_PEER until it is set, where CRuby's reads
+    # VERIFY_NONE, and a server asks for a client certificate only once the program has
     # set it (4a in #9341): a default context here would otherwise ask every
     # client for one, which CRuby's does not.
     class SSLContext
@@ -293,14 +293,18 @@ module OpenSSL
       # the order params gives them, as CRuby sends each key to its writer:
       # an unknown version raises here, and a bound set before it stays. The
       # other keys CRuby's takes name members this context does not have,
-      # and are not read. CRuby answers the merged params; this answers the
-      # context.
+      # and are not read. The answer is CRuby's: the defaults merged with
+      # params, without :options.
       def set_params(params = nil)
         mode = VERIFY_PEER
         hostname = true
+        merged = {}
+        merged[:verify_mode] = VERIFY_PEER
+        merged[:verify_hostname] = true
         unless params.nil?
           mode = params[:verify_mode].to_i if params.key?(:verify_mode)
           hostname = params[:verify_hostname] ? true : false if params.key?(:verify_hostname)
+          params.each { |name, value| merged[name] = value unless name == :options }
         end
         self.verify_mode = mode
         @verify_hostname = hostname
@@ -313,7 +317,7 @@ module OpenSSL
             end
           end
         end
-        self
+        merged
       end
 
       # CRuby's: the oldest and newest protocol version a connection made

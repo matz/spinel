@@ -1,0 +1,71 @@
+:new
+-1
+Class
+[[:rest]]
+nil
+#<Method: #<Class:MnK>(Class)#new(*)>
+#<UnboundMethod: Class#new(*)>
+"#<Method: #<Class:MnK>(Class)#new(*)>"
+true
+true
+true
+false
+3
+4
+5
+6
+[1, 2]
+[2, 3]
+11
+MnSub
+MnNoInit
+[1, 2, [], 2, 5, {}, nil]
+[1, 2, [3, 4], 5, 6, {z: 7}, :blk]
+8
+"my default"
+"x"
+8
+9
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+"missing keyword: :k"
+:hit
+3
+{k: MnK, s: MnSub}
+11
+1
+12
+14
+[5, 7]
+true
+-1
+["MnK", "MnSub"]
+true
+true
+true
+:new
+1
+nil
+false
+false
+true
+[MnK, MnSub]
+1
+MnSelfSub
+6
+MnSelfSub2
+#<Method: #<Class:MnSelf>(Class)#new(*)>
+#<Method: #<Class:MnSelfSub>(Class)#new(*)>
+true
+false
+8
+9
+"dflt"
+"z"
+"boom"
+#<struct MnS a=1, b=2>
+#<struct MnS2 a=1, b=nil>
+[#<struct MnS2 a=1, b=2>]
+2
+#<data MnD x=1>
+#<data MnD x=2>

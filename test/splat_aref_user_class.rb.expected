@@ -1,0 +1,18 @@
+Grid
+[:grid, 1, 2, {}]
+[:grid, 1, 0, {}]
+Array
+[20, 30]
+20
+String
+"bc"
+"b"
+Tbl
+[:tbl, 5]
+[:grid, 1, 2, {}]
+[:grid, 3, 0, {}]
+[:tbl, 7]
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 4, expected 1..2)
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 4, expected 1..2)

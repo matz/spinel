@@ -16338,7 +16338,10 @@ int desugar_enum_no_each_call(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_safe_nav(nt, id)) continue;
-    if (!enum_call_runs_each_first(nt, id)) continue;
+    /* (a respond_to? probe's call never runs) */
+    if (nt_int(nt, id, "rt_probe", 0)) continue;
+    int lazy_enum = enum_call_blockless_enumerator(nt, id);
+    if (!lazy_enum && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rt = infer_type(c, recv);
@@ -16368,7 +16371,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     int base = nt->count, sc = c->nscope[id];
     int body[8], nb = 0;
     int r = recv;
-    if (subtree_has_side_effect(c, recv)) {
+    if (lazy_enum || subtree_has_side_effect(c, recv)) {
       char tn[160];
       snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
       int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
@@ -16376,8 +16379,30 @@ int desugar_enum_no_each_call(Compiler *c) {
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
       scope_local_intern(comp_scope_of(c, id), tn);
     }
-    for (int i = 0; i < ac; i++) body[nb++] = av[i];
+    /* (an argument with no effect is left out: it changes nothing, and the
+       value of a raise the paren ends in is typed when it stands alone) */
+    for (int i = 0; i < ac; i++) if (subtree_has_side_effect(c, av[i])) body[nb++] = av[i];
     int each = ast_call_args(nt, r, "each", NULL, 0);
+    if (lazy_enum) {
+      /* (blockless: the Enumerator, whose walk runs the each) */
+      char yn[160];
+      snprintf(yn, sizeof yn, "__ene_y_%s", comp_node_tag(c, id));
+      int yp = nt_new_node(nt, "RequiredParameterNode");
+      nt_node_set_str(nt, yp, "name", yn);
+      int params = nt_new_node(nt, "ParametersNode");
+      nt_node_set_arr(nt, params, "requireds", &yp, 1);
+      int bparams = nt_new_node(nt, "BlockParametersNode");
+      nt_node_set_ref(nt, bparams, "parameters", params);
+      int eblk = nt_new_node(nt, "BlockNode");
+      nt_node_set_ref(nt, eblk, "parameters", bparams);
+      nt_node_set_ref(nt, eblk, "body", ast_stmts(nt, &each, 1));
+      int ek = nt_new_node(nt, "ConstantReadNode");
+      nt_node_set_str(nt, ek, "name", "Enumerator");
+      each = ast_call(nt, ek, "new", -1);
+      nt_node_set_ref(nt, each, "block", eblk);
+      LocalVar *yv = scope_local_intern(comp_scope_of(c, id), yn);
+      if (yv) yv->is_block_param = 1;
+    }
     body[nb++] = each;
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", body, nb);

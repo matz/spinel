@@ -148,6 +148,7 @@ int builtin_method_fixed_any(const char *m);   /* ...of a fixed Method#arity (co
 int builtin_instance_name_known(const char *m);   /* builtin_names.c */
 int builtin_name_below_object(const char *m);   /* builtin_names.c */
 int enum_call_runs_each_first(const NodeTable *nt, int id);   /* builtin_names.c: an Enumerable call that runs each first */
+int enum_call_blockless_enumerator(const NodeTable *nt, int id);   /* builtin_names.c: a blockless Enumerable call that answers an Enumerator */
 int builtin_object_method_known(const char *m);   /* builtin_names.c */
 int core_method_name_any(const char *m);   /* builtin_names.c: an instance method of any core class */
 int builtin_method_arity(const char *cls, const char *m, int *out);

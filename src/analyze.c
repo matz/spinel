@@ -5802,7 +5802,26 @@ static void synth_enum_to_a(Compiler *c) {
     if (dup) continue;
     cls[ncls] = m->class_id; eachdef[ncls] = m->def_node; ncls++;
   }
+  /* A class that mixes Enumerable in with no each anywhere in its chain, whose
+     program method_missing then answers the each Enumerable's methods call
+     (CRuby dispatches it there): the materializer's `each { }` reaches that
+     method_missing. What it yields is known only at run time, so the
+     collector packs by the count (mm_each). */
+  int nown = ncls;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    const ClassInfo *k = &c->classes[ci];
+    if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
+        ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !an_class_includes_enumerable(c, ci)) continue;
+    int dup = 0;
+    for (int q = 0; q < nown; q++) if (cls[q] == ci) { dup = 1; break; }
+    if (dup || ncls >= c->nscopes) continue;
+    if (call_target(c, -1, ci, "each", CT_SHARED, NULL) >= 0 ||
+        call_target(c, -1, ci, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0) continue;
+    if (call_target(c, -1, ci, "__enum_to_a", CT_OWN | CT_SHARED, NULL) >= 0) continue;
+    cls[ncls] = ci; eachdef[ncls] = -1; ncls++;
+  }
   for (int k = 0; k < ncls; k++) {
+    int mm_each = k >= nown;
     /* `each` may yield more than one value per element (`yield k, v`), and
        Enumerable packs those into one array element. The collector block takes
        as many parameters as the widest yield and pushes them as an array; with
@@ -5848,7 +5867,7 @@ static void synth_enum_to_a(Compiler *c) {
       if (yarity > 8) yarity = 8;
       c->classes[cls[k]].enum_yield_arity = yarity;
     }
-    int packed = ysplat || (ymany && yone);
+    int packed = ysplat || (ymany && yone) || mm_each;
     c->classes[cls[k]].enum_yield_packed = packed;
     if (packed) yarity = 1;
     /* a packed class also gets the values as yielded, for the methods that
@@ -14537,6 +14556,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (qn != nm && !comp_enum_answers_first(c, id, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
       if (!demr_class_may_have_e2a(&ctx, ocid)) continue;
       if (call_target(c, id, ocid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
+      /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
+      if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
       if (!comp_enum_answers_first(c, id, ocid, qn)) continue;   /* the class's own */
       if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) { changed = 1; continue; }
       /* (the walk of builtins/enumerable.rb takes self for its receiver) */
@@ -14823,6 +14844,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       changed = 1;
       continue;
     }
+    /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
+    if (sp_streq(nm, "each") && call_target(c, id, cid, "each", CT_METHODS, NULL) < 0) continue;
     /* (a super lowered onto the builtin, lower_builtin_supers, is Enumerable's past the class's own method) */
     int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
     if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */

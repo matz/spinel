@@ -5625,7 +5625,35 @@ int enum_call_runs_each_first(const NodeTable *nt, int id) {
   for (int i = 0; lazy[i]; i++) in_lazy |= sp_streq(name, lazy[i]);
   for (int i = 0; eager[i]; i++) in_eager |= sp_streq(name, eager[i]);
   for (int i = 0; hands_on[i]; i++) in_hands |= sp_streq(name, hands_on[i]);
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  /* (find_index(obj) only compares obj with what each yields) */
+  if (blk < 0 && ac == 1 && sp_streq(name, "find_index")) return 1;
   if (blk >= 0 ? in_lazy : !in_eager) return 0;
-  int ac = 0; nt_call_args(nt, id, &ac);
+  /* (each_slice(n) and each_cons(n) with a block check n first: a literal n above 0 passes) */
+  if (blk >= 0 && ac == 1 && (sp_streq(name, "each_slice") || sp_streq(name, "each_cons")))
+    return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
   return !(ac > 1 || (ac == 1 && !in_hands));
+}
+
+/* Is call id a blockless call of an Enumerable method that answers an
+   Enumerator without running each (`b.map`, `b.each_slice(2)`): with no
+   argument, or one CRuby checks first that a literal passes (each_slice(n)
+   and each_cons(n), n above 0) or only keeps (each_with_object(memo))? */
+int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
+  static const char *const plain[] = { "map", "collect", "flat_map", "collect_concat", "select", "filter",
+    "filter_map", "reject", "find_all", "partition", "group_by", "min_by", "max_by", "minmax_by", "sort_by",
+    "each_with_index", "each_entry", "find", "detect", "find_index", "take_while", "drop_while", "chunk",
+    "reverse_each", NULL };
+  const char *name = nt_str(nt, id, "name");
+  if (!name || nt_ref(nt, id, "block") >= 0) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac == 0) {
+    for (int i = 0; plain[i]; i++) if (sp_streq(name, plain[i])) return 1;
+    return 0;
+  }
+  if (ac != 1) return 0;
+  if (sp_streq(name, "each_with_object")) return 1;
+  if (sp_streq(name, "each_slice") || sp_streq(name, "each_cons"))
+    return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
+  return 0;
 }

@@ -22350,8 +22350,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
                     (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_ie_class_id < 0 && (g_class_body_id >= 0 || sc2 >= 0));
     TyKind ivt2 = TY_UNKNOWN;
     int ivt2_h = 0;
+    HolderRef ivh2 = { .idx = -1 };
     if (sc2 >= 0) {
-      HolderRef ivh2;
       holder_ivar(c, id, sc2, cls_slot2, &ivh2);
       if (ivh2.idx >= 0) {
         ivt2 = ivh2.r.as_ty;
@@ -22396,7 +22396,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         const char *saved = g_orw_store_guard;
         g_orw_store_guard = frozen.p;
         buf_puts(b, "(void)");
-        emit_slot_orw_value(c, ivt2, ref2, v, is_or, NULL, b);
+        emit_slot_orw_value(c, ivh2.r, ref2, v, is_or, NULL, -1, -1, NULL, NULL, b);
         buf_puts(b, ";");
         g_orw_store_guard = saved;
       }
@@ -22492,7 +22492,6 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     int class_id = ty_object_class(rt);
     HolderRef h;
     int iidx = holder_ivar_attr(c, class_id, attr, &h) ? h.idx : -1;
-    TyKind ivt = h.r.as_ty;
     int tr = ++g_tmp;
     emit_indent(b, indent);
     buf_puts(b, "{ ");
@@ -22509,7 +22508,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
     char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
     const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
-    buf_puts(b, "(void)"); emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
+    buf_puts(b, "(void)"); emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }
   if (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty_k)) return;

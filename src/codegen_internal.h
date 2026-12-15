@@ -3323,6 +3323,8 @@ int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
+/* Visible binding of an expression or its parenthesized value. */
+int view_value_slot(Compiler *c, int v);
 /* The bindings of method m's own nodes, out of sight while the copy of m's
    body that `call` splices is emitted: they are an enclosing copy's. A
    yielding method is spliced at each call, and a block given to one call

@@ -1143,6 +1143,12 @@ int repr_native_call_handle(Compiler *c, int v) {
      CPT_MAX. This says nothing about what an unknown arm does with arguments. */
   return t == TY_STRING && !builtin_arm;
 }
+/* A direct call or a builtin row can supply the native input for
+   boxing. A polymorphic join chooses its own result representation. */
+int repr_direct_box_handle(Compiler *c, int v) {
+  return repr_native_call_handle(c, v) &&
+         (cplan_user(c, v).dispatch <= CP_DIRECT || cplan_builtin_handle_row(c, v));
+}
 int repr_call_returns_handle(Compiler *c, int v) {
   return repr_native_call_handle(c, nt_paren_single(c->nt, v));
 }

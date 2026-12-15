@@ -234,6 +234,19 @@ void view_bind_unpark(Compiler *c, int n) {
 
 /* Does node's latest binding, the one emit_expr writes, carry flag `bit`?
    No binding carries none. */
+/* The expression's own substitution wins over any binding of its
+   parenthesized value. Stop at the innermost matching override, even
+   when it has no separate handle. */
+int view_value_slot(Compiler *c, int v) {
+  if (!g_n_argov) return -1;
+  int inner = nt_paren_single(c->nt, v), fallback = -1;
+  for (int i = g_n_argov - 1; i >= 0; i--) {
+    if (g_argov_node[i] == v) return i;
+    if (inner >= 0 && fallback < 0 && g_argov_node[i] == inner) fallback = i;
+  }
+  return fallback;
+}
+
 static int view_latest_has(int node, unsigned char bit) {
   if (node < 0) return 0;
   for (int i = g_n_argov - 1; i >= 0; i--)

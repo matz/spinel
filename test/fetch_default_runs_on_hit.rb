@@ -14,3 +14,22 @@ p h.fetch(($t << 6; :a), ($t << 7; 0)), $t
 def key_of(x) = ($t << x; :a)
 $t = []
 p h.fetch(key_of(8), key_of(9)), $t
+# a default that can only raise, or that answers nil, runs on a hit too
+x = 0
+begin
+  p h.fetch(:a, 1 / x)
+rescue ZeroDivisionError
+  p :raised
+end
+begin
+  p({ 1 => 2 }.fetch(1, 10 % x))
+rescue ZeroDivisionError
+  p :raised
+end
+begin
+  p [10, 20].fetch(0, 1 / x)
+rescue ZeroDivisionError
+  p :raised
+end
+p({ 1 => 2 }.fetch(1, puts("ran")))
+p({ "k" => "v" }.fetch("k", puts("ran")))

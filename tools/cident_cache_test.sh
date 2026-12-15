@@ -19,14 +19,19 @@ done
 # a program reads the support file it names, as a require_relative does
 if grep -q 'support/input' "$input"; then cat "$input" test/support/input.txt > "$out"; else cat "$input" > "$out"; fi
 # CIDENT_TEST_LITERAL: a frozen literal of the program's own path, as
-# __FILE__ gives one, whose header holds the FNV-1a hash of its bytes
+# __FILE__ gives one, whose header holds the String hash of its bytes
 # (fzl_emit_defs). The hash is computed here apart from cident's. =wrong:
 # the reference's compiler (not this tree's) writes a hash one off.
 if [ -n "${CIDENT_TEST_LITERAL-}" ]; then
   off=0
   [ "$CIDENT_TEST_LITERAL" = wrong ] && [ "$0" != "$CIDENT_TEST_TMP/tree/bin/spinel" ] && off=1
   perl -e 'my ($p, $off, $h) = @ARGV; my $n = length $p;
-    { use integer; $h = -3750763034362895579; $h = ($h ^ $_) * 1099511628211 for unpack "C*", $p; $h += $off }
+    { use integer; $h = -3750763034362895579 ^ $n;
+      my $st = sub { $h = ((($h << 5) | (($h >> 59) & 31)) ^ $_[0]) * 0x517cc1b727220a95 };
+      if ($n >= 8) { for (my $i = 0; $i + 8 < $n; $i += 8) { $st->(unpack "q<", substr $p, $i, 8) } $st->(unpack "q<", substr $p, $n - 8, 8) }
+      elsif ($n >= 4) { $st->(unpack("L<", substr $p, 0, 4) | unpack("L<", substr $p, $n - 4, 4) << 32) }
+      elsif ($n) { $st->(ord(substr $p, 0, 1) << 16 | ord(substr $p, $n >> 1, 1) << 8 | ord(substr $p, $n - 1, 1)) }
+      $h ^= ($h >> 32) & 0xffffffff; $h *= -7046029254386353131; $h ^= ($h >> 29) & 0x7ffffffff; $h += $off }
     printf "static struct { sp_str_hdr h; unsigned char m; char d[%d]; } _fzl_0 = { { 0, %d | SP_STR_SIZE_ASCII7, %d, 0x%xULL }, 0xf1, \"%s\" };\n",
       $n + 1, $n + 1, $n, $h || 1, $p' "$PWD/$input" "$off" >> "$out"
 fi

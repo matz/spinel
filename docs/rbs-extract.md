@@ -79,7 +79,11 @@ value are concretely typed and one is a **flat scalar** (`Integer`,
 `Float`, `bool`, `Symbol`) while the other is a **heap pointer**
 (`String`, an Array, a Hash, an object, a Proc). No conversion exists
 between those and none is emitted, so the result would be a pointer read
-as an integer.
+as an integer. Within the pointer family, an Array, a Hash and a String
+are three layouts, and so is each Array kind in an instance variable: an
+`Array[Float]` stored into an `Array[untyped]` ivar is refused too, unless
+it is a new Array nothing else holds (`Array.new(2, 0.0)`, a literal, a
+builtin's answer), which the store converts as it does with no seed.
 
 Everything else is left alone on purpose:
 
@@ -230,6 +234,7 @@ the field layouts coincide by construction.
 | `Hash[String, String]`                 | `str_str_hash`                        |
 | `Hash[String, <other>]`                | `str_poly_hash`                       |
 | `Hash[Symbol, <any>]`                  | `sym_poly_hash`                       |
+| `Hash[untyped, untyped]`               | `poly_poly_hash`                      |
 | `T?`                                   | `<T>?`  (recursive)                   |
 | `T \| nil` / `nil \| T`                | `<T>?`                                |
 | `name` of a `type name = T`            | what `T` maps to                      |

@@ -1,0 +1,18 @@
+20
+10
+6
+0
+16
+0
+50000005000000
+"abc"
+"aabb"
+TypeError: String can't be coerced into Integer
+6
+"ab"
+6
+"abc"
+20
+"abc"
+["a", 1]
+[1, 0]

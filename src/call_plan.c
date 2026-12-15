@@ -1464,13 +1464,31 @@ static int io_arms_have_name(Compiler *c, const CplanIOArms *a, const char *cls_
   return 0;
 }
 
-static int io_sub_removed_at(Compiler *c, int id, int cls, const char *name) {
-  int framed = elab_plan_enter(c, id), r = -1;
-  LoadPoint p = elab_point_of(c, id);
-  if (p.region >= 0 && cplan_runs_once(c, id))
-    r = elab_own_removed_at(c, cls, name, p) == 1 ? 1 : 0;
-  if (framed) elab_plan_leave(c);
-  return r;
+/* A builtin is present before any Ruby definition. The ordinary method
+   version cell is zero both then and after removal, so track the loss of
+   the builtin separately, like the cells for conditional Kernel includes.
+   The class's removes list identifies slots, never whether an edit ran. */
+static int io_remove_cell(Compiler *c, int cls, const char *name, char cell[32]) {
+  if (!io_family_class(c, cls)) return 0;
+  const ClassInfo *k = &c->classes[cls];
+  for (int i = 0; i < k->nremoves; i++) {
+    if (!sp_streq(k->removes[i], name)) continue;
+    if (!builtin_owns_instance_method(k->name, name)) return 0;
+    snprintf(cell, 32, "$__sp_rm_%d_%d", cls, i);
+    return 1;
+  }
+  return 0;
+}
+
+static void ver_cell_name(int cell, char out[32]);
+/* An undef is a version, unlike a removal. Its normal history cell
+   distinguishes a call before the edit from the very same call after it. */
+static int io_undef_cell(Compiler *c, int cls, const char *name, char cell[32]) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  if (n <= 0 || vs[n - 1].v->kind != LR_UNDEF) return 0;
+  ver_cell_name(vs[n - 1].cell, cell);
+  return vs[n - 1].n;
 }
 
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
@@ -1511,28 +1529,27 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
       const char *bn = io_subs[i];
       if (i > 0 && !has_sock) break;
       if (io_arms_have_name(c, &a, bn)) continue;
-      if (!builtin_owns_public_instance_method(bn, name)) continue;
-      int gone = 0;
-      for (int j = 0; j < count; j++) {
-        if (!sp_streq(c->classes[ks[j]].name, bn)) continue;
-        int u = id >= 0 ? cplan_undef_at(c, id, ks[j], name) : -1;
-        int r = id >= 0 ? io_sub_removed_at(c, id, ks[j], name) : -1;
-        if (u > 0 || (u < 0 && name_list_has(c->classes[ks[j]].undefs, c->classes[ks[j]].nundefs, name)) ||
-            r > 0 || (r < 0 && name_list_has(c->classes[ks[j]].removes, c->classes[ks[j]].nremoves, name)))
-          gone = 1;
-        break;
-      }
-      if (gone) continue;
       int anc = 0;
       for (const char *sup = io_super_name(bn); sup && !anc; sup = io_super_name(sup))
         anc = io_arms_have_name(c, &a, sup);
-      if (anc) a.builtin_cls[a.nbuiltin_cls++] = bn;
+      if (!anc) continue;
+      int cls = -1;
+      for (int j = 0; j < count; j++)
+        if (sp_streq(c->classes[ks[j]].name, bn)) { cls = ks[j]; break; }
+      CplanIOStop stop = { .name = bn, .builtin = builtin_owns_public_instance_method(bn, name) };
+      if (cls >= 0 && name_list_has(c->classes[cls].undefs, c->classes[cls].nundefs, name))
+        stop.undef = io_undef_cell(c, cls, name, stop.undef_cell);
+      if (!stop.builtin && !stop.undef) continue;
+      if (stop.builtin) io_remove_cell(c, cls, name, stop.removed);
+      a.stop[a.nstop++] = stop;
+      a.has_undef |= stop.undef != 0;
+      a.builtin |= stop.builtin;
     }
   }
   /* TY_IO includes non-stream handles such as File::Stat, and subclasses
      such as File can own a nearer builtin method ahead of an IO reopening. */
   if (a.n && (use == IO_TYPED_CALL || use == IO_TARGETS))
-    a.builtin = (!covers_io && builtin_io_method_known(name)) || a.nbuiltin_cls > 0 || builtin_stat_method_known(name);
+    a.builtin |= (!covers_io && builtin_io_method_known(name)) || builtin_stat_method_known(name);
   return a;
 }
 
@@ -4142,17 +4159,20 @@ static int ver_kernel_row_behind(Compiler *c, int cls, const char *name) {
 static void cplan_kernel_cell_name(int cls, char out[32]) {
   snprintf(out, 32, "$__spinel_kern_%d", cls);
 }
+static LocalVar *ver_integer_cell(Compiler *c, const char *nm) {
+  LocalVar *g = comp_gvar_intern(c, nm + 1);
+  lv_set_type(g, g_promote_mode ? TY_POLY : TY_INT);   /* (as the version cells' Integer is, --int-overflow=promote) */
+  g->gvar_seeded = 2;
+  g->ver_cell = 1;
+  return g;
+}
 /* class cls's Kernel cell, registered as the version cells are: an Integer global the call plan made (ver_cell, which
    cplan_cell_dropped asks), 0 until an include that brings Kernel into cls runs and writes it (cplan_vis_cell_after),
    read by the entries' arms and the guards (VK_CELL, ver_kernel_guard) */
 static LocalVar *ver_kern_cell(Compiler *c, int cls) {
   char nm[32];
   cplan_kernel_cell_name(cls, nm);
-  LocalVar *g = comp_gvar_intern(c, nm + 1);
-  lv_set_type(g, g_promote_mode ? TY_POLY : TY_INT);   /* (as the version cells' Integer is, --int-overflow=promote) */
-  g->gvar_seeded = 2;
-  g->ver_cell = 1;
-  return g;
+  return ver_integer_cell(c, nm);
 }
 /* a growing list of class ids */
 typedef struct { int *v, n, cap; } VerIds;
@@ -26814,6 +26834,26 @@ static int ver_collect_body_removes(Compiler *c, int **out) {
   *out = ids;
   return n;
 }
+/* A class-body removal runs one name at a time. A NameError on one
+   name leaves previous edits in force and subsequent slots untouched. */
+int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out) {
+  int framed = elab_plan_enter(c, id), own = ELAB_UNKNOWN;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region >= 0 && !elab_in_unplaced_block(c, id)) own = elab_own_method_at(c, cls, name, p);
+  if (framed) elab_plan_leave(c);
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
+  CplanCells *pr = &out->present;
+  if (!io_remove_cell(c, cls, name, pr->cell[0])) return own == ELAB_NO;
+  out->write_gvar = comp_gvar(c, pr->cell[0] + 1);
+  out->write_val = 1;
+  pr->els = 1;
+  if (own != ELAB_YES) {
+    pr->n = 1;
+    pr->val[0] = 1;
+    pr->ans[0] = 0;
+  }
+  return 1;
+}
 /* See call_plan.h. */
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
   int cls = -1, sg = 0;
@@ -26862,6 +26902,28 @@ int cplan_body_remove_step(Compiler *c, int id, int cls_override, int k, CplanBo
   }
   return 1;
 }
+/* The removal statement itself reads the cell to reject a repeat,
+   even when no later call dispatches on the method. */
+static void ver_io_edit_cells(Compiler *c, int keep) {
+  int n;
+  const int *ks = io_family_classes(c, &n);
+  for (int i = 0; i < n; i++) {
+    const ClassInfo *k = &c->classes[ks[i]];
+    for (int j = 0; j < k->nundefs; j++) {
+      char cell[32];
+      if (!io_undef_cell(c, ks[i], k->undefs[j], cell)) continue;
+      if (keep) ver_cell_keep(c, cell);
+      else ver_need_history_guard(c, ks[i], 0, k->undefs[j]);
+    }
+    for (int j = 0; j < k->nremoves; j++) {
+      char cell[32];
+      if (!io_remove_cell(c, ks[i], k->removes[j], cell)) continue;
+      if (keep) ver_cell_keep(c, cell);
+      else ver_integer_cell(c, cell);
+    }
+  }
+}
+
 void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
   free(c->ver_cell_dropped);
@@ -26869,6 +26931,7 @@ void ver_cells_settle(Compiler *c) {
   c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
+  if (any) ver_io_edit_cells(c, 1);
   /* (a Method's maker copies the tests of the entry it captures into its
      own arity and parameters, cplan_method_arms: where the program makes
      one, an entry's reads count as the C's though no call reaches it) */
@@ -27072,6 +27135,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
 }
 static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
+  ver_io_edit_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);

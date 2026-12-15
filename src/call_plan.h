@@ -1571,11 +1571,18 @@ typedef enum { IO_TARGETS, IO_RESPONDS, IO_TYPED_CALL, IO_BOXED_CALL } CplanIOUs
 /* mi is the Ruby method. fn is its callable scope, or -1 until a
    yielding method has a live proc form. */
 typedef struct { int cls, mi, vis, fn; } CplanIOArm;
+/* A nearer builtin or undef stops lookup before an ancestor's arm.
+   A removed builtin instead lets lookup continue. */
+typedef struct {
+  const char *name;
+  int builtin, undef;
+  char removed[32], undef_cell[32];
+} CplanIOStop;
 typedef struct {
   CplanIOArm *arm;
   int n;
-  const char *builtin_cls[10]; /* nearer IO-family builtin owners ahead of ancestor reopenings */
-  int nbuiltin_cls;
+  CplanIOStop stop[10];
+  int nstop, has_undef;
   int builtin;    /* typed fallback for uncovered streams, nearer builtin owners, or File::Stat */
   int block, yields;
 } CplanIOArms;
@@ -2992,6 +2999,8 @@ typedef struct {
   const LocalVar *write_gvar;
   int write_val;
 } CplanBodyRemove;
+/* A class-body name needing a presence check or a runtime edit. */
+int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out);
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap);
 int cplan_body_remove_step(Compiler *c, int id, int cls, int k, CplanBodyRemove *out);
 int cplan_env_per_class_ok(Compiler *c, int id);

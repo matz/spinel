@@ -227,6 +227,7 @@ int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
 /* Emit runtime presence check (raising NameError when absent) and version-cell
    write for a versioned method-body remove_method, undef_method, or `undef`.
    Returns 1 if handled, 0 otherwise. */
+void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr);
 int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
 extern const char *const respond_universal[];
 extern const char *const respond_universal_all[]; /* public and private */

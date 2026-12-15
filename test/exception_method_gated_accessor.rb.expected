@@ -1,0 +1,31 @@
+typed key: NameError undefined method 'key' for class 'RuntimeError'
+typed path: NameError undefined method 'path' for class 'RuntimeError'
+KeyError key: 0
+LoadError path: 0
+SyntaxError path: 0
+NameError name: 0
+NoMethodError args: 0
+RuntimeError name: NameError undefined method 'name' for class 'RuntimeError'
+StopIteration result: 0
+RuntimeError result: NameError undefined method 'result' for class 'RuntimeError'
+message: 0
+RuntimeError key: NameError undefined method 'key' for class 'RuntimeError'
+RuntimeError path: NameError undefined method 'path' for class 'RuntimeError'
+RuntimeError result: NameError undefined method 'result' for class 'RuntimeError'
+KeyError key: 0
+KeyError path: NameError undefined method 'path' for class 'KeyError'
+KeyError result: NameError undefined method 'result' for class 'KeyError'
+LoadError key: NameError undefined method 'key' for class 'LoadError'
+LoadError path: 0
+LoadError result: NameError undefined method 'result' for class 'LoadError'
+SyntaxError key: NameError undefined method 'key' for class 'SyntaxError'
+SyntaxError path: 0
+SyntaxError result: NameError undefined method 'result' for class 'SyntaxError'
+StopIteration key: NameError undefined method 'key' for class 'StopIteration'
+StopIteration path: NameError undefined method 'path' for class 'StopIteration'
+StopIteration result: 0
+OwnKey key: :own
+SubKey key: :sub
+RuntimeError key: NameError undefined method 'key' for class 'RuntimeError'
+OwnKey typed: 0
+SubKey typed: 0

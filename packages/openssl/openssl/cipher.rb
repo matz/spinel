@@ -102,6 +102,11 @@ module OpenSSL
     # program set another with #iv_len=, as CRuby's GCM takes any
     def iv_len  = @iv_len || CIPHERS[@name][1]
 
+    def authenticated?
+      raise RuntimeError, "Cipher not initialized!" if @name.nil?
+      !@ctr
+    end
+
     def iv_len=(n)
       raise ::OpenSSL::Cipher::CipherError, "cipher does not support AEAD" if @ctr
       n = n.to_int
@@ -161,9 +166,10 @@ module OpenSSL
     # because #final is what verifies it.
     def auth_tag=(t)
       raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" if @ctr
-      unless t.bytesize == 16
-        raise ::OpenSSL::Cipher::CipherError, "auth tag must be 16 bytes"
-      end
+      raise TypeError, "no implicit conversion of #{t.class} into String" unless t.is_a?(String)
+      # OpenSSL takes a GCM tag of 1 to 16 bytes (CRuby's two messages)
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: invalid tag" if t.bytesize == 0
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: failed to get parameter" if t.bytesize > 16
       @expected_tag = [t].join
       t
     end
@@ -239,10 +245,20 @@ module OpenSSL
     end
 
     # Available after #final on the encrypt side, as in CRuby.
-    def auth_tag
+    # tag_len, when given, is the length of the tag that is read: 1 to 16.
+    def auth_tag(tag_len = nil)
       raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" if @ctr
       raise ::OpenSSL::Cipher::CipherError, "auth_tag is not available until final" unless @done
-      [@auth_tag].join
+      tag = [@auth_tag].join
+      return tag if tag_len.nil?
+      n = tag_len
+      unless n.is_a?(Integer)
+        raise TypeError, "no implicit conversion of #{tag_len.class} into Integer" unless n.respond_to?(:to_int)
+        n = n.to_int
+      end
+      raise ArgumentError, "negative string size (or size too big)" if n < 0
+      raise ::OpenSSL::Cipher::CipherError, "retrieving the authentication tag failed: invalid tag" if n == 0 || n > tag.bytesize
+      tag.byteslice(0, n)
     end
 
     private

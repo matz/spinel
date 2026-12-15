@@ -2708,6 +2708,12 @@ exec_range(mrb_state *mrb, const mrb_regexp_pattern *pat,
      past len (e.g. StringScanner/rindex helpers) match through len */
   if (start_limit > len) start_limit = len;
   if (start < 0 || start > start_limit) return 0;
+  /* \G before anything else on every path: the one start position a match
+     can have is the \G position, so no later one is tried */
+  if (pat->gpos_anchored) {
+    if (gpos < start || gpos > start_limit) return 0;
+    start = start_limit = gpos;
+  }
   if (pat->is_literal) {
     return literal_exec(pat, str, len, start, start_limit, captures, captures_size, binary);
   }

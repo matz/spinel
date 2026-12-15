@@ -149,8 +149,8 @@ void class_value_responds_runtime(int tv, Buf *b);
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 extern const char *const comparable_names[];
 int const_name_is_wrong(const char *s);
-int emit_io_pick(Compiler *c, int id, int tv, const char *name, int public_only, Buf *b);
-void emit_io_pick_public(Compiler *c, int id, const char *qm, const char *pick, Buf *b);
+void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
+void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b);
 void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
 /* The key the switch of call id's named dispatch of `name` reads off the
@@ -220,6 +220,10 @@ int emit_anc_dyn_mark_cls_expr(int cls, Buf *b);
    of a class's body (a bare statement), which tests only the names the call
    plan's cells decide */
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b);
+/* ...for a word on class cls, whatever self is where it stands (a word of a
+   class_eval block on cls in a method's body), with no cell writes: those
+   are the block's call's */
+int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
 /* Emit runtime presence check (raising NameError when absent) and version-cell
    write for a versioned method-body remove_method, undef_method, or `undef`.
    Returns 1 if handled, 0 otherwise. */
@@ -252,7 +256,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b);
    program's code */
 int dedit_on(Compiler *c);
 void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, int spliced, Buf *b);
-int emit_dedit_observer(Compiler *c, int id, Buf *b);
+int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *));
 /* ...a call from outside a visibility edit may close, which checks the log ahead of the call (0 where call id is
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int dedit_site_pending(Compiler *c, int id);
@@ -322,11 +326,10 @@ void ctor_arm_arg(Compiler *c, Scope *is, int j, const char *val, int pd_uid, Bu
 int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *argv);
 int ctor_arm_takes(Compiler *c, Scope *is, int argc);
 void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int argc, const int *atmp, Buf *pdpre, Buf *out);
-const char *ctor_blk_lead(const Buf *b);
 int ctor_block_arm_refused(Compiler *c, int id, int ci);
 void ctor_block_refused_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
 int ctor_block_splices(Compiler *c, int id);
-void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
+void emit_builtin_new_arms(Compiler *c, int id, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
 int emit_class_new_call(Compiler *c, int id, Buf *b);
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b);
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
@@ -365,7 +368,7 @@ void emit_class_value_key(Compiler *c, int recv, const char *val, Buf *b);
    program's classes goes through one of the two */
 const char *class_value_key(Compiler *c, int recv, const char *val, char *out, size_t n);
 void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int self_t, const char *pre, const char *args, int given,
-                        const char *rtid, Buf *b);
+                        const char *rtid, const char *member_fills, Buf *b);
 void struct_nil_fill_stmts(Compiler *c, int ci, int given, const char *obj, Buf *out);
 void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, const int *atmp, Buf *pdpre, Buf *out);
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b);
@@ -389,9 +392,11 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
-int hoist_ctor_block(Compiler *c, int id, Buf *b);
-/* The temp call id's own dispatch hoisted its block into (hoist_ctor_block), or -1 */
-int ctor_blk_tmp_of(int id);
+CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b);
+static inline void ctor_block_leave(CgCtorBlock saved) { g_cg.fn.ctor_block = saved; }
+static inline int ctor_blk_tmp_of(int id) {
+  return g_cg.fn.ctor_block.call == id ? g_cg.fn.ctor_block.tmp : -1;
+}
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);
@@ -433,7 +438,6 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
 int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kwh, int *nunk_out, int *late_out, Buf *b);
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b);
 int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b);
-void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv_text, const char *box_fn, Buf *b);
 void emit_top_recv_effect(Compiler *c, int recv);
 /* `fmt % args` where the format is a String made where it is written (an
    interpolation, a call's result) and the arguments allocate: nothing holds
@@ -476,7 +480,7 @@ void emit_math_arg(Compiler *c, int node, Buf *out);
 int json_to_json_is_builtin(Compiler *c, int id, int recv);
 int node_is_stringio(Compiler *c, int node);
 void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b);
-int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *argv, int recv_v, Buf *b);
+int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf *b);
 int emit_raise_nomethod_new(Compiler *c, int call, Buf *b);
 int disp_nomethod_out_of_line(Compiler *c, int call);   /* (codegen.c's value scan asks it too) */
 const char *exc_gated_acc_fn(const char *name);
@@ -531,8 +535,6 @@ const char *bind_owner_name(Compiler *c, int target);
 int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot);
 const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot);
 int bind_user_owner(Compiler *c, int target);   /* the class of the program an instance method of it binds objects of, or -1 */
-int held_methods_emitted(Compiler *c, const CplanHeldMethod *targets, int n);   /* the held methods with a C function */
-int scope_unemitted(Compiler *c, int mi);   /* method mi's C function is left out of the program (!scope_is_emitted) */
 int builtin_method_arity(const char *cls, const char *m, int *out);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_method_known(const char *cls, const char *m);

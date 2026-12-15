@@ -126,6 +126,8 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_CLASS_VALUE_RECORD_BUILDERS] = { "desugar_class_value_record_builders", 0, { NK_CallNode },
     desugar_class_value_record_builders_at, desugar_class_value_record_builders_left,
     "`v.define(:a)`, `v.new(:a)` on a value that may hold Data or Struct", desugar_class_value_record_builders_gate },
+  [LW_BODY_MIXIN_EACH] = { "desugar_body_mixin_each", 0, { NK_CallNode },
+    desugar_body_mixin_each_at, desugar_body_mixin_each_left, "`LIST.each { |m| include m }` in a class body: a list of modules the program writes once" },
   [LW_BODY_SEND_DECL] = { "desugar_body_send_decl", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_body_send_decl_at, desugar_body_send_decl_left, "`send(:attr_accessor, :v)`: a declaration sent by a literal name in a class body" },
   [LW_BODY_CLASS_EXEC_ARGS] = { "desugar_body_class_exec_args", LF_STMT | LF_FRAMES, { NK_NONE },

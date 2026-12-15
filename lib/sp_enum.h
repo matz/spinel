@@ -129,6 +129,10 @@ typedef struct {
                                             Range#%: gen_cap is its sp_ArithSeq (lib/sp_poly_cold.c),
                                             and #class reports Enumerator::ArithmeticSequence
                                             (sp_gc_alloc zero-fills) */
+  struct sp_Fiber *re_home;              /* a generator's: the fiber whose `$~` its block
+                                            reads and writes, the one it was made in
+                                            (sp_fiber_re_home) */
+  unsigned re_thread;                    /* and the thread that made it (sp_thread_cur_id) */
 } sp_Enumerator;
 
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an

@@ -272,7 +272,7 @@ static void ir_name_into(const ir_file *f, pm_constant_id_t id, sbuf_t *out) {
     if (c != NULL) sbuf_append(out, (const char *) c->start, c->length);
 }
 
-/* `A::B::C` as `A_B_C`; false for a path with a dynamic part. */
+/* `A::B::C` as written; false for a path with a dynamic part. */
 static bool ir_const_path(const ir_file *f, const pm_node_t *n, sbuf_t *out) {
     if (n == NULL) return false;
     if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
@@ -283,7 +283,7 @@ static bool ir_const_path(const ir_file *f, const pm_node_t *n, sbuf_t *out) {
         const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *) n;
         if (cp->parent != NULL) {
             if (!ir_const_path(f, cp->parent, out)) return false;
-            sbuf_append_cstr(out, "_");
+            sbuf_append_cstr(out, "::");
         }
         ir_name_into(f, cp->name, out);
         return true;
@@ -294,7 +294,7 @@ static bool ir_const_path(const ir_file *f, const pm_node_t *n, sbuf_t *out) {
 static char *ir_join(const char *owner, const char *leaf) {
     sbuf_t s;
     sbuf_init(&s);
-    if (owner && owner[0]) { sbuf_append_cstr(&s, owner); sbuf_append_cstr(&s, "_"); }
+    if (owner && owner[0]) { sbuf_append_cstr(&s, owner); sbuf_append_cstr(&s, "::"); }
     sbuf_append_cstr(&s, leaf);
     char *r = sp_xstrdup(s.buf ? s.buf : "");
     sbuf_free(&s);
@@ -736,7 +736,7 @@ static const char *const *ir_core_type_params(const char *owner) {
         strcmp(owner, "Struct") == 0) return elem;
     if (strcmp(owner, "Hash") == 0) return kv;
     if (strcmp(owner, "Set") == 0) return set;
-    if (strcmp(owner, "Enumerator") == 0 || strcmp(owner, "Enumerator_Lazy") == 0) return en;
+    if (strcmp(owner, "Enumerator") == 0 || strcmp(owner, "Enumerator::Lazy") == 0) return en;
     return NULL;
 }
 

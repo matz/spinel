@@ -74,7 +74,7 @@ end
 
 # a rescue or a catch inside the method that matched keeps its frame, and a
 # loop that StopIteration ends lands inside it too
-def rescues_inside
+def rescues_raise_inside
   "ri" =~ /(ri)/
   begin
     raise "x"
@@ -83,7 +83,7 @@ def rescues_inside
   end
   p $1
 end
-rescues_inside
+rescues_raise_inside
 def catches_inside
   "ci" =~ /(ci)/
   catch(:x) { throw :x }

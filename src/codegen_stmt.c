@@ -1694,8 +1694,6 @@ static void emit_poly_array_from(Compiler *c, int v, Buf *b) {
 
 static int str_append_chain_base(Compiler *c, int id);
 void emit_strbuf_value(Compiler *c, int v, Buf *b);
-/* The handle a slot the rule shares takes from value v (emit_strbuf_value
-   into such a slot): a handle's own, a fresh String's a new one. */
 /* Read a call's native String result through its handle view. The
    call still performs its normal dispatch, evaluation and nil checks. */
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b) {

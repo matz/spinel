@@ -17459,24 +17459,7 @@ static inline const char *sp_strface_bc_bytes(const char *s) {
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
-/* (each spells its operand once, in a statement expression: the operand may
-   be a statement expression of its own with labels in it, and it is as long
-   as an emitter made it) */
-/* (a bare 0 an emitter writes for nil is an int to _Generic: the zf arm) */
-static inline sp_RbVal sp_strface_zero_box(int z) { (void)z; return sp_box_nil(); }
 static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) ? NULL : sp_poly_as_strbuf(v); }
-static inline sp_RbVal sp_strface_box_self(sp_RbVal v) { return v; }
-/* (an untyped pointer is bytes: a conditional with a bare NULL arm, `c ?
-   s : NULL` or a raise arm's `(raise, NULL)`, has type void *. */
-#define SP_ONE_FACE(x, hf, bf, zf, rf) ({ __auto_type _sp_fv = (x); \
-  _Generic(_sp_fv, sp_String *: hf, sp_RbVal: rf, int: zf, long: zf, long long: zf, default: bf)(_sp_fv); })
-/* SP_STR_BOX is what the emitters have left that cannot say a String's face where they box it, each waiting for an arm
-   face fact (the plan seen before an arm is emitted is not the plan it is emitted under: an alias, a reopening reached
-   late): the builtin default arm of a boxed dispatch (emit_builtin_arm_boxed), the class-value arms
-   (emit_poly_cls_value_builtin, cls_value_known_arm), emit_face_value, a builtin row's handle answer and a typed String
-   Array's splice answer boxed by emit_str_box_rooted. Every other site boxes by its static face (sp_strface_box_h,
-   sp_box_str_new). */
-#define SP_STR_BOX(x) SP_ONE_FACE(x, sp_strface_box_h, sp_box_str_new, sp_strface_zero_box, sp_strface_box_self)
 /* A mutator whose receiver is no variable (`String(a[0]) << "!"`): when
    the receiver's bytes are a live payload's view the String is the
    payload's owner, which takes the new bytes, and the answer is its view

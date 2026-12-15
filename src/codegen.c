@@ -812,14 +812,6 @@ void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b) {
   }
   emit_boxed_text(c, t, expr, b);
 }
-/* A String boxed by the face C finds in its text (SP_STR_BOX): the sites whose arm has no face fact yet, a
-   builtin default arm of a boxed dispatch among them (see SP_STR_BOX in spinel_rt.h). */
-void emit_boxed_text_unsettled(Compiler *c, TyKind t, const char *expr, Buf *b) {
-  if (!ty_is_string(t)) { emit_boxed_text(c, t, expr, b); return; }
-  if (g_plan_check) pa_box_text(t);
-  if (g_repr_check) { rc_text_form = -1; rc_text_ty = t; }
-  buf_printf(b, "SP_STR_BOX(%s)", expr ? expr : "NULL");
-}
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
   if (g_plan_check) pa_box_text(t);
   if (g_repr_check) { rc_text_form = -1; rc_text_ty = t; }

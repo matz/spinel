@@ -24019,8 +24019,9 @@ static char *build_rbs_text(Compiler *c) {
       TyKind at = TY_POLY;
       char ivn[258];
       snprintf(ivn, sizeof ivn, "@%s", an);
-      int ivi = comp_is_sg_civ(cls, an) ? comp_ivar_index(cls, ivn) : -1;
-      if (ivi >= 0 && cls->ivar_types[ivi] != TY_UNKNOWN) at = cls->ivar_types[ivi];
+      HolderRef field;
+      if (comp_is_sg_civ(cls, an) && holder_ivar_named(c, ci, ivn, IVS_CLASS, &field) &&
+          field.r.as_ty != TY_UNKNOWN) at = field.r.as_ty;
       ty_to_rbs_into(c, at, &b);
       buf_puts(&b, "\n");
     }

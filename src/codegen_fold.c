@@ -5181,6 +5181,10 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   /* an unresolved key (a symbol-proc naming a method the element does not
      have) is the raising token: sort as poly so the call compiles and raises */
   if (kt == TY_UNKNOWN && block_tail_is_unresolved(c, bb[bn - 1])) kt = TY_POLY;
+  /* A tail that leaves the block (`break v`, `return v`) answers no key:
+     the first element's block runs it, and the key is a nil never read */
+  NodeKind tk = nt_kind(nt, bb[bn - 1]);
+  if ((tk == NK_BreakNode || tk == NK_ReturnNode) && kt == TY_UNKNOWN) kt = TY_VOID;
   /* scalar, poly, symbol, or ARRAY key (the multi-key sort idiom
      `sort_by { [a, b] }` -- sp_poly_cmp orders boxed arrays element-wise) */
   /* A key whose value IS nil types VOID/NIL. It still boxes (emit_boxed_text

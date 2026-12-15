@@ -1996,9 +1996,10 @@ def cmd_pack(prj, targets, outdir)
 "        "endif
 "        "# backtrace(3), which the runtime calls, is in Android's libc from API
 "        "# 33; Termux, whose clang targets an older one, has it in
-"        "# libandroid-execinfo. Asked of $(CC), whose target need not be this
-"        "# host's: the library goes in when backtrace links with it, not without.
-"        "SP_BACKTRACE_LIB := $(shell printf '\\043include <execinfo.h>\\nint main(void){void *b[1];return backtrace(b,1)<0;}\\n' > .sp_backtrace_probe.c && ! $(CC) .sp_backtrace_probe.c -o .sp_backtrace_probe >/dev/null 2>&1 && $(CC) .sp_backtrace_probe.c -landroid-execinfo -o .sp_backtrace_probe >/dev/null 2>&1 && echo -landroid-execinfo; rm -f .sp_backtrace_probe.c .sp_backtrace_probe)
+"        "# libandroid-execinfo. Asked of $(CC) $(CFLAGS), as the link below
+"        "# asks, since either may name a target other than this host's: the
+"        "# library goes in when backtrace links with it, not without.
+"        "SP_BACKTRACE_LIB := $(shell printf '\\043include <execinfo.h>\\nint main(void){void *b[1];return backtrace(b,1)<0;}\\n' > .sp_backtrace_probe.c && ! $(CC) $(CFLAGS) .sp_backtrace_probe.c -o .sp_backtrace_probe >/dev/null 2>&1 && $(CC) $(CFLAGS) .sp_backtrace_probe.c -landroid-execinfo -o .sp_backtrace_probe >/dev/null 2>&1 && echo -landroid-execinfo; rm -f .sp_backtrace_probe.c .sp_backtrace_probe)
 "        "LIBS += $(SP_BACKTRACE_LIB)
 "        "
 "        "RT := $(wildcard lib/*.c) $(wildcard lib/regexp/*.c)

@@ -1145,13 +1145,13 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
   else if (own && kt == TY_POLY && fetch_blk_param_is_key(c, id, blk, own, fp0)) {
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     Repr or = repr_of_slot(c, own);
-    buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_text_h(c, or.as_ty, or.handle, ktn, b); buf_puts(b, "; ");
+    buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
   }
   /* a boxed key into a parameter of a type of its own: unboxed to it */
   else if (own && kt == TY_POLY && repr_of_slot(c, own).as_ty != TY_POLY && repr_of_slot(c, own).as_ty != TY_UNKNOWN) {
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     Repr or = repr_of_slot(c, own);
-    buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_text_h(c, or.as_ty, or.handle, ktn, b); buf_puts(b, "; ");
+    buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
   }
   else buf_printf(b, "lv_%s = _t%d; ", rename_local(fp0), tk);
   free(kref.p);
@@ -10050,7 +10050,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            handle slot and project only when the slot reads bytes. */
         if (slot == TY_POLY) buf_puts(g_pre, value);
         else if (slot == TY_STRING || slot == TY_UNKNOWN)
-          emit_unbox_text_h(c, slot == TY_UNKNOWN ? TY_STRING : slot, slotr.handle, value, g_pre);
+          emit_unbox_repr(c, repr_rendered(c, slot == TY_UNKNOWN ? TY_STRING : slot, slotr.handle), value, g_pre);
         else {
           char bytes[300];
           snprintf(bytes, sizeof bytes, "sp_rbval_string_bytes(%s)", value);
@@ -11104,7 +11104,7 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
   /* a member the share rule holds as the handle: nil is no handle, NULL */
   Buf u; memset(&u, 0, sizeof u);
   if (mt_h) buf_printf(&u, "(%s.tag == SP_TAG_NIL ? NULL : ", vtxt);
-  emit_unbox_text_h(c, mt, mt_h, vtxt, &u);
+  emit_unbox_repr(c, repr_rendered(c, mt, mt_h), vtxt, &u);
   if (mt_h) buf_puts(&u, ")");
   int obj = ty_is_object(mt) && !c->classes[ty_object_class(mt)].is_value_type;
   int arr = ty_is_array(mt), hsh = ty_is_hash(mt);
@@ -11248,7 +11248,7 @@ static void emit_with_member_arg(Compiler *c, ClassInfo *sc, int i, int t, Scope
   }
   else if (mt == TY_POLY) {
     if (slot_is_oint(p)) buf_printf(b, "%s(%s)", oint_unbox(pt), fld);
-    else emit_unbox_text_h(c, pt, pt_h, fld, b);
+    else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), fld, b);
   }
   else if (slot_is_oint(p) && mt == TY_NIL) buf_puts(b, oint_nil(pt));
   else if (slot_is_oint(p) && ivar_has_nilbit(c, scid, i)) {
@@ -11342,7 +11342,7 @@ int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char
       continue;
     }
     buf_printf(b, "({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(%s, \"%s\", &_f); _f ? ", ov, iv);
-    Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_text_h(c, mt, repr_ivar_is_handle(mt), "_pv", &ub);
+    Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), "_pv", &ub);
     buf_puts(b, ub.p ? ub.p : "_pv"); free(ub.p);
     buf_printf(b, " : %s->iv_%s; })%s", obj, ivf, raw_alloc ? ";" : "");
   }
@@ -11562,7 +11562,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
       char vn[32]; snprintf(vn, sizeof vn, "_v%d", f);
       if (pt == TY_POLY) buf_puts(b, vn);
       else if (pt_o) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
-      else emit_unbox_text_h(c, pt, pt_h, vn, b);
+      else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), vn, b);
       buf_puts(b, "; } else {");
       opened++;
     }
@@ -11617,7 +11617,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
 static void data_with_unbox(Compiler *c, TyKind mt, int as_o, const char *expr, Buf *b) {
   if (as_o) buf_printf(b, "sp_unbox_o%s(%s)", mt == TY_FLOAT ? "float" : "int", expr);
   else if (mt == TY_POLY) buf_puts(b, expr);
-  else emit_unbox_text_h(c, mt, repr_ivar_is_handle(mt), expr, b);
+  else emit_unbox_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), expr, b);
 }
 
 /* The value Data member i takes in `with`: the last keyword element that
@@ -11811,7 +11811,7 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b) {
     if (mt == TY_POLY) buf_puts(&v, vn);
     else if (oint_kind(mt) && ivar_has_nilbit(c, cid, a)) buf_printf(&v, "%s(%s).v", oint_unbox(mt), vn);
     else if (oint_kind(mt)) emit_unbox_text(c, mt, vn, &v);
-    else emit_unbox_nilable_text_h(c, mt, repr_ivar_is_handle(mt), vn, &v);
+    else emit_unbox_nilable_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), vn, &v);
     buf_printf(&v, ") : _t%d->iv_%s", ts, iv_c(sc->ivars[a] + 1));
   }
   buf_puts(&v, ");");
@@ -12297,7 +12297,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           const char *mtn = c_type_name(mt);
           if (mt_h) {
             Buf ub = expr_buf(c, val);
-            emit_unbox_text_h(c, mt, 1, ub.p ? ub.p : "", b); free(ub.p);
+            emit_unbox_repr(c, repr_rendered(c, mt, 1), ub.p ? ub.p : "", b); free(ub.p);
           }
           else if (mt == TY_STRING) { buf_puts(b, "sp_poly_to_s("); emit_expr(c, val, b); buf_puts(b, ")"); }
           else if (mt == TY_FLOAT) { buf_puts(b, "sp_poly_to_f("); emit_expr(c, val, b); buf_puts(b, ")"); }
@@ -18330,10 +18330,10 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
       else if (so) buf_printf(b, "%s(%s)", oint_unbox(t), val);
       else if (nil_value(t)) {
         buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", val, nil_value(t));
-        emit_unbox_text_h(c, t, t_h, val, b);
+        emit_unbox_repr(c, repr_rendered(c, t, t_h), val, b);
         buf_puts(b, ")");
       }
-      else emit_unbox_text_h(c, t, t_h, val, b);
+      else emit_unbox_repr(c, repr_rendered(c, t, t_h), val, b);
       /* and the name in the map, holding nothing, for instance_variables'
          order and defined? */
       buf_printf(b, "; sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), sp_box_nil());", tv, sym);
@@ -18877,10 +18877,10 @@ static void emit_ivar_slot_value(Compiler *c, TyKind t, const char *val, Buf *b)
   if (t == TY_POLY) buf_puts(b, val);
   else if (nil_value(t)) {
     buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", val, nil_value(t));
-    emit_unbox_text_h(c, t, is_h, val, b);
+    emit_unbox_repr(c, repr_rendered(c, t, is_h), val, b);
     buf_puts(b, ")");
   }
-  else emit_unbox_text_h(c, t, is_h, val, b);
+  else emit_unbox_repr(c, repr_rendered(c, t, is_h), val, b);
 }
 
 /* The store of the sp_RbVal `val` into the ivar the sp_sym `syv` names on

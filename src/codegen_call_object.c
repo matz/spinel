@@ -1257,7 +1257,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
             else buf_puts(&eb, "0");
             if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
-              emit_unbox_text_h(c, plvr.as_ty, plvr.handle, eb.p ? eb.p : "", g_pre);
+              emit_unbox_repr(c, plvr, eb.p ? eb.p : "", g_pre);
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);
           }

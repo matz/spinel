@@ -48,7 +48,7 @@ static void emit_exc_own_render(Compiler *c, int id, int recv, int xcm, const Ca
   emit_exc_own_render_raw(c, id, recv, xcm, plan, &call);
   Repr r = repr_of(c, id);
   if (r.kind == RK_BOXED) buf_puts(b, call.p);
-  else emit_unbox_text_h(c, r.as_ty, native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id), call.p, b);
+  else emit_unbox_repr(c, repr_rendered(c, r.as_ty, native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id)), call.p, b);
   free(call.p);
 }
 
@@ -59,7 +59,7 @@ static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   TyKind t = r.as_ty;
   if (r.kind == RK_BOXED) buf_puts(b, box);
   else if (oint_kind(t) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(t), box);
-  else emit_unbox_text_h(c, t, h, box, b);
+  else emit_unbox_repr(c, repr_rendered(c, t, h), box, b);
 }
 
 /* A written send can pass arguments and a block to a Ruby override.

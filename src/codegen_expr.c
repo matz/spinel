@@ -1836,7 +1836,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     if (rnil && rdt == TY_POLY) buf_printf(b, "(%s, sp_box_nil())", rb.p ? rb.p : "");
     else if (got == rdt && got_h == rdt_h) buf_puts(b, rb.p ? rb.p : "");
     else if (rdt == TY_POLY) emit_boxed_text_h(c, got, got_h, rb.p ? rb.p : "", b);
-    else emit_unbox_text_h(c, rdt, rdt_h, rb.p ? rb.p : "", b);
+    else emit_unbox_repr(c, repr_rendered(c, rdt, rdt_h), rb.p ? rb.p : "", b);
     free(rb.p);
   }
   /* a number ivar's nil is its nil bit, not the field: read as the oint,
@@ -2835,7 +2835,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (ivcls2 >= 0 && class_ivar_pinned(&c->classes[ivcls2], nm))
         emit_rbs_checked_text(c, ivt2, nm, _rb.p ? _rb.p : "sp_box_nil()", &_ck);
       else buf_puts(&_ck, _rb.p ? _rb.p : "sp_box_nil()");
-      emit_unbox_text_h(c, ivt2, ivt2_h, _ck.p ? _ck.p : "sp_box_nil()", b);
+      emit_unbox_repr(c, repr_rendered(c, ivt2, ivt2_h), _ck.p ? _ck.p : "sp_box_nil()", b);
       free(_ck.p);
       free(_rb.p);
     }

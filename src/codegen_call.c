@@ -4868,7 +4868,7 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   }
   if (ty_is_untyped(type)) buf_puts(g_pre, value);
   else if (slot_is_oint(local)) emit_unbox_nilable_text(c, type, value, g_pre);
-  else emit_unbox_text_h(c, type, slot.handle, value, g_pre);
+  else emit_unbox_repr(c, slot, value, g_pre);
   buf_puts(g_pre, ";\n");
 }
 
@@ -9107,7 +9107,7 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
       /* an Integer or Float keyword slot holding its nil takes the oint; a
          plain one the value (a nil raised, not read as 0) */
       if (oint_kind(kpt) && !(kpv && slot_is_oint(kpv))) emit_unbox_text(c, kpt, tn, pa);
-      else emit_unbox_nilable_text_h(c, kpt, kpt_h, tn, pa);
+      else emit_unbox_nilable_repr(c, repr_rendered(c, kpt, kpt_h), tn, pa);
     }
     /* a plain number into a keyword slot that holds its nil: lifted */
     else if (oint_kind(kpt) && kpv && slot_is_oint(kpv) && at == kpt) buf_printf(pa, "%s(%s)", oint_of(kpt), tn);
@@ -11513,7 +11513,7 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
      raised, not read as the zero under the tag) */
   else if (at == TY_POLY && !ty_is_untyped(pt)) {
     if (oint_kind(pt) && !(pv && slot_is_oint(pv))) emit_unbox_text(c, pt, tn, pa);
-    else emit_unbox_nilable_text_h(c, pt, pt_h, tn, pa);
+    else emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), tn, pa);
   }
   /* a plain number into a parameter slot that holds its nil: lifted */
   else if (oint_kind(pt) && pv && slot_is_oint(pv) && at == pt) buf_printf(pa, "%s(%s)", oint_of(pt), tn);
@@ -15666,7 +15666,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       else if (ty_is_untyped(pt))
         buf_puts(b, pair1);
       else
-        emit_unbox_text_h(c, pt, pt_h, pair1, b);
+        emit_unbox_repr(c, repr_rendered(c, pt, pt_h), pair1, b);
       buf_puts(b, "); })");
       return 1;
     }
@@ -29217,7 +29217,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                    j, ksym, j);
         if (bm_param_nil_ok(pp, pt)) emit_bm_param_nil_ok(pt, kv, NULL, 1, pb);
         else if (thunk_param_ok(c, pt)) emit_thunk_unbox(c, pt, pt_h, kv, pb);
-        else emit_unbox_text_h(c, pt, pt_h, kv, pb);
+        else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), kv, pb);
         buf_puts(pb, ";\n  else { ");
         if (hasdef) {
           if (dpre.p) buf_puts(pb, dpre.p);
@@ -29613,11 +29613,11 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
       /* (an arm that answered its oint is boxed with its nil) */
       else if (rr.kind == RK_BOXED && arm_o && oint_kind(vty)) buf_printf(g_pre, "%s(%s)", oint_box(vty), vt);
       else if (rr.kind == RK_BOXED) emit_boxed_text(c, vty, vt, g_pre);
-      else if (vty == TY_POLY) emit_unbox_text_h(c, ret, trh, vt, g_pre);
+      else if (vty == TY_POLY) emit_unbox_repr(c, repr_rendered(c, ret, trh), vt, g_pre);
       else {
         Buf xb; memset(&xb, 0, sizeof xb);
         emit_boxed_text(c, vty, vt, &xb);
-        emit_unbox_text_h(c, ret, trh, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        emit_unbox_repr(c, repr_rendered(c, ret, trh), xb.p ? xb.p : "sp_box_nil()", g_pre);
         free(xb.p);
       }
       buf_puts(g_pre, ";\n");
@@ -29662,11 +29662,11 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, array_to_poly_fn(vty), vb.p);
     else if (keep && is_scalar_ret(vty) && !ty_is_nil_void_or_unknown(vty) && vb.p) {
       buf_printf(g_pre, "_t%d = ", tr);
-      if (vty == TY_POLY) emit_unbox_text_h(c, ret, trh, vb.p, g_pre);
+      if (vty == TY_POLY) emit_unbox_repr(c, repr_rendered(c, ret, trh), vb.p, g_pre);
       else {
         Buf xb; memset(&xb, 0, sizeof xb);
         emit_boxed_text(c, vty, vb.p, &xb);
-        emit_unbox_text_h(c, ret, trh, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        emit_unbox_repr(c, repr_rendered(c, ret, trh), xb.p ? xb.p : "sp_box_nil()", g_pre);
         free(xb.p);
       }
       buf_puts(g_pre, ";\n");
@@ -29994,7 +29994,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       else {
         Buf ab2; memset(&ab2, 0, sizeof ab2);
         emit_boxed(c, argv[0], &ab2);
-        emit_unbox_text_h(c, ivt, ivt_h, ab2.p ? ab2.p : "sp_box_nil()", b);
+        emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), ab2.p ? ab2.p : "sp_box_nil()", b);
         free(ab2.p);
       }
       buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d; })",
@@ -30541,7 +30541,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   else {
     buf_printf(b, "_t%d = ", tr);
     if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, tm, call.p, b);
-    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call.p, b);
+    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_repr(c, repr_rendered(c, slot, slot_h), call.p, b);
     else emit_text_conversion(c, id, repr_rendered(c, kr, kr_h), repr_rendered(c, slot, slot_h), CO_HOLD, call.p, "a bound method result", b);
     buf_puts(b, ";");
   }
@@ -31425,7 +31425,7 @@ static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const cha
   else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
   /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
   else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
-  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text_h(c, want, nh, oc.p, b);
+  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_repr(c, repr_rendered(c, want, nh), oc.p, b);
   else buf_puts(b, oc.p);
   free(oc.p);
 }

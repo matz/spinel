@@ -118,7 +118,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   if (slot && (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
     char val[32]; snprintf(val, sizeof val, "_t%d", tr);
     buf_printf(b, "if (!sp_poly_nil_p(_t%d)) %s = ", tb, ref.p);
-    emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b);
+    emit_unbox_repr(c, h.r, val, b);
     buf_puts(b, "; ");
   }
   free(ref.p);

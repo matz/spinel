@@ -3833,7 +3833,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
       buf_puts(&ab, probe);
       buf_puts(&ab, "; (void)_kwf; ");
       if (pt == TY_POLY) buf_puts(&ab, "_kwv");
-      else emit_unbox_text_h(c, pt, pt_h, "_kwv", &ab);
+      else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), "_kwv", &ab);
       buf_puts(&ab, "; })");
       continue;
     }
@@ -3848,7 +3848,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
       buf_printf(&afill, "if (%s(%s).nil) %s; ", oint_unbox(pt), tn, set);
       continue;
     }
-    if (pt != TY_POLY) emit_unbox_text_h(c, pt, pt_h, tn, &ab);
+    if (pt != TY_POLY) emit_unbox_repr(c, repr_rendered(c, pt, pt_h), tn, &ab);
     else buf_puts(&ab, tn);
   }
   arg_layout_free(&L);
@@ -5287,7 +5287,7 @@ static void emit_exc_cls_name_pick(Compiler *c, int id, const CplanExcClassArm *
     int kr_h = repr_method_ret_is_handle(s);
     buf_printf(b, " case %d: _t%d = ", q, tr);
     if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, s, call.p, b);
-    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call.p, b);
+    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_repr(c, repr_rendered(c, slot, slot_h), call.p, b);
     else emit_text_conversion(c, id, repr_rendered(c, kr, kr_h), repr_rendered(c, slot, slot_h), CO_HOLD, call.p, "an exception class method result", b);
     free(call.p);
     buf_puts(b, "; break;");
@@ -5305,7 +5305,7 @@ static void emit_class_arm_result(Compiler *c, const Scope *s, const char *call,
   if (slot == TY_POLY && from.as_ty != TY_POLY) emit_boxed_ret_call(c, s, call, b);
   else if (onil && from.as_ty == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(slot), call);
   else if (onil && from.kind != RK_OPT) buf_printf(b, "%s(%s)", oint_of(slot), call);
-  else if (slot != TY_POLY && from.as_ty == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call, b);
+  else if (slot != TY_POLY && from.as_ty == TY_POLY) emit_unbox_repr(c, repr_rendered(c, slot, slot_h), call, b);
   else if (slot_h && !from.handle) {
     Buf box = {0};
     emit_boxed_ret_call(c, s, call, &box);

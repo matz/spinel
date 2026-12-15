@@ -747,7 +747,7 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
   if (pt == TY_POLY) buf_puts(out, at);
   /* a parameter slot that holds its nil takes the box with it */
   else if (oint_kind(pt) && pp && slot_is_oint(pp)) buf_printf(out, "%s(%s)", oint_unbox(pt), at);
-  else emit_unbox_text_h(c, pt, pt_h, at, out);
+  else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), at, out);
 }
 
 /* The `**` rest of initialize `is` in an arm whose `argc` arguments are
@@ -1229,7 +1229,7 @@ static void emit_struct_spread_new(Compiler *c, ClassInfo *cls, const char *arr,
     TyKind ivt = cls->ivar_types[a];
     if (ivt == TY_POLY) buf_puts(b, elem);
     else if (oint_kind(ivt) && ivar_has_nilbit(c, ci, a)) buf_printf(b, "%s(%s).v", oint_unbox(ivt), elem);
-    else emit_unbox_text_h(c, ivt, repr_ivar_is_handle(ivt), elem, b);
+    else emit_unbox_repr(c, repr_rendered(c, ivt, repr_ivar_is_handle(ivt)), elem, b);
   }
   if (has_nil) {
     char pfx[40]; snprintf(pfx, sizeof pfx, "_t%d->", ts);
@@ -2046,7 +2046,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
           buf_printf(&ub, "({ sp_bool _kwf; sp_RbVal _kwv = sp_poly_hash_probe(_t%d,"
                           " sp_box_sym(sp_sym_intern(\"%s\")), &_kwf); _kwf ? ", kw_temp, pn);
           if (pt == TY_POLY) buf_puts(&ub, "_kwv");
-          else emit_unbox_text_h(c, pt, pt_h, "_kwv", &ub);
+          else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), "_kwv", &ub);
           buf_puts(&ub, " : ");
           if (dflt) emit_arg_or_default(c, ks, a, -1, &ub);
           else buf_printf(&ub, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), %s)",
@@ -3004,7 +3004,7 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
                  kwrest_any_key(c, s) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH", pn);
       if (dt == TY_POLY) buf_puts(&vb, "_kwr");
       else if (slot_is_oint(dv)) buf_printf(&vb, "%s(_kwr)", oint_unbox(dt));
-      else emit_unbox_text_h(c, dt, dt_h, "_kwr", &vb);
+      else emit_unbox_repr(c, repr_rendered(c, dt, dt_h), "_kwr", &vb);
       buf_puts(&vb, " : ");
       emit_arg_or_default(c, is, i, -1, &vb);
       buf_puts(&vb, "; })");
@@ -3023,7 +3023,7 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
       Buf eb; memset(&eb, 0, sizeof eb);
       if (dt == TY_POLY) buf_puts(&eb, elem.p);
       else if (slot_is_oint(dv)) buf_printf(&eb, "%s(%s)", oint_unbox(dt), elem.p);
-      else emit_unbox_text_h(c, dt, dt_h, elem.p, &eb);
+      else emit_unbox_repr(c, repr_rendered(c, dt, dt_h), elem.p, &eb);
       buf_printf(&vb, "(sp_PolyArray_length(lv_%s) > %d ? %s : %s)",
                  rest_c.p, pos, eb.p ? eb.p : "sp_box_nil()", db.p ? db.p : "0");
       free(db.p); free(eb.p); free(elem.p);
@@ -3106,7 +3106,7 @@ static void emit_super_new_pos_arg(Compiler *c, Scope *s, Scope *is, int i, Buf 
   else if (d_o && st == TY_NIL) buf_puts(b, oint_nil(dt));
   else if (d_o) buf_printf(b, "%s(%s)", oint_of(dt), ln.p);
   else if (dt == TY_POLY && st != TY_POLY) emit_boxed_text_h(c, st, sr.handle, ln.p, b);
-  else if (st == TY_POLY && dt != TY_POLY) emit_unbox_text_h(c, dt, dr.handle, ln.p, b);
+  else if (st == TY_POLY && dt != TY_POLY) emit_unbox_repr(c, repr_rendered(c, dt, dr.handle), ln.p, b);
   else if (dt == TY_STRING && dr.handle && st == TY_STRING && !sr.handle) buf_printf(b, "sp_strface_h_bytes(%s)", ln.p);
   else if (dt == TY_STRING && !dr.handle && st == TY_STRING && sr.handle) buf_printf(b, "sp_strbuf_read(%s)", ln.p);
   else buf_puts(b, ln.p);
@@ -3332,7 +3332,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
            repr_of(c, vnode).kind == RK_BOXED) {
     Buf pv; memset(&pv, 0, sizeof pv);
     emit_expr(c, vnode, &pv);
-    emit_unbox_text_h(c, ivt, ivt_h, pv.p ? pv.p : "sp_box_nil()", mv);
+    emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), pv.p ? pv.p : "sp_box_nil()", mv);
     free(pv.p);
   }
   /* an unresolved call's raise token is an sp_RbVal; coerce it to
@@ -3446,7 +3446,7 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b) {
     g_struct_kw_ht = ht;
   }
   else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv, b);
-  else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_text_h(c, ivt, repr_ivar_is_handle(ivt), gv, b); }
+  else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_repr(c, repr_rendered(c, ivt, repr_ivar_is_handle(ivt)), gv, b); }
 }
 /* Argument arg run for its effect into b as a statement (then `inc`,
    when not NULL). The setup lines its emission hoists (g_pre) go into b
@@ -4148,7 +4148,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
           snprintf(hv, sizeof hv, "(sp_poly_length(_t%d) ? _t%d : sp_box_nil())", kt, kt);
           Buf mv; memset(&mv, 0, sizeof mv);
           buf_printf(&mv, "({ sp_RbVal _t%d = %s; ", kt, kb.p ? kb.p : "sp_box_nil()");
-          emit_unbox_text_h(c, ivt, ivt_h, hv, &mv);
+          emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), hv, &mv);
           buf_puts(&mv, "; })");
           if (arg_wants_root(c, ivt, -1))
             emit_rooted_operand_h(c, ivt, ivt_h, -1, mv.p, b);
@@ -4187,7 +4187,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
            and nil for the members after it */
         char hv[128];
         snprintf(hv, sizeof hv, "(sp_poly_length(_t%d) ? _t%d : sp_box_nil())", splat_tmp, splat_tmp);
-        if (a == 0) emit_unbox_text_h(c, ivt, ivt_h, hv, b);
+        if (a == 0) emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), hv, b);
         else buf_puts(b, ivt_h ? "NULL" : default_value_from_compiler(c, ivt));
       }
       else if (splat_tmp >= 0) emit_struct_kw_member(c, cls, a, splat_tmp, b);

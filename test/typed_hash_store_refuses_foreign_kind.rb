@@ -1,8 +1,9 @@
 # The snapshot is hand-written: CRuby's Hash holds every key and value, so it cannot come from reference Ruby.
-# A key or value whose kind is decided at run time, stored into a typed hash
-# the compiler did not widen for it, is refused with TypeError rather than
-# converted to the variant's kind: a String value into a Hash[String,
-# Integer] was stored as 0. nil is the value kind's own nil.
+# A key whose kind is decided at run time, stored into a typed hash the
+# compiler did not widen for it, is refused with TypeError rather than
+# converted to the variant's kind. Such a value widens the hash a parameter
+# receives, so the value stores answer as CRuby's (a String value into a
+# Hash[String, Integer] was stored as 0, and later refused).
 def try(label)
   yield
 rescue TypeError => e

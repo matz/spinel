@@ -1467,8 +1467,12 @@ into(Holder.new.h, { "d" => [1] })
 # spinel: t.rb:6: a typed Hash is passed to `into`'s parameter `obj`, which the method stores keys or values of other types into: ...
 ```
 
-The other hash's boxed keys and values are left to the store, which raises
-`TypeError` for one the hash cannot hold, as for a typed array. A conflict block
+A boxed value -- one only the run decides, such as a value read out of a
+poly-valued Hash or an element of a general Array -- stored by `[]=` into
+such a parameter counts as a value of another kind, so the caller's hash is
+widened to hold any value. A boxed key is left to the store, and so are the
+other hash's boxed keys and values in a merge: the store raises `TypeError`
+for one the hash cannot hold, as for a typed array. A conflict block
 with a default, keyword or post-rest parameter, into a Hash a call widened for
 such a merge, is refused.
 

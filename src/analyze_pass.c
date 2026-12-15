@@ -7436,12 +7436,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         /* A typed hash parameter is the caller's hash: a key or a value its
            variant cannot hold widens it to the poly-keyed variant, and the
-           binding widens the caller's hash with it. A boxed key or value is
-           exempt, as it is for an ivar's hash: the typed setter converts it. */
+           binding widens the caller's hash with it. A boxed key is exempt,
+           as it is for an ivar's hash: the typed setter converts it. A boxed
+           value is evidence: it may be of any class, and the typed setter
+           raised TypeError for one the variant cannot hold where CRuby
+           stores it (`out[k] = v` with `v` read out of a poly Hash). */
         if (is_idx_write && !is_push && !is_splice && ty_is_hash(lv->type) &&
             lv->type != TY_POLY_POLY_HASH) {
           TyKind hkt = kt == TY_POLY && !is_merge ? ty_hash_key(lv->type) : kt;
-          TyKind hvt = vt == TY_POLY && !is_merge ? ty_hash_val(lv->type) : vt;
+          TyKind hvt = vt;
           if (hkt == TY_UNKNOWN || hvt == TY_UNKNOWN) continue;
           TyKind folded = lv->type;
           int fits = fold_evidence(&folded, 0, 0, hkt, hvt);

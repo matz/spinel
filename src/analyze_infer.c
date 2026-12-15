@@ -13030,6 +13030,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       { "Process", "exec",        1, APR_AC_ANY, 0, TY_NIL            },
       { "Process", "waitpid2",    0, 1,          0, TY_POLY_ARRAY     },
       { "Process", "wait2",       0, 1,          0, TY_POLY_ARRAY     },
+      { "Process", "waitall",     0, 0,          0, TY_POLY_ARRAY     },
       { "Process", "last_status", 0, 0,          0, TY_PROCESS_STATUS },
       { "Process", "wait",        0, 1,          0, TY_INT            },
       { "Process", "waitpid",     0, 1,          0, TY_INT            },

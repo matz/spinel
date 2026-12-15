@@ -48851,23 +48851,40 @@ static void an_tree_ran(Compiler *c, int slot) {
   g_an_tree[slot].ran = 1;
   g_an_tree[slot].after = c->nt->version;
 }
-/* a named pass begins and ends with infer_type's memo emptied (#8852) */
-#define AN_MEMO_REGION(call) ({ infer_memo_boundary(); int _mr = (call); infer_memo_boundary(); _mr; })
-#define AN_SHADOWED(nm, call) (!an_shadow_on() ? AN_TREE_SKIPPED(nm, call) : \
-  ({ int _si = an_shadow_begin(c, (nm)); int _sr = AN_MEMO_REGION(call); an_shadow_end(c, _si, _sr); _sr; }))
-#define AN_TREE_SKIPPED(nm, call) \
-  ({ int _ts; int _tr = an_tree_skip(c, (nm), &_ts) ? 0 : AN_MEMO_REGION(call); if (!_tr || _ts >= 0) an_tree_ran(c, _ts); _tr; })
-#define AN_PASS(nm, call) (!sp_timing_on() ? AN_SHADOWED(nm, AN_STEP(nm, call)) : \
-  ({ double _pt0 = sp_timing_now(); int _pr = AN_SHADOWED(nm, AN_STEP(nm, call)); an_pass_note((nm), _pt0, _pr != 0); _pr; }))
-#define AN_PASS_V(nm, call) do { infer_memo_boundary(); \
-  if (!sp_timing_on()) { AN_STEP_V(nm, call); } \
-  else { \
-  double _pt0 = sp_timing_now(); AN_STEP_V(nm, call); an_pass_note((nm), _pt0, 0); } infer_memo_boundary(); } while (0)
+/* What AN_PASS does around a pass, in two calls so the pass's own call is
+   written once in the expansion (the macro is used ~220 times in one function,
+   and an expansion that repeated the call per mode made that function several
+   times its size). A named pass begins and ends with infer_type's memo emptied
+   (#8852). Without the shadow schedule a tree-only pass that ran with the tree
+   as it is now is skipped: an_pass_enter answers 0 and the pass is not called;
+   under it (SP_SHADOW_GEN) every pass runs, and a desugar pass is shadowed. */
+typedef struct { double t0; int tree_slot, shadow_slot; } AnPassFrame;
+static int an_pass_enter(Compiler *c, const char *name, AnPassFrame *f) {
+  f->t0 = sp_timing_now();
+  f->tree_slot = f->shadow_slot = -1;
+  if (an_shadow_on()) f->shadow_slot = an_shadow_begin(c, name);
+  else if (an_tree_skip(c, name, &f->tree_slot)) return 0;
+  infer_memo_boundary();
+  return 1;
+}
+static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran, int r) {
+  if (ran) infer_memo_boundary();
+  if (an_shadow_on()) an_shadow_end(c, f->shadow_slot, r);
+  else if (!r || f->tree_slot >= 0) an_tree_ran(c, f->tree_slot);
+  if (sp_timing_on()) an_pass_note(name, f->t0, r != 0);
+  return r;
+}
+#define AN_PASS(nm, call) \
+  ({ AnPassFrame _pf; int _pe = an_pass_enter(c, (nm), &_pf); int _pr = _pe ? AN_STEP(nm, call) : 0; \
+     an_pass_leave(c, (nm), &_pf, _pe, _pr); })
+#define AN_PASS_V(nm, call) do { infer_memo_boundary(); double _pt0 = sp_timing_now(); \
+  AN_STEP_V(nm, call); \
+  if (sp_timing_on()) an_pass_note((nm), _pt0, 0); infer_memo_boundary(); } while (0)
 /* A pass timed but not framed: the re-narrow runs its inner passes without
    the memo boundary and the tree skip a round's passes get (they read the
    slots the loop re-clears), and the pass table missed them. */
-#define AN_PASS_T(nm, call) (!sp_timing_on() ? AN_STEP(nm, call) : \
-  ({ double _pt0 = sp_timing_now(); int _pr = AN_STEP(nm, call); an_pass_note((nm), _pt0, _pr != 0); _pr; }))
+#define AN_PASS_T(nm, call) \
+  ({ double _pt0 = sp_timing_now(); int _pr = AN_STEP(nm, call); if (sp_timing_on()) an_pass_note((nm), _pt0, _pr != 0); _pr; })
 static int an_pass_cmp(const void *a, const void *b) {
   double x = ((const typeof(g_an_pass[0]) *)a)->ms, y = ((const typeof(g_an_pass[0]) *)b)->ms;
   return x < y ? 1 : x > y ? -1 : 0;

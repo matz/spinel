@@ -15851,14 +15851,16 @@ int infer_memo_usable(void) {
 unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable() ? g_imemo_gen : 0; }
 
 /* Does any method of the program (an instance or a class method) or of a
-   builtin class or module answer this name? (The names, made once for the
-   scopes as they are, as program_defines_method_named's.) */
+   builtin class or module (its instances' or its own: `Time.now`) answer
+   this name? (The names, made once for the scopes as they are, as
+   program_defines_method_named's.) */
 static int any_method_named(Compiler *c, const char *name) {
   static SpStrIntMap names;
   static const Compiler *kc;
   static int kn = -1;
   static unsigned kidx, kedit;
-  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name))
+  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
+      builtin_cmethod_name_any(name))
     return 1;
   if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
     sp_strint_free_refs(&names);

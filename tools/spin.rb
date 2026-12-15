@@ -1879,8 +1879,8 @@ def cmd_pack(prj, targets, outdir)
       # libc crypt(3), which glibc ships as a separate library and Darwin
       # folds into libSystem, and Android's libc has backtrace(3) only from
       # API 33. A pack made on a Mac would omit -lcrypt and fail to link on
-      # Linux, so the Makefile decides both from the recipient's uname
-      # instead (below).
+      # Linux, so the Makefile decides -lcrypt from the recipient's uname
+      # and -landroid-execinfo by asking $(CC) instead (below).
       libs += " " + val unless val == "-lcrypt" || val == "-landroid-execinfo"
     elsif kind == "include"
       # every include pointed into the compiler's tree; the pack has its own
@@ -1995,10 +1995,11 @@ def cmd_pack(prj, targets, outdir)
 "        "LIBS += -lcrypt
 "        "endif
 "        "# backtrace(3), which the runtime calls, is in Android's libc from API
-"        "# 33; Termux, whose clang targets an older one, has it in a library.
-"        "ifeq ($(shell uname -o 2>/dev/null),Android)
-"        "LIBS += -landroid-execinfo
-"        "endif
+"        "# 33; Termux, whose clang targets an older one, has it in
+"        "# libandroid-execinfo. Asked of $(CC), whose target need not be this
+"        "# host's: the library goes in when backtrace links with it, not without.
+"        "SP_BACKTRACE_LIB := $(shell printf '\\043include <execinfo.h>\\nint main(void){void *b[1];return backtrace(b,1)<0;}\\n' > .sp_backtrace_probe.c && ! $(CC) .sp_backtrace_probe.c -o .sp_backtrace_probe >/dev/null 2>&1 && $(CC) .sp_backtrace_probe.c -landroid-execinfo -o .sp_backtrace_probe >/dev/null 2>&1 && echo -landroid-execinfo; rm -f .sp_backtrace_probe.c .sp_backtrace_probe)
+"        "LIBS += $(SP_BACKTRACE_LIB)
 "        "
 "        "RT := $(wildcard lib/*.c) $(wildcard lib/regexp/*.c)
 "        "NATIVE :=#{natives}

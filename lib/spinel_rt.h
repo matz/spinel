@@ -15189,6 +15189,8 @@ sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim);
    #peek step one value at a time and #rewind restarts from `first` (#3229). */
 typedef struct { sp_int first; sp_int step; } sp_endless_range_cap;
 void sp_endless_range_gen(sp_Fiber *f);
+/* ...and the walk of a beginless one, which raises as it starts */
+void sp_range_nobeg_gen(sp_Fiber *f);
 /* ...and a Range too long to list (sp_range_long_enum): from `from` to `to`,
    up or down by one, stopping at `to` without stepping past it */
 typedef struct { sp_int from; sp_int to; int down; } sp_long_range_cap;

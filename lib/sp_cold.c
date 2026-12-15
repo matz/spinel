@@ -5370,6 +5370,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped);
 sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
+void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -7065,6 +7066,11 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  /* a beginless Range's has no size, nor has one made over it (with_index,
+     each_slice): its count raises as its walk does */
+  if (!sp_enum_meth_sizeless(e) && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_RANGE &&
+      e->source.v.p && ((sp_Range *)e->source.v.p)->nobeg && !(e->meth && !strncmp(e->meth, "reverse_each", 12)))
+    sp_raise_cls("TypeError", "can't iterate from NilClass");
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();

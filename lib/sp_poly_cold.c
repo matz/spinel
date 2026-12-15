@@ -11346,8 +11346,15 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
        is read later still, when the fiber first runs sp_endless_range_gen. */
     SP_GC_ROOT(cap);
     cap->first = r->first; cap->step = r->step ? r->step : 1;
-    sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_nil());
-    e->source = arr; e->meth = SPL("each");
+    sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_float(INFINITY));
+    e->source = arr; e->has_src = TRUE; e->meth = SPL("each");   /* it inspects as the Range's own */
+    return e;
+  }
+  /* a beginless one cannot be walked: CRuby makes the Enumerator and raises
+     only once it is walked or sized */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p && ((sp_Range *)arr.v.p)->nobeg) {
+    sp_Enumerator *e = sp_Enumerator_new_gen(sp_range_nobeg_gen, NULL, sp_box_nil());
+    e->source = arr; e->has_src = TRUE; e->meth = SPL("each");
     return e;
   }
   /* ...and an endless String Range streams by succ the same way (its end as
@@ -14771,6 +14778,12 @@ static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_b
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->noend)
     return sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+  /* ...and a beginless one's raises once it is walked or sized (sp_Enumerator_size) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && ((sp_Range *)v.v.p)->nobeg) {
+    sp_Enumerator *r = sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+    sp_gc_wb((void *)r); r->source = v; r->has_src = TRUE;
+    return r;
+  }
   /* ...so does an endless String Range, by succ */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last)
     return sp_regroup_walked(sp_srange_endless_enum(v, 1), v, n, cons, lazy);
@@ -19384,6 +19397,7 @@ sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim) {
   cap->lim = lim;
   return sp_Enumerator_new_gen(sp_enum_cmp_raise_gen, cap, sp_box_nil());
 }
+void sp_range_nobeg_gen(sp_Fiber *f) { (void)f; sp_range_nil_begin_raise(); }
 void sp_endless_range_gen(sp_Fiber *f) {
   sp_endless_range_cap *cap = (sp_endless_range_cap *)f->user_data;
   /* a step past 2**63 - 1 goes on into Bignums, as CRuby's walk and the

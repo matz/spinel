@@ -12800,8 +12800,9 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      serves them ((1..5).each_with_index.to_a, (1..3).map.with_index { },
      (1..3).cycle.first(7)). Blockless `each` (and each_slice/each_cons,
      whose runtime ctors take any boxed source) keep their first-class
-     Enumerator arms. A beginless/endless literal has no array to build and
-     falls through to the loud reject. */
+     Enumerator arms. The maker reads an open-ended Range itself, not
+     through the hop (irange_member_hop), so a beginless or endless literal
+     takes the hop as a local holding one does. */
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int rargs = nt_ref(nt, id, "arguments");
   int rac = 0;
@@ -12812,17 +12813,12 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      the blockless map answered the member Array's Enumerator) */
   if (rac == 0 && rrecv >= 0 && demr_recv_ty(c, rty) == TY_RANGE &&
       an_reopen_owner(c, id, CORE_RANGE) < 0) {
-    int rlit = nt_paren_single(nt, rrecv);
-    int open_ended = rlit >= 0 && nt_kind(nt, rlit) == NK_RangeNode &&
-                     (nt_ref(nt, rlit, "left") < 0 || nt_ref(nt, rlit, "right") < 0);
-    if (!open_ended) {
-      int toa = an_interpose_recv_call(c, id, "to_a", -1);
-      if (toa < 0) return 0;
-      nt_node_set_int(nt, toa, "made_to_a", 1);
-      nt_node_set_int(nt, toa, "range_hop", 1);   /* srange_member_hop */
-      *changed = 1;
-      return 1;
-    }
+    int toa = an_interpose_recv_call(c, id, "to_a", -1);
+    if (toa < 0) return 0;
+    nt_node_set_int(nt, toa, "made_to_a", 1);
+    nt_node_set_int(nt, toa, "range_hop", 1);   /* srange_member_hop */
+    *changed = 1;
+    return 1;
   }
   return 0;
 }

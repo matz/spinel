@@ -31,10 +31,49 @@ static int fx_is_exc_class(const FxClass *k) {
 /* The runtime asks for the superclass of a class of the program by name:
    a class of Fluxpinel, else a class of the kernel. */
 static const char *fx_exc_parent(const char *name) {
-  FxClass *k;
-  FX_HOOKED(k = fx_class_named(name));
-  if (k && k->cls_id >= FX_CLS_BASE) return k->super ? k->super->name : NULL;
+  FX_ANCESTRY_LOCK();
+  FxClass *k = fx_class_named_any(name);
+  const char *parent = k && k->super ? k->super->name : NULL;
+  FX_ANCESTRY_UNLOCK();
+  if (k && k->cls_id >= FX_CLS_BASE) return parent;
   return fx_kernel_hooks.exc_parent ? fx_kernel_hooks.exc_parent(name) : NULL;
+}
+
+/* The key of a Thread.handle_interrupt mask for the class value k: the
+   class's own (fx_class_key), so the mask holds the class it was entered
+   with, whatever a later constant or set_temporary_name calls it and
+   whatever other class carries the same name. */
+static const char *fx_exc_mask_key(sp_RbVal k) {
+  FxClass *c = fx_class_value(k);
+  if (!c) return NULL;
+  FX_ANCESTRY_LOCK();
+  const char *key = fx_class_key(c);
+  FX_ANCESTRY_UNLOCK();
+  return key;
+}
+
+/* (the class of the exception raised where there is one, which a name
+   another class shares does not stand in for) */
+static int fx_exc_mask_match(const char *name, void *obj, const char *const *keys, int n) {
+  int match = SP_IMASK_UNKNOWN_CLASS;
+  FxClass *c = obj ? fx_class_of(fx_exc_box(obj)) : NULL;
+  FX_ANCESTRY_LOCK();
+  if (!c) c = fx_class_named_any(name);
+  for (int i = 0; !c && i < L.nbuiltins; i++)
+    if (!strcmp(L.builtins[i]->name, name)) c = L.builtins[i];
+  if (c) {
+    match = -1;
+    for (const FxEntry *e = fx_anc_first(c); e && match < 0; e = fx_anc_next(e)) {
+      const char *key = e->mod->name ? fx_class_key(e->mod) : NULL;
+      for (int i = 0; key && i < n; i++) {
+        if (strcmp(key, keys[i])) continue;
+        match = i;
+        break;
+      }
+    }
+  }
+  FX_ANCESTRY_UNLOCK();
+  return match;
 }
 
 /* The message of e: nil gives none (#message then answers the class name);
@@ -676,6 +715,8 @@ static void fx_exc_copy_hook(void *from, void *to) {
 
 static void fx_exc_hooks(void) {
   sp_user_exc_parent_fn = fx_exc_parent;
+  sp_fiber_imask_match_fn = fx_exc_mask_match;
+  sp_fiber_imask_key_fn = fx_exc_mask_key;
   sp_user_exc_to_s_fn = fx_exc_to_s_hook;
   sp_user_exc_message_fn = fx_exc_message_hook;
   fx_exc_copy_kernel = sp_exc_bivar_copy_fn;

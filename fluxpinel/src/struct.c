@@ -25,7 +25,8 @@ static const FxClass *fx_record_of(const FxClass *k) {
 
 static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical) {
   FxClass *k = fx_class_new(NULL, is_module, super, lexical);
-  k->name = fx_name_dup(sp_sprintf("#<%s:0x%016llx>", is_module ? "Module" : "Class", (unsigned long long)(uintptr_t)k));
+  fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", is_module ? "Module" : "Class",
+                                            (unsigned long long)(uintptr_t)k)));
   k->anon = 1;
   return k;
 }
@@ -255,7 +256,8 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
     if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     if (!k->anon) sp_raise_cls("RuntimeError", "can't change permanent name");
     if (argv[0].tag == SP_TAG_NIL) {
-      k->name = fx_name_dup(sp_sprintf("#<%s:0x%016llx>", k->is_module ? "Module" : "Class", (unsigned long long)(uintptr_t)k));
+      fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", k->is_module ? "Module" : "Class",
+                                                (unsigned long long)(uintptr_t)k)));
       k->tmpname = 0;
     } else {
       sp_RbVal s = fx_is_string(argv[0]) ? argv[0] : fx_to_str_arg(argv[0]);
@@ -267,7 +269,7 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
         sp_raise_cls("ArgumentError", "the temporary name must not be a constant path to avoid confusion");
       /* a to_str that assigned the class to a constant leaves the name
          temporary, as in CRuby */
-      k->name = fx_name_dup(tn);
+      fx_class_set_name(k, fx_name_dup(tn));
       k->anon = 1;
       k->tmpname = 1;
     }

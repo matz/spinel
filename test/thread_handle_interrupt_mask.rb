@@ -12,6 +12,28 @@ p Thread.pending_interrupt?(RuntimeError)
 
 class Stop < StandardError; end
 
+begin
+  Thread.handle_interrupt(Stop => :never) do
+    Thread.current.raise Stop, "held on main"
+    p Thread.pending_interrupt?(Stop)
+  end
+rescue Stop => e
+  puts e.message
+end
+
+past_raise = false
+begin
+  Thread.handle_interrupt(Stop => :on_blocking) do
+    Thread.current.raise Stop, "held until a wait on main"
+    past_raise = true
+    Queue.new.pop(timeout: 1)
+    puts "not reached"
+  end
+rescue Stop => e
+  puts e.message
+  p past_raise
+end
+
 log = []
 t = Thread.new do
   begin

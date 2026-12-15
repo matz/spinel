@@ -63,7 +63,7 @@ static void fx_host_init(void) {
     if (k->is_module) continue;
     sp_Class s = sp_class_superclass((sp_Class){ k->cls_id, NULL });
     FxClass *sk = s.cls_id == k->cls_id ? NULL : fx_class_by_id(s.cls_id);
-    k->super = sk ? sk : L.object;
+    fx_class_set_super(k, sk ? sk : L.object);
   }
   fx_methods_gen++;   /* the ancestors changed */
   for (int i = 0; i < FX_NENTRIES; i++) {

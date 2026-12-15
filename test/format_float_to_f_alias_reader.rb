@@ -43,3 +43,15 @@ try { puts format("%f", NO.new) }
 objs = [AL.new, AM.new, AR.new, AR2.new(7.0), 2, 1.5]
 objs.each { |o| puts format("%.3f", o) }
 puts Float(AL.new), Float(AR.new)
+
+# An inherited alias reads the original field. An override wins on its subclass.
+class Price
+  attr_reader :amount
+  alias to_f amount
+  def initialize = @amount = 2.5
+end
+class InheritedPrice < Price; end
+class FixedPrice < Price
+  def to_f = 3.25
+end
+p Float(InheritedPrice.new), Float(FixedPrice.new)

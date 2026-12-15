@@ -28918,7 +28918,8 @@ int conv_takes_no_args(Compiler *c, int mi) {
   return 1;
 }
 
-CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape) {
+CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader) {
+  if (reader) *reader = (CplanConvReader){ -1, NULL };
   CplanClassHook none = { -1, -1 };
   ClassInfo *ci2 = &c->classes[i];
   if (is_builtin_reopen(ci2->name) || ci2->is_native_class) return none;
@@ -28926,7 +28927,17 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   if (comp_class_is_module(c, ci2)) return none;
   MethodLookup ml = { .def_class = -1 };
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
-  if (tmi < 0 || ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) || c->scopes[tmi].yields) return none;
+  if (tmi < 0) {
+    /* Only a missing method permits a reader. A method that the bridge
+       cannot call still takes precedence over an inherited reader. */
+    MethodLookup attr = { .def_class = -1 };
+    if (reader && is_to_f_name(mname) && call_attr_target(c, -1, i, mname, 0, &attr)) {
+      reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : i;
+      reader->name = comp_resolve_alias(c, i, mname);
+    }
+    return none;
+  }
+  if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) || c->scopes[tmi].yields) return none;
   if (!any_shape && c->scopes[tmi].ret != want && c->scopes[tmi].ret != TY_POLY) return none;
   int def = ml.def_class;
   return (CplanClassHook){ tmi, comp_class_is_module(c, &c->classes[def]) ? i : def };

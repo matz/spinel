@@ -17165,7 +17165,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   int with_ok = result == TY_INT;
   int shape = result == TY_STRING ? 0 : 2;
   for (int i = 0; i < c->nclasses; i++) {
-    CplanClassHook h = cplan_conv_bridge_hook(c, i, mname, want, shape);
+    CplanClassHook h = cplan_conv_bridge_hook(c, i, mname, want, shape, NULL);
     int tmi = h.mi, callee = h.def_class;
     if (callee != i) continue;   /* an ancestor's own row declares it */
     if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
@@ -17173,7 +17173,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   }
   buf_printf(b, "%s {\n  switch (cls_id) {\n", sig);
   for (int i = 0; i < c->nclasses; i++) {
-    CplanClassHook h = class_has_obj_arm(c, i) ? cplan_conv_bridge_hook(c, i, mname, want, shape) : (CplanClassHook){ -1, -1 };
+    CplanClassHook h = class_has_obj_arm(c, i) ? cplan_conv_bridge_hook(c, i, mname, want, shape, NULL) : (CplanClassHook){ -1, -1 };
     int tmi = h.mi, callee = h.def_class;
     if (callee < 0) continue;
     /* a #to_int not statically an Integer, or one that may answer nil:
@@ -17268,32 +17268,23 @@ static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
   else snprintf(out, n, "%s(sp_%s *)p", comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name);
 }
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
-  CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1);
+  CplanConvReader reader;
+  CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, &reader);
   int tmi = h.mi, callee = h.def_class;
   if (callee < 0) {
-    /* a #to_f the class reads with attr_reader: the field, boxed as a
-       read of it boxes it (a nil bit boxes as nil) */
-    MethodLookup ml = { .def_class = -1 };
-    ClassInfo *ci = &c->classes[i];
-    if (w != 2 || is_builtin_reopen(ci->name) || ci->is_native_class || comp_class_is_module(c, ci) ||
-        call_target(c, -1, i, "to_f", CT_METHODS | CT_SHARED, NULL) >= 0 ||
-        !call_attr_target(c, -1, i, "to_f", 0, &ml))
-      return;
-    int rk = ml.def_class >= 0 && ml.def_class < c->nclasses ? ml.def_class : i;
-    ClassInfo *rci = &c->classes[rk];
-    int iv = comp_attr_ivar_index(rci, comp_resolve_alias(c, i, "to_f"));
-    if (iv < 0 || !rci->ivars[iv] || rci->ivars[iv][0] != '@') return;
-    TyKind t = rci->ivar_types[iv];
+    HolderRef field;
+    if (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field)) return;
+    TyKind t = field.r.as_ty;
     char objp[200], fld[400];
-    snprintf(objp, sizeof objp, "((sp_%s *)p)->", rci->c_name);
-    snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(rci->ivars[iv] + 1));
+    snprintf(objp, sizeof objp, "((sp_%s *)p)->", c->classes[field.cid].c_name);
+    snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(field.name + 1));
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
     buf_printf(b, "      case %d: if (out) *out = ", w);
-    if (oint_kind(t) && ivar_has_nilbit(c, rk, iv)) {
-      char bit[400]; ivar_nilbit_test(c, rk, iv, objp, bit, sizeof bit);
+    if (oint_kind(t) && field.r.kind == RK_OPT) {
+      char bit[400]; ivar_nilbit_test(c, field.cid, field.idx, objp, bit, sizeof bit);
       buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
     }
-    else emit_boxed_repr(c, repr_storage(c, t), fld, b);
+    else emit_boxed_repr(c, field.r, fld, b);
     buf_puts(b, "; return 1;\n");
     return;
   }
@@ -17311,7 +17302,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     for (int w = 0; w < 10; w++) {
       if (!kconv_row_wanted(c, w)) continue;
-      CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1);
+      CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, NULL);
       int tmi = h.mi, callee = h.def_class;
       if (callee != i) continue;   /* an ancestor's own row declares it */
       if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
@@ -17329,7 +17320,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
     /* row 4: #to_f for a Math argument, which rb_to_float converts only
        for a Numeric (the runtime's sp_num_to_f) */
     if (c->uses_kconv && class_is_user_numeric(c, i)) {
-      CplanClassHook h = cplan_conv_bridge_hook(c, i, "to_f", TY_UNKNOWN, 1);
+      CplanClassHook h = cplan_conv_bridge_hook(c, i, "to_f", TY_UNKNOWN, 1, NULL);
       int tmi = h.mi, callee = h.def_class;
       if (callee >= 0) {
         if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
@@ -17355,7 +17346,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
     /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to); calls nothing */
     if (c->uses_to_hash_eq) {
-      int callee10 = cplan_conv_bridge_hook(c, i, "to_hash", TY_UNKNOWN, 1).def_class;
+      int callee10 = cplan_conv_bridge_hook(c, i, "to_hash", TY_UNKNOWN, 1, NULL).def_class;
       if (callee10 >= 0 && cplan_method_vis(c, -1, callee10, "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
         if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
         buf_puts(b, "      case 10: return 1;\n");

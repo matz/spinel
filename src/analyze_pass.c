@@ -28318,13 +28318,12 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     }
     char wnm[300];
     snprintf(wnm, sizeof wnm, "%s=", an);
-    NT_FOREACH_KIND(nt, NK_CallNode, w) {
-      const char *cn = nt_str(nt, w, "name");
+    for (int w = an_calls_named_first(c, wnm); w >= 0; w = an_calls_named_next(w)) {
       int wr = nt_ref(nt, w, "receiver"), wargs = 0;
       const int *wv = nt_call_args(nt, w, &wargs);
       TyKind wt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
       MethodLookup wm = { .def_class = -1 };
-      if (!cn || !sp_streq(cn, wnm) || wargs != 1 || !ty_is_object(wt) ||
+      if (wargs != 1 || !ty_is_object(wt) ||
           !call_attr_target(c, w, ty_object_class(wt), an, CT_ATTR | CT_WRITER, &wm) || wm.def_class != ml.def_class) continue;
       CsProcArms a = { c, recv, argv, argc, depth, 0 };
       for_each_value_position(nt, wv[0], VPS_ALL, cs_proc_arm, &a);

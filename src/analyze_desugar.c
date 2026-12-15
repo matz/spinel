@@ -7191,6 +7191,131 @@ static int cvb_scan(const NodeTable *nt, int n, int *word) {
   }
   return 1;
 }
+static const char *sym_or_str_literal(const NodeTable *nt, int node);
+static void alias_pair_names(const NodeTable *nt, int s, const char **nw, const char **od);
+/* Kernel's functions whose alias (`alias pp2 puts` at the top level, in
+   `class Object` or in `module Kernel`) desugar_kernel_fn_aliases reads as
+   the function under a second name */
+static int kfa_function(const char *od) {
+  static const char *const names[] = {
+    "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc", "warn", "raise", "fail", "loop",
+    "catch", "throw", "rand", "srand", "sleep", "gets", "readline", "readlines", "Integer", "Float",
+    "String", "Array", "Hash", "Rational", "Complex", "exit", "exit!", "abort", "at_exit", "system",
+    "spawn", "select", "open", NULL };
+  for (int i = 0; od && names[i]; i++) if (sp_streq(od, names[i])) return 1;
+  return 0;
+}
+/* The constant a class or module node names, when it is a bare name */
+static const char *kfa_body_name(const NodeTable *nt, int m) {
+  int cp = nt_ref(nt, m, "constant_path");
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+}
+/* Does alias statement s stand where its method is every object's: a
+   statement of the top level, or of a top-level `class Object` (with no
+   superclass written) or `module Kernel` body? */
+static int kfa_alias_place(const NodeTable *nt, const int *par, int s) {
+  int st = par[s];
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+  int up = par[st];
+  if (up >= 0 && nt_kind(nt, up) == NK_ProgramNode) return 1;
+  if (up < 0) return 0;
+  NodeKind k = nt_kind(nt, up);
+  const char *nm = kfa_body_name(nt, up);
+  if (!(k == NK_ClassNode && sp_streq(nm, "Object") && nt_ref(nt, up, "superclass") < 0) &&
+      !(k == NK_ModuleNode && sp_streq(nm, "Kernel"))) return 0;
+  int ust = par[up];
+  return ust >= 0 && nt_kind(nt, ust) == NK_StatementsNode && par[ust] >= 0 && nt_kind(nt, par[ust]) == NK_ProgramNode;
+}
+/* Does the program give name nm a method or an alias of its own, other
+   than alias statement s: a def, an alias, an alias_method, a
+   define_method or an attribute declaration naming it? */
+static int kfa_program_names(const NodeTable *nt, const char *nm, int s) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    if (a == s) continue;
+    const char *nw = NULL, *od = NULL;
+    alias_pair_names(nt, a, &nw, &od);
+    if (!nw || sp_streq(nw, nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id == s) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(sp_streq(cn, "alias_method") || sp_streq(cn, "define_method") || sp_streq(cn, "attr") ||
+                 sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_writer") || sp_streq(cn, "attr_accessor")))
+      continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int k = 0; k < ac; k++) {
+      const char *v = sym_or_str_literal(nt, av[k]);
+      if (!v || sp_streq(v, nm)) return 1;
+      if (!sp_streq(cn, "alias_method") || k > 0) break;
+    }
+  }
+  return 0;
+}
+/* Does call id run after alias statement s for sure: the two meet in a
+   statement list, where the call's statement comes after the alias's? (A
+   call in a def or a block the program places after the alias runs after
+   it too.) Neither under a class whose superclass is BasicObject, which
+   has no Kernel. */
+static int kfa_call_after(const NodeTable *nt, const int *par, int s, int id) {
+  int sa[256], ns = 0;
+  for (int p = s; p >= 0 && ns < 256; p = par[p]) sa[ns++] = p;
+  if (ns >= 256) return 0;
+  int below = id;
+  for (int p = par[id]; p >= 0; below = p, p = par[p]) {
+    if (nt_kind(nt, p) == NK_ClassNode) {
+      int sc = nt_ref(nt, p, "superclass");
+      if (sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode && sp_streq(nt_str(nt, sc, "name"), "BasicObject"))
+        return 0;
+    }
+    int at = -1;
+    for (int q = 0; q < ns; q++) if (sa[q] == p) { at = q; break; }
+    if (at < 0) continue;
+    if (at == 0 || nt_kind(nt, p) != NK_StatementsNode) return 0;
+    int sb = sa[at - 1], n = 0, is = -1, ic = -1;
+    const int *body = nt_arr(nt, p, "body", &n);
+    for (int k = 0; k < n; k++) {
+      if (body[k] == sb) is = k;
+      if (body[k] == below) ic = k;
+    }
+    return is >= 0 && ic > is;
+  }
+  return 0;
+}
+/* `alias pp2 puts` (or alias_method) at the top level, in `class Object`
+   or in `module Kernel`, of a Kernel function the program names nothing
+   else by: every object's method pp2 is that function. A receiverless call
+   of pp2 that runs after the alias calls the function by its own name; one
+   ahead of it stays the call CRuby raises NoMethodError for. A call this
+   cannot place after the alias (in another file, in a def ahead of it)
+   stays too. */
+int desugar_kernel_fn_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int s = 0; s < n0; s++) {
+    NodeKind sk = nt_kind(nt, s);
+    if (sk != NK_AliasMethodNode && sk != NK_CallNode) continue;
+    const char *nw = NULL, *od = NULL;
+    alias_pair_names(nt, s, &nw, &od);
+    if (!nw || !od || sp_streq(nw, od) || !kfa_function(od)) continue;
+    const int *par = nt_parents(nt);
+    if (!kfa_alias_place(nt, par, s)) continue;
+    /* (alias_method is Module's: at the top level main has none) */
+    if (sk == NK_CallNode && nt_kind(nt, par[par[s]]) == NK_ProgramNode) continue;
+    if (kfa_program_names(nt, nw, s) || kfa_program_names(nt, od, s)) continue;
+    char nwc[256], odc[256];
+    snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (id == s || nt_ref(nt, id, "receiver") >= 0 || !sp_streq(nt_str(nt, id, "name"), nwc)) continue;
+      if (!kfa_call_after(nt, nt_parents(nt), s, id)) continue;
+      nt_node_set_str(nt, id, "name", sp_xstrdup(odc));
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 /* A class body's `-> { public }.call` or `proc { private }.call`: the lambda runs at once, so its visibility word sets
    the body's default for the defs after it (and its `attr_accessor :n` defines n and n=), as `tap { public }` does (a block in the body shares the body's frame; the
    record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing

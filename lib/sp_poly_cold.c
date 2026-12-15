@@ -18134,7 +18134,7 @@ sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
   /* (a block parameter no block was passed to is nil, which has no such method) */
   if (!p) { sp_raise_nomethod(sp_nomethod_msg("source_location", sp_box_nil())); return NULL; }
   if (p->cap_scan == sp_method_proc_scan && p->cap) return sp_bm_source_location((sp_BoundMethod *)p->cap);
-  if (!p->src_file) return NULL;
+  if (!p->src_file || p->src_line < 0) return NULL;   /* (line -1: a Symbol's name, sp_proc_inspect) */
   SP_GC_ROOT(p);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_str_new(p->src_file));

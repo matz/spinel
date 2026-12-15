@@ -7867,6 +7867,7 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", blk);
   nt_node_set_int(nt, id, "stp_arity", 1);   /* Symbol#to_proc is -2 (#3053) */
+  if (name_arg < 0) nt_node_set_str(nt, id, "stp_name", name);   /* (#inspect's `(&:name)`) */
   comp_grow_node_arrays(c);
 }
 

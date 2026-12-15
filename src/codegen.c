@@ -12300,9 +12300,6 @@ static int proc_takes_ie_boxed_self(Compiler *c, int create, int body, int class
   return g_ie_nil_ivars && g_ie_class_id < 0 && g_self && proc_uses_self(c, create, body, class_id);
 }
 /* Does the program call source_location (of a Proc it may only know at run time)? */
-static int proc_source_location_asked(Compiler *c) {
-  return an_calls_named_first(c, "source_location") >= 0;
-}
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ck = nt_kind(nt, create);
@@ -13511,12 +13508,19 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bs) { { bs->class_id = sv_bcls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = sv_bcm; comp_touch_scope_shape(c, bs->idx); } }
   if (bs_moved) comp_scope_move_end();
 
-  /* the literal's #source_location, where the program asks one of a Proc
-     only the run time knows (sp_proc_source_location) */
+  /* the literal's file and line, which #source_location (sp_proc_source_location) and #inspect
+     (sp_proc_inspect, `#<Proc:0x... file:line>`) read */
   /* (not a Symbol's to_proc, `&:name` or `:name.to_proc`: CRuby's has no location) */
   /* (nor a block the compiler wrote, a Hash's `&h`: it has no line) */
-  int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create) && proc_literal_line(c->nt, create) > 0;
-  if (stamp) buf_puts(b, "sp_proc_at(");
+  int stamp = !proc_literal_is_symbol(c->nt, create) && proc_literal_line(c->nt, create) > 0;
+  /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
+  const char *stp_name = NULL;
+  if (proc_literal_is_symbol(c->nt, create)) {
+    int sblk = (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block");
+    stp_name = nt_str(nt, create, "stp_name");
+    if (!stp_name && sblk >= 0) stp_name = nt_str(nt, sblk, "stp_name");
+  }
+  if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
   int own_free = own_proc && !rself;
   if (ie_mark >= 0 || rself || own_free) buf_puts(b, "({ sp_Proc *_pie = ");
@@ -13596,6 +13600,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(b, ", ");
     emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */
     buf_printf(b, ", (sp_int)%d)", proc_literal_line(c->nt, create));
+  }
+  else if (stp_name) {
+    /* (line -1 marks the name, which #source_location answers nil for) */
+    buf_puts(b, ", ");
+    emit_str_literal(b, stp_name);
+    buf_puts(b, ", (sp_int)-1)");
   }
 
   free(params.v); free(used.v); free(locals.v); free(caps.v); free(rself_src.p);

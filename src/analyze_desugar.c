@@ -53092,6 +53092,7 @@ int desugar_sym_proc_block_at(Compiler *c, LowerCtx *lc, int id) {
   if (bi) nt_node_set_int(nt, id, "node_bi", bi);
   if (sfile) nt_node_set_int(nt, id, "node_src_file", sfile);
   nt_node_set_int(nt, id, "sym_proc_block", 1);
+  nt_node_set_str(nt, id, "stp_name", sym);   /* (#inspect's `(&:name)`) */
   char *slot = sp_xstrdup(nt_slot_name(nt, "_spx", comp_node_tag(c, id)));
   nt_node_set_str(nt, id, "locals", slot);
   int x = spb_new_at(nt, "RequiredParameterNode", id, bi, sfile);

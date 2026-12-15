@@ -9,3 +9,9 @@ String
 nil
 "index 3 outside of array bounds: 0...0"
 :zz
+7
+8
+[8, :m, nil]
+"r"
+"main's"
+"own"

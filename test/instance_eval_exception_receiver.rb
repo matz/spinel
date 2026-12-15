@@ -24,3 +24,27 @@ rescue IndexError => err
 end
 x = [NameError.new("boom", :zz), Foo.new("x")][ARGV.size]
 p x.instance_eval { name }
+# a program subclass's ivars are the exception's own in the block
+class IvE < StandardError
+  def initialize(m) = (@extra = 7; super(m))
+end
+begin
+  raise IvE, "iv"
+rescue => ex
+  p ex.instance_eval { @extra }
+  ex.instance_eval { @extra = 8; @more = :m }
+  p ex.instance_variable_get(:@extra)
+  p ex.instance_eval { [@extra, @more, @none] }
+end
+# a boxed receiver's own method binds ahead of main's top-level def
+def detail_of = "main's"
+def message = "main's"
+y = [RuntimeError.new("r"), KeyError.new("k"), 5][ARGV.size]
+p y.instance_eval { message }
+z = [5, RuntimeError.new("r")][ARGV.size]
+p z.instance_eval { message }
+# and a program class's own method does too
+class OwnMm; def mm = "own"; end
+def mm = "main's"
+o = [OwnMm.new, 5][ARGV.size]
+p o.instance_eval { mm }

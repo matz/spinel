@@ -23286,6 +23286,17 @@ static int ie_class_answers_bare(Compiler *c, int root, const char *nm, int rci)
   return 0;
 }
 
+/* May a receiver other than main have its own method nm: a builtin class's,
+   or one a class of the program (not Object) defines? */
+static int ie_poly_may_own(Compiler *c, const char *nm) {
+  if (builtin_method_known_any(nm) || builtin_some_class_answers_ahead_of(nm, "Object")) return 1;
+  int obj = comp_core_class(c, CORE_OBJECT);
+  for (int k = 0; k < c->nscopes; k++) {
+    const Scope *s = &c->scopes[k];
+    if (s->name && sp_streq(s->name, nm) && s->class_id >= 0 && s->class_id != obj && !s->is_cmethod) return 1;
+  }
+  return 0;
+}
 static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int rci, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return 0;
@@ -23324,6 +23335,29 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       nt_set_self_receiver(nt, root, sn);
       changed = 1;
     }
+    /* a receiver whose class the run time knows, one that may have a method
+       of the name besides main's top-level def (an exception's message):
+       `send(:m, ...)` on it binds the receiver's own and else the def */
+    else if (nm && !cls && rci == -2 && top_obj && nt_ref(nt, root, "receiver") < 0 &&
+             !nt_int(nt, root, "rself_maker", 0) && ie_poly_may_own(c, nm)) {
+      int sn = nt_new_node(nt, "SelfNode"), sym = nt_new_node(nt, "SymbolNode");
+      if (sn < 0 || sym < 0) return 0;
+      int ac = 0; const int *av = nt_call_args(nt, root, &ac);
+      int *nv = sp_xcalloc((size_t)ac + 1, sizeof *nv);
+      nv[0] = sym;
+      for (int i = 0; i < ac; i++) nv[i + 1] = av[i];
+      int na = ast_args(nt, nv, ac + 1);
+      free(nv);
+      comp_grow_node_arrays(c);
+      c->nscope[sn] = c->nscope[sym] = c->nscope[na] = c->nscope[root];
+      nt_node_set_int(nt, sn, "ie_self", 1);
+      nt_node_set_str(nt, sym, "value", nm);
+      nt_set_self_receiver(nt, root, sn);
+      nt_node_set_str(nt, root, "name", "send");
+      nt_node_set_ref(nt, root, "arguments", na);
+      nt_set_vcall(nt, root, 0);
+      changed = 1;
+    }
     if (nm && (is_instance_eval_family(nm))) skip = nt_ref(nt, root, "block");
   }
   int nr = nt_num_refs(nt, root);
@@ -23340,6 +23374,44 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
 }
 static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int depth) {
   return ie_subtree_self_calls_cls(c, root, cls, -2, depth);
+}
+/* The ivar reads and writes of an instance_eval block on an exception, as
+   instance_variable_get / _set on the rebound self: an exception's ivars
+   (a program subclass's @extra) live in the runtime's ivar map. 1 when it
+   rewrote one; an op-write (`@x += 1`) is left to the codegen path. */
+static int ie_exc_ivars(Compiler *c, int n, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k) || k == NK_BlockNode) return 0;
+  int changed = 0;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) changed |= ie_exc_ivars(c, nt_ref_at(nt, n, i), depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { changed |= ie_exc_ivars(c, ids[j], depth + 1); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode) return changed;
+  const char *iv = nt_str(nt, n, "name");
+  if (!iv) return changed;
+  char *name = sp_xstrdup(iv);
+  int value = k == NK_InstanceVariableWriteNode ? nt_ref(nt, n, "value") : -1;
+  int sn = nt_new_node(nt, "SelfNode"), sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
+  if (sn < 0 || sym < 0 || args < 0) { free(name); return changed; }
+  comp_grow_node_arrays(c);
+  c->nscope[sn] = c->nscope[sym] = c->nscope[args] = c->nscope[n];
+  nt_node_set_int(nt, sn, "ie_self", 1);
+  nt_node_set_str(nt, sym, "value", name);
+  int av[2] = { sym, value };
+  nt_node_set_arr(nt, args, "arguments", av, value >= 0 ? 2 : 1);
+  if (value >= 0) c->bivar_table = 1;
+  nt_node_set_type(nt, n, "CallNode");
+  nt_node_set_str(nt, n, "name", value >= 0 ? "instance_variable_set" : "instance_variable_get");
+  nt_node_set_ref(nt, n, "receiver", sn);
+  nt_node_set_ref(nt, n, "arguments", args);
+  nt_node_set_ref(nt, n, "block", -1);
+  nt_set_vcall(nt, n, 0);
+  free(name);
+  return 1;
 }
 
 /* The block of Class.new or Module.new is a class body by now: a
@@ -23672,6 +23744,10 @@ int desugar_instance_eval_builtin(Compiler *c) {
        and refuses a write (emit_call's non-object instance_exec). Still give
        receiverless calls a `self` receiver so they dispatch on the rebound
        self rather than main. */
+    if (rt == TY_EXCEPTION) {
+      changed |= ie_exc_ivars(c, body, 0);
+      changed |= ie_exc_ivars(c, nt_ref(nt, blk, "parameters"), 0);
+    }
     if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
       changed |= ie_subtree_self_calls(c, body, NULL, 0);
       continue;

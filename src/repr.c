@@ -769,6 +769,15 @@ static void repr_set_class_facts(const Compiler *c, Repr *r, TyKind t) {
   r->exc = exc;
 }
 
+Repr repr_rendered(const Compiler *c, TyKind type, int handle) {
+  Repr r = { .ty = type, .as_ty = type, .narrowed = TY_UNKNOWN };
+  repr_layout(&r, type);
+  r.handle = type == TY_STRING && handle;
+  r.kind = (unsigned char)repr_kind_of_type(c, type);
+  repr_set_class_facts(c, &r, type);
+  return r;
+}
+
 /* The slot a leaf read names, when that slot is an oint: the local, the
    instance ivar with a nil bit, the oint static. */
 static int repr_leaf_slot_is_opt_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
@@ -1617,7 +1626,8 @@ int repr_store_class(const Compiler *c, TyKind t) {
   }
   if (ty_is_object(t)) return comp_ty_value_obj(c, t) ? SC_STRUCT : SC_PTR;
   if (ty_is_struct_valued(t)) return SC_STRUCT;
-  return c_type_name(t) ? SC_PTR : SC_NONE;
+  const TyTraits *tr = ty_traits_of(t);
+  return ty_is_obj_array(t) || (tr && tr->ctype) ? SC_PTR : SC_NONE;
 }
 
 /* Does a value of kind `from`, written as it is, keep its value in a slot of
@@ -1650,12 +1660,11 @@ int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h)
   if (fc == SC_ARITH && tc == SC_ARITH) return from != TY_FLOAT || to == TY_FLOAT;
   if (ty_is_object(from) && ty_is_object(to) && fc == SC_PTR && tc == SC_PTR)
     return is_descendant(c, ty_object_class(from), ty_object_class(to));
-  Buf fb, tb;
-  memset(&fb, 0, sizeof fb); memset(&tb, 0, sizeof tb);
-  emit_ctype_h(c, from, from_h, &fb); emit_ctype_h(c, to, to_h, &tb);
-  int same = fb.p && tb.p && sp_streq(fb.p, tb.p);
-  free(fb.p); free(tb.p);
-  return same;
+  /* The pointer Array ABI erases its element type. Object layouts
+     above have already been judged by their class relationship. */
+  if (ty_is_ptr_array(from) && ty_is_ptr_array(to)) return 1;
+  const TyTraits *src = ty_traits_of(from), *dst = ty_traits_of(to);
+  return src && dst && src->ctype && dst->ctype && sp_streq(src->ctype, dst->ctype);
 }
 int repr_store_fits(Compiler *c, TyKind from, TyKind to) {
   return repr_store_fits_h(c, from, 0, to, 0);

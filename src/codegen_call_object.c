@@ -956,7 +956,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         Buf vb; memset(&vb, 0, sizeof vb);
         if (nres_h) emit_strbuf_handle_of(c, nbb[nbn - 1], &vb);
         else vb = expr_buf(c, nbb[nbn - 1]);
-        emit_indent(g_pre, g_indent); emit_ctype_h(c, nbt, nres_h, g_pre);
+        emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, nbt, nres_h), g_pre);
         if (nres_h) buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
         else buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0");
         free(vb.p);
@@ -1141,7 +1141,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(body_ty), tres, oint_nil(body_ty));
       }
       else if (scalar_res) {
-        emit_indent(g_pre, g_indent); emit_ctype_h(c, body_ty, res_h, g_pre);
+        emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, body_ty, res_h), g_pre);
         if (res_h) buf_printf(g_pre, " _t%d = NULL; SP_GC_ROOT(_t%d);\n", tres, tres);
         else buf_printf(g_pre, " _t%d;\n", tres);
       }
@@ -1986,7 +1986,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         Buf rb; memset(&rb, 0, sizeof rb);
         if (recv_h) emit_strbuf_handle_of(c, recv, &rb);
         else rb = expr_buf(c, recv);
-        emit_indent(g_pre, g_indent); emit_ctype_h(c, rtype, recv_h, g_pre);
+        emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, rtype, recv_h), g_pre);
         buf_printf(g_pre, " _t%d = %s;", tr, rb.p ? rb.p : ""); free(rb.p);
         if (recv_h) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tr);
         buf_puts(g_pre, "\n");
@@ -1997,7 +1997,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (use_shadow_th) {
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
           bodyIndent = g_indent + 1;
-          emit_indent(g_pre, bodyIndent); emit_ctype_h(c, rtype, recv_h, g_pre);
+          emit_indent(g_pre, bodyIndent); emit_repr_ctype(c, repr_rendered(c, rtype, recv_h), g_pre);
           buf_printf(g_pre, " lv_%s = _t%d;\n", bp0, tr);
         }
         else if (bp0) {
@@ -2311,7 +2311,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           const char *ak = (ret2 == TY_POLY_ARRAY) ? "Poly" : array_kind(ret2);
           buf_printf(b, "((sp_%sArray *)NULL)", ak ? ak : "Poly");
         }
-        else if (sn_gcptr) { buf_puts(b, "(("); emit_ctype_h(c, ret2, ret2_h, b); buf_puts(b, ")NULL)"); }
+        else if (sn_gcptr) { buf_puts(b, "(("); emit_repr_ctype(c, repr_rendered(c, ret2, ret2_h), b); buf_puts(b, ")NULL)"); }
         else buf_puts(b, "sp_box_nil()");
         b = &vb2;
         g_pre = &preb;
@@ -2371,7 +2371,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              value would be before boxing (a poly-hash answer declared its slot
              sp_PolyPolyHash * and took sp_box_nil()). */
           if (oint_kind(ret2)) buf_puts(g_pre, oint_ctype(ret2));
-          else if (sn_ptr) emit_ctype_h(c, ret2, ret2_h, g_pre);
+          else if (sn_ptr) emit_repr_ctype(c, repr_rendered(c, ret2, ret2_h), g_pre);
           else buf_puts(g_pre, "sp_RbVal");
           buf_printf(g_pre, " _snr%d = %s;\n", rsv, nb.p ? nb.p : "sp_box_nil()");
           emit_indent(g_pre, g_indent);
@@ -2572,7 +2572,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         else {
           int rsv = ++g_tmp;
           emit_indent(g_pre, g_indent);
-          if (oint_kind(ret2)) buf_puts(g_pre, oint_ctype(ret2)); else emit_ctype_h(c, ret2, ret2_h, g_pre);
+          if (oint_kind(ret2)) buf_puts(g_pre, oint_ctype(ret2)); else emit_repr_ctype(c, repr_rendered(c, ret2, ret2_h), g_pre);
           buf_printf(g_pre, " _snr%d = %s;\n", rsv, nilv);
           emit_indent(g_pre, g_indent);
           if (ret2 == TY_POLY) buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_snr%d);\n", rsv);
@@ -3660,7 +3660,7 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
     buf_printf(b, "%s _t%d = ((%s){ %s, (%s) != 0 }); %s = 0; %s; ", oint_ctype(t), tv, oint_ctype(t), ex, bt, ex, bs);
   }
   else {
-    emit_ctype_h(c, t, t_h, b);
+    emit_repr_ctype(c, repr_rendered(c, t, t_h), b);
     buf_printf(b, " _t%d = %s; %s = %s; ", tv, ex, ex, nilv);
   }
   if (kind == 3) buf_printf(b, "_t%d->_sp_set_%s = FALSE; ", tr, iv_c(sym + 1));
@@ -3720,7 +3720,7 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   int iv = holder_ivar_named(c, cid, sym, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   int nb = oint_kind(mt) && iv >= 0 && ivar_has_nilbit(c, cid, iv);
   int mt_h = repr_ivar_is_handle(mt);
-  if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_ctype_h(c, mt, mt_h, b); buf_printf(b, " _t%d = ", tv); }
+  if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_repr_ctype(c, repr_rendered(c, mt, mt_h), b); buf_printf(b, " _t%d = ", tv); }
   if (nb) emit_oint_expr(c, value, mt, b);
   else if (mt_h) {
     /* Run the value's prelude after holding the write receiver. */

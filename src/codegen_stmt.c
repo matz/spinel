@@ -13889,7 +13889,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "{ ");
     /* a method answering an oint returns the value with its nil */
     if (g_ret_oint && oint_kind(g_ret_type)) buf_puts(b, oint_ctype(g_ret_type));
-    else emit_ctype_h(c, g_ret_type == TY_UNKNOWN ? TY_INT : g_ret_type, g_ret_handle, b);
+    else emit_repr_ctype(c, repr_rendered(c, g_ret_type == TY_UNKNOWN ? TY_INT : g_ret_type, g_ret_handle), b);
     buf_printf(b, " _t%d = ", tr);
     if (g_ret_handle) emit_string_return_value(c, a[0], b);
     else if (g_ret_oint && oint_kind(g_ret_type)) emit_oint_expr(c, a[0], g_ret_type, b);
@@ -14603,7 +14603,7 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
                (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
-      emit_ctype_h(c, self->oret_ty, self->oret_h, b);
+      emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
       buf_printf(b, " _rvo%d = ", eid);
       if (hconv) buf_printf(b, "%s(%s)", self->oret_h ? "sp_strface_h_bytes" : "sp_strbuf_read", rv);
       else if (self->oret_ty == TY_POLY) {
@@ -14612,7 +14612,7 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
       }
       else emit_unbox_text_h(c, self->oret_ty, self->oret_h, rv, b);
       buf_puts(b, "; { ");
-      emit_ctype_h(c, self->oret_ty, self->oret_h, b);
+      emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
       buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
     }
     emit_ensure_return_1(c, eid, has_retval, conv ? self->oret_ty : self->retv_ty,
@@ -14756,7 +14756,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
       if (oint_kind(g_ret_type) && g_ret_oint)
         buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
       else {
-        emit_ctype_h(c, g_ret_type, g_ret_handle, b);
+        emit_repr_ctype(c, repr_rendered(c, g_ret_type, g_ret_handle), b);
         if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
           buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_ret_type)].c_name);
         else
@@ -14938,7 +14938,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       /* a number slot holding its nil beside the value is the oint */
       if (oint_kind(g_ret_type) && g_ret_oint) buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
       else {
-      emit_ctype_h(c, g_ret_type, g_ret_handle, b);
+      emit_repr_ctype(c, repr_rendered(c, g_ret_type, g_ret_handle), b);
       /* a by-value object class is a bare struct: default_value's NULL is
          ill-typed C there */
       if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
@@ -16434,7 +16434,7 @@ static int masgn_hoist_part_h(Compiler *c, int node, TyKind t, int t_h, Buf *hb)
   else emit_expr_face(c, node, t, &eb);
   int tmp = ++g_tmp;
   emit_indent(hb, g_indent);
-  emit_ctype_h(c, t, t_h, hb);
+  emit_repr_ctype(c, repr_rendered(c, t, t_h), hb);
   buf_printf(hb, " _t%d = %s;", tmp, eb.p ? eb.p : ""); free(eb.p);
   if (t_h && t == TY_STRING) buf_printf(hb, " SP_GC_ROOT(_t%d);", tmp);
   else masgn_root(c, t, tmp, hb);
@@ -16932,7 +16932,7 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   Buf hold; memset(&hold, 0, sizeof hold);
   if (!boxed && val_t <= 0 && strlen(val) >= ARGOV_TEXT_LEN - 1) {
     val_t = ++g_tmp;
-    emit_indent(&hold, indent); emit_ctype_h(c, vt, vt_h, &hold);
+    emit_indent(&hold, indent); emit_repr_ctype(c, repr_rendered(c, vt, vt_h), &hold);
     buf_printf(&hold, " _t%d = %s;", val_t, val);
     if (vt_h || needs_root(vt)) { buf_puts(&hold, " "); emit_gc_root_tmp_h(c, vt, vt_h, val_t, &hold); }
     buf_puts(&hold, "\n");
@@ -17282,7 +17282,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       }
       else if (recv_tmp >= 0) buf_printf(b, "_t%d", recv_tmp); else emit_boxed(c, crecv, b);
       buf_puts(b, "; ");
-      emit_ctype_h(c, at, at_h, b); buf_printf(b, " _t%d = ", tval);
+      emit_repr_ctype(c, repr_rendered(c, at, at_h), b); buf_printf(b, " _t%d = ", tval);
       if (oel) masgn_conv(c, id, TY_POLY, vt, val, b);
       else if (at == TY_POLY && !(val && vt == TY_POLY)) {
         /* (a nil value's own side effects run, before the precheck can raise) */
@@ -20706,7 +20706,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         else if (tmpt_h) emit_strbuf_handle_of(c, ival, &irv);
         else emit_expr(c, ival, &irv);
         emit_indent(g_pre, g_indent);
-        emit_ctype_h(c, tmpt, tmpt_h, g_pre);
+        emit_repr_ctype(c, repr_rendered(c, tmpt, tmpt_h), g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
         free(irv.p);
         if (tmpt == TY_POLY) {

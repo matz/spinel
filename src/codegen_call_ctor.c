@@ -735,7 +735,7 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
     Buf db; memset(&db, 0, sizeof db);
     emit_arg_or_default(c, is, j, -1, &db);
     int td = ++g_tmp;
-    emit_ctype_h(c, pt, pt_h, pdpre);
+    emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pdpre);
     buf_printf(pdpre, " _t%d = %s; ", td, db.p ? db.p : "");
     emit_gc_root_tmp_h(c, pt, pt_h, td, pdpre);
     buf_puts(pdpre, " ");
@@ -3029,7 +3029,7 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
       free(db.p); free(eb.p); free(elem.p);
     }
     if (slot_is_oint(dv)) buf_puts(b, oint_ctype(dt));
-    else emit_ctype_h(c, dt, dt_h, b);
+    else emit_repr_ctype(c, repr_rendered(c, dt, dt_h), b);
     buf_printf(b, " lv__sn%d_%d = %s; ", uid, i, vb.p ? vb.p : "0");
     /* a value bound here (a default's new String) is held while the next
        parameter's default and the constructor allocate */
@@ -3191,7 +3191,7 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
         cg_pre_leave(svp);
         if (apre.p && apre.p[0]) buf_puts(b, apre.p);
         if (slot_is_oint(dv)) buf_puts(b, oint_ctype(dt));
-        else emit_ctype_h(c, dt, dr.handle, b);
+        else emit_repr_ctype(c, repr_rendered(c, dt, dr.handle), b);
         buf_printf(b, " lv__snp%d_%d = %s; ", uid, i, aval.p ? aval.p : "0");
         if (!slot_is_oint(dv) && ty_gc_holds_refs(c, dt)) {
           char ln[48]; snprintf(ln, sizeof ln, "lv__snp%d_%d", uid, i);
@@ -3365,7 +3365,7 @@ static int emit_struct_member_temp(Compiler *c, ClassInfo *cls, int a, int vnode
   Buf lv; memset(&lv, 0, sizeof lv); emit_struct_member_value(c, cls, a, vnode, &lv);
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  emit_ctype_h(c, mt, mt_h, g_pre);
+  emit_repr_ctype(c, repr_rendered(c, mt, mt_h), g_pre);
   buf_printf(g_pre, " _t%d = %s;", t, lv.p ? lv.p : mt_h ? "NULL" : default_value_from_compiler(c, mt));
   if (mt == TY_POLY) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", t);
   else if (mt == TY_STR_RANGE) buf_printf(g_pre, " SP_GC_ROOT_SRANGE(_t%d);", t);
@@ -4995,7 +4995,7 @@ static TyKind array_new_next_slot(Compiler *c, const char *k, TyKind at, TyKind 
   if (sp_streq(k, "Ptr")) { et = TY_UNKNOWN; eh = 0; buf_printf(g_pre, "void *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tmp, tmp); }
   else if (et == TY_POLY) { eh = 0; buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();\n", tmp); }
   else if (nilable) { eh = 0; buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(et), tmp, oint_nil(et)); }
-  else { emit_ctype_h(c, et, eh, g_pre); buf_printf(g_pre, " _t%d = %s;\n", tmp, eh ? "NULL" : default_value_from_compiler(c, et)); }
+  else { emit_repr_ctype(c, repr_rendered(c, et, eh), g_pre); buf_printf(g_pre, " _t%d = %s;\n", tmp, eh ? "NULL" : default_value_from_compiler(c, et)); }
   if (ty_gc_rootable(c, et)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_h(c, et, eh, tmp, g_pre); buf_puts(g_pre, "\n"); }
   if (out_h) *out_h = eh;
   return et;

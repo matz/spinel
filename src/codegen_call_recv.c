@@ -2371,7 +2371,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
         buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et), bp, k, trecv, ti);
       }
       else if (bp) {
-        emit_indent(g_pre, g_indent + 1); emit_ctype_h(c, et, bt_h, g_pre);
+        emit_indent(g_pre, g_indent + 1); emit_repr_ctype(c, repr_rendered(c, et, bt_h), g_pre);
         if (sp_streq(k, "Str")) buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp, str_handle_face_open(bt_h), trecv, ti, str_handle_face_close(bt_h));
         else
         buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
@@ -3228,7 +3228,7 @@ else {
       for (int a = 0; a < argc; a++) {
         char un[32]; snprintf(un, sizeof un, "_u%d_%d", t, a);
         int eh = typed_elem_is_handle(rt);
-        buf_puts(b, " "); emit_ctype_h(c, typed_elem_held(rt), eh, b); buf_printf(b, " %s = ", un); emit_typed_elem_value(c, argv[a], rt, b);
+        buf_puts(b, " "); emit_repr_ctype(c, repr_rendered(c, typed_elem_held(rt), eh), b); buf_printf(b, " %s = ", un); emit_typed_elem_value(c, argv[a], rt, b);
         buf_puts(b, "; ");
         if (eh) buf_printf(b, "SP_GC_ROOT(%s);", un);
         else emit_gc_root_var(c, typed_elem_held(rt), un, b);
@@ -4489,7 +4489,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "SP_GC_ROOT(_t%d); ", t);
       const char *fsfx = nil_store_sfx(c, fk, argv[0]);   /* a nil fill value takes the _nilable store */
       if (fsfx[0] && fill_rt != TY_POLY_ARRAY) buf_printf(b, "%s _t%d = ", oint_ctype(ty_array_elem(fill_rt)), tv);
-      else { emit_ctype_h(c, typed_elem_held(fill_rt), typed_elem_is_handle(fill_rt), b); buf_printf(b, " _t%d = ", tv); }
+      else { emit_repr_ctype(c, repr_rendered(c, typed_elem_held(fill_rt), typed_elem_is_handle(fill_rt)), b); buf_printf(b, " _t%d = ", tv); }
       if (fill_rt == TY_POLY_ARRAY) emit_boxed(c, argv[0], b);
       else if (fsfx[0]) emit_elem_store_value(c, fk, argv[0], b);
       else { emit_typed_elem_value(c, argv[0], fill_rt, b); fsfx = typed_elem_store_sfx(fill_rt); }   /* held once: one object at each index */
@@ -6815,7 +6815,7 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, 
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", t);
   /* (one representation: a String value of either face is held as the handle) */
   int vt_h = (vt == TY_STRING);
-  buf_puts(b, "({ "); emit_ctype_h(c, vt, vt_h, b);
+  buf_puts(b, "({ "); emit_repr_ctype(c, repr_rendered(c, vt, vt_h), b);
   buf_printf(b, " %s = %s;\n", dest, vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt));
   /* rooted where an `ensure` the value leaves through runs before the
      caller takes it (emit_bv_root) */
@@ -11854,7 +11854,7 @@ static void emit_struct_to_h_pair(Compiler *c, int block, int body, int key, int
   free(pre.p);
   memset(&pre, 0, sizeof pre);
   int tk = ++g_tmp;
-  buf_puts(b, " "); emit_ctype_h(c, hr.key, hold_h, b);
+  buf_puts(b, " "); emit_repr_ctype(c, repr_rendered(c, hr.key, hold_h), b);
   buf_printf(b, " _t%d = %s; ", tk, kb.p ? kb.p : "0");
   free(kb.p);
   if (hold_h) emit_gc_root_tmp_h(c, TY_STRING, 1, tk, b);
@@ -11869,7 +11869,7 @@ static void emit_struct_to_h_pair(Compiler *c, int block, int body, int key, int
   if (pre.p) { buf_puts(b, " "); buf_puts(b, pre.p); }
   free(pre.p);
   int tv = ++g_tmp;
-  buf_puts(b, " "); emit_ctype_h(c, typed_elem_held(hr.as_ty), typed_elem_is_handle(hr.as_ty), b);
+  buf_puts(b, " "); emit_repr_ctype(c, repr_rendered(c, typed_elem_held(hr.as_ty), typed_elem_is_handle(hr.as_ty)), b);
   buf_printf(b, " _t%d = %s", tv, vb.p ? vb.p : typed_elem_is_handle(hr.as_ty) ? "(sp_String *)NULL" : "0");
   free(vb.p);
   buf_puts(b, "; "); emit_elem_entry(b, 1, hr.as_ty, hn, "set", "");

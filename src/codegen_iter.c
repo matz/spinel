@@ -2903,7 +2903,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
         buf_printf(b, "sp_int _t%d = 0; ", nx_tmp);
       else if (proc_slot_is_ptr(nx_bt)) {
         /* (a by-value object has no NULL: its slot starts zeroed) */
-        emit_ctype_h(c, nx_bt, nx_h, b);
+        emit_repr_ctype(c, repr_rendered(c, nx_bt, nx_h), b);
         buf_printf(b, " _t%d = %s; ", nx_tmp, comp_ty_value_obj(c, nx_bt) ? res_zero(c, nx_bt, 0) : "NULL");
         if (ty_is_array(nx_bt) || ty_is_hash(nx_bt)) {
           emit_gc_root_tmp(c, nx_bt, nx_tmp, b); buf_puts(b, " ");
@@ -4273,7 +4273,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   else if (ro) emit_oint_expr(c, recv, et, &rb);
   else if (et_nil) emit_boxed(c, recv, &rb); else emit_expr_face(c, recv, et, &rb);
   emit_indent(g_pre, g_indent);
-  if (ro) buf_puts(g_pre, oint_ctype(et)); else emit_ctype_h(c, et, et_h, g_pre);
+  if (ro) buf_puts(g_pre, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, et, et_h), g_pre);
   buf_printf(g_pre, " _t%d = %s;\n", tr, rb.p ? rb.p : ""); free(rb.p);
   if (needs_root(et)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_h(c, et, et_h, tr, g_pre); buf_puts(g_pre, "\n"); }
 
@@ -4300,7 +4300,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
        slot is its oint, the substrate stores that form (BvDest.oint) */
     tres_o = oint_kind(rett) && repr_opt_producer(c, id);
     emit_indent(g_pre, g_indent);
-    if (tres_o) buf_puts(g_pre, oint_ctype(rett)); else emit_ctype_h(c, rett, rett_h, g_pre);
+    if (tres_o) buf_puts(g_pre, oint_ctype(rett)); else emit_repr_ctype(c, repr_rendered(c, rett, rett_h), g_pre);
     buf_printf(g_pre, " _t%d = %s;\n", tres, tres_o ? oint_nil(rett) : default_value_from_compiler(c, rett));
     if (needs_root(rett)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_h(c, rett, rett_h, tres, g_pre); buf_puts(g_pre, "\n"); }
   }
@@ -4325,7 +4325,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
     din = g_indent + 1;
-    emit_indent(g_pre, din); emit_ctype_h(c, et, et_h, g_pre);
+    emit_indent(g_pre, din); emit_repr_ctype(c, repr_rendered(c, et, et_h), g_pre);
     if (ro) buf_printf(g_pre, " lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
     else buf_printf(g_pre, " lv_%s = _t%d;\n", p0, tr);
     if (!(cg_is_captured(p0)))
@@ -5181,7 +5181,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
       emit_indent(b, indent);
       /* a number slot holding its nil beside the value is the oint */
       if (oint_kind(g_ret_type) && g_ret_oint) buf_printf(b, "%s _retv%d = %s;\n", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
-      else { emit_ctype_h(c, g_ret_type, g_ret_handle, b); buf_printf(b, " _retv%d = %s;\n", eid, default_value_from_compiler(c, g_ret_type)); }
+      else { emit_repr_ctype(c, repr_rendered(c, g_ret_type, g_ret_handle), b); buf_printf(b, " _retv%d = %s;\n", eid, default_value_from_compiler(c, g_ret_type)); }
     }
     g_ensure_stack[g_ensure_depth++] = (EnsureCtx){ .lid = eid, .has_retval = has_retval, .exc_base = g_exc_frame_depth,
                                                     .retv_ty = g_ret_type, .retv_h = g_ret_handle, .rescue_base = g_rescue_save_depth,
@@ -5688,7 +5688,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     else if (et_h) emit_strbuf_handle_of(c, recv, &rb);
     else if (ro) emit_oint_expr(c, recv, et, &rb); else emit_expr(c, recv, &rb);
     emit_indent(b, indent);
-    if (ro) buf_puts(b, oint_ctype(et)); else emit_ctype_h(c, et, et_h, b);
+    if (ro) buf_puts(b, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, et, et_h), b);
     buf_printf(b, " _t%d = %s;\n", tr, rb.p ? rb.p : ""); free(rb.p);
     if (et_h) { emit_indent(b, indent); emit_gc_root_tmp_h(c, et, et_h, tr, b); buf_puts(b, "\n"); }
     /* An OBJECT-receiver tap whose param widened to poly (it escaped through
@@ -5717,7 +5717,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     if (tap_next) g_ie_next_var = NULL;
     if (use_shadow_t && !tap_escapes) {
       emit_indent(b, indent); buf_puts(b, tap_next ? "do {\n" : "{\n");
-      emit_indent(b, indent + 1); emit_ctype_h(c, et, et_h, b);
+      emit_indent(b, indent + 1); emit_repr_ctype(c, repr_rendered(c, et, et_h), b);
       if (ro) buf_printf(b, " lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
       else buf_printf(b, " lv_%s = _t%d;\n", p0, tr);
       emit_iteration_arm_body(c, block, et, b, indent + 1);
@@ -8314,7 +8314,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
           emit_indent(b, indent + 1);
           if (oint_kind(g_ret_type) && g_ret_oint) buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
           else {
-            emit_ctype_h(c, g_ret_type, g_ret_handle, b);
+            emit_repr_ctype(c, repr_rendered(c, g_ret_type, g_ret_handle), b);
             if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
               buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_ret_type)].c_name);
             else

@@ -11414,10 +11414,10 @@ int inlined_local_needs_volatile(Compiler *c, LocalVar *lv) {
 
 /* The C type of a local declared outside emit_scope_decls (an inlined
    method's, a proc body's own parameter), volatile when `vol`. */
-void emit_local_ctype_h(Compiler *c, TyKind ty, int handle, int vol, Buf *b) {
-  if (!vol) { emit_ctype_h(c, ty, handle, b); return; }
+void emit_local_repr_ctype(Compiler *c, Repr slot, int vol, Buf *b) {
+  if (!vol) { emit_repr_ctype(c, slot, b); return; }
   Buf ct; memset(&ct, 0, sizeof ct);
-  emit_ctype_h(c, ty, handle, &ct);
+  emit_repr_ctype(c, slot, &ct);
   const char *t = ct.p ? ct.p : "";
   size_t tl = strlen(t);
   while (tl > 0 && t[tl - 1] == ' ') tl--;
@@ -11427,15 +11427,15 @@ void emit_local_ctype_h(Compiler *c, TyKind ty, int handle, int vol, Buf *b) {
   free(ct.p);
 }
 void emit_local_ctype(Compiler *c, TyKind ty, int vol, Buf *b) {
-  emit_local_ctype_h(c, ty, 0, vol, b);
+  emit_local_repr_ctype(c, repr_rendered(c, ty, 0), vol, b);
 }
 
 /* emit_local_ctype for a local's own slot: an Integer or Float slot that
    holds its nil beside the value (slot_is_oint) is its oint type */
 static void emit_local_slot_ctype(Compiler *c, const LocalVar *lv, TyKind ty, int vol, Buf *b) {
   if (!lv || !slot_is_oint(lv)) {
-    int h = (lv && ty == lv->type) ? repr_of_slot(c, lv).handle : 0;
-    emit_local_ctype_h(c, ty, h, vol, b);
+    Repr slot = lv && ty == lv->type ? repr_of_slot(c, lv) : repr_rendered(c, ty, 0);
+    emit_local_repr_ctype(c, slot, vol, b);
     return;
   }
   if (vol) buf_puts(b, "volatile ");
@@ -16796,7 +16796,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         int mi_idx = comp_member_index(ci, ivn);
         buf_puts(b, "      ");
         if (slot_is_oint(p)) buf_puts(b, oint_ctype(pt));
-        else emit_ctype_h(c, pt, pt_h, b);
+        else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), b);
         buf_printf(b, " lv__ow%d_%d = ({ sp_bool _f = 0; sp_RbVal _pv = sp_poly_hash_probe(ov, sp_box_sym(sp_sym_intern(\"%s\")), &_f); _f ? ",
                    uid, j, pn);
         if (pt == TY_POLY) buf_puts(b, "_pv");

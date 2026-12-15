@@ -2850,7 +2850,7 @@ static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccesso
   int wr = !void_res && oint_kind(res) && repr_opt_producer(c, id);
   if (wr) buf_printf(b, "%s _t%d_r = %s; ", oint_ctype(res), tcid, oint_nil(res));
   else if (!void_res) {
-    emit_ctype_h(c, res, res_h, b);
+    emit_repr_ctype(c, repr_rendered(c, res, res_h), b);
     buf_printf(b, " _t%d_r = %s; ", tcid, res_h ? "NULL" : default_value_from_compiler(c, res));
   }
   for (int k = 0; k < a->n; k++) {
@@ -6887,7 +6887,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           char kv9[24]; snprintf(kv9, sizeof kv9, "_t%d", tk9);
           if (onil9) buf_printf(b, "%s _t%d = %s; switch (", oint_ctype(slot9), tr9, oint_nil(slot9));
           else {
-            emit_ctype_h(c, slot9, slot9_h, b);
+            emit_repr_ctype(c, repr_rendered(c, slot9, slot9_h), b);
             buf_printf(b, " _t%d = %s; switch (", tr9, slot9 == TY_POLY ? "sp_box_nil()" : slot9_h ? "NULL" : default_value_from_compiler(c, slot9));
           }
           emit_class_value_key(c, recv, kv9, b); buf_puts(b, ") {");
@@ -7090,7 +7090,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           char kv_r9[24]; snprintf(kv_r9, sizeof kv_r9, "_t%d", tk_r9);
           if (onil_r9) buf_printf(b, "%s _t%d = %s; switch (", oint_ctype(slot_r9), tr_r9, oint_nil(slot_r9));
           else {
-            emit_ctype_h(c, slot_r9, slot_r9_h, b);
+            emit_repr_ctype(c, repr_rendered(c, slot_r9, slot_r9_h), b);
             buf_printf(b, " _t%d = %s; switch (", tr_r9, slot_r9 == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, slot_r9));
           }
           emit_class_value_key(c, recv, kv_r9, b); buf_puts(b, ") {");
@@ -7648,7 +7648,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_puts(b, "({ ");
           if (unified == TY_POLY) buf_puts(b, "sp_RbVal");
           else if (oarms) buf_puts(b, oint_ctype(unified));
-          else emit_ctype_h(c, unified, unified_h, b);
+          else emit_repr_ctype(c, repr_rendered(c, unified, unified_h), b);
           buf_printf(b, " _t%d; switch (", rtmp);
           emit_obj_dispatch_key(c, cid, objptr.p ? objptr.p : "", b);
           buf_puts(b, ") {");

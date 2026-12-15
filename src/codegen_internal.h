@@ -2431,12 +2431,9 @@ int emit_native_super_splat_call(Compiler *c, int id, int cid, const char *name,
 int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, int kind,
                                int recv, int argc, const int *argv, Buf *b);
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
-void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b);
+void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
 static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, repr_storage_is_handle(t), b);
-}
-static inline void emit_repr_ctype(Compiler *c, Repr r, Buf *b) {
-  emit_ctype_h(c, r.as_ty, r.handle, b);
+  emit_repr_ctype(c, repr_rendered(c, t, repr_storage_is_handle(t)), b);
 }
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
@@ -4028,7 +4025,7 @@ void emit_cell_shadow_store(Compiler *c, Scope *encl, const char *name, Buf *b, 
 int scope_has_begin(Compiler *c, int si);
 /* the C type of a local declared outside emit_scope_decls, volatile when vol */
 void emit_local_ctype(Compiler *c, TyKind ty, int vol, Buf *b);
-void emit_local_ctype_h(Compiler *c, TyKind ty, int handle, int vol, Buf *b);
+void emit_local_repr_ctype(Compiler *c, Repr slot, int vol, Buf *b);
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b);
 void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends);
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b);

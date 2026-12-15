@@ -5109,19 +5109,19 @@ const char *class_ctype(Compiler *c, int cid) {
   snprintf(out, sizeof bufs[0], "sp_%s", ci->c_name ? ci->c_name : "");
   return out;
 }
-void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b) {
+static void emit_named_ctype(Compiler *c, TyKind t, const char *name, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
     /* value-type classes are stored inline (sp_X); others are heap pointers */
     buf_printf(b, "%s %s", class_ctype(c, cid), c->classes[cid].is_value_type ? "" : "*");
   }
-  else {
-    const char *n = c_type_name_h(t, handle);
-    buf_puts(b, n ? n : "void");
-  }
+  else buf_puts(b, name ? name : "void");
+}
+void emit_repr_ctype(Compiler *c, Repr slot, Buf *b) {
+  emit_named_ctype(c, slot.as_ty, c_type_name_h(slot.as_ty, slot.handle), b);
 }
 void emit_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, 0, b);
+  emit_named_ctype(c, t, c_type_name_h(t, 0), b);
 }
 /* The element stamp a pointer array is boxed with (#4486): the runtime's one
    cls_id for pointer arrays is type-erased, so the box carries what the

@@ -2816,7 +2816,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_puts(b, "((");
       if (bm_kinds) buf_puts(b, pass == 0 ? "sp_RbVal" : pass == 2 ? "void" : "sp_int");
       else if (oret) buf_puts(b, oint_ctype(tret));
-      else emit_ctype_h(c, tret, tm != NULL && tret == TY_STRING, b);
+      else emit_repr_ctype(c, repr_rendered(c, tret, tm != NULL && tret == TY_STRING), b);
       buf_puts(b, " (*)(");
       const char *sct = bm_self_ctype(c, tm, shift);
       if (arm == 0) buf_puts(b, sct);

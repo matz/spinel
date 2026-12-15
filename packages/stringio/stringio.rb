@@ -169,7 +169,8 @@ class StringIO
   # Without a length (or a nil one) each reads the rest, "" at the end, as
   # read does. Neither passes its buffer on to the other: that changed how
   # the buffer parameter is passed, and the caller's buffer stopped seeing
-  # the replace.
+  # the replace. With a length, a given buffer keeps its own encoding, as
+  # CRuby's does, where replace alone gives it the read bytes' BINARY.
   def readpartial(maxlen = nil, outbuf = nil)
     if maxlen.nil?
       s = read
@@ -181,12 +182,17 @@ class StringIO
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
     if s.nil?
-      outbuf.replace("") if outbuf
+      if outbuf
+        enc = outbuf.encoding
+        outbuf.replace("")
+        outbuf.force_encoding(enc)
+      end
       raise EOFError, "end of file reached"
     end
     return s unless outbuf
+    enc = outbuf.encoding
     outbuf.replace(s)
-    outbuf
+    outbuf.force_encoding(enc)
   end
   alias sysread readpartial
 
@@ -202,13 +208,18 @@ class StringIO
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
     if s.nil?
-      outbuf.replace("") if outbuf
+      if outbuf
+        enc = outbuf.encoding
+        outbuf.replace("")
+        outbuf.force_encoding(enc)
+      end
       raise EOFError, "end of file reached" if exception
       return nil
     end
     return s unless outbuf
+    enc = outbuf.encoding
     outbuf.replace(s)
-    outbuf
+    outbuf.force_encoding(enc)
   end
 
   # a read length: an Integer, or what #to_int makes one; not negative

@@ -244,20 +244,22 @@ deps: vendor/prism/include/prism/diagnostic.h vendor/rbs/include/rbs/parser.h
 # Where the two gems are fetched from. A rubygems.org mirror (one that serves
 # /gems/NAME-VERSION.gem) can stand in: make deps GEMS_URL=https://mirror.example
 GEMS_URL ?= https://rubygems.org
-# The same without a user:password@, for the messages.
-GEMS_URL_SHOWN = $(shell printf '%s\n' '$(GEMS_URL)' | sed 's|//[^/]*@|//|')
+# The same inside a recipe's single quotes, and for the messages, which do not
+# print a URL that may hold a user:password@.
+GEMS_URL_SH = $(subst ','\'',$(GEMS_URL))
+GEMS_URL_SHOWN = $(if $(findstring @,$(GEMS_URL)),GEMS_URL,$(GEMS_URL_SH))
 
 # Download the pre-built Prism gem from rubygems.org and extract its C
 # sources (the .gem ships the generated headers -- no rake/bundler needed).
 vendor/prism/include/prism/diagnostic.h:
 	@mkdir -p vendor/prism
-	@echo "Fetching prism v$(PRISM_VERSION) from $(GEMS_URL_SHOWN)..."
+	@echo 'Fetching prism v$(PRISM_VERSION) from $(GEMS_URL_SHOWN)...'
 	@tmpdir=$$(mktemp -d); \
-	 if curl -fsSL -o $$tmpdir/prism-$(PRISM_VERSION).gem '$(GEMS_URL)/gems/prism-$(PRISM_VERSION).gem' && \
+	 if curl -fsSL -o $$tmpdir/prism-$(PRISM_VERSION).gem '$(GEMS_URL_SH)/gems/prism-$(PRISM_VERSION).gem' && \
 	    tar -xf $$tmpdir/prism-$(PRISM_VERSION).gem -C $$tmpdir data.tar.gz && \
 	    tar -xzf $$tmpdir/data.tar.gz -C vendor/prism; then rm -rf $$tmpdir; \
 	 else rm -rf $$tmpdir; rm -f $@; \
-	   echo "Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/prism-$(PRISM_VERSION).gem."; \
+	   echo 'Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/prism-$(PRISM_VERSION).gem.'; \
 	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
 	   echo "  (include/ and src/ of prism v$(PRISM_VERSION)) in vendor/prism."; \
 	   exit 1; fi
@@ -266,13 +268,13 @@ vendor/prism/include/prism/diagnostic.h:
 # Same shape: download the rbs gem and extract its bundled C parser.
 vendor/rbs/include/rbs/parser.h:
 	@mkdir -p vendor/rbs
-	@echo "Fetching rbs v$(RBS_VERSION) from $(GEMS_URL_SHOWN)..."
+	@echo 'Fetching rbs v$(RBS_VERSION) from $(GEMS_URL_SHOWN)...'
 	@tmpdir=$$(mktemp -d); \
-	 if curl -fsSL -o $$tmpdir/rbs-$(RBS_VERSION).gem '$(GEMS_URL)/gems/rbs-$(RBS_VERSION).gem' && \
+	 if curl -fsSL -o $$tmpdir/rbs-$(RBS_VERSION).gem '$(GEMS_URL_SH)/gems/rbs-$(RBS_VERSION).gem' && \
 	    tar -xf $$tmpdir/rbs-$(RBS_VERSION).gem -C $$tmpdir data.tar.gz && \
 	    tar -xzf $$tmpdir/data.tar.gz -C vendor/rbs; then rm -rf $$tmpdir; \
 	 else rm -rf $$tmpdir; rm -f $@; \
-	   echo "Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/rbs-$(RBS_VERSION).gem."; \
+	   echo 'Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/rbs-$(RBS_VERSION).gem.'; \
 	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
 	   echo "  (include/ and src/ of rbs v$(RBS_VERSION)) in vendor/rbs."; \
 	   exit 1; fi

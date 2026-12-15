@@ -5495,8 +5495,9 @@ SP_COLD static const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
    nil)) raises it (the receiver staged, a Kernel private name spelled as
    one); it does not return, so the C compiler takes a nil test's raise as
    leaving and keeps nothing alive across it. */
+SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
-  sp_raise_nomethod(sp_nomethod_msg(m, sp_box_nil()));
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
   abort();
 }
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own

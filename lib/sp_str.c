@@ -393,6 +393,12 @@ void sp_nil_recv(const char*meth){SP_GC_ROOT_STR(meth);
   char*msg=sp_str_alloc_raw(cap);
   snprintf(msg,cap,"undefined method '%s' for nil",meth);
   SP_GC_ROOT_STR(msg);
+  /* (NoMethodError#receiver is nil and #args an empty list; the list is
+     made before the staging, which an allocation that raises would leave) */
+  sp_PolyArray *args=sp_PolyArray_new();
+  SP_GC_ROOT(args);
+  sp_exc_stage_recv(sp_box_nil());
+  sp_exc_stage_key(sp_box_poly_array(args));
   sp_raise_cls("NoMethodError",msg);
 }
 sp_int sp_str_length_m(const char*s){if(!s)sp_nil_recv("length");return sp_str_length(s);}

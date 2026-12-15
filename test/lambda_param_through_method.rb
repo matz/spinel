@@ -17,6 +17,7 @@ class Config
   attr_reader :reader
   attr_accessor :accessor
   attr_accessor :untyped #: untyped
+  attr_accessor :handler
 
   def initialize
     @reader = HANDLER
@@ -43,3 +44,5 @@ config.untyped.call(ArgumentError.new("bad"), "untyped")
 handler = config.reader
 handler.call(ArgumentError.new("bad"), "local")
 Server.new(config).report(RuntimeError.new("boom"), "server")
+config.handler = ->(s) { puts s.upcase }
+config.handler.call("writer")

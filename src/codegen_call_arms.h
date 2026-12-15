@@ -220,6 +220,10 @@ int emit_anc_dyn_mark_cls_expr(int cls, Buf *b);
    of a class's body (a bare statement), which tests only the names the call
    plan's cells decide */
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b);
+/* ...for a word on class cls, whatever self is where it stands (a word of a
+   class_eval block on cls in a method's body), with no cell writes: those
+   are the block's call's */
+int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
 /* Emit runtime presence check (raising NameError when absent) and version-cell
    write for a versioned method-body remove_method, undef_method, or `undef`.
    Returns 1 if handled, 0 otherwise. */
@@ -252,7 +256,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b);
    program's code */
 int dedit_on(Compiler *c);
 void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, int spliced, Buf *b);
-int emit_dedit_observer(Compiler *c, int id, Buf *b);
+int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *));
 /* ...a call from outside a visibility edit may close, which checks the log ahead of the call (0 where call id is
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int dedit_site_pending(Compiler *c, int id);
@@ -364,7 +368,7 @@ void emit_class_value_key(Compiler *c, int recv, const char *val, Buf *b);
    program's classes goes through one of the two */
 const char *class_value_key(Compiler *c, int recv, const char *val, char *out, size_t n);
 void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int self_t, const char *pre, const char *args, int given,
-                        const char *rtid, Buf *b);
+                        const char *rtid, const char *member_fills, Buf *b);
 void struct_nil_fill_stmts(Compiler *c, int ci, int given, const char *obj, Buf *out);
 void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, const int *atmp, Buf *pdpre, Buf *out);
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b);
@@ -531,8 +535,6 @@ const char *bind_owner_name(Compiler *c, int target);
 int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot);
 const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot);
 int bind_user_owner(Compiler *c, int target);   /* the class of the program an instance method of it binds objects of, or -1 */
-int held_methods_emitted(Compiler *c, const CplanHeldMethod *targets, int n);   /* the held methods with a C function */
-int scope_unemitted(Compiler *c, int mi);   /* method mi's C function is left out of the program (!scope_is_emitted) */
 int builtin_method_arity(const char *cls, const char *m, int *out);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_method_known(const char *cls, const char *m);

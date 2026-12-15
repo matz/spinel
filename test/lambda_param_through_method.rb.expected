@@ -1,0 +1,10 @@
+BAD
+app: bad
+33
+xx
+reader: bad
+accessor: bad
+untyped: bad
+local: bad
+server: boom
+WRITER

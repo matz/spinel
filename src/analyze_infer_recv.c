@@ -55,7 +55,13 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
     /* to_a / entries ignore their block: `arr.map.to_a { }` is the
        Enumerator's elements */
     { const char *cn = nt_str(nt, n, "name");
-      if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0; }
+      if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0;
+      /* an endless `cycle` is no chain emitter's: its map, select,
+         take_while and the rest ask the Enumerator, which they walk a step
+         at a time (desugar_enum_walk_calls, the streaming emitters).
+         Untyped, the call raised NoMethodError */
+      const char *in = nt_str(nt, id, "name");
+      if (in && sp_streq(in, "cycle") && nt_ref(nt, id, "arguments") < 0) return 0; }
     return 1;
   }
   return 0;
@@ -137,19 +143,22 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          methods answer the endpoint the caller wrote: `(-Float::INFINITY..5).max`
          is the Integer 5 (#3837). */
       if (argc == 0) {
-        int rnode = recv;
-        for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
-          int pb2 = nt_ref(nt, rnode, "body");
-          int pn2 = 0; const int *ps2 = pb2 >= 0 ? nt_arr(nt, pb2, "body", &pn2) : NULL;
-          rnode = (pn2 == 1 && ps2) ? ps2[0] : -1;
+        int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
+        int rnode = nt_paren_single(nt, recv);
+        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3,
+           when its end is an Integer literal the stored double holds exactly */
+        if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
+          int sl = local_sole_range_shape(c, rnode);
+          int se = sl >= 0 ? nt_ref(nt, sl, "right") : -1;
+          long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
+          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
         }
-        if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode) {
-          int side = (sp_streq(name, "begin") || sp_streq(name, "first") ||
-                      sp_streq(name, "min")) ? nt_ref(nt, rnode, "left") : nt_ref(nt, rnode, "right");
+        if (nt_kind(nt, rnode) == NK_RangeNode) {
+          int side = nt_ref(nt, rnode, at_end ? "right" : "left");
           if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
         }
+        *out = TY_FLOAT; return 1;
       }
-      if (argc == 0) { *out = TY_FLOAT; return 1; }
       /* min(n)/max(n) and first(n)/last(n) enumerate (and raise): their
          rows state the boxed answer; any other name or count, and a block
          form of min and max, has no row and answers boxed as well */
@@ -171,23 +180,17 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* (1..5.5): the end readers answer the Float the caller wrote; the integer
      representation truncated it (#3896). */
   if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (sp_streq(name, "end") || sp_streq(name, "last") || sp_streq(name, "max")) &&
-      range_lit_float_end(c, recv) >= 0)
+      is_range_end_value(name) && range_lit_float_end(c, recv) >= 0)
     { *out = TY_FLOAT; return 1; }
   if (rt == TY_RANGE && recv >= 0) {
-    int rnA = nt_paren_single(nt, recv);
-    /* a local holding only such a literal counts too (sole-assignment) */
-    if (rnA >= 0 && nt_type(nt, rnA) && nt_kind(nt, rnA) != NK_RangeNode) {
-      int slA = local_sole_range_node(c, rnA);
-      if (slA >= 0) rnA = slA;
-    }
+    int rnA = range_lit_node(c, recv);
     /* a beginless one's #count is Infinity too (#size raises, served below) */
-    if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
+    if (rnA >= 0 &&
         (nt_ref(nt, rnA, "left") < 0 || nt_kind(nt, nt_ref(nt, rnA, "left")) == NK_NilNode) &&
         sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") < 0)
       { *out = TY_FLOAT; return 1; }
-    if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
-        (nt_ref(nt, rnA, "right") < 0 ||
+    if (rnA >= 0 &&
+        (nt_ref(nt, rnA, "right") < 0 || nt_kind(nt, nt_ref(nt, rnA, "right")) == NK_NilNode ||
          infer_end_is_float_inf(c, nt_ref(nt, rnA, "right"))) &&
         nt_ref(nt, rnA, "left") >= 0) {
       if ((is_size_or_count(name)) && argc == 0 &&
@@ -2046,6 +2049,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (ncc == 0) { *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : TY_POLY; return 1; }
     }
     if (argc == 1 && is_casecmp_family(name)) { *out = TY_POLY; return 1; }
+    /* promote mode: a String's #to_i, #hex or #oct past sp_int is a Bignum,
+       as on a String receiver (infer_string_recv_call) */
+    if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
     static const AnPolyRule AN_POLY_UDR_RULES[] = {
       { "ancestors",        0, 0,          0, TY_POLY_ARRAY },
       { "included_modules", 0, 0,          0, TY_POLY_ARRAY },
@@ -2066,6 +2072,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     const AnPolyRule *ur = an_poly_rule_find(c, AN_POLY_UDR_RULES, name, argc, argv, has_blk);
     if (ur) { *out = ur->ret; return 1; }
   }
+  /* poly.gsub(pattern) / poly.gsub!(pattern) with no block: an Enumerator of
+     the matches, as the typed String receiver's (infer_string_recv_call) */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
+      !an_user_defines_or_reads(c, name))
+    { *out = TY_ENUMERATOR; return 1; }
   /* The String value-form mutators on a boxed receiver answer the mutated
      string (NULL for the no-change bang contract), like the typed path. */
   if (recv >= 0 && rt == TY_POLY && !an_user_defines_or_reads(c, name)) {

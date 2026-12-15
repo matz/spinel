@@ -1,0 +1,25 @@
+"h"
+true
+"h"
+"private method 'helper' called for an instance of A"
+42
+true
+true
+true
+"protected method 'secret' called for an instance of B"
+true
+true
+true
+true
+10
+true
+"m"
+true
+true
+6
+7
+true
+true
+2
+true
+3

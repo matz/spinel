@@ -1,0 +1,11 @@
+base got "str"
+base got [1, 2]
+base got "local"
+42
+a1 "s"
+a2 42
+base "a" :ed_insert
+reg a
+reg q
+replace zzz
+reg a

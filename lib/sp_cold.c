@@ -2171,6 +2171,11 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
     setproctitle("-%.*s", (int)(lim - 13), t);
   }
 #endif
+#ifdef __OpenBSD__
+  /* ps there reads the kernel's copy too, not this memory: setproctitle(3) shows "<program>: <title>", as it
+     does for CRuby, which passes the whole String to it (libc cuts a title at its own buffer) */
+  if (sp_title_len) setproctitle("%.*s", (int)h->len, t);
+#endif
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
 const char *sp_process_argv0(void) { return sp_env_str(sp_title_argv0); }
@@ -5407,6 +5412,7 @@ void sp_Enumerator_scan(void *p) {
   sp_Enumerator *e = (sp_Enumerator *)p;
   if (e->items) sp_gc_mark(e->items);
   if (e->fib) sp_gc_mark(e->fib);
+  if (e->re_home) sp_gc_mark(e->re_home);
   if (e->gen_cap) sp_gc_mark(e->gen_cap);
   if (e->peeked) sp_mark_rbval(e->peek_val);
   if (e->is_bsearch) sp_mark_rbval(e->bsearch_result);
@@ -5513,6 +5519,16 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   if (!e || !e->gen) return NULL;
   SP_GC_ROOT(e);
   sp_Fiber *f = sp_Fiber_new(e->gen);
+  /* its block reads and writes the `$~` of the frame it was made in, not a
+     fiber's own: the registers of the fiber the Enumerator was made in,
+     whichever fiber of that thread runs #next. Another thread's #next runs
+     it in the registers of the fiber that resumes it: that thread's slot
+     and the maker's would be one, which two workers switch at once. */
+  f->re_shared = 2;
+  if (e->re_home && e->re_thread == sp_thread_cur_id()) {
+    sp_gc_wb(f);
+    f->re_owner = e->re_home;
+  }
   if (e->gen_cap) {
     sp_gc_wb(f);
     f->user_data = e->gen_cap;
@@ -5710,7 +5726,7 @@ static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal feed,
     run->exhausted = items->len < run->arg;
   }
   if (!items || !items->len || (run->cons && run->exhausted)) {
-    *out = sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
+    *out = run->memo.tag != SP_TAG_NIL ? run->memo : sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
     return SP_ENUM_RUN_RETURN;
   }
   if (run->cons) {
@@ -5822,12 +5838,26 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
     size = sp_box_int(cons ? (z >= n ? z - n + 1 : 0) : z / n + (z % n != 0));
   }
   else if (e && e->is_aseq && e->size.tag == SP_TAG_FLT) size = e->size;
+  /* the windows of an endless Integer Range are endless too */
+  else if (e && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_RANGE && e->source.v.p &&
+           ((sp_Range *)e->source.v.p)->noend) size = sp_box_float(1.0 / 0.0);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, size);
   SP_GC_ROOT(r);
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
+  return r;
+}
+
+/* regroup_gen over the items of a receiver that is no Enumerator: a walk answers the receiver */
+sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool cons, sp_RbVal recv) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(recv);
+  sp_Enumerator *r = sp_Enumerator_regroup_gen(src, n, cons);
+  SP_GC_ROOT(r);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)r->gen_cap;
+  sp_gc_wb(capture);
+  capture->memo = recv;
   return r;
 }
 
@@ -5866,6 +5896,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size) {SP_GC_ROOT_RBVAL(size);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = NULL; e->cursor = 0; e->gen = gen; e->gen_cap = cap; e->fib = NULL; e->peeked = FALSE; e->size = size; e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = sp_box_nil(); e->meth = SPL("each");
+  e->re_home = sp_fiber_re_home();
+  e->re_thread = sp_thread_cur_id();
   return e;
 }
 /* Blockless Dir.foreach and Dir.each_child: each run reads its own entries,
@@ -5939,6 +5971,7 @@ static void sp_loop_gen(sp_Fiber *f) {
 sp_Enumerator *sp_loop_enum(void) {
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_loop_gen, NULL, sp_box_nil());
   e->meth = SPL("loop");
+  e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
 
@@ -6866,6 +6899,51 @@ void *sp_proc_bound_method(sp_Proc *p);
 void (*sp_sig_default_handler_fn)(int);
 /* the handler of a signal was given as a Method, which reads back as itself */
 static unsigned char sp_trap_method_given[SP_SIG_MAX];
+/* The default of SIGINT and SIGTERM in a program that starts threads: the
+   signal may reach any OS thread of the scheduler, so it is taken as a trap
+   is (sp_sig_c_handler records it, and main or the trap thread runs its
+   proc), by a proc of the runtime's that raises the Interrupt or the
+   SignalException, which lands in the main thread as a trap proc's raise
+   does. sp_sig_thr_dflt marks a signal whose proc is that one: it reads back
+   as "DEFAULT", and a "DEFAULT" command puts it back. */
+static void (*sp_sig_thr_raiser)(int);
+static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];
+static sp_int sp_sig_thr_int_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)cap; (void)argc; (void)args;
+  sp_sig_thr_raiser(SIGINT);
+  return 0;
+}
+static sp_int sp_sig_thr_term_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)cap; (void)argc; (void)args;
+  sp_sig_thr_raiser(SIGTERM);
+  return 0;
+}
+static void sp_sig_thr_arm(int no) {
+  sp_trap_proc[no] = sp_proc_of_cfn(no == SIGINT ? (void *)sp_sig_thr_int_fn : (void *)sp_sig_thr_term_fn);
+  sp_sig_thr_dflt[no] = 1;
+#ifdef SP_THREADS
+  sp_sig_trapped = 1;
+  if (sp_sched_threads_started()) sp_sig_thread_start();
+#endif
+  struct sigaction sa; memset(&sa, 0, sizeof sa);
+  sa.sa_handler = sp_sig_c_handler;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_RESTART;
+  sigaction(no, &sa, NULL);
+}
+void sp_sig_threads_default(void (*raiser)(int)) {
+  static const int sigs[] = { SIGINT, SIGTERM };
+  sp_sig_thr_raiser = raiser;
+  for (int i = 0; i < 2; i++) {
+    int no = sigs[i];
+    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
+    /* a signal the process started with ignored stays ignored, as CRuby's
+       does (sp_sig_install_defaults) */
+    struct sigaction o;
+    if (sigaction(no, NULL, &o) == 0 && o.sa_handler == SIG_IGN) continue;
+    sp_sig_thr_arm(no);
+  }
+}
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_RBVAL(handler);
   int no = sp_signal_resolve(sig);
   if (no == SIGKILL || no == SIGSTOP)
@@ -6880,12 +6958,14 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
      ignored (nohup, a job a shell runs in the background) reads "IGNORE",
      as CRuby's does: the runtime left it ignored (sp_sig_install_defaults) */
   const char *untouched = NULL;
+  int thr_dflt = no != 0 && pp && sp_sig_thr_dflt[no];
   if (no != 0 && !pp && !sp_trap_state[no]) {
     struct sigaction o;
     if (sigaction(no, NULL, &o) == 0 && o.sa_handler == SIG_IGN) untouched = (&("\xff" "IGNORE")[1]);
   }
   sp_RbVal prev = sp_trap_state[no] == sp_trap_exit_state ? sp_box_str_fresh(sp_trap_exit_state)
                 : sp_trap_state[no] == sp_trap_nil_state ? sp_box_nil()
+                : thr_dflt ? sp_box_str_fresh(dflt)
                 : pp && sp_trap_method_given[no] ? sp_box_obj(sp_proc_bound_method(pp), SP_BUILTIN_METHOD)
                 : pp ? sp_box_proc(pp)
                 : sp_trap_state[no] ? sp_box_str_fresh(sp_trap_state[no])
@@ -6898,6 +6978,7 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
   int exit_cmd = hs0 && strcmp(hs0, "EXIT") == 0 && no != 0;
   int method_given = handler.tag == SP_TAG_OBJ && handler.cls_id == SP_BUILTIN_METHOD && handler.v.p;
   sp_trap_method_given[no] = (unsigned char)method_given;
+  sp_sig_thr_dflt[no] = 0;
   if (method_given) handler = sp_box_proc(sp_proc_of_method(handler.v.p));
   else if (exit_cmd) handler = sp_box_proc(sp_proc_of_cfn((void *)sp_trap_exit_fn));
   if (handler.tag == SP_TAG_OBJ && handler.cls_id == SP_BUILTIN_PROC && handler.v.p) {
@@ -6936,7 +7017,8 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
     if (no != 0) {
       /* DEFAULT on SIGINT or SIGTERM puts back the handler that raises
          Interrupt or SignalException, as an untrapped signal has */
-      if (!ignore && !sysdef && (no == SIGINT || no == SIGTERM) && sp_sig_default_handler_fn) {
+      if (!ignore && !sysdef && (no == SIGINT || no == SIGTERM) && sp_sig_thr_raiser) sp_sig_thr_arm(no);
+      else if (!ignore && !sysdef && (no == SIGINT || no == SIGTERM) && sp_sig_default_handler_fn) {
         struct sigaction sa; memset(&sa, 0, sizeof sa);
         sa.sa_handler = sp_sig_default_handler_fn;
         sigemptyset(&sa.sa_mask);
@@ -7168,13 +7250,18 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
   {
     unsigned char m = ((const unsigned char *)s)[-1];
     if (m == 0xfe || m == 0xfd) {
-      sp_str_hash_word_store(((sp_str_hdr *)(s - 1)) - 1, 0);  /* invalidate cached key hash */
-      if (m == 0xfd) sp_str_fd_gen_bump(((sp_str_hdr *)(s - 1)) - 1);
-      (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_ASCII7;  /* and the 7-bit answer */
-      /* and the character count: an invalid byte changes it, and the
-         count is what tells valid UTF-8 (sp_str_check_valid) */
-      sp_str_lcache_drop(s);
+      sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
       ((char *)s)[i] = (char)(v & 0xff);
+      sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
+      /* clear the 7-bit answer and invalidate cached char count/validity
+         (an invalid byte changes both) */
+      if (m == 0xfd) {
+        sp_str_fd_publish_flags(h, 0);
+      } else {
+        sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
+        sp_str_fe_mut_bump();
+      }
+      sp_str_lcache_drop_only(s);
       return s;
     }
   }
@@ -7376,10 +7463,13 @@ sp_bool sp_range_cover_f(sp_Range *r, sp_float x){
 sp_Range sp_range_new_fend(sp_int f, sp_float e, sp_int x) {
   sp_Range r = sp_range_new(f, 0, 0);
   r.fend = e; r.fe = x ? 2 : 1;
+  if (e == HUGE_VAL) { r.last = SP_RANGE_NO_END; r.noend = 1; return r; }
   sp_float fl = floor(e);
   if (e != e) sp_raise_cls("ArgumentError", "bad value for range");   /* NaN compares with nothing */
-  if (fl >= 9.2e18) { r.last = INTPTR_MAX; return r; }  /* past sp_int: no end to walk to */
-  if (fl <= -9.2e18) { r.last = f - 1; return r; }
+  const sp_float lo_lim = (sp_float)INTPTR_MIN;          /* exact -2^(W-1) */
+  const sp_float hi_lim = -lo_lim;                       /* exact +2^(W-1) */
+  if (fl >= hi_lim) { r.last = INTPTR_MAX; return r; }   /* past sp_int: no end to walk to */
+  if (fl < lo_lim) { r.last = f; r.excl = 1; return r; }
   r.last = (sp_int)fl;
   if (x && fl == e) r.excl = 1;                         /* 1...3.0 stops before 3 */
   return r;
@@ -7403,7 +7493,11 @@ const char *sp_range_inspect(sp_Range r) {
   return sp_range_str(r);
 }
 const char *sp_range_str(sp_Range r) {
-  if (r.fe) return sp_sprintf("%lld%s%s", (long long)r.first, r.fe == 2 ? "..." : "..", sp_float_to_s(r.fend));
+  if (r.fe) {
+    const char *dots = r.fe == 2 ? "..." : "..";
+    return r.nobeg ? sp_sprintf("%s%s", dots, sp_float_to_s(r.fend))
+                   : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
+  }
   const char *dots = r.excl ? "..." : "..";
   if (r.nobeg && r.noend) return dots;
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);
@@ -8665,15 +8759,6 @@ sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double sec
   sp_Time *n = sp_time_add_f(t, secs);
   return sp_time_cmp(n, t) == 0 ? NULL : n;
 }
-sp_PolyArray *sp_trange_step_ary(const sp_TimeRange *r, double secs) {
-  SP_GC_ROOT(r);
-  sp_trange_step_check(r);
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  if (!r->last) sp_raise_cls("NotImplementedError", "Range#step without a block over an endless Range of Times");
-  sp_Time *t = r->first; SP_GC_ROOT(t);
-  while (sp_trange_step_on(r, t, secs)) { sp_PolyArray_push(a, sp_box_time(t)); t = sp_trange_step_next(r, t, secs); }
-  return a;
-}
 /* Range#min without iterating: the begin, nil for an empty Range */
 sp_RbVal sp_trange_min_v(const sp_TimeRange *r) {
   if (!r->first) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
@@ -9770,15 +9855,9 @@ static inline int sp_bytes_non_ascii(const char *p, size_t n) {
   return 0;
 }
 
-static inline uint64_t sp_bytes_fnv1a(const char *m, size_t mlen, int m_bin, int *saw_high) {
-  uint64_t hk = 14695981039346656037ULL;
-  int hi = 0;
-  for (size_t i = 0; i < mlen; i++) {
-    unsigned char c = (unsigned char)m[i];
-    hi |= (c >= 0x80);
-    hk ^= c;
-    hk *= 1099511628211ULL;
-  }
+static inline uint64_t sp_bytes_str_hash(const char *m, size_t mlen, int m_bin, int *saw_high) {
+  int hi;
+  uint64_t hk = sp_str_hash_n(m, mlen, &hi);
   if (hi && m_bin) hk ^= 0x9e3779b97f4a7c15ULL;
   if (!hk) hk = 1;
   *saw_high = hi;
@@ -9790,7 +9869,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
   sp_strelem res = h->default_v;
   if (h->len > 0 && h->keys) {
     int hi = 0;
-    uint64_t hk = sp_bytes_fnv1a(m, mlen, m_bin, &hi);
+    uint64_t hk = sp_bytes_str_hash(m, mlen, m_bin, &hi);
     sp_int idx = (sp_int)(hk & (uint64_t)h->mask);
     while (h->keys[idx]) {
       const char *sk = h->keys[idx];
@@ -10113,6 +10192,9 @@ SP_NORETURN void sp_raise_float_cmp(sp_float with) {
    words it by the conversion the slot makes: 0 rb_num2long's, 1
    rb_convert_type's (and NUM2SIZET's), 2 NUM2OFFT's, an IO offset (rb_num2long's wording where off_t is a long, rb_num2ll's
    where it is wider: a 32-bit build, macOS). */
+SP_NORETURN void sp_raise_nil_bitop(const char *op) {
+  sp_raise_cls("TypeError", sp_sprintf("nil receiver of %s where the answer is used as an Integer (nil %s x is true or false)", op, op));
+}
 SP_NORETURN void sp_raise_nil_to_int(int of_wording) {
   sp_raise_cls("TypeError", of_wording == 2 ? (sizeof(off_t) == sizeof(long) ? "no implicit conversion from nil to integer"
                                                                               : "no implicit conversion from nil")

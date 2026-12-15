@@ -27,10 +27,11 @@ rescue Errno::EPERM => e
   p [e.class, e.message]
 end
 
-# the title ps shows; FreeBSD's ps adds " (comm)" to a changed title
+# the title ps shows; the ps of FreeBSD and OpenBSD adds " (comm)" to a changed title,
+# and OpenBSD's setproctitle(3) puts "comm: " before it; -ww keeps a long title whole
 def ps_title
-  comm = File.basename(`ps -o comm= -p #{$$}`.strip)
-  `ps -o command= -p #{$$}`.strip.delete_suffix(" (#{comm})")
+  comm = File.basename(`ps -ww -o comm= -p #{$$}`.strip)
+  `ps -ww -o command= -p #{$$}`.strip.delete_suffix(" (#{comm})").delete_prefix("#{comm}: ")
 end
 title = "spinel-title-#{$$} one two"
 p Process.setproctitle(title) == title

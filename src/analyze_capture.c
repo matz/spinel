@@ -198,6 +198,8 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
+    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
+    if (rt == TY_PROC) return 1;
   }
   return 0;
 }
@@ -1044,6 +1046,14 @@ int an_block_in_collector_arm(Compiler *c, int id) {
          nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
 }
 
+/* Does Ruby throw away every value the literal block of call id answers:
+   its call drops them (cplan_block_value_ignored: each, times, a method
+   whose yields drop them) and the block does not also run as the proc a
+   collector's Enumerator reads (an_block_in_collector_arm)? */
+int an_block_value_dropped(Compiler *c, int id) {
+  return id >= 0 && cplan_block_value_ignored(c, id) && !an_block_in_collector_arm(c, id);
+}
+
 /* The block of a call whose target hands the block on to a poly receiver, or
    to a method that keeps it. The target is yield-inlined, so the block is
    spliced into its body -- and lands on the dispatch or the keeper's call
@@ -1204,10 +1214,8 @@ int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
-  for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != mi) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ReturnNode) continue;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (id >= c->node_cap || c->nscope[id] != mi) continue;
     if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */

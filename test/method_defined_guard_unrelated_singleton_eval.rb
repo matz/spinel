@@ -23,7 +23,8 @@ class Widget
   end
 end
 
-# The mutator's own subclass: its guard is still left to the run.
+# The mutator's own subclass: its guard is decided at compile time too,
+# because Proto.param is never called before the guard.
 class Gadget < Proto
   unless method_defined?(:size)
     def size = "static size"

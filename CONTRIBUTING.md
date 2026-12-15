@@ -35,6 +35,29 @@ of N CPUs and set `MAKEFLAGS=-jN` beside `taskset`: the job count comes from
 MAKEFLAGS=-j12 taskset -c 0-11 make gate   # N = 12 jobs, on CPUs 0-11 only
 ```
 
+On a shared machine, GNU Make can also adjust to the system load. For
+example, put this in the gitignored `local.mk` to run up to six jobs and
+hold off starting another while the load average is at least six and
+a job is already running. This works on macOS without `taskset`.
+
+```make
+ifeq ($(MAKELEVEL),0)
+ifneq ($(filter gate gate-full gate-nightly,$(MAKECMDGOALS)),)
+GATE_JOBS ?= 6
+MAKEFLAGS += -j$(GATE_JOBS) -l$(GATE_JOBS)
+export SPINEL_LOCAL_GATE := yes
+endif
+endif
+ifeq ($(SPINEL_LOCAL_GATE),yes)
+override NPROC := 1
+endif
+```
+
+Use `make gate GATE_JOBS=3` to lower both limits for one run. The exported
+flag lets the recursive makes limit each helper's own worker pool to one.
+Otherwise, several helpers can each start a full set of workers outside
+Make's jobserver. This can lengthen the gate, especially the ruby/spec leg.
+
 **If `make gate` fails on our side, we fix it where the fix is mechanical** (a
 recorded list such as `test/collect/refusals.expected`, a test whose output
 depends on an order the implementation chooses) and say what we changed in the

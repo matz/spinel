@@ -1,0 +1,11 @@
+exc obj: ArgumentError
+exc obj bad: ArgumentError
+to_str f: BigDecimal: 0.125e2
+to_str t: BigDecimal: 0.125e2
+to_str: BigDecimal: 0.125e2
+to_str prec: BigDecimal: 0.125e2
+obj f: NilClass: nil
+obj t: TypeError
+mode flag obj: ArgumentError
+nil: TypeError
+true f: NilClass: nil

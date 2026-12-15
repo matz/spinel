@@ -645,6 +645,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     through libffi with the C types that the declaration names.
   - `ffi_const`, `ffi_buffer`, `ffi_read_<width>`, `ffi_read_ptr` and
     `ffi_write_*` follow `docs/FFI.md` of spinel.
+  - A `:binstr` return is a binary String of `sp_ffi_bin_len` bytes, as
+    in spinel.
 - **Values.** The argument and return conversions follow the type table
   of `docs/FFI.md`. A `:ptr` is an `SP_BUILTIN_FOREIGN_PTR` box, which the
   collector does not follow, and NULL is nil. An `:int_array` or a
@@ -692,9 +694,30 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   functions of `Fiddle::Importer#extern` in a table of its own and answers
   `__ffi_attached?`; a missed call on a module that extends the importer
   asks it.
-- **Limits.** `ffi_source` does nothing: Fluxpinel cannot compile the
-  fragment, so a function that only the fragment defines is not found at
-  its first call. `ffi_struct`, a variadic function and an `IO::Buffer`
+- **ffi_source.** spinel compiles a fragment into the C of the program.
+  Fluxpinel keeps each fragment, in the order the module bodies run. The
+  first call of a function that `dlsym` does not find compiles the
+  fragments that wait into a shared object, and opens it with
+  `RTLD_GLOBAL` (`fx_ffi_sources_build`):
+  - The compiler and its flags are `cc` and `cflags` of the kit, with
+    the flags of each `ffi_cflags`, `-fPIC -shared` and the
+    `global-dynamic` TLS model.
+  - The file starts with the headers of the C library that adapters use,
+    `sp_types.h` and `sp_ffi_bin_len`, the variable of the binary. It
+    does not include `spinel_rt.h`: the constructors of that header would
+    set the hooks of the runtime again, to the copies in the object. A
+    fragment that needs a type of the runtime does not compile.
+  - The object goes in a cache: `FLUXPINEL_CACHE`, else
+    `fluxpinel/ffi_source` under `XDG_CACHE_HOME` or `~/.cache`. Its name
+    is a hash of the compiler, the flags, the revision of spinel and the
+    text, so a later run opens it with no compile. A cache directory that
+    another user owns, or that the group or others can write, is refused.
+  - A fragment that runs after a compile goes in the next object, and
+    does not see a static function of an earlier one.
+  - With no kit, with no compiler, or when the fragment does not compile,
+    the call raises `NotImplementedError`, and the message tells why (the
+    log of the compiler, for a fragment that does not compile).
+- **Limits.** `ffi_struct`, a variadic function and an `IO::Buffer`
   argument are gaps. `FFI=0` builds Fluxpinel with no libffi, and then
   every FFI declaration and every native binding is a gap.
 
@@ -719,8 +742,8 @@ work that each call does again on each run:
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.
-- **Lookup.** `fx_find_method` builds the list of the ancestors
-  (`fx_ancestors`) and searches each method table. The record of a call
+- **Lookup.** `fx_find_method` goes over the entries of the ancestors
+  and searches each method table. The record of a call
   node keeps the last answer for an object of the program (measure 3).
   One global cache keeps the answer for each (class, Symbol), a miss
   included. A change of a method table or of the ancestors increments one

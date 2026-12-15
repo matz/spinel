@@ -650,6 +650,21 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
   case SOCK_OP_GETSOCKOPT: {
     int is_set = sa->op == SOCK_OP_SETSOCKOPT;
     if (argc != (is_set ? 3 : 2)) return 0;
+    TyKind level = repr_as_ty(c, argv[0]), opt = repr_as_ty(c, argv[1]);
+    if (level == TY_POLY || opt == TY_POLY || ty_is_object(level) || ty_is_object(opt)) {
+      int file = ++g_tmp, arg[3], lv = ++g_tmp, key = ++g_tmp;
+      buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", file, r, file);
+      Buf *saved_pre = g_pre;
+      g_pre = b;
+      for (int i = 0; i < argc; i++)
+        arg[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      g_pre = saved_pre;
+      buf_printf(b, "SP_IO_OPEN(_t%d); sp_int _t%d = sp_sock_level_arg(_t%d); ", file, lv, arg[0]);
+      buf_printf(b, "sp_int _t%d = sp_sock_optname_arg(_t%d, _t%d); ", key, lv, arg[1]);
+      if (!is_set) buf_printf(b, "sp_sock_getsockopt(_t%d, _t%d, _t%d); })", file, lv, key);
+      else buf_printf(b, "sp_sock_setsockopt(_t%d, _t%d, _t%d, sp_sock_optval(_t%d)); })", file, lv, key, arg[2]);
+      return 1;
+    }
     int tl = ++g_tmp, tf = ++g_tmp;
     buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tf, r, tf, tl);
     emit_sockopt_level(c, argv[0], b);
@@ -1185,7 +1200,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
     TyKind at0 = putc ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
     if (putc && boxed[0] && r.kind == RK_BOXED) buf_puts(b, held0);
     else if (putc && boxed[0]) emit_unbox_text(c, r.as_ty, held0, b);
-    else if (putc && r.kind == RK_BOXED) emit_boxed_text_h(c, at0, at0 == TY_STRING, held0, b);
+    else if (putc && r.kind == RK_BOXED) emit_boxed_repr(c, repr_rendered(c, at0, at0 == TY_STRING), held0, b);
     else if (putc && at0 == TY_STRING && call_handle_read_as_bytes(c, id))
       buf_printf(b, "sp_strbuf_read(%s)", held0);
     else if (putc) buf_puts(b, held0);
@@ -2195,13 +2210,13 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         Repr aktr = repr_of(c, argv[k]);
         TyKind akt = aktr.as_ty;
         abin[k] = (akt == TY_STRING);
-        if (is_puts && (ty_is_array(akt) || akt == TY_POLY_ARRAY || aktr.kind == RK_BOXED ||
-                        nt_kind(nt, argv[k]) == NK_ArrayNode)) {
-          aarr[k] = 1;
+        if (nt_kind(nt, argv[k]) == NK_SplatNode) {
+          aarr[k] = 2;
           emit_boxed(c, argv[k], &abs[k]);
         }
-        else if (!is_puts && nt_kind(nt, argv[k]) == NK_SplatNode) {
-          aarr[k] = 2;
+        else if (is_puts && (ty_is_array(akt) || akt == TY_POLY_ARRAY || aktr.kind == RK_BOXED ||
+                        nt_kind(nt, argv[k]) == NK_ArrayNode)) {
+          aarr[k] = 1;
           emit_boxed(c, argv[k], &abs[k]);
         }
         else if (is_puts && ty_is_object(akt) && class_puts_to_ary(c, id, argv[k], ty_object_class(akt))) {
@@ -2215,9 +2230,17 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       if (argc > 0 || is_puts || g_uses_ors) {
         emit_indent(g_pre, g_indent);
         buf_puts(g_pre, "({ ");
+        /* puts with only splats writes the bare newline when they are all empty */
+        int all_splat = is_puts && argc > 0, tsn = 0;
+        for (int k = 0; k < argc; k++) if (aarr[k] != 2) all_splat = 0;
+        if (all_splat) buf_printf(g_pre, "sp_int _t%d = 0; ", tsn = ++g_tmp);
         for (int k = 0; k < argc; k++) {
           const char *at = abs[k].p ? abs[k].p : "\"\"";
-          if (is_puts && aarr[k])
+          if (is_puts && aarr[k] == 2) {
+            if (all_splat) buf_printf(g_pre, "_t%d += ", tsn);
+            buf_printf(g_pre, "sp_File_splat_puts(%s, %s); ", r, at);
+          }
+          else if (is_puts && aarr[k])
             buf_printf(g_pre, "sp_File_puts_val(%s, %s); ", r, at);
           else if (is_puts) {
             if (abin[k]) buf_printf(g_pre, "sp_File_puts_bin(%s, %s); ", r, at);
@@ -2232,6 +2255,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           free(abs[k].p);
         }
         if (is_puts && argc == 0) buf_printf(g_pre, "sp_File_write(%s, \"\\n\"); ", r);
+        if (all_splat) buf_printf(g_pre, "if (!_t%d) sp_File_write(%s, \"\\n\"); ", tsn, r);
         if (!is_puts && g_uses_ors) buf_printf(g_pre, "sp_File_print_ors(%s); ", r);
         buf_puts(g_pre, "});\n");
       }

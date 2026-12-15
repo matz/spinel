@@ -144,7 +144,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   int tn[7] = { 0, 0, 0, 0, 0, 0, 0 };
   Buf hb; memset(&hb, 0, sizeof hb);
   int held = strstr(tmpl, "$h") &&
-             hold_recv_open(c, x->recv, 0, c_type_name(x->rt), "SP_GC_ROOT", b, &hb);
+             hold_recv_open(c, x->recv, x->rt, b, &hb);
   for (int k = 0; k < 7; k++) {
     char pat[3] = { '$', tnames[k], 0 };
     if (strstr(tmpl, pat)) tn[k] = ++g_tmp;
@@ -216,7 +216,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       p++;
     }
     else if (p[0] == '$' && p[1] == 'g') {
-      emit_recv_rooted(c, x->recv, tn[0], "SP_GC_ROOT", b);
+      emit_recv_rooted(c, x->recv, tn[0], x->rt, b);
       p++;
     }
     else if (p[0] == '$' && p[1] == 'C') {
@@ -559,6 +559,27 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_FIBER_TRANSFER] = emit_op_fiber_transfer,
   [BOPE_FIBER_RAISE] = emit_op_fiber_raise,
   [BOPE_RATIONAL_ROUND] = emit_op_rational_round,
+  [BOPE_INT_ROUND] = emit_op_int_round,
+  [BOPE_INT_CHR] = emit_op_int_chr,
+  [BOPE_INT_AREF] = emit_op_int_aref,
+  [BOPE_INT_DIVMOD] = emit_op_int_divmod,
+  [BOPE_INT_DIV] = emit_op_int_div,
+  [BOPE_INT_GCD_LCM] = emit_op_int_gcd_lcm,
+  [BOPE_INT_MODULO] = emit_op_int_modulo,
+  [BOPE_INT_REMAINDER] = emit_op_int_remainder,
+  [BOPE_INT_GCDLCM] = emit_op_int_gcdlcm,
+  [BOPE_INT_CLAMP] = emit_op_int_clamp,
+  [BOPE_INT_DIGITS] = emit_op_int_digits,
+  [BOPE_INT_BITS] = emit_op_int_bits,
+  [BOPE_INT_CEILDIV] = emit_op_int_ceildiv,
+  [BOPE_INT_POW] = emit_op_int_pow,
+  [BOPE_INT_COERCE] = emit_op_int_coerce,
+  [BOPE_INT_EQL] = emit_op_int_eql,
+  [BOPE_FLOAT_TO_I] = emit_op_float_to_i,
+  [BOPE_FLOAT_CLAMP] = emit_op_float_clamp,
+  [BOPE_FLOAT_FDIV] = emit_op_float_fdiv,
+  [BOPE_FLOAT_EQL] = emit_op_float_eql,
+  [BOPE_FLOAT_EQQ] = emit_op_float_eqq,
   [BOPE_POLY_CASE_OPTIONS] = emit_op_poly_case_options,
   [BOPE_STR_SET_N] = emit_op_str_set_n,
   [BOPE_STR_AFFIX_ANY] = emit_op_str_affix_any,
@@ -817,7 +838,7 @@ int emit_builtin_op_arm_boxed(Compiler *c, int id, int recv, TyKind rt, const ch
   BopCtx x = { id, recv, argc, rt, name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, 0, &ab)) { free(ab.p); return 0; }
   if (res == TY_POLY) buf_puts(b, ab.p ? ab.p : "sp_box_nil()");
-  else emit_boxed_text_h(c, res, bop_returns_handle(op), ab.p ? ab.p : "", b);
+  else emit_boxed_repr(c, repr_rendered(c, res, bop_returns_handle(op)), ab.p ? ab.p : "", b);
   free(ab.p);
   return 1;
 }

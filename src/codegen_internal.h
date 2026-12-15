@@ -154,8 +154,8 @@ typedef struct { int sv, from; RenCopy k; int arm; } RenPark;
 RenPark ren_park(int from);
 void ren_unpark(RenPark *p);
 const char *strbuf_local_name(Compiler *c, int recv);
-int attr_assign_slot(Compiler *c, int id, int *cid, int *iv);
-int attr_orw_slot(Compiler *c, int id, int *cid, int *iv);
+int attr_assign_slot(Compiler *c, int id, HolderRef *out);
+int attr_orw_slot(Compiler *c, int id, HolderRef *out);
 const int *codegen_node_parents(Compiler *c, int node);
 int user_assign_handle(Compiler *c, int id);
 const NativeMethod *native_assign_keeps(Compiler *c, int id);
@@ -220,7 +220,6 @@ void emit_native_string_handle(Compiler *c, int id, Buf *b);
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
-#define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
@@ -481,6 +480,7 @@ typedef struct {
   const char   *proc_brk_home;
   const char   *proc_return_home;
   int           proc_toplevel_return;
+  int           proc_as_lambda;   /* the body declares _sp_as_lambda: a define_method may run it as a lambda */
   int           proc_lost_yield_scope;
   int           current_scope_is_lowered;
   const char   *lowered_blk_name;
@@ -507,8 +507,6 @@ typedef struct {
   const char   *retry_label;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
-  const char   *iow_recv_ref;
-  const char   *iow_key_ref;
   const char   *orw_store_guard;
   int           raise_cz;
   const unsigned char *poly_new_only;
@@ -521,14 +519,10 @@ typedef struct {
   int           yblk_celled;
   int           stmt_cur;
   int           stmt_prev;
-  int           writer_arms_attr_only;
-  int           writer_arms_empty_lit;
-  const unsigned char *poly_user_arm_skip;
   int           open_defaults;
   int           ivar_nil_guarded_id;
   int           hash_cap_inner;
   int           value_discarded;
-  const char   *arm_member_fills;
   const char   *native_into;
   CgCtorBlock   ctor_block;
 } CgFnState;
@@ -538,7 +532,6 @@ typedef struct {
   int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
-  int ivg_box_node;
   int sn_skip;
   int one_elem_raw;
 } CgCallArmState;
@@ -679,6 +672,7 @@ static inline void cg_ie_leave(CgIeGuard s) {
 #define g_proc_brk_home                    (g_cg.fn.proc_brk_home)
 #define g_proc_return_home                 (g_cg.fn.proc_return_home)
 #define g_proc_toplevel_return             (g_cg.fn.proc_toplevel_return)
+#define g_proc_as_lambda                   (g_cg.fn.proc_as_lambda)
 #define g_proc_lost_yield_scope            (g_cg.fn.proc_lost_yield_scope)
 #define g_current_scope_is_lowered         (g_cg.fn.current_scope_is_lowered)
 #define g_lowered_blk_name                 (g_cg.fn.lowered_blk_name)
@@ -709,8 +703,6 @@ static inline void cg_ie_leave(CgIeGuard s) {
 #define g_retry_label                      (g_cg.fn.retry_label)
 #define g_hoist_len_var                    (g_cg.fn.hoist_len_var)
 #define g_hoist_len_recv                   (g_cg.fn.hoist_len_recv)
-#define g_iow_recv_ref                     (g_cg.fn.iow_recv_ref)
-#define g_iow_key_ref                      (g_cg.fn.iow_key_ref)
 
 /* hide the renames from base up and put them back (codegen_util.c) */
 typedef struct { int base, top; RenCopy k; } RenHide;
@@ -1435,6 +1427,7 @@ const char *rename_local(const char *nm);
 
 
 void emit_expr(Compiler *c, int id, Buf *b);
+void emit_expr_oint(Compiler *c, int id, Buf *b);
 void emit_expr_for_effect(Compiler *c, int node, Buf *b);
 /* Can evaluating `node` run none of the program's own code (codegen_call.c)?
    It may allocate, but writes no variable and calls no method of the
@@ -1468,18 +1461,15 @@ int store_fits(Compiler *c, TyKind from, TyKind to);
 void store_check(Compiler *c, int node, TyKind slot, const char *what, Buf *b);
 /* How emit_coerce may convert (CO_HOLD, CO_CONVERT in repr.h): see codegen_util.c. */
 void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b);
-void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b);
+void emit_coerce_into(Compiler *c, int node, Repr dest, int how, const char *what, Buf *b);
 static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, lv ? lv->type : TY_UNKNOWN, repr_slot_is_handle(c, lv), how, what, b);
-}
-static inline void emit_coerce_storage(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, slot, slot == TY_STRING, how, what, b);
+  emit_coerce_into(c, node, repr_of_slot(c, lv), how, what, b);
 }
 void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b);
-void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b);
+void emit_expr_into(Compiler *c, int node, Repr dest, Buf *b);
 void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
                       const char *text, const char *what, Buf *b);
-void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how,
+void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how,
                         const char *text, const char *what, Buf *b);
 
 /* ---- forward decls ---- */
@@ -1574,6 +1564,14 @@ typedef enum { DISPLAY_TO_S, DISPLAY_INSPECT, DISPLAY_INTERP_PART } DisplayUse;
 /* A held interpolation part returns one when the emitted value is a
    String handle. Generated record text and immediate displays yield bytes. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b);
+/* The arms of the display (to_s) of the boxed value in C variable v, rooted,
+   at interpolation part site: for each class whose to_s the plan answers
+   there by another method than the run-time display calls
+   (cplan_boxed_implied_arms), `if (v is one) _tR = its display String; else `.
+   R, the temp the arms write (an sp_String * the caller declares), or 0
+   where there is no arm; the caller ends the chain with the run-time
+   display. */
+int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b);
 /* Does the display, to_s or inspect, at operand node site of an object held
    as class cid switch on the object's own class (the call plan's display
    arms, cplan_display_arms, where the object carries its class id)? */
@@ -1623,47 +1621,46 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    (masgn_el_fresh_array), which an arm whose parameter or field is the
    general Array takes lifted to one; such an arm sets the boxed temp
    _t<back_tv> (-1 for none) to what it stored. */
-#define g_writer_arms_attr_only (g_cg.fn.writer_arms_attr_only)
-/* While set (the node plus one), the value is that empty `[]` / `{}` or
-   bare Array.new / Hash.new (an_bare_empty_container): each attr arm whose
-   field is a typed container builds it at the field's kind, stores it, and
-   sets the boxed src temp _t<src_tv> to it, so the value is the container
-   that arm stored */
-#define g_writer_arms_empty_lit (g_cg.fn.writer_arms_empty_lit)
 /* Does class k's writer `base=` resolve to an attr writer, the field write
-   emit_boxed_writer_arms gives it an arm for (codegen_stmt.c)? */
+   emit_boxed_writer_arms_h gives it an arm for (codegen_stmt.c)? */
 int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
 /* Does a dispatch over the classes of the writer `name` (a computed send's
    `x=` with one value) give the classes with an attr writer `base=` their
-   field-write arms (emit_boxed_writer_arms)? base is written to wbase. The
+   field-write arms (emit_boxed_writer_arms_h)? base is written to wbase. The
    switch's user arms (and the plan's) leave out the classes where
    boxed_writer_attr_wins. ret is the call's result type, val_ty the
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap);
-/* The classes (by id, 1 = skip) emit_poly_user_arms_n emits no user arm
-   for while set: another arm of the same switch takes them. */
-#define g_poly_user_arm_skip (g_cg.fn.poly_user_arm_skip)
+/* empty_lit >= 0 names an empty `[]` / `{}` or bare Array.new / Hash.new
+   (an_bare_empty_container): each attr arm whose field is a typed container
+   builds it at the field's kind, stores it, and sets _t<src_tv> to it. */
 void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
                               const char *objp, const char *src, TyKind at, int at_h, int vnode,
-                              int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b);
-void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
-                            const char *objp, const char *src, TyKind at, int vnode,
-                            int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b);
+                              int box_tv, int src_tv, int native_answer, int fresh, int back_tv,
+                              int attr_only, int empty_lit, Buf *b);
 /* is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
 /* `s[k] op= v`, `s[k] ||= v` or `s[k] &&= v` on a String receiver as an
    expression (its value the stored or kept slot), 0 for any other */
 int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
-void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
+/* Hoisted receiver/key temps and value-capture destination for an
+   IndexOperatorWriteNode in value position. */
+typedef struct {
+  char recv_buf[32], key_buf[32];
+  const char *recv_ref, *key_ref;
+  const char *val_dst;
+  int val_taken;
+} IowState;
+void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
-void emit_recv_rooted(Compiler *c, int recv, int t, const char *rootm, Buf *b);
+void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
 void emit_rat_arith_operand(Compiler *c, int node, Buf *b);   /* codegen_call.c: a Rational arithmetic operand, nil the TypeError of coerce */
@@ -1703,7 +1700,8 @@ void ran_first_unbind(int n);
 /* Bind node v to its value temp _t<t>, with th its handle's temp or -1
    (codegen_fold.c) */
 void ran_first_bind(int v, int t, int th);
-void ran_first_bind_o(int v, int t, int th, int to);
+/* Return the binding slot so the binder can record its root. */
+int ran_first_bind_o(int v, int t, int th, int to);
 void ran_first_bind_read(int v, int th);
 int ran_first_read_handle(int node);
 /* The temp the nil arm's head (emit_nil_target_head) ran operand `node`
@@ -1714,10 +1712,6 @@ int head_held_temp(Compiler *c, int node);
    itself, unconverted: the arm reads it in place of a hold of its own. -1
    otherwise. */
 int head_held_read(Compiler *c, int node, const char *text);
-/* The temp the operand-order rewrite ran argument `node` into and rooted
-   (arg_ran_first), when `text` (the argument as an arm rendered it) is that
-   temp; -1 otherwise. */
-int ran_first_read(Compiler *c, int node, const char *text);
 /* Is operand `node` one the head ran, boxed by a wrap of the head's temp
    (an immediate, or a pointer that temp roots, repr_box_form)? A hold of
    that box needs no root of its own. */
@@ -1839,9 +1833,10 @@ TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
 void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
+void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_text_unsettled(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
+void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
    of kind t, one its holder keeps as the general Array (box_lift_arr: a
    box, a Struct member's `super` argument, a general Array slot)? */
@@ -1856,8 +1851,9 @@ int emit_boxed_text_form(Compiler *c, TyKind t);
 /* emit_boxed_text, but a whole Integer or Float array element read boxes
    through its oint (_oget), so a nil element boxes as nil */
 void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b);
-int hold_recv_open(Compiler *c, int recv, int boxed, const char *ctype, const char *rootm,
-                   Buf *b, Buf *rb);
+/* The selected receiver type determines both storage and rooting.
+   TY_POLY requests a boxed receiver. Close with "; })" when this opens. */
+int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
 void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
@@ -1882,32 +1878,25 @@ int node_may_be_null_nil(Compiler *c, int node);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_unbox_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
+void emit_unbox_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
 /* emit_unbox_text, but a nil-tagged poly lands on the slot's own nil (an int?
    or float? oint's nil flag) instead of the zero payload under the tag
    (#3412). */
 void emit_unbox_nilable_text(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_unbox_nilable_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
+void emit_unbox_nilable_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
 /* `recv.attr ||= v` / `&&=` where the reader or the writer is a real `def`:
    emits the reader/writer pair as an expression, or answers 0 to leave the
    caller's direct-ivar shapes alone. See codegen_expr.c. */
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
-void emit_slot_orw_value(Compiler *c, TyKind t, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b);
-void emit_slot_orw_value_h(Compiler *c, TyKind t, int handle, const char *ref, int v, int is_or,
-                           const char *mark, Buf *b);
-/* the same for an Integer / Float slot that holds its nil: `niltest` (its
-   nil's C test, NULL = never nil), and a field's class / ivar / prefix so
-   the store keeps the nil bit (codegen_expr.c) */
-void emit_slot_orw_value_o(Compiler *c, TyKind t, const char *ref, int v, int is_or,
-                           const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
-void emit_slot_orw_value_oh(Compiler *c, TyKind t, int handle, const char *ref, int v, int is_or,
-                            const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
+/* niltest is the optional slot's nil flag or the field's nil bit.
+   A field also carries its class, index and prefix for the bit update. */
+void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
+                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
 /* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
    `mark` as emit_slot_orw_value's */
-void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, int is_or,
+void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
                          const char *mark, Buf *b);
-void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t,
+void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
@@ -1926,6 +1915,7 @@ int proc_post_count(Compiler *c, int create);
 int proc_opt_count(Compiler *c, int create);
 int proc_has_rest(Compiler *c, int create);
 void emit_hash_pairs_expr(Compiler *c, int recv, TyKind rt, const char *hn, Buf *b);
+void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn, const char *lim, Buf *b);
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
@@ -1954,6 +1944,11 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
 void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame);
+void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+/* a deferred frame emit_inline_bind_params pushes once the arguments have run (-3 for none) */
+extern int g_bind_frame_blk;
+int subtree_performs_match(Compiler *c, int id);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);
@@ -2189,6 +2184,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
+int scope_dmp_gread(Compiler *c, int mi);
+void emit_dmp_proc(Compiler *c, int g, Buf *b);
 /* A call of a method whose frames a warn(uplevel:) counts (upl_site,
    mark_warn_uplevel): 1 when it records its site, written by emit_upl_call
    as a declaration whose scope's end drops it, around the call; a call it refuses
@@ -2321,8 +2318,13 @@ static inline const char *isa_match_key(Compiler *c, int arg, char *buf, size_t 
    (codegen_call_exception.c), or NULL for no constant */
 const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz);
 const char *c_type_name(TyKind t);
-static inline const char *c_type_name_h(TyKind t, int handle) {
-  return t == TY_STRING && handle ? "sp_String *" : c_type_name(t);
+/* Typed Hash keys, raw expression results and byte-oriented runtime
+   entry points borrow the bytes of a String. Storage uses the trait. */
+static inline const char *c_bytes_type_name(TyKind t) {
+  return t == TY_STRING ? "const char *" : c_type_name(t);
+}
+static inline const char *c_repr_type_name(Repr slot) {
+  return slot.handle ? c_type_name(slot.as_ty) : c_bytes_type_name(slot.as_ty);
 }
 /* A constant whose slot has a presence flag, cst_NAME__set (LocalVar.const_early):
    every assignment sets it (emit_const_flag_set) and the reads that see
@@ -2394,6 +2396,8 @@ int cvar_removed_somewhere(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 #define g_ivar_nil_guarded_id (g_cg.fn.ivar_nil_guarded_id)
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
+/* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
+int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
 /* the same for any receiver the call guards: an ivar as above, or a param or
    local that can hold nil (codegen_call.c) */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
@@ -2423,13 +2427,8 @@ int emit_native_super_splat_call(Compiler *c, int id, int cid, const char *name,
 int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, int kind,
                                int recv, int argc, const int *argv, Buf *b);
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
-void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b);
-static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, t == TY_STRING, b);
-}
-static inline void emit_repr_ctype(Compiler *c, Repr r, Buf *b) {
-  emit_ctype_h(c, r.as_ty, r.handle, b);
-}
+void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
+void emit_storage_ctype(Compiler *c, TyKind t, Buf *b);
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
 /* "Int" / "Str" / "Float" for the sp_<K>Array_* runtime family. */
@@ -2471,6 +2470,7 @@ void emit_poly_sum_seed(Compiler *c, int recv, int seed, Buf *b);
 void emit_c_escaped_n(Buf *b, const char *s, size_t len);
 int emit_str_eq_lit_tmp(Compiler *c, int t, int lit, Buf *b);
 void emit_c_escaped(Buf *b, const char *s);
+int emit_late_mixin_limit(Compiler *c, int id, Buf *b);
 /* s as the text of a C string literal, escaped as emit_c_escaped escapes it:
    s itself when it needs no escape (see codegen_util.c) */
 const char *c_lit_text(const char *s);
@@ -2484,7 +2484,9 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
 /* A frozen literal from its C-escaped bytes: a reference to the one file-scope
    object for that content, whose definition fzl_emit_defs writes. */
 void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
+uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 int fzl_text_id(const char *t);
+void emit_str_append_text(Buf *b, const char *sref, const char *t);
 const char *fzl_id_name(int id);
 void fzl_emit_defs(const char *t, Buf *out);
 /* Emit a Ruby string literal. len is the true byte count (may exceed strlen
@@ -2551,6 +2553,9 @@ const char *mc_ring_setf(Compiler *c, const char *fmt, ...) __attribute__((forma
    (codegen.c) */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
+int comp_deconstruct_callable(Compiler *c, int mi);
+int comp_deconstruct_keys_callable(Compiler *c, int mi);
+void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
 /* A method scope is shadowed (and must not be emitted) when a later
@@ -2567,7 +2572,6 @@ int read_unbound_in_stmt(Compiler *c, int node);
 int read_unbound_by_call(Compiler *c, int node, int call);   /* ...and by the call's own arguments and block */
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
 int  proc_form_live(Compiler *c, int s);
-int  scope_is_emitted(Compiler *c, int s);   /* does the method pass emit scope s (codegen.c) */
 int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
 /* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
    of String, Array or Hash of the program defines the operator, which the
@@ -2645,8 +2649,17 @@ int lazy_alias_write_suppressible(Compiler *c, int write);  /* lazy-alias write 
 int lazy_alias_src_hoist(Compiler *c, int write);           /* ...the source it evaluates once, or -1 */
 int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m, int argc, const int *argv, Buf *b);
+/* Target slot shape for emit_block_value_into: ty == TY_UNKNOWN defaults to
+   the block tail's type; handle / oint select the String-handle or
+   sp_oint / sp_ofloat representation when want_poly is 0. */
+typedef struct {
+  TyKind ty;
+  int handle;
+  int oint;
+} BvDest;
+#define BV_DEST_DEFAULT ((BvDest){ .ty = TY_UNKNOWN })
 void emit_block_value_into(Compiler *c, int block, const char *dest,
-                           int want_poly, int indent);
+                           int want_poly, BvDest bv, int indent);
 int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out);
 int iter_step_needs_frame(Compiler *c, int block);
 int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *sep);
@@ -2927,6 +2940,7 @@ TyKind reduce_empty_seed_kind(Compiler *c, int id);   /* analyze_infer_recv.c: a
 int an_user_defines_method(Compiler *c, const char *name);
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
+int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
 int an_complex_operand_object(Compiler *c, TyKind t);      /* a Kernel#Complex operand that is a program object (analyze_infer.c) */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
@@ -2970,7 +2984,6 @@ int an_bare_empty_container(Compiler *c, int b);
 TyKind ffi_spec_to_ty(const char *spec);
 TyKind ffi_ret_to_ty(const char *spec);
 int ffi_int64_boxes(const char *spec);
-int local_sole_range_node(Compiler *c, int recv);
 int range_float_begin(Compiler *c, int recv);
 void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt, const char *src, Buf *b);
 int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int kwh, Buf *b);
@@ -3208,6 +3221,10 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
 int view_depth(void);
+/* view_depth() less the call-nil-tested marks (view_push_call_nil_tested) on
+   calls other than id: such a mark is read for its own call alone
+   (view_call_nil_tested), so it changes nothing asked of id */
+int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
 int view_mark(void);
@@ -3396,6 +3413,17 @@ int view_str_shadow(const Compiler *c, int id);
 /* An operand the nil arm's head already evaluated into a temp ahead of the call. */
 int view_push_head_held(Compiler *c, int id);
 int view_head_held(const Compiler *c, int id);
+/* A rooted slot offered by a producer for one operand. Nested emissions
+   can only offer a result to their own prelude and value buffers. */
+typedef struct {
+  Buf *pre, *value;
+  size_t pre_end, value_end;
+  int tmp;
+} OperandResult;
+int view_capture_result(OperandResult *result, Buf *pre, Buf *value);
+int view_finish_result(Compiler *c, int tok);
+OperandResult *view_operand_result(const Buf *value);
+void emit_rooted_pre_result(Buf *b, int tmp);
 /* A call receiver whose nil its nil arm has already tested (1: tested,
    2: cold out-of-range test, 3: own-guard pending, 4: own-guard written). */
 int view_push_nil_tested(Compiler *c, int id, int mode);
@@ -3425,8 +3453,30 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_resume(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_transfer(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
-/* Complex and Rational row emitters (codegen_call_numeric.c) */
+/* Numeric row emitters (codegen_call_numeric.c) */
+int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b);
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_chr(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_divmod(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_div(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcd_lcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcdlcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_to_i(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_fdiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eqq(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
 /* The test of the cells an arm of a version entry runs under (the two tests
    cplan_method_arms gives it, `&&`-joined), a C truth value */
@@ -3559,6 +3609,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b);
    backtrace): label the raising builtin method's, or NULL for the frame the
    code at id runs in; 0 where none is kept (codegen_call_exception.c) */
 int emit_raise_site(Compiler *c, int id, const char *label, Buf *b);
+int emit_source_site(Compiler *c, int id, const char *label, Buf *b);
 void emit_key_not_found_open(Compiler *c, int id, Buf *b);   /* Hash#fetch's KeyError, with its frame */
 void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b);   /* Integer#/, #%, #div, #modulo, #divmod (sp_idiv / sp_imod), with their frame */
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b);
@@ -3651,6 +3702,7 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);
+void emit_class_ivar_by_name(Compiler *c, int tv, const char *syv, char op, const char *bst, Buf *b);
 /* the body of an attr reader's (w 0) or writer's thunk of class ci for ivar
    ("@x"), after a signature line naming self and argv (codegen.c) */
 void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks);
@@ -3740,8 +3792,6 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const struct CplanToAry 
 /* The boxed answer of to_ary method mi, of class defc's, called on the
    program object the sp_RbVal v holds (sp_obj_to_ary's arm): into b. */
 void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b);
-void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
-void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 int scope_has_return(Compiler *c, int scope_idx);
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr);
 int emit_inline_call(Compiler *c, int id, Buf *b, int indent);
@@ -3751,7 +3801,7 @@ int is_block_call(Compiler *c, int id);
 int yield_hands_no_value(Compiler *c, int node);
 int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
-void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty, int want_h);
+void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty, int want_h, int want_oint);
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty);
 typedef struct BiRen {
   int cs_nren, bi_nren, cnt, parked, ie_exec;
@@ -3809,7 +3859,6 @@ void emit_arm_cond(Compiler *c, int pred, int is_unless, Buf *b);
 void emit_ladder_arm_head(Compiler *c, int pred, int is_unless, Buf *b, int indent);
 int emit_pm_cond(Compiler *c, int pat, int t, TyKind pt, Buf *b);
 void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr);
-void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b);
 void emit_case_expr(Compiler *c, int id, Buf *b);
 void emit_control_loop(Compiler *c, int id, Buf *b, int indent, const char *result);
 void emit_return(Compiler *c, int id, Buf *b, int indent);
@@ -3848,6 +3897,7 @@ void emit_gc_root_tmp_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b);
    longer number? (codegen_call.c) */
 int text_uses_tmp(const char *txt, int n);
 int ty_gc_holds_refs(Compiler *c, TyKind t);
+int emit_operand_root(Compiler *c, TyKind type, int handle, int tmp, Buf *b);
 void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b);
 void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b);
 /* root a block-value temp where its block body has an `ensure` (codegen_fold.c) */
@@ -3935,9 +3985,8 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b);
 /* TCPSocket.new(host, port, connect_timeout: t); 0 without the keyword */
 int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b);
 int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
-int emit_unresolved_coerced_h(Compiler *c, int node, TyKind target, int handle, Buf *b);
+int emit_unresolved_into(Compiler *c, int node, Repr dest, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
-int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int handle, const char *txt, Buf *b);
 int call_answers_no_value(Compiler *c, int node);
 int untyped_cond_node(Compiler *c, int node);   /* an if / unless / `||` / `&&` of no type, held boxed */
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
@@ -3950,17 +3999,18 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b);
    sp_Class struct) is voided and replaced by `zero` ("0" / "0.0"), so the
    raise survives but the struct never reaches an int/float slot. */
 void emit_scalar_operand(Compiler *c, int node, const char *zero, Buf *b);
+void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
+                          const int *argv, int argc, Buf *b);
+/* Each argument form selects its conversion, storage and root together. */
+typedef enum { ROOT_ARG_BOXED, ROOT_ARG_PATH, ROOT_ARG_STRING } RootArgForm;
+int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
+                         RootArgForm form, int *tmps, Buf *b);
 /* Emit `node` with `emit` into `val`, and the setup statements the emission
    spills into g_pre into `pre` instead. A statement expression that binds a
    receiver to a temp and only then evaluates an argument places `pre` right
    before the argument's value: left in g_pre, the setup (an array literal's
    pushes) runs ahead of the whole expression, and so ahead of the receiver
    Ruby evaluates first. */
-void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
-                          const int *argv, int argc, Buf *b);
-int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
-                         const char *ctype, const char *root,
-                         void (*emit)(Compiler *, int, Buf *), int *tmps, Buf *b);
 void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *), Buf *pre, Buf *val);
 /* The run-time test that boxed value _t<tv>, the receiver recv of a call of
    name, is of a class whose own lookup answers name ahead of Object (the
@@ -3975,7 +4025,7 @@ void emit_cell_shadow_store(Compiler *c, Scope *encl, const char *name, Buf *b, 
 int scope_has_begin(Compiler *c, int si);
 /* the C type of a local declared outside emit_scope_decls, volatile when vol */
 void emit_local_ctype(Compiler *c, TyKind ty, int vol, Buf *b);
-void emit_local_ctype_h(Compiler *c, TyKind ty, int handle, int vol, Buf *b);
+void emit_local_repr_ctype(Compiler *c, Repr slot, int vol, Buf *b);
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b);
 void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends);
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b);
@@ -4030,10 +4080,7 @@ void emit_super(Compiler *c, int id, Buf *b);
 /* IndexOperatorWriteNode in value position: evaluate the receiver and key
    once into prelude temps so the write and the read-back that follows share
    them (#3417). Returns 0 when nothing was hoisted. */
-int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent);
-void emit_index_opw_unhoist(void);
-void emit_index_opw_value_into(const char *tmp);
-int emit_index_opw_value_taken(void);
+int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent, IowState *iow);
 
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer
@@ -4080,7 +4127,6 @@ int ivar_read_slot_is_oint(Compiler *c, int node);
 void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
 #define g_value_discarded (g_cg.fn.value_discarded)
-/* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
 /* can a `next` (kind VJ_NEXT) or a `break` (VJ_BREAK) that leaves this
    block body hand the slot a nil: a bare one, one of nil, a value that can be
    nil (codegen_call.c) */
@@ -4090,7 +4136,6 @@ int block_jump_may_be_nil(Compiler *c, int body, unsigned kind);
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 typedef struct { int node; const char *type; } CgNsubCast;
 extern CgNsubCast g_nsub_cast;
-#define g_arm_member_fills (g_cg.fn.arm_member_fills)
 void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *argv, Buf *b);
 void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b); /* the handle form of a keeps binding a super reaches (#9258) */
 #define g_native_into (g_cg.fn.native_into)
@@ -4103,9 +4148,9 @@ void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
                           const char *left, const char *right, Buf *b);
 /* the head of a Range walk that stops at the ends of sp_int (see codegen_util.c) */
 void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const char *first,
-                          const char *step, const char *last);
+                          const char *step, const char *last, const char *nonempty);
 int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,
-                            const char *step, const char *last, const char *label);
+                            const char *step, const char *last, const char *label, const char *nonempty);
 /* ...and of one that counts its passes, which a block loop takes in runs */
 void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char *from, const char *first,
                               const char *step, char *val, size_t vn);
@@ -4124,16 +4169,6 @@ static inline void oint_lift_close(Compiler *c, int id, Buf *b) { if (repr_opt_p
 void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b);
 void emit_float_operand_in(Compiler *c, int node, const char *lcls, Buf *b);
 void emit_float_pair_in_order(Compiler *c, const char *r, int r_oint, const char *name, int arg, const char *lcls, int tx, int tn, Buf *b);
-/* set by emit_oint_expr for the one node it is about to emit: emit_expr
-   consumes it (leaves the oint producer bare) before any child is emitted */
-typedef struct {
-  int want;
-  int yield_want;
-  int bv_dest_oint;
-  TyKind bv_dest_ty;
-  int bv_dest_handle;
-} CgOintState;
-extern CgOintState g_oint;
 /* an element read whose oint is unwrapped at once emits the checked plain
    read (codegen_util.c emit_scalar_operand_op, emit_expr's sp_oint_arg) */
 /* a boxed field whose writes may store nil starts with the unset mark
@@ -4161,7 +4196,7 @@ void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b);
    type and dead value */
 int cond_res_oint(Compiler *c, int id, TyKind res);
 void emit_res_ctype(Compiler *c, TyKind res, int res_o, Buf *b);
-void emit_res_ctype_h(Compiler *c, TyKind res, int res_h, int res_o, Buf *b);
+void emit_result_ctype(Compiler *c, Repr slot, Buf *b);
 const char *res_zero(Compiler *c, TyKind res, int res_o);
 /* a store's right-hand side into an ivar with a nil bit, the bit kept in
    step (codegen_util.c): from node v, or from an sp_oint text */
@@ -4176,6 +4211,7 @@ __attribute__((noreturn)) void refuse_nil_store(Compiler *c, int node, TyKind t,
 int node_may_be_nil(Compiler *c, int node);
 int call_names_only_void_methods(Compiler *c, int node);   /* codegen_stmt.c */
 int call_misses_self_method(Compiler *c, int id);   /* codegen_call.c: a self-call NoMethodError raises */
+int call_misses_enum_each(Compiler *c, int id);     /* codegen_call.c: a self-call in an Enumerable class with no each */
 /* Self of program class cid, held as selfptr, boxed: a user exception as
    the sp_Exception it is, another object with the class its header carries
    (codegen_fold.c) */

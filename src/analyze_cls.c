@@ -47,6 +47,7 @@
 #include "builtin_names.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
+#include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
 #include "value_pos.h"
@@ -60,7 +61,7 @@
 #define CF_SUPER_CHAIN 64   /* the classes a super's chain holds where it is narrowed to them (cf_super_chain) */
 #define CF_WHY_CAP (-1)
 
-typedef struct { int cls; const char *name; int el; } CFEntry;
+typedef struct { int cls; unsigned hash; const char *name; int el; } CFEntry;
 typedef struct {
   const char *name;
   int *mi; int n;
@@ -1084,7 +1085,10 @@ static int cf_lv_in(CF *f, int si, const char *nm) {
   return f->lv_el[si][idx];
 }
 
-static unsigned cf_ent_hash(int cls, const char *name) { return sp_strhash(name) * 31u + (unsigned)(cls + 1000); }
+static unsigned cf_ent_hash(int cls, const char *name) {
+  unsigned h = sp_strhash(name) * 0x9E3779B1u ^ ((unsigned)cls * 0x85EBCA6Bu);
+  return h ^ (h >> 16);
+}
 /* the element of the (key, name) slot: an ivar by class family, a class's
    own ivar (key -(k+2)), the main object's (-1), a class variable (-2), a
    global (-3), a constant (-4) */
@@ -1093,31 +1097,38 @@ static int cf_entry(CF *f, int cls, const char *name) {
   if (f->ent_n * 2 >= f->ent_cap) {
     int ncap = f->ent_cap ? f->ent_cap * 2 : 256;
     CFEntry *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
+    unsigned nmask = (unsigned)(ncap - 1);
     for (int k = 0; k < f->ent_cap; k++) {
       if (!f->ent[k].name) continue;
-      unsigned j = cf_ent_hash(f->ent[k].cls, f->ent[k].name) & (unsigned)(ncap - 1);
-      while (nv[j].name) j = (j + 1) & (unsigned)(ncap - 1);
+      unsigned j = f->ent[k].hash & nmask;
+      while (nv[j].name) j = (j + 1) & nmask;
       nv[j] = f->ent[k];
     }
     free(f->ent); f->ent = nv; f->ent_cap = ncap;
   }
-  unsigned j = cf_ent_hash(cls, name) & (unsigned)(f->ent_cap - 1);
+  unsigned h = cf_ent_hash(cls, name);
+  unsigned mask = (unsigned)(f->ent_cap - 1);
+  unsigned j = h & mask;
   while (f->ent[j].name) {
-    if (f->ent[j].cls == cls && sp_streq(f->ent[j].name, name)) return f->ent[j].el;
-    j = (j + 1) & (unsigned)(f->ent_cap - 1);
+    if (f->ent[j].hash == h && f->ent[j].cls == cls &&
+        (f->ent[j].name == name || sp_streq(f->ent[j].name, name))) return f->ent[j].el;
+    j = (j + 1) & mask;
   }
   char *own = sp_xstrdup(name);
-  f->ent[j].cls = cls; f->ent[j].name = own; f->ent[j].el = cf_new_el(f);
+  f->ent[j].cls = cls; f->ent[j].hash = h; f->ent[j].name = own; f->ent[j].el = cf_new_el(f);
   f->ent_n++;
   return f->ent[j].el;
 }
 /* is there a (key, name) slot already? */
 static int cf_entry_has(CF *f, int cls, const char *name) {
   if (!name || !f->ent_cap) return 0;
-  unsigned j = cf_ent_hash(cls, name) & (unsigned)(f->ent_cap - 1);
+  unsigned h = cf_ent_hash(cls, name);
+  unsigned mask = (unsigned)(f->ent_cap - 1);
+  unsigned j = h & mask;
   while (f->ent[j].name) {
-    if (f->ent[j].cls == cls && sp_streq(f->ent[j].name, name)) return 1;
-    j = (j + 1) & (unsigned)(f->ent_cap - 1);
+    if (f->ent[j].hash == h && f->ent[j].cls == cls &&
+        (f->ent[j].name == name || sp_streq(f->ent[j].name, name))) return 1;
+    j = (j + 1) & mask;
   }
   return 0;
 }
@@ -1618,6 +1629,8 @@ static int cf_protocol_name(const char *nm) {
   for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+
+int an_protocol_method_name(const char *nm) { return cf_protocol_name(nm); }
 
 /* the statements' value: the last one, -1 for none */
 static int cf_tail(CF *f, int st) {
@@ -4594,7 +4607,8 @@ static void cf_scal_build(CF *f) {
     { "__enumw_inject1", "reduce" }, { "__enumw_each_slice", "each_slice" }, { "__enumw_each_cons", "each_cons" },
     { "__enumw_each_entry", "each_entry" }, { "__enumw_with_index", "with_index" },
     { "__enumw_str_chars_with_index", "with_index" }, { "__enumw_str_bytes_with_index", "with_index" },
-    { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" } };
+    { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" },
+    { "__enumw_sum0", "sum" }, { "__enumw_sum1", "sum" } };
   for (size_t i = 0; CF_CLOSED(f) && i < sizeof enumw / sizeof enumw[0]; i++) {
     int mi = comp_method_index(c, enumw[i][0]);
     if (mi <= 0 || !cf_prelude_scope(f, mi)) continue;
@@ -4885,6 +4899,30 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
     int set = cf_name_in(nm, methods) ? cf_proc_set(f) : cf_bv_set(f);
     cf_add_set(f, v, set);
     cf_add_set(f, f->obj_cont[cf_el_obj(f, v)], cf_bv_set(f));
+    /* what a call of the Method answers is the Method's too, as a Proc's
+       body's value is the Proc's: `[1, 2].map(&K.method(:make))` holds
+       what make answers. By the name it spells, the methods of that name
+       and the ivar an attr_reader of it reads; a name it does not spell,
+       and `new`, `allocate` or a name the walk cannot follow, answer
+       anything. A bind or an unbind keeps what its receiver holds. */
+    static const char *const captures[] = { "method", "public_method", "singleton_method", "instance_method", NULL };
+    if (cf_name_in(nm, captures)) {
+      NodeKind ak = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+      const char *sym = ak == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+      if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
+      else {
+        CFByName *sb = cf_byname(f, sym);
+        for (int side = 0; side < 2; side++)
+          for (int i = 0; i < (side ? sb->ncm : sb->n); i++) cf_flow(f, f->ret_el[side ? sb->cmi[i] : sb->mi[i]], v);
+        for (int i = 0; i < sb->nrd; i++) {
+          int k = sb->rd[i];
+          if (f->c->classes[k].is_native_class) continue;
+          char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(f->c, k, sym));
+          cf_flow(f, cf_entry(f, f->fam[k], ivn), v);
+        }
+      }
+    }
+    else if (r >= 0 && (sp_streq(nm, "bind") || sp_streq(nm, "unbind"))) cf_flow(f, r, v);
     return;
   }
   if (sp_streq(nm, "extend") || sp_streq(nm, "instance_variable_set") || sp_streq(nm, "const_set") ||
@@ -6987,8 +7025,8 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   f.pool[CF_ALL].all = 1;
   for (int i = 0; i < 2; i++) { cf_words_own(&f.pool[i]); f.pool_hash[i] = cf_set_hash(&f.pool[i]); }
   f.npool = 2;
-  /* the elements: the nodes first */
-  f.cel = nt->count + 1024;
+  /* the elements: the nodes first, sized for scope/class slots to avoid early reallocs */
+  f.cel = nt->count + c->nscopes * (2 + CF_YARGS) + c->nclasses * 2 + 4096;
   f.uf = sp_xmalloc(sizeof *f.uf * (size_t)f.cel);
   f.set = sp_xmalloc(sizeof *f.set * (size_t)f.cel);
   for (int i = 0; i < nt->count; i++) { f.uf[i] = i; f.set[i] = CF_EMPTY; }
@@ -7287,14 +7325,40 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
      that lets them in follows, and the two alternate until a round of each
      changes nothing. */
   f.phase = 0;
+#ifndef SP_EMIT_TRACE
+  int *dyn_nodes = NULL, ndyn = 0, cdyn = 0;
+#endif
   for (int round = 0; round < CF_ROUNDS; round++) {
     f.changed = 0; f.pending = 0;
     f.round = round;
-    for (int v = nt->count - 1; v >= 0; v--) if (!f.dead[cf_scope_of(&f, v)]) cf_node(&f, v);
-    /* a method's value: its body's tail */
-    for (int mi = 1; mi < c->nscopes; mi++) {
-      Scope *s = &c->scopes[mi];
-      if (s->body >= 0 && !f.dead[mi]) cf_flow(&f, cf_tail(&f, s->body), f.ret_el[mi]);
+#ifndef SP_EMIT_TRACE
+    if (f.directed && round > 0) {
+      for (int i = 0; i < ndyn; i++) cf_node(&f, dyn_nodes[i]);
+    }
+    else if (f.directed) {
+      for (int v = nt->count - 1; v >= 0; v--) {
+        if (f.dead[cf_scope_of(&f, v)]) continue;
+        NodeKind vk = nt_kind(nt, v);
+        if (vk == NK_CallNode || vk == NK_CallOrWriteNode || vk == NK_CallAndWriteNode ||
+            vk == NK_IndexOrWriteNode || vk == NK_IndexAndWriteNode || vk == NK_IndexOperatorWriteNode ||
+            vk == NK_LocalVariableOperatorWriteNode || vk == NK_InstanceVariableOperatorWriteNode ||
+            vk == NK_MultiWriteNode || vk == NK_SuperNode || vk == NK_ForwardingSuperNode ||
+            (vk == NK_SelfNode && (cf_in_exec_block(&f, v) || nt_int(nt, v, "ie_rself", 0))))
+          cf_push_int(&dyn_nodes, &ndyn, &cdyn, v);
+        cf_node(&f, v);
+      }
+    }
+    else
+#endif
+    {
+      for (int v = nt->count - 1; v >= 0; v--) if (!f.dead[cf_scope_of(&f, v)]) cf_node(&f, v);
+    }
+    /* a method's value: its body's tail (static directed edge, once on round 0) */
+    if (!f.directed || round == 0) {
+      for (int mi = 1; mi < c->nscopes; mi++) {
+        Scope *s = &c->scopes[mi];
+        if (s->body >= 0 && !f.dead[mi]) cf_flow(&f, cf_tail(&f, s->body), f.ret_el[mi]);
+      }
     }
     if (f.nproto_pend && cf_proto_wake(&f)) f.changed = 1;
     if (f.ndsend_pend && cf_dsend_wake(&f)) f.changed = 1;
@@ -7302,6 +7366,9 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     if (f.phase == 1 || f.pending == 0) break;
     f.phase = 1;
   }
+#ifndef SP_EMIT_TRACE
+  free(dyn_nodes);
+#endif
   {
     /* the node facts */
     free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool);
@@ -7950,6 +8017,8 @@ static int cfj_lca(const Compiler *c, int a, int b) {
    `||=` of any kind, interpolation, a builtin's argument, a block's value,
    a class variable or a global, a splat, a node of another kind. */
 static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; int valid, ndeny;
+                int opw_unfollowed;   /* cfj_opw_reads_unfollowed, asked by type in cls_fact_join_verify */
+                struct CfjSlot *sl; int nsl;   /* the slots the scan's walk noted, whose plain writes are asked there too */
                 unsigned char *deny, *seen; } cfj_us;
 /* the join of every class of fact s, or -1: two or more classes, all of the
    program's, none a Class object, no builtin value beside them */
@@ -8172,7 +8241,7 @@ static int cfj_node_ok(Compiler *c, const int *par, int v, int j, const VpUp *up
 /* the deny and seen marks, one per class, for this compile (a deny stays) */
 static void cfj_marks(Compiler *c) {
   if (cfj_us.c != c) {
-    free(cfj_us.deny); free(cfj_us.seen);
+    free(cfj_us.deny); free(cfj_us.seen); free(cfj_us.sl);
     memset(&cfj_us, 0, sizeof cfj_us);
     cfj_us.c = c;
   }
@@ -8192,7 +8261,7 @@ static void cfj_deny(int j) {
 /* a variable's, an attribute's or a container's element slot a joined value
    is written into: kind 'l' a local, 'i' an @ivar, 'c' a @@cvar, 'g' a
    $global, 'a' an attribute (by its writer's name, `v=`), 'x' any element */
-typedef struct { char kind; const char *name; int join; } CfjSlot;
+typedef struct CfjSlot { char kind; const char *name; int join; } CfjSlot;
 static void cfj_slot_add(CfjSlot **v, int *n, int *cap, char kind, const char *name, int join) {
   if (!name && kind != 'x') return;
   for (int i = *n - 1; i >= 0; i--)
@@ -8284,10 +8353,13 @@ static int cfj_local_key(Compiler *c, int v, const char *nm, char *out, size_t c
    which each of its reads carries: the slot takes such a value where a read
    of it is not followed, or where it is a parameter or a target that no
    read shows. An @ivar, a @@cvar, a $global or an attribute is asked by its
-   name, in any class. */
+   name, in any class. A local node whose scope has no such local yet (a
+   block parameter nothing reads is declared once inference binds it) is
+   asked by its name alone: a local's name is its slot (comp_name_locals),
+   so it is no operator write's unless one writes that name. */
 static int cfj_opw_reads_unfollowed(Compiler *c) {
   const NodeTable *nt = c->nt;
-  SpStrSet opw = {0}, seen = {0}, decl = {0};
+  SpStrSet opw = {0}, opwn = {0}, seen = {0}, decl = {0};
   char key[192];
   int any = 0;
   for (int w = 0; w < nt->count; w++) {
@@ -8297,7 +8369,8 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     char sk = cfj_write_slot(k, &rmw);
     const char *nm = nt_str(nt, w, "name");
     if (sk == 'l' ? cfj_local_key(c, w, nm, key, sizeof key) : cfj_slot_key(sk, nm, key, sizeof key)) { sp_strset_add_copy(&opw, key, 64); any = 1; }
-    else { sp_strset_free_owned(&opw); return 1; }   /* (a slot of no name: denies) */
+    else { sp_strset_free_owned(&opw); sp_strset_free_owned(&opwn); return 1; }   /* (a slot of no name: denies) */
+    if (sk == 'l') sp_strset_add_copy(&opwn, nm, 64);
   }
   int hit = 0;
   for (int w = 0; any && !hit && w < nt->count; w++) {
@@ -8308,7 +8381,7 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     switch (k) {
     case NK_LocalVariableReadNode:
       /* (the local's fact: every value written to it, its parameter's too) */
-      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = 1; continue; }   /* (a read of no local: denies) */
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = !nm || sp_strset_has(&opwn, nm); continue; }   /* (a read of no local: by its name) */
       sp_strset_add_copy(&seen, key, 64);
       if (sp_strset_has(&opw, key) && !cfj_value_followed(c, w)) hit = 1;
       continue;
@@ -8316,7 +8389,7 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     case NK_RestParameterNode: case NK_RequiredKeywordParameterNode: case NK_OptionalKeywordParameterNode:
     case NK_KeywordRestParameterNode: case NK_BlockParameterNode:
       /* (asked by its reads, after the walk; one no read shows denies) */
-      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = 1;
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = !nm || sp_strset_has(&opwn, nm);
       else if (sp_strset_has(&opw, key)) sp_strset_add_copy(&decl, key, 64);
       continue;
     case NK_InstanceVariableTargetNode: sk = 'i'; break;
@@ -8334,12 +8407,13 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
       if (!sk || rmw) continue;
       if (cfj_value_followed(c, nt_ref(nt, w, "value"))) continue;
     }
-    if (sk == 'l') { if (!cfj_local_key(c, w, nm, key, sizeof key) || sp_strset_has(&opw, key)) hit = 1; }
+    if (sk == 'l') { if (cfj_local_key(c, w, nm, key, sizeof key) ? sp_strset_has(&opw, key) : !nm || sp_strset_has(&opwn, nm)) hit = 1; }
     else if (cfj_slot_key(sk, nm, key, sizeof key) && sp_strset_has(&opw, key)) hit = 1;
   }
   for (int i = 0; !hit && i < decl.cap; i++)
     if (decl.slots[i] && !sp_strset_has(&seen, decl.slots[i])) hit = 1;
   sp_strset_free_owned(&opw);
+  sp_strset_free_owned(&opwn);
   sp_strset_free_owned(&seen);
   sp_strset_free_owned(&decl);
   return hit;
@@ -8383,14 +8457,26 @@ static int cfj_typed_cls(Compiler *c, int v) {
   TyKind t = infer_type(c, v);
   return ty_is_object(t) ? ty_object_class(t) : -1;
 }
+/* is node v's settled type one no object has: a number, a String, a
+   Symbol, a boolean, nil, a typed container? A slot that takes it unifies
+   to a box or keeps that type, and no read of it is typed as a join */
+static int cfj_scalar_typed(Compiler *c, int v) {
+  if (v < 0) return 0;
+  TyKind t = infer_type(c, v);
+  return t != TY_UNKNOWN && t != TY_POLY && !ty_is_object(t);
+}
 /* A read-modify-write of a slot a joined value is written into reads the
    slot before it writes: the facts do not follow its answer, so the slot's
    other reads are no node the walk sees. Each such write denies. (By name,
    in any scope or class: a local or an @ivar of another of the same name
    denies too.) And a write of a value the facts do not follow -- every
-   class -- into such a slot: its reads then hold every class. With by_type
-   (once inference has settled), a value typed as the slot's join or a class
-   below it is one the verify walk sees, as are the slot's reads: no deny. */
+   class -- into such a slot: its reads then hold every class. That write
+   is asked only with by_type (once inference has settled, in
+   cls_fact_join_verify): a value typed as the slot's join or a class below
+   it is one the verify walk sees, as are the slot's reads, and a value of a
+   type no object has (cfj_scalar_typed) leaves no read typed as a join, so
+   neither denies. Every element store is one slot ('x'), so a scalar pushed
+   into any container would otherwise deny. */
 static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type) {
   const NodeTable *nt = c->nt;
   for (int v = 0; v < nt->count && nsl > 0; v++) {
@@ -8410,14 +8496,17 @@ static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type
     if (sk && !rmw) {
       int val = nt_ref(nt, v, "value");
       if (val >= 0 && cfj_value_followed(c, val)) { free(wn); continue; }
-      vcls = by_type ? cfj_typed_cls(c, val) : -1;
+      if (!by_type) { free(wn); continue; }
+      if (cfj_scalar_typed(c, val)) { free(wn); continue; }
+      vcls = cfj_typed_cls(c, val);
     }
     else if (!sk && vk == NK_CallNode && nm) {
       /* (a writer's or a store's argument) */
       int an = 0;
       const int *av = call_args(nt, v, &an);
       if (an < 1 || cfj_value_followed(c, av[an - 1])) continue;
-      vcls = by_type ? cfj_typed_cls(c, av[an - 1]) : -1;
+      if (!by_type || cfj_scalar_typed(c, av[an - 1])) continue;
+      vcls = cfj_typed_cls(c, av[an - 1]);
       if (is_push_unshift(nm) || is_store_alias(nm)) sk = 'x';
       else if (name_is_plain_setter(nm)) sk = 'a';
       else continue;
@@ -8428,6 +8517,55 @@ static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type
           !(vcls >= 0 && is_descendant(c, vcls, sl[i].join)))
         cfj_deny(sl[i].join);
     free(wn);
+  }
+}
+/* the settled type of operator write w's slot, the class codegen's op-write
+   calls the operator of (*one: the slot is one holder's); TY_UNKNOWN with
+   *one 0 where it is not: an attribute's (`a.b += 1`), a class-level
+   @ivar's, an @ivar a boxed instance_eval receiver may hold in several
+   classes, a slot the holder has no entry for */
+static TyKind cfj_opw_slot_ty(Compiler *c, int w, int *one) {
+  HolderRef h;
+  *one = 0;
+  if (!holder_of_node_slot(c, w, &h)) return TY_UNKNOWN;
+  switch (h.kind) {
+  case HK_LOCAL: case HK_GVAR:
+    if (!h.lv) return TY_UNKNOWN;
+    *one = 1;
+    return h.lv->type;
+  case HK_IVAR: {
+    int cls[2], poly = 0;
+    if (h.cls_slot || h.cid < 0 || h.idx < 0 || ivar_node_classes(c, w, cls, 2, NULL, &poly) != 1 || poly)
+      return TY_UNKNOWN;
+    *one = 1;
+    return ivar_value_ty(&c->classes[h.cid], h.idx);
+  }
+  case HK_CVAR:
+    if (h.cid < 0 || h.idx < 0) return TY_UNKNOWN;
+    *one = 1;
+    return c->classes[h.cid].cvar_types[h.idx];
+  default:
+    return TY_UNKNOWN;
+  }
+}
+/* Where an operator write may read a value the class facts do not follow
+   (cfj_opw_reads_unfollowed), each one is asked by its slot's settled type:
+   codegen's op-write calls the operator of the class the slot is typed as,
+   so a slot typed an object of class k may hold an object of any class a
+   join at or below k unified into it, and denies those joins. A slot of
+   another type (a number, a String, a box, one nothing reached) calls no
+   class's operator by its type and denies none. A slot that is not one
+   holder's denies every join. */
+static void cfj_opw_slot_types(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int w = 0; w < nt->count; w++) {
+    if (!cfj_operator_write(nt_kind(nt, w))) continue;
+    int one = 0;
+    TyKind t = cfj_opw_slot_ty(c, w, &one);
+    if (one && !ty_is_object(t)) continue;
+    int k = one ? ty_object_class(t) : -1;
+    for (int j = 0; j < cfj_us.ndeny; j++)
+      if (cfj_us.seen[j] && !cfj_us.deny[j] && (k < 0 || cfj_below(c, j, k))) cfj_deny(j);
   }
 }
 static void cfj_use_scan(Compiler *c) {
@@ -8466,26 +8604,33 @@ static void cfj_use_scan(Compiler *c) {
   /* A value of no fact -- one that left through such a sink, or any other
      value two of a join's classes unify to (a join is the class's, not the
      node's) -- is no node the walk above sees: where an operator write may
-     read it, every join is denied */
+     read it, its slot's settled type says which joins it denies
+     (cfj_opw_slot_types, from cls_fact_join_verify) */
   { int any = 0;
     for (int j = 0; j < cfj_us.ndeny && !any; j++) any = cfj_us.seen[j] && !cfj_us.deny[j];
-    if (any && cfj_opw_reads_unfollowed(c))
-      for (int j = 0; j < cfj_us.ndeny; j++)
-        if (!cfj_us.deny[j]) cfj_deny(j);
+    cfj_us.opw_unfollowed = any && cfj_opw_reads_unfollowed(c);
   }
   cfj_slot_writes(c, sl, nsl, 0);
-  free(sl);
+  free(cfj_us.sl);
+  cfj_us.sl = sl; cfj_us.nsl = nsl;
   free(pj);
 }
 /* See compiler.h. */
 int cls_fact_join_verify(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (!c->cls_fact || !cfj_us.valid || cfj_us.c != c || c->repr_sealed) return 0;
-  int live = 0;
-  for (int j = 0; j < cfj_us.ndeny && !live; j++) live = cfj_us.seen[j] && !cfj_us.deny[j];
-  if (!live) return 0;
   int before = 0;
   for (int j = 0; j < cfj_us.ndeny; j++) before += cfj_us.deny[j];
+  /* (the scan's slots below are this table's: a deny the rescan makes is
+     a change too) */
+  cfj_use_scan(c);
+  int live = 0;
+  for (int j = 0; j < cfj_us.ndeny && !live; j++) live = cfj_us.seen[j] && !cfj_us.deny[j];
+  if (!live) {
+    int after = 0;
+    for (int j = 0; j < cfj_us.ndeny; j++) after += cfj_us.deny[j];
+    return after > before;
+  }
   CfjSlot *sl = NULL;
   int nsl = 0, csl = 0;
   const int *par = comp_parent_map(c);
@@ -8505,6 +8650,10 @@ int cls_fact_join_verify(Compiler *c) {
   }
   cfj_slot_writes(c, sl, nsl, 1);
   free(sl);
+  /* (and the slots the scan's walk noted: their writes of a value the facts
+     do not follow are asked here, by the value's type) */
+  cfj_slot_writes(c, cfj_us.sl, cfj_us.nsl, 1);
+  if (cfj_us.opw_unfollowed) cfj_opw_slot_types(c);
   int after = 0;
   for (int j = 0; j < cfj_us.ndeny; j++) after += cfj_us.deny[j];
   return after > before;
@@ -8616,6 +8765,30 @@ int cls_fact_unbounded(Compiler *c, int node) {
     if (p >= s->nw || s->wi[p] != q || (cfu_req[q] & ~s->w[p])) return 0;
   }
   return 1;
+}
+
+const ClsSet *forwarded_record_new_classes(Compiler *c, int recv, const int *argv, int argc, int *rest_out) {
+  const NodeTable *nt = c->nt;
+  if (argc != 3 || !argv) return NULL;
+  if (nt_kind(nt, argv[0]) == NK_SplatNode ||
+      nt_kind(nt, argv[1]) != NK_SplatNode ||
+      nt_kind(nt, argv[2]) != NK_KeywordHashNode ||
+      !nt_kwh_splats_only(nt, argv[2]))
+    return NULL;
+  int rest = nt_ref(nt, argv[1], "expression");
+  if (rest < 0) return NULL;
+  const ClsSet *rc = cls_fact_node(c, recv);
+  if (!rc || rc->all || rc->bc) return NULL;
+  if (rest_out) *rest_out = rest;
+  return rc;
+}
+
+int cls_fact_names_record_class(Compiler *c, const ClsSet *rc, int id, int ci) {
+  if (!rc || rc->all || rc->bc || ci < 0 || ci >= c->nclasses || ci >= c->cls_fact_ncls) return 0;
+  ClassInfo *k = &c->classes[ci];
+  return k->is_struct && !k->is_anon_struct &&
+         cls_set_has(rc, ci + c->cls_fact_ncls) &&
+         dynamic_new_may_reach(c, id, ci);
 }
 
 void analyze_cls_caches_free(const Compiler *c) {

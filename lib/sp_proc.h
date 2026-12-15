@@ -71,6 +71,10 @@ const char *sp_proc_inspect(sp_Proc *p);
 const char *sp_curry_inspect(sp_Curry *c);
 sp_PolyArray *sp_proc_parameters_ids(sp_Proc *p, int mode, sp_sym req_id, sp_sym opt_id);
 sp_PolyArray *sp_proc_parameters(sp_Proc *p);
+/* A Proc as the body of a define_method, which runs it as a lambda: the
+   method's #arity, and its #parameters as a Method's text ("req:a rest:r") */
+sp_int sp_proc_lambda_arity(sp_Proc *p);
+const char *sp_proc_lambda_params_text(sp_Proc *p);
 void sp_curry_scan(void *p);
 sp_Curry *sp_curry_new(sp_Proc *p);
 sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max);

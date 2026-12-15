@@ -311,6 +311,7 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
      coerced to its name; that was an older Hash.new{} model (#4531). */
   if (!ty_is_untyped(hash_kt) &&
       arg_ktr.kind != RK_BOXED && arg_kt != TY_UNKNOWN && arg_kt != hash_kt &&
+      !(hash_kt == TY_STRING && ty_is_object(arg_kt) && comp_ary_is_str(c, ty_object_class(arg_kt))) &&
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);
@@ -512,7 +513,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
   if (repr_of(c, argv[0]).kind == RK_BOXED && kt != TY_POLY && (kt == TY_STRING || kt == TY_SYMBOL)) {
     tb = ++g_tmp;
     buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s _t%d = ({ sp_RbVal _hk = _t%d; ", tb, c_type_name(kt), tk, tb);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s _t%d = ({ sp_RbVal _hk = _t%d; ", tb, c_bytes_type_name(kt), tk, tb);
     if (kt == TY_STRING) buf_puts(b, "sp_rbval_string_bytes(_hk); })");
     else buf_puts(b, "_hk.tag == SP_TAG_SYM ? (sp_sym)_hk.v.i : (sp_sym)-1; })");
   }
@@ -553,7 +554,11 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
 /* Hash#to_s: the inspect text, or "" for a receiver that may be nil */
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b) {
   char fn[64]; snprintf(fn, sizeof fn, "sp_%sHash_inspect", ty_hash_cname(x->rt));
+  /* (a call asked for as a String handle, as the argument of a method that takes one: the text goes in as its bytes) */
+  int hdl = x->id >= 0 && native_handle_wanted(c, x->id);
+  if (hdl) buf_puts(b, "sp_strface_h_bytes(");
   emit_null_guarded_call(c, x->recv, x->rt, fn, "sp_str_empty", b);
+  if (hdl) buf_puts(b, ")");
   return 1;
 }
 
@@ -583,7 +588,7 @@ static int hash_typed_val_may_nil(Compiler *c, int recv, TyKind rt) {
 static void emit_hash_compact_pair(Compiler *c, int recv, TyKind rt, int th, int tf, int ti, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int vn = hash_int_vals_nil(c, recv, rt), tk = ++g_tmp;
-  buf_printf(b, " %s _t%d = _t%d->order[_t%d]; if (", c_type_name(ty_hash_key(rt)), tk, th, ti);
+  buf_printf(b, " %s _t%d = _t%d->order[_t%d]; if (", c_bytes_type_name(ty_hash_key(rt)), tk, th, ti);
   if (vn) buf_printf(b, "!sp_%sHash_vget(_t%d, _t%d).nil", hn, th, tk);
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d)", hn, typed_elem_store_sfx(rt), th, tk);
   buf_puts(b, ") "); emit_hash_entry_copy(rt, vn, tf, th, tk, b); buf_puts(b, " }");
@@ -810,7 +815,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else {
       buf_printf(b, " if (_t%d) { _t%d->default_nil = 0; _t%d->default_v = ", t, t, t);
       if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_i(%s)", av);
-      else if (str_default) emit_coerce_text_h(c, argv[0], TY_STRING, 1, TY_INT, 0, CO_HOLD, av, "a Hash default", b);
+      else if (str_default) emit_text_conversion(c, argv[0], repr_rendered(c, TY_STRING, 1), repr_rendered(c, TY_INT, 0), CO_HOLD, av, "a Hash default", b);
       else if (held) emit_coerce_text(c, argv[0], at, TY_INT, CO_HOLD, av, "a Hash default", b);
       else emit_coerce(c, argv[0], TY_INT, CO_HOLD, "a Hash default", b);
       buf_puts(b, "; }");
@@ -855,7 +860,7 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
     int to = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
     buf_printf(b, " %s _t%d = ", c_type_name(rt), to); emit_expr(c, argv[ai], b); buf_puts(b, ";");
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
-    buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_type_name(kt), tk, to, ti);
+    buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_bytes_type_name(kt), tk, to, ti);
     int mvn = ty_hash_val(rt) == TY_INT && hash_vals_nullable(c, recv);   /* with its nil (D3b-ii) */
     buf_puts(b, " "); emit_hash_entry_copy(rt, mvn, tr, to, tk, b); buf_puts(b, " }");
   }
@@ -1150,7 +1155,7 @@ int emit_op_hash_first(Compiler *c, const BopCtx *x, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int tp = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = ", tp);
-  emit_hash_pairs_expr(c, recv, rt, hn, b);
+  emit_hash_pairs_head_expr(c, recv, rt, hn, "1", b);
   buf_printf(b, "; _t%d->len > 0 ? _t%d->data[0] : sp_box_nil(); })", tp, tp);
   return 1;
 }
@@ -1164,9 +1169,10 @@ int emit_op_hash_take(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int tn = ++g_tmp;
   buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\"); sp_PolyArray_slice(", tn);
-  emit_hash_pairs_expr(c, recv, rt, hn, b);
-  buf_printf(b, ", 0, _t%d); })", tn);
+  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\"); ", tn);
+  char lim[24]; snprintf(lim, sizeof lim, "_t%d", tn);
+  emit_hash_pairs_head_expr(c, recv, rt, hn, lim, b);
+  buf_puts(b, "; })");
   return 1;
 }
 
@@ -1358,6 +1364,10 @@ static const OpenStructArm *find_ostruct_arm(const char *m, int argc) {
     { "to_s",        0,  0, OS_TEXT,    "sp_str_empty",                    NULL },
     { "respond_to?", 1, -1, OS_SYM_KEY, "(sp_OpenStruct_has(",             ") ? 1 : 0)" },
     { "[]",          1,  1, OS_SYM_KEY, "sp_OpenStruct_get(",              ")" },
+    /* delete_field(name); its block form is split ahead of here on the test
+       (desugar_ostruct_delete_field_block) */
+    { "delete_field", 1, 1, OS_SYM_KEY, "sp_OpenStruct_delete_field(",     ")" },
+    { "__ostruct_deletable", 1, 1, OS_SYM_KEY, "sp_OpenStruct_deletable(", ")" },
     { "[]=",         2,  2, OS_ASET,    NULL,                              NULL },
     /* freeze / frozen? carry the GC-header frozen bit, like the container and
        plain-object freeze paths -- a subsequent member write then raises
@@ -1378,7 +1388,10 @@ static const OpenStructArm *find_ostruct_arm(const char *m, int argc) {
 }
 
 static void emit_ostruct_key(Compiler *c, int arg, Buf *b) {
-  if (repr_of(c, arg).as_ty == TY_SYMBOL) emit_expr(c, arg, b);
+  Repr ar = repr_of(c, arg);
+  if (ar.as_ty == TY_SYMBOL && ar.kind != RK_BOXED) emit_expr(c, arg, b);
+  /* a name only the run time knows: a Symbol or a String (sp_OpenStruct_key) */
+  else if (ar.kind == RK_BOXED || ar.as_ty == TY_POLY) { buf_puts(b, "sp_OpenStruct_key("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
   else { buf_puts(b, "sp_sym_intern("); emit_str_expr(c, arg, b); buf_puts(b, ")"); }
 }
 

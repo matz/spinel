@@ -1,0 +1,10 @@
+"/var"
+5
+[:count, :count=, :path, :path=]
+{path: [:string, {}, false], count: [:integer, {default: 3}, false], "@type": [:string, {}, false], secret: [:string, {skip_accessor: true}, false]}
+false
+false
+"mode"
+"level"
+[:level, :mode]
+[]

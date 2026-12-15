@@ -136,6 +136,9 @@ int repr_self_shared(const Compiler *c, int node);
 /* The representation of a local variable's slot (a global's and a
    constant's LocalVar too). */
 Repr repr_of_slot(const Compiler *c, const LocalVar *lv);
+/* Physical form of an already-rendered, non-optional value with no
+   backing node. Prefer the actual holder, result or parameter when known. */
+Repr repr_rendered(const Compiler *c, TyKind type, int handle);
 /* Can the closure cell of local lv hold its value, and so ride a capture struct (a proc's, or a define_method block's
    environment)? A Float capture is a real sp_float field, not the proc's argument slot; a by-value struct rides its
    own cell (#3995 for the class; the Range / Rational / Complex siblings were left on the reject, and Time / Tms / a
@@ -149,6 +152,9 @@ Repr repr_array_operand(Compiler *c, int node);
 Repr repr_of_ivar(const Compiler *c, int cid, int iv);
 Repr repr_of_cvar(const Compiler *c, int cid, int idx);
 TyKind repr_poly_result_slot(TyKind result);
+/* A materialized result. An inlined call can inherit optional storage
+   from its callee even when the call node alone does not produce it. */
+Repr repr_result_slot(Compiler *c, int id, TyKind ret, int handle, const Scope *callee);
 /* The joined result of a dispatch. Pass -1 when the slot does not
    belong to the call node (e.g. a delegated operator). */
 Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle);

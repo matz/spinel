@@ -2328,8 +2328,13 @@ static inline const char *isa_match_key(Compiler *c, int arg, char *buf, size_t 
    (codegen_call_exception.c), or NULL for no constant */
 const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz);
 const char *c_type_name(TyKind t);
-static inline const char *c_type_name_h(TyKind t, int handle) {
-  return t == TY_STRING && handle ? "sp_String *" : c_type_name(t);
+/* Typed Hash keys, raw expression results and byte-oriented runtime
+   entry points borrow the bytes of a String. Storage uses the trait. */
+static inline const char *c_bytes_type_name(TyKind t) {
+  return t == TY_STRING ? "const char *" : c_type_name(t);
+}
+static inline const char *c_repr_type_name(Repr slot) {
+  return slot.handle ? c_type_name(slot.as_ty) : c_bytes_type_name(slot.as_ty);
 }
 /* A constant whose slot has a presence flag, cst_NAME__set (LocalVar.const_early):
    every assignment sets it (emit_const_flag_set) and the reads that see
@@ -2432,13 +2437,8 @@ int emit_native_super_splat_call(Compiler *c, int id, int cid, const char *name,
 int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, int kind,
                                int recv, int argc, const int *argv, Buf *b);
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
-void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b);
-static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, repr_storage_is_handle(t), b);
-}
-static inline void emit_repr_ctype(Compiler *c, Repr r, Buf *b) {
-  emit_ctype_h(c, r.as_ty, r.handle, b);
-}
+void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
+void emit_storage_ctype(Compiler *c, TyKind t, Buf *b);
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
 /* "Int" / "Str" / "Float" for the sp_<K>Array_* runtime family. */
@@ -4035,7 +4035,7 @@ void emit_cell_shadow_store(Compiler *c, Scope *encl, const char *name, Buf *b, 
 int scope_has_begin(Compiler *c, int si);
 /* the C type of a local declared outside emit_scope_decls, volatile when vol */
 void emit_local_ctype(Compiler *c, TyKind ty, int vol, Buf *b);
-void emit_local_ctype_h(Compiler *c, TyKind ty, int handle, int vol, Buf *b);
+void emit_local_repr_ctype(Compiler *c, Repr slot, int vol, Buf *b);
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b);
 void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends);
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b);
@@ -4206,7 +4206,7 @@ void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b);
    type and dead value */
 int cond_res_oint(Compiler *c, int id, TyKind res);
 void emit_res_ctype(Compiler *c, TyKind res, int res_o, Buf *b);
-void emit_res_ctype_h(Compiler *c, TyKind res, int res_h, int res_o, Buf *b);
+void emit_result_ctype(Compiler *c, Repr slot, Buf *b);
 const char *res_zero(Compiler *c, TyKind res, int res_o);
 /* a store's right-hand side into an ivar with a nil bit, the bit kept in
    step (codegen_util.c): from node v, or from an sp_oint text */

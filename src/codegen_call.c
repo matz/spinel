@@ -3860,7 +3860,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       else {
         emit_indent(g_pre, g_indent);
         if (aoint[k]) buf_puts(g_pre, oint_ctype(at));
-        else if (storable) emit_ctype_h(c, at, at_h, g_pre); else buf_puts(g_pre, "sp_int");
+        else if (storable) emit_repr_ctype(c, repr_rendered(c, at, at_h), g_pre); else buf_puts(g_pre, "sp_int");
         buf_printf(g_pre, " _t%d = ", atmp[k]);
         store_check(c, argv[k], storable ? at : TY_INT, "a block or proc argument's temp", g_pre);
         emit_proc_arg_temp_init(c, argv[k], storable || aoint[k], vb.p, g_pre);
@@ -8626,7 +8626,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
          analyze_infer.c): an Integer? or untyped one is the slot this Time
          answer lands in */
       TyKind raw = ti ? TY_INT : tb ? TY_BOOL : TY_STRING, want = repr_as_ty(c, id);
-      const char *wrap = want == TY_POLY ? ty_box_fn(raw) : ti && repr_opt_producer(c, id) ? "sp_oint_of" : NULL;
+      const char *wrap = want == TY_POLY ? (raw == TY_STRING ? "sp_box_str_new" : ty_box_fn(raw)) : ti && repr_opt_producer(c, id) ? "sp_oint_of" : NULL;
       if (wrap) buf_printf(b, "%s(", wrap);
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
       buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME ? %s"
@@ -11144,7 +11144,7 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
   for (int a = 0; a < np; a++) {
     if (a) buf_puts(&sig, ", ");
     if (g_pd_param_ctypes) buf_puts(&sig, g_pd_param_ctypes[a]);
-    else emit_ctype_h(c, pty[a], pty_h && pty_h[a], &sig);
+    else emit_repr_ctype(c, repr_rendered(c, pty[a], pty_h && pty_h[a]), &sig);
     buf_printf(&sig, " _t%d", a);
   }
   buf_puts(&sig, ")");
@@ -11440,7 +11440,7 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int ty_h, int bo
   buf_drain_to(&pre, b);
   int held = head_held_read(c, node, val.p);
   if (held < 0) {
-    if (boxed) buf_puts(b, "sp_RbVal"); else emit_ctype_h(c, ty, ty_h, b);
+    if (boxed) buf_puts(b, "sp_RbVal"); else emit_repr_ctype(c, repr_rendered(c, ty, ty_h), b);
     buf_printf(b, " _t%d = %s; ", tn, val.p ? val.p : "");
   }
   free(val.p);
@@ -13547,7 +13547,7 @@ int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, 
     buf_printf(&rb, "sp_box_nullable_obj(_t%d%s", t, rx.p + pe + 1);
   }
   else {
-    buf_printf(g_pre, "%s _t%d = %s; ", boxed ? "sp_RbVal" : c_type_name(rt), t, rx.p ? rx.p : "");
+    buf_printf(g_pre, "%s _t%d = %s; ", boxed ? "sp_RbVal" : c_bytes_type_name(rt), t, rx.p ? rx.p : "");
     if (boxed || rt == TY_POLY) buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d); ", t);
     else if (comp_ty_value_obj(c, rt)) { emit_gc_root_tmp_refs(c, rt, t, g_pre); buf_puts(g_pre, " "); }
     else if (needs_root(rt)) buf_printf(g_pre, "SP_GC_ROOT(_t%d); ", t);
@@ -13598,7 +13598,7 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
   Buf rx; memset(&rx, 0, sizeof rx);
   emit_reopen_recv(c, mi, recv, boxed, box_fn, &rx);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "%s _t%d = %s;\n", boxed ? "sp_RbVal" : self_h ? "sp_String *" : c_type_name(rt), t, rx.p ? rx.p : "");
+  buf_printf(g_pre, "%s _t%d = %s;\n", boxed ? "sp_RbVal" : c_repr_type_name(repr_rendered(c, rt, self_h)), t, rx.p ? rx.p : "");
   free(rx.p);
   if (boxed || rt == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", t); }
   else if (comp_ty_value_obj(c, rt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, rt, t, g_pre); buf_puts(g_pre, "\n"); }
@@ -29264,7 +29264,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
       }
       buf_puts(pb, "  ");
       /* a parameter that takes nil is declared as the oint it binds */
-      if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_ctype_h(c, pt, pt_h, pb);
+      if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
       if (is_kw) {
         char kv[96];
         int ksym = comp_sym_intern(c, tm->pnames[k]);
@@ -29320,7 +29320,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
       }
       if (tm->pnames[k] && g_nren < MAX_RENAME) {
         buf_puts(pb, "  ");
-        if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_ctype_h(c, pt, pt_h, pb);
+        if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
         buf_printf(pb, " lv__a%d = _a%d;\n", j, j);
         ren_push(tm->pnames[k], "_a%d", j);
         /* A parameter a later default's nested proc closes over is read
@@ -29622,7 +29622,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
   int trh = keep && ret == TY_STRING && native_handle_wanted(c, id);
   if (keep) {
     emit_indent(g_pre, g_indent);
-    if (tro) buf_puts(g_pre, oint_ctype(ret)); else emit_ctype_h(c, ret, trh, g_pre);
+    if (tro) buf_puts(g_pre, oint_ctype(ret)); else emit_repr_ctype(c, repr_rendered(c, ret, trh), g_pre);
     buf_printf(g_pre, " _t%d = %s;\n", tr, tro ? oint_nil(ret) : rr.kind == RK_BOXED ? "sp_box_nil()" : trh ? "NULL" : default_value_from_compiler(c, ret));
     if (trh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr); }
   }
@@ -30042,7 +30042,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       }
       int tv = ++g_tmp;
       buf_puts(b, "({ ");
-      emit_ctype_h(c, ivt, ivt_h, b);
+      emit_repr_ctype(c, repr_rendered(c, ivt, ivt_h), b);
       buf_printf(b, " _t%d = ", tv);
       if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
       else if (ivt == TY_POLY) emit_boxed(c, argv[0], b);
@@ -30291,7 +30291,7 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   const char *dflt = ret_o ? oint_nil(tret) : (!is_void && tret_h) ? "NULL" : default_value_from_compiler(c, is_void ? repr_as_ty(c, id) : tret);
   Buf dcast; memset(&dcast, 0, sizeof dcast);
   if (!is_void && sp_streq(dflt, "NULL")) {
-    buf_puts(&dcast, "("); emit_ctype_h(c, tret, tret_h, &dcast); buf_puts(&dcast, ")");
+    buf_puts(&dcast, "("); emit_repr_ctype(c, repr_rendered(c, tret, tret_h), &dcast); buf_puts(&dcast, ")");
   }
   buf_printf(b, "(!_t%d->fn ? (sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s' for an instance of Object\","
                 " _t%d->name ? _t%d->name : \"?\")), %s%s) : ", tr, tr, tr, dcast.p ? dcast.p : "", dflt);
@@ -30661,7 +30661,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   emit_boxed(c, argv[0], &ob);
   buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", to, ob.p ? ob.p : "sp_box_nil()", to);
   free(ob.p);
-  emit_ctype_h(c, slot, slot_h, b);
+  emit_repr_ctype(c, repr_rendered(c, slot, slot_h), b);
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, slot_h, kn >= 0 ? tkn : NULL, b);
   else {
@@ -30710,7 +30710,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   /* (CRuby's message names the receiver alone) */
   buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && ((sp_BoundMethod *)_t%d.v.p)->unbound)) "
                 "sp_raise_nomethod(sp_nomethod_msg(\"bind_call\", _t%d)); ", tu, tu, tu, tu, tu);
-  emit_ctype_h(c, slot, slot_h, b);
+  emit_repr_ctype(c, repr_rendered(c, slot, slot_h), b);
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   for (int i = 0; i < nheld; i++) {
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
@@ -31774,7 +31774,7 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
   if (!novalue) {
     if (ro) buf_printf(b, "%s _r%d = %s; ", oint_ctype(ret), t, oint_nil(ret));
     else {
-      emit_ctype_h(c, ret, nh, b);
+      emit_repr_ctype(c, repr_rendered(c, ret, nh), b);
       buf_printf(b, " _r%d = %s; ", t, !nh && rr.kind == RK_BOXED ? "sp_box_nil()" : nh ? "((sp_String *)NULL)" : ret == TY_STRING ? "((const char *)NULL)"
                  : default_value_from_compiler(c, ret) ? default_value_from_compiler(c, ret) : "0");
     }

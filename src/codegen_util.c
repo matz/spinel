@@ -3131,8 +3131,9 @@ int emit_poly_rhs_coerced(Compiler *c, TyKind slot, int v, Buf *b) {
     free(e.p);
     return 1;
   }
-  const char *fn = slot == TY_STRING && prog_has_conv_method(c, v, "to_str", TY_STRING)
-                   ? "sp_poly_arg_str" : poly_rhs_unbox_fn(slot);
+  const char *fn = slot == TY_STRING
+                   ? (prog_has_conv_method(c, v, "to_str", TY_STRING) ? "sp_poly_arg_str" : "sp_poly_to_s")
+                   : poly_rhs_unbox_fn(slot);
   if (!fn) return 0;
   buf_printf(b, "%s(", fn); emit_expr(c, v, b); buf_puts(b, ")");
   return 1;
@@ -5109,19 +5110,22 @@ const char *class_ctype(Compiler *c, int cid) {
   snprintf(out, sizeof bufs[0], "sp_%s", ci->c_name ? ci->c_name : "");
   return out;
 }
-void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b) {
+static void emit_named_ctype(Compiler *c, TyKind t, const char *name, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
     /* value-type classes are stored inline (sp_X); others are heap pointers */
     buf_printf(b, "%s %s", class_ctype(c, cid), c->classes[cid].is_value_type ? "" : "*");
   }
-  else {
-    const char *n = c_type_name_h(t, handle);
-    buf_puts(b, n ? n : "void");
-  }
+  else buf_puts(b, name ? name : "void");
+}
+void emit_repr_ctype(Compiler *c, Repr slot, Buf *b) {
+  emit_named_ctype(c, slot.as_ty, c_repr_type_name(slot), b);
 }
 void emit_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, 0, b);
+  emit_named_ctype(c, t, c_bytes_type_name(t), b);
+}
+void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
+  emit_named_ctype(c, t, c_type_name(t), b);
 }
 /* The element stamp a pointer array is boxed with (#4486): the runtime's one
    cls_id for pointer arrays is type-erased, so the box carries what the
@@ -5938,7 +5942,7 @@ int hash_okey_form(Compiler *c, int key, TyKind kt) {
 /* a lookup site's three parts for such a key: the key temp's C type, the
    op's name suffix, and the key itself */
 const char *hash_key_ctype(Compiler *c, int key, TyKind kt) {
-  return hash_okey_form(c, key, kt) ? "sp_oint" : c_type_name(kt);
+  return hash_okey_form(c, key, kt) ? "sp_oint" : c_bytes_type_name(kt);
 }
 const char *hash_okey_sfx(Compiler *c, int key, TyKind kt) {
   return hash_okey_form(c, key, kt) ? "_okey" : "";
@@ -8321,8 +8325,9 @@ int cond_res_oint(Compiler *c, int id, TyKind res) {
 void emit_res_ctype(Compiler *c, TyKind res, int res_o, Buf *b) {
   if (res_o && oint_kind(res)) buf_puts(b, oint_ctype(res)); else emit_ctype(c, res, b);
 }
-void emit_res_ctype_h(Compiler *c, TyKind res, int res_h, int res_o, Buf *b) {
-  if (res_o && oint_kind(res)) buf_puts(b, oint_ctype(res)); else emit_ctype_h(c, res, res_h, b);
+void emit_result_ctype(Compiler *c, Repr slot, Buf *b) {
+  if (slot.kind == RK_OPT) buf_puts(b, oint_ctype(slot.as_ty));
+  else emit_repr_ctype(c, slot, b);
 }
 const char *res_zero(Compiler *c, TyKind res, int res_o) {
   if (res_o && oint_kind(res)) return oint_nil(res);

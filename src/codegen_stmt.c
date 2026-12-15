@@ -13885,7 +13885,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "{ ");
     /* a method answering an oint returns the value with its nil */
     if (g_ret_oint && oint_kind(g_ret_type)) buf_puts(b, oint_ctype(g_ret_type));
-    else emit_ctype_h(c, g_ret_type == TY_UNKNOWN ? TY_INT : g_ret_type, g_ret_handle, b);
+    else emit_repr_ctype(c, repr_rendered(c, g_ret_type == TY_UNKNOWN ? TY_INT : g_ret_type, g_ret_handle), b);
     buf_printf(b, " _t%d = ", tr);
     if (g_ret_handle) emit_string_return_value(c, a[0], b);
     else if (g_ret_oint && oint_kind(g_ret_type)) emit_oint_expr(c, a[0], g_ret_type, b);
@@ -14599,7 +14599,7 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
                (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
-      emit_ctype_h(c, self->oret_ty, self->oret_h, b);
+      emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
       buf_printf(b, " _rvo%d = ", eid);
       if (hconv) buf_printf(b, "%s(%s)", self->oret_h ? "sp_strface_h_bytes" : "sp_strbuf_read", rv);
       else if (self->oret_ty == TY_POLY) {
@@ -14608,7 +14608,7 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
       }
       else emit_unbox_text_h(c, self->oret_ty, self->oret_h, rv, b);
       buf_puts(b, "; { ");
-      emit_ctype_h(c, self->oret_ty, self->oret_h, b);
+      emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
       buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
     }
     emit_ensure_return_1(c, eid, has_retval, conv ? self->oret_ty : self->retv_ty,
@@ -14752,7 +14752,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
       if (oint_kind(g_ret_type) && g_ret_oint)
         buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
       else {
-        emit_ctype_h(c, g_ret_type, g_ret_handle, b);
+        emit_repr_ctype(c, repr_rendered(c, g_ret_type, g_ret_handle), b);
         if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
           buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_ret_type)].c_name);
         else
@@ -14934,7 +14934,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       /* a number slot holding its nil beside the value is the oint */
       if (oint_kind(g_ret_type) && g_ret_oint) buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
       else {
-      emit_ctype_h(c, g_ret_type, g_ret_handle, b);
+      emit_repr_ctype(c, repr_rendered(c, g_ret_type, g_ret_handle), b);
       /* a by-value object class is a bare struct: default_value's NULL is
          ill-typed C there */
       if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
@@ -16430,7 +16430,7 @@ static int masgn_hoist_part_h(Compiler *c, int node, TyKind t, int t_h, Buf *hb)
   else emit_expr_face(c, node, t, &eb);
   int tmp = ++g_tmp;
   emit_indent(hb, g_indent);
-  emit_ctype_h(c, t, t_h, hb);
+  emit_repr_ctype(c, repr_rendered(c, t, t_h), hb);
   buf_printf(hb, " _t%d = %s;", tmp, eb.p ? eb.p : ""); free(eb.p);
   if (t_h && t == TY_STRING) buf_printf(hb, " SP_GC_ROOT(_t%d);", tmp);
   else masgn_root(c, t, tmp, hb);
@@ -16928,7 +16928,7 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   Buf hold; memset(&hold, 0, sizeof hold);
   if (!boxed && val_t <= 0 && strlen(val) >= ARGOV_TEXT_LEN - 1) {
     val_t = ++g_tmp;
-    emit_indent(&hold, indent); emit_ctype_h(c, vt, vt_h, &hold);
+    emit_indent(&hold, indent); emit_repr_ctype(c, repr_rendered(c, vt, vt_h), &hold);
     buf_printf(&hold, " _t%d = %s;", val_t, val);
     if (vt_h || needs_root(vt)) { buf_puts(&hold, " "); emit_gc_root_tmp_h(c, vt, vt_h, val_t, &hold); }
     buf_puts(&hold, "\n");
@@ -17278,7 +17278,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       }
       else if (recv_tmp >= 0) buf_printf(b, "_t%d", recv_tmp); else emit_boxed(c, crecv, b);
       buf_puts(b, "; ");
-      emit_ctype_h(c, at, at_h, b); buf_printf(b, " _t%d = ", tval);
+      emit_repr_ctype(c, repr_rendered(c, at, at_h), b); buf_printf(b, " _t%d = ", tval);
       if (oel) masgn_conv(c, id, TY_POLY, vt, val, b);
       else if (at == TY_POLY && !(val && vt == TY_POLY)) {
         /* (a nil value's own side effects run, before the precheck can raise) */
@@ -20702,7 +20702,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         else if (tmpt_h) emit_strbuf_handle_of(c, ival, &irv);
         else emit_expr(c, ival, &irv);
         emit_indent(g_pre, g_indent);
-        emit_ctype_h(c, tmpt, tmpt_h, g_pre);
+        emit_repr_ctype(c, repr_rendered(c, tmpt, tmpt_h), g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
         free(irv.p);
         if (tmpt == TY_POLY) {
@@ -23304,8 +23304,9 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       char rv[32]; snprintf(rv, sizeof rv, "_t%d", t);
       /* an Integer / Float begin some arm of which answers nil: the temp is
          the oint (the arms store that form, g_result_oint) */
-      int bo = cond_res_oint(c, id, rt);
-      emit_indent(b, indent); emit_res_ctype_h(c, rt, rt_h, bo, b);
+      Repr result = repr_result_slot(c, id, rt, rt_h, NULL);
+      int bo = result.kind == RK_OPT;
+      emit_indent(b, indent); emit_result_ctype(c, result, b);
       /* emit_ctype declares a BY-VALUE object class as a bare struct, and
          default_value cannot know that: it takes a TyKind, and the value-ness
          lives on the class. It answers NULL, which is not a struct, so a
@@ -24479,7 +24480,7 @@ TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b) {
   emit_hash_store_key(c, key, rt, &held);
   cg_pre_restore(saved_pre);
   buf_drain_to(&kpre, b);
-  buf_printf(b, "%s _t%d = %s; ", c_type_name(kt), temp, (held.p && held.p[0]) ? held.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
+  buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(kt), temp, (held.p && held.p[0]) ? held.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
   free(held.p);
   if ((operand_may_allocate(c, key) || (kt == TY_POLY && box_copies_struct(c, key))) && needs_root(kt)) {
     emit_gc_root_tmp(c, kt, temp, b);
@@ -25614,7 +25615,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         TyKind vt = typed_elem_held(rt);
         int vh = typed_elem_is_handle(rt);
         tv = ++g_tmp;
-        buf_printf(b, "{ %s _t%d = ", vo ? "sp_oint" : c_type_name_h(vt, vh), tv); emit_hash_store_val(c, argv[1], rt, b);
+        buf_printf(b, "{ %s _t%d = ", vo ? "sp_oint" : c_repr_type_name(repr_rendered(c, vt, vh)), tv); emit_hash_store_val(c, argv[1], rt, b);
         buf_puts(b, "; ");
         if (!vo) { emit_gc_root_tmp_h(c, vt, vh, tv, b); buf_puts(b, " "); }
       }
@@ -26222,7 +26223,7 @@ int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent, IowState *io
   }
   else if (ty_is_hash(rt) && ty_hash_cname(rt)) {
     kt = ty_hash_key(rt);
-    ktype = c_type_name(kt);
+    ktype = c_bytes_type_name(kt);
     key_is_ptr = (kt == TY_STRING || kt == TY_POLY);
     kind = IOW_KEY_HASH;
   }
@@ -26307,7 +26308,7 @@ static void iow_capture_slot(Compiler *c, TyKind t, char *slot, size_t n, Buf *b
       return;
     }
   }
-  buf_printf(b, "%s _t%d = %s; ", c_type_name(t), ts, slot);
+  buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(t), ts, slot);
   if (ty_gc_rootable(c, t)) { emit_gc_root_tmp(c, t, ts, b); buf_puts(b, " "); }
   snprintf(slot, n, "_t%d", ts);
 }
@@ -26537,7 +26538,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow)
     /* a key that may be nil or of another class: held boxed, the read
        misses on it and the store converts it (hash_opw_okey) */
     int ok = hash_opw_okey(c, argv[0], rt);
-    iow_key_decl(c, ahead, argv[0], b, ok ? "sp_RbVal" : c_type_name(kt), tb, ok ? IOW_KEY_BOXED : IOW_KEY_HASH, kt, kref);
+    iow_key_decl(c, ahead, argv[0], b, ok ? "sp_RbVal" : c_bytes_type_name(kt), tb, ok ? IOW_KEY_BOXED : IOW_KEY_HASH, kt, kref);
     buf_puts(b, "; ");
     /* (a key whose box is a new cell is held across the read, the operator
        and the store, which allocate: box_copies_struct) */
@@ -26609,7 +26610,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow)
        promoted Integer) takes it as an Integer, as an Integer operand */
     int rhs_int = !pf && vt == TY_INT && repr_of(c, v).kind == RK_BOXED;
     char *rhs = iow_rhs(c, v, pf ? IOW_RHS_BOXED : rhs_int ? IOW_RHS_INT : IOW_RHS_EXPR, eff ? b : NULL);
-    buf_printf(b, "%s _t%d = ", hbox ? "sp_String *" : c_type_name(vt), tv);
+    buf_printf(b, "%s _t%d = ", c_repr_type_name(repr_rendered(c, vt, hbox)), tv);
     /* a poly-valued slot folds via the dynamic operator on boxed operands */
     /* a String slot that misses (no default) reads nil: `nil + "x"` is
        NoMethodError, which sp_str_plus raises (sp_str_concat took nil as "") */
@@ -26938,7 +26939,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
       emit_hash_key(c, argv[0], kt, &kv);
       cg_pre_restore(svp);
       buf_drain_to(&kpre, b);
-      buf_printf(b, "%s _t%d = %s; ", c_type_name(kt), tb, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
+      buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(kt), tb, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
       free(kv.p);
       if ((operand_may_allocate(c, argv[0]) || hash_key_box_beside_alloc(c, kt, argv[0], v)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb, b); buf_puts(b, " "); }
       snprintf(rk, sizeof rk, "_t%d", tb); snprintf(sk, sizeof sk, "_t%d", tb);
@@ -26961,7 +26962,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
       int tc = ++g_tmp;
       /* an Integer or Float value is read with its nil (a miss, a nil default) */
       if (oint_kind(vt)) buf_printf(b, "%s _t%d = sp_%sHash_oget%s(_t%d, %s); if (", oint_ctype(vt), tc, hn, rs, ta, rk);
-      else buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s); if (", c_type_name(vt), tc, hn, rs, ta, rk);
+      else buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s); if (", c_bytes_type_name(vt), tc, hn, rs, ta, rk);
       emit_slot_nil_test(c, vt, tc, is_or, b);
       buf_puts(b, ") ");
       int open = 0, oset = 0;

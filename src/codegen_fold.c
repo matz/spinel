@@ -457,7 +457,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
     emit_indent(g_pre, g_indent + 1);
     if (ns0) {
       int h0 = (p0_actual == TY_STRING);
-      st0 = ++g_tmp; emit_ctype_h(c, p0_actual, h0, g_pre);
+      st0 = ++g_tmp; emit_repr_ctype(c, repr_rendered(c, p0_actual, h0), g_pre);
       buf_printf(g_pre, " lv__bp%d = ", st0);
       if (h0 && p0_is_key)
         buf_printf(g_pre, "sp_String_key_handle(_t%d->order[_t%d]);\n", trecv, ti);
@@ -498,7 +498,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
     emit_indent(g_pre, g_indent + 1);
     if (ns1) {
       int h1 = (p1_actual == TY_STRING);
-      st1 = ++g_tmp; emit_ctype_h(c, p1_actual, h1, g_pre);
+      st1 = ++g_tmp; emit_repr_ctype(c, repr_rendered(c, p1_actual, h1), g_pre);
       if (repr_hash_is(hr, TY_POLY, TY_POLY))
         buf_printf(g_pre, " lv__bp%d = _t%d->vals[_t%d->order[_t%d]];\n", st1, trecv, trecv, ti);
       else if (h1)
@@ -1798,7 +1798,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, din); buf_puts(g_pre, "{\n"); din++;
       emit_indent(g_pre, din);
       if (bp_slot_oint(c, block, BP0(c, block), rk)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et), p0, rk, trecv, ti);
-      else { emit_ctype_h(c, et, bt_h, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", p0, rk, typed_elem_store_sfx(rt), trecv, ti); }
+      else { emit_repr_ctype(c, repr_rendered(c, et, bt_h), g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", p0, rk, typed_elem_store_sfx(rt), trecv, ti); }
     }
     else {
       /* the element is kept as it was before the block ran, which may
@@ -4145,7 +4145,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   if (!range) { emit_gc_root_tmp(c, rt, ta, b); buf_puts(b, " "); }
   if (g_promote_mode && ty_is_numeric(acc_ty) && acc_ty != TY_BIGINT)
     acc_ty = fold_probe(c, block, acc_ty, et, 0, bb, bn);
-  emit_ctype_h(c, acc_ty, acc_h, b); buf_printf(b, " _t%d = ", tacc);
+  emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " _t%d = ", tacc);
   int start;
   if (init_empty_arr) {
     /* the empty [] would emit as an IntArray without the poly context; the
@@ -4225,7 +4225,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   int tel = -1;
   if (eroot != TY_UNKNOWN && ty_gc_rootable(c, eroot)) {
     tel = ++g_tmp;
-    emit_ctype_h(c, eroot, eroot_h, b);
+    emit_repr_ctype(c, repr_rendered(c, eroot, eroot_h), b);
     buf_printf(b, " _t%d = %s; ", tel, eroot == TY_POLY ? "sp_box_nil()" : "NULL");
     emit_gc_root_tmp_h(c, eroot, eroot_h, tel, b); buf_puts(b, " ");
   }
@@ -4246,7 +4246,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      `__bsN`) shadows in that form */
   if (p0 && rlv0 && oint_kind(acc_ty) && slot_is_oint(rlv0))
     buf_printf(b, "%s lv_%s = %s(_t%d); ", oint_ctype(acc_ty), p0, oint_of(acc_ty), tacc);
-  else if (p0) { emit_ctype_h(c, acc_ty, acc_h, b); buf_printf(b, " lv_%s = _t%d; ", p0, tacc); }
+  else if (p0) { emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " lv_%s = _t%d; ", p0, tacc); }
   if (p1_multi) {
     int te2 = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = (%ssp_PolyArray_get(_t%d, _t%d)); ", te2, elh, ta, ti);
@@ -4753,7 +4753,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
      re-reads this temp's length as its bound and takes the element out of it
      every turn, with the block running in between */
   emit_gc_root_tmp(c, rt, ta, b); buf_puts(b, " ");
-  emit_ctype_h(c, acc_ty, acc_h, b); buf_printf(b, " _t%d = ", tacc);
+  emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " _t%d = ", tacc);
   if (init >= 0 && acc_h) emit_strbuf_handle_of(c, init, b);
   else if (init >= 0 && acc_ty == TY_POLY && repr_of(c, init).kind != RK_BOXED) emit_boxed(c, init, b);
   else if (init >= 0 && acc_ty == TY_BIGINT) emit_bigint_operand(c, init, b);   /* an Integer seed, past the word */
@@ -4776,7 +4776,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) { ",
              ti, ti, k, ta, ti, tidx);
   buf_puts(b, "{ ");
-  emit_ctype_h(c, acc_ty, acc_h, b); buf_printf(b, " lv_%s = _t%d; ", p0, tacc);
+  emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " lv_%s = _t%d; ", p0, tacc);
   if (multi) {
     if (bp_slot_oint(c, block, vo, k)) buf_printf(b, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d); ", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
     else { emit_storage_ctype(c, elem_t, b); buf_printf(b, " lv_%s = sp_%sArray_get%s(_t%d, _t%d); ", rename_local(vo), k, typed_elem_store_sfx(rt), ta, ti); }
@@ -5535,7 +5535,7 @@ else {
        ahead of its binding) is shadowed as that slot, the body reading it
        so: a plain element is lifted into it */
     int pto = slot_is_oint(plv);
-    if (pto) buf_puts(g_pre, oint_ctype(et)); else emit_ctype_h(c, et, pet_h, g_pre);
+    if (pto) buf_puts(g_pre, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, et, pet_h), g_pre);
     if (ono && !pto) buf_printf(g_pre, " lv_%s = %s(_t%d); ", pn, oint_arg(et), pi ? tb : ta);
     else if (!ono && pto) buf_printf(g_pre, " lv_%s = %s(_t%d); ", pn, oint_of(et), pi ? tb : ta);
     else if (hold) buf_printf(g_pre, " lv_%s = _t%d; ", pn, pi ? tb : ta);
@@ -5681,7 +5681,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   int ono = repr_slot_kind_as(c, lv_p0, et) == RK_OPT || repr_slot_kind_as(c, lv_p1, et) == RK_OPT;
   int hold = !ono && typed_elem_is_handle(rt);
   Buf ect; memset(&ect, 0, sizeof ect);
-  if (ono) buf_puts(&ect, oint_ctype(et)); else emit_ctype_h(c, et, hold, &ect);
+  if (ono) buf_puts(&ect, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, et, hold), &ect);
   const char *ecs = ect.p ? ect.p : "sp_int";
   /* the length is hoisted once, but every turn takes its element out of this
      temp after the comparator has run, and the comparator is user code that
@@ -5724,7 +5724,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     const char *pn = pi ? p1 : p0;
     if (!pn) continue;
     int pto = ono && slot_is_oint(pi ? lv_p1 : lv_p0);
-    if (pto) buf_puts(g_pre, oint_ctype(et)); else emit_ctype_h(c, et, hold, g_pre);
+    if (pto) buf_puts(g_pre, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, et, hold), g_pre);
     if (ono && !pto) buf_printf(g_pre, " lv_%s = %s(_t%d);%s", pn, oint_arg(et), pi ? tacc : te, pi ? "" : " ");
     else buf_printf(g_pre, " lv_%s = _t%d;%s", pn, pi ? tacc : te, pi ? "" : " ");
   }
@@ -6712,7 +6712,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "{\n");
     emit_indent(g_pre, innerIndent);
     if (bp_slot_oint(c, block, BP0(c, block), k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et_elem), p0, k, trecv, ti);
-    else { emit_ctype_h(c, et_elem, sh_h, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", p0, k, typed_elem_store_sfx(rt), trecv, ti); }
+    else { emit_repr_ctype(c, repr_rendered(c, et_elem, sh_h), g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", p0, k, typed_elem_store_sfx(rt), trecv, ti); }
     /* an element of a pointer array is held by the shadow alone once the
        block takes it out of the array, and the block can allocate */
     if (sp_streq(k, "Ptr") && ty_gc_rootable(c, et_elem)) {
@@ -7888,7 +7888,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     }
     else if (pbt == TY_STRING) {
       /* (one representation: the element into the variable's face, a handle or the bytes) */
-      emit_ctype_h(c, pbt, pbt_h, g_pre);
+      emit_repr_ctype(c, repr_rendered(c, pbt, pbt_h), g_pre);
       if (sp_streq(k, "Str"))
         buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n",
                    p0, str_handle_face_open(pbt_h), trecv, ti, str_handle_face_close(pbt_h));
@@ -9364,7 +9364,7 @@ int arg_wants_root(Compiler *c, TyKind pt, int provided) {
 void emit_rooted_operand_h(Compiler *c, TyKind pt, int pt_h, int provided, const char *expr, Buf *out) {
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  emit_ctype_h(c, pt, pt_h, g_pre);
+  emit_repr_ctype(c, repr_rendered(c, pt, pt_h), g_pre);
   buf_printf(g_pre, " _t%d = ", t);
   if (provided >= 0) emit_obj_upcast_prefix(c, pt, repr_as_ty(c, provided), g_pre);
   buf_printf(g_pre, "%s;\n", expr);
@@ -9423,7 +9423,7 @@ void emit_rooted_conversion_h(Compiler *c, TyKind pt, int pt_h, const char *expr
   /* (a box, `sp_RbVal _tN = sp_box_nil(); SP_GC_ROOT_RBVAL(_tN);`) */
   if (pt == TY_POLY) buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", t, t);
   else {
-    emit_ctype_h(c, pt, pt_h, g_pre);
+    emit_repr_ctype(c, repr_rendered(c, pt, pt_h), g_pre);
     buf_printf(g_pre, " _t%d = NULL; SP_GC_ROOT(_t%d);\n", t, t);
   }
   buf_printf(out, "(_t%d = %s)", t, expr);
@@ -11247,7 +11247,7 @@ void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, 
     vol = m->pdefault && pd_subtree_rescues(c->nt, m->pdefault[j], 0);
   /* the parameter's own slot type (an oint slot included) */
   if (plv && oint_kind(pt) && slot_is_oint(plv)) buf_printf(g_pre, "%s%s", vol ? "volatile " : "", oint_ctype(pt));
-  else emit_local_ctype_h(c, pt, pt_h, vol, g_pre);
+  else emit_local_repr_ctype(c, pr, vol, g_pre);
   buf_printf(g_pre, " lv_%s = %s;\n", uniq, val ? val : default_value_from_compiler(c, pt));
   if (needs_root(pt)) {
     char vn[64]; snprintf(vn, sizeof vn, "lv_%s", uniq);
@@ -13573,10 +13573,6 @@ int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name) {
   return dispatch_count_judged(c, pm, argv, argc) && call_arity_may_raise(c, pm, argc, argv);
 }
 
-static void emit_dispatch_ctype(Compiler *c, Repr slot, Buf *b) {
-  if (slot.kind == RK_OPT) buf_puts(b, oint_ctype(slot.as_ty));
-  else emit_repr_ctype(c, slot, b);
-}
 
 /* the temps of arguments an enclosing emission bound that the dispatch
    being emitted passes as they are (emit_dispatch_in), named in g_pre by
@@ -13884,7 +13880,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   if (want_blk && blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
   int rtmp = ++g_tmp;
   buf_puts(b, "({ ");
-  emit_dispatch_ctype(c, slot, b);
+  emit_result_ctype(c, slot, b);
   buf_printf(b, " _t%d; switch (", rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
@@ -14021,7 +14017,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
      bit, whose read the caller passes as the oint) holds the oint */
   Repr slot = repr_dispatch_slot(c, id, ret, ret_h);
   buf_puts(b, "({ ");
-  emit_dispatch_ctype(c, slot, b);
+  emit_result_ctype(c, slot, b);
   buf_printf(b, " _t%d; switch (", rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
@@ -14629,7 +14625,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
       Repr pr = p ? (p->type == TY_UNKNOWN ? (Repr){ .as_ty = TY_POLY } : repr_of_slot(c, p)) : er;
       TyKind att = pr.as_ty; int att_h = pr.handle;
       emit_indent(g_pre, g_indent);
-      emit_ctype_h(c, att, att_h, g_pre);
+      emit_repr_ctype(c, repr_rendered(c, att, att_h), g_pre);
       buf_printf(g_pre, " _t%d = ", atmp[k]);
       buf_puts(g_pre, ab.p ? ab.p : ""); buf_puts(g_pre, ";\n");
       atmp_ty[k] = att; atmp_h[k] = (char)att_h;
@@ -14756,7 +14752,7 @@ else {
            bound as its oint, and the temp is declared the same */
         if (p && oint_kind(att) && slot_is_oint(p)) { buf_puts(g_pre, oint_ctype(att)); atmp_o[k] = 1; }
         else if (k < 16 && strict_pend[k]) buf_puts(g_pre, oint_ctype(att));
-        else emit_ctype_h(c, att, att_h, g_pre);
+        else emit_repr_ctype(c, repr_rendered(c, att, att_h), g_pre);
         buf_printf(g_pre, " _t%d = ", atmp[k]);
         buf_puts(g_pre, ab.p ? ab.p : ""); buf_puts(g_pre, ";\n");
         /* Root heap-typed arg temps: evaluating a later argument may allocate
@@ -14780,7 +14776,7 @@ else {
         /* alias the temp (already rooted) under the rename's spelling, and
            register the rename AFTER it so only a LATER default reads it */
         emit_indent(g_pre, g_indent);
-        if (p && oint_kind(att) && slot_is_oint(p)) buf_puts(g_pre, oint_ctype(att)); else emit_ctype_h(c, att, att_h, g_pre);
+        if (p && oint_kind(att) && slot_is_oint(p)) buf_puts(g_pre, oint_ctype(att)); else emit_repr_ctype(c, repr_rendered(c, att, att_h), g_pre);
         buf_printf(g_pre, " lv__pd%d_%d = _t%d; (void)lv__pd%d_%d;\n", pd_uid, k, atmp[k], pd_uid, k);
         char pdn[48]; snprintf(pdn, sizeof pdn, "_pd%d_%d", pd_uid, k);
         emit_pd_cell_alias(c, p, pdn);
@@ -14922,7 +14918,7 @@ else {
       b = direct_b;
       int rt = ++g_tmp;
       buf_puts(b, "({ ");
-      emit_dispatch_ctype(c, slot, b);
+      emit_result_ctype(c, slot, b);
       buf_printf(b, " _t%d; ", rt);
       emit_disp_arm_assign(c, callee, pf_call.p ? pf_call.p : "", slot, rt, b);
       buf_printf(b, "_t%d; })", rt);
@@ -14935,7 +14931,7 @@ else {
   /* runtime dispatch on cls_id (GCC statement-expression) */
   int rtmp = ++g_tmp;
   Buf rct; memset(&rct, 0, sizeof rct);
-  emit_dispatch_ctype(c, slot, &rct);
+  emit_result_ctype(c, slot, &rct);
   buf_printf(b, "({ %s _t%d; switch (", rct.p, rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
@@ -14981,7 +14977,7 @@ else {
       pid[0] = stmp; pct[0] = pb.p;
       for (int a = 0; a < np; a++) {
         Buf ab; memset(&ab, 0, sizeof ab);
-        if (atmp_o[a]) buf_puts(&ab, oint_ctype(atmp_ty[a])); else emit_ctype_h(c, atmp_ty[a], atmp_h[a], &ab);
+        if (atmp_o[a]) buf_puts(&ab, oint_ctype(atmp_ty[a])); else emit_repr_ctype(c, repr_rendered(c, atmp_ty[a], atmp_h[a]), &ab);
         pid[a + 1] = atmp[a]; pct[a + 1] = ab.p;
       }
       int moved = pd_hoist_typed(c, g_nd_call_id, name, &rb, 0, clm, ctmp, rct.p, pid, (const char *const *)pct, np + 1);

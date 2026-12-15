@@ -2728,6 +2728,22 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
   }
 }
 
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name) {
+  CplanAccessorArms a = {0};
+  int n, cap = 0;
+  const int *ds = comp_descendants(c, cid, &n);
+  if (!n) return a;
+  int base = call_target(c, id, cid, name, 0, NULL);
+  for (int i = 0; i < n; i++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, ds[i], name, 0, &ml);
+    if (mi < 0 || mi == base) continue;
+    SP_VEC_ENSURE(a.arm, cap, a.n + 1, 4);
+    a.arm[a.n++] = (CplanAccessorArm){ ds[i], mi, ml.def_class };
+  }
+  return a;
+}
+
 /* Resolve the same ordered set for binding, inference, reachability and
    emission. Keep the receiver class separate from an inherited owner. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id) {

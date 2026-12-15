@@ -2376,12 +2376,12 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
 /* text, the value node is written as on its way into an element of rt, as
    the element is held: for the handle, the handle of either face (a handle
    is itself; bytes, sp_strface_h_bytes, adopt the handle they were born in, or name a
-   payload's owner, or get a new handle) and a frozen literal's static object (strbuf_new_of_text),
+   payload's owner, or get a new handle) and a frozen literal's static object (emit_str_handle_bytes),
    nil's NULL; for any other kind the text as it is. */
 void emit_typed_elem_hold(Compiler *c, int node, TyKind rt, const char *text, Buf *b) {
   if (!typed_elem_is_handle(rt)) { buf_puts(b, text); return; }
   if (node >= 0 && nt_kind(c->nt, node) == NK_NilNode) { buf_puts(b, "NULL"); return; }
-  strbuf_new_of_text(c, node, text, b);
+  emit_str_handle_bytes(text, b);
 }
 /* Whether value node, written into an element of rt, may be given a new
    handle on its way in (emit_typed_elem_hold). Nil is stored as NULL, and
@@ -2399,7 +2399,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
   if (k == NK_NilNode) return 0;
-  /* a frozen literal is held as its own static object (strbuf_new_of_text) */
+  /* a frozen literal is held as its own static object (emit_str_handle_bytes) */
   if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
   return 1;
 }

@@ -157,14 +157,13 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
                                  "hand it one argument: CRuby raises ArgumentError)");
       return 0;
     }
-    const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-    int sv_arm_depth = g_arm_depth;
-    g_arm_self = copyself; g_arm_scope = m; g_arm_depth = g_expr_depth;
+    /* dup and clone pass no block to the hook, even inside another default. */
+    ArmDflt saved = arm_dflt_proc_enter(copyself, m, "((sp_Proc *)NULL)");
     Buf pre = {0}, val = {0};
     CgPre sv_pre = cg_pre_enter(&pre, 0);
     emit_arg_or_default(c, m, k, -1, &val);
     cg_pre_leave(sv_pre);
-    g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+    arm_dflt_leave(saved);
     buf_puts(b, fz_rt ? "({ " : ", ({ ");
     if (p0 && m->pnames[0]) {
       const char *ln = rename_local(m->pnames[0]);

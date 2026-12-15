@@ -36,8 +36,9 @@
 # The output directory gets results.tsv and the binaries. Each line has the
 # program, the form, the seconds of the build, the count of the places of
 # the interpreter, the class of the answer (same, output, status, timeout,
-# build), the seconds of the best run and its memory in MB. The memory
-# needs time(1) of GNU; with no such command the field is "-".
+# build, and noref when CRuby itself fails), the seconds of the best run
+# and its memory in MB. The memory needs time(1) of GNU; with no such
+# command the field is "-".
 
 require "fileutils"
 require "open3"
@@ -103,9 +104,11 @@ def best_run(cmd, dir, opts)
   Array.new(opts[:runs]) { run_once(cmd, dir, opts[:timeout]) }.min_by { |r| r[3] }
 end
 
-# The class of an answer beside the answer of CRuby.
+# The class of an answer beside the answer of CRuby. A CRuby that fails
+# (a gem that is not there) gives no answer: no run is the same as it.
 def klass_of(run, want)
   return :timeout if run[2] == RunLimited::TIMED_OUT
+  return :noref unless want[2].zero?
   return :status if run[2] != want[2]
   run[0] == want[0] ? :same : :output
 end

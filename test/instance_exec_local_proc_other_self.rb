@@ -26,3 +26,15 @@ h = { k: pr3 }
 p h[:k].call
 pr4 = proc { name }
 p A.new.instance_exec(&pr4), [2].map(&pr4)
+
+# a Proc made from the local runs it later, on its own self
+pr7 = proc { name }
+p A.new.instance_exec(&pr7)
+p pr7.curry.call
+pr5 = proc { name }
+p A.new.instance_exec(&pr5)
+g = pr5 >> ->(x) { [x] }
+p g.call
+pr6 = proc { name }
+p A.new.instance_exec(&pr6)
+p pr6.dup.call, pr6.arity, pr6.lambda?

@@ -563,7 +563,8 @@ int ie_block_self_class_of(Compiler *c, int id) { return ie_class_of(c, id); }
    element, a Hash value, another local), or run by a second instance_eval?
    It then runs on another self as well, and is no literal of one
    receiver's class: it reads its self at run time, as an untraced one
-   does. A method of the Proc's own (`pr.arity`) does not run it. */
+   does. A method of the Proc's own that reads it (`pr.arity`) does not run
+   it; any other may (`pr.curry`). */
 /* Does call node `call` reach a method the program defines (by its name,
    on any class)? */
 static int ie_call_reaches_user_method(Compiler *c, int call) {
@@ -591,9 +592,15 @@ static int ie_local_read_elsewhere(Compiler *c, const Scope *sc, const char *vn)
       return 1;
     }
     if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == x) {
+      /* (only a method that reads the Proc without running it or making one
+         that does: `pr.curry`, `pr >> f`, `pr.to_proc`, `pr.dup` run it later) */
+      static const char *const reads[] = { "arity", "lambda?", "parameters", "source_location", "inspect", "to_s",
+        "hash", "==", "!=", "eql?", "equal?", "frozen?", "nil?", "class", "is_a?", "kind_of?", "instance_of?",
+        "respond_to?", "object_id", "freeze", NULL };
       const char *nm = nt_str(nt, p, "name");
-      if (nm && (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "===")))
-        return 1;
+      int r = 0;
+      for (int k = 0; nm && reads[k] && !r; k++) r = sp_streq(nm, reads[k]);
+      if (!r) return 1;
       continue;
     }
     /* (a read whose value is dropped, or a test of it, keeps it here) */

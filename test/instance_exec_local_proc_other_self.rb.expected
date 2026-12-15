@@ -13,3 +13,11 @@
 :main
 :a
 [:main]
+:a
+:main
+:a
+[:main]
+:a
+:main
+0
+false

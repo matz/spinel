@@ -6890,16 +6890,16 @@ static void sp_sig_thread_body(sp_Fiber *f) {
     sp_sig_thread_dispatch();
   }
 }
+static int sp_sig_thread_started;
 static void sp_sig_thread_start(void) {
-  static int started = 0;
-  if (started) return;
+  if (sp_sig_thread_started) return;
   int pf[2];
   if (sp_io_make_pipe(pf) != 0) return;
   for (int e = 0; e < 2; e++) { int fl = fcntl(pf[e], F_GETFL, 0); if (fl >= 0) fcntl(pf[e], F_SETFL, fl | O_NONBLOCK); }
   sp_sig_wake[0] = pf[0];
   SP_ATOMIC_STORE(&sp_sig_wake[1], pf[1], __ATOMIC_RELEASE);   /* the handler writes it from here on */
   { extern int sp_sched_single_worker(void); SP_ATOMIC_STORE(&sp_sig_flag_main_too, sp_sched_single_worker(), __ATOMIC_RELAXED); }
-  started = 1;
+  sp_sig_thread_started = 1;
   sp_Thread_spawn_internal(sp_Fiber_new(sp_sig_thread_body));
   /* a delivery recorded before the pipe, whose proc has not run yet */
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) { char b = 0; ssize_t w = write(pf[1], &b, 1); (void)w; }
@@ -6912,6 +6912,24 @@ static void sp_sig_thread_start(void) {
 static int sp_sig_trapped;
 void sp_sig_threads_began(void) {
   if (sp_sig_trapped) sp_sig_thread_start();
+}
+/* The child of a fork made after the trap thread started: that thread is
+   the parent's and gone with the rest, so a signal is again flagged for the
+   main thread's safe points and waits, as before the first thread, and the
+   child's first thread starts a trap thread of its own (lib/sp_sched.c,
+   sp_sched_fork). */
+void sp_sig_fork_child_threads(void) {
+  if (!sp_sig_thread_started) return;
+  int rfd = sp_sig_wake[0], wfd = sp_sig_wake[1];
+  SP_ATOMIC_STORE(&sp_sig_wake[1], -1, __ATOMIC_RELEASE);
+  sp_sig_wake[0] = -1;
+  if (rfd >= 0) close(rfd);
+  if (wfd >= 0) close(wfd);
+  sp_sig_thread_started = 0;
+  sp_sig_trap_thread = NULL;
+  SP_ATOMIC_STORE(&sp_sig_flag_main_too, 0, __ATOMIC_RELAXED);
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 }
 #endif
 void sp_sig_exit_dispatch(void) {

@@ -4,8 +4,8 @@
 # only the forking thread), and the child's own threads sleep, wait, take a
 # Mutex and are joined, through collections. Before, the child inherited the
 # parent's "monitor started" flag but not the monitor, so its first sleep
-# never woke (#10516). A fork from a thread other than the main thread is
-# refused. (ffi_func is spinel's own; this .expected is written by hand from
+# never woke (#10516). A fork from a thread other than the main thread goes
+# on in the child as its main thread. (ffi_func is spinel's own; this .expected is written by hand from
 # what CRuby answers for the same steps through Process.fork.)
 module Sys
   ffi_func :sp_net_fork,     [],     :int
@@ -53,11 +53,14 @@ q << :done
 puts "parent waiter got: #{waiter.value}"
 
 t = Thread.new do
-  begin
-    Sys.sp_net_fork
+  $stdout.flush
+  if Sys.sp_net_fork == 0
+    puts "child of a thread: main #{Thread.current == Thread.main}"
+    $stdout.flush
+    :child   # the body ends, and with it the child
+  else
+    Sys.sp_net_wait_any
     :forked
-  rescue NotImplementedError => e
-    e.message
   end
 end
 puts "from a thread: #{t.value}"

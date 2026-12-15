@@ -2222,12 +2222,12 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       if (arm) {
         switch (arm->op) {
         case AIOP_TCP_UDP:
-          buf_puts(b, "sp_addrinfo_new("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
+          buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
           emit_int_expr(c, argv[1], b);
-          buf_printf(b, ", sp_sock_const(\"%s\"), 0)", arm->fn);
+          buf_printf(b, ", sp_sock_const(\"%s\"))", arm->fn);
           return 1;
         case AIOP_IP:
-          buf_puts(b, "sp_addrinfo_new("); emit_str_expr(c, argv[0], b); buf_puts(b, ", 0, 0, 0)");
+          buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", 0, 0)");
           return 1;
         case AIOP_UNIX1:
           buf_puts(b, "sp_addrinfo_new("); emit_str_expr(c, argv[0], b);

@@ -14420,6 +14420,8 @@ sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+/* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
+sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
 const char *sp_sockopt_inspect(sp_SockOpt *o);

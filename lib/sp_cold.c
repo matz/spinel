@@ -9793,6 +9793,7 @@ void sp_addrinfo_scan(void *p) {
   sp_Addrinfo *a = (sp_Addrinfo *)p;
   if (a->ip) sp_mark_string((void *)a->ip);
   if (a->afname) sp_mark_string((void *)a->afname);
+  if (a->canon) sp_mark_string((void *)a->canon);
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
@@ -9810,7 +9811,7 @@ const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix) {SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = (sp_Addrinfo *)sp_gc_alloc(sizeof(sp_Addrinfo), NULL, sp_addrinfo_scan);
-  a->ip = NULL; a->afname = NULL;
+  a->ip = NULL; a->afname = NULL; a->canon = NULL;
   SP_GC_ROOT(a);
   /* each sprintf can collect and promote the rooted object, so each store
      takes the barrier after the allocation it stores: one barrier after
@@ -9857,9 +9858,13 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   }
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
+  /* the host name it was resolved from follows in parentheses, as CRuby's */
+  const char *cn = a->canon ? sp_sprintf(" (%s)", a->canon) : "";
+  /* port 0 shows the address alone, an IPv6 one without brackets */
+  if (a->port == 0) return sp_sprintf("#<Addrinfo: %s%s%s>", a->ip, st, cn);
   if (strcmp(a->afname, "AF_INET6") == 0)
-    return sp_sprintf("#<Addrinfo: [%s]:%lld%s>", a->ip, (long long)a->port, st);
-  return sp_sprintf("#<Addrinfo: %s:%lld%s>", a->ip, (long long)a->port, st);
+    return sp_sprintf("#<Addrinfo: [%s]:%lld%s%s>", a->ip, (long long)a->port, st, cn);
+  return sp_sprintf("#<Addrinfo: %s:%lld%s%s>", a->ip, (long long)a->port, st, cn);
 }
 const char *sp_brat_to_s(sp_BigRational *r) {SP_GC_ROOT(r);
   /* Each text is a fresh string-heap string that nothing but its local refers

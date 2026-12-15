@@ -25,6 +25,7 @@
 #endif
 #include <sys/socket.h> /* the Socket:: constants */
 #include <netinet/in.h>
+#include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
 #ifdef __APPLE__
 /* TCPS_CLOSED / TCPS_LISTEN for the socket read probe. macOS's SDK has
@@ -2890,6 +2891,27 @@ sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family) {
   return sp_sock_named_const(name, is_family);
 }
 
+/* Addrinfo.tcp / .udp / .ip (stype 0) of host: a host name is resolved,
+   as CRuby's Addrinfo.getaddrinfo does, to its first address, and the name
+   is kept for #inspect; a numeric address is taken as it is. One that does
+   not resolve raises Socket::ResolutionError. */
+sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {SP_GC_ROOT_STR(host);
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  unsigned char abuf[sizeof(struct in6_addr)];
+  if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1)
+    return sp_addrinfo_new(host, port, stype, 0);
+  sp_net_addr_row row;
+  int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo(3): no address for %s", host));
+  const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+  SP_GC_ROOT_STR(ip);
+  sp_Addrinfo *a = sp_addrinfo_new(ip, port, stype, 0);
+  SP_GC_ROOT(a);
+  const char *cn = sp_sprintf("%s", host);
+  sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
+  return a;
+}
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
    of 0 (nil) leaves it unrestricted, as in CRuby. */
 sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);

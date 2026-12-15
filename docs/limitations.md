@@ -688,7 +688,7 @@ and `defined?(Socket::X)` ask the same table.
 `Socket.unix(path)` and `Socket.tcp(host, port)` (without a block, a local
 address or options; they answer a `Socket`, as CRuby's do).
 
-**Addrinfo.** `Addrinfo.tcp` / `.udp` / `.ip` / `.unix`, and `#ip_address`,
+**Addrinfo.** `Addrinfo.tcp` / `.udp` / `.ip` (a host name resolved to its first address) / `.unix`, and `#ip_address`,
 `#ip_port`, `#afamily`, `#pfamily`, `#socktype`, `#protocol`, `#unix_path`,
 `#ipv4?`, `#ipv6?`, `#unix?`, `#ip?`, `#to_sockaddr`, `#inspect`.
 `#local_address` and `#remote_address` answer one.

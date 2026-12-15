@@ -2425,13 +2425,12 @@ typedef void (*PolyProbeFn)(Compiler *c, int id, void *ctx, Buf *nb);
 static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char **arm_pre);
 /* the answer type, asked under the face; no emission when it does not fit
    the slot, or is an Integer / Float that can be nil */
-typedef struct { TyKind ret, got; } ClsValueProbe;
+typedef struct { TyKind ret; Repr result; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
   TyKind got = cplan_class_arm_result(c, id);
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && repr_opt_producer(c, id))) return;
-  pr->got = got;
   /* the call answers in that type, which its arm boxes into the slot: an
      emitter that fits its answer to the call's own form (a program's Object
      method, emit_root_reopen_call; Module#name/to_s/inspect, which
@@ -2439,7 +2438,12 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
      poly) read the slot's boxed form and boxed it a second time (as
      bi_default_probe's answer type) */
   int vw = view_push(c, id, got);
-  emit_call(c, id, nb);
+  /* Keep the producer's representation while the receiver and result
+     views still select this arm. The outer slot can be boxed. */
+  pr->result = repr_rendered(c, got, got == TY_STRING &&
+                            (native_handle_wanted(c, id) || repr_native_call_handle(c, id)));
+  if (pr->result.handle && pr->ret == TY_POLY) emit_native_string_handle(c, id, nb);
+  else emit_call(c, id, nb);
   view_pop(c, vw);
 }
 
@@ -2455,11 +2459,11 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
   view_push_typed_face(c, recv, TY_CLASS, 0);
   int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : -1;
   if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
-  int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->got != TY_UNKNOWN && !gap;
+  int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->result.as_ty != TY_UNKNOWN && !gap;
   if (block >= 0) nt_node_set_ref(nt, id, "block", block);
   if (ok && vk >= 0) {
     unsigned reads = view_class_is_read(vk);
-    ok = pr->got != TY_VOID && reads && !(reads & unsettled);
+    ok = pr->result.as_ty != TY_VOID && reads && !(reads & unsettled);
   }
   view_unwind(mark);
   return ok;
@@ -2513,11 +2517,10 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
       if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
       else view_bind_temp(argv[a], atmp[a]);
     }
-  ClsValueProbe pr = { ret, TY_UNKNOWN };
+  ClsValueProbe pr = { .ret = ret, .result.as_ty = TY_UNKNOWN };
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int ok = probe_class_arm(c, id, -1, 0, &pr, nb, &arm_pre);
-  TyKind got = pr.got;
   view_unbind(slot);
   const char *t = ok && nb->p ? nb->p : NULL;
   /* A class reader (Module#name, to_s, inspect: emit_class_reader, the
@@ -2525,9 +2528,10 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
      its String/nil answer when cls_reader_is_boxed(c, id) (cls_reader_box_open);
      otherwise (non-poly node type, or argument-arity error returning NULL
      bytes via emit_class_name_reader_arity) it answers raw bytes to box below. */
-  if (got == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
+  if (pr.result.as_ty == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
       !cls_reader_is_boxed(c, id) && (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv)))
-    got = TY_STRING;
+    pr.result = repr_rendered(c, TY_STRING, 0);
+  TyKind got = pr.result.as_ty;
   /* an answer that can itself raise NoMethodError is the Class emitter's
      own class-method switch (the program's methods of the name, then the
      raise): no better than the default it would replace */
@@ -2547,7 +2551,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   }
   else if (ret == TY_POLY && got != TY_POLY) {
     Buf ib; memset(&ib, 0, sizeof ib);
-    emit_boxed_text_unsettled(c, got, nb->p, &ib);
+    emit_boxed_repr(c, pr.result, nb->p, &ib);
     buf_printf(b, " _t%d = %s;", tr, ib.p ? ib.p : "sp_box_nil()");
     free(ib.p);
   }
@@ -2592,7 +2596,7 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   for (int a = 0; a < argc; a++) if (subtree_has_side_effect(c, argv[a])) return 0;
   int sv_tmp = g_tmp;
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
-  ClsValueProbe pr = { ret, TY_UNKNOWN };
+  ClsValueProbe pr = { .ret = ret, .result.as_ty = TY_UNKNOWN };
   Buf nb; memset(&nb, 0, sizeof nb);
   char *pre = NULL;
   int ok = probe_class_arm(c, id, k, unsettled, &pr, &nb, &pre);
@@ -2601,7 +2605,7 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   if (t && cls_value_answer_raises(t)) t = NULL;
   if (t) {
     if (pre) buf_printf(out, "({ %s ", pre);
-    if (ret == TY_POLY) emit_boxed_text_unsettled(c, pr.got, t, out);
+    if (ret == TY_POLY) emit_boxed_repr(c, pr.result, t, out);
     else buf_puts(out, t);
     if (pre) buf_puts(out, "; })");
   }
@@ -9855,18 +9859,30 @@ static int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn) {
    Array as the general one (an_push_lifts_boxed), and the kinds the push
    stores */
 static int g_lift_recv = -1, g_lift_kinds = 0;
+/* Resolve the answer while the arm's receiver, call name and result type
+   are pinned. The box may be emitted after those views have been restored. */
+static Repr emit_builtin_arm_result(Compiler *c, int id, TyKind bt, Buf *b) {
+  Repr result = repr_rendered(c, bt, bt == TY_STRING && repr_native_call_handle(c, id));
+  /* The enclosing dispatch can itself be asked for a handle. That
+     request belongs to the join, never to a byte-producing arm. */
+  int nh = bt == TY_STRING ? view_push_native_handle(result.handle ? id : -1) : -1;
+  emit_expr(c, id, b);
+  if (nh >= 0) view_pop(c, nh);
+  return result;
+}
+
 /* A builtin arm's answer `text`, typed bt, boxed. The Array a builtin of a
    name that builds one (fresh_array_builtin_name) answers for the receiver
    of such a push is held by nothing else: one whose kind cannot take what
    the push stores is boxed as the general Array, which can. */
-static void emit_builtin_arm_boxed(Compiler *c, int id, TyKind bt, int bt_h, const char *text, Buf *b) {
+static void emit_builtin_arm_boxed(Compiler *c, int id, Repr source, const char *text, Buf *b) {
+  TyKind bt = source.as_ty;
   int fits = bt == TY_INT_ARRAY ? AN_LIFT_INT : bt == TY_FLOAT_ARRAY ? (AN_LIFT_INT | AN_LIFT_FLOAT)
            : bt == TY_STR_ARRAY ? AN_LIFT_STRING : 0;
   const char *to_pa = fits && id == g_lift_recv && (g_lift_kinds & ~fits) &&
                       fresh_array_builtin_name(nt_str(c->nt, id, "name")) ? array_to_poly_fn(bt) : NULL;
   if (!to_pa) {
-    if (bt_h < 0) emit_boxed_text_unsettled(c, bt, text, b);
-    else emit_boxed_repr(c, repr_rendered(c, bt, bt_h), text, b);
+    emit_boxed_repr(c, source, text, b);
     return;
   }
   Buf t; memset(&t, 0, sizeof t);
@@ -9975,18 +9991,13 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
     else buf_puts(&ib, nb.p);
     free(nb.p);
   }
-  else if (ret == TY_POLY && bt == TY_STRING && cplan_builtin_handle_row(c, id)) {
-    buf_puts(&ib, "sp_strface_box_h(");
-    emit_native_string_handle(c, id, &ib);
-    buf_puts(&ib, ")");
-  }
   else if (ret == TY_POLY && bt != TY_POLY) {
     Buf nb; memset(&nb, 0, sizeof nb);
-    emit_expr(c, id, &nb);
+    Repr source = emit_builtin_arm_result(c, id, bt, &nb);
     /* a raise token stays bare, for the test below */
     if (nb.p && (emitted_no_method(nb.p) || strncmp(nb.p, "sp_raise_poly_nomethod(", 23) == 0))
       buf_puts(&ib, nb.p);
-    else emit_builtin_arm_boxed(c, id, bt, -1, nb.p ? nb.p : "0", &ib);
+    else emit_builtin_arm_boxed(c, id, source, nb.p ? nb.p : "0", &ib);
     free(nb.p);
   }
   /* into an oint slot the String's answer goes in its own form, lifted
@@ -10361,7 +10372,7 @@ static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *n
   free(pb);
   return ok;
 }
-typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi, want_h; } BuiltinDefaultProbe;
+typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi; Repr result; } BuiltinDefaultProbe;
 /* The names whose builtin default reads a splatted operand itself: the
    key-list readers, and the line readers (gets, readline: the boxed IO arm
    gathers their separator, limit and `chomp:` from the list at run time). */
@@ -10389,15 +10400,9 @@ static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
     buf_puts(nb, "(sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0)");
   else if (pr->slot_o) emit_oint_expr(c, id, pr->ret, nb);
   else if (pr->box_o) emit_oint_expr(c, id, pr->bt, nb);
-  else {
-    /* (a String arm answering as its handle, by the call's own representation under the arm's pin: a builtin's
-       handle row, or the program's method the arm reaches, whose return the call plan knows; asked for as one, so
-       the emission leaves it unwrapped for the box that takes it as one. Any other answer is bytes.) */
-    pr->want_h = pr->ret == TY_POLY && pr->bt == TY_STRING && repr_native_call_handle(c, id);
-    int vnh = pr->want_h ? view_push_native_handle(id) : -1;
-    emit_expr(c, id, nb);
-    if (vnh >= 0) view_pop(c, vnh);
-  }
+  else if (pr->ret == TY_POLY && pr->bt != TY_POLY)
+    pr->result = emit_builtin_arm_result(c, id, pr->bt, nb);
+  else emit_expr(c, id, nb);
 }
 /* The Array / Hash methods that take a block and no argument and change
    their receiver in place, answering it or nil */
@@ -10474,7 +10479,7 @@ static int poly_default_splat_held(Compiler *c, int id, const char *name, int ar
 }
 static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, TyKind bt, int slot_o,
-                            int omit_block, int gathered, int tv, int root_mi, Buf *nb, char **arm_pre, int *box_o, int *box_h) {
+                            int omit_block, int gathered, int tv, int root_mi, Buf *nb, char **arm_pre, int *box_o, Repr *result) {
   const NodeTable *nt = c->nt;
   int mark = view_mark();
   view_bind_temp(recv, tv);
@@ -10528,7 +10533,8 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      separator no String can be) drops the arm, not the build -- the call
      never reaches that emitter in a run where the receiver is not the
      builtin. What the emission hoists is captured, for the arm. */
-  BuiltinDefaultProbe pr = { name, argc, ret, bt, slot_o, 0, root_mi, 0 };
+  BuiltinDefaultProbe pr = { .name = name, .argc = argc, .ret = ret, .bt = bt, .slot_o = slot_o, .root_mi = root_mi,
+                             .result = repr_rendered(c, bt, 0) };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
      emitters take the call without one (the plan records the same form) */
   int dblk = nt_ref(nt, id, "block");
@@ -10538,8 +10544,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   char *sv_nm = NULL;
   int as_at = at_kept_by_name_swap(c, id, name, argc, argv, &sv_nm);
   int ok = poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
-  if (box_h)
-    *box_h = bt == TY_STRING && root_mi >= 0 && repr_method_ret_is_handle(&c->scopes[root_mi]);
+  if (result) *result = pr.result;
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", dblk);
   if (as_at) at_kept_by_name_restore(c, id, sv_nm);
   *box_o = pr.box_o;
@@ -10700,14 +10705,15 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
-  int box_o = 0, box_h = 0;
-  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, bt, slot_o, omit_block, gathered, tv, -1, nb, &arm_pre, &box_o, &box_h);
+  int box_o = 0;
+  Repr result;
+  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, bt, slot_o, omit_block, gathered, tv, -1, nb, &arm_pre, &box_o, &result);
   Buf ib; memset(&ib, 0, sizeof ib);
   if (ok && nb->p) {
     /* a raise token is no value to box: the test below reads it bare */
     int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0;
     if (box_o && !is_raise) buf_printf(&ib, "%s(%s)", bt == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", nb->p);
-    else if (ret == TY_POLY && bt != TY_POLY && !is_raise) emit_builtin_arm_boxed(c, id, bt, box_h ? 1 : -1, nb->p, &ib);
+    else if (ret == TY_POLY && bt != TY_POLY && !is_raise) emit_builtin_arm_boxed(c, id, result, nb->p, &ib);
     else if (to_pa && !is_raise)
       buf_printf(&ib, "%s(%s)", bt == TY_STR_ARRAY ? "sp_StrArray_to_poly_handles" : to_pa, nb->p);
     /* an arm typed boxed (a generic entry's, or the builtin arm of a send

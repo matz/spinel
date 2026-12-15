@@ -1105,6 +1105,16 @@ TOOL_BINS  = $(addprefix bin/spinel-,$(TOOL_NAMES))
 # bin/spinel-cext-build` in a fresh tree fails in the link, and so can a
 # parallel `make`.
 TOOL_LINK_OBJS = $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS)
+# The tools are development builds (--incremental, docs/profiling.md): the
+# objects of their units are cached in build/tool-cache, so a change to the
+# compiler that leaves a tool's C mostly as it was compiles the units it
+# changed, not the whole tool again. Their code goes without inlining across
+# units (docs/limitations.md); what they spend their time on is running
+# spinel and cc. The units are 1M, not the default 256K: a build with an
+# empty cache (a fresh tree, every CI run) compiles all of them, and at 256K
+# spinel-cext-build's eleven took 3.5 times the CPU of one plain compile; its
+# four at 1M take about 1.5 times, in less wall time than one.
+TOOL_SPINEL = SPINEL_CACHE_DIR=build/tool-cache $(SPINEL) --incremental --unit-bytes=1M
 
 tools: $(TOOL_BINS) bin/spin
 
@@ -1137,7 +1147,7 @@ build/spin_version.rb: build/csrc/spinel_rev.h
 	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
 bin/spin: tools/spin.rb tools/spin/toml.rb build/spin_version.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(RBS_EXTRACT_TARGET) $(TOOL_LINK_OBJS)
-	$(SPINEL) -I build tools/spin.rb -o bin/spin
+	$(TOOL_SPINEL) -I build tools/spin.rb -o bin/spin
 	@if [ -n "$(RBS_EXTRACT_TARGET)" ]; then \
 	  cp -f $(RBS_EXTRACT_BIN) bin/spinel_rbs_extract; \
 	  echo "$(RBS_EXTRACT_BIN) -> bin/spinel_rbs_extract"; \
@@ -1145,7 +1155,7 @@ bin/spin: tools/spin.rb tools/spin/toml.rb build/spin_version.rb $(SPINEL) $(SP_
 
 bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(TOOL_LINK_OBJS)
 	@mkdir -p bin
-	$(SPINEL) $< -o $@
+	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
 
 # Avoid scanning the corpus for builds and the gate driver. Its gate-legs

@@ -3530,8 +3530,13 @@ void emit_cond(Compiler *c, int id, Buf *b) {
     TyKind btt = bn > 0 ? repr_of(c, bb[bn - 1]).as_ty : TY_UNKNOWN;
     /* ...and no `next v` can leave the block before that tail with a value
        the test would have to read. */
-    if (bn > 0 && (ty_is_unknown_or_void(btt)) && block_tail_is_unresolved(c, bb[bn - 1]) &&
-        block_next_value_ty(c, bbody) == TY_UNKNOWN) {
+    /* A block that ends in `break v` never hands the test a value either:
+       the break leaves the call with v, so the test after the yield is never
+       read (`[1, 2].any? { |x| break 8 }` was refused as non-bool). */
+    int tail = bn > 0 ? nt_paren_single(c->nt, bb[bn - 1]) : -1;
+    if (bn > 0 && block_next_value_ty(c, bbody) == TY_UNKNOWN &&
+        (nt_kind(c->nt, tail) == NK_BreakNode ||
+         (ty_is_unknown_or_void(btt) && block_tail_is_unresolved(c, bb[bn - 1])))) {
       buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
       return;
     }
@@ -3562,6 +3567,13 @@ void emit_cond(Compiler *c, int id, Buf *b) {
         return;
       }
     }
+  }
+  /* a block body that ends in `break v`, read as the test of a walk that
+     splices it (`a.delete_if { break 8 }`): the break leaves the call, so
+     the test is never read */
+  if (nt_kind(c->nt, nt_paren_single(c->nt, id)) == NK_BreakNode) {
+    buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
+    return;
   }
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;

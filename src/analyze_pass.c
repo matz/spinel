@@ -11087,8 +11087,8 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     const char *cn = nt_str(nt, call, "name");
     int r = nt_ref(nt, call, "receiver");
     static const char *const elem_iters[] = { "each", "each_pair", "each_value", "each_with_index", "map", "collect",
-      "flat_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by", "max_by",
-      NULL };
+      "flat_map", "filter_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by",
+      "max_by", NULL };
     /* (an iteration a Ruby-defined builtin serves, `__enum_each_with_index`,
        takes the receiver as its first argument) */
     char ebuf[64];
@@ -11755,6 +11755,30 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    of any kind, and `t[i][j] op= v` what the operator answers, which for a
    boxed v may be a Rational, a Float or an Integer past the row's range;
    a typed row raised for it where CRuby stores it. Returns 1 on a change. */
+/* The literals at index `at` of the rows block parameter `rn` takes whole from an iterated Array's literals
+   (`t.each { |pair| b = pair[0]; b["k"] = v }`), read as call `rd` (`pair[0]`) asks. Answers 1 when rd is such a read. */
+static int container_row_index_literals(Compiler *c, int rd, ContainerLiterals *out) {
+  const NodeTable *nt = c->nt;
+  if (rd < 0 || nt_kind(nt, rd) != NK_CallNode || nt_ref(nt, rd, "block") >= 0 || !sp_streq(nt_str(nt, rd, "name"), "[]")) return 0;
+  int ir = nt_ref(nt, rd, "receiver"), ian = 0;
+  const int *iav = ir >= 0 ? nt_call_args(nt, rd, &ian) : NULL;
+  if (ir < 0 || ian != 1 || nt_kind(nt, ir) != NK_LocalVariableReadNode || nt_kind(nt, iav[0]) != NK_IntegerNode) return 0;
+  const char *inm = nt_str(nt, ir, "name");
+  Scope *isc = inm ? comp_scope_of(c, ir) : NULL;
+  LocalVar *ilv = isc ? scope_local(isc, inm) : NULL;
+  long long at = nt_int(nt, iav[0], "value", -1);
+  if (!ilv || !ilv->is_block_param || at < 0 || at >= 8) return 0;
+  ContainerLiterals rows = {0};
+  container_block_param_rows(c, ir, inm, &rows, 0);
+  for (int q = 0; q < rows.count; q++) {
+    if (nt_kind(nt, rows.items[q]) != NK_ArrayNode) continue;
+    int en = 0, splat = 0; const int *ev = nt_arr(nt, rows.items[q], "elements", &en);
+    for (int m = 0; m <= at && m < en; m++) if (nt_kind(nt, ev[m]) == NK_SplatNode) splat = 1;
+    if (!splat && at < en) container_literals(c, ev[at], out, 1);
+  }
+  free_container_literals(&rows);
+  return 1;
+}
 static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, BoxedSt *bx) {
   const NodeTable *nt = c->nt;
   int r = nt_paren_single(c->nt, recv), seq = 0;
@@ -11765,7 +11789,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     if (value_leaves(c, r, &leaf, 0, 1) == 1) { r = leaf; seq = 1; }
   }
   ContainerLiterals lits = { .calls = 1 };
-  int rows = 0;
+  int rows = 0, via_idx = 0;
   if (r >= 0 && (nt_kind(nt, r) == NK_LocalVariableReadNode || nt_kind(nt, r) == NK_LocalVariableWriteNode)) {
     /* a local an element read or a copy of one wrote (`r = b[:attrs].dup;
        r["y"] = v`): the literals those calls reach, the nested one in a
@@ -11787,7 +11811,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
         continue;
       }
       if (nt_kind(nt, wv) != NK_CallNode) continue;
-      container_literals(c, wv, &lits, 0);
+      if (container_row_index_literals(c, wv, &lits)) via_idx = 1;
+      else container_literals(c, wv, &lits, 0);
       rows |= lift_read_rows(c, wv, is_push, kt, vt);
     }
     if (si >= 0) {
@@ -11804,7 +11829,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
   }
   else {
     if (r < 0 || !(nt_kind(nt, r) == NK_CallNode || (seq && nt_kind(nt, r) == NK_ArrayNode))) return 0;
-    container_literals(c, r, &lits, 0);
+    if (container_row_index_literals(c, r, &lits)) via_idx = 1;
+    else container_literals(c, r, &lits, 0);
   }
   int changed = rows;
   for (int q = 0; q < lits.count; q++) {
@@ -11812,7 +11838,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     TyKind lt = infer_type(c, l);
     if (nt_kind(nt, l) == NK_HashNode) {
       if (is_push || is_splice || lt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) continue;
-      TyKind hvt = vt == TY_POLY && ty_is_hash(lt) ? ty_hash_val(lt) : vt;
+      TyKind hvt = vt == TY_POLY && ty_is_hash(lt) && !via_idx ? ty_hash_val(lt) : vt;
       TyKind folded = ty_is_hash(lt) ? lt : TY_UNKNOWN;
       int fits = fold_evidence(&folded, 0, 0, kt, hvt);
       if (ty_is_hash(lt) && fits && folded == lt) continue;
@@ -14731,10 +14757,61 @@ static int wbp_hash(Compiler *c, int v, int how, void *ctx) {
   const WbhCtx *x = ctx;
   return how == BV_WHOLE ? widen_hash_arg_for_store_at(c, v, x->hk, x->hv, x->depth + 1) : 0;
 }
+/* The Hashes an element iterator takes apart over block parameters binds to parameter nm of scope sc
+   (`t.each { |h, w| h[k] = v }` over `[[{ "a" => "b" }, 1]]`): the hash among the k-th elements of the rows
+   the receiver's literals show takes the store, as an argument does (widen_hash_arg_for_store). */
+static int widen_iter_rows_hash_at(Compiler *c, int call, int at, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, call, "receiver"), ch = 0;
+  const char *cn = nt_str(nt, call, "name");
+  /* an iterator moved onto its copy iterates its first argument */
+  char ibuf[64];
+  if (r < 0 && cn && pivs_enum_iter(cn, ibuf, sizeof ibuf)) {
+    int an = 0; const int *av = nt_call_args(nt, call, &an);
+    if (an >= 1) { r = av[0]; cn = ibuf; }
+  }
+  if (r < 0 || !cn || !(sp_streq(cn, "each") || is_map_alias(cn) || sp_streq(cn, "select") || sp_streq(cn, "filter") || sp_streq(cn, "reject") ||
+                        sp_streq(cn, "each_entry") || sp_streq(cn, "flat_map") || sp_streq(cn, "filter_map"))) return 0;
+  TyKind rt = infer_type(c, r);
+  if (!(ty_is_array(rt) || rt == TY_POLY)) return 0;
+  ContainerLiterals lits = {0};
+  container_literals(c, r, &lits, 0);
+  for (int q = 0; q < lits.count; q++) {
+    if (nt_kind(nt, lits.items[q]) != NK_ArrayNode) continue;
+    int en = 0; const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
+    for (int j = 0; j < en; j++) {
+      if (nt_kind(nt, ev[j]) == NK_SplatNode) continue;
+      ContainerLiterals subs = {0};
+      container_literals(c, ev[j], &subs, 0);
+      for (int u = 0; u < subs.count; u++) {
+        if (nt_kind(nt, subs.items[u]) != NK_ArrayNode) continue;
+        int sn = 0, splat = 0; const int *sv = nt_arr(nt, subs.items[u], "elements", &sn);
+        for (int m = 0; m <= at && m < sn; m++) if (nt_kind(nt, sv[m]) == NK_SplatNode) splat = 1;
+        if (!splat && at < sn) ch |= widen_hash_arg_for_store_at(c, sv[at], hk, hv, depth + 1);
+      }
+      free_container_literals(&subs);
+    }
+  }
+  free_container_literals(&lits);
+  return ch;
+}
+static int widen_iter_param_hash_stores(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes), ch = 0;
+  for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
+    if (bp_ix.scope[e] != si || bp_ix.idx[e] < 0 || !sp_streq(bp_ix.name[e], nm)) continue;
+    int call = bp_ix.call[e], bi = bp_ix.idx[e];
+    int np = 0;
+    while (block_param_name(c, nt_ref(nt, call, "block"), np)) np++;
+    if (np >= 2) ch |= widen_iter_rows_hash_at(c, call, bi, hk, hv, depth);
+  }
+  return ch;
+}
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   if (depth > 6) return 0;
   WbhCtx x = { hk, hv, depth };
-  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x);
+  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) |
+         widen_iter_param_hash_stores(c, sc, nm, hk, hv, depth);
 }
 /* The read of boxed local `nm` of scope `sc` (widen_boxed_array_sources):
    what it is written, bound or handed. The same for every read of it. */

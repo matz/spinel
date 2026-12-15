@@ -59,7 +59,7 @@ static TyTraits trait_from_functions(Compiler *c, TyKind t) {
   if (trait_has_box_text(t)) {
     Buf b; memset(&b, 0, sizeof b);
     g_tmp = 0;
-    emit_boxed_text_h(c, t, repr_storage_is_handle(t), "$e", &b);
+    emit_boxed_repr(c, repr_rendered(c, t, repr_storage_is_handle(t)), "$e", &b);
     r.box_text = trait_render(&b);
     r.box_form = (unsigned char)emit_boxed_text_form(c, t);
   }

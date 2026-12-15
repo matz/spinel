@@ -4652,7 +4652,7 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   TyKind t = ivi >= 0 ? h.r.as_ty : TY_POLY;
   if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "%s(%s)", oint_box(t), ref);
   else if (ty_is_untyped(t)) buf_puts(b, ref);
-  else emit_boxed_text_h(c, t, h.r.handle, ref, b);
+  else emit_boxed_repr(c, ivi >= 0 ? h.r : repr_rendered(c, TY_POLY, 0), ref, b);
 }
 
 /* `klass.x` / `klass.x = v` on a class value only the run time knows, where x
@@ -4905,7 +4905,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     if (!comp_is_sg_civ(cls, base)) {
       buf_printf(b, "sg_%s_%s = ", cls->name, base);
       if (at == TY_POLY) buf_puts(b, src);
-      else emit_boxed_text_h(c, at, ah, src, b);
+      else emit_boxed_repr(c, repr_rendered(c, at, ah), src, b);
       buf_puts(b, "; ");
     } else {
       char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
@@ -4919,13 +4919,13 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
         else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
         else {
-          Buf bx = {0}; emit_boxed_text_h(c, at, ah, src, &bx);
+          Buf bx = {0}; emit_boxed_repr(c, repr_rendered(c, at, ah), src, &bx);
           buf_printf(b, "%s(%s)", oint_unbox(ivt), bx.p ? bx.p : "sp_box_nil()");
           free(bx.p);
         }
       } else if (ivt == TY_POLY) {
         if (at == TY_POLY) buf_puts(b, src);
-        else emit_boxed_text_h(c, at, ah, src, b);
+        else emit_boxed_repr(c, repr_rendered(c, at, ah), src, b);
       } else if (ty_is_string(ivt) && ty_is_string(at)) {
         if (ivt_h && !ah) buf_printf(b, "sp_strface_h_bytes(%s)", src);
         else if (!ivt_h && ah) buf_printf(b, "sp_strbuf_read(%s)", src);
@@ -4935,7 +4935,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       } else {
         Buf bx = {0};
         if (at == TY_POLY) buf_puts(&bx, src);
-        else emit_boxed_text_h(c, at, ah, src, &bx);
+        else emit_boxed_repr(c, repr_rendered(c, at, ah), src, &bx);
         const char *bxs = bx.p ? bx.p : "sp_box_nil()";
         if (nil_value(ivt)) {
           buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", bxs, nil_value(ivt));
@@ -5132,7 +5132,7 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
 /* Reflection reads the stored value, including a numeric slot's nil. */
 static void emit_cvar_boxed(Compiler *c, const Repr *slot, const char *ref, Buf *b) {
   if (slot->kind == RK_OPT) buf_printf(b, "%s(%s)", oint_box(slot->as_ty), ref);
-  else emit_boxed_text_h(c, slot->as_ty, slot->handle, ref, b);
+  else emit_boxed_repr(c, *slot, ref, b);
 }
 /* Is `owner` among class `cid`'s ancestors: a superclass, or a module
    included along the chain? */
@@ -7681,7 +7681,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (want2r.kind == RK_BOXED && unified != TY_POLY && !oarms) {
             char rv[24]; snprintf(rv, sizeof rv, "_t%d", rtmp);
             buf_puts(b, " } ");
-            emit_boxed_text_h(c, unified, unified_h, rv, b);
+            emit_boxed_repr(c, repr_rendered(c, unified, unified_h), rv, b);
             buf_puts(b, "; })");
           }
           else buf_printf(b, " } _t%d; })", rtmp);
@@ -8052,7 +8052,7 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             if (g_plan_check) ucall_observe(c, id, omi, oc, 0);
             buf_printf(b, "%s(", mc_method(c, &c->scopes[omi]));
             if (ty_is_object(st)) { buf_printf(b, "sp_box_obj(%s, ", g_self); arysub_box_id(c, st, b); buf_puts(b, ")"); }
-            else emit_boxed_text_h(c, st, st == TY_STRING && repr_self_kind_for(c, dispatch_cid, (int)(self - c->scopes)) == SA_SELF_STRBUF, g_self, b);
+            else emit_boxed_repr(c, repr_rendered(c, st, st == TY_STRING && repr_self_kind_for(c, dispatch_cid, (int)(self - c->scopes)) == SA_SELF_STRBUF), g_self, b);
             emit_args_filled(c, omi, nt_ref(nt, id, "arguments"), ", ", b);
             buf_puts(b, ")");
             return 1;

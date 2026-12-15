@@ -4172,7 +4172,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
       /* The box keeps the memo's handle, so appends reuse its capacity. */
       Buf seed = {0};
       emit_strbuf_handle_of(c, init, &seed);
-      emit_boxed_text_h(c, TY_STRING, 1, seed.p, b);
+      emit_boxed_repr(c, repr_rendered(c, TY_STRING, 1), seed.p, b);
       free(seed.p);
     }
     else if (acc_ty == TY_POLY && repr_of(c, init).kind != RK_BOXED) emit_boxed(c, init, b);
@@ -12668,7 +12668,7 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
     /* a scalar splat element into a poly-widened param: box it */
     Buf raw; memset(&raw, 0, sizeof raw);
     emit_array_elem_at(at, tmp, off, &raw);
-    emit_boxed_text_h(c, set, typed_elem_is_handle(at), raw.p ? raw.p : "0", &eb); free(raw.p);
+    emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
   }
   else if (handle) {
     Buf raw; memset(&raw, 0, sizeof raw);
@@ -12958,7 +12958,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         TyKind et = ep ? ep->type : TY_POLY;
         TyKind mt = mp ? mp->type : TY_POLY;
         char txt[80]; snprintf(txt, sizeof txt, "lv_%s", encl->pnames[ei]);
-        if (mt == TY_POLY && et != TY_POLY) emit_boxed_text_h(c, et, ep && repr_of_slot(c, ep).handle, txt, out);
+        if (mt == TY_POLY && et != TY_POLY) emit_boxed_repr(c, repr_rendered(c, et, ep && repr_of_slot(c, ep).handle), txt, out);
         else buf_puts(out, txt);
       }
       else emit_arg_rooted(c, m, i, -1, 0, out);
@@ -14028,7 +14028,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   free(arms.arm);
   buf_printf(b, " default: _t%d = ", rtmp);
   if (ret == TY_POLY && reader_oint) buf_printf(b, "%s(%s)", oint_box(reader_ty), reader);
-  else if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_text_h(c, reader_ty, reader_h, reader, b);
+  else if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_repr(c, repr_rendered(c, reader_ty, reader_h), reader, b);
   else if (ret == TY_STRING && !ret_h && reader_h) str_read_handle(b, reader);
   else if (slot.kind == RK_OPT && !reader_oint) buf_printf(b, "%s(%s)", oint_of(ret), reader);
   else buf_puts(b, reader);

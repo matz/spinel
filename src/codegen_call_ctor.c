@@ -2082,7 +2082,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   else {
     buf_printf(b, "_t%d = ", rt2);
     if (ty_is_untyped(kr)) buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
-    else emit_boxed_text_h(c, kr, repr_method_ret_is_handle(ks), cb.p ? cb.p : "", b);
+    else emit_boxed_ret_call(c, ks, cb.p ? cb.p : "", b);
     buf_puts(b, "; } break; ");
   }
   free(cb.p); free(apre.p);
@@ -2904,7 +2904,7 @@ static void emit_super_new_entry_alloc(Compiler *c, int ci, Scope *s, Scope *is,
       buf_printf(b, "sp_PolyArray_push(_t%d, ", ra);
       if (st == TY_POLY) buf_puts(b, ln.p);
       else if (slot_is_oint(sv)) buf_printf(b, "%s(%s)", oint_box(st), ln.p);
-      else emit_boxed_text_h(c, st, sr.handle, ln.p, b);
+      else emit_boxed_repr(c, sr, ln.p, b);
       buf_puts(b, "); ");
       free(ln.p);
     }
@@ -3105,7 +3105,7 @@ static void emit_super_new_pos_arg(Compiler *c, Scope *s, Scope *is, int i, Buf 
   else if (d_o && st == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(dt), ln.p);
   else if (d_o && st == TY_NIL) buf_puts(b, oint_nil(dt));
   else if (d_o) buf_printf(b, "%s(%s)", oint_of(dt), ln.p);
-  else if (dt == TY_POLY && st != TY_POLY) emit_boxed_text_h(c, st, sr.handle, ln.p, b);
+  else if (dt == TY_POLY && st != TY_POLY) emit_boxed_repr(c, sr, ln.p, b);
   else if (st == TY_POLY && dt != TY_POLY) emit_unbox_repr(c, repr_rendered(c, dt, dr.handle), ln.p, b);
   else if (dt == TY_STRING && dr.handle && st == TY_STRING && !sr.handle) buf_printf(b, "sp_strface_h_bytes(%s)", ln.p);
   else if (dt == TY_STRING && !dr.handle && st == TY_STRING && sr.handle) buf_printf(b, "sp_strbuf_read(%s)", ln.p);

@@ -4429,7 +4429,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
     RCCT(CF_FIT);
     return;
   case CF_BOX:
-    emit_boxed_text_h(c, from, from_h, text, b);
+    emit_boxed_repr(c, source, text, b);
     RCCT(CF_BOX); return;
   case CF_NIL_SENT:
     /* A value with no C type of its own -- a call that answers nothing, a

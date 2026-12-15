@@ -1839,7 +1839,7 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_text_unsettled(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
+void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
    of kind t, one its holder keeps as the general Array (box_lift_arr: a
    box, a Struct member's `super` argument, a general Array slot)? */

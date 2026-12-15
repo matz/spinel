@@ -257,6 +257,22 @@ void view_hold_handle(int slot) {
   if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_HELD)) g_argov_flag[slot] |= ARGOV_HANDLE;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
+/* Mark only the visible binding. A writer that resolved a variable's
+   own slot directly never comes through this fallback. */
+void emit_recv_lvalue(Compiler *c, int node, Buf *b) {
+  int inner = nt_paren_single(c->nt, node);
+  for (int i = g_n_argov - 1; i >= 0; i--)
+    if (g_argov_node[i] == node || g_argov_node[i] == inner) {
+      g_argov_flag[i] |= ARGOV_STORE;
+      break;
+    }
+  emit_expr(c, node, b);
+}
+int view_store_since(int first) {
+  for (int i = first; i < g_n_argov; i++)
+    if (g_argov_flag[i] & ARGOV_STORE) return 1;
+  return 0;
+}
 void view_retain(int slot) {
   if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN))
     g_argov_flag[slot] |= ARGOV_RETAINED;

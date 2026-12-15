@@ -515,7 +515,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (!scalar) { dv = ++g_tmp; buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); (void)_t%d; ", dv, dv); }
       snprintf(dest, sizeof dest, "_t%d", dv);
       CgPre sv_pre = cg_pre_enter(b, 0);
-      emit_block_value_into(c, blk, dest, !scalar || rr.kind == RK_BOXED, 0);
+      emit_block_value_into(c, blk, dest, !scalar || rr.kind == RK_BOXED, BV_DEST_DEFAULT, 0);
       cg_pre_leave(sv_pre);
     }
     if (!via_next) emit_block_lead(c, bdy, bbn - 1, b, 0);

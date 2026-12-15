@@ -1,16 +1,16 @@
 class Jobs
-class Jobs_Store
-class Jobs_Store_String
+class Jobs::Store
+class Jobs::Store::String
 meth value string -
-class Jobs_Store_Integer
+class Jobs::Store::Integer
 meth count int -
-class Jobs_Store_Array
+class Jobs::Store::Array
 meth first - -
-class Jobs_Store_Hash
+class Jobs::Store::Hash
 meth fetch - -
-class Jobs_Ticket
-meth code obj_Jobs_Store_String -
-meth total obj_Jobs_Store_Integer -
+class Jobs::Ticket
+meth code obj_Jobs::Store::String -
+meth total obj_Jobs::Store::Integer -
 meth label string -
 meth rows - -
 meth table - -

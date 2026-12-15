@@ -1,0 +1,12 @@
+"/tmp"
+[:path]
+[:path, :path=]
+[]
+[]
+true
+C
+false
+:opt
+:pre
+1
+[:ext, :ext=, :pre]

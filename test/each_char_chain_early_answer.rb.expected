@@ -1,0 +1,58 @@
+["l", 3]
+["l", 2]
+["o", 4]
+nil
+true
+true
+true
+true
+true
+true
+true
+false
+true
+["h", 0]
+[["h", 0], ["é", 1], ["l", 2]]
+[]
+[["h", 0], ["é", 1]]
+11
+[["h", 0], ["é", 1], ["l", 2], ["l", 3], ["o", 4]]
+2
+4
+nil
+true
+true
+true
+[["h", 1], ["é", 2]]
+["h", 0]
+["w", 16]
+["l", 7]
+2
+["h", "é"]
+[["h", "é", "l"], ["l", "o", " "]]
+["o", " "]
+true
+[["h", "é", "l", "l"], ["o", " ", "w", "ö"]]
+true
+["d"]
+["l", "l"]
+["h", "é", "l"]
+[["h", "é", "l"], ["é", "l", "l"]]
+nil
+3
+nil
+nil
+[]
+"invalid slice size"
+"invalid size"
+"attempt to take negative size"
+"attempt to take negative size"
+nil
+"abcx"
+9
+6
+11
+["r", "l", "d"]
+[["h", 0], ["é", 1]]
+[["l", "l"], 1]
+["h", []]

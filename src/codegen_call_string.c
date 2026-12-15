@@ -107,10 +107,10 @@ static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char 
     return;
   }
   if (!recv_never_nil(c, recv))
-    buf_printf(b, "if (!SP_STR_B(_t%d)) sp_nil_recv(\"match?\"); ", subject);
+    buf_printf(b, "if (!sp_strbuf_read(_t%d)) sp_nil_recv(\"match?\"); ", subject);
   int offset = ++g_tmp;
   buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); "
-                "sp_str_re_match_p_at(%s, SP_STR_B(_t%d), _t%d); })",
+                "sp_str_re_match_p_at(%s, sp_strbuf_read(_t%d), _t%d); })",
              offset, position, pattern, subject, offset);
 }
 
@@ -157,11 +157,11 @@ static void emit_match_param_bind(Compiler *c, int mblk, int tm, Buf *b) {
    slot took the box), as the value's other readers take it. */
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b) {
   const char *urn = comp_resolve_gvar(c, "_");
-  LocalVar *ugv = urn ? comp_gvar(c, urn) : NULL;
-  if (!ugv) { buf_puts(b, "sp_box_nil()"); return; }
-  if (ugv->type == TY_POLY) buf_printf(b, "gv_%s", urn);
-  else if (repr_of_slot(c, ugv).handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
-  else if (ugv->type == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
+  HolderRef gh;
+  if (!holder_gvar(c, urn, &gh)) { buf_puts(b, "sp_box_nil()"); return; }
+  if (gh.r.as_ty == TY_POLY) buf_printf(b, "gv_%s", urn);
+  else if (gh.r.handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
+  else if (gh.r.as_ty == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
   else buf_puts(b, "sp_box_nil()");
 }
 
@@ -456,8 +456,9 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
      held in a value: a Regexp, a String, or either one boxed (a splat's
      element read back out of a mixed array). gsub!'s each block is the edit,
      which a stored one gets as the block form (desugar_stored_enum_each).
-     The #inspect names the pattern, as CRuby's does. */
-  if (recv >= 0 && rt == TY_STRING && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
+     The #inspect names the pattern, as CRuby's does. A boxed receiver is
+     the String it holds, NoMethodError for any other value. */
+  if (recv >= 0 && (rt == TY_STRING || rt == TY_POLY) && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
       nt_ref(nt, id, "block") < 0 && repr_as_ty(c, id) == TY_ENUMERATOR) {
     int gre = re_lit_index(c, argv[0]);
     Repr pr = repr_of(c, argv[0]);
@@ -465,7 +466,13 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     if (gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED) goto no_gsub_enum;
     int tsg = ++g_tmp, tpat = ++g_tmp, ten = ++g_tmp;
     buf_printf(b, "({ const char *_t%d = ", tsg);
-    emit_expr(c, recv, b);
+    if (rt == TY_POLY) {
+      /* (gsub! refuses a frozen String at the call, as CRuby's does) */
+      buf_puts(b, name[4] == '!' ? "sp_poly_recv_s_mut(" : "sp_poly_recv_s(");
+      emit_expr(c, recv, b);
+      buf_printf(b, ", \"%s\")", name);
+    }
+    else emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tsg, tpat);
     emit_boxed(c, argv[0], b);
     /* The Enumerator is held in a rooted temporary: the label sp_sprintf
@@ -1035,7 +1042,10 @@ no_gsub_enum:
        `"unknown: %s" % x.class`, is its name) */
     if (at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL ||
         at == TY_NIL || at == TY_BOOL || at == TY_RATIONAL || at == TY_COMPLEX || at == TY_BIGINT ||
-        at == TY_CLASS) {
+        at == TY_CLASS ||
+        /* (a Hash the literal path above did not take -- a format only the run knows, or one with no named
+           reference: the formatter reads its named references from the one argument, as format(f, h) does) */
+        ty_is_hash(at) || at == TY_RANGE || at == TY_REGEX) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
       if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       /* the one-element list is held by `_fa` alone while an argument that
@@ -1185,65 +1195,42 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        group so its flags survive; a single Array argument is expanded into its
        elements. A Regexp built at run time (`Regexp.compile(s)`, a value held
        in a variable) keeps its source too, and joins by the same #to_s form. */
-    /* `Regexp.union([a, b])`: a lone Array argument supplies the operands. */
-    const int *ops = argv; int nops = argc;
-    if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode)
-      ops = nt_arr(nt, argv[0], "elements", &nops);
-    /* `Regexp.union(*[a, b])`: so does a splatted literal */
-    else if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode &&
-             nt_ref(nt, argv[0], "expression") >= 0 &&
-             nt_kind(nt, nt_ref(nt, argv[0], "expression")) == NK_ArrayNode)
-      ops = nt_arr(nt, nt_ref(nt, argv[0], "expression"), "elements", &nops);
-    /* A single Array-valued argument whose elements are only known at run time
-       (a variable/expression, not a literal) is joined by the runtime helper. */
-    else if (argc == 1) {
-      /* `Regexp.union(*a)` is the union of a's elements, as `(a)` is */
-      int ua = argv[0];
-      int splat = nt_kind(nt, ua) == NK_SplatNode && nt_ref(nt, ua, "expression") >= 0;
-      if (splat) ua = nt_ref(nt, ua, "expression");
-      Repr uar = repr_of(c, ua);
-      if (uar.elem == TY_POLY || uar.elem == TY_STRING || (splat && !uar.untyped)) {
-        buf_puts(b, "sp_re_union_array(");
-        if (uar.elem == TY_STRING) { buf_puts(b, "sp_StrArray_to_poly_fmt("); emit_expr(c, ua, b); buf_puts(b, ")"); }
-        else if (uar.elem == TY_POLY) emit_expr(c, ua, b);
-        /* any other splatted value -- boxed, a scalar, nil, a typed array --
-           is the Array its splat makes, and each element is checked at run
-           time (a non-String, non-Regexp one raises TypeError) */
-        else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, ua, b); buf_puts(b, "))"); }
-        buf_puts(b, ")");
-        return 1;
-      }
-      /* a lone boxed argument is told apart at run time: an Array joins
-         its elements, a Regexp is the answer itself */
-      if (!splat && repr_of(c, ua).kind == RK_BOXED) {
-        buf_puts(b, "sp_re_union_boxed("); emit_expr(c, ua, b); buf_puts(b, ")");
-        return 1;
-      }
-    }
-    /* A single Regexp operand is returned unchanged (CRuby keeps its source and
-       flags verbatim, no option-group wrapper). */
-    if (nops == 1 && re_lit_src(c, ops[0]) && emit_regex_pat_to_buf(c, ops[0], b))
+    CplanRegexpUnion ru = cplan_regexp_union_plan(c, argc, argv);
+    const int *ops = ru.ops;
+    int nops = ru.nops;
+    switch (ru.kind) {
+    case RGU_ARRAY_EXPR: {
+      Repr uar = repr_of(c, ru.ua);
+      buf_puts(b, "sp_re_union_array(");
+      if (uar.elem == TY_STRING) { buf_puts(b, "sp_StrArray_to_poly_fmt("); emit_expr(c, ru.ua, b); buf_puts(b, ")"); }
+      else if (uar.elem == TY_POLY) emit_expr(c, ru.ua, b);
+      /* any other splatted value -- boxed, a scalar, nil, a typed array --
+         is the Array its splat makes, and each element is checked at run
+         time (a non-String, non-Regexp one raises TypeError) */
+      else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, ru.ua, b); buf_puts(b, "))"); }
+      buf_puts(b, ")");
       return 1;
-    /* a lone Regexp built at run time is the answer itself, as a literal is */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_of(c, ops[0]).kind != RK_BOXED &&
-        repr_as_ty(c, ops[0]) == TY_REGEX) {
+    }
+    case RGU_BOXED_ARG:
+      buf_puts(b, "sp_re_union_boxed("); emit_expr(c, ru.ua, b); buf_puts(b, ")");
+      return 1;
+    case RGU_LIT_PAT:
+      if (emit_regex_pat_to_buf(c, ops[0], b)) return 1;
+      break;
+    case RGU_REGEX_EXPR:
       emit_expr(c, ops[0], b);
       return 1;
-    }
-    /* a lone boxed element is told apart at run time as the lone argument
-       is; `*[v]` is the argument v itself, so an Array there joins too */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_of(c, ops[0]).kind == RK_BOXED) {
+    case RGU_BOXED_OP:
       buf_puts(b, nt_kind(nt, argv[0]) == NK_SplatNode ? "sp_re_union_boxed(" : "sp_re_union_one(");
       emit_expr(c, ops[0], b); buf_puts(b, ")");
       return 1;
-    }
-    /* ...and so is a lone operand of another kind, boxed for the check: a
-       Symbol is escaped by name, anything else is the TypeError */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_as_ty(c, ops[0]) != TY_STRING &&
-        nt_kind(nt, ops[0]) != NK_SplatNode) {
+    case RGU_OTHER_OP:
       buf_puts(b, "sp_re_union_one("); emit_boxed(c, ops[0], b); buf_puts(b, ")");
       return 1;
+    case RGU_MULTI:
+      break;
     }
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
     int ts = ++g_tmp, tp = ++g_tmp, tf = ++g_tmp;
     /* the flags the operands give the union: a BINARY one makes it BINARY */
     emit_indent(g_pre, g_indent);
@@ -1265,8 +1252,6 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       else {
         Repr ar = repr_of(c, ops[i]);
         TyKind at = ar.as_ty;
-        if (nt_kind(nt, ops[i]) == NK_SplatNode)
-          unsupported(c, id, "Regexp.union operand splatted beside others");
         if (ar.kind == RK_BOXED) { buf_puts(&ab, "sp_re_union_operand_f("); emit_expr(c, ops[i], &ab); buf_printf(&ab, ", &_t%d)", tf); }
         /* any other kind is checked boxed: a Symbol or a number among
            several operands is CRuby's TypeError */
@@ -1394,10 +1379,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     int block = nt_ref(nt, id, "block");
     /* The loop below runs a literal block's body. A block argument that
        reached here (`s.bytes(&pr)`, `s.chars(&b)` for a method's own &b)
-       has none: the loop ran nothing and answered the receiver, where CRuby
-       calls the proc for each element, or answers the Array when it is nil. */
-    if (nt_kind(nt, block) == NK_BlockArgumentNode)
-      unsupported(c, id, "a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line");
+       has none: the plan refuses it (CRF_CALL_SHAPE). */
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
     int body = nt_ref(nt, block, "body");
     /* the parameter's C name, which an inlined yield renames, and its own,
        which the scope knows it by */
@@ -1418,12 +1401,11 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
        between two turns may allocate. A temporary receiver (`array.join.
        each_char { }`) has no other holder at that point, so the temp is a
        root, the way the array iterators root their hoisted receiver. */
-    /* One representation: the iterator answers its receiver, which for a
-       variable the block can rebind (an ivar, a class variable, a global)
-       is read as a copy of its bytes (sp_strbuf_read_own): the handle
-       is held ahead of the loop and its payload's view answered, which
-       is the String itself where it is stored (`[@s.each_char { }]`
-       stored the copy) */
+    /* One representation: the iterator answers its receiver, whose handle
+       is held ahead of the loop (a block can rebind the variable: an ivar,
+       a class variable, a global) and its payload's view answered, which
+       is the String itself where it is stored. each_char walks a copy of
+       the bytes (sp_strbuf_read_own); each_byte reads the handle's */
     int th_ech = 0;
     Buf hb_ech; memset(&hb_ech, 0, sizeof hb_ech);
     int tr_line = 0, ts_line = 0, tc_line = 0, n_line = 0;
@@ -1433,7 +1415,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       th_ech = ++g_tmp;
       buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p ? hb_ech.p : "NULL", th_ech);
       if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, name);
-      buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
+      if (!is_byte && !is_cp) buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
     }
     free(hb_ech.p);
     /* Save outer variable before loop to restore it afterward */
@@ -1449,28 +1431,34 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       if (p0) {
         if (p0_box_poly_ech) buf_printf(b, "lv_%s = SP_SEBOX(_t%d); ", p0, line);
         else if (p0_handle_ech) buf_printf(b, "lv_%s = _t%d; ", p0, line);
-        else buf_printf(b, "lv_%s = SP_STR_B(_t%d); ", p0, line);
+        else buf_printf(b, "lv_%s = sp_strbuf_read(_t%d); ", p0, line);
       }
     }
-    /* codepoints yields each character's codepoint, not each byte: the String
-       walked to its byte length as #chars walks it (sp_str_codepoints_all) */
-    else if (is_cp) {
-      int tc = ++g_tmp;
-      buf_printf(b, "sp_IntArray *_t%d = sp_str_codepoints_all(_t%d); SP_GC_ROOT(_t%d); ", tc, ts, tc);
-      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) { ", ti, ti, tc, ti);
+    /* each_byte reads the String's current bytes on every turn, as CRuby's
+       rb_str_enumerate_bytes does: bytes the block appends are yielded too,
+       and emptying the String ends the loop. each_codepoint walks a
+       single-byte String (binary, or 7-bit at the call) the same way, and
+       any other String's codepoints as they were at the call
+       (sp_str_codepoints_walk answers NULL for the byte walk) */
+    else if (is_byte || is_cp) {
+      int tc = 0;
+      char bound[160], elem[160];
+      if (is_cp) {
+        tc = ++g_tmp;
+        buf_printf(b, "sp_IntArray *_t%d = sp_str_codepoints_walk(_t%d); SP_GC_ROOT(_t%d); ", tc, th_ech, tc);
+        snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", tc, tc, th_ech);
+        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
+      }
+      else {
+        snprintf(bound, sizeof bound, "(sp_int)sp_str_byte_len(sp_String_cstr(_t%d))", th_ech);
+        snprintf(elem, sizeof elem, "(sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d]", th_ech, ti);
+      }
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < %s; _t%d++) { ", ti, ti, bound, ti);
       if (p0) {
-        if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_int(sp_IntArray_get(_t%d, _t%d)); ", p0, tc, ti);
+        if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_int(%s); ", p0, elem);
         /* (a slot that holds its nil takes the Integer as its oint) */
-        else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of(sp_IntArray_get(_t%d, _t%d)); ", p0, tc, ti);
-        else buf_printf(b, "lv_%s = sp_IntArray_get(_t%d, _t%d); ", p0, tc, ti);
-      }
-    }
-    else if (is_byte) {
-      buf_printf(b, "for (sp_int _t%d = 0; _t%d < (sp_int)sp_str_byte_len(_t%d); _t%d++) { ", ti, ti, ts, ti);
-      if (p0) {
-        if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_int((unsigned char)_t%d[_t%d]); ", p0, ts, ti);
-        else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of((unsigned char)_t%d[_t%d]); ", p0, ts, ti);
-        else buf_printf(b, "lv_%s = (unsigned char)_t%d[_t%d]; ", p0, ts, ti);
+        else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of(%s); ", p0, elem);
+        else buf_printf(b, "lv_%s = %s; ", p0, elem);
       }
     }
     else {
@@ -1687,11 +1675,12 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
         }
         else {
           for (int j = 0; j < argc; j++) {
-            buf_printf(b, " sp_String_append_bin(_t%d, ", tb2);
-            { char rt[48]; snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2);
-              if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, b);
-              else emit_str_append_arg(c, argv[j], rt, b); }
-            buf_puts(b, ");");
+            { char rt[48], rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
+              snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2); snprintf(rf, sizeof rf, "_t%d", tb2);
+              if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, &ab);
+              else emit_str_append_arg(c, argv[j], rt, &ab);
+              buf_puts(b, " "); emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+            buf_puts(b, ";");
           }
         }
         /* an append marked to hand out the handle (`r = obj.buf << x`)
@@ -2361,7 +2350,44 @@ static int emit_str_operand_list(Compiler *c, const BopCtx *x, const char *fn, c
   return 1;
 }
 
+/* out.append_as_bytes(src.byteslice(start, len)) on a typed String, src a
+   typed String and start and len Integers: the bytes are appended from src
+   in place (sp_strbuf_append_byteslice), where the slice was a copy made
+   for the one append. The operands run in the call's order: out, src,
+   start, len. The bounds run no code of the program's, so src's bytes are
+   the same when the append reads them; `src&.byteslice` takes the
+   operand-list path, where a nil src makes the argument nil. */
+static int emit_append_byteslice(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc;
+  const int *argv = call_args(nt, x->id, &argc);
+  if (argc != 1 || x->op->recv == BOP_BOXED_FALLBACK || nt_ref(nt, x->id, "block") >= 0) return 0;
+  int sl = argv[0];
+  if (nt_kind(nt, sl) != NK_CallNode || !sp_streq(nt_str(nt, sl, "name"), "byteslice") ||
+      nt_ref(nt, sl, "block") >= 0 || nt_safe_nav(nt, sl) || user_defines_or_reads(c, "byteslice")) return 0;
+  int src = nt_ref(nt, sl, "receiver"), sn;
+  const int *sv = call_args(nt, sl, &sn);
+  if (src < 0 || sn != 2) return 0;
+  Repr sr = repr_of(c, src);
+  if (!ty_is_string(sr.as_ty) || sr.kind == RK_BOXED) return 0;
+  for (int i = 0; i < 2; i++) {
+    Repr vr = repr_of(c, sv[i]);
+    if (vr.as_ty != TY_INT || vr.kind == RK_BOXED || vr.opt_producer ||
+        subtree_has_side_effect(c, sv[i])) return 0;
+  }
+  int chk, t = str_mut_open(c, x, &chk, b), ts = ++g_tmp, to = ++g_tmp, tl = ++g_tmp;
+  buf_printf(b, " const char *_t%d = ", ts); emit_str_expr(c, src, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, to); emit_expr(c, sv[0], b);
+  buf_printf(b, "; sp_int _t%d = ", tl); emit_expr(c, sv[1], b);
+  buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"byteslice\");", ts);
+  str_mut_nil_check(x, t, chk, b);
+  buf_printf(b, " sp_strbuf_append_byteslice(_t%d, _t%d, _t%d, _t%d);", t, ts, to, tl);
+  str_mut_self_answer(c, x, t, b);
+  return 1;
+}
+
 int emit_op_string_append_as_bytes(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_append_byteslice(c, x, b)) return 1;
   return emit_str_operand_list(c, x, "sp_strbuf_append_as_bytes", "", b);
 }
 

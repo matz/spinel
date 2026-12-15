@@ -242,6 +242,12 @@ void *sp_exc_ctx_new(void);
 void sp_exc_ctx_free(void *p);
 void sp_exc_ctx_save(void *p);
 void sp_exc_ctx_load(void *p);
+void *sp_re_slot_new(void);   /* sp_re.c: a fiber's own `$~` */
+void sp_re_slot_free(void *p);
+void sp_re_slot_save(void *p);
+void sp_re_slot_load(const void *p);
+void sp_re_slot_mark(const void *p);
+static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter);
 void sp_exc_ctx_mark(void *p);
 void sp_exc_arm(jmp_buf b);
 void sp_exc_disarm(void);
@@ -888,6 +894,9 @@ void sp_fiber_mark_roots(sp_Fiber *f) {
     }
   }
   if (f->exc_ctx) sp_exc_ctx_mark(f->exc_ctx);
+  /* (its saved `$~`: a worker's root fiber is no heap object that
+     sp_Fiber_scan reaches) */
+  sp_re_slot_mark(f->re_slot);
   if (f->raised) {
     if (f->raised_obj) sp_gc_mark(f->raised_obj);
     if (f->raised_msg) sp_mark_string(f->raised_msg);
@@ -1018,6 +1027,7 @@ static void sp_Fiber_fin(void *p) {
   if (f->stack && !f->stack_released) sp_stack_cache_give(f->stack, f->stack_size);
   if (f->saved_roots) free(f->saved_roots);
   if (f->exc_ctx) sp_exc_ctx_free(f->exc_ctx);
+  if (f->re_slot) sp_re_slot_free(f->re_slot);
   for (struct sp_fiber_inj *n = f->inj_qh; n; ) {
     struct sp_fiber_inj *nx = n->next;
     free(n);
@@ -1029,7 +1039,7 @@ static void sp_Fiber_fin(void *p) {
   if (f->tsan_fiber) __tsan_destroy_fiber(f->tsan_fiber);
 #endif
 }
-static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;if(f->user_data)sp_gc_mark(f->user_data);if(f->storage)sp_gc_mark(f->storage);if(f->attrs)sp_gc_mark(f->attrs);if(f->return_to)sp_gc_mark(f->return_to);
+static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;if(f->user_data)sp_gc_mark(f->user_data);if(f->storage)sp_gc_mark(f->storage);if(f->attrs)sp_gc_mark(f->attrs);if(f->return_to)sp_gc_mark(f->return_to);if(f->re_owner)sp_gc_mark(f->re_owner);sp_re_slot_mark(f->re_slot);
   /* a reachable suspended fiber keeps what its stack holds (its published
      roots); the running one's roots are live, a dead one's are gone */
   if(f!=sp_fiber_collecting&&f!=sp_fiber_current&&f->state!=3)sp_fiber_mark_roots(f);}
@@ -1369,11 +1379,34 @@ else{f->raised=1;f->raised_cls=_cc;f->raised_msg=sp_exc_cur_msg();f->raised_obj=
   sp_Fiber*home=f->return_to&&f->return_to->state!=3?f->return_to:sp_thread_main_fiber();
   if(!home||home==f)home=sp_sched_home_fiber();
   home->resumed_value=f->yielded_value;
+  sp_fiber_re_switch(f,home,0);
   if(home->exc_ctx)sp_exc_ctx_load(home->exc_ctx);
   sp_fiber_restore_roots(home);
   sp_fiber_current=home;
   SP_TSAN_SWITCH(home);sp_ctx_swap(&f->ctx,&home->ctx);}
 else{SP_TSAN_SWITCH(f->caller_fiber);sp_ctx_swap(&f->ctx,&f->caller_ctx);}}
+/* `$~` at a switch from one fiber to another: the registers go to the fiber
+   whose they are, and the other's come back (sp_re_slot_save/_load). A fiber
+   that shares (re_shared) runs in the registers of the one that entered it
+   (`enter`: a resume or a transfer into it, not a return to it). */
+static sp_Fiber*sp_fiber_re_eff(sp_Fiber*f){return f->re_shared&&f->re_owner?f->re_owner:f;}
+/* The fiber whose registers are live: an Enumerator's generator records it
+   when it is made (sp_Enumerator_new_gen), and runs in it */
+sp_Fiber*sp_fiber_re_home(void){return sp_fiber_current?sp_fiber_re_eff(sp_fiber_current):NULL;}
+static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
+  sp_Fiber*ef=sp_fiber_re_eff(from);
+  /* (the trap thread's runs in the one that entered it; an Enumerator's
+     bound to no fiber yet, in the first one that enters it) */
+  if(enter&&to->re_shared&&(to->re_shared==1||!to->re_owner)&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
+  sp_Fiber*et=sp_fiber_re_eff(to);
+  if(ef==et)return;
+  if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
+  /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
+     be neither of the two whose roots the switch saves) */
+  sp_gc_wb((void*)ef);
+  sp_re_slot_save(ef->re_slot);
+  sp_re_slot_load(et->re_slot);
+}
 /* A fiber belongs to the thread that made it (CRuby's rule). */
 static void sp_fiber_check_thread(sp_Fiber*f){
   if(f->owner&&f->owner!=sp_thread_owner_id())
@@ -1399,8 +1432,8 @@ static void sp_fiber_check_resume(sp_Fiber*f){
   if(f->transferred||f==&sp_fiber_root||!f->stack)sp_raise_cls("FiberError","attempt to resume a transferring fiber");
   if(f->state==1)sp_raise_cls("FiberError","attempt to resume a resumed fiber (double resume)");
 }
-sp_RbVal sp_Fiber_resume(sp_Fiber*f,sp_RbVal val){SP_GC_ROOT_RBVAL(val);SP_GC_ROOT(f);sp_fiber_check_thread(f);sp_fiber_check_resume(f);f->resumed_value=val;sp_Fiber*prev=sp_fiber_current;sp_fiber_save_roots(prev);sp_fiber_restore_roots(f);if(!prev->exc_ctx)prev->exc_ctx=sp_exc_ctx_new();sp_exc_ctx_save(prev->exc_ctx);sp_exc_ctx_load(f->exc_ctx);f->resumer=prev;sp_fiber_current=f;SP_TSAN_SET_CALLER(f,prev);SP_TSAN_SWITCH(f);if(f->state==0){f->state=1;sp_ctx_make(&f->ctx,f->stack+sp_fiber_guard(),f->stack_size,sp_fiber_trampoline);sp_ctx_swap(&f->caller_ctx,&f->ctx);}
-else{f->state=1;sp_ctx_swap(&f->caller_ctx,&f->ctx);}f->resumer=NULL;sp_exc_ctx_save(f->exc_ctx);sp_exc_ctx_load(prev->exc_ctx);if(f->state!=3)sp_fiber_save_roots(f);sp_fiber_restore_roots(prev);sp_fiber_current=prev;sp_fiber_reap_dead();if(f->raised){f->raised=0;const char*rc=f->raised_cls;const char*rm=f->raised_msg;void*ro=f->raised_obj;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;sp_fiber_reraise(rc,rm,ro);}return f->yielded_value;}
+sp_RbVal sp_Fiber_resume(sp_Fiber*f,sp_RbVal val){SP_GC_ROOT_RBVAL(val);SP_GC_ROOT(f);sp_fiber_check_thread(f);sp_fiber_check_resume(f);f->resumed_value=val;sp_Fiber*prev=sp_fiber_current;sp_fiber_re_switch(prev,f,1);sp_fiber_save_roots(prev);sp_fiber_restore_roots(f);if(!prev->exc_ctx)prev->exc_ctx=sp_exc_ctx_new();sp_exc_ctx_save(prev->exc_ctx);sp_exc_ctx_load(f->exc_ctx);f->resumer=prev;sp_fiber_current=f;SP_TSAN_SET_CALLER(f,prev);SP_TSAN_SWITCH(f);if(f->state==0){f->state=1;sp_ctx_make(&f->ctx,f->stack+sp_fiber_guard(),f->stack_size,sp_fiber_trampoline);sp_ctx_swap(&f->caller_ctx,&f->ctx);}
+else{f->state=1;sp_ctx_swap(&f->caller_ctx,&f->ctx);}f->resumer=NULL;sp_fiber_re_switch(f,prev,0);sp_exc_ctx_save(f->exc_ctx);sp_exc_ctx_load(prev->exc_ctx);if(f->state!=3)sp_fiber_save_roots(f);sp_fiber_restore_roots(prev);sp_fiber_current=prev;sp_fiber_reap_dead();if(f->raised){f->raised=0;const char*rc=f->raised_cls;const char*rm=f->raised_msg;void*ro=f->raised_obj;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;sp_fiber_reraise(rc,rm,ro);}return f->yielded_value;}
 /* Fiber.yield is only valid inside a fiber entered via #resume. The root fiber
    was never resumed, and a fiber entered via #transfer has no resumer to return
    to (its caller_ctx is unset) -- yielding from either would swap to a garbage
@@ -1489,7 +1522,7 @@ static void sp_fiber_check_transfer(sp_Fiber*f){
 /* The switch itself, past CRuby's checks: save prev's (the current fiber's)
    context and run f. Inlined, so a transfer costs what it did before the
    scheduler's switch shared it. The caller roots f. */
-static SP_INLINE sp_RbVal sp_fiber_switch(sp_Fiber*f,sp_Fiber*prev,sp_RbVal val){f->resumed_value=val;
+static SP_INLINE sp_RbVal sp_fiber_switch(sp_Fiber*f,sp_Fiber*prev,sp_RbVal val){f->resumed_value=val;sp_fiber_re_switch(prev,f,1);
   sp_fiber_save_roots(prev);sp_fiber_restore_roots(f);if(!prev->exc_ctx)prev->exc_ctx=sp_exc_ctx_new();sp_exc_ctx_save(prev->exc_ctx);sp_exc_ctx_load(f->exc_ctx);sp_fiber_current=f;SP_TSAN_SWITCH(f);if(f->state==0&&f!=&sp_fiber_root){f->state=1;f->transferred=1;sp_ctx_make(&f->ctx,f->stack+sp_fiber_guard(),f->stack_size,sp_fiber_trampoline);sp_ctx_swap(&prev->ctx,&f->ctx);}
 else{/* the root fiber is the implicit running coroutine: it has no mmap'd
    stack/body, so it must never be ctx_make'd. Its context was already
@@ -1532,4 +1565,4 @@ sp_RbVal sp_Fiber_transfer_catch(sp_Fiber*f,sp_Fiber*at,sp_RbVal val,int*out_rai
   else{sp_fiber_check_thread(f);sp_fiber_check_transfer(f);SP_TSAN_SET_CALLER(f,prev);r=sp_fiber_switch(f,prev,val);}
   *out_raised=f->raised;if(f->raised){f->raised=0;*out_cls=f->raised_cls;*out_msg=f->raised_msg;*out_obj=f->raised_obj;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;}return r;}
 
-void sp_mark_fiber_root_storage(void){if(sp_fiber_root.storage)sp_gc_mark(sp_fiber_root.storage);if(sp_fiber_root.attrs)sp_gc_mark(sp_fiber_root.attrs);}
+void sp_mark_fiber_root_storage(void){if(sp_fiber_root.storage)sp_gc_mark(sp_fiber_root.storage);if(sp_fiber_root.attrs)sp_gc_mark(sp_fiber_root.attrs);sp_re_slot_mark(sp_fiber_root.re_slot);}

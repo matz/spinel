@@ -429,6 +429,25 @@ echo "$OUT" | grep -q "^cc fast/fast_ext.c$" || fail "touched .c not recompiled"
 OUT=$(CC="env ${CC:-cc}" "$SPIN" run 2>&1)
 expect "carried-C with a wrapped CC" "40" "$(echo "$OUT" | tail -1)"
 
+# --- a `spinel --emit-rbs` dump in the tree seeds no build -----------------------
+# Run at the project root it writes <name>.rbs there, and spin, which seeds the
+# build with every .rbs in the tree, built from the compiler's own guess: an
+# Array[Integer] parameter that raised on the String a second caller passes.
+# The package's own sidecars still seed it: a broken one still stops the build.
+(
+  cd "$WORK"
+  "$SPIN" new sigdump >/dev/null
+  cd sigdump
+  printf 'def app(o) = o << "!"\np app([1, 2])\np app(+"ok")\n' > bin/sigdump.rb
+  "$COMPILER" bin/sigdump.rb --emit-rbs >/dev/null 2>&1 || fail "sigdump: --emit-rbs"
+  [ -f sigdump.rbs ] || fail "sigdump: --emit-rbs wrote no sigdump.rbs"
+  OUT=$("$SPIN" run 2>"$WORK/sigdump.err" | tail -2 | tr '\n' ' ')
+  expect "an --emit-rbs dump seeded the build" '[1, 2, "!"] "ok!" ' "$OUT"
+  grep -q "sigdump.rbs is spinel's --emit-rbs output" "$WORK/sigdump.err" || fail "sigdump: the dump left out quietly"
+  printf 'class (\n' > own.rbs
+  if "$SPIN" build >/dev/null 2>&1; then fail "sigdump: an own sidecar beside the dump seeded nothing"; fi
+)
+
 # --- unresolved require is a hard error (spin sets SPINEL_STRICT_REQUIRE) ---------
 printf 'require "nosuchgem"\nputs 1\n' > bin/broken.rb
 if "$SPIN" build broken >/dev/null 2>"$WORK/gate.err"; then

@@ -1,0 +1,89 @@
+1
+KeyError
+1
+nil
+{"b" => 2}
+20
+10
+nil
+{2 => 20}
+"two"
+"one"
+nil
+{"y" => "two"}
+"one"
+"two"
+nil
+"two"
+1
+nil
+2
+"one"
+nil
+"two"
+1
+nil
+nil
+2
+nil
+false
+nil
+nil
+nil
+false
+1
+KeyError
+nil
+KeyError
+5
+5
+5
+"one"
+"one"
+KeyError
+nil
+"two"
+"two"
+{}
+10
+10
+KeyError
+nil
+20
+20
+{}
+FrozenError
+1
+["k1", "k3", "k5", "k7", "k9", "k11", "k13", "k15", "k17", "k19", "k21", "k23", "k25", "k27", "k29"]
+[1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29]
+100
+"k0"
+1
+nil
+nil
+false
+KeyError
+10
+nil
+nil
+nil
+si.fetch: NoMethodError
+si.delete: NoMethodError
+ii.fetch(okey): NoMethodError
+ii.delete(okey): NoMethodError
+ss.fetch: NoMethodError
+ss.delete: NoMethodError
+is.fetch(okey): NoMethodError
+is.delete(okey): NoMethodError
+sp.fetch: NoMethodError
+sp.delete: NoMethodError
+sym.fetch: NoMethodError
+sym.delete: NoMethodError
+pp.fetch: NoMethodError
+pp.delete: NoMethodError
+"right"
+"right"
+"right"
+"right"
+"right"
+"updated"

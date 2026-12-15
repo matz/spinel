@@ -24,6 +24,11 @@ static sp_RbVal fx_hash_box(sp_PolyPolyHash *h) {
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* Whether the slot s of h still has the very key k. */
+static int fx_hash_in_slot(const sp_PolyPolyHash *h, sp_int s, sp_RbVal k) {
+  return s < h->cap && h->occ[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
+}
+
 /* The default proc of Hash.new { |h, k| }: it calls the FxProc in self. */
 static sp_RbVal fx_hash_dproc(sp_PolyPolyHash *h, sp_RbVal k, void *self) {
   sp_RbVal argv[2] = { fx_hash_box(h), k };
@@ -34,16 +39,36 @@ static sp_RbVal fx_hash_dproc(sp_PolyPolyHash *h, sp_RbVal k, void *self) {
 
 /* A copy of the Hash h with the same default. */
 static sp_PolyPolyHash *fx_hash_dup(sp_PolyPolyHash *h) {
-  SP_GC_ROOT(h);
-  sp_PolyPolyHash *o = sp_PolyPolyHash_new();
+  return sp_PolyPolyHash_dup(h);   /* the entries as stored: no hash of a key is computed again */
+}
+
+/* The ruby2_keywords flag of a Hash: an ivar under a name that instance_variables
+   does not list (sp_bivar_marker_p), whose value is the address of the Hash,
+   so a copy (dup, merge) that copies the ivar is not flagged. */
+static sp_sym fx_r2k_sym(void) {
+  static sp_sym s;
+  if (!s) s = sp_sym_intern("@\001ruby2_keywords");
+  return s;
+}
+
+static int fx_r2k_flagged(sp_RbVal v) {
+  return fx_r2k_used && fx_is_hash(v) && sp_bivar_defined(v, fx_r2k_sym()) &&
+         sp_bivar_get(v, fx_r2k_sym()).v.i == (sp_int)(intptr_t)v.v.p;
+}
+
+/* The Hash v, flagged. */
+static sp_RbVal fx_r2k_flag(sp_RbVal v) {
+  fx_r2k_used = 1;
+  SP_GC_ROOT_RBVAL(v);
+  sp_bivar_set(v, fx_r2k_sym(), sp_box_int((sp_int)(intptr_t)v.v.p));
+  return v;
+}
+
+/* A plain copy of h with the flag (the keywords of a call). */
+static sp_RbVal fx_r2k_flag_copy(sp_PolyPolyHash *h) {
+  sp_PolyPolyHash *o = fx_hash_dup(h);
   SP_GC_ROOT(o);
-  sp_gc_wb(o);   /* a direct store into a GC object, as every one below */
-  o->default_v = h->default_v;
-  o->dproc = h->dproc;
-  o->dproc_self = h->dproc_self;
-  o->ident = h->ident;
-  for (sp_int i = 0; i < h->len; i++) sp_PolyPolyHash_set(o, h->keys[h->order[i]], h->vals[h->order[i]]);
-  return o;
+  return fx_r2k_flag(fx_hash_box(o));
 }
 
 /* Hash.new, Hash.new(default) and Hash.new { |h, k| }. */
@@ -76,6 +101,15 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     *out = fx_hash_box(h);
     return 1;
   }
+  /* ruby2_keywords_hash(h) is a copy of h with the flag, and
+     ruby2_keywords_hash?(h) reads it */
+  if (FX_IS("ruby2_keywords_hash") || FX_IS("ruby2_keywords_hash?")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    sp_PolyPolyHash *h = fx_is_hash(argv[0]) ? sp_poly_as_poly_poly_hash(argv[0]) : NULL;
+    if (!h) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Hash)", fx_conv_name(argv[0])));
+    *out = FX_IS("ruby2_keywords_hash?") ? sp_box_bool(fx_r2k_flagged(argv[0])) : fx_r2k_flag(fx_bsub_tail(argv[0]) ? fx_bsub_copy(argv[0], 0) : sp_poly_dup(argv[0], 0));
+    return 1;
+  }
   if (!FX_IS("new")) return 0;
   /* Hash.new(capacity: n) sizes the table; the size is not visible */
   if (argc >= 1 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) argc--;
@@ -96,6 +130,25 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   *out = fx_hash_box(h);
   return 1;
+}
+
+/* The Hash that the argument v of merge stands for: v itself, or the Hash
+   that to_hash of an object of the program returns. NULL when v has no
+   to_hash, or when the to_hash leaves a control flow pending (L.ctl), which
+   the caller then lets go; TypeError when to_hash returns another class.
+   to_hash is found as a call finds it, so an Array subclass or a singleton
+   method has one, and a private one counts. */
+static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
+  sp_PolyPolyHash *x = sp_poly_as_poly_poly_hash(v);
+  FxMethod *m = x || v.tag != SP_TAG_OBJ ? NULL : fx_find_method(fx_lookup_class(v), sp_sym_intern("to_hash"));
+  if (!m) return x;
+  sp_RbVal c = fx_invoke(m, v, 0, NULL);
+  if (L.ctl != FX_CTL_NONE) return NULL;
+  x = sp_poly_as_poly_poly_hash(c);
+  if (!x)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)", sp_poly_class_name(v),
+                                         sp_poly_class_name(v), sp_poly_class_name(c)));
+  return x;
 }
 
 /* The methods of a Hash. Answers 1 and sets *out when it handles the call. */
@@ -255,9 +308,11 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   /* replace(other): the entries of other, and its default */
   if (argc == 1 && !blk && FX_IS("replace")) {
     fx_hash_mut(r, name);
-    if (!fx_is_hash(argv[0]))
+    sp_PolyPolyHash *x = fx_hash_arg(argv[0]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (!x)
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
-    *out = sp_poly_hash_replace(r, argv[0], 0);
+    *out = sp_poly_hash_replace(r, fx_is_hash(argv[0]) ? argv[0] : fx_hash_box(x), 0);
     return 1;
   }
   /* flatten(depth): the pairs, depth levels deep */
@@ -333,6 +388,35 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = fx_hash_box(o);
     return 1;
   }
+  /* transform_keys(mapping) and transform_keys!(mapping): the key of the
+     mapping, else the block's answer for the key, else the key itself */
+  if (argc > 1 && (FX_IS("transform_keys") || FX_IS("transform_keys!")))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..1)", argc));
+  if (argc == 1 && (FX_IS("transform_keys") || FX_IS("transform_keys!"))) {
+    sp_PolyPolyHash *mp = sp_poly_as_poly_poly_hash(argv[0]);
+    if (!mp)
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
+    SP_GC_ROOT(mp);
+    int bang = name[14] == '!';
+    sp_PolyPolyHash *m = bang ? fx_hash_mut(r, name) : NULL;
+    sp_PolyPolyHash *o = sp_PolyPolyHash_new();
+    SP_GC_ROOT(o);
+    for (sp_int i = 0; i < h->len; i++) {
+      sp_RbVal k = h->keys[h->order[i]];
+      v = h->vals[h->order[i]];
+      if (sp_PolyPolyHash_has_key(mp, k)) y = sp_PolyPolyHash_get(mp, k);
+      else if (blk) {
+        y = fx_y1(blk, k);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      } else y = k;
+      sp_PolyPolyHash_set(o, y, v);
+    }
+    if (!bang) { *out = fx_hash_box(o); return 1; }
+    while (m->len) sp_PolyPolyHash_delete(m, m->keys[m->order[0]]);
+    for (sp_int i = 0; i < o->len; i++) sp_PolyPolyHash_set(m, o->keys[o->order[i]], o->vals[o->order[i]]);
+    *out = r;
+    return 1;
+  }
   /* merge and update: a block picks the value of a key in both. The table
      has merge with no argument and no block. */
   int bang = FX_IS("merge!") || FX_IS("update");
@@ -340,7 +424,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     sp_PolyPolyHash *o = bang ? fx_hash_mut(r, name) : fx_hash_dup(h);
     SP_GC_ROOT(o);
     for (int a = 0; a < argc; a++) {
-      sp_PolyPolyHash *x = sp_poly_as_poly_poly_hash(argv[a]);
+      sp_PolyPolyHash *x = fx_hash_arg(argv[a]);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      if (bang) fx_hash_mut(r, name);   /* a to_hash can freeze the receiver */
       if (!x) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[a])));
       SP_GC_ROOT(x);
       for (sp_int i = 0; i < x->len; i++) {
@@ -367,25 +453,89 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   int mrej = FX_IS("reject!") || FX_IS("delete_if");
   int tv = FX_IS("transform_values"), tk = FX_IS("transform_keys");
   int tvb = FX_IS("transform_values!"), tkb = FX_IS("transform_keys!");
-  if (argc == 0 && (sel || rej || msel || mrej || tv || tk || tvb || tkb)) {
+  /* transform_values! and transform_keys! change the receiver entry by
+     entry, so the entries before a break stay changed. */
+  if (argc == 0 && tvb) {
+    sp_PolyPolyHash *m = fx_hash_mut(r, name);
+    /* The walk reads a copy of the keys and of their slots: the block can
+       delete a key. It skips a key that is gone, and it does not read its
+       own result. A key in its slot needs no lookup, so a key whose
+       content the block changed is still an entry. */
+    sp_PolyArray *ks = sp_PolyArray_new();
+    SP_GC_ROOT(ks);
+    sp_IntArray *ss = sp_IntArray_new();
+    SP_GC_ROOT(ss);
+    for (sp_int i = 0; i < m->len; i++) {
+      sp_PolyArray_push(ks, m->keys[m->order[i]]);
+      sp_IntArray_push(ss, m->order[i]);
+    }
+    for (sp_int i = 0; i < ks->len; i++) {
+      sp_RbVal k = ks->data[i];
+      sp_int s = ss->data[i];
+      int in = fx_hash_in_slot(m, s, k);
+      if (!in && !sp_PolyPolyHash_has_key(m, k)) continue;
+      y = fx_y1(blk, in ? m->vals[s] : sp_PolyPolyHash_get(m, k));
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      /* the block can freeze the receiver */
+      fx_hash_mut(r, name);
+      if (fx_hash_in_slot(m, s, k)) {
+        sp_gc_wb(m);
+        m->vals[s] = y;
+      } else {
+        sp_PolyPolyHash_set(m, k, y);
+      }
+    }
+    *out = r;
+    return 1;
+  }
+  if (argc == 0 && tkb) {
+    sp_PolyPolyHash *m = fx_hash_mut(r, name);
+    /* The walk reads a copy of the entries, in two Arrays: a Hash that
+       compares by identity can have two keys with the same content. An old
+       key that is already a new key of an earlier entry stays. */
+    sp_PolyArray *ks = sp_PolyArray_new();
+    SP_GC_ROOT(ks);
+    sp_PolyArray *vs = sp_PolyArray_new();
+    SP_GC_ROOT(vs);
+    sp_PolyPolyHash *fresh = sp_PolyPolyHash_new();
+    SP_GC_ROOT(fresh);
+    for (sp_int i = 0; i < m->len; i++) {
+      sp_PolyArray_push(ks, m->keys[m->order[i]]);
+      sp_PolyArray_push(vs, m->vals[m->order[i]]);
+    }
+    sp_RbVal nk = sp_box_nil();
+    SP_GC_ROOT_RBVAL(nk);
+    for (sp_int i = 0; i < ks->len; i++) {
+      nk = fx_y1(blk, ks->data[i]);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      if (!sp_PolyPolyHash_has_key(fresh, ks->data[i])) sp_PolyPolyHash_delete(m, ks->data[i]);
+      /* the block can freeze the receiver: CRuby deletes the old key, then
+         refuses the new one */
+      sp_PolyPolyHash_set(fx_hash_mut(r, name), nk, vs->data[i]);
+      sp_PolyPolyHash_set(fresh, nk, sp_box_nil());
+    }
+    *out = r;
+    return 1;
+  }
+  if (argc == 0 && (sel || rej || msel || mrej || tv || tk)) {
     sp_PolyPolyHash *o = sp_PolyPolyHash_new();
     SP_GC_ROOT(o);
     sp_int n = h->len;
     for (sp_int i = 0; i < h->len; i++) {
       sp_RbVal k = h->keys[h->order[i]];
       v = h->vals[h->order[i]];
-      y = tv || tvb ? fx_y1(blk, v) : tk || tkb ? fx_y1(blk, k) : fx_y2(blk, k, v);
+      y = tv ? fx_y1(blk, v) : tk ? fx_y1(blk, k) : fx_y2(blk, k, v);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      if (tv || tvb) sp_PolyPolyHash_set(o, k, y);
-      else if (tk || tkb) sp_PolyPolyHash_set(o, y, v);
+      if (tv) sp_PolyPolyHash_set(o, k, y);
+      else if (tk) sp_PolyPolyHash_set(o, y, v);
       else if (sp_poly_truthy(y) == (sel || msel)) sp_PolyPolyHash_set(o, k, v);
     }
     if (sel || rej || tv || tk) { *out = fx_hash_box(o); return 1; }
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    int changed = o->len != n || tvb || tkb;
+    int changed = o->len != n;
     while (m->len) sp_PolyPolyHash_delete(m, m->keys[m->order[0]]);
     for (sp_int i = 0; i < o->len; i++) sp_PolyPolyHash_set(m, o->keys[o->order[i]], o->vals[o->order[i]]);
-    int bangname = name[strlen(name) - 1] == '!' && !tvb && !tkb;
+    int bangname = name[strlen(name) - 1] == '!';
     *out = bangname && !changed ? sp_box_nil() : r;
     return 1;
   }

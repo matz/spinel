@@ -4228,12 +4228,20 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
    and that thread may need a GC before it can unlock. So we leave the
    world while we wait, like a `blocking: true` FFI call, and the GC
    doesn't wait for us. EINTR retries instead of failing. */
+int sp_sig_trap_set(void);   /* (below, beside Signal.trap) */
 sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   SP_IO_OPEN(f);
   int fd = fileno(f->fp);
   int r;
   if (op & LOCK_NB) {
     r = flock(fd, (int)op);
+  }
+  else if (!sp_sched_other_threads_live()) {
+    /* One thread: with a trap set the wait asks again and again, running the
+       proc between two asks; with none the default SIGINT / SIGTERM raises
+       in the wait, as it does in a read or a sleep */
+    if (sp_sig_trap_set()) r = sp_sched_flock_poll(fd, (int)op);
+    else do { r = SP_SIG_BLOCKING(flock(fd, (int)op)); } while (r != 0 && errno == EINTR);
   }
   else {
     sp_native_enter();

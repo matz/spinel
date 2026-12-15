@@ -6508,6 +6508,15 @@ void emit_visible_cls_id(Compiler *c, int ci, const char *obj, const char *id, i
   free(rt.p);
 }
 
+/* A boxed result crossing back into the method's return slot. Both a
+   delegated call and a nonlocal return must preserve an optional number's
+   nil bit and a String's identity. */
+static void emit_unboxed_ret(Compiler *c, const Scope *s, const char *value, Buf *b) {
+  Repr ret = repr_of_ret(c, s);
+  if (ret.kind == RK_OPT) buf_printf(b, "%s(%s)", oint_unbox(ret.as_ty), value);
+  else emit_unbox_text_h(c, ret.as_ty, ret.handle, value, b);
+}
+
 /* Two C slots the delegation can move a value between: identical, or one side
    boxed. emit_boxed_text / emit_unbox_text do the conversion. */
 static int sg_slot_convertible(TyKind from, TyKind to) {
@@ -9375,7 +9384,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
           buf_printf(b, "%s(%s)", oint_of(s->ret), cb.p ? cb.p : "");
         else if (method_is_void(s) || s->ret == ps->ret) buf_puts(b, cb.p ? cb.p : "");
         else if (s->ret == TY_POLY) emit_boxed_ret_call(c, ps, cb.p ? cb.p : "", b);
-        else emit_unbox_text_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), cb.p ? cb.p : "", b);
+        else emit_unboxed_ret(c, s, cb.p ? cb.p : "", b);
         buf_puts(b, ";");
         buf_puts(b, method_is_void(s) ? " return; }\n" : "\n");
       }
@@ -9492,8 +9501,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       buf_puts(b, ";\n");
       emit_proc_home_landing(b, hic);
       buf_puts(b, " ");
-      if (method_ret_is_oint(s)) buf_printf(b, "%s(_h.val)", oint_unbox(s->ret));
-      else emit_unbox_text_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), "_h.val", b);
+      emit_unboxed_ret(c, s, "_h.val", b);
       buf_puts(b, "; }\n");
     }
     else {

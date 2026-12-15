@@ -883,7 +883,9 @@ cext-recorder-test:
 # needs a CRuby whose RbConfig flags the builder knows, and the gate stays
 # the weight it was. Run it when tools/cext-*.rb, tools/spin.rb or the
 # extension runtime changes.
-cext-build-test: bin/spin
+# spin runs bin/spinel-cext-build, beside the compiler, for a [cext.*] recipe
+# (tools/spin.rb); building spin does not need it, so the two build side by side.
+cext-build-test: bin/spin bin/spinel-cext-build
 	@CC="$(CC)" ruby test/cext/build-test.rb
 	@CC="$(CC)" ruby test/cext/extconf-test.rb
 	@CC="$(CC)" ruby test/cext/spin-build-test.rb
@@ -4479,4 +4481,3 @@ cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 	CC="$(CC)" ruby test/cext/threads-test.rb
 
 bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
-bin/spin: bin/spinel-cext-build

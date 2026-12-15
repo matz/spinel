@@ -2526,31 +2526,31 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         /* an expanded splat element, coerced to the wrapper's param type */
         LocalVar *pp = (k + shift < tm->nparams && tm->pnames)
                          ? scope_local(tm, tm->pnames[k + shift]) : NULL;
-        TyKind pt3 = pp ? pp->type : TY_INT;
-        int ph3 = pp && repr_slot_is_handle(c, pp);
-        int o3 = oint_kind(pt3) && slot_is_oint(pp);
+        Repr param = repr_of_slot(c, pp);
+        TyKind pt3 = pp ? param.as_ty : TY_INT;
+        int o3 = param.kind == RK_OPT;
         char el[64];
         snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, %d)", tsplat, k - splat_at2);
-        if (o3) buf_puts(b, oint_ctype(pt3)); else emit_ctype_h(c, pt3, ph3, b);
+        if (pp) emit_slot_ctype(c, pp, b); else emit_ctype(c, TY_INT, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         if (pt3 == TY_POLY) buf_puts(b, el);
         else if (o3) buf_printf(b, "%s(%s)", oint_unbox(pt3), el);
-        else emit_unbox_text_h(c, pt3, ph3, el, b);
+        else emit_unbox_text_h(c, pt3, param.handle, el, b);
         buf_puts(b, "; ");
-        emit_named_root_h(c, pt3, ph3, "_t", atmp[k], b);
+        emit_named_root_h(c, pt3, param.handle, "_t", atmp[k], b);
         buf_puts(b, " ");
       }
       else if (tm && k + shift < tm->nparams) {
         LocalVar *pp = scope_local(tm, tm->pnames[k + shift]);
-        TyKind pt3 = pp ? pp->type : TY_INT;
-        int ph3 = pp && repr_slot_is_handle(c, pp);
+        Repr param = repr_of_slot(c, pp);
+        TyKind pt3 = pp ? param.as_ty : TY_INT;
         /* the parameter's own slot type: emit_arg_or_default fills an oint
            parameter with an oint */
-        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else emit_ctype_h(c, pt3, ph3, b);
+        if (pp) emit_slot_ctype(c, pp, b); else emit_ctype(c, TY_INT, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         emit_arg_or_default(c, tm, k + shift, argv[k], b);
         buf_puts(b, "; ");
-        emit_named_root_h(c, pt3, ph3, "_t", atmp[k], b);
+        emit_named_root_h(c, pt3, param.handle, "_t", atmp[k], b);
         buf_puts(b, " ");
       }
       else if (poly_abi) { buf_printf(b, "sp_RbVal _t%d = ", atmp[k]); emit_boxed(c, argv[k], b); buf_puts(b, "; "); emit_named_root(c, TY_POLY, "_t", atmp[k], b); }

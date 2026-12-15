@@ -191,49 +191,64 @@ static int an_seed_is_builtin(const NodeTable *nt, int id) {
    the first user. */
 int anh_find(const ANameHash *st, const char *nm) {
   if (!st->nb) return -1;
-  for (int i = st->head[sp_strhash(nm) % (unsigned)st->nb]; i >= 0; i = st->next[i])
-    if (sp_streq(st->key[i], nm)) return i;   /* the most recent add of it */
+  unsigned h0 = sp_strhash(nm), mask = (unsigned)(st->nb - 1), j = h0 & mask;
+  for (; st->tab[j].key; j = (j + 1) & mask)
+    if (st->tab[j].hash == h0 && (st->tab[j].key == nm || sp_streq(st->tab[j].key, nm)))
+      return st->tab[j].idx;   /* the most recent add of it */
   return -1;
 }
 int anh_has(const ANameHash *st, const char *nm) { return anh_find(st, nm) >= 0; }
-void anh_add(ANameHash *st, const char *nm) {
-  if (!st->nb) {
-    st->nb = 4096;
-    st->head = sp_xmalloc(sizeof(int) * (size_t)st->nb);
-    for (int b = 0; b < st->nb; b++) st->head[b] = -1;
+static void anh_grow(ANameHash *st) {
+  int onb = st->nb; AnhSlot *ot = st->tab;
+  int nnb = onb ? onb * 2 : 64;
+  AnhSlot *nt = sp_xcalloc((size_t)nnb, sizeof *nt);
+  unsigned mask = (unsigned)(nnb - 1);
+  for (int i = 0; i < onb; i++) {
+    if (!ot[i].key) continue;
+    unsigned j = ot[i].hash & mask;
+    while (nt[j].key) j = (j + 1) & mask;
+    nt[j] = ot[i];
   }
+  free(ot);
+  st->tab = nt; st->nb = nnb;
+}
+void anh_add(ANameHash *st, const char *nm) {
+  if (!st->nb || st->ndistinct * 2 >= st->nb) anh_grow(st);
   if (st->n == st->cap) {
     st->cap = st->cap ? st->cap * 2 : 64;
     st->key = sp_xrealloc(st->key, sizeof(char *) * (size_t)st->cap);
     st->next = sp_xrealloc(st->next, sizeof(int) * (size_t)st->cap);
   }
-  /* the buckets grow with the names: a fixed count let a program's every
-     method name (tens of thousands) chain behind each bucket, and every ask
-     walked the chain. Rehashed in add order, so each chain still answers its
-     most recent add first. */
-  if (st->n >= st->nb * 2) {
-    st->nb *= 4;
-    st->head = sp_xrealloc(st->head, sizeof(int) * (size_t)st->nb);
-    for (int b = 0; b < st->nb; b++) st->head[b] = -1;
-    for (int i = 0; i < st->n; i++) {
-      unsigned b = sp_strhash(st->key[i]) % (unsigned)st->nb;
-      st->next[i] = st->head[b]; st->head[b] = i;
+  unsigned h0 = sp_strhash(nm), mask = (unsigned)(st->nb - 1), j = h0 & mask;
+  while (st->tab[j].key) {
+    if (st->tab[j].hash == h0 && (st->tab[j].key == nm || sp_streq(st->tab[j].key, nm))) {
+      st->next[st->n] = st->tab[j].idx;
+      st->tab[j].idx = st->n;
+      st->tab[j].key = nm;
+      st->key[st->n] = nm;
+      st->n++;
+      return;
     }
+    j = (j + 1) & mask;
   }
-  unsigned b = sp_strhash(nm) % (unsigned)st->nb;
-  st->key[st->n] = nm; st->next[st->n] = st->head[b]; st->head[b] = st->n; st->n++;
+  st->tab[j].key = nm; st->tab[j].hash = h0; st->tab[j].idx = st->n;
+  st->ndistinct++;
+  st->next[st->n] = -1;
+  st->key[st->n] = nm;
+  st->n++;
 }
-void anh_free(ANameHash *st) { free(st->key); free(st->next); free(st->head); }
+void anh_free(ANameHash *st) { free(st->key); free(st->next); free(st->tab); }
 /* dst, empty, holds src's names: the same keys (pointers src's owner keeps
    alive), chains and order, so each ask answers as src does */
 void anh_copy(ANameHash *dst, const ANameHash *src) {
   memset(dst, 0, sizeof *dst);
   if (!src->nb) return;
-  dst->nb = src->nb; dst->n = src->n; dst->cap = src->n > 0 ? src->n : 1;
-  dst->head = sp_xmalloc(sizeof(int) * (size_t)dst->nb);
+  dst->nb = src->nb; dst->n = src->n; dst->ndistinct = src->ndistinct;
+  dst->cap = src->n > 0 ? src->n : 1;
+  dst->tab = sp_xmalloc(sizeof *dst->tab * (size_t)dst->nb);
   dst->key = sp_xmalloc(sizeof(char *) * (size_t)dst->cap);
   dst->next = sp_xmalloc(sizeof(int) * (size_t)dst->cap);
-  memcpy(dst->head, src->head, sizeof(int) * (size_t)dst->nb);
+  memcpy(dst->tab, src->tab, sizeof *dst->tab * (size_t)dst->nb);
   memcpy(dst->key, src->key, sizeof(char *) * (size_t)dst->n);
   memcpy(dst->next, src->next, sizeof(int) * (size_t)dst->n);
 }
@@ -1953,10 +1968,7 @@ void compute_reachable(Compiler *c, int typed) {
     /* entries are reached by their bound calls or table routes; a named
        entry is the method by name */
     if (!tn || (c->scopes[t].entry != ENTRY_NONE && c->scopes[t].entry != ENTRY_NAMED)) continue;
-    int k = -1;
-    if (sn_set.nb)
-      for (int i = sn_set.head[sp_strhash(tn) % (unsigned)sn_set.nb]; i >= 0; i = sn_set.next[i])
-        if (sp_streq(sn_set.key[i], tn)) { k = i; break; }
+    int k = anh_find(&sn_set, tn);
     if (k < 0) {
       anh_add(&sn_set, tn); k = sn_set.n - 1;
       sn_first = sp_xrealloc(sn_first, sizeof(int) * (size_t)sn_set.cap);
@@ -1968,9 +1980,7 @@ void compute_reachable(Compiler *c, int typed) {
       sn_link[last] = t;
     }
   }
-  #define SN_FIRST(NM) ({ const char *_q = (NM); int _r = -1; \
-    if (sn_set.nb) for (int _i = sn_set.head[sp_strhash(_q) % (unsigned)sn_set.nb]; _i >= 0; _i = sn_set.next[_i]) \
-      if (sp_streq(sn_set.key[_i], _q)) { _r = sn_first[_i]; break; } _r; })
+  #define SN_FIRST(NM) ({ int _i = anh_find(&sn_set, (NM)); _i >= 0 ? sn_first[_i] : -1; })
   /* A name already called is fully marked: reachability never clears, so a
      second MARK_NAME of it found nothing to do. */
   #define CN_ADD(NM) do { const char *_n=(NM); if(_n && !anh_has(&cn_set,_n)){ \
@@ -40070,6 +40080,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     int an = ast_args(nt, args, argc);
     arm = nt_new_node(nt, "CallNode");
     nt_node_set_str(nt, arm, "name", cnm);
+    if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, arm, "orig_name", nt_str(nt, id, "orig_name"));
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, arm, "send_blind", "1");
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, arm, "vis_enforce", "1");
     if (nt_int(nt, id, "dyn_arm", 0) && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, arm, "self_made", 1);   /* (a runtime-name send's arm on the self a receiverless send was given) */
@@ -40104,6 +40115,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     int cl = nt_new_node(nt, "CallNode");
     nt_copy_loc(nt, cl, id);
     nt_node_set_str(nt, cl, "name", cnm);
+    if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, cl, "orig_name", nt_str(nt, id, "orig_name"));
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
     if (nt_int(nt, id, "dyn_arm", 0) && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, cl, "self_made", 1);
@@ -40326,6 +40338,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
   for (int k = 0; k < 2; k++) {
     int cl = nt_new_node(nt, "CallNode");
     nt_node_set_str(nt, cl, "name", cnm);
+    if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, cl, "orig_name", nt_str(nt, id, "orig_name"));
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
@@ -40660,7 +40673,7 @@ static void kwsplat_aliases_build(NodeTable *nt, KwAliases *al) {
   for (int w = 0; w < nw; w++) {
     const char *nm = al->new_[work[w]];
     if (!by_old.nb) break;
-    for (int i = by_old.head[sp_strhash(nm) % (unsigned)by_old.nb]; i >= 0; i = by_old.next[i])
+    for (int i = anh_find(&by_old, nm); i >= 0; i = by_old.next[i])
       if (sp_streq(al->old_[i], nm) && !anh_has(&al->gated, al->new_[i])) { anh_add(&al->gated, al->new_[i]); work[nw++] = i; }
   }
   free(work);

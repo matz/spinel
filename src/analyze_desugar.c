@@ -1185,6 +1185,49 @@ int desugar_main_singleton_calls(Compiler *c) {
   return ntodo > 0;
 }
 
+/* `method(:y)` / `method(:y=)` with no receiver, in an instance method of a
+   class whose `y` is an attribute and no def: the capture is self's, as
+   `self.method(:y)` is. The receiverless capture binds a def's function,
+   which an attribute has none of, and the Method it made answered
+   NoMethodError for Object when called. */
+int desugar_bare_attr_method_obj(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  static const char *const calls_of[] = { "method", "public_method", NULL };
+  int *calls = NULL, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int args = nt_ref(nt, id, "arguments"), argc = 0;
+    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_SymbolNode) continue;
+    const char *sym = nt_str(nt, argv[0], "value");
+    Scope *ss = comp_scope_of(c, id);
+    if (!sym || !ss || ss->class_id < 0 || ss->is_cmethod) continue;
+    if (call_target(c, id, ss->class_id, sym, CT_METHODS, NULL) >= 0) continue;
+    MethodLookup ml = { .def_class = -1 };
+    size_t sl = strlen(sym);
+    if (sl > 1 && sym[sl - 1] == '=') {
+      /* (a writer is asked by its attribute's name) */
+      char *base = sp_xstrdup(sym);
+      base[sl - 1] = 0;
+      int wr = call_attr_target(c, -1, ss->class_id, base, CT_WRITER, &ml);
+      free(base);
+      if (!wr) continue;
+    }
+    else if (!call_attr_target(c, -1, ss->class_id, sym, 0, &ml)) continue;
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn < 0) continue;
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    c->node_cbody[sn] = c->node_cbody[id];
+    nt_set_self_receiver(nt, id, sn);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* (in class or module body `body`, does call id's name find a method of the
    class's own side first: its class methods, or Class's or Module's?) */
 static int cbody_class_side_answers(Compiler *c, int id, int body, const char *nm) {
@@ -13784,7 +13827,12 @@ int desugar_dynamic_respond_to(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
     if (rto_left_as_written(c, id, any_user)) continue;
-    if (!self_is_main(c, id)) {
+    /* in a `def self.m` and in a class or module body self is the class: a
+       name the run gives is asked of that class value, as `K.respond_to?(n)`
+       is (the Class and Module surface, `new` among it, answers too) */
+    int cls_self = rto_runtime_name(nt, id) && (dsend_in_def_self(c, id) || self_class_body(c, id) >= 0);
+    if (cls_self) ;
+    else if (!self_is_main(c, id)) {
       Scope *es = comp_scope_of(c, id);
       if (!es || es->class_id < 0 || es->is_cmethod || ie_class_of(c, id) != -1) continue;
       if (comp_class_is_module(c, &c->classes[es->class_id])) continue;
@@ -13795,25 +13843,8 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (sn < 0) continue;
     comp_grow_node_arrays(c);
     c->nscope[sn] = c->nscope[id];
+    if (cls_self) c->node_cbody[sn] = c->node_cbody[id];   /* a class body's self is its class */
     nt_set_self_receiver(nt, id, sn);
-    changed = 1;
-  }
-  /* `self.respond_to?(name)` in a class method is the receiverless form,
-     which lowers below; the explicit one on a Class value had no runtime
-     name check and was refused (minitest's `self.respond_to? msg`) */
-  for (int q = 0; q < ncalls; q++) {
-    int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
-    int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_SelfNode) continue;
-    int ac; const int *av = nt_call_args(nt, id, &ac);
-    if (ac < 1 || !av) continue;
-    NodeKind k0 = nt_kind(nt, av[0]);
-    if (k0 == NK_SymbolNode || k0 == NK_StringNode || k0 == NK_SplatNode) continue;
-    if (!dsend_in_def_self(c, id) || rto_left_as_written(c, id, any_user)) continue;
-    nt_node_set_ref(nt, id, "receiver", -1);
     changed = 1;
   }
   int any = 0;
@@ -18922,14 +18953,31 @@ int desugar_raise_own_exception(Compiler *c) {
     /* (a class value's `cause:` must be a value reading it runs nothing:
        the arms read it after k.exception runs) */
     if (!constant && (g_infer_optimistic || (kw && npos < 3 && !raise_kw_cause_stable(c, av[ac - 1])))) continue;
+    int obj_exc = 0;
     if (!constant) {
       TyKind kt = infer_type(c, av[0]);
-      if (kt != TY_CLASS && kt != TY_POLY) continue;
+      /* an object of a class of the program's that is no exception and has an
+         `exception` method of its own: CRuby raises what `obj.exception(m)`
+         answers (the TypeError is for an object without one) */
+      if (ty_is_object(kt) && !class_is_exc_subclass(c, ty_object_class(kt)) &&
+          call_target(c, id, ty_object_class(kt), "exception", 0, NULL) >= 0) obj_exc = 1;
+      else if (kt != TY_CLASS && kt != TY_POLY) continue;
     }
     /* (asked once per name and pass: the scan reads every scope) */
     int fi = nm[0] == 'f';
     if (owned[fi] < 0) owned[fi] = raise_name_program_defined(c, nm);
     if (owned[fi]) continue;
+    if (obj_exc) {
+      int base = nt->count;
+      int ex = fwd_new_call(nt, av[0], "exception", npos == 2 ? av[1] : -1);
+      nt_copy_loc(nt, ex, id);
+      nt_set_ignore_visibility(nt, ex, 1);
+      int moved[2] = { ex, kw ? av[ac - 1] : -1 };
+      nt_node_set_arr(nt, args, "arguments", moved, kw ? 2 : 1);
+      comp_stamp_nodes_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     if (!constant) {
       if (raise_value_own_exception(c, id, npos)) changed = 1;
       continue;
@@ -24617,6 +24665,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         /* (a method_missing has no call by name to read the channels from:
            a missing call passing a block or keywords would lose them, so
            one rewritten only by its super's skip above keeps the refusal) */
+        /* Integer and Float conversion hooks are invoked without
+           arguments by the runtime. With no named caller, use the fixed
+           builtin rewrite with zero forwarded slots. Leaving a raw ...
+           here makes a zero-argument builtin look like a unary call. */
+        if (arity == -2 && !nlead && (is_to_integer(dname) || is_numeric_conversion(dname)))
+          arity = 0;
         if (arity < 0 && via) {
           /* A callee that takes anything and sorts it out itself -- a proc's
              `.call`, a `__send__` (the deprecation proxy's method_missing),
@@ -36140,6 +36194,26 @@ int desugar_builtin_alias_calls(Compiler *c) {
       Scope *s = comp_scope_of(c, id);
       if (s && !s->is_cmethod) k = s->class_id;
     }
+    /* A call this renamed when its receiver was of the aliasing class, and
+       whose receiver a later round widened (a Symbol key of a Hash that
+       now holds String keys too): it is the alias's call again, which the
+       dispatch on the receiver's class sends to each class's own method.
+       The builtin's name stayed, and a String raised NoMethodError for
+       Symbol's `name` that `alias_method :to_s, :name` had named. A
+       receiver of no type yet (a round that infers it again) keeps the
+       rename, as does one another pass put in the receiver's place (a
+       Symbol's `end_with?` reads the Symbol as its String). */
+    const char *from = nt_str(nt, id, "alias_call_from");
+    if (from && *from) {
+      int was = (int)nt_int(nt, id, "alias_call_cls", -1);
+      if (recv == (int)nt_int(nt, id, "alias_call_recv", -1) &&
+          (k >= 0 ? k != was : comp_ntype(c, recv) == TY_POLY)) {
+        nt_node_set_str(nt, id, "name", from);
+        nt_node_set_str(nt, id, "alias_call_from", "");
+        changed = 1;
+      }
+      continue;
+    }
     if (k < 0 || k >= c->nclasses) continue;
     /* a reopened primitive's call with a splat or a block argument stays
        with the forwarder, which takes any count, where the builtin's call
@@ -36149,6 +36223,11 @@ int desugar_builtin_alias_calls(Compiler *c) {
     if (mi < 0 || c->scopes[mi].def_node < 0) continue;
     const char *od = nt_str(nt, c->scopes[mi].def_node, "alias_of_builtin");
     if (!od || call_target(c, id, k, od, CT_METHODS, NULL) >= 0) continue;
+    if (recv >= 0) {
+      nt_node_set_str(nt, id, "alias_call_from", nm);
+      nt_node_set_int(nt, id, "alias_call_cls", k);
+      nt_node_set_int(nt, id, "alias_call_recv", recv);
+    }
     nt_node_set_str(nt, id, "name", sp_xstrdup(od));
     /* a receiverless one is self's (the subclass rewrite gave the bare
        calls their self before this ran), and no longer a bare identifier */

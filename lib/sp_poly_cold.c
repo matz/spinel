@@ -8392,7 +8392,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "matchee")) return sp_exc_matchee_acc(e);
   if (!strcmp(which, "name"))    return sp_exc_name_acc(e);
   if (!strcmp(which, "path"))    return sp_exc_path_acc(e);
-  if (!strcmp(which, "status"))  return sp_box_int(sp_exc_status_acc(e));
+  if (!strcmp(which, "status"))  return sp_exc_status_acc(e);
   if (!strcmp(which, "success?")) return sp_box_bool(sp_exc_success_acc(e));
   if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
   if (!strcmp(which, "signm"))   return sp_box_str_new(sp_exc_signm_acc(e));
@@ -13547,6 +13547,36 @@ sp_RbVal sp_poly_slot_set(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val
   return val;
 }
 
+/* `q[i] = val` where q is a parameter the body never assigns, so the array
+   is the caller's: a typed array takes the value in place or refuses it
+   with TypeError, as `q << val` does. The promoted copy
+   sp_poly_arr_widen_and_set writes back to q would leave the caller's array
+   without the store, and say nothing. (An Integer is refused by a Float
+   array too: stored there it would read back a Float.) */
+sp_RbVal sp_poly_arr_set_callers(sp_RbVal v, sp_int idx, sp_RbVal val) {
+  if (v.tag == SP_TAG_OBJ &&
+      (v.cls_id == SP_BUILTIN_INT_ARRAY || v.cls_id == SP_BUILTIN_FLT_ARRAY ||
+       v.cls_id == SP_BUILTIN_STR_ARRAY || v.cls_id == SP_BUILTIN_PTR_ARRAY)) {
+    if (v.cls_id == SP_BUILTIN_FLT_ARRAY && val.tag == SP_TAG_INT) sp_raise_typed_elem(val, "Float");
+    (void)sp_poly_arr_set_hash(v, idx, val);
+    return v;
+  }
+  return sp_poly_arr_widen_and_set(v, idx, val);
+}
+/* ...and `r[i][k] = val` where r is a rest parameter: its elements are the
+   caller's values, and a promoted copy stored back into the rest, which is
+   the call's own Array, is the same loss. */
+sp_RbVal sp_poly_slot_set_callers(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
+  if (inner.tag == SP_TAG_OBJ &&
+      (inner.cls_id == SP_BUILTIN_INT_ARRAY || inner.cls_id == SP_BUILTIN_FLT_ARRAY ||
+       inner.cls_id == SP_BUILTIN_STR_ARRAY || inner.cls_id == SP_BUILTIN_PTR_ARRAY)) {
+    (void)sp_poly_arr_set_callers(inner, ikey, val);
+    return val;
+  }
+  return sp_poly_slot_set(outer, oidx, ikey, val);
+}
+
 sp_oint sp_poly_str_index_from_val(sp_RbVal recv, sp_RbVal sub, sp_RbVal offset, int from_end) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(sub);
   sp_int len = (sp_int)sp_str_length(sp_rbval_string_bytes(recv));
@@ -14488,6 +14518,46 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
   e->source = src; e->has_src = TRUE;
   e->meth = m;
   return e;
+}
+
+/* A blockless Range#step over Times: the Enumerator CRuby answers
+   (#<Enumerator: t1..t2:step(5)>, of no size), walking as far as it is read,
+   so an endless Range's is pulled a Time at a time. */
+typedef struct { sp_RbVal rng, step; } sp_trange_step_cap;
+static void sp_trange_step_cap_scan(void *p) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)p;
+  sp_mark_rbval(cap->rng); sp_mark_rbval(cap->step);
+}
+static void sp_trange_step_gen(sp_Fiber *f) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)f->user_data;
+  const sp_TimeRange *r = (const sp_TimeRange *)cap->rng.v.p;
+  sp_Time *t = r->first;
+  SP_GC_ROOT(t);
+  /* a step that is no number is refused when the walk starts, as Time#+ refuses it */
+  sp_RbVal st = cap->step;
+  if (!(st.tag == SP_TAG_INT || st.tag == SP_TAG_FLT || st.tag == SP_TAG_BIGINT || sp_poly_is_rational(st)))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(st)));
+  double secs = sp_poly_to_f_with_rational(st);
+  while (sp_trange_step_on(r, t, secs)) {
+    sp_Fiber_yield(sp_box_time(t));
+    t = sp_trange_step_next(r, t, secs);
+  }
+  f->yielded_value = cap->rng;   /* the walk answers the Range */
+}
+sp_Enumerator *sp_trange_step_enum(sp_TimeRange *r, sp_RbVal step) {
+  SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(step);
+  sp_trange_step_check(r);
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_trange_step_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->rng = sp_box_trange(r);
+  cap->step = step;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_trange_step_gen, cap, sp_box_nil());
+  return sp_enum_size_nil(sp_enum_step_labeled(e, cap->rng, "step", &step, 1));
+}
+
+/* ...on a boxed Range of Times */
+sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step) {
+  return sp_box_obj(sp_trange_step_enum(r, step), SP_BUILTIN_ENUMERATOR);
 }
 
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
@@ -18275,10 +18345,58 @@ sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b) {
   return a;
 }
 sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("rindex"); for (sp_int i = a->len - 1; i >= 0; i--) if (sp_poly_rb_equal(a->data[i], v)) return i; return -1; }
+/* Array#delete(v) for a needle the typed delete cannot read (a program
+   object, a Rational), as CRuby's rb_ary_delete runs it: each element in
+   turn compared by rb_equal(element, v) -- an object's own == answers, and
+   Integer#== and Float#== hand it the compare -- the unequal ones moved down
+   in place, the length cut at the end. The last element removed is the
+   answer, nil for none. A frozen array raises at the first move or the cut,
+   so only once an element matched; an == that changes the array is read
+   as it left it, element by element, and the cut only ever shortens it, as
+   CRuby's ary_resize_smaller does. */
+sp_oint sp_IntArray_delete_eq(sp_IntArray *a, sp_RbVal v) {
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
+  sp_int w = 0;
+  sp_oint e = sp_oint_nil();
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_oint x = sp_IntArray_oget(a, i);
+    if (sp_poly_rb_equal(x.nil ? sp_box_nil() : sp_box_int(x.v), v)) { e = x; continue; }
+    if (i != w) sp_IntArray_oset(a, w, x);
+    w++;
+  }
+  if (a->len == w) return sp_oint_nil();
+  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);
+  if (w < a->len) sp_IntArray_cut(a, w);
+  return e;
+}
+sp_ofloat sp_FloatArray_delete_eq(sp_FloatArray *a, sp_RbVal v) {
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
+  sp_int w = 0;
+  sp_ofloat e = sp_ofloat_nil();
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_ofloat x = sp_FloatArray_oget(a, i);
+    if (sp_poly_rb_equal(x.nil ? sp_box_nil() : sp_box_float(x.v), v)) { e = x; continue; }
+    if (i != w) sp_FloatArray_oset(a, w, x);
+    w++;
+  }
+  if (a->len == w) return sp_ofloat_nil();
+  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);
+  if (w < a->len) sp_FloatArray_cut(a, w);
+  return e;
+}
+/* Float Array#delete of a boxed needle: a Float, an Integer or nil by the
+   typed delete, an object (a program's, a Rational) by Ruby's == */
+sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
+}
+/* (the forward scan reads the length again after each ==, which may grow
+   or shrink the array, as CRuby's rb_ary_index does) */
 sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
   sp_int n = sp_poly_arr_len(a);
   if (rev) { for (sp_int i = n - 1; i >= 0; i--) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
-  else     { for (sp_int i = 0; i < n; i++)      if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
+  else     { for (sp_int i = 0; i < sp_poly_arr_len(a); i++) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
   return sp_oint_nil();
 }
 sp_bool sp_PolyArray_include_eql(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("include?"); for (sp_int i = 0; i < a->len; i++) if (sp_poly_eql(a->data[i], v)) return TRUE; return FALSE; }

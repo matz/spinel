@@ -33,6 +33,7 @@ class Set
     native_func :enter_hash, [:any], :int, "sp_poly_recur_enter_hash"
     native_func :leave, [:int], :nil, "sp_poly_recur_leave"
   end
+  private_constant :RecursionGuard
 
   # Set[1, 2, 3] builds a Set from the given elements (CRuby's Set.[]).
   def self.[](*args)

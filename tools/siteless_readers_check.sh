@@ -110,6 +110,7 @@ src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_to_ary_entries
 src/call_plan.c:cplan_value_to_ary
 src/codegen.c:emit_kconv_bridge
+src/codegen.c:emit_kconv_row
 src/codegen_call.c:emit_poly_enum_for
 src/analyze.c:an_phase_procs
 src/analyze_desugar.c:send_split_by_owner

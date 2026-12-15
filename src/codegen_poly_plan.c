@@ -468,17 +468,19 @@ static int reader_layout_class(Compiler *c, int def, const char *rn) {
   char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
   char f[256]; snprintf(f, sizeof f, "%s", iv_c(rn));
   ClassInfo *dc = &c->classes[def];
-  int ivx = comp_ivar_index(dc, ivn);
+  HolderRef dh;
+  int ivx = holder_ivar_named(c, def, ivn, IVS_INST | IVS_CLASS, &dh) ? dh.idx : -1;
   const char *mine = ivx >= 0 && !dc->is_native_class ? struct_layout_prefix(c, def, f) : NULL;
   if (!mine) return def;
   char mbit[400] = "";
-  int mnil = ivar_has_nilbit(c, def, ivx);
+  int mnil = dh.r.kind == RK_OPT;
   if (mnil) ivar_nilbit_test(c, def, ivx, "o->", mbit, sizeof mbit);
   int best = def;
   for (int p = dc->parent, g = 0; p >= 0 && p < c->nclasses && g < 256; p = c->classes[p].parent, g++) {
     ClassInfo *pc = &c->classes[p];
-    if (pc->is_native_class || comp_ivar_index(pc, ivn) != ivx || pc->ivar_types[ivx] != dc->ivar_types[ivx] ||
-        ivar_has_nilbit(c, p, ivx) != mnil) break;
+    HolderRef ph;
+    if (pc->is_native_class || !holder_ivar_named(c, p, ivn, IVS_INST | IVS_CLASS, &ph) || ph.idx != ivx ||
+        ph.r.as_ty != dh.r.as_ty || (ph.r.kind == RK_OPT) != mnil) break;
     if (mnil) {
       char pbit[400]; ivar_nilbit_test(c, p, ivx, "o->", pbit, sizeof pbit);
       if (!sp_streq(pbit, mbit)) break;
@@ -503,27 +505,27 @@ static void emit_poly_reader_arm(Compiler *c, const char *name, TyKind ret, int 
   int rdcls = reader_layout_class(c, a->def, rn3);
   char fld[600];
   snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
-  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  HolderRef h;
+  int ivx = holder_ivar_attr(c, rdcls, rn3, &h) ? h.idx : -1;
+  TyKind ivt = ivx >= 0 ? h.r.as_ty : TY_INT;
   buf_printf(b, " case %d: %s_t%d = ", k, pre ? pre : "", tr);
   int pconv = PC_SAME;
   /* an Integer / Float ivar with a nil bit boxes as nil where its bit is
      set (#3288); a plain one boxes its value */
-  if (ret == TY_POLY && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+  if (ret == TY_POLY && oint_kind(ivt) && h.r.kind == RK_OPT) {
     char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
     char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
     buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, ivt == TY_INT ? "sp_box_int" : "sp_box_float", fld);
     pconv = PC_BOX_OR_NIL;
   }
   /* an oint slot takes the field with its bit: nil where the bit is set */
-  else if (so && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+  else if (so && oint_kind(ivt) && h.r.kind == RK_OPT) {
     char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
     char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
     buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
     pconv = PC_BOX_OR_NIL;
   }
-  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
+  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, h.r.handle, fld, b); pconv = PC_BOX; }
   /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
      this class's ivar widened to poly: coerce down. */
   else if (ret != TY_POLY && ivt == TY_POLY) {

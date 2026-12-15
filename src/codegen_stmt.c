@@ -67,7 +67,7 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   NodeKind arg_k = nt_kind(c->nt, arg);
   if (arg_k == NK_ConstantReadNode) {
     const char *arg_nm = nt_str(c->nt, arg, "name");
-    int arg_ci = arg_nm && !comp_const(c, arg_nm) ? const_node_class_index(c, arg) : -1;
+    int arg_ci = arg_nm && !holder_const(c, -1, arg_nm, NULL) ? const_node_class_index(c, arg) : -1;
     if (arg_ci >= 0) {
       emit_indent(b, indent);
       emit_const_read_stmt(c, arg, b, 0);
@@ -1411,7 +1411,8 @@ else {
        write, whose own write warn would have to call: the plain calls reach
        it through desugar_std_stream_bare_warn, and what reaches here with a
        message (keywords, a splat) is refused. No message writes nothing. */
-    LocalVar *serr = comp_gvar(c, "stderr");
+    HolderRef serr_h;
+    int serr_io = holder_gvar(c, "stderr", &serr_h) && serr_h.r.as_ty == TY_IO;
     int redirect_boxed = -1;
     if (std_stream_boxed(c, "$stderr")) {
       int sio = comp_core_class(c, CORE_STRINGIO);
@@ -1422,15 +1423,15 @@ else {
     }
     /* ...and to the handle it holds when that is an IO (`$stderr = $stdout`,
        a File): the stream its own puts writes to */
-    const char *wfp = serr && serr->type == TY_IO ? "gv_stderr" : "NULL";
+    const char *wfp = serr_io ? "gv_stderr" : "NULL";
     /* the runtime gate expression, when a category was given */
     char guard[96]; guard[0] = 0;
     if (cat_guard) snprintf(guard, sizeof guard, "sp_warning_enabled(\"%s\")", cat_guard);
     else if (cat_dyn) snprintf(guard, sizeof guard, "sp_warning_aref(_t%d)", cat_dyn);
     /* A nil `$VERBOSE` (ruby -W0) silences warn, whatever the category. Only
        a program that can set it nil has the boxed slot to test. */
-    LocalVar *verb = comp_gvar(c, "VERBOSE");
-    if (verb && verb->type == TY_POLY) {
+    HolderRef verb_h;
+    if (holder_gvar(c, "VERBOSE", &verb_h) && verb_h.r.as_ty == TY_POLY) {
       size_t gl = strlen(guard);
       snprintf(guard + gl, sizeof guard - gl, "%s!sp_poly_nil_p(gv_VERBOSE)", gl ? " && " : "");
     }
@@ -3140,6 +3141,10 @@ static int opa_arm_ivar(Compiler *c, int cid, int iv, const char *obj, char *nt,
    Float. `capture` reads the slot ahead of an effectful rhs, as the scalar
    arms do. The caller has emitted the indent. Answers 1 when it emitted the
    write. */
+/* sp_poly_bitop's code for `&`, `|` or `^`; -1 for any other operator */
+static int poly_bitop_code(const char *op) {
+  return !op ? -1 : sp_streq(op, "&") ? 0 : sp_streq(op, "|") ? 1 : sp_streq(op, "^") ? 2 : -1;
+}
 int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
                         int capture, Buf *b) {
   if (!op) return 0;
@@ -5007,7 +5012,7 @@ static const char *exc_when_cls_name(Compiler *c, int pat, char *buf, size_t buf
    descends from an explicit `< BasicObject` (#2703) or is a reopened
    `class BasicObject` itself. */
 static int obj_is_root_class(Compiler *c, int cid, const char *cn) {
-  if (comp_const(c, cn)) return 0;   /* the program reassigns the name */
+  if (holder_const(c, -1, cn, NULL)) return 0;   /* the program reassigns the name */
   if (sp_streq(cn, "BasicObject")) return 1;
   if (!sp_streq(cn, "Object") && !sp_streq(cn, "Kernel")) return 0;
   const char *rn = class_ruby_name(c, cid);
@@ -5025,7 +5030,7 @@ static int obj_is_root_class(Compiler *c, int cid, const char *cn) {
    program reassigns or defines a class of its own for is left to the static
    test. */
 static int emit_obj_exc_when(Compiler *c, int cid, const char *cn, int t, Buf *b) {
-  if (!cn || comp_const(c, cn) || !is_builtin_exception_name(cn)) return 0;
+  if (!cn || holder_const(c, -1, cn, NULL) || !is_builtin_exception_name(cn)) return 0;
   if (comp_builtin_class_named(c, cn) >= 0) return 0;
   if (!class_inherits_builtin_exception(c, cid)) return 0;
   buf_printf(b, "sp_exc_is_a((sp_Exception *)_t%d, \"%s\")", t, cn);
@@ -5142,7 +5147,7 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
   if (is_builtin_pat && obj_is_root_class(c, cid, cn)) { buf_puts(b, "1"); return 1; }
   /* NilClass; Object and Kernel over a blank slate (`< BasicObject`), which
      the object is not but its nil is */
-  if (is_builtin_pat && !comp_const(c, cn) &&
+  if (is_builtin_pat && !holder_const(c, -1, cn, NULL) &&
       (sp_streq(cn, "NilClass") || sp_streq(cn, "Object") || sp_streq(cn, "Kernel"))) {
     emit_obj_nil(c, pt, t, b);
     return 1;
@@ -5186,7 +5191,7 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
      `class E < StandardError`): the row the generated sp_class_superclass
      table carries, which is_a? on the same slot already reads */
   int bid = builtin_class_id(cn);
-  if (tcid < 0 && bid < 0 && !comp_const(c, cn)) {
+  if (tcid < 0 && bid < 0 && !holder_const(c, -1, cn, NULL)) {
     /* ...or one above that builtin (`class Log < File` is an IO) */
     for (int p = class_builtin_parent(c, cid), g = 0; p < 0 && p != -116 && g < 8;
          p = builtin_class_parent_id(p), g++) {
@@ -5200,7 +5205,7 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
      a reopening of the builtin class at the chain's root (`class Time;
      include M; end`) is that builtin */
   if (is_mod && is_builtin_module_name(cn) && (tcid < 0 || sp_streq(c->classes[tcid].name, cn)) &&
-      !comp_const(c, cn)) {
+      !holder_const(c, -1, cn, NULL)) {
     int root = cid;
     while (root >= 0 && c->classes[root].parent >= 0) root = c->classes[root].parent;
     int top = root >= 0 && class_is_builtin_reopen(c, root) ? builtin_class_id(c->classes[root].name)
@@ -5442,8 +5447,8 @@ static void emit_pm_eq_nonnil(Compiler *c, int t, TyKind pt, int valnode, Buf *b
    program constant typed a value (`LIMIT = 3`), an ffi_const, or a builtin's
    value constant (`Float::INFINITY`). The same three checks as `when`. */
 static int pm_value_const(Compiler *c, int pat, const char *cn) {
-  LocalVar *lv = comp_const(c, cn);
-  if (lv && lv->type != TY_UNKNOWN && lv->type != TY_CLASS) return 1;
+  HolderRef ch;
+  if (holder_const(c, -1, cn, &ch) && ch.r.as_ty != TY_UNKNOWN && ch.r.as_ty != TY_CLASS) return 1;
   if (comp_ffi_const_at(c, pat, NULL)) return 1;
   return when_builtin_value_const(c, pat);
 }
@@ -5581,7 +5586,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
     int pcls = const_node_class_index(c, pat);
     if (pt == TY_BOOL && (is_boolean_class_name(cn2)) &&
         (pcls < 0 || class_is_builtin_reopen(c, pcls)) &&
-        !comp_const(c, cn2)) {
+        !holder_const(c, -1, cn2, NULL)) {
       /* true vs false is the value, not the static type -- as in `when` (#2966);
          a program that reassigns the constant names some other class */
       buf_printf(b, "(_t%d %s)", t, sp_streq(cn2, "TrueClass") ? "!= 0" : "== 0");
@@ -14019,7 +14024,7 @@ static int rescue_operand_is_class_name(Compiler *c, int op) {
   NodeKind k = nt_kind(c->nt, op);
   if (!nt_is_const_ref_kind(k)) return 0;
   const char *n = key_name(c, op);
-  if (!n || !comp_const(c, n)) return 1;
+  if (!n || !holder_const(c, -1, n, NULL)) return 1;
   /* (a class alias no read reaches before its assignment names its class) */
   return const_node_class_index(c, op) >= 0 || is_builtin_class_name(n) || is_builtin_module_name(n) ||
          is_builtin_exception_name(n) || const_node_match_class_name(c, op);
@@ -14119,7 +14124,7 @@ static int rescue_operand_undefined(Compiler *c, int op) {
     const_path_written(nt, op, full, sizeof full);
     const char *leaf = nt_str(nt, op, "name"), *pn = nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
     int builtin = pk >= 0 ? c->classes[pk].is_builtin_const && !c->classes[pk].is_native_class && !c->classes[pk].cext_extension
-                          : pn && (is_builtin_class_name(pn) || is_builtin_module_const_name(pn)) && !comp_const(c, pn);
+                          : pn && (is_builtin_class_name(pn) || is_builtin_module_const_name(pn)) && !holder_const_slot(c, -1, pn, NULL);
     /* (and under a class or module of the program's, where the read finds no such name: `Inner::Missing` written
        in a module beside another module's Inner that holds one) */
     int own = pk >= 0 && !c->classes[pk].is_builtin_const && !c->classes[pk].is_native_class && !c->classes[pk].cext_extension;
@@ -14132,13 +14137,13 @@ static int rescue_operand_undefined(Compiler *c, int op) {
        not Object: `Thread::ClosedQueueError`, whose read by the last name
        answers the top-level class) */
     if (builtin && leaf && pn && !sp_streq(pn, "Object") && is_exc_name(leaf) && !is_exc_name(full) &&
-        !comp_const(c, leaf) && const_node_match_class_or_named(c, op) < 0)
+        !holder_const_slot(c, -1, leaf, NULL) && const_node_match_class_or_named(c, op) < 0)
       return op;
     /* under a constant that holds a module or a Struct class of the
        program's (`Al = Outer`, `S = Struct.new(:a)`), which the record's
        path does not follow: the class table's answer, as
        rescue_segment_unheld takes it */
-    if (own && pn && comp_const(c, pn) && class_lacks_const(c, pk, leaf) && !class_reaches_runtime_exc(c, pk, leaf))
+    if (own && pn && holder_const_slot(c, -1, pn, NULL) && class_lacks_const(c, pk, leaf) && !class_reaches_runtime_exc(c, pk, leaf))
       return op;
   }
   return -1;
@@ -14289,7 +14294,7 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
       const char *ename = key_name(c, exc[i]);
       /* a class alias matches as the class it names */
       int rci = const_node_match_class_or_named(c, exc[i]);
-      if (ename && rci < 0 && comp_const(c, ename)) {
+      if (ename && rci < 0 && holder_const(c, -1, ename, NULL)) {
         const char *an = const_node_match_class_name(c, exc[i]);
         if (an) ename = an;
       }
@@ -15849,8 +15854,8 @@ int boxed_writer_holds_handle(Compiler *c, const char *base, int v) {
     int kmi = call_target(c, -1, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
     int attr = wml.kind == ML_ATTR;
     if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) attr = comp_writer_in_chain(c, k, base, &wmdc);
-    int iv = attr ? comp_ivar_index(&c->classes[k], ivn) : -1;
-    if (iv >= 0 && repr_of_ivar(c, k, iv).handle) return 1;
+    HolderRef h;
+    if (attr && holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) && h.r.handle) return 1;
   }
   return 0;
 }
@@ -15941,9 +15946,10 @@ static int writer_arm_of(Compiler *c, int k, const char *base, TyKind at, int fr
              !(ty_is_numeric(at) && ty_is_numeric(pt)));
   }
   char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", base);
-  w->iv = comp_ivar_index(&c->classes[k], ivn);
-  w->ivt = w->iv >= 0 ? c->classes[k].ivar_types[w->iv] : at;
-  w->ivt_h = w->iv >= 0 && repr_ivar_is_handle(w->ivt);
+  HolderRef h;
+  w->iv = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+  w->ivt = w->iv >= 0 ? h.r.as_ty : at;
+  w->ivt_h = h.r.handle;
   /* skip a class whose slot can't hold this concrete rhs (the runtime object
      isn't that class anyway): a raw assignment between mismatched C types
      would not compile. A slot typed as an ancestor of the rhs's class does
@@ -16492,7 +16498,8 @@ static void masgn_conv_o(Compiler *c, TyKind st, TyKind vt, const char *val, Buf
 static int masgn_attr_field(Compiler *c, int cls, const char *name,
                             const MethodLookup *lookup, int *owner) {
   *owner = lookup->kind == ML_ATTR && lookup->def_class >= 0 ? lookup->def_class : cls;
-  return comp_ivar_index(&c->classes[*owner], name);
+  HolderRef h;
+  return holder_ivar_slot(c, *owner, name, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
 }
 static int masgn_ev_is_mm(const NodeTable *nt, int tgt);
 /* Can the writer a call target `o.x` runs take an element with its nil (a
@@ -17362,7 +17369,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       TyKind ivt = ix >= 0 ? c->classes[wcls].ivar_types[ix] : vt;
       int ivt_h = ix >= 0 ? repr_ivar_is_handle(ivt) : vt_h;
       /* the receiver is held once for the assigned mark */
-      int pk = comp_ivar_index(&c->classes[crc], ivn) >= 0 && ivar_set_kind(c, crc, ivn) == 3;
+      int pk = holder_ivar_named(c, crc, ivn, IVS_INST | IVS_CLASS, NULL) && ivar_set_kind(c, crc, ivn) == 3;
       int th = pk && recv_tmp < 0 ? ++g_tmp : recv_tmp;
       if (pk && recv_tmp < 0) {
         buf_printf(b, "{ sp_%s *_t%d = ", c->classes[crc].c_name, th); emit_expr(c, crecv, b); buf_puts(b, "; ");
@@ -17799,8 +17806,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
    multiple assignment, before and after its splat, store through it. */
 static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, int tmp, TyKind valt, int valt_h, int nil_el, int indent, Buf *b) {
   const char *ivnm = nt_str(c->nt, tgt, "name");
-  int cid = h->cid, st = h->cls_slot;
-  int ix = ivnm ? comp_ivar_index(&c->classes[cid], ivnm) : -1;
+  int cid = h->cid, st = h->cls_slot, ix = h->idx;
   TyKind ivt = ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN;
   int ivt_h = ix >= 0 && repr_ivar_is_handle(ivt);
   char lhs[320]; masgn_ivar_lhs(c, h, lhs, sizeof lhs);
@@ -19588,7 +19594,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
           int x = av[q];
           while (x >= 0 && nt_kind(nt, x) == NK_ConstantPathNode && nt_ref(nt, x, "parent") >= 0) x = nt_ref(nt, x, "parent");
           const char *xn = x >= 0 ? nt_str(nt, x, "name") : NULL;
-          if (xn && const_node_class_index(c, x) < 0 && !comp_const(c, xn)) { r = x; break; }
+          if (xn && const_node_class_index(c, x) < 0 && !holder_const(c, -1, xn, NULL)) { r = x; break; }
         }
         while (r >= 0 && nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") >= 0) r = nt_ref(nt, r, "parent");
         const char *rn = r >= 0 ? nt_str(nt, r, "name") : NULL;
@@ -19774,9 +19780,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               call_target(c, -1, rc, base, CT_WRITER, &wml);
               int defc = wml.kind == ML_ATTR ? wml.def_class : -1;
               int ivc = defc < 0 ? rc : defc;
-              int iv = comp_ivar_index(&c->classes[ivc], ivn);
-              TyKind ivt = iv >= 0 ? c->classes[ivc].ivar_types[iv] : TY_UNKNOWN;
-              int ivt_h = iv >= 0 && repr_ivar_is_handle(ivt);
+              HolderRef h;
+              int iv = holder_ivar_named(c, ivc, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+              TyKind ivt = h.r.as_ty;
+              int ivt_h = h.r.handle;
               int has_nilbit = oint_kind(ivt) && iv >= 0 && ivar_has_nilbit(c, ivc, iv);
               emit_indent(b, indent);
               int fo = rc >= 0 && rc < c->nclasses &&
@@ -21237,10 +21244,11 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       rdcls = rml.def_class;
       const char *rn = comp_resolve_alias(c, rdcls, attr);
       char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", rn);
-      int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
+      HolderRef h;
+      int ivx = holder_ivar_named(c, rdcls, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
       /* no resolvable backing slot: fail the lowering rather than guess */
       if (ivx < 0) unsupported(c, id, "call operator write (reader without an ivar slot)");
-      TyKind ivt = c->classes[rdcls].ivar_types[ivx];
+      TyKind ivt = h.r.as_ty;
       /* operators the slot type can't take would otherwise fall through to
          raw C on an sp_Str pointer or an sp_RbVal (pointer arithmetic / a
          type error) */
@@ -21289,6 +21297,17 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
            poly-receiver dispatch arms below). */
         buf_printf(b, "_t%d%siv_%s = %s(_t%d%siv_%s, ", trecv, acc, iv_c(rn), cpf, trecv, acc, iv_c(rn));
         emit_boxed(c, val, b); buf_puts(b, ");\n");
+      }
+      else if (ivt == TY_POLY && poly_bitop_code(op) >= 0) {
+        /* `&`, `|`, `^` on a boxed slot: the dynamic operator, which a
+           true, false or nil in the slot answers as its own method does
+           (unbox-op-rebox read a boolean as 1 or 0 and refused nil) */
+        buf_printf(b, "_t%d%siv_%s = sp_poly_bitop(_t%d%siv_%s, ", trecv, acc, iv_c(rn), trecv, acc, iv_c(rn));
+        emit_boxed(c, val, b); buf_printf(b, ", %d);\n", poly_bitop_code(op));
+        /* nil answers these, so this store can be the ivar's first: its assigned mark */
+        char twm[32], mk[300]; snprintf(twm, sizeof twm, "_t%d", trecv);
+        const char *m = ivar_set_mark(c, rdcls, ivn, twm, acc, mk, sizeof mk);
+        if (m) { emit_indent(b, indent); buf_printf(b, "%s\n", m); }
       }
       else if (ivt == TY_POLY) {
         /* bitwise op-assign on a boxed slot: coerce to int, re-box */
@@ -21367,6 +21386,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           buf_printf(b, "%s(_t%d, %s(%s(_t%d), ", nwm->csym, trecv, cpf, nrm->csym, trecv);
           emit_boxed(c, val, b); buf_puts(b, "));\n");
         }
+        else if (nany && poly_bitop_code(op) >= 0) {
+          buf_printf(b, "%s(_t%d, sp_poly_bitop(%s(_t%d), ", nwm->csym, trecv, nrm->csym, trecv);
+          emit_boxed(c, val, b); buf_printf(b, ", %d));\n", poly_bitop_code(op));
+        }
         else if (nany) {
           /* bitwise on a boxed attribute: coerce to int, re-box */
           buf_printf(b, "%s(_t%d, sp_box_int(sp_poly_recv_i(\"%s\", %s(_t%d)) %s (",
@@ -21443,7 +21466,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         int pdcls = pml.def_class;
         const char *rn = comp_resolve_alias(c, pdcls, attr);
         char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", rn);
-        int ivx = comp_ivar_index(&c->classes[pdcls], ivn);
+        HolderRef h;
+        int ivx = holder_ivar_named(c, pdcls, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
         if (ivx < 0) {   /* no resolvable backing slot: don't guess */
           unplaced = 1;
           emit_poly_attr_unplaced(b, indent + 1, k, attr, trecv);
@@ -21459,7 +21483,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           }
           continue;
         }
-        TyKind ivt = c->classes[pdcls].ivar_types[ivx];
+        TyKind ivt = h.r.as_ty;
         /* skip a class whose slot can't take this operator (the raw C
            fallthrough would be pointer arithmetic on an sp_Str* or a type
            error on an sp_RbVal); a runtime object of that class lands in
@@ -21503,6 +21527,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           buf_printf(b, " = %s(_o->iv_", cpf); buf_puts(b, iv_c(rn)); buf_puts(b, ", ");
           emit_boxed(c, val, b);
           buf_puts(b, "); break; }\n");
+        }
+        else if (ivt == TY_POLY && poly_bitop_code(op) >= 0) {
+          char mk[300];
+          const char *m = ivar_set_mark(c, pdcls, ivn, "_o", "->", mk, sizeof mk);
+          buf_printf(b, "_o->iv_%s = sp_poly_bitop(_o->iv_%s, ", iv_c(rn), iv_c(rn));
+          emit_boxed(c, val, b); buf_printf(b, ", %d); %s break; }\n", poly_bitop_code(op), m ? m : "");
         }
         else if (ivt == TY_POLY) {
           /* bitwise op-assign on a boxed slot: coerce to int, re-box */
@@ -22460,8 +22490,9 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     TyKind rt = repr_of(c, recv).as_ty;
     if (!ty_is_object(rt)) { unsupported(c, id, is_or ? "call-or-write (non-object)" : "call-and-write (non-object)"); return; }
     int class_id = ty_object_class(rt);
-    int iidx = comp_attr_ivar_index(&c->classes[class_id], attr);
-    TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
+    HolderRef h;
+    int iidx = holder_ivar_attr(c, class_id, attr, &h) ? h.idx : -1;
+    TyKind ivt = h.r.as_ty;
     int tr = ++g_tmp;
     emit_indent(b, indent);
     buf_puts(b, "{ ");

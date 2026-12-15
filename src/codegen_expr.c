@@ -5,7 +5,7 @@
    k runs on a subclass's instance too, whose slot it then reads. */
 int ivar_slot_below(Compiler *c, int k, const char *nm) {
   for (int j = 0; nm && j < c->nclasses; j++)
-    if ((j == k || is_descendant(c, j, k)) && comp_ivar_index(&c->classes[j], nm) >= 0) return 1;
+    if ((j == k || is_descendant(c, j, k)) && holder_ivar_named(c, j, nm, IVS_INST | IVS_CLASS, NULL)) return 1;
   return 0;
 }
 #include "repr.h"
@@ -1784,9 +1784,10 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      boxed ivar into an sp_int when the def writer had no other call site to
      type its parameter (#4827); the arms below convert to `want`. */
   if (rmi < 0) {
-    int riv = comp_attr_ivar_index(&c->classes[cid], attr);
-    TyKind ivt = riv >= 0 ? c->classes[cid].ivar_types[riv] : TY_UNKNOWN;
-    if (!ty_is_nil_void_or_unknown(ivt)) { rdt = ivt; rdt_h = repr_ivar_is_handle(ivt); }
+    HolderRef rh;
+    int riv = holder_ivar_attr(c, cid, attr, &rh) ? rh.idx : -1;
+    TyKind ivt = rh.r.as_ty;
+    if (!ty_is_nil_void_or_unknown(ivt)) { rdt = ivt; rdt_h = rh.r.handle; }
     if (riv >= 0 && rdt == ivt && oint_kind(ivt) && ivar_has_nilbit(c, cid, riv)) rnb = riv;
   }
   /* (a reader written out that only answers nil has no value to hold, its
@@ -1903,8 +1904,10 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && repr_has_opt(c, v);
   /* A guarded field store has the same nullable representation as a
      plain field store. Carry the bit alongside the held RHS. */
-  int wiv = wmi < 0 && wvis == SP_VIS_PUBLIC ? comp_attr_ivar_index(&c->classes[cid], attr) : -1;
-  TyKind wivt = wiv >= 0 ? c->classes[cid].ivar_types[wiv] : TY_UNKNOWN;
+  int field_store = wmi < 0 && wvis == SP_VIS_PUBLIC;
+  HolderRef wh = { .idx = -1 };
+  int wiv = field_store && holder_ivar_attr(c, cid, attr, &wh) ? wh.idx : -1;
+  TyKind wivt = wh.r.as_ty;
   int wbit = wiv >= 0 && oint_kind(wivt) && ivar_has_nilbit(c, cid, wiv);
   if (wbit && ivar_value_carries_nil(c, wivt, v)) { vo = 1; vt = wivt; }
   int vt_h = vt == TY_STRING;
@@ -1924,7 +1927,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   else if (vt_h || (!is_scalar_ret(vt) && !comp_ty_value_obj(c, vt))) buf_printf(b, "SP_GC_ROOT(_t%d); ", tw);
   if (plan.write_guard >= 0) emit_orw_visibility_guard(c, id, plan.write_guard, cid, rt, tr, attr, 1, b);
   /* an attr writer is the ivar's store, `@x = v`: a frozen receiver refuses it */
-  if (wmi < 0 && wvis == SP_VIS_PUBLIC) {
+  if (field_store) {
     char fobj[64]; snprintf(fobj, sizeof fobj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);
     emit_frozen_obj_guard(c, cid, fobj, b);
   }
@@ -1955,7 +1958,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     /* the writer is the ivar's store: a boxed field takes the value boxed,
        as a plain attr write does (a reader written out over an
        `attr_accessor`'s writer, `meth.name ||= "unknown"`) */
-    int wivt_h = wiv >= 0 && repr_ivar_is_handle(wivt);
+    int wivt_h = wh.r.handle;
     buf_printf(b, "((sp_%s *)_t%d)->iv_%s = ", c->classes[cid].c_name, tr, iv_c(attr));
     char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
     if (wbit) {
@@ -1970,10 +1973,10 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else buf_puts(b, sw);
   }
   buf_puts(b, "); ");
-  if (wmi < 0 && wvis == SP_VIS_PUBLIC) {
+  if (field_store) {
     char obj[64], mk[400];
     snprintf(obj, sizeof obj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);
-    const char *m = wiv >= 0 ? ivar_set_mark(c, cid, c->classes[cid].ivars[wiv], obj, "->", mk, sizeof mk) : NULL;
+    const char *m = wiv >= 0 ? ivar_set_mark(c, cid, wh.name, obj, "->", mk, sizeof mk) : NULL;
     if (m) buf_printf(b, "%s ", m);
   }
   { char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
@@ -3136,7 +3139,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     else {
       int has = 0;
       for (int k = h.cid; k >= 0 && !has; k = c->classes[k].parent)
-        has = comp_inst_ivar_index(&c->classes[k], nm) >= 0;
+        has = holder_ivar_slot(c, k, nm, IVS_INST, NULL);
       if (!has) is_nil = 1;
       else { snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref); holder_slot_buf(c, &h, &ref); }
     }
@@ -4568,8 +4571,10 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       Scope *ws = comp_scope_of(c, v);
       for (int k = ws && !ws->is_cmethod ? ws->class_id : -1; k >= 0 && inm && !res; k = c->classes[k].parent) {
         ClassInfo *wi = &c->classes[k];
-        int mi = comp_ivar_index(wi, inm);
-        if (comp_is_writer(wi, inm + 1) && !((wi->is_struct || wi->is_data) && mi >= 0 && mi < wi->nmembers))
+        if (!comp_is_writer(wi, inm + 1)) continue;
+        HolderRef mh;
+        if (!((wi->is_struct || wi->is_data) &&
+              holder_ivar_slot(c, k, inm, IVS_INST | IVS_CLASS, &mh) && mh.idx < wi->nmembers))
           res = "instance-variable";
       }
       /* `@x ||= v` writes it on its first run, as a plain write does */
@@ -4599,7 +4604,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
          assigned or not is its set flag, asked at run time */
       int gcid;
       if (holder_ivar_side(c, v, &gcid) != IVS_CLASS) gcid = -1;
-      if (gcid >= 0 && inm && comp_class_ivar_index(&c->classes[gcid], inm) >= 0 && civ_defined_probed(c, inm)) {
+      if (gcid >= 0 && inm && holder_ivar_slot(c, gcid, inm, IVS_CLASS, NULL) && civ_defined_probed(c, inm)) {
         buf_printf(b, "(civ_%s_%s__set ? ", c->classes[gcid].name, iv_c(inm + 1));
         emit_defined_label(b, "instance-variable"); buf_puts(b, " : NULL)");
         return 1;
@@ -4608,9 +4613,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
          (ivar_set_kind): asked of self at run time */
       Scope *ds = comp_scope_of(c, v);
       int dcid = ds && !ds->is_cmethod && ds->class_id >= 0 && g_ie_class_id < 0 ? ds->class_id : -1;
-      if (res && dcid >= 0 && comp_inst_ivar_index(&c->classes[dcid], inm) >= 0 &&
-          ((ivar_set_kind(c, dcid, inm) & 1) ||
-           poly_ivar_unset_marked(c, dcid, comp_inst_ivar_index(&c->classes[dcid], inm)))) {
+      HolderRef dh;
+      if (res && dcid >= 0 && holder_ivar_slot(c, dcid, inm, IVS_INST, &dh) &&
+          ((ivar_set_kind(c, dcid, inm) & 1) || poly_ivar_unset_marked(c, dcid, dh.idx))) {
         char ex[200], tb[300];
         snprintf(ex, sizeof ex, "%s%siv_%s", g_self, g_self_deref, iv_c(inm + 1));
         buf_printf(b, "(%s ? ", ivar_set_test(c, dcid, inm, ex, tb, sizeof tb));
@@ -4730,12 +4735,16 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
          segment leaves nil (the segment walk lives in the guard helpers). A
          segment not assigned yet is not defined: asked at run time */
       const char *early[8];
-      int ne = comp_defined_early(c, id, early, 8), nf = 0;
-      for (int k = 0; k < ne; k++) if (const_has_flag(comp_const(c, early[k]))) nf++;
+      int ne = comp_defined_early(c, id, early, 8), nf = 0, flagged[8];
+      for (int k = 0; k < ne; k++) {
+        HolderRef ch;
+        flagged[k] = holder_const_slot(c, -1, early[k], &ch) && const_has_flag(ch.lv);
+        if (flagged[k]) nf++;
+      }
       if (nf > 0) {
         buf_puts(b, "(");
         for (int k = 0; k < ne; k++)
-          if (const_has_flag(comp_const(c, early[k]))) buf_printf(b, "cst_%s__set && ", early[k]);
+          if (flagged[k]) buf_printf(b, "cst_%s__set && ", early[k]);
         buf_puts(b, "1 ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
         return 1;
       }
@@ -7973,8 +7982,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
     if (recv >= 0 && attr && ty_is_object(rt)) {
       int class_id = ty_object_class(rt);
-      int iidx = comp_attr_ivar_index(&c->classes[class_id], attr);
-      TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
+      HolderRef h;
+      int iidx = holder_ivar_attr(c, class_id, attr, &h) ? h.idx : -1;
+      TyKind ivt = h.r.as_ty;
       int tr = ++g_tmp;
       buf_puts(b, "({ ");
       emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, "; ");

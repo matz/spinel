@@ -142,6 +142,9 @@ typedef struct FxClass {
   int nivars, ivars_cap;
   int qkind;                        /* 0 not known yet, 1 no Queue among the ancestors, 2 a subclass of
                                        Thread::Queue, 3 of Thread::SizedQueue (fx_queue_kind) */
+  int tmpname;                      /* anon, and set_temporary_name or a constant of an
+                                       anonymous module gave it the name */
+  int name_walk;                    /* the fx_name_nested walk that renamed it last */
   int anon;                         /* made by Class.new or Struct.new and not yet
                                        assigned to a constant: name is "#<Class:0x...>" */
   int record;                       /* a class that Struct.new or Data.define made:
@@ -503,6 +506,7 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv);
 static sp_RbVal fx_block_proc(const FxBlock *b);
 static __attribute__((noreturn)) void fx_arity_error(int argc, int nreq, int nopt, int rest);
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_proc_frozen(sp_RbVal r);
 static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -813,6 +817,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 static int fx_is_proc(sp_RbVal v);
 static int fx_is_range(sp_RbVal v);
 static int fx_is_hash(sp_RbVal v);
+static sp_RbVal fx_clone_kwargs(sp_RbVal h);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);

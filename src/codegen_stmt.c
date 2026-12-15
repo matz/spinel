@@ -3335,6 +3335,22 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
              tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
   free(vval.p);
 }
+/* A user-defined OP in target OP= rhs takes the same argument as a
+   method call. Finish its prelude before opening the temporary's
+   declaration, since a nested call can emit statements of its own. */
+static int emit_op_assign_argument(Compiler *c, Scope *m, LocalVar *param, int rhs) {
+  int t = ++g_tmp;
+  Buf value = {0};
+  if (param) emit_arg_or_default(c, m, 0, rhs, &value);
+  else emit_expr(c, rhs, &value);
+  emit_indent(g_pre, g_indent);
+  if (param) emit_slot_ctype(c, param, g_pre);
+  else emit_ctype(c, repr_as_ty(c, rhs), g_pre);
+  buf_printf(g_pre, " _t%d = %s;\n", t, value.p);
+  free(value.p);
+  return t;
+}
+
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
   const NodeTable *nt = c->nt;
@@ -3486,18 +3502,8 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
           !class_is_exc_subclass(c, cid2) && opa_fits(c, ms2, cid2))
         for (int k = 0; k < c->nclasses; k++) narms += opa_arm(c, id, op, cid2, k, mi2, p2t, NULL, NULL);
       const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
-      int atmp2 = ++g_tmp;
-      /* (an Integer or Float the operator takes with its nil beside it, `def
-         +(n = nil)`, is passed so: sp_oint / sp_ofloat) */
+      int atmp2 = emit_op_assign_argument(c, ms2, p2, v);
       int p2o = p2 && slot_is_oint(p2);
-      emit_indent(g_pre, g_indent);
-      if (p2o) buf_puts(g_pre, oint_ctype(p2t)); else emit_ctype(c, p2t, g_pre);
-      buf_printf(g_pre, " _t%d = ", atmp2);
-      /* box the rhs when the operator's param widened to poly (promote mode) */
-      if (p2o) emit_oint_expr(c, v, p2t, g_pre);
-      else if (p2t == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, g_pre);
-      else emit_expr(c, v, g_pre);
-      buf_puts(g_pre, ";\n");
       /* (the answer cast to the local's class where it is an object of a
          class below it, `def -(o) = Silver.new` into a Coin local) */
       TyKind mr = (TyKind)ms2->ret;
@@ -3516,7 +3522,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
           char at[32]; snprintf(at, sizeof at, "_t%d", atmp2);
           Buf ab; memset(&ab, 0, sizeof ab);
           if (kp->type == TY_POLY && p2o) buf_printf(&ab, "%s(%s)", oint_box(p2t), at);
-          else if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_text(c, p2t, at, &ab);
+          else if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_text_h(c, p2t, repr_of_slot(c, p2).handle, at, &ab);
           else if (slot_is_oint(kp) && !p2o) buf_printf(&ab, "%s(%s)", oint_of(p2t), at);
           buf_printf(b, " case %d: %s = %s%s((sp_%s *)%s, %s); break;", k, lval, cast,
                      mc_method(c, ks), c->classes[kdef].c_name, rd, ab.p ? ab.p : at);
@@ -20570,27 +20576,13 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       if (imi >= 0) {
         Scope *ims = &c->scopes[imi];
         LocalVar *ip = ims->nparams >= 1 ? scope_local(ims, ims->pnames[0]) : NULL;
-        int iatmp = ++g_tmp;
-        int ival = nt_ref(nt, id, "value");
-        Repr ipr = ip ? repr_of_slot(c, ip) : repr_of(c, ival);
-        TyKind ipt = ipr.as_ty;
-        int ipt_h = ipr.handle;
-        /* render the value into a side buffer FIRST: an RHS that is itself a
-           call hoists its own argument temps through g_pre, and emitting it
-           while this declaration line is half-written spliced those
-           statements into the initializer (#4204) */
-        Buf irv; memset(&irv, 0, sizeof irv);
-        /* box the rhs when the operator's param widened to poly (promote mode) */
-        if (ipt == TY_POLY && repr_of(c, ival).kind != RK_BOXED) emit_boxed(c, ival, &irv);
-        else if (ipt_h && ty_is_string(repr_as_ty(c, ival))) emit_strbuf_handle_of(c, ival, &irv);
-        else emit_expr(c, ival, &irv);
-        emit_indent(g_pre, g_indent);
-        emit_ctype_h(c, ipt, ipt_h, g_pre);
-        buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
-        free(irv.p);
+        /* Even an implicit argument conversion can rebind the ivar. */
+        char saved[32];
+        const char *rd = lv_op_assign_src(c, ref, vt, 1, saved, sizeof saved);
+        int iatmp = emit_op_assign_argument(c, ims, ip, nt_ref(nt, id, "value"));
         buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
                    ref, mc_method(c, ims),
-                   c->classes[ml.def_class].c_name, ref, iatmp);
+                   c->classes[ml.def_class].c_name, rd, iatmp);
       }
       else {
         buf_printf(b, "%s %s= ", ref, op);

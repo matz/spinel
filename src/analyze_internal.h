@@ -336,6 +336,7 @@ int an_range_index(Compiler *c, int n);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
 int scope_block_given_else_last(Compiler *c, Scope *sc);
+TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et);   /* ...joined with its returns' values */
 /* ...or the begin a def's own rescue makes its body (analyze_util.c). */
 int scope_body_value(Compiler *c, int mi);
 int scope_calls_super(Compiler *c, int s);   /* analyze.c */

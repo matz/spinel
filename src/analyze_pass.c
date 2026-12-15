@@ -29874,6 +29874,21 @@ int scope_block_given_else_last(Compiler *c, Scope *sc) {
   return en > 0 ? eb[en - 1] : -1;
 }
 
+/* The value a call of method sc without a block answers by its tail's else
+   arm, et: joined with what the method's `return`s answer, as a call
+   without a block may leave by one of them (`return unless ok` ahead of a
+   `block_given? ? yield : true` tail answers nil there). TY_UNKNOWN while a
+   return is still untyped. */
+TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et) {
+  if (et == TY_UNKNOWN) return et;
+  for (int u = comp_ret_first(c, sc->idx); u >= 0; u = comp_ret_next(c, u)) {
+    TyKind rt = return_node_type(c, u);
+    if (rt == TY_UNKNOWN) return TY_UNKNOWN;
+    et = ty_unify(et, rt == TY_VOID ? TY_NIL : rt);
+  }
+  return et;
+}
+
 /* The return of a singleton override `def o.m` whose body answers `r`. An
    object without the override (a #dup, or `o` before the def runs) calls
    the parent's method through the override's C function (emit_method), so
@@ -30076,7 +30091,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
       int ts = nt_ref(nt, last, "statements"), es = nt_ref(nt, sub, "statements");
       int tn3 = 0; const int *tb3 = ts >= 0 ? nt_arr(nt, ts, "body", &tn3) : NULL;
       int en3 = 0; const int *eb3 = es >= 0 ? nt_arr(nt, es, "body", &en3) : NULL;
-      TyKind et = en3 > 0 ? infer_type(c, eb3[en3 - 1]) : TY_NIL;
+      TyKind et = scope_noblock_ret_with_returns(c, sc, en3 > 0 ? infer_type(c, eb3[en3 - 1]) : TY_NIL);
       if (et != TY_UNKNOWN && sc->ret_noblock != et) scope_set_ret_noblock(sc, et);
       /* a block arm ending in `yield` is typed per call site by
          method_call_ret, as a yield-tailed body is; any other block arm

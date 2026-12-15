@@ -31104,6 +31104,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     int send_site = 0;   /* cn0 is a literal send's name */
     int each_site = 0;   /* cn0 is the inner call's name, on the outer each */
     int cr0 = nt_ref(nt, id, "receiver");   /* the receiver of the call cn0 names */
+    int cn0_call = id;   /* the call cn0 names: the inner one on an outer each */
     const char *walk_as = NULL;   /* the name the copy's walk raises with, when the call was written so */
     /* `enum.with_object(memo)` is renamed to each_with_object by the
        Enumerator desugar inside the fixpoint, after this pass: give it its
@@ -31112,7 +31113,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        node takes a copy of the inner's name. */
     if (cn0 && sp_streq(cn0, "each") && nt_ref(nt, id, "block") >= 0) {
       int er = nt_ref(nt, id, "receiver");
-      if (er >= 0 && nt_kind(nt, er) == NK_CallNode && nt_ref(nt, er, "block") < 0) { cn0 = nt_str(nt, er, "name"); cr0 = nt_ref(nt, er, "receiver"); each_site = 1; }
+      if (er >= 0 && nt_kind(nt, er) == NK_CallNode && nt_ref(nt, er, "block") < 0) { cn0 = nt_str(nt, er, "name"); cr0 = nt_ref(nt, er, "receiver"); cn0_call = er; each_site = 1; }
     }
     if (cn0 && sp_streq(cn0, "with_object")) cn0 = "each_with_object";
     /* `arr.rfind.each { blk }`: only a typed Array chains (a poly receiver's
@@ -31136,8 +31137,8 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        the name it will have, or the retargeted call found no definition and
        raised NoMethodError for an Array's own tally */
     if (cn0 && (is_send_family(cn0)) &&
-        nt_ref(nt, id, "receiver") >= 0) {
-      int sac; const int *sav = nt_call_args(nt, id, &sac);
+        nt_ref(nt, cn0_call, "receiver") >= 0) {
+      int sac; const int *sav = nt_call_args(nt, cn0_call, &sac);
       if (sac >= 1 && nt_kind(nt, sav[0]) == NK_SymbolNode && nt_str(nt, sav[0], "value")) {
         cn0 = nt_str(nt, sav[0], "value");
         send_site = 1;

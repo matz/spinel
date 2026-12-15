@@ -6392,6 +6392,7 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
    sequence; each walk runs on a copy of it with its own cursor. */
 typedef struct {
   sp_EnumDirect direct;
+  sp_Enumerator *seq;          /* the sequence itself, what its each answers */
   sp_RbVal recv, a0, a1;       /* the receiver and the arguments as written */
   sp_RbVal beg, end, step;     /* end is nil for an endless one */
   sp_RbVal cur;                /* a run's next value (not a Float walk's) */
@@ -6447,6 +6448,7 @@ static int sp_aseq_real_p(sp_RbVal v) {
 static void sp_aseq_scan(void *p) {
   sp_ArithSeq *q = (sp_ArithSeq *)p;
   sp_mark_rbval(q->direct.last);
+  if (q->seq) sp_gc_mark(q->seq);
   sp_mark_rbval(q->recv); sp_mark_rbval(q->a0); sp_mark_rbval(q->a1);
   sp_mark_rbval(q->beg); sp_mark_rbval(q->end); sp_mark_rbval(q->step);
   sp_mark_rbval(q->cur);
@@ -6472,20 +6474,24 @@ static sp_EnumRunStep sp_aseq_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVa
     q->started = TRUE;
   }
   if (q->flt) {
-    if (!((sp_float)q->index < q->fn)) return SP_ENUM_RUN_DONE;
+    if (!((sp_float)q->index < q->fn)) goto done;
     *out = sp_box_float(sp_float_step_at(q->fbeg, q->fend, q->fstep, q->index));
     q->index++;
     return SP_ENUM_RUN_YIELD;
   }
   if (q->end.tag != SP_TAG_NIL) {
     int down = sp_aseq_cmp(q->step, sp_box_int(0)) < 0, at = sp_aseq_cmp(q->cur, q->end);
-    if (down ? (q->excl ? at <= 0 : at < 0) : (q->excl ? at >= 0 : at > 0)) return SP_ENUM_RUN_DONE;
+    if (down ? (q->excl ? at <= 0 : at < 0) : (q->excl ? at >= 0 : at > 0)) goto done;
   }
   *out = q->cur;
   sp_RbVal next = sp_aseq_add(q->cur, q->step);
   sp_gc_wb(q);
   q->cur = next;
   return SP_ENUM_RUN_YIELD;
+done:
+  /* the walk answers what the sequence's each answers: the sequence */
+  *out = sp_box_obj(q->seq, SP_BUILTIN_ENUMERATOR);
+  return SP_ENUM_RUN_RETURN;
 }
 
 static sp_ArithSeq *sp_aseq_of(sp_Enumerator *e, const char *m) {
@@ -6613,8 +6619,14 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
   e->is_aseq = TRUE;
   e->has_src = TRUE;
   e->meth = (form & SP_ASEQ_PCT) ? SPL("%") : SPL("step");
+  sp_gc_wb(q);
+  q->seq = e;
   return e;
 }
+
+/* what the step call written with a block answers, its receiver: the value
+   of the sequence's with_index and each_with_index */
+sp_RbVal sp_aseq_receiver(sp_Enumerator *e) { return sp_aseq_of(e, "with_index")->recv; }
 
 int sp_aseq_boxed_step(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form, sp_RbVal *out) {
   int npos = form & SP_ASEQ_NPOS, kw = form & (SP_ASEQ_KW_TO | SP_ASEQ_KW_BY);

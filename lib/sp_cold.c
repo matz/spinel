@@ -5494,6 +5494,7 @@ int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cu
 sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_GC_ROOT(e);
   if (e->meth && (strcmp(e->meth, "map") == 0 || strcmp(e->meth, "collect") == 0))
     return sp_box_poly_array(mapped);
+  if (e->is_aseq) return sp_aseq_receiver(e);
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",

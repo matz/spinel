@@ -17713,6 +17713,7 @@ static char *bc_own(Bc *b, char *s) {
 #define BC_FOUND 1
 #define BC_UNSURE -1
 static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, int depth);
+static int bc_aliased(const Bc *b, const char *full);
 
 static int bc_merge(int a, int r) {
   if (a == BC_FOUND || r == BC_FOUND) return BC_FOUND;
@@ -17808,7 +17809,7 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
     if (inner[0] == '?') r = BC_UNSURE;
     if (b->ext_global_unknown) r = bc_merge(r, BC_UNSURE);
     for (BcMod *m = bc_mod(b, inner, 0); m; ) {
-      if (m->ext_unknown || m->super_unknown) r = bc_merge(r, BC_UNSURE);
+      if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = bc_merge(r, BC_UNSURE);
       for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, &seen, hit, 1));
       char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", m->name);
       r = bc_merge(r, bc_own_table(b, sc, n, hit));
@@ -17936,11 +17937,17 @@ static int bc_anon_super(Bc *b, int v, char **out) {
    namespace that is the model does not follow, so what is written through
    the alias is taken as written somewhere unknown (bc_mark_aliased, and the
    walk's "?" for such a body), and every other name is still looked up.
+   A singleton class (`#<Class:Al>`, and what is under it) is its owner's:
+   aliased where the owner is, and BC_UNSURE for an owner the walk could not
+   name (`#<Class:?>`), which a body opened through an alias leaves too.
    Asked once the first walk has collected the assigned constants. */
 static int bc_aliased(const Bc *b, const char *full) {
-  if (!full || !*full || full[0] == '?' || full[0] == '#') return 0;
+  if (!full || !*full || full[0] == '?') return 0;
   char buf[600];
-  snprintf(buf, sizeof buf, "%s", full);
+  while (!strncmp(full, "#<Class:", 8)) full += 8;
+  if (full[0] == '?') return BC_UNSURE;
+  snprintf(buf, sizeof buf, "%.*s", (int)strcspn(full, ">"), full);
+  if (!*buf) return 0;
   for (;;) {                                /* buf, then each enclosing prefix */
     char *cut = NULL;
     for (char *q = buf; (q = strstr(q, "::")); q += 2) cut = q;
@@ -17961,17 +17968,17 @@ static void bc_alias_seen(Bc *b) {
 static void bc_alias_const(Bc *b, const char *full) {
   const char *leaf = strrchr(full, ':');
   if (leaf) bc_add(&b->unknown_set, leaf + 1);
-  bc_alias_seen(b);
 }
 
 /* After the first walk: the namespaces and constants it credited to an alias. */
 static void bc_mark_aliased(Bc *b) {
   for (int i = 0; i < b->nmods; i++) {
     BcMod *m = &b->mods[i];
-    if (!bc_aliased(b, m->name)) continue;
+    int al = bc_aliased(b, m->name);
+    if (!al) continue;
     m->aliased = 1;
     if (m->dyn_consts) b->global_unknown = 1;
-    bc_alias_seen(b);
+    if (al > 0) bc_alias_seen(b);
   }
   for (int i = 0; i < b->defs.cap; i++) {
     const char *d = b->defs.slots[i];
@@ -17979,7 +17986,9 @@ static void bc_mark_aliased(Bc *b) {
     if (!leaf || leaf - d < 2) continue;
     char *ns = sp_xstrdup(d);
     ns[leaf - d - 1] = 0;
-    if (bc_aliased(b, ns)) bc_alias_const(b, d);
+    int al = bc_aliased(b, ns);
+    if (al) bc_alias_const(b, d);
+    if (al > 0) bc_alias_seen(b);
     free(ns);
   }
 }
@@ -18155,7 +18164,9 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       full = bc_resolve(b, cp);
       if (mode == 2) bc_walk(b, nt_ref(nt, cp, "parent"), self, mode);
     }
-    if (mode != 0 && bc_aliased(b, full)) { free(full); full = NULL; bc_alias_seen(b); }
+    int al = mode != 0 ? bc_aliased(b, full) : 0;
+    if (al) { free(full); full = NULL; }
+    if (al > 0) bc_alias_seen(b);
     if (!full) full = sp_xstrdup("?");
     bc_own(b, full);
     if (full[0] != '?') {
@@ -18276,7 +18287,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (mode == 1 && full) {
         char *par = sp_xstrdup(full), *cut = NULL;
         for (char *q = par; (q = strstr(q, "::")); q += 2) cut = q;
-        if (cut) { *cut = 0; if (bc_aliased(b, par)) bc_alias_const(b, full); }
+        if (cut) { *cut = 0; if (bc_aliased(b, par)) { bc_alias_const(b, full); bc_alias_seen(b); } }
         free(par);
       }
       free(full);
@@ -18367,17 +18378,18 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else b->global_unknown = 1;
     }
     /* `Al.include M`, `Al.const_set(:X, v)`: on a receiver not known */
+    int al = 0;
     if (mode == 1 && target_known && *target && m2 &&
         (sp_streq(m2, "include") || sp_streq(m2, "prepend") || sp_streq(m2, "extend") || sp_streq(m2, "const_set") ||
          sp_streq(m2, "class_eval") || sp_streq(m2, "module_eval") || sp_streq(m2, "class_exec") ||
-         sp_streq(m2, "module_exec")) && bc_aliased(b, target)) {
+         sp_streq(m2, "module_exec")) && (al = bc_aliased(b, target)) != 0) {
       target_known = 0;
       if (sp_streq(m2, "const_set") && ac > a0) {
         const char *cn = bc_sym_arg(nt, av[a0]);
         if (cn) bc_add(&b->unknown_set, cn);
         else b->global_unknown = 1;
       }
-      bc_alias_seen(b);
+      if (al > 0) bc_alias_seen(b);
     }
     if (mode == 1 && m2 && (sp_streq(m2, "include") || sp_streq(m2, "prepend") || sp_streq(m2, "extend"))) {
       int ext = sp_streq(m2, "extend");

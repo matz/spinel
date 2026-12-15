@@ -94,3 +94,31 @@ class Round < ShapeAlias
   def all = SIDES + EDGES
 end
 p Round.new.all
+
+# A singleton class opened inside the alias's body, or on the alias, is the
+# singleton class of the class it names.
+module Press
+  class Roller; end
+  class Feeder
+    SIZE = 1
+    class Gear; TEETH = 2; end
+  end
+end
+RollerAlias = Press::Roller
+class RollerAlias
+  class << self
+    SIZE = 11
+    class Gear; TEETH = 12; end
+  end
+end
+class << RollerAlias
+  SPEED = 13
+end
+class Press::Roller
+  class << self
+    def size = SIZE
+    def teeth = Gear::TEETH
+    def speed = SPEED
+  end
+end
+p Press::Roller.size, Press::Roller.teeth, Press::Roller.speed

@@ -31574,11 +31574,10 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
    claims ever reached): `class Array; def first = 9; end` then `[1, 2].first`
    answered 1. Only a method the reopen defines itself under this very name,
    as the analyzer types it; a yielding one has no function of its own and
-   goes through its proc form. Answers whether it emitted the call. */
-static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, int keep_handle, Buf *b) {
-  int aci = -1, ami = array_hash_reopen_mi(c, id, rt, nm, &aci);
-  if (ami < 0) return 0;
-  if (c->scopes[ami].yields && emit_reopen_block_call(c, id, recv, ami, NULL, b)) return 2;
+   goes through its proc form. Return 1 if that form already adapted the result. */
+static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, CplanReopenArm arm, int keep_handle, Buf *b) {
+  int aci = arm.ci, ami = arm.mi;
+  if (c->scopes[ami].yields && emit_reopen_block_call(c, id, recv, ami, NULL, b)) return 1;
   if (g_plan_check) ucall_observe(c, id, ami, aci, 0);
   int wrap_b = !keep_handle && repr_method_ret_is_handle(&c->scopes[ami]) &&
                call_handle_read_as_bytes(c, id);
@@ -31589,7 +31588,7 @@ static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt,
   emit_trailing_blk_arg(c, &c->scopes[ami], id, -1, b);
   buf_puts(b, open ? "); })" : ")");
   if (wrap_b) buf_puts(b, ")");
-  return 1;
+  return 0;
 }
 
 /* The concurrency handles render as Object's default does, which is what
@@ -31876,19 +31875,6 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
 }
 
-/* Whether call `id`'s answer, run through a program's reopening of its
-   builtin receiver ahead of the builtin arms, is a String handle: the
-   method's own return representation, which the call's text is. */
-int reopen_arm_returns_handle(Compiler *c, int id) {
-  int mi = reopen_primitive_mi(c, id, NULL);
-  if (mi < 0) {
-    int recv = nt_ref(c->nt, id, "receiver");
-    const char *nm = nt_str(c->nt, id, "name");
-    if (recv < 0 || !nm || !reopen_override_block_ok(c, id)) return 0;
-    mi = array_hash_reopen_mi(c, id, repr_as_ty(c, recv), nm, NULL);
-  }
-  return mi >= 0 && repr_method_ret_is_handle(&c->scopes[mi]);
-}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -31958,58 +31944,34 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
-  /* A program's own reopen of a builtin primitive owns the name, as it does
-     in CRuby: `class Integer; def abs; 999; end; end` makes `(-5).abs` answer
-     999, not the builtin 5. The reopened method is emitted (sp_Integer_abs),
-     and the dispatch that calls it sits at the END of this function, after
-     every builtin arm -- so it only ever ran for a name the compiler has no
-     arm of its own for (`5.shout`), and an OVERRIDE of a real builtin method
-     was silently ignored for a concrete receiver. Only the poly path honoured
-     a reopen. Ask first, for the four primitives whose reopen this file
-     dispatches, and let the builtin arms have the name when no reopen claims
-     it. */
-  {
-    const NodeTable *ntR = c->nt;
-    int recvR = nt_ref(ntR, id, "receiver");
-    const char *nmR = nt_str(ntR, id, "name");
-    int blkR = nt_ref(ntR, id, "block");
-    int bam_fwd = blkR >= 0 && nt_int(ntR, blkR, "fwd_non_nil", 0);
-    int reopen_ok = recvR >= 0 && nmR && reopen_override_block_ok(c, id);
-    /* an alias that captured the builtin (builtin_only) is the builtin's */
-    if (recvR >= 0 && nmR && (reopen_ok || bam_fwd) && !cplan_builtin_call(c, id)) {
-      TyKind rtR = repr_as_ty(c, recvR);
-      int ciR = -1, miR = reopen_primitive_mi(c, id, &ciR);
-      if (miR >= 0) {
-        if (emit_reopen_call_first(c, id, recvR, rtR, nmR, miR, b)) return;
-        if (!repr_self_handle(c, miR) && emit_or_take_back(c, id, b, emit_operands_in_order)) return;
-        emit_reopen_primitive_call_o(c, id, ciR, miR, recvR, nmR, b);
-        return;
-      }
-      /* Array and Hash the same (emit_array_hash_reopen_call) */
-      if (reopen_ok && emit_array_hash_reopen_call(c, id, recvR, rtR, nmR, 0, b)) return;
-      /* (an empty `{}` or `[]` has no kind of its own here, so the identity copy below took `{}.dup` for the
-         literal itself: a Hash or an Array all the same, its reopening's method answers, the literal boxed) */
-      TyKind lt = TY_UNKNOWN;
-      int lmi = reopen_ok ? cplan_empty_lit_reopen_mi(c, id, recvR, nmR, &lt) : -1;
-      if (lmi >= 0) {
-        TyKind mret = (TyKind)c->scopes[lmi].ret;
-        Repr cr = repr_of(c, id);
-        int slot_box = cr.kind == RK_BOXED || cr.as_ty == TY_POLY;
-        int pv = view_push(c, recvR, lt);
-        Buf rb; memset(&rb, 0, sizeof rb);
-        int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, slot_box, &rb);
-        view_pop(c, pv);
-        if (done) {
-          const char *t = rb.p ? rb.p : "sp_box_nil()";
-          if (done == 2 || (mret == cr.as_ty && !slot_box)) buf_puts(b, t);
-          else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_ret_call(c, &c->scopes[lmi], t, b); }
-          else emit_unbox_text(c, cr.as_ty, t, b);
-          free(rb.p);
-          return;
-        }
-        free(rb.p);
-      }
+  /* A reopening owns the name ahead of the builtin arms. */
+  CplanReopenArm arm = cplan_reopen_arm(c, id);
+  if (arm.kind != REOPEN_NONE) {
+    int recv = nt_ref(c->nt, id, "receiver");
+    const char *name = nt_str(c->nt, id, "name");
+    if (arm.kind == REOPEN_PRIMITIVE) {
+      if (emit_reopen_call_first(c, id, recv, arm.recv_ty, name, arm.mi, b)) return;
+      if (!repr_self_handle(c, arm.mi) && emit_or_take_back(c, id, b, emit_operands_in_order)) return;
+      emit_reopen_primitive_call_o(c, id, arm.ci, arm.mi, recv, name, b);
+      return;
     }
+    if (arm.kind == REOPEN_COLLECTION) {
+      emit_array_hash_reopen_call(c, id, recv, arm, 0, b);
+      return;
+    }
+    Repr cr = repr_of(c, id);
+    int slot_box = cr.kind == RK_BOXED || cr.as_ty == TY_POLY;
+    int pv = view_push(c, recv, arm.recv_ty);
+    Buf rb = {0};
+    int adapted = emit_array_hash_reopen_call(c, id, recv, arm, slot_box, &rb);
+    view_pop(c, pv);
+    TyKind mret = (TyKind)c->scopes[arm.mi].ret;
+    const char *text = rb.p ? rb.p : "sp_box_nil()";
+    if (adapted || (mret == cr.as_ty && !slot_box) || (slot_box && mret == TY_POLY)) buf_puts(b, text);
+    else if (slot_box) emit_boxed_ret_call(c, &c->scopes[arm.mi], text, b);
+    else emit_unbox_text(c, cr.as_ty, text, b);
+    free(rb.p);
+    return;
   }
 
   /* nil's own to_a / to_h / =~ on a nullable Integer or Float slot */

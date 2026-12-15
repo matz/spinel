@@ -1075,7 +1075,10 @@ int repr_native_call_handle(Compiler *c, int v) {
   }
   /* the call emitted as the builtin default arm of its own dispatch answers the builtin's face (its row's, above), not the dispatch's */
   int builtin_arm = k == NK_CallNode && view_builtin_arm_call(v);
-  if (builtin_arm && reopen_arm_returns_handle(c, v)) return 1;
+  if (builtin_arm) {
+    CplanReopenArm arm = cplan_reopen_arm(c, v);
+    if (arm.mi >= 0) return repr_target_answers_handle(c, arm.mi, t);
+  }
   const CallPlan plan = cplan_user(c, v);
   /* a boxed receiver's call that codegen takes as the builtin, where only a
      class method has the name (`K.pack` beside `@a.pack("n*")`): the

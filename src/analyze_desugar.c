@@ -42722,12 +42722,6 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   if (framed) elab_plan_leave(c);
   return res;
 }
-/* the program's method_missing class k answers with, or -1 (mm_chain) */
-int mm_user(Compiler *c, int id, int k) {
-  if (k < 0) return -1;
-  int mi = cplan_mm_method(c, id, k, 0);
-  return mm_chain(c, mi) ? mi : -1;
-}
 /* `r.method_missing(:nm, <args>, &blk)` on a copy of r, with id's facts, for why (mm_why_mark) */
 static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, int args, int blk, int why) {
   int call = fwd_new_node_like(nt, id, "CallNode"), na = fwd_new_node_like(nt, id, "ArgumentsNode");

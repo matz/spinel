@@ -32,7 +32,8 @@ def g(v, m) = case v; in ^m then :m; else :-; end
 p g(nil, m), g(1.0, m), g(2.5, m)
 
 # a pin whose === is the program's runs once: the failed match's message
-# does not run it again, and a pin of a builtin value keeps its message
+# reads the answer the match left, and names the pin as CRuby does; a pin
+# of a builtin value keeps its message
 class Loud
   def ===(x) = (puts "loud #{x}"; false)
 end
@@ -54,4 +55,23 @@ begin
   2 => ^three
 rescue NoMatchingPatternError => e
   p e.message
+end
+class Ctr
+  attr_reader :n
+  def initialize = @n = 0
+  def ===(x) = (@n += 1; x == 1)
+  def inspect = "#<Ctr>"
+end
+class EqOnly
+  def ==(o) = o == 3
+  def inspect = "#<EqOnly>"
+end
+ct = Ctr.new
+eo = EqOnly.new
+sv = [2, "s"][0]
+[-> { 2 => ^ct }, -> { [2] => [^ct] }, -> { {a: 2} => {a: ^ct} }, -> { sv => ^ct },
+ -> { [1, 2] => [^ct, ^ct] }, -> { 5 => ^eo }, -> { [5] => [^eo] }, -> { 2 => ^ct | ^eo }].each do |l|
+  l.call
+rescue NoMatchingPatternError => e
+  p [e.message, ct.n]
 end

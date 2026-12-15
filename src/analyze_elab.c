@@ -23273,6 +23273,7 @@ void elab_prov_apply(Compiler *c) {
   free(keys);
   ANameHash done = { 0 };   /* the names given here */
   unsigned char *qcls = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int i = 0; i < r->prov.n; i++) if (r->prov.cls[i] >= 0 && r->prov.cls[i] < c->nclasses) qcls[r->prov.cls[i]] = 2;
   for (int i = 0; i < r->prov.n; i++) {
     int ci = r->prov.cls[i], np = r->prov.np[i];
     if (!q[i]) continue;
@@ -23315,6 +23316,17 @@ void elab_prov_apply(Compiler *c) {
     if (ci < 0 || ci >= c->nclasses || !qcls[ci] || !c->classes[ci].name) continue;
     int np = nt_is_class_or_mod_kind(k) ? nt_ref(nt, id, "constant_path")
            : k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : id;
+    /* a header the walk named by the class's provisional name (`class
+       Goods`, with `Goods = Shop::Item`, rewritten as the class it
+       reopens) takes the name it now has */
+    if (qcls[ci] == 2) {
+      const char *hn = np >= 0 && nt_kind(nt, np) == NK_ConstantReadNode ? nt_str(nt, np, "name") : NULL;
+      if (hn && strstr(hn, "_qcp") && !sp_streq(hn, c->classes[ci].name)) {
+        char buf[600]; snprintf(buf, sizeof buf, "%s", c->classes[ci].name);
+        nt_set_str(nt, np, "name", buf);
+      }
+      continue;
+    }
     if (np >= 0 && !sp_streq(nt_str(nt, np, "qc_name") ? nt_str(nt, np, "qc_name") : "", c->classes[ci].name))
       nt_node_set_str(nt, np, "qc_name", c->classes[ci].name);
   }

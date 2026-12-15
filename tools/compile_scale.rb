@@ -81,7 +81,7 @@ rows.each_with_index do |r, i|
   prev = rows[i - 1]
   scale = r[:k].to_f / prev[:k]
   growth = [:analyze, :emit, :csize, (cc ? :build : nil)].compact.map do |key|
-    "#{key} x#{format('%.1f', r[key] / prev[key])}"
+    "#{key} x#{format('%.1f', r[key].fdiv(prev[key]))}"
   end
   puts "  K x#{format('%.1f', scale)}: #{growth.join(', ')}"
 end

@@ -4102,7 +4102,7 @@ static void emit_main_capture_absent_raise(Compiler *c, int id, Buf *b) {
    Method's fields are read off the value, `.name`) */
 void emit_unread_value(Compiler *c, int id, Buf *b) {
   TyKind at = repr_as_ty(c, id);
-  if (repr_of(c, id).kind == RK_PTR && c_type_name(at)) buf_printf(b, "(%s)NULL", c_type_name(at));
+  if (repr_of(c, id).kind == RK_PTR && c_bytes_type_name(at)) buf_printf(b, "(%s)NULL", c_bytes_type_name(at));
   else buf_puts(b, default_value_from_compiler(c, at));
 }
 

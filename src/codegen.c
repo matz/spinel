@@ -805,7 +805,7 @@ void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf 
   if (handle && ty_is_string(t)) {
     if (g_plan_check) pa_box_text(t);
     if (g_repr_check) { rc_text_form = -1; rc_text_ty = t; RCT(RF_STRBUF_HANDLE); }
-    buf_printf(b, "sp_strface_box_h(%s)", expr ? expr : "NULL");
+    ty_traits_render(ty_traits_of(t)->box_text, expr ? expr : "NULL", b);
     return;
   }
   emit_boxed_text(c, t, expr, b);
@@ -821,6 +821,12 @@ void emit_boxed_text_unsettled(Compiler *c, TyKind t, const char *expr, Buf *b) 
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
   if (g_plan_check) pa_box_text(t);
   if (g_repr_check) { rc_text_form = -1; rc_text_ty = t; }
+  /* emit_expr supplies a byte view. Only storage has the handle ABI. */
+  if (t == TY_STRING) {
+    RCT(RF_STR);
+    buf_printf(b, "sp_box_str_new(%s)", expr);
+    return;
+  }
   const TyTraits *tr = ty_traits_of(t);
   if (tr) {
     if (!tr->box_text) {
@@ -877,7 +883,7 @@ int emit_boxed_text_form(Compiler *c, TyKind t) {
   TyKind sv_ty = rc_text_ty;
   g_repr_check = 1; rc_depth = 1;
   Buf b; memset(&b, 0, sizeof b);
-  emit_boxed_text(c, t, "$e", &b);
+  emit_boxed_text_h(c, t, repr_storage_is_handle(t), "$e", &b);
   free(b.p);
   int form = rc_text_form;
   g_repr_check = sv_check; rc_depth = sv_depth; rc_text_form = sv_form; rc_text_ty = sv_ty; g_tmp = sv_tmp;
@@ -909,6 +915,7 @@ int emit_boxed_text_form(Compiler *c, TyKind t) {
      the kind already matches; the cast read another struct's header
      (#3998, #4424, #4486). */
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
+  if (t == TY_STRING) { buf_printf(b, "sp_poly_unbox_s(%s)", expr); return; }
   const TyTraits *tr = ty_traits_of(t);
   if (tr) { ty_traits_render(tr->unbox, expr, b); return; }
   /* an object array of this class is handed back itself; any other array
@@ -966,6 +973,7 @@ void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
    unguarded form for the many sites that have, except for Integer and
    Float, whose unbox is the guarded one on every path. */
 void emit_unbox_nilable_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
+  if (t == TY_STRING) { buf_printf(b, "sp_poly_unbox_s(%s)", expr); return; }
   /* a builtin kind's ty_traits row's unbox_nil (types.c): the guarded
      sp_poly_as_int_or_nil / sp_poly_as_float_or_nil, the unbox otherwise */
   const TyTraits *tr = ty_traits_of(t);
@@ -1407,7 +1415,7 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
         emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, nil_w, b);
         buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
         emit_str_literal(b, msg);
-        buf_printf(b, "), (%s)0)", c_type_name(want));
+        buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
         return 1;
       }
       unsupported_feature(c, node, msg);
@@ -1432,7 +1440,7 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
       emit_expr_for_effect(c, node, b);
       buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
       emit_str_literal(b, msg);
-      buf_printf(b, "), (%s)0)", c_type_name(want));
+      buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
       return 1;
     } }
   snprintf(msg, sizeof msg, "no implicit conversion of %s into %s (%s defines no #%s)",
@@ -2561,7 +2569,7 @@ int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int han
   if (is_tok) {
     if (target == TY_STRING && handle) emit_unbox_text_h(c, target, 1, txt, b);
     else {
-      const char *tf = token_unbox_fmt(target);
+      const char *tf = target == TY_STRING ? "sp_poly_to_s(%s)" : token_unbox_fmt(target);
       if (tf) buf_printf(b, tf, txt);
       else emit_unbox_text(c, target, txt, b);  /* pointer/object/hash slot */
     }
@@ -19460,7 +19468,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     emit_super_blockarg_effect(c, id, &eb);
     vt = bop_native_result(row, BOP_KERNEL);
     vh = bop_returns_handle(row);
-    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", vh ? "sp_String *" : c_type_name(vt), rb.p, eb.p);
+    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", c_type_name_h(vt, vh), rb.p, eb.p);
     else buf_printf(&vb, "({ %s; })", rb.p);
     free(rb.p); free(eb.p);
   }
@@ -25903,7 +25911,7 @@ static void ext_generate_cruby_shim(Compiler *c) {
     buf_printf(&sb, "typedef struct {");
     for (int p9 = 0; p9 < sc->nparams; p9++) {
       LocalVar *lv = scope_local(sc, sc->pnames[p9]);
-      buf_printf(&sb, " %s a%d;", ext_param_is_handle(c, lv) ? "sp_String *" : c_type_name(lv->type), p9);
+      buf_printf(&sb, " %s a%d;", c_type_name_h(lv->type, ext_param_is_handle(c, lv)), p9);
     }
     if (!ty_is_nil_or_void(sc->ret)) {
       buf_puts(&sb, " "); emit_method_ret_ctype(c, sc, &sb); buf_puts(&sb, " ret;");

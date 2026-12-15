@@ -2327,8 +2327,13 @@ static inline const char *isa_match_key(Compiler *c, int arg, char *buf, size_t 
    (codegen_call_exception.c), or NULL for no constant */
 const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz);
 const char *c_type_name(TyKind t);
+/* Typed Hash keys, raw expression results and byte-oriented runtime
+   entry points borrow the bytes of a String. Storage uses the trait. */
+static inline const char *c_bytes_type_name(TyKind t) {
+  return t == TY_STRING ? "const char *" : c_type_name(t);
+}
 static inline const char *c_type_name_h(TyKind t, int handle) {
-  return t == TY_STRING && handle ? "sp_String *" : c_type_name(t);
+  return handle ? c_type_name(t) : c_bytes_type_name(t);
 }
 /* A constant whose slot has a presence flag, cst_NAME__set (LocalVar.const_early):
    every assignment sets it (emit_const_flag_set) and the reads that see

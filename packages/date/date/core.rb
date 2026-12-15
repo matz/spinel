@@ -1774,9 +1774,9 @@ class Date
   end
 
   def initialize(jd, sg, year = nil, month = nil, day = nil, df = nil)
-    jd = Integer(jd)
+    jd_i = Integer(jd)
     start = Float(sg.to_f)
-    @jd            = jd
+    @jd            = jd_i
     # Store the cutover as a Float. Keeps #start, #hash and marshal output
     # consistent regardless of whether the caller passed an Integer (e.g. ITALY)
     # or a Float sentinel.

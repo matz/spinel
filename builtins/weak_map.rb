@@ -33,17 +33,20 @@ module ObjectSpace
     end
 
     def each(&block)
+      raise LocalJumpError, "no block given" unless block
       @map.each(&block)
       self
     end
     alias each_pair each
 
     def each_key(&block)
+      raise LocalJumpError, "no block given" unless block
       @map.each_key(&block)
       self
     end
 
     def each_value(&block)
+      raise LocalJumpError, "no block given" unless block
       @map.each_value(&block)
       self
     end

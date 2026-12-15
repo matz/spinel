@@ -29211,6 +29211,9 @@ int infer_block_params(Compiler *c) {
         if ((lo >= 0 && infer_type(c, lo) == TY_FLOAT) ||
             (hi >= 0 && infer_type(c, hi) == TY_FLOAT)) isf = 1;
       }
+      /* ...or held by a local whose only assignment it is (the walk's, in
+         emit_iteration_stmt_body) */
+      if (range_lit_steps_floats(c, recv)) isf = 1;
       pt = isf ? TY_FLOAT : TY_INT;
     }
     /* a Float Range's step by a Float yields Floats (sp_frange_step_at):

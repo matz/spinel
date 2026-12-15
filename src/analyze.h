@@ -1770,6 +1770,7 @@ int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end nod
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
+int range_lit_steps_floats(Compiler *c, int recv); /* ...with a Float end, which a step walks in Floats */
 int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end untyped yet or an object: maybe no Integer Range (2: endless) */
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 /* A literal or a local whose sole value is a literal with reusable

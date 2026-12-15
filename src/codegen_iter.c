@@ -8773,10 +8773,17 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent); buf_puts(b, "} }\n");
       return 1;
     }
+    /* CRuby's range_step walks an Integer range with ruby_float_step when
+       the step or the end is a Float, as the Float range below: its bounds
+       as written, which the Integer walk's first / last / excl do not hold
+       for a walk down (5..-2.5 stops at -1.0, 1..-Float::INFINITY never
+       stops) nor for an end past the word */
+    int fwalk = rt == TY_FLOAT_RANGE ||
+                (rt == TY_RANGE && ((sargc == 1 && repr_as_ty(c, sargv[0]) == TY_FLOAT) || range_lit_steps_floats(c, recv)));
     /* An INTEGER-stepped Range walks its span directly instead of
        materializing it: an endless range would never finish building the
        array, so the block (and its break) was never reached (#3673). */
-    if (rt == TY_RANGE && sargc <= 1 && (sargc < 1 || repr_as_ty(c, sargv[0]) != TY_FLOAT)) {
+    if (rt == TY_RANGE && sargc <= 1 && !fwalk) {
       int tr = ++g_tmp, ts2 = ++g_tmp, tl2 = ++g_tmp, tv2 = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "sp_Range _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, ";\n");
@@ -8841,10 +8848,13 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        (sp_float_step_at, the count from sp_float_step_size), one at a time:
        an endless one (1.5..) never finishes, so materializing it first never
        reached the block (or its break). A beginless one has no first step. */
-    if (rt == TY_FLOAT_RANGE && sargc <= 1) {
+    if (fwalk && sargc <= 1) {
       int tr = ++g_tmp, ts2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp;
       emit_indent(b, indent);
-      buf_printf(b, "sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, ";\n");
+      buf_printf(b, "sp_FloatRange _t%d = ", tr);
+      if (rt == TY_RANGE) { buf_puts(b, "sp_range_frange("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+      else emit_expr(c, recv, b);
+      buf_puts(b, ";\n");
       emit_indent(b, indent);
       buf_printf(b, "sp_float _t%d = ", ts2); emit_range_step_stride(c, sargc, sargv, 1, b); buf_puts(b, ";\n");
       emit_indent(b, indent);

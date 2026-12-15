@@ -16330,50 +16330,112 @@ done:
    an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
    the receiver and the arguments run, `(r = b; args; r.each)`; the call's block runs
    never. The self-call is codegen's (call_misses_enum_each). */
+/* Is ci a class that mixes Enumerable in where neither it nor a subclass
+   has an each, a method_missing or a method of call id's name (the call is
+   Enumerable's, on an object with no each)? */
+static int ene_class_ok(Compiler *c, int id, int ci) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || ci < 0 || ci >= c->nclasses) return 0;
+  const ClassInfo *k = &c->classes[ci];
+  if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
+      ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  static const char *const takes[] = { "each", "method_missing", NULL };
+  LoadPoint lp = elab_point_of(c, id);
+  for (int j = 0; j < c->nclasses; j++) {
+    if (j != ci && !is_descendant(c, j, ci)) continue;
+    for (int t = -1; t < 0 || takes[t]; t++) {
+      const char *mn = t < 0 ? nm : takes[t];
+      /* (the called name is Enumerable's to the load record, which answers unknown for it: only a
+         method of the program's own of the name counts) */
+      int el = elab_method_at(c, j, mn, 0, lp, NULL);
+      if (call_target(c, id, j, mn, 0, NULL) >= 0 || (t < 0 ? el == ELAB_YES : el != ELAB_NO)) return 0;
+    }
+  }
+  return 1;
+}
+/* The class of call id's receiver when it is one ene_class_ok takes, or -1 */
+int enum_no_each_call_class(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0) return -1;
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return -1;
+  int ci = ty_object_class(rt);
+  return ene_class_ok(c, id, ci) ? ci : -1;
+}
+/* The classes ene_class_ok takes for call id, none a subclass of another, into
+   q (at most qmax); their count. Only the classes in cand (the program's
+   Enumerables with no each, ene_candidates) are asked. */
+static int ene_poly_classes(Compiler *c, int id, const int *cand, int ncand, int *q, int qmax) {
+  int nq = 0;
+  for (int i = 0; i < ncand && nq < qmax; i++) {
+    int ci = cand[i], under = 0;
+    for (int j = 0; j < ncand && !under; j++) under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j]);
+    if (!under && ene_class_ok(c, id, ci)) {
+      /* (a nested class's name is no constant read: such a program keeps the call) */
+      if (strchr(class_ruby_name(c, ci), ':')) return 0;
+      q[nq++] = ci;
+    }
+  }
+  return nq;
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
+  /* (the program's classes a boxed receiver may be an instance of: Enumerables with no each) */
+  int cand[16], ncand = -1;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_safe_nav(nt, id)) continue;
-    /* (a respond_to? probe's call never runs) */
-    if (nt_int(nt, id, "rt_probe", 0)) continue;
-    int lazy_enum = enum_call_blockless_enumerator(nt, id);
-    if (!lazy_enum && !enum_call_runs_each_first(nt, id)) continue;
+    /* (a respond_to? probe's call never runs; the call a boxed receiver's split keeps is done) */
+    if (nt_int(nt, id, "rt_probe", 0) || nt_int(nt, id, "ene_kept", 0)) continue;
+    const char *emsg = NULL;
+    int form = enum_call_no_each_form(nt, id, &emsg);
+    /* (a count's ArgumentError is followed by what a good count answers: the paren keeps its type) */
+    int lazy_enum = form == ENE_GEN || form == ENE_LAZY || (form == ENE_ARGERR && nt_ref(nt, id, "block") < 0) ||
+                    (form == ENE_NONE && enum_call_blockless_enumerator(nt, id));
+    if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
-    TyKind rt = infer_type(c, recv);
-    if (!ty_is_object(rt)) continue;
-    int ci = ty_object_class(rt);
-    if (ci < 0 || ci >= c->nclasses) continue;
-    const ClassInfo *k = &c->classes[ci];
-    if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
-        ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-    int bad = 0;
-    for (int i = 0; i < ac && !bad; i++) bad = nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode;
-    if (bad) continue;
-    static const char *const takes[] = { "each", "method_missing", NULL };
-    LoadPoint lp = elab_point_of(c, id);
-    for (int j = 0; j < c->nclasses && !bad; j++) {
-      if (j != ci && !is_descendant(c, j, ci)) continue;
-      for (int t = -1; (t < 0 || takes[t]) && !bad; t++) {
-        const char *mn = t < 0 ? nm : takes[t];
-        /* (the called name is Enumerable's to the load record, which answers unknown for it: only a
-           method of the program's own of the name counts) */
-        int el = elab_method_at(c, j, mn, 0, lp, NULL);
-        if (call_target(c, id, j, mn, 0, NULL) >= 0 || (t < 0 ? el == ELAB_YES : el != ELAB_NO)) bad = 1;
+    /* A boxed receiver (`[b, [1]][i].sort`) that may be such an instance: the call is
+       `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, its arguments pure (they are
+       left out of K's answer and kept in the call) */
+    int q[8], nq = 0;
+    if (enum_no_each_call_class(c, id) < 0) {
+      /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
+         left to it, and so is a library's) */
+      if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
+          nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE || infer_type(c, recv) != TY_POLY) continue;
+      if (ncand < 0) {
+        ncand = 0;
+        for (int k = 0; k < c->nclasses && ncand < 16; k++) {
+          const ClassInfo *ki = &c->classes[k];
+          if (!ki->name || comp_class_is_module(c, ki) || ki->is_native_class || is_builtin_reopen(ki->name) ||
+              k == c->toplevel_class || comp_ary_root(c, k) >= 0 || !comp_enum_reaches(c, k)) continue;
+          if (call_target(c, id, k, "each", 0, NULL) >= 0) continue;
+          cand[ncand++] = k;
+        }
       }
+      if (ncand == 0) continue;
+      int impure = 0;
+      for (int i = 0; i < ac && !impure; i++) impure = subtree_has_side_effect(c, av[i]);
+      if (impure) continue;
+      nq = ene_poly_classes(c, id, cand, ncand, q, 8);
+      if (nq == 0) continue;
     }
-    if (bad) continue;
+    /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
+    if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;
     int base = nt->count, sc = c->nscope[id];
     int body[8], nb = 0;
     int r = recv;
-    if (lazy_enum || subtree_has_side_effect(c, recv)) {
-      char tn[160];
-      snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
+    char tn[160];
+    snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
+    if (form != ENE_LAZY && (nq > 0 || lazy_enum || subtree_has_side_effect(c, recv))) {
       int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
       body[nb++] = w;
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
@@ -16381,8 +16443,24 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     /* (an argument with no effect is left out: it changes nothing, and the
        value of a raise the paren ends in is typed when it stands alone) */
-    for (int i = 0; i < ac; i++) if (subtree_has_side_effect(c, av[i])) body[nb++] = av[i];
-    int each = ast_call_args(nt, r, "each", NULL, 0);
+    int abody[8], na = 0;
+    for (int i = 0; i < ac; i++) if (subtree_has_side_effect(c, av[i])) abody[na++] = av[i];
+    int each = -1;
+    if (form == ENE_EMPTY) {
+      /* (first(0): [] before each runs, as Array.new(0), which is typed where an empty literal
+         built now is not, before a container pass reads it) */
+      int z = nt_new_node(nt, "IntegerNode");
+      nt_node_set_int(nt, z, "value", 0);
+      each = ast_call_args(nt, ast_const_read(nt, "Array"), "new", &z, 1);
+    }
+    else {
+      if (form == ENE_ARGERR) {
+        /* (each_slice(0): the count's ArgumentError before each runs) */
+        int ra[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, emsg) };
+        abody[na++] = ast_call_args(nt, -1, "raise", ra, 2);
+      }
+      each = ast_call_args(nt, r, "each", NULL, 0);
+    }
     if (lazy_enum) {
       /* (blockless: the Enumerator, whose walk runs the each) */
       char yn[160];
@@ -16400,15 +16478,61 @@ int desugar_enum_no_each_call(Compiler *c) {
       nt_node_set_str(nt, ek, "name", "Enumerator");
       each = ast_call(nt, ek, "new", -1);
       nt_node_set_ref(nt, each, "block", eblk);
+      /* (#inspect shows the call it stands for: `#<Enumerator: #<B>:map>`, `each_slice(2)`, but a
+         generator's own for chunk_while and its kin, as CRuby's) */
+      /* (an argument is shown as it is read again: a pure one only) */
+      if (form != ENE_GEN && form != ENE_LAZY && (ac == 0 || (ac == 1 && !subtree_has_side_effect(c, av[0])))) {
+        int sr = ast_lvar_read(nt, tn); nt_node_set_int(nt, sr, "depth", 0);
+        nt_node_set_str(nt, each, "ene_insp_meth", nm);
+        nt_node_set_ref(nt, each, "ene_insp_src", sr);
+        if (ac == 1) nt_node_set_ref(nt, each, "ene_insp_arg", nt_clone_subtree(nt, av[0]));
+      }
       LocalVar *yv = scope_local_intern(comp_scope_of(c, id), yn);
       if (yv) yv->is_block_param = 1;
     }
-    body[nb++] = each;
-    int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", body, nb);
-    if (blk >= 0) nt_subtree_blank(nt, blk);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", stmts);
+    if (form == ENE_LAZY) nt_node_set_ref(nt, id, "receiver", each);
+    else if (nq > 0) {
+      /* t.is_a?(K1) || ... ? (effects; K's answer) : t.<the call> */
+      int guard = -1;
+      for (int g = 0; g < nq; g++) {
+        int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
+        int kc = ast_const_read(nt, class_ruby_name(c, q[g]));
+        int t = ast_call_args(nt, rd, "is_a?", &kc, 1);
+        if (guard < 0) { guard = t; continue; }
+        int or = nt_new_node(nt, "OrNode");
+        nt_node_set_ref(nt, or, "left", guard);
+        nt_node_set_ref(nt, or, "right", t);
+        guard = or;
+      }
+      abody[na++] = each;
+      int tstmts = ast_stmts(nt, abody, na);
+      int orig = nt_new_node(nt, "CallNode");
+      int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
+      nt_node_set_str(nt, orig, "name", nm);
+      nt_node_set_int(nt, orig, "ene_kept", 1);
+      nt_node_set_ref(nt, orig, "receiver", rd);
+      int oargs = nt_ref(nt, id, "arguments");
+      if (oargs >= 0) nt_node_set_ref(nt, orig, "arguments", oargs);
+      if (blk >= 0) nt_node_set_ref(nt, orig, "block", blk);
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &orig, 1));
+      int ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", guard);
+      nt_node_set_ref(nt, ifn, "statements", tstmts);
+      nt_node_set_ref(nt, ifn, "subsequent", els);
+      body[nb++] = ifn;
+      int stmts = ast_stmts(nt, body, nb);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", stmts);
+    }
+    else {
+      for (int i = 0; i < na; i++) body[nb++] = abody[i];
+      body[nb++] = each;
+      int stmts = ast_stmts(nt, body, nb);
+      if (blk >= 0) nt_subtree_blank(nt, blk);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", stmts);
+    }
     comp_grow_node_arrays(c);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     for (int j = base; j < nt->count; j++) {

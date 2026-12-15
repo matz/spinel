@@ -5427,6 +5427,7 @@ void sp_Enumerator_scan(void *p) {
   sp_mark_rbval(e->source);
   sp_mark_string(e->meth);
   if (e->walk_buf) sp_gc_mark(e->walk_buf);
+  if (e->insp_meth) { sp_mark_rbval(e->insp_src); sp_mark_rbval(e->insp_arg); }
 }
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth) { sp_gc_wb((void*)e);
   e->source = src;
@@ -5444,6 +5445,14 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 }
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e) {
   e->gen_label = TRUE;
+  return e;
+}
+sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg) {
+  sp_gc_wb((void *)e);
+  e->insp_src = src;
+  e->insp_arg = arg;
+  e->insp_nargs = nargs;
+  e->insp_meth = meth;
   return e;
 }
 /* Recognize the annotated materialized walks in the existing return

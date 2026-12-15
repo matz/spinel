@@ -5635,6 +5635,41 @@ int enum_call_runs_each_first(const NodeTable *nt, int id) {
   return !(ac > 1 || (ac == 1 && !in_hands));
 }
 
+/* What a call of an Enumerable method answers, on a class with no each,
+   that the two tests around this one leave out: ENE_EMPTY for first(0) and
+   take(0), which answer [] before each; ENE_ARGERR for a count CRuby
+   refuses first (each_slice(0), each_cons(-1), first(-1), take(-1)), its
+   message in *msg; ENE_EACH for a call that runs each with a count it
+   passes (first(2), take(2)) or Arrays to zip; ENE_GEN for chunk_while,
+   slice_when, slice_before, slice_after and chunk with a block, which
+   answer an Enumerator over a generator; ENE_LAZY for lazy. */
+int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg) {
+  const char *name = nt_str(nt, id, "name");
+  if (!name) return ENE_NONE;
+  int blk = nt_ref(nt, id, "block");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  int lit = ac == 1 && nt_kind(nt, av[0]) == NK_IntegerNode;
+  long long n = lit ? nt_int(nt, av[0], "value", 0) : 0;
+  if (lit && (sp_streq(name, "each_slice") || sp_streq(name, "each_cons")) && n <= 0) {
+    *msg = sp_streq(name, "each_slice") ? "invalid slice size" : "invalid size";
+    return ENE_ARGERR;
+  }
+  if (blk < 0 && lit && (sp_streq(name, "first") || sp_streq(name, "take"))) {
+    if (n < 0) { *msg = "attempt to take negative size"; return ENE_ARGERR; }
+    return n == 0 ? ENE_EMPTY : ENE_EACH;
+  }
+  if (sp_streq(name, "zip") && ac > 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
+    for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) != NK_ArrayNode) return ENE_NONE;
+    return ENE_EACH;
+  }
+  if (ac == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+      (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when") || sp_streq(name, "slice_before") ||
+       sp_streq(name, "slice_after") || sp_streq(name, "chunk")))
+    return ENE_GEN;
+  if (ac == 0 && blk < 0 && sp_streq(name, "lazy")) return ENE_LAZY;
+  return ENE_NONE;
+}
+
 /* Is call id a blockless call of an Enumerable method that answers an
    Enumerator without running each (`b.map`, `b.each_slice(2)`): with no
    argument, or one CRuby checks first that a literal passes (each_slice(n)

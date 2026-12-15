@@ -13259,6 +13259,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           else if (ty_is_object(rt) &&
                    call_target(c, id, ty_object_class(rt), "to_set", CT_METHODS, NULL) >= 0)
             decline = 1;                                             /* the class owns the name */
+          /* (an Enumerable with no each: its each's NoMethodError, desugar_enum_no_each_call) */
+          else if (ty_is_object(rt) && enum_no_each_call_class(c, id) >= 0) decline = 1;
           if (!decline) {
             int cst = nt_new_node(nt, "ConstantReadNode");
             int one = nt_new_node(nt, "ArgumentsNode");
@@ -14827,8 +14829,15 @@ static int desugar_enum_method_recv(Compiler *c) {
        above this one still needs the name (`arr.each.each_with_index{}`,
        Enumerator's own native override), so it stays in
        is_array_enum_method; only THIS object-receiver wrap declines it. */
-    if (sp_streq(nm, "each_with_index")) continue;
+    /* ...but for a class whose method_missing answers each (synth_enum_to_a), which has no own #each to
+       walk: there the redirect, answering the receiver as the block form does */
     int cid = ty_object_class(rt);
+    int ewi_mm = 0;
+    if (sp_streq(nm, "each_with_index")) {
+      if (cid < 0 || cid >= c->nclasses || call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 ||
+          call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
+      ewi_mm = 1;
+    }
     if (!demr_class_may_have_e2a(&ctx, cid) ||
         call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;  /* not an #each class */
     /* A Struct's blockless #each returns an Enumerator over its members (CRuby),
@@ -14890,7 +14899,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        each_slice returns that array. Record the original receiver so the
        emit yields it instead (#2981). */
     if (nt_ref(nt, id, "block") >= 0 &&
-        (is_each_window(nm)))
+        (is_each_window(nm) || ewi_mm))
       nt_node_set_int(nt, id, "enum_self_result", recv);
     /* The short-circuiting Enumerables stop before the source runs out, so
        they ride the fiber-backed generator rather than the eager element

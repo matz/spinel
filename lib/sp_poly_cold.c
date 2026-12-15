@@ -14919,6 +14919,12 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (!e) return SPL("nil");
   SP_GC_ROOT(e);   /* the source's inspect allocates; e->meth is read after it */
   if (e->is_aseq) return sp_aseq_inspect(e);
+  /* a generator standing for a call on an object with no each: the call (sp_enum_set_insp) */
+  if (e->insp_meth) {
+    const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);
+    if (e->insp_nargs == 1) return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, sp_poly_inspect(e->insp_arg));
+    return sp_sprintf("#<Enumerator: %s:%s>", si, e->insp_meth);
+  }
   /* a generator Enumerator whose creator recorded its receiver (a String
      Range's step with a Float stride, an endless String Range's each) prints
      that receiver */

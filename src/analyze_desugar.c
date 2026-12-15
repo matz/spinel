@@ -48519,6 +48519,10 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
        ...
    The parameter's type widens by the symbol; a default whose locals the
    body never reads keeps the call-site model. */
+/* The marker of an omitted argument: a Symbol whose name ends in an invalid
+   UTF-8 byte, which no Symbol literal spells. A non-hex character does not
+   follow the \xff in the C literal, so it is not read as a longer escape. */
+#define PDL_ABSENT_SYM "__sp_absent\xff"
 static void pdl_collect_writes(const NodeTable *nt, int id, const char **out, int cap, int *n) {
   if (id < 0 || *n >= cap) return;
   NodeKind k = nt_kind(nt, id);
@@ -48559,7 +48563,7 @@ static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n
 static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
   int sym2 = bs_new(b, "SymbolNode");
   if (sym2 < 0) return -1;
-  nt_node_set_str(b->nt, sym2, "value", "__sp_absent");
+  nt_node_set_str(b->nt, sym2, "value", PDL_ABSENT_SYM);
   int rd = bs_read(b, pname);
   int pred = bs_bcall(b, sym2, "==", &rd, 1);   /* the builtin's, not a reopened Symbol#== */
   int bind = bs_write(b, pname, v);
@@ -48610,7 +48614,7 @@ static int ll_move_defaults(NodeTable *nt, int def, const char *loc) {
     long long line = nt_int(nt, ps[i], "node_line", 0);
     int sym = bs_new(&b, "SymbolNode");
     if (sym < 0) return 0;
-    nt_node_set_str(nt, sym, "value", "__sp_absent");
+    nt_node_set_str(nt, sym, "value", PDL_ABSENT_SYM);
     int guard = pdl_absent_guard(&b, pname, v, line);
     if (guard < 0) return 0;
     pro[npro++] = guard;
@@ -48652,7 +48656,7 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
       pro[npro++] = w;
     }
     int sym = bs_new(&b, "SymbolNode");
-    if (sym >= 0) nt_node_set_str(nt, sym, "value", "__sp_absent");
+    if (sym >= 0) nt_node_set_str(nt, sym, "value", PDL_ABSENT_SYM);
     int guard = pdl_absent_guard(&b, pname, v, line);
     if (sym < 0 || guard < 0) continue;
     pro[npro++] = guard;

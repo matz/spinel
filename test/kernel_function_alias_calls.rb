@@ -46,3 +46,34 @@ class Talker
   def sent = __send__(:fmt, "%d!", 4)
 end
 p Talker.new.sent
+# ...and in a class body, the class's instance methods have it
+class Shouter
+  def early = yell("early")
+  attr_reader :n
+  alias yell puts
+  alias_method :fm2, :format
+  def go = yell("shout")
+  def each_twice = [1, 2].each { |i| yell i }
+  def two = fm2("%02d", 2)
+  def self.cls = (yell("cls") rescue p($!.class))
+end
+Shouter.new.early
+Shouter.new.go
+Shouter.new.each_twice
+p Shouter.new.two
+Shouter.cls
+class Shouter
+  def again = yell("reopened")
+end
+Shouter.new.again
+class Plain
+  def x = (yell("plain") rescue p($!.class))
+end
+Plain.new.x
+class Busy
+  def e = shout("e")
+  p((Busy.new.e rescue $!.class))
+  alias shout puts
+  def f = shout("f")
+end
+Busy.new.f

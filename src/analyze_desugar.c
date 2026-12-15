@@ -7213,18 +7213,89 @@ static const char *kfa_body_name(const NodeTable *nt, int m) {
 /* Does alias statement s stand where its method is every object's: a
    statement of the top level, or of a top-level `class Object` (with no
    superclass written) or `module Kernel` body? */
-static int kfa_alias_place(const NodeTable *nt, const int *par, int s) {
+static int kfa_alias_place(const NodeTable *nt, const int *par, int s, int *cls) {
   int st = par[s];
+  *cls = -1;
   if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
   int up = par[st];
   if (up >= 0 && nt_kind(nt, up) == NK_ProgramNode) return 1;
   if (up < 0) return 0;
   NodeKind k = nt_kind(nt, up);
   const char *nm = kfa_body_name(nt, up);
-  if (!(k == NK_ClassNode && sp_streq(nm, "Object") && nt_ref(nt, up, "superclass") < 0) &&
-      !(k == NK_ModuleNode && sp_streq(nm, "Kernel"))) return 0;
   int ust = par[up];
-  return ust >= 0 && nt_kind(nt, ust) == NK_StatementsNode && par[ust] >= 0 && nt_kind(nt, par[ust]) == NK_ProgramNode;
+  if (!(ust >= 0 && nt_kind(nt, ust) == NK_StatementsNode && par[ust] >= 0 && nt_kind(nt, par[ust]) == NK_ProgramNode))
+    return 0;
+  if ((k == NK_ClassNode && sp_streq(nm, "Object") && nt_ref(nt, up, "superclass") < 0) ||
+      (k == NK_ModuleNode && sp_streq(nm, "Kernel"))) return 1;
+  /* (a top-level class of the program's: the alias is its instances') */
+  if (k == NK_ClassNode && nm && !sp_streq(nm, "BasicObject")) { *cls = up; return 2; }
+  return 0;
+}
+/* Is alias statement s of class node cls one no instance method of the
+   class can run ahead of: in the class's first body, behind only
+   declarations (defs, aliases, attribute, mixin and visibility words with
+   literal arguments, and no block)? A call in any instance method of the
+   class then runs after it. */
+static int kfa_alias_first_declared(const NodeTable *nt, const int *par, int s, int cls) {
+  const char *nm = kfa_body_name(nt, cls);
+  int top = par[cls], n = 0;
+  const int *tb = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+  for (int i = 0; tb && i < n && tb[i] != cls; i++)
+    if (nt_kind(nt, tb[i]) == NK_ClassNode && sp_streq(kfa_body_name(nt, tb[i]), nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (k < cls && k != cls && sp_streq(kfa_body_name(nt, k), nm)) return 0;
+  int bn = 0;
+  const int *body = nt_arr(nt, par[s], "body", &bn);
+  for (int i = 0; i < bn && body[i] != s; i++) {
+    int st = body[i];
+    NodeKind k = nt_kind(nt, st);
+    if (k == NK_DefNode || k == NK_AliasMethodNode) continue;
+    if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+    const char *cn = nt_str(nt, st, "name");
+    static const char *const decl[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "include",
+      "extend", "prepend", "private", "public", "protected", "alias_method", NULL };
+    int ok = 0;
+    for (int d = 0; cn && decl[d] && !ok; d++) ok = sp_streq(cn, decl[d]);
+    if (!ok) return 0;
+    int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+    for (int a = 0; a < ac; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak != NK_SymbolNode && ak != NK_StringNode && ak != NK_ConstantReadNode && ak != NK_DefNode) return 0;
+    }
+  }
+  return 1;
+}
+/* Is call id in an instance method of a top-level class named as class node
+   cls is (cls itself or a reopening), with self that method's receiver: in
+   a def with no receiver, outside `class << self` and any block a
+   self-changing call takes? */
+static int kfa_in_instance_def(const NodeTable *nt, const int *par, int id, int cls) {
+  const char *want = kfa_body_name(nt, cls);
+  int def = -1;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode && def < 0) {
+      int call = par[p];
+      const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (cn && (sp_streq(cn, "instance_eval") || sp_streq(cn, "instance_exec") || sp_streq(cn, "class_eval") ||
+                 sp_streq(cn, "class_exec") || sp_streq(cn, "module_eval") || sp_streq(cn, "module_exec") ||
+                 sp_streq(cn, "define_singleton_method")))
+        return 0;
+    }
+    if (k == NK_LambdaNode && def < 0) continue;
+    if (k == NK_DefNode) {
+      if (def >= 0 || nt_ref(nt, p, "receiver") >= 0) return 0;
+      def = p;
+      continue;
+    }
+    if (k == NK_SingletonClassNode || k == NK_ModuleNode) return 0;
+    if (k == NK_ClassNode) {
+      int ust = par[p];
+      return def >= 0 && sp_streq(kfa_body_name(nt, p), want) && ust >= 0 &&
+             nt_kind(nt, ust) == NK_StatementsNode && par[ust] >= 0 && nt_kind(nt, par[ust]) == NK_ProgramNode;
+    }
+  }
+  return 0;
 }
 /* Does the program give name nm a method or an alias of its own, other
    than alias statement s: a def, an alias, an alias_method, a
@@ -7248,7 +7319,8 @@ static int kfa_program_names(const NodeTable *nt, const char *nm, int s) {
     for (int k = 0; k < ac; k++) {
       const char *v = sym_or_str_literal(nt, av[k]);
       if (!v || sp_streq(v, nm)) return 1;
-      if (!sp_streq(cn, "alias_method") || k > 0) break;
+      /* (alias_method's and define_method's name is the first; an attr names each) */
+      if (sp_streq(cn, "alias_method") || sp_streq(cn, "define_method")) break;
     }
   }
   return 0;
@@ -7300,7 +7372,9 @@ int desugar_kernel_fn_aliases(Compiler *c) {
     alias_pair_names(nt, s, &nw, &od);
     if (!nw || !od || sp_streq(nw, od) || !kfa_function(od)) continue;
     const int *par = nt_parents(nt);
-    if (!kfa_alias_place(nt, par, s)) continue;
+    int cls = -1, place = kfa_alias_place(nt, par, s, &cls);
+    if (!place) continue;
+    int first_decl = place == 2 && kfa_alias_first_declared(nt, par, s, cls);
     /* (alias_method is Module's: at the top level main has none) */
     if (sk == NK_CallNode && nt_kind(nt, par[par[s]]) == NK_ProgramNode) continue;
     if (kfa_program_names(nt, nw, s) || kfa_program_names(nt, od, s)) continue;
@@ -7311,7 +7385,7 @@ int desugar_kernel_fn_aliases(Compiler *c) {
       const char *cn = nt_str(nt, id, "name");
       /* (`respond_to?(:pp2, true)` and `send(:pp2, x)`, on any receiver:
          the function's name answers as the alias's, both private) */
-      if (cn && (sp_streq(cn, "respond_to?") || sp_streq(cn, "send") || sp_streq(cn, "__send__"))) {
+      if (place == 1 && cn && (sp_streq(cn, "respond_to?") || sp_streq(cn, "send") || sp_streq(cn, "__send__"))) {
         int ac = 0; const int *av = nt_call_args(nt, id, &ac);
         if (ac < 1 || nt_kind(nt, av[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av[0], "value"), nwc) ||
             !kfa_call_after(nt, nt_parents(nt), s, id)) continue;
@@ -7320,7 +7394,11 @@ int desugar_kernel_fn_aliases(Compiler *c) {
         continue;
       }
       if (nt_ref(nt, id, "receiver") >= 0 || !sp_streq(cn, nwc)) continue;
-      if (!kfa_call_after(nt, nt_parents(nt), s, id)) continue;
+      if (place == 2) {
+        if (!kfa_in_instance_def(nt, nt_parents(nt), id, cls) ||
+            (!first_decl && !kfa_call_after(nt, nt_parents(nt), s, id))) continue;
+      }
+      else if (!kfa_call_after(nt, nt_parents(nt), s, id)) continue;
       nt_node_set_str(nt, id, "name", sp_xstrdup(odc));
       changed = 1;
     }

@@ -20,3 +20,13 @@ false
 true
 via send
 "4!"
+early
+shout
+1
+2
+"02"
+NoMethodError
+reopened
+NoMethodError
+NoMethodError
+f

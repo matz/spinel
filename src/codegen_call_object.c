@@ -124,7 +124,20 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
                                     const char *arg0, Buf *b) {
   LocalVar *p0 = m->nparams >= 1 ? scope_local(m, m->pnames[0]) : NULL;
   for (int k = 1; k < m->nparams; k++) {
-    if (k == m->kwrest_idx) continue;
+    if (k == m->kwrest_idx) {
+      /* (a `**kw`: the keywords the copy passes, `freeze:` of a clone that has one, else none) */
+      LocalVar *kp = scope_local(m, m->pnames[k]);
+      if (!kp || kp->type != TY_SYM_POLY_HASH) continue;
+      int th = ++g_tmp;
+      buf_printf(b, ", ({ sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); ", th);
+      if (g_clone_freeze_kw >= 0)
+        buf_printf(b, "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%d)); ", th, g_clone_freeze_kw);
+      else if (g_clone_freeze_rt)
+        buf_printf(b, "if (%s == 2 || %s == 3) sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%s == 2)); ",
+                   g_clone_freeze_rt, g_clone_freeze_rt, th, g_clone_freeze_rt);
+      buf_printf(b, "_t%d; })", th);
+      continue;
+    }
     /* (the keyword the clone passes: its value, as the parameter holds it) */
     if (g_clone_freeze_kw >= 0 && copy_hook_freeze_kw(c, m, k)) {
       LocalVar *fp = scope_local(m, m->pnames[k]);

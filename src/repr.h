@@ -125,6 +125,9 @@ Repr repr_of_static(const Compiler *c, int node);
 /* Whether an Integer or Float Array expression can hold a nil element at run
    time through any alias of it (NIE_MARKED or NIE_REACH). */
 int repr_elem_nil_reach(const Compiler *c, int node);
+/* Can the Array in an ivar slot contain nil, including through an alias?
+   Covers both numeric and pointer elements. */
+int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv);
 /* Is the node an Integer Range held by value (an sp_Range)? */
 int repr_range_value(const Compiler *c, int v);
 int repr_self_handle(const Compiler *c, int scope);

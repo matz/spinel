@@ -6525,7 +6525,7 @@ static void emit_pattern_bind(Compiler *c, int id, int subj, const char *lnm, Ty
   /* (an object of a class below the local's, through its cast) */
   else if (plv && slot_takes_subclass(c, plv->type, pt)) {
     char kt[24]; snprintf(kt, sizeof kt, "_t%d", t);
-    emit_coerce_text_h(c, -1, pt, 0, plv->type, 0, CO_HOLD, kt, "a pattern's bound value", b);
+    emit_coerce_text(c, -1, pt, plv->type, CO_HOLD, kt, "a pattern's bound value", b);
   }
   else buf_printf(b, "_t%d", t);
   buf_puts(b, ";\n");
@@ -16616,7 +16616,7 @@ static void masgn_conv_h(Compiler *c, int id, TyKind st, int st_h, TyKind vt, in
   else if (vt == TY_POLY && st == TY_INT) buf_printf(b, "sp_poly_to_i(%s)", val);
   else if (vt == TY_POLY && st == TY_FLOAT) buf_printf(b, "sp_poly_to_f(%s)", val);
   else if (vt == TY_POLY && !ty_is_untyped(st)) emit_unbox_text_h(c, st, st_h, val, b);
-  else emit_coerce_text_h(c, id, vt, vt_h, st, st_h, CO_HOLD, val, "a multiple assignment's target", b);
+  else emit_text_conversion(c, id, repr_rendered(c, vt, vt_h), repr_rendered(c, st, st_h), CO_HOLD, val, "a multiple assignment's target", b);
 }
 static void masgn_conv(Compiler *c, int id, TyKind st, TyKind vt, const char *val, Buf *b) {
   masgn_conv_h(c, id, st, 0, vt, 0, val, b);
@@ -23210,7 +23210,7 @@ static void emit_tail_slot(Compiler *c, TyKind slot, int slot_h, const char *ref
   else if (slot == TY_STRING && ret == TY_STRING && slot_h != ret_h)
     buf_printf(&bx, "%s(%s)", ret_h ? "sp_strface_h_bytes" : "sp_strbuf_read", ref);
   else if (!want_poly && slot_takes_subclass(c, ret, slot))
-    emit_coerce_text_h(c, node, slot, 0, ret, 0, CO_HOLD, ref, "a tail value", &bx);
+    emit_coerce_text(c, node, slot, ret, CO_HOLD, ref, "a tail value", &bx);
   else buf_puts(&bx, ref);
   buf_printf(b, "%s;\n", bx.p ? bx.p : "sp_box_nil()");
   free(bx.p);

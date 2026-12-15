@@ -4385,8 +4385,8 @@ static int rcc_depth;
 static int rcc_text_form = -1;
 static void rcc_note(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how, int form, int text) {
   if (!g_repr_check || form < 0) return;
-  int want = text ? repr_coerce_text_form_h(c, node, from, from_h, slot, slot_h, how)
-                  : repr_coerce_form_h(c, node, slot, slot_h, how);
+  int want = text ? repr_text_conversion(c, node, repr_rendered(c, from, from_h), repr_rendered(c, slot, slot_h), how)
+                  : repr_plan_store(c, node, repr_rendered(c, slot, slot_h), how, NULL);
   if (want == form) return;
   const char *nty = node >= 0 ? nt_type(c->nt, node) : NULL;
   fprintf(stderr, "repr-check: %s: node %d %s %s->%s: emitted %s, predicted %s\n",
@@ -4410,16 +4410,18 @@ static int emit_obj_upcast_open(Compiler *c, TyKind slot, TyKind from, Buf *b) {
   return 1;
 }
 
-void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how,
+void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how,
                         const char *text, const char *what, Buf *b) {
-  /* (one representation: bytes into a handle slot are the String the
-     handle names: a payload view's owner, a new handle over other bytes) */
-  if (slot == TY_STRING && slot_h && from == TY_STRING && !from_h && text) { buf_printf(b, "sp_strface_h_bytes(%s)", text); return; }
-  /* the form is repr_coerce_text_form_h's (repr.c) */
-  switch (repr_coerce_text_form_h(c, node, from, from_h, slot, slot_h, how)) {
+  TyKind from = source.as_ty, slot = dest.as_ty;
+  int from_h = source.handle, slot_h = dest.handle;
+  switch (repr_text_conversion(c, node, source, dest, how)) {
+  case CF_STRBUF_HANDLE:
+    buf_printf(b, "sp_strface_h_bytes(%s)", text);
+    RCCT(CF_STRBUF_HANDLE); return;
+  case CF_STR_BYTES:
+    buf_printf(b, "sp_strbuf_read(%s)", text);
+    RCCT(CF_STR_BYTES); return;
   case CF_FIT:
-    /* (one representation: a handle text fits a String slot as its bytes face) */
-    if (slot == TY_STRING && !slot_h && from == TY_STRING && from_h) { buf_printf(b, "sp_strbuf_read(%s)", text); RCCT(CF_FIT); return; }
     { int up = emit_obj_upcast_open(c, slot, from, b);
       buf_puts(b, text);
       if (up) buf_puts(b, "))"); }
@@ -4499,7 +4501,7 @@ void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind s
 
 void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
                       const char *text, const char *what, Buf *b) {
-  emit_coerce_text_h(c, node, from, 0, slot, 0, how, text, what, b);
+  emit_text_conversion(c, node, repr_rendered(c, from, 0), repr_rendered(c, slot, 0), how, text, what, b);
 }
 
 /* `node` written into a temp an emitter declared with String type `t` and face `handle`.
@@ -4521,12 +4523,12 @@ void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b) {
 }
 
 void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b) {
-  /* repr_coerce_plan_h decides the form (repr.c), in this order: a boolean
+  /* repr_plan_store decides the form (repr.c), in this order: a boolean
      flag's truthiness, an untyped empty container built at the slot's kind,
      a value that fits written as it is (store_fits first, as cheap as it
      was: the hot path), a boxed slot, an empty literal of another kind, a
      nil literal as the slot's nil, an Integer widened into a Bignum, a
-     boxed value unboxed, and the conversions emit_coerce_text_h makes or
+     boxed value unboxed, and the conversions emit_text_conversion makes or
      refuses. */
   TyKind from = TY_UNKNOWN;
   /* a node bound to a plain hoisted temp of the slot's kind is that temp:
@@ -4539,7 +4541,8 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
         break;
       }
   if (oint_kind(slot) && node_may_be_nil(c, node)) refuse_nil_store(c, node, slot, what);
-  int plan = repr_coerce_plan_h(c, node, slot, slot_h, how, &from, NULL);
+  Repr dest = repr_rendered(c, slot, slot_h);
+  int plan = repr_plan_store(c, node, dest, how, &from);
   switch (plan) {
   case CF_FIT: ;   /* (a declaration follows: C99 takes one after a statement, not after a label) */
     /* a constant defined nowhere is untyped, so it fits any slot, and lowers
@@ -4655,7 +4658,7 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
   Buf vb; memset(&vb, 0, sizeof vb);
   emit_expr(c, node, &vb);
   rcc_depth++;
-  emit_coerce_text_h(c, node, from, 0, slot, slot_h, how, vb.p ? vb.p : "", what, b);
+  emit_text_conversion(c, node, repr_rendered(c, from, 0), dest, how, vb.p ? vb.p : "", what, b);
   rcc_depth--;
   free(vb.p);
   RCC(rcc_text_form);

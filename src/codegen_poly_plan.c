@@ -376,7 +376,7 @@ static void plan_put_plain(int so, TyKind ret, const char *text, Buf *b) { if (s
 /* ...an arm's value of kind `from`: an object of a class below the slot's
    goes through the coercion, which spells the cast C needs */
 static void plan_put_value(Compiler *c, int so, TyKind ret, TyKind from, const char *text, Buf *b) {
-  if (!so && slot_takes_subclass(c, ret, from)) emit_coerce_text_h(c, -1, from, 0, ret, 0, CO_HOLD, text, "a dispatch arm's value", b);
+  if (!so && slot_takes_subclass(c, ret, from)) emit_coerce_text(c, -1, from, ret, CO_HOLD, text, "a dispatch arm's value", b);
   else plan_put_plain(so, ret, text, b);
 }
 /* A setsockopt level, option name or value in temp t of type ty: an Integer as

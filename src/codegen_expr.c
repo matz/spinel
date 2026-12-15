@@ -4140,6 +4140,15 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
                    boxed ? default_value_from_compiler(c, TY_POLY) : slot || strbuf ? "NULL" : default_value_from_compiler(c, ct));
         emit_class_value_key(c, par_idc, tkn, b); buf_puts(b, ") {");
         for (int i = 0; i < nc; i++) {
+          /* a class whose chain holds the name privately: the read is
+             through a scope, CRuby's NameError */
+          char pmsg[512];
+          if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private(c, ccls[i], nm, pmsg, sizeof pmsg)) {
+            buf_printf(b, " case %d: sp_raise_cls(\"NameError\", \"", ccls[i]);
+            emit_c_escaped_n(b, pmsg, strlen(pmsg));
+            buf_puts(b, "\"); break;");
+            continue;
+          }
           /* the arm's value: the slot, its address, or its box */
           Buf rhs; memset(&rhs, 0, sizeof rhs);
           if (cnest[i] >= 0) {

@@ -1721,8 +1721,16 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   if (!nt_is_const_ref_kind(pk)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
-  /* the program's private_constant calls, read once for a node table: most
-     programs have none, and a path read asks this each time it is emitted */
+  return const_class_private(c, const_node_class_index(c, par), nm, msg, msg_n);
+}
+/* The same for a read of `nm` through class `ci` (a path's scope, or the
+   class a value holds): 1, with CRuby's message in `msg`, when the nearest
+   class of ci's superclass chain that holds nm makes it private. */
+int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n) {
+  const NodeTable *nt = c->nt;
+  if (!c->node_cbody || !nm) return 0;
+  /* (the program's private_constant calls, read once for a node table: most
+     programs have none, and a path read asks this each time it is emitted) */
   static const NodeTable *seen_nt;
   static int ncalls, calls[256];
   if (seen_nt != nt) {
@@ -1735,7 +1743,6 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   int named = 0;
   for (int i = 0; i < ncalls && !named; i++) named = const_visibility_names(nt, calls[i], nm);
   if (!named) return 0;
-  int ci = const_node_class_index(c, par);
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
     int priv = 0, pub = 0, holds = 0;
     for (int i = 0; i < ncalls; i++)

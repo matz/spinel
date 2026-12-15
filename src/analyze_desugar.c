@@ -41209,7 +41209,8 @@ static int scg_path_node(NodeTable *nt, int like, const char *from, const char *
 }
 /* `raising`: 0 reads the constant (from the class or module qualified as
    `from`, or lexically for NULL), 1 raises NameError; 2 and 3 are the
-   `defined?` twin, `__spinel_cd_Name`, answering "constant" or nil */
+   `defined?` twin, `__spinel_cd_Name`, answering "constant" or nil; 4
+   raises the NameError of a private constant `from` holds */
 static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like, int raising,
                              const char *from, const char *mname) {
   int body = class_def_body(nt, cls);
@@ -41237,6 +41238,22 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_str(nt, cr, "name", "SpinelNoSuchConstant__");
     nt_node_set_ref(nt, dn, "value", cr);
     nt_node_set_arr(nt, db, "body", &dn, 1);
+  }
+  else if (raising == 4) {
+    /* raise NameError, "private constant K::X referenced"; nil -- K the
+       class or module that holds it, as CRuby names it */
+    int rc = fwd_new_node_like(nt, like, "CallNode");
+    int ra = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int ne = fwd_new_node_like(nt, like, "ConstantReadNode");
+    nt_node_set_str(nt, ne, "name", "NameError");
+    char msg[600]; snprintf(msg, sizeof msg, "private constant %s::%s referenced", from ? from : "", cname);
+    int av[2] = { ne, nt_new_frozen_str_like(nt, like, msg) };
+    nt_node_set_arr(nt, ra, "arguments", av, 2);
+    nt_node_set_str(nt, rc, "name", "raise");
+    nt_node_set_ref(nt, rc, "arguments", ra);
+    int nl = fwd_new_node_like(nt, like, "NilNode");
+    int bb[2] = { rc, nl };
+    nt_node_set_arr(nt, db, "body", bb, 2);
   }
   else if (raising) {
     /* raise NameError, "uninitialized constant #{name}::X"; nil -- the
@@ -41518,6 +41535,17 @@ static int scg_qual_lookup(const NodeTable *nt, const int *parent, const ScgQual
   return scg_qual_lookup(nt, parent, q, scg_qual_super(nt, parent, q, g), cname, honor_private, seen, def);
 }
 
+/* The qualified name of the class or module whose private `cname` the
+   lookup from group `g` ends at, or NULL. */
+static const char *scg_private_holder(const NodeTable *nt, const int *parent, const ScgQual *q, int g,
+                                      const char *cname, char *seen) {
+  if (g < 0) return NULL;
+  int dg = -1;
+  memset(seen, 0, (size_t)q->names.n);
+  if (scg_qual_lookup(nt, parent, q, g, cname, 1, seen, &dg) >= 0 || dg < 0) return NULL;
+  return q->qn[q->head[dg]];
+}
+
 /* Is group `og` among the ancestors of group `g` (g itself, a module it
    includes or prepends at any depth, a superclass)? */
 static int scg_qual_reaches(const NodeTable *nt, const int *parent, const ScgQual *q, int g, int og, char *seen) {
@@ -41615,7 +41643,7 @@ int desugar_self_const_get(Compiler *c) {
       ScgSeen mseen = {{0}, 0};
       int priv = honor && mn && scg_named_lookup(nt, mn, cname, n0, 1, &mseen) < 0;
       if (dnode >= 0) scg_add_def_body(nt, m, cname, id, priv ? 3 : 2, NULL, dname);
-      else scg_add_def_body(nt, m, cname, id, priv, NULL, mname);
+      else scg_add_def_body(nt, m, cname, id, priv ? 4 : 0, priv ? scg_private_holder(nt, parent, &q, q.grp[m], cname, seen) : NULL, mname);
       others = 1;
     }
     /* a class whose lookup ends in a module it includes (at any depth, or
@@ -41668,8 +41696,9 @@ int desugar_self_const_get(Compiler *c) {
        leaves: the lookup finds it there. One whose nearest definition is
        private raises for `self::NAME`, while const_get reads it. */
     int found = scg_ancestor_lookup(nt, owner, cname, n0, honor);
+    const char *holder = found < 0 ? scg_private_holder(nt, parent, &q, q.grp[owner], cname, seen) : NULL;
     if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
-    else scg_add_def_body(nt, owner, cname, id, 1, NULL, mname);
+    else scg_add_def_body(nt, owner, cname, id, holder ? 4 : 1, holder, mname);
     if (cpath) {
       int line = (int)nt_int(nt, id, "node_line", 0);
       int file = (int)nt_int(nt, id, "node_file", 0);

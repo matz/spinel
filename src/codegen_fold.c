@@ -2053,9 +2053,9 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
   if (trv) {
     if (recv_r.kind == RK_BOXED) {
-      buf_puts(&rb, "sp_strface_h_bytes(sp_poly_recv_s(");
+      buf_puts(&rb, "sp_poly_recv_strbuf(");
       emit_expr(c, recv, &rb);
-      buf_printf(&rb, ", \"%s\"))", name);
+      buf_printf(&rb, ", \"%s\")", name);
     }
     else emit_strbuf_handle_of(c, recv, &rb);
     emit_indent(g_pre, g_indent);

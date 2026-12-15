@@ -1,0 +1,5 @@
+[2, 1]
+[true, false]
+[[:registry], []]
+[[:split], []]
+undefined method 'partition' for an instance of Plain

@@ -7006,6 +7006,28 @@ TyKind proc_ret_of(Compiler *c, int node) {
     LocalVar *lv = scope_local(s, nt_str(nt, node, "name"));
     return lv ? (TyKind)lv->proc_ret : TY_UNKNOWN;
   }
+  /* `c ? ->{ 1 } : ->{ {} }`: either arm's proc, so the join of what the
+     two answer. Unknown, the value was left out of the join its local and
+     the parameters it reaches make, and a call of it was read at the type
+     the other procs answer. */
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    int arms[2] = { nt_ref(nt, node, "statements"), -1 };
+    int sub = nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (sub >= 0) arms[1] = nt_kind(nt, sub) == NK_ElseNode ? nt_ref(nt, sub, "statements") : sub;
+    TyKind r = TY_UNKNOWN;
+    for (int i = 0; i < 2; i++) {
+      int a = arms[i];
+      if (a >= 0 && nt_kind(nt, a) == NK_StatementsNode) {
+        int bn = 0; const int *bb = nt_arr(nt, a, "body", &bn);
+        a = bn > 0 ? bb[bn - 1] : -1;
+      }
+      if (a < 0 || infer_type(c, a) != TY_PROC) return TY_UNKNOWN;   /* (nil or another value: not only procs) */
+      TyKind ar = proc_ret_of(c, a);
+      if (ar == TY_UNKNOWN) return TY_UNKNOWN;
+      r = i == 0 ? ar : ty_unify(r, ar);
+    }
+    return r;
+  }
   if (k == NK_CallNode) {
     /* a method call that returns a proc -> the callee's recorded proc return */
     int recv = nt_ref(nt, node, "receiver");

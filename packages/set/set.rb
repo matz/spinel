@@ -531,8 +531,10 @@ class Set
   # than letting the #each/#include? call fail as NoMethodError, matching CRuby.
   def self.check_enum(x)
     # a Range reaching this poly slot answers respond_to?(:each) with false,
-    # though its members are exactly what every caller here iterates (#3619)
-    raise ArgumentError, "value must be enumerable" unless x.respond_to?(:each) || x.is_a?(Range)
+    # though its members are exactly what every caller here iterates (#3619).
+    # An Enumerable passes whether or not it has an #each, as CRuby asks for
+    # #each_entry: one with none raises NoMethodError for #each when walked.
+    raise ArgumentError, "value must be enumerable" unless x.respond_to?(:each) || x.is_a?(Range) || x.is_a?(Enumerable)
     x
   end
 

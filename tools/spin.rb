@@ -1998,8 +1998,11 @@ def cmd_pack(prj, targets, outdir)
 "        "# 33; Termux, whose clang targets an older one, has it in
 "        "# libandroid-execinfo. Asked of $(CC) $(CFLAGS), as the link below
 "        "# asks, since either may name a target other than this host's: the
-"        "# library goes in when backtrace links with it, not without.
-"        "SP_BACKTRACE_LIB := $(shell printf '\\043include <execinfo.h>\\nint main(void){void *b[1];return backtrace(b,1)<0;}\\n' > .sp_backtrace_probe.c && ! $(CC) $(CFLAGS) .sp_backtrace_probe.c -o .sp_backtrace_probe >/dev/null 2>&1 && $(CC) $(CFLAGS) .sp_backtrace_probe.c -landroid-execinfo -o .sp_backtrace_probe >/dev/null 2>&1 && echo -landroid-execinfo; rm -f .sp_backtrace_probe.c .sp_backtrace_probe)
+"        "# library goes in when backtrace links with it, not without. The probe
+"        "# works in a directory of its own that mktemp makes here, so a second
+"        "# make at the same time, or a file of the same name, is left alone;
+"        "# here and not in $TMPDIR, which a sandbox may not let it write.
+"        "SP_BACKTRACE_LIB := $(shell d=$$(mktemp -d .sp_backtrace_probe.XXXXXX) || exit; printf '\\043include <execinfo.h>\\nint main(void){void *b[1];return backtrace(b,1)<0;}\\n' > $$d/p.c && ! $(CC) $(CFLAGS) $$d/p.c -o $$d/p >/dev/null 2>&1 && $(CC) $(CFLAGS) $$d/p.c -landroid-execinfo -o $$d/p >/dev/null 2>&1 && echo -landroid-execinfo; rm -rf $$d)
 "        "LIBS += $(SP_BACKTRACE_LIB)
 "        "
 "        "RT := $(wildcard lib/*.c) $(wildcard lib/regexp/*.c)

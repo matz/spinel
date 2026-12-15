@@ -10099,7 +10099,7 @@ static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av
    Checks that `cand` contains every literal StringNode part in order, with
    a leading literal anchored at index 0 and a trailing literal at the end
    (e.g. `"#{name}="` cannot match any mutator or send-family name). */
-static int md_interp_can_be(const NodeTable *nt, int node, const char *cand) {
+int md_interp_can_be(const NodeTable *nt, int node, const char *cand) {
   int pn = 0;
   const int *parts = nt_arr(nt, node, "parts", &pn);
   size_t cl = strlen(cand), pos = 0;

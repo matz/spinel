@@ -1568,25 +1568,11 @@ static void emit_strbuf_orw_share_value(Compiler *c, const char *ref, int v, int
    receiver, which had its own partial copy and lost the write (#5428).
    `mark` (or NULL) is the ivar's assigned mark (ivar_set_mark), set after
    an `||=`'s guard: the ivar is assigned whichever way it went. */
-void emit_slot_orw_value(Compiler *c, TyKind t, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b) {
-  emit_slot_orw_value_oh(c, t, 0, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
-}
-void emit_slot_orw_value_h(Compiler *c, TyKind t, int handle, const char *ref, int v, int is_or,
-                           const char *mark, Buf *b) {
-  emit_slot_orw_value_oh(c, t, handle, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
-}
-/* The same for an Integer or Float slot that holds its nil: `niltest` is
-   the C test that it is nil (`ref.nil` for an oint slot, the nil bit's test
-   for an object field, NULL for a plain slot that is never nil); a field
-   with a bit also names its class, ivar and receiver prefix, so the store
-   keeps the bit in step (emit_ivar_value_nilbit). */
-void emit_slot_orw_value_o(Compiler *c, TyKind t, const char *ref, int v, int is_or,
-                           const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b) {
-  emit_slot_orw_value_oh(c, t, 0, ref, v, is_or, niltest, cid, iv, pfx, mark, b);
-}
-void emit_slot_orw_value_oh(Compiler *c, TyKind t, int handle, const char *ref, int v, int is_or,
-                            const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b) {
+/* niltest is the optional slot's nil flag or the field's nil bit.
+   A field also carries its class, index and prefix for the bit update. */
+void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
+                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b) {
+  TyKind t = slot.as_ty;
   if (!is_or) mark = NULL;
   /* The RHS is rendered with its setup captured: the statements a composite
      RHS spills to g_pre (a hash literal's fills, a block-taking call's loop)
@@ -1603,7 +1589,7 @@ void emit_slot_orw_value_oh(Compiler *c, TyKind t, int handle, const char *ref, 
   /* A shared-handle string slot takes the RHS as a handle (an alias by
      handle, anything else freshly wrapped), and the expression's value is
      the slot's read face with the handle published, as a plain write's is. */
-  if (t == TY_STRING && handle) {
+  if (slot.handle) {
     buf_puts(b, "({ ");
     emit_strbuf_orw_guard(c, ref, v, is_or, g_orw_store_guard, b);
     buf_printf(b, "%s%s ", mark ? " " : "", mark ? mark : "");
@@ -1891,7 +1877,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      Every other value type answers the same both ways, so this changes only
      the shapes that did not compile. The setup a composite RHS spills to
      g_pre is captured and spliced here, in the branch that assigns, so a
-     short-circuited `||=`/`&&=` runs none of it, as emit_slot_orw_value_o
+     short-circuited `||=`/`&&=` runs none of it, as emit_slot_orw_value
      does. */
   /* a nilable number on the right of a writer whose parameter can be nil
      stays in its oint form through the call and the answer: unwrapped, a
@@ -2858,7 +2844,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        the statement form */
     int tl3 = cid3 < 0 && g_ie_class_id < 0 && cws3 && !cws3->is_cmethod;
     if (tl3) cid3 = c->toplevel_class;
-    TyKind ivt3 = TY_UNKNOWN;
+    HolderRef ivh3 = { .idx = -1, .r.as_ty = TY_UNKNOWN };
     /* inside an instance_eval/exec block the slot is the receiver's, as the
        plain write above reads it: the enclosing method's class has no such
        ivar, or one of another type */
@@ -2881,9 +2867,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       snprintf(ref3, sizeof ref3, "%s%siv_%s", g_self, g_self_deref, iv_c(nm + 1));
     if (ie_class_of(c, id) >= 0) cls_slot3 = 0;
     if (tcid3 >= 0) {
-      HolderRef ivh3;
       holder_ivar(c, id, tcid3, cls_slot3, &ivh3);
-      if (ivh3.idx >= 0) ivt3 = ivh3.r.as_ty;
       /* an ivar only nil is written to has no slot, here or in a subclass
          the method can run on: it is nil, so `||=` answers the value it runs
          (the nil it writes, a frozen receiver refusing the write) and `&&=`
@@ -2892,7 +2876,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
          (register_locals now gives `@x ||= v` a slot, so this is mostly the `&&=` form) */
       /* (an instance method's only: a class body's ivar is the class's, its
          storage a civ_ static) */
-      else if (cws3 && cws3->class_id >= 0 && !cws3->is_cmethod && !tl3 && repr_as_ty(c, v) == TY_NIL &&
+      if (ivh3.idx < 0 && cws3 && cws3->class_id >= 0 && !cws3->is_cmethod && !tl3 && repr_as_ty(c, v) == TY_NIL &&
                !ivar_slot_below(c, tcid3, nm)) {
         if (!is_or) { emit_slot_nil_read(c, repr_as_ty(c, id), b); return 1; }
         Buf fz; memset(&fz, 0, sizeof fz);
@@ -2915,7 +2899,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     if (tcid3 >= 0 && strncmp(ref3, "civ_", 4) != 0) emit_frozen_obj_guard(c, tcid3, g_self ? g_self : "self", &fz);
     const char *sv_guard = g_orw_store_guard;
     g_orw_store_guard = fz.p;
-    emit_ivar_orw_value(c, id, ivt3, ref3, v, is_or, m3, b);
+    emit_ivar_orw_value(c, id, ivh3.r, ref3, v, is_or, m3, b);
     g_orw_store_guard = sv_guard;
     free(fz.p);
     return 1;
@@ -3383,13 +3367,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     const char *rn = lv->name;
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     int is_or = nt_kind(nt, id) == NK_GlobalVariableOrWriteNode;
-    if (gvar_is_oint(c, lv)) {
-      char gnt[300]; snprintf(gnt, sizeof gnt, "%s.nil", gref);
-      emit_slot_orw_value_o(c, lv->type, gref, nt_ref(nt, id, "value"), is_or, gnt, -1, -1, NULL,
-                            NULL, b);
-    }
-    else emit_slot_orw_value_h(c, lv->type, gh.r.handle, gref, nt_ref(nt, id, "value"), is_or,
-                               NULL, b);
+    char gnt[300];
+    int optional = gvar_is_oint(c, lv);
+    if (optional) snprintf(gnt, sizeof gnt, "%s.nil", gref);
+    emit_slot_orw_value(c, gh.r, gref, nt_ref(nt, id, "value"), is_or,
+                        optional ? gnt : NULL, -1, -1, NULL, NULL, b);
     return 1;
   }
   if (ty_k == NK_ClassVariableOperatorWriteNode) {
@@ -7999,7 +7981,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
          after the write, nil exactly when the bit says so (`&&=` over nil) */
       int ao = oint_kind(ivt) && iidx >= 0 && ivar_has_nilbit(c, class_id, iidx) && repr_opt_producer(c, id);
       if (ao) buf_puts(b, "(void)");
-      emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b);
+      emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b);
       if (ao) {
         char ant[300]; ivar_nilbit_test(c, class_id, iidx, apfx, ant, sizeof ant);
         buf_printf(b, "; %s ? %s : %s(%s)", ant, oint_nil(ivt), oint_of(ivt), lhs);

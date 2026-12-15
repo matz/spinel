@@ -31303,6 +31303,12 @@ static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char **
   IcCall buf[64], *calls = buf;
   char cause[200];
   if (!c->ic || c->ic->scope < 0) return;
+  /* a call of a method of the program's converts an object it hands a String parameter through #to_str */
+  if (nt_kind(nt, id) == NK_CallNode && ic_defined(c, "to_str") && ic_call_converts_to_str(c, id)) {
+    if (g_dump_implicit) snprintf(cause, sizeof cause, "CallNode: an object into a String parameter of %s, line %d",
+                                  nt_str(nt, id, "name"), (int)nt_int(nt, id, "node_line", 0));
+    cr_mark_implied(c, out, n, cap, "to_str", 0, g_dump_implicit ? cause : NULL);
+  }
   int k = ic_node_calls(c, id, buf, 64);
   if (k == 0) return;
   /* a call that runs a method of the program's runs no builtin: its callbacks are the method's own */

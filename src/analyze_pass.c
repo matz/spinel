@@ -5843,27 +5843,37 @@ static int g_yso_cap, g_yso_count, g_yso_nscopes;
 static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
-static int yields_self_only(Compiler *c, int q) {
+static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes answering 1, ascending */
+static void yields_self_index(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (!c->scopes[q].yields) return 0;
-  if (g_yso_nt != nt || g_yso_ver != nt->version || g_yso_edits != nt->edits || g_yso_count != nt->count ||
-      g_yso_nscopes != c->nscopes || g_yso_gen != comp_scope_index_gen() || g_yso_sedit != c->scope_edit_gen ||
-      g_yso_rewrites != c->nscope_rewrites) {
-    g_yso_nt = nt; g_yso_ver = nt->version; g_yso_edits = nt->edits; g_yso_count = nt->count;
-    g_yso_nscopes = c->nscopes; g_yso_gen = comp_scope_index_gen(); g_yso_sedit = c->scope_edit_gen;
-    g_yso_rewrites = c->nscope_rewrites;
-    SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
-    memset(g_yso, 0, (size_t)c->nscopes);
-    NT_FOREACH_KIND(nt, NK_YieldNode, y) {
-      Scope *ys = comp_scope_of(c, y);
-      if (!ys) continue;
-      int a = nt_ref(nt, y, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-      int yi = (int)(ys - c->scopes);
-      if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) g_yso[yi] = 2;
-      else if (!g_yso[yi]) g_yso[yi] = 1;
-    }
+  if (g_yso_nt == nt && g_yso_ver == nt->version && g_yso_edits == nt->edits && g_yso_count == nt->count &&
+      g_yso_nscopes == c->nscopes && g_yso_gen == comp_scope_index_gen() && g_yso_sedit == c->scope_edit_gen &&
+      g_yso_rewrites == c->nscope_rewrites)
+    return;
+  g_yso_nt = nt; g_yso_ver = nt->version; g_yso_edits = nt->edits; g_yso_count = nt->count;
+  g_yso_nscopes = c->nscopes; g_yso_gen = comp_scope_index_gen(); g_yso_sedit = c->scope_edit_gen;
+  g_yso_rewrites = c->nscope_rewrites;
+  SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
+  memset(g_yso, 0, (size_t)c->nscopes);
+  NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+    Scope *ys = comp_scope_of(c, y);
+    if (!ys) continue;
+    int a = nt_ref(nt, y, "arguments"), an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int yi = (int)(ys - c->scopes);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) g_yso[yi] = 2;
+    else if (!g_yso[yi]) g_yso[yi] = 1;
   }
+  g_yso_nlist = 0;
+  for (int q = 0; q < c->nscopes; q++)
+    if (g_yso[q] == 1) {
+      SP_VEC_ENSURE(g_yso_list, g_yso_lcap, g_yso_nlist + 1, 64);
+      g_yso_list[g_yso_nlist++] = q;
+    }
+}
+static int yields_self_only(Compiler *c, int q) {
+  if (!c->scopes[q].yields) return 0;
+  yields_self_index(c);
   return g_yso[q] == 1;
 }
 /* The receiver of the `tap` / `then` call whose block parameter the read
@@ -5886,7 +5896,9 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
     }
   /* a program's method that yields its self and nothing else: the block parameter is the receiver the same way */
-  for (int q = 0; q < c->nscopes && found != -2; q++) {
+  yields_self_index(c);
+  for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
+    int q = g_yso_list[qi];
     const char *dn = c->scopes[q].name;
     int dd = c->scopes[q].def_node;
     if (!dn || dd < 0 || !yields_self_only(c, q)) continue;

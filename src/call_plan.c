@@ -1716,18 +1716,19 @@ static int cplan_sclass_self_local(Compiler *c, int rv, const Scope *cs) {
    Else the name it defines: a literal one that is `name`, or a run-time one that may be (an interpolation whose literal
    parts cannot spell `name` is not); a receiver on a variable is untraced, so may be any class. */
 /* May a method that class k defines answer a call on owner? k is owner, a class below it, or a class that includes it
-   (when owner is a module) or is below one that does, or a module that such a class includes. An unknown k may. */
+   (when owner is a module) or is below one that does, or a module that such a class includes. An include counts
+   through modules that include modules (class_mixes_in). An unknown k may. */
 static int cplan_class_may_answer(Compiler *c, int k, int owner) {
   if (k < 0 || k >= c->nclasses) return 1;
   for (int cur = k, d = 0; cur >= 0 && cur < c->nclasses && d < 64; d++) {
-    if (cur == owner || class_includes_module(c, cur, owner)) return 1;
+    if (cur == owner || class_mixes_in(c, cur, owner, 0)) return 1;
     if (c->classes[cur].parent == cur) break;
     cur = c->classes[cur].parent;
   }
   /* (a module k answers for owner and for a class below it that includes k) */
   if (comp_class_is_module(c, &c->classes[k]))
     for (int x = 0; x < c->nclasses; x++) {
-      if (!class_includes_module(c, x, k)) continue;
+      if (!class_mixes_in(c, x, k, 0)) continue;
       for (int cur = x, d = 0; cur >= 0 && cur < c->nclasses && d < 64; d++) {
         if (cur == owner) return 1;
         if (c->classes[cur].parent == cur) break;

@@ -928,7 +928,9 @@ const NativeMethod *repr_native_arm_handle(Compiler *c, int v, int k) {
 static int repr_boxed_native_handle(Compiler *c, int v) {
   int recv = nt_ref(c->nt, v, "receiver");
   const char *nm = nt_str(c->nt, v, "name");
-  if (recv < 0 || !nm || !repr_recv_boxed(c, recv)) return 0;
+  /* The binding belongs to a class arm. A builtin default reached
+     beside it (MatchData#string beside StringIO#string) has its own ABI. */
+  if (view_builtin_arm_call(v) || recv < 0 || !nm || !repr_recv_boxed(c, recv)) return 0;
   const PolyPlan p = cplan_poly_arms(c, v);
   int nk = 0, any = 0;
   const int *ks = poly_recv_classes(c, v, &nk);

@@ -1,0 +1,20 @@
+(3/4)
+(7/1)
+(7/2)
+(5/4)
+(7/3)
+[TypeError, "can't convert Bare into Rational"]
+(5/6)
+[TypeError, "can't convert Array into Rational"]
+[TypeError, "can't convert Hash into Rational"]
+[TypeError, "can't convert Symbol into Rational"]
+(4/1)
+(5/2)
+(9/4)
+[TypeError, "can't convert nil into Rational"]
+(3/8)
+(4/1)
+(42/5)
+[TypeError, "not an integer"]
+[TypeError, "not an integer"]
+(7/4)

@@ -7056,6 +7056,15 @@ static int rat_operand_no_number(Compiler *c, int node) {
   return repr_of(c, node).kind != RK_BOXED && !repr_of(c, node).big &&
          an_rational_operand_no_number(c, repr_as_ty(c, node));
 }
+/* Whether Kernel#Rational's boxed reader (sp_poly_kernel_rational_v) raises
+   CRuby's TypeError for a value with no conversion: where the program gives
+   no #to_r or #to_int, and where none it gives reaches a builtin's value
+   (an_rational_operand_conv_free of one). A plain class's reaches its own
+   objects alone, which the reader converts through it. Otherwise
+   `Rational([1], 2)` beside such a class read as (0/1). */
+static int rat_boxed_strict(Compiler *c) {
+  return !an_rational_conv_maybe(c) || an_rational_operand_conv_free(c, TY_BOOL);
+}
 
 /* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
 int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
@@ -7280,7 +7289,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, %d)%s; })",
-                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, !an_rational_conv_maybe(c), boxed ? "" : ")");
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, rat_boxed_strict(c), boxed ? "" : ")");
       return 1;
     }
     /* A boxed argument, which may hold a Bignum or a big Rational, answers
@@ -7298,7 +7307,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         }
         else emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, ", %d, %d)", argc, !an_rational_conv_maybe(c));
+      buf_printf(b, ", %d, %d)", argc, rat_boxed_strict(c));
       return 1;
     }
     /* Two operands, one of which is boxed or is no number Rational takes:

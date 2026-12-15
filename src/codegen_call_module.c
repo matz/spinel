@@ -845,6 +845,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       TyKind res = rr.as_ty;
       int rv = ++g_tmp, tf = ++g_tmp;
       int scalar = is_scalar_ret(res) && !ty_is_nil_void_or_unknown(res);
+      /* (the block's tail can be nil: the result is its oint, as Mutex#synchronize's) */
+      int fo_ro = scalar && oint_kind(res) && repr_opt_producer(c, id);
       buf_puts(b, "({ ");
       buf_printf(b, "sp_File *_t%d = ", tf);
       emit_file_open_enc(c, &fo, b);
@@ -898,10 +900,12 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           Buf fpre = {0}, fval = {0};
           CgPre sv_fp = cg_pre_enter(&fpre, 0);
           if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bb[bn-1], &fval);
+          else if (fo_ro) emit_oint_expr(c, bb[bn-1], res, &fval);
           else emit_expr(c, bb[bn-1], &fval);
           cg_pre_leave(sv_fp);
           buf_drain_to(&fpre, b);
-          if (!wrap) emit_ctype(c, res, b);
+          if (fo_ro && !wrap) emit_res_ctype(c, res, 1, b);
+          else if (!wrap) emit_ctype(c, res, b);
           buf_printf(b, " _t%d = ", rv);
           buf_puts(b, fval.p ? fval.p : "0");
           buf_puts(b, "; ");
@@ -909,7 +913,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         else {
           emit_stmt(c, bb[bn-1], b, 0);
-          if (scalar && !wrap) {
+          if (fo_ro && !wrap) { emit_res_ctype(c, res, 1, b); buf_printf(b, " _t%d = %s; ", rv, oint_nil(res)); }
+          else if (scalar && !wrap) {
             emit_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
             if (rr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
             else buf_puts(b, default_value_from_compiler(c, res));

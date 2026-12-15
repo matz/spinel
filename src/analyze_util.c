@@ -892,6 +892,23 @@ int const_recv_core_class(Compiler *c, int recv) {
   return -1;
 }
 
+/* The literal block whose value `File.open(path) { |f| ... }` answers, or -1:
+   core File's open (desugar_open_block_ensure marks its block when the
+   program defines no open or close of File's), with no `next` or `break` in
+   the block, which hand out another value (the answer then stays boxed, as
+   Mutex#synchronize's does). */
+int file_open_answer_block(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || call >= nt->count || nt_kind(nt, call) != NK_CallNode) return -1;
+  const char *nm = nt_str(nt, call, "name");
+  int blk = nt_ref(nt, call, "block");
+  if (!nm || !sp_streq(nm, "open") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+      !nt_int(nt, blk, "file_ensure", 0) || const_recv_core_class(c, nt_ref(nt, call, "receiver")) != CORE_FILE ||
+      nt_subtree_has_kind(nt, blk, NK_NextNode) || nt_subtree_has_kind(nt, blk, NK_BreakNode))
+    return -1;
+  return blk;
+}
+
 /* The builtin class/module/exception name a constant-reference node resolves
    to (directly or through a constant alias like `S = String`, `F = File`,
    `X = ArgumentError`, `E = Errno::ENOENT`), or NULL when it names a

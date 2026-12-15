@@ -6728,6 +6728,19 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       Scope *bs = bp0 ? comp_scope_of(c, blk) : NULL;
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
       if (blv && !an_pure_reads) lv_set_type(blv, TY_IO);
+      /* File.open's block form answers the block's value (file_open_answer_block):
+         its last statement's type, as Mutex#synchronize's. File.new ignores a
+         block and answers the file; a block with a `next` or `break`, or an empty
+         one (which the predicate does not take), keeps the boxed answer. */
+      if (file_open_answer_block(c, id) == blk) {
+        int fbd = nt_ref(nt, blk, "body"), fbn = 0;
+        const int *fbb = fbd >= 0 ? nt_arr(nt, fbd, "body", &fbn) : NULL;
+        if (fbn == 0) { *out = TY_POLY; return 1; }
+        /* (an answer not settled yet stays unknown while the fixpoint is
+           optimistic; one that never settles takes the boxed answer) */
+        TyKind fv = infer_type(c, fbb[fbn - 1]);
+        if (!ty_is_unknown_or_void(fv) || (g_infer_optimistic && fv != TY_VOID)) { *out = fv; return 1; }
+      }
       *out = TY_POLY; return 1;
     }
     if (rk == NK_ConstantReadNode && key_name(c, recv) &&
@@ -13640,7 +13653,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            emitted the String into an sp_int. Poly boxes each site's. */
         const char *wn = nt_str(nt, w, "name");
         if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
-        if (wn && sp_streq(wn, "synchronize") && nt_ref(nt, w, "receiver") >= 0)
+        if (wn && ((sp_streq(wn, "synchronize") && nt_ref(nt, w, "receiver") >= 0) || file_open_answer_block(c, w) >= 0))
           { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
         break;
       }
@@ -15572,6 +15585,12 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
       int sbd = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode ? nt_ref(nt, sblk, "body") : -1, sbn = 0;
       const int *sbb = sbd >= 0 ? nt_arr(nt, sbd, "body", &sbn) : NULL;
       if (sbn > 0 && ty_degraded(comp_ntype_settled(c, sbb[sbn - 1]))) return sbb[sbn - 1];
+    }
+    /* so does File.open's (file_open_answer_block) */
+    if (file_open_answer_block(c, id) >= 0) {
+      int fbd = nt_ref(nt, nt_ref(nt, id, "block"), "body"), fbn = 0;
+      const int *fbb = fbd >= 0 ? nt_arr(nt, fbd, "body", &fbn) : NULL;
+      if (fbn > 0 && ty_degraded(comp_ntype_settled(c, fbb[fbn - 1]))) return fbb[fbn - 1];
     }
     if (name && (recv < 0 || !ty_degraded(comp_ntype_settled(c, recv)))) {
       int cid = -1, want_cm = 0;

@@ -176,7 +176,7 @@ CYBERTRAIN_DIR  := build/cybertrain
 CYBERTRAIN_REPO := https://github.com/saeki-mototsune/CyberTrain.git
 CYBERTRAIN_REV  := caaa64664cad11dfc388ce71ab65ccb2f5b17b86
 CYBERTRAIN_GEN  := -I $(CYBERTRAIN_DIR) $(CYBERTRAIN_DIR)/examples/blog/bin/gen.rb
-COMPILE_CPU_LIMIT ?= 60
+COMPILE_CPU_LIMIT ?= 30
 COMPILE_HELD_CODE_N ?= 400
 # (1312.2M units at 2026-12-15, and about half as many again)
 CYBERTRAIN_WORK_LIMIT ?= 2000000000

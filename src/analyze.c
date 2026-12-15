@@ -20818,13 +20818,21 @@ static int oa_value_dropped(Compiler *c, int id) {
    the method names whose value something can read. A call of a name reads
    the value, except a call that walk_disc marks, or a call at the end of a
    method. A call at the end of a method reads the value only when that
-   method's own value is read. Calls are known only by name, so a call of a
+   method's own value is read, and so does one whose value is the method's
+   answer from further in (ur_value_goes: a branch of a trailing `if`,
+   `unless` or `case`, a `return`'s value): `dump!(s) unless off` is
+   read only where its method is. Calls are known only by name, so a call of a
    name on any receiver counts. A Symbol, a String given to `send`, a
    `super`, and the getter of `x.m ||= v` also read the value of their
    name. A computed name given to `send` or `method` can read any value.
    A method entered with no call node (oa_entered_unseen) is read too. The
    last statement of each method whose value nothing reads goes into
    walk_disc. */
+static int ur_value_goes_ex(Compiler *c, const int *par, int n, int ask_block);
+static int oa_at_def_cmp(const void *a, const void *b) {
+  int x = ((const OaNamed *)a)->s, y = ((const OaNamed *)b)->s;
+  return (x > y) - (x < y);
+}
 static int oa_walk_disc_all_read(Compiler *c, int nc) {
   const NodeTable *nt = c->nt;
   static const char *const dyn_calls[] = {
@@ -20937,6 +20945,15 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
     if (bn > 0 && bl[bn - 1] >= 0 && bl[bn - 1] < nc) { tail[s] = bl[bn - 1]; is_tail[tail[s]] = 1; }
   }
   ANameHash read; memset(&read, 0, sizeof read);
+  /* the calls (and supers) whose value is their method's answer without
+     being its last statement: (def node, name), read when a method of that
+     def is (OA_READ_METHOD) */
+  OaNamed *at_def = NULL; int nat = 0, cat = 0;
+  #define OA_READ_OR_DEFER(nm, node) do { \
+      const char *_nm = (nm); int _g = par && !nt_safe_nav(nt, (node)) ? ur_value_goes_ex(c, par, (node), 0) : -2; \
+      if (_g >= 0 && nt_kind(nt, _g) == NK_DefNode) { \
+        SP_VEC_ENSURE(at_def, cat, nat + 1, 16); at_def[nat++] = (OaNamed){ _nm, _g }; \
+      } else if (!anh_has(&read, _nm)) anh_add(&read, _nm); } while (0)
   /* (a Symbol that names an attribute an attr_reader / attr_writer /
      attr_accessor declares defines the reader, it reads nothing: counted
      as a read of the name, `attr_reader :amount` kept a class method
@@ -20959,7 +20976,7 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
         if (!(flags[id] & OA_WD_YES) && !is_tail[id] && !oa_value_dropped(c, id)) {
           Scope *ssc = comp_scope_of(c, id);
           const char *mn = ssc ? ssc->name : NULL;
-          if (mn && !anh_has(&read, mn)) anh_add(&read, mn);
+          if (mn) OA_READ_OR_DEFER(mn, id);
         }
       } }
   { const NodeKind cwk[3] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallOperatorWriteNode };
@@ -20982,8 +20999,11 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
       }
     }
     if (!(flags[id] & OA_WD_YES) && !is_tail[id] && !oa_value_dropped(c, id) && cn && !anh_has(&read, cn))
-      anh_add(&read, cn);
+      OA_READ_OR_DEFER(cn, id);
   }
+  #undef OA_READ_OR_DEFER
+  /* (sorted by def node, as OaNamed.s holds it) */
+  if (nat > 1) qsort(at_def, (size_t)nat, sizeof *at_def, oa_at_def_cmp);
   /* a method answers to its own name, and to the name of its def: a copy
      (an include's shadow, a proc-form clone) has a name no call spells */
   OaNamed *named = (OaNamed *)sp_xmalloc(sizeof(OaNamed) * (size_t)ns * 2);
@@ -20999,11 +21019,21 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
      a method read through a name adds its tail call's name at the end, and
      a tail `super` the method's own name (the super method answers to it) */
   char *m_read = (char *)calloc((size_t)ns, 1);
-  #define OA_READ_METHOD(s) do { int _s = (s); if (!m_read[_s]) { m_read[_s] = 1; int _t = tail[_s]; \
+  #define OA_READ_METHOD(sx) do { int _s = (sx); if (!m_read[_s]) { m_read[_s] = 1; int _t = tail[_s]; \
       NodeKind _tk = nt_kind(nt, _t); \
       const char *_cn = (flags[_t] & OA_WD_YES) ? NULL : _tk == NK_CallNode ? nt_str(nt, _t, "name") : \
                         nt_is_super_kind(_tk) ? c->scopes[_s].name : NULL; \
-      if (_cn && !anh_has(&read, _cn)) anh_add(&read, _cn); } } while (0)
+      if (_cn && !anh_has(&read, _cn)) anh_add(&read, _cn); \
+      int _d = c->scopes[_s].def_node, _lo = 0, _hi = nat; \
+      while (_lo < _hi) { int _m = (_lo + _hi) / 2; if (at_def[_m].s < _d) _lo = _m + 1; else _hi = _m; } \
+      for (int _j = _lo; _j < nat && at_def[_j].s == _d; _j++) \
+        if (!anh_has(&read, at_def[_j].nm)) anh_add(&read, at_def[_j].nm); } } while (0)
+  { char *owned = (char *)sp_xcalloc((size_t)nt->count + 1, 1);
+    for (int k = 0; k < c->nscopes; k++)
+      if (tail[k] >= 0 && c->scopes[k].def_node >= 0 && c->scopes[k].def_node < nt->count) owned[c->scopes[k].def_node] = 1;
+    for (int i = 0; i < nat; i++)
+      if (!owned[at_def[i].s] && !anh_has(&read, at_def[i].nm)) anh_add(&read, at_def[i].nm);
+    free(owned); }
   for (int s = 0; s < c->nscopes; s++)
     if (tail[s] >= 0 && oa_entered_unseen(&c->scopes[s])) OA_READ_METHOD(s);
   for (int i = 0; i < read.n; i++) {
@@ -21018,7 +21048,7 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
   for (int s = 0; s < c->nscopes; s++)
     if (tail[s] >= 0 && !tail_read[tail[s]]) flags[tail[s]] |= OA_WD_YES;
   anh_free(&read);
-  free(named); free(m_read); free(tail_read); free(is_tail); free(tail);
+  free(named); free(m_read); free(tail_read); free(is_tail); free(tail); free(at_def);
 }
 
 /* Where node n's value goes, for an_unread_returns: UR_DROP where it is
@@ -21033,7 +21063,7 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
    rescue's count as read (an_value_dropped says what Ruby discards, not
    what the C does). */
 enum { UR_READ = -2, UR_DROP = -1 };
-static int ur_value_goes(Compiler *c, const int *par, int n) {
+static int ur_value_goes_ex(Compiler *c, const int *par, int n, int ask_block) {
   const NodeTable *nt = c->nt;
   int jump = 0;   /* (climbing from a `return`: its value is the def's wherever it stands) */
   { int a = par[n], r = a >= 0 ? par[a] : -1, na = 0;
@@ -21041,6 +21071,9 @@ static int ur_value_goes(Compiler *c, const int *par, int n) {
         nt_arr(nt, a, "arguments", &na) && na == 1)
       n = r, jump = 1; }
   for (int p = par[n]; p >= 0; n = p, p = par[n]) {
+    /* (a node two parents hold: par names one of them, and the other may
+       read it; the fixpoint's pass trusts no climb through one) */
+    if (!ask_block && nt->par_nref && n < nt->par_cap && nt->par_nref[n] > 1) return UR_READ;
     switch (nt_kind(nt, p)) {
       case NK_StatementsNode: {
         int nb = 0; const int *b = nt_arr(nt, p, "body", &nb);
@@ -21070,7 +21103,7 @@ static int ur_value_goes(Compiler *c, const int *par, int n) {
         int bc = par[p];
         if (jump || nt_ref(nt, p, "body") != n || bc < 0 || nt_kind(nt, bc) != NK_CallNode || nt_ref(nt, bc, "block") != p)
           return UR_READ;
-        return an_block_value_dropped(c, bc) ? UR_DROP : UR_READ;
+        return ask_block && an_block_value_dropped(c, bc) ? UR_DROP : UR_READ;
       }
       case NK_ProgramNode: return jump ? UR_READ : UR_DROP;
       default: return UR_READ;
@@ -21078,6 +21111,12 @@ static int ur_value_goes(Compiler *c, const int *par, int n) {
   }
   return UR_READ;
 }
+/* (ask_block 0: a block's answers are taken as read, without asking the
+   types an_block_value_dropped does, and so is a value climbing through a
+   node two parents hold: for a pass inside the fixpoint (oa_walk_disc),
+   where a type asked early is kept, and which wants only whether the value
+   is its def's) */
+static int ur_value_goes(Compiler *c, const int *par, int n) { return ur_value_goes_ex(c, par, n, 1); }
 /* The name of the method a `super` at node sup reads: its def's, NULL
    where a block that may run under another self or as another method
    (is_block_self_call: define_method, a class_eval, an instance_eval, a

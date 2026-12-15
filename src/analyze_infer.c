@@ -8,6 +8,8 @@
 #include "holder.h"
 #include "builtin_names.h"
 #include "implicit_calls.h"
+#include "sp_strtab.h"
+static int any_method_named(Compiler *c, const char *name);
 #include <prism/pack.h>
 #include <stdint.h>
 #include <limits.h>
@@ -15150,6 +15152,15 @@ TyKind infer_uncached(Compiler *c, int id) {
         if ((nt_is_hash_kind(vnode_k) ||
                          vnode_k == NK_ArrayNode))
           vt_elem = TY_POLY;
+        /* So is a call of a name no class of the program or builtin defines
+           (`{ K => arg.to_gid_uri }` under `arg.respond_to?(:to_gid_uri)`):
+           it raises NoMethodError where it runs, and no value of its comes
+           to settle the type. Through a local or in an Array literal it
+           already compiled; here the whole literal went UNKNOWN (#15455). */
+        else if (vnode_k == NK_CallNode) {
+          const char *vm = nt_str(nt, vnode, "name");
+          if (vm && !any_method_named(c, vm)) vt_elem = TY_POLY;
+        }
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
       /* a value stored as the shared handle settles the
@@ -15838,6 +15849,25 @@ int infer_memo_usable(void) {
 /* The generation of the top-level inference tree now open (the memo above), 0 outside one or in a transient mode:
    within one tree the tables do not move, so a lookup may keep its answers for the tree (cplan_bare_lookup) */
 unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable() ? g_imemo_gen : 0; }
+
+/* Does any method of the program (an instance or a class method) or of a
+   builtin class or module answer this name? (The names, made once for the
+   scopes as they are, as program_defines_method_named's.) */
+static int any_method_named(Compiler *c, const char *name) {
+  static SpStrIntMap names;
+  static const Compiler *kc;
+  static int kn = -1;
+  static unsigned kidx, kedit;
+  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name))
+    return 1;
+  if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
+    sp_strint_free_refs(&names);
+    for (int si = 1; si < c->nscopes; si++)
+      if (c->scopes[si].name) sp_strint_put_ref(&names, c->scopes[si].name, 1, 1024);
+    kc = c; kn = c->nscopes; kidx = comp_scope_index_gen(); kedit = c->scope_edit_gen;
+  }
+  return sp_strint_get(&names, name, 0);
+}
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;

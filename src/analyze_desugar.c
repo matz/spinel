@@ -19741,14 +19741,15 @@ static int fwd_own_block_to_inplace_iter(Compiler *c, int id, int anon, int ex, 
    literal block does, where no emitter takes it in its `&` form. A run, a
    tuple and an accumulator are left untyped, as a literal block's
    parameter is typed from them. The method's own block (anon: the forward
-   becomes a yield) is not forwarded to chunk_while or slice_when, whose
-   Enumerator runs it when forced, after the method has returned. */
-/* Call id is a chunk_while or slice_when whose Enumerator is the call's
+   becomes a yield) is not forwarded to a run grouping (chunk_while,
+   slice_when, chunk, ...), whose Enumerator runs it when forced, after the
+   method has returned. */
+/* Call id is a run grouping whose Enumerator is the call's
    value (no to_a takes it at once): the Enumerator runs its block when
    forced, after the method has returned. */
 static int fwd_lazy_run_call(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
-  return name && (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when")) && !an_chunk_family_to_a(c, id);
+  return name && is_run_grouping(name) && !an_chunk_family_to_a(c, id);
 }
 
 static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name, int anon, TyKind *pty) {

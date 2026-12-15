@@ -6224,6 +6224,7 @@ typedef struct {
   sp_PolyArray *group;
   sp_int index;
   sp_RunKind kind;
+  sp_sym separator, alone;     /* chunk's :_separator and :_alone */
   sp_bool has_pending, done;
 } sp_AdjacentRun;
 
@@ -6246,6 +6247,8 @@ static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
   run->source = source->source;
   run->predicate = source->predicate;
   run->kind = source->kind;
+  run->separator = source->separator;
+  run->alone = source->alone;
   return &run->direct;
 }
 
@@ -6279,8 +6282,8 @@ static sp_bool sp_chunk_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *o
   SP_GC_ROOT_RBVAL(item);
   sp_RbVal key = sp_penum_call1(run->predicate, item);
   SP_GC_ROOT_RBVAL(key);
-  sp_bool dropped = key.tag == SP_TAG_NIL || (key.tag == SP_TAG_SYM && key.v.i == sp_sym_intern("_separator"));
-  sp_bool alone = key.tag == SP_TAG_SYM && key.v.i == sp_sym_intern("_alone");
+  sp_bool dropped = key.tag == SP_TAG_NIL || (key.tag == SP_TAG_SYM && key.v.i == run->separator);
+  sp_bool alone = key.tag == SP_TAG_SYM && key.v.i == run->alone;
   sp_bool closes = run->group && (dropped || alone || !sp_poly_rb_equal(run->previous, key));
   if (closes) *out = sp_adjacent_run_close(run);
   if (dropped) return closes;
@@ -6460,12 +6463,13 @@ sp_Enumerator *sp_enum_ewo_live(sp_RbVal src, sp_RbVal memo) {
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth) {
   SP_GC_ROOT_RBVAL(source); SP_GC_ROOT(predicate);
   static const char *const kinds[] = {"chunk_while", "slice_when", "slice_before", "slice_after", "chunk"};
-  sp_RunKind kind = SP_RUN_CHUNK_WHILE;
-  while (strcmp(kinds[kind], meth) != 0) kind++;
+  sp_RunKind kind = SP_RUN_CHUNK;
+  while (kind > SP_RUN_CHUNK_WHILE && strcmp(kinds[kind], meth) != 0) kind--;
   sp_poly_iter_check(source, meth);
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
   *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
-                           .source = source, .predicate = predicate, .kind = kind};
+                           .source = source, .predicate = predicate, .kind = kind,
+                           .separator = sp_sym_intern("_separator"), .alone = sp_sym_intern("_alone")};
   sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
   e->has_src = TRUE;
   return sp_enum_as_gen(e);

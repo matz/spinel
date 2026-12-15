@@ -49,4 +49,4 @@ cut = 2
 runs = [1, 2, 3].chunk { |x| x >= cut }
 cut = 3
 p runs.to_a
-p [1, 0, 2, 0, 3].chunk { |x| x == 0 ? :_alone : true }.each { |k, r| p [k, r] }
+p [1, nil, 0, 2, 3, 0, 4].chunk { |x| x.nil? ? nil : x == 0 ? :_alone : x == 3 ? :_separator : true }.each { |k, r| p [k, r] }

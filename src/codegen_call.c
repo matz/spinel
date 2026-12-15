@@ -6100,7 +6100,7 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
     ClassInfo *ci = &c->classes[cid];
     for (int r = 0; r < ci->nreaders && !why; r++)
       if (ci->readers[r] && sp_streq(ci->readers[r], "to_c")) why = "is an attribute reader";
-    if (!why && comp_method_in_chain(c, cid, "method_missing", NULL) >= 0)
+    if (!why && cplan_implied_target(c, ic_operand_host(c, node), node, cid, "method_missing", 0, NULL) >= 0)
       why = "would be answered by method_missing";
   }
   if (why) {

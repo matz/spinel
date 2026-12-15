@@ -27875,6 +27875,13 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           mi = rp.mi;
       }
       if (ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
+      /* ...and a yielding method an Object reopen gives the class, which
+         the plan binds the call to and the class chain leaves out: its
+         yields bind the block as they do on any receiver */
+      if (mi < 0 && ty_is_object(rt0)) {
+        const CallPlan rp = cplan_user_fresh(c, id);
+        if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
+      }
       /* A receiver typed a class whose chain lacks the name, below which a
          class defines it: the call switches on the class and runs that
          method's proc-form clone (pf_wanted), so the block takes what it

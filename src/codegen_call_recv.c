@@ -17419,6 +17419,11 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     if (!has_user_cnt && cblk < 0) {
       int lo = repr_opt_producer(c, id);
+      /* boxed: an endless Range counts Infinity */
+      if (repr_of(c, id).kind == RK_BOXED && !lo) {
+        buf_puts(b, "sp_poly_count_v("); emit_boxed(c, recv, b); buf_puts(b, ")");
+        *out = 1; return 1;
+      }
       if (box_cls_fb) buf_puts(b, "sp_box_int(");
       buf_puts(b, lo ? "sp_oint_of(sp_poly_count(" : "sp_poly_count("); emit_expr(c, recv, b);
       buf_puts(b, lo ? "))" : ")");
@@ -17437,7 +17442,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                     " : (sp_poly_length(_ep) == 0); })");
         if (box_cls_fb) buf_puts(b, ")");
       } else if (arm->flag == 1) {
-        if (repr_of(c, id).kind == RK_BOXED) { buf_puts(b, "sp_box_oint(sp_poly_size("); emit_boxed(c, recv, b); buf_puts(b, "))"); }
+        if (repr_of(c, id).kind == RK_BOXED) { buf_puts(b, "sp_poly_size_v("); emit_boxed(c, recv, b); buf_puts(b, ")"); }
         else { oint_open(c, id, TY_INT, b); buf_puts(b, "sp_poly_size("); emit_boxed(c, recv, b); buf_puts(b, ")"); oint_close(c, id, b); }
       } else {
         int bx = repr_of(c, id).kind == RK_BOXED;

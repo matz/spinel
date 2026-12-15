@@ -17438,6 +17438,16 @@ sp_RbVal sp_poly_arr_last_n_big(sp_RbVal v, sp_Bigint *n) {
   return sp_poly_arr_last_n(v, sp_bigint_arg_int_chk(n));
 }
 
+sp_RbVal sp_poly_size_v(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return sp_range_count_v(*(sp_Range *)v.v.p, 1);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_Enumerator_size_p(v.v.p);
+  sp_bool none = FALSE; sp_int n = sp_poly_size_n(v, &none);
+  return none ? sp_box_nil() : sp_box_int(n);
+}
+sp_RbVal sp_poly_count_v(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return sp_range_count_v(*(sp_Range *)v.v.p, 0);
+  return sp_box_int(sp_poly_count(v));
+}
 sp_int sp_poly_count(sp_RbVal v) {
   if (sp_poly_io_lines_p(v)) return sp_io_lines_count((sp_File *)v.v.p, 0, sp_box_nil());
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_count(v);

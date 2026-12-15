@@ -5241,6 +5241,12 @@ static sp_int sp_poly_range_count_ck(sp_Range r, const char *m) {
    none (an Enumerator without one, a String Range) */
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none);
 static sp_oint sp_poly_size(sp_RbVal v) { sp_bool none = FALSE; sp_int n = sp_poly_size_n(v, &none); return none ? sp_oint_nil() : sp_oint_of(n); }
+/* ...boxed, where it may be Infinity: an endless Integer Range's, or an
+   Enumerator's own size (nil, an Integer, Infinity or a Bignum) */
+sp_RbVal sp_poly_size_v(sp_RbVal v);
+/* #count boxed the same way: a beginless or endless Integer Range counts
+   Infinity */
+sp_RbVal sp_poly_count_v(sp_RbVal v);
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none);
 sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict);
 /* Hash#< (rel 0), #<= (1), #> (2), #>= (3) on a boxed Hash: the subset and

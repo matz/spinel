@@ -93,9 +93,9 @@ int builtin_module_at(int i, const char **name, int *id) {
 int is_builtin_exception_name(const char *n) {
   const BuiltinClass *r = builtin_row(n);
   if (r && (r->flags & BC_EXCEPTION)) return 1;
-  /* the Errno:: family is open -- the runtime picks a name from errno -- so
-     any qualified Errno name is an exception class (#2922 follow-up) */
-  return n && strncmp(n, "Errno::", 7) == 0;
+  /* the Errno:: family: the runtime picks a name from errno, out of CRuby's
+     Errno names (lib/sp_errno_names.h), each an exception class */
+  return n && strncmp(n, "Errno::", 7) == 0 && errno_const_listed(n + 7);
 }
 /* The pairs (class or module name, constant name) the program writes a
    constant under, for the tree as it is (program_writes_const_in): one
@@ -4056,6 +4056,27 @@ int const_written_through_value(Compiler *c, const char *nm) {
 int const_path_value_const(Compiler *c, int k, const char *nm, const int *cands, int ncands) {
   if (k < 0 || k >= c->nclasses || !nm) return -1;
   return cpv_walk(c, k, nm, cands, ncands, 0);
+}
+/* What `m::NM` reads when m holds K, the first holder of NM in K's chain:
+   a value constant (its index in c->consts) or a class nested there under
+   NM (its class index, *cls set); -1 for none */
+int const_path_value_or_class(Compiler *c, int k, const char *nm, const int *cands, int ncands, int *cls) {
+  *cls = 0;
+  if (k < 0 || k >= c->nclasses || !nm) return -1;
+  int v = cpv_own(c, k, nm, cands, ncands);
+  if (v >= 0) return v;
+  int x = class_nested_leaf(c, k, nm);
+  if (x >= 0) { *cls = 1; return x; }
+  enum { CAP = 1024 };
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
+  int n = cpv_order(c, k, L, CAP, 0, 0), r = -1;
+  for (int i = 0; i < n && r < 0; i++) {
+    if (L[i].kind == CPV_HEAD || L[i].m == k) continue;
+    r = cpv_own(c, L[i].m, nm, cands, ncands);
+    if (r < 0 && (r = class_nested_leaf(c, L[i].m, nm)) >= 0) *cls = 1;
+  }
+  free(L);
+  return r;
 }
 /* The class or module `m::NM` names when m holds K: one nested under NM in
    K's chain, walked as const_path_value_const walks it (-1 for none) */
@@ -8807,11 +8828,17 @@ int comp_value_dropped(Compiler *c, int n) {
 
 int strh_call_op(Compiler *c, int call, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (rt != TY_STR_ARRAY || call < 0 || nt_kind(nt, call) != NK_CallNode) return STRH_NONE;
+  int hash = rt == TY_STR_STR_HASH || rt == TY_INT_STR_HASH;
+  if ((!hash && rt != TY_STR_ARRAY) || call < 0 || nt_kind(nt, call) != NK_CallNode) return STRH_NONE;
   const char *nm = nt_str(nt, call, "name");
-  int ca = nt_ref(nt, call, "arguments"), argc = 0, blk = nt_ref(nt, call, "block");
-  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &argc) : NULL;
-  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return STRH_NONE;
+  int argc, blk = nt_ref(nt, call, "block");
+  const int *av = nt_call_args(nt, call, &argc);
+  if (!nm || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return STRH_NONE;
+  if (hash) {
+    if (argc != 1 || blk >= 0 || cplan_builtin_overridden(c, "Hash", nm)) return STRH_NONE;
+    if (sp_streq(nm, "delete")) return STRH_DELETE;
+    return is_aref_name(nm) || is_fetch_name(nm) ? STRH_ELEM : STRH_NONE;
+  }
   int op = strh_op(nm, argc, blk < 0 ? 0 : nt_kind(nt, blk) == NK_BlockNode ? 1 : 2);
   if (op == STRH_NONE || cplan_builtin_overridden(c, "Array", nm)) return STRH_NONE;
   if (argc == 1) {
@@ -11076,4 +11103,44 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
     }
   }
   return 0;
+}
+/* Does the runtime give class or module k, or one above it, an exception
+   class nm that no source of the program writes (JSON::ParserError, which
+   `include JSON` lets a module reach under its own name)? `seen` holds, per
+   class, one more than the least depth the search entered it at (0: not
+   yet): a class met again no nearer is not searched again, since modules
+   that each include several of the ones before them are reached by a
+   number of routes that grows with every link. */
+static int class_reaches_runtime_exc_from(Compiler *c, int k, const char *nm, int depth, int *seen, char *out, size_t on) {
+  if (k < 0 || k >= c->nclasses || depth > 32) return 0;
+  if (seen[k] && seen[k] <= depth + 1) return 0;
+  seen[k] = depth + 1;
+  const ClassInfo *ki = &c->classes[k];
+  const char *rn = class_ruby_name(c, k);
+  char qn[256];
+  if (rn && snprintf(qn, sizeof qn, "%s::%s", rn, nm) < (int)sizeof qn && is_builtin_exception_name(qn)) {
+    if (out) snprintf(out, on, "%s", qn);
+    return 1;
+  }
+  if (class_reaches_runtime_exc_from(c, ki->parent, nm, depth + 1, seen, out, on)) return 1;
+  /* (a builtin module included by its name, Errno or Math) */
+  for (int i = 0; i < ki->nincluded_mod_names; i++)
+    if (ki->included_mod_names[i] && snprintf(qn, sizeof qn, "%s::%s", ki->included_mod_names[i], nm) < (int)sizeof qn &&
+        is_builtin_exception_name(qn)) {
+      if (out) snprintf(out, on, "%s", qn);
+      return 1;
+    }
+  for (int i = 0; i < ki->nincluded_mods; i++)
+    if (class_reaches_runtime_exc_from(c, ki->included_mods[i], nm, depth + 1, seen, out, on)) return 1;
+  for (int i = 0; i < ki->nprepended_mods; i++)
+    if (class_reaches_runtime_exc_from(c, ki->prepended_mods[i], nm, depth + 1, seen, out, on)) return 1;
+  return 0;
+}
+/* ... and the name the runtime raises it under in out (when not NULL) */
+int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on) {
+  int *seen = calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof *seen);
+  if (!seen) return 1;   /* unknown: keep the match by name */
+  int r = class_reaches_runtime_exc_from(c, k, nm, 0, seen, out, on);
+  free(seen);
+  return r;
 }

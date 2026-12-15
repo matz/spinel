@@ -30,6 +30,7 @@ module StringIOPackage
   native_new [:string, :string], "sp_StringIO_new_sm"
   native_new [:string, :int],    "sp_StringIO_new_si"   # IO::* flags
   native_new [:string, :any],    "sp_StringIO_new_sa"   # either, or nil, at run time
+  native_new [:string, :any, :any], "sp_StringIO_new_saa" # a mode and the keyword options
 
   native_method :string,   [], :string,  "sp_StringIO_string"
   native_method :string=,  [:string], :string, "sp_StringIO_set_string"

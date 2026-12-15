@@ -1295,15 +1295,12 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     }
     else buf_printf(g_pre, "_t%d, ", tk);
     if (hold_v) {   /* the block's String, held as the handle the Hash stores */
-      if (ty_is_untyped(bret)) buf_printf(g_pre, "sp_strface_h_bytes(sp_poly_to_s(%s))", vb.p ? vb.p : "sp_box_nil()");
+      if (ty_is_untyped(bret)) buf_printf(g_pre, "sp_poly_hval_e(%s)", vb.p ? vb.p : "sp_box_nil()");
       else buf_puts(g_pre, vb.p ? vb.p : "(sp_String *)NULL");
     }
     else if (dvt == TY_POLY && bret != TY_POLY) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, bret, vb.p ? vb.p : "", &bx);
       buf_puts(g_pre, bx.p ? bx.p : ""); free(bx.p);
-    }
-    else if (dvt == TY_STRING && (ty_is_untyped(bret))) {
-      buf_printf(g_pre, "sp_poly_to_s(%s)", vb.p ? vb.p : "sp_box_nil()");
     }
     else if (dvt == TY_INT && (ty_is_untyped(bret))) {
       buf_printf(g_pre, "%s(%s)", oset_v ? "sp_poly_hval_oi" : "sp_poly_hval_i", vb.p ? vb.p : "sp_box_nil()");
@@ -2053,9 +2050,9 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
   if (trv) {
     if (recv_r.kind == RK_BOXED) {
-      buf_puts(&rb, "sp_strface_h_bytes(sp_poly_recv_s(");
+      buf_puts(&rb, "sp_poly_recv_strbuf(");
       emit_expr(c, recv, &rb);
-      buf_printf(&rb, ", \"%s\"))", name);
+      buf_printf(&rb, ", \"%s\")", name);
     }
     else emit_strbuf_handle_of(c, recv, &rb);
     emit_indent(g_pre, g_indent);
@@ -5180,6 +5177,10 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   /* an unresolved key (a symbol-proc naming a method the element does not
      have) is the raising token: sort as poly so the call compiles and raises */
   if (kt == TY_UNKNOWN && block_tail_is_unresolved(c, bb[bn - 1])) kt = TY_POLY;
+  /* A tail that leaves the block (`break v`, `return v`) answers no key:
+     the first element's block runs it, and the key is a nil never read */
+  NodeKind tk = nt_kind(nt, bb[bn - 1]);
+  if ((tk == NK_BreakNode || tk == NK_ReturnNode) && kt == TY_UNKNOWN) kt = TY_VOID;
   /* scalar, poly, symbol, or ARRAY key (the multi-key sort idiom
      `sort_by { [a, b] }` -- sp_poly_cmp orders boxed arrays element-wise) */
   /* A key whose value IS nil types VOID/NIL. It still boxes (emit_boxed_text
@@ -8253,44 +8254,6 @@ static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided,
 }
 
 
-/* The handles emit_arg_temp took of the shared String slots it ran first:
-   each names the override it rode with -- its index in g_argov, the node,
-   and the value temp that override reads -- and the temp holding the handle.
-   Dropping an override drops its handle record at the same time. */
-typedef struct { int idx, node, t, th, read; } RanHandle;
-static RanHandle *g_ran_hnd;
-static int g_n_ran_hnd, g_cap_ran_hnd;
-
-/* Records append at increasing binding indices. A rollback drops the
-   suffix before another view can reuse those nodes and temporary numbers. */
-void ran_first_unbind(int n) {
-  while (g_n_ran_hnd && g_ran_hnd[g_n_ran_hnd - 1].idx >= n) g_n_ran_hnd--;
-}
-
-/* The handle temp emit_arg_temp took of the shared String slot `node` that
-   the call ran first, -1 when there is none. It is the one recorded with the
-   live override itself. Guessing it as the value temp's number one down,
-   declared anywhere in the statement's pending lines, matched another
-   String's temp when the variable held no handle: `h((buf.upcase!; 1), d,
-   (d = +"q"; 2))` bound the block-scoped temp upcase! took of buf. */
-int ran_first_handle(int node) {
-  for (int i = g_n_argov - 1; i >= 0; i--) {
-    if (g_argov_node[i] != node) continue;
-    /* (a String read of the handle, ran_first_bind_read's) */
-    int rh = ran_first_read_handle(node);
-    if (rh >= 0) return rh;
-    /* (one representation: a temp that holds the handle reads as its
-       bytes, sp_strbuf_read, and is still the handle) */
-    int t;
-    if (sscanf(g_argov_text[i], "_t%d", &t) != 1 && sscanf(g_argov_text[i], "sp_strbuf_read(_t%d)", &t) != 1) return -1;
-    for (int j = 0; j < g_n_ran_hnd; j++)
-      if (g_ran_hnd[j].idx == i && g_ran_hnd[j].node == node && g_ran_hnd[j].t == t)
-        return g_ran_hnd[j].th;
-    return -1;
-  }
-  return -1;
-}
-
 /* A default expression evaluates in the CALLEE's context: a `self` inside
    it (e.g. `def self.f(rel = Wrap.new(self))`) is the callee's class, not
    whatever `self` the caller happens to have (#2443). Only the class-method
@@ -9895,45 +9858,6 @@ int kwh_out_of_order(Compiler *c, Scope *m, int kwh) {
   return 0;
 }
 
-/* Bind node v to its value temp _t<t> (its uses read the temp), with th
-   the temp holding its shared handle, or -1 (ran_first_handle answers it).
-   A handle that is itself the value is t == th. */
-/* ...with `to`: the temp holds the value's oint (view_bind_o) */
-void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
-int ran_first_bind_o(int v, int t, int th, int to) {
-  /* every argument, however many: past the table's first MAX_ARG_OVERRIDE
-     entries the rest never ran where a static check refuses the call, or ran
-     at their slots, after the ones that follow them */
-  argov_reserve();
-  if (th >= 0) {
-    SP_VEC_ENSURE(g_ran_hnd, g_cap_ran_hnd, g_n_ran_hnd + 1, 16);
-    g_ran_hnd[g_n_ran_hnd++] = (RanHandle){ g_n_argov, v, t, th, 0 };
-  }
-  return to ? view_bind_temp_o(v, t) : view_bind_temp(v, t);
-}
-/* String node v whose handle ran into _t<th>: its reads
-   are that handle's String (sp_strbuf_read), as a variable's that holds
-   the handle are, and ran_first_handle (strbuf_slot_text) answers _t<th>. */
-void ran_first_bind_read(int v, int th) {
-  ran_first_bind_o(v, th, th, 0);
-  snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "sp_strbuf_read(_t%d)", th);
-  g_ran_hnd[g_n_ran_hnd - 1].read = 1;
-}
-/* The handle temp of node v's live ran_first_bind_read binding, or -1. */
-int ran_first_read_handle(int node) {
-  for (int i = g_n_argov - 1; i >= 0; i--) {
-    if (g_argov_node[i] != node) continue;
-    for (int j = 0; j < g_n_ran_hnd; j++) {
-      if (g_ran_hnd[j].idx != i || g_ran_hnd[j].node != node) continue;
-      char want[40];
-      snprintf(want, sizeof want, "sp_strbuf_read(_t%d)", g_ran_hnd[j].th);
-      return g_ran_hnd[j].read && sp_streq(g_argov_text[i], want) ? g_ran_hnd[j].th : -1;
-    }
-    return -1;
-  }
-  return -1;
-}
-
 /* The native String result at the value position of an argument. */
 static int arg_native_string_tail(Compiler *c, int v) {
   int tail;
@@ -10076,16 +10000,6 @@ static void emit_arg_temp(Compiler *c, int v) {
 }
 
 /* See codegen_internal.h. */
-int ran_first_temp_of(int node) {
-  for (int i = g_n_argov - 1; i >= 0; i--) {
-    if (g_argov_node[i] != node) continue;
-    int t; char rest;
-    return sscanf(g_argov_text[i], "_t%d%c", &t, &rest) == 1 ? t : -1;
-  }
-  return -1;
-}
-
-/* See codegen_internal.h. */
 int arg_ran_first(int node, int from) {
   for (int i = from; i < g_n_argov; i++) if (g_argov_node[i] == node) return 1;
   return 0;
@@ -10095,13 +10009,11 @@ int arg_ran_first(int node, int from) {
    `from`th override on, when `text` is its slot's rendering of it, the temp
    unconverted; -1 otherwise. */
 static int ran_first_temp(int node, int from, const char *text, char *is_o) {
-  text = text;
-  for (int i = from; text && i < g_n_argov; i++) {
-    int t;
-    if (g_argov_node[i] == node && sp_streq(g_argov_text[i], text) && sscanf(text, "_t%d", &t) == 1) {
-      if (is_o) *is_o = (char)(g_argov_flag[i] & ARGOV_OINT);   /* the temp holds the value's oint */
-      return t;
-    }
+  for (int i = g_n_argov - 1; text && i >= from; i--) {
+    if (g_argov_node[i] != node) continue;
+    if (!sp_streq(g_argov_text[i], text)) return -1;
+    if (is_o) *is_o = (char)(g_argov_flag[i] & ARGOV_OINT);
+    return g_argov.temps[i].value;
   }
   return -1;
 }
@@ -10114,12 +10026,7 @@ int head_held_temp(Compiler *c, int node) {
   Repr tr = repr_of(c, node);
   TyKind t = tr.as_ty;
   if (tr.kind != RK_BOXED && !needs_root(t) && ty_gc_holds_refs(c, t) && !view_held(node)) return -1;
-  for (int i = g_n_argov - 1; i >= 0; i--) {
-    if (g_argov_node[i] != node) continue;
-    int h, n = 0;
-    return sscanf(g_argov_text[i], "_t%d%n", &h, &n) == 1 && g_argov_text[i][n] == '\0' ? h : -1;
-  }
-  return -1;
+  return ran_first_temp_of(node);
 }
 
 /* See codegen_internal.h. */
@@ -10344,8 +10251,8 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
     const char *dup = nt_kind(nt, v) != NK_SplatNode || !rebound ? NULL :
                       at == TY_INT_ARRAY ? "sp_IntArray_dup" : at == TY_FLOAT_ARRAY ? "sp_FloatArray_dup" :
                       at == TY_STR_ARRAY ? "sp_StrArray_dup" : at == TY_POLY_ARRAY ? "sp_PolyArray_dup" : NULL;
-    int t;
-    if (dup && g_n_argov > na && g_argov_node[g_n_argov - 1] == x && sscanf(g_argov_text[g_n_argov - 1], "_t%d", &t) == 1) {
+    int t = dup && g_n_argov > na && g_argov_node[g_n_argov - 1] == x ? ran_first_temp_of(x) : -1;
+    if (t >= 0) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "_t%d = %s(_t%d);\n", t, dup, t);
     }

@@ -134,6 +134,10 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
+#elif defined(__ANDROID__) && __ANDROID_API__ < 33
+  /* bionic has backtrace(3) from API 33: before it, Termux's library */
+  s_add(cmd, "-landroid-execinfo ");
+  bi_put(bi, "lib", "-landroid-execinfo");
 #endif
 #if !defined(__APPLE__) && !defined(__OpenBSD__)
   if (uses_crypt) {
@@ -2217,14 +2221,15 @@ ready_to_link:;
      (`make wasm-rt`, `make emscripten-rt`): one that is not there is named
      here, rather than left to a link error that does not say how to get it.
      `--incremental -c` writes the unit directory without linking, so it
-     needs neither */
-  if (o->target_wasi && !o->print_build && !(o->c_only && inc_flags.on)) {
+     needs neither. The host's --exceptions=abort runtimes are on demand too
+     (`make noexc-runtimes`; `make install` ships them) */
+  if ((o->target_wasi || o->exc_abort) && !o->print_build && !(o->c_only && inc_flags.on)) {
     char rtp[4096];
     snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib);
-    const char *missing = !file_exists(rtp) ? rtp : g_wasm_missing_obj[0] ? g_wasm_missing_obj : NULL;
+    const char *missing = !file_exists(rtp) ? rtp : (o->target_wasi && g_wasm_missing_obj[0]) ? g_wasm_missing_obj : NULL;
     if (missing) {
       fprintf(stderr, "spinel: %s is not built: run `make %s` in the spinel tree\n",
-              missing, o->target_em ? "emscripten-rt" : "wasm-rt");
+              missing, !o->target_wasi ? "noexc-runtimes" : o->target_em ? "emscripten-rt" : "wasm-rt");
       free(cmd.p); free(bi.p);
       if (c_is_temp) remove(c_path);
       return 1;

@@ -300,6 +300,18 @@ _Static_assert(SP_ARRAY_INIT_CAP >= 1, "SP_ARRAY_INIT_CAP: at least 1");
    NULL test. compact!, delete(nil), clear and replace drop it. It follows
    `frozen`, which the push / [] / []= paths read, in the same word the
    may_nil flag used, so the IntArray block stays in its slab class. */
+/* A typed array that became a general one. A store of another kind that
+   reaches a typed array through a box makes a general Array of its
+   elements (an sp_PolyArray), stores there and records it as what the
+   typed array forwards to: every boxed reader follows that (sp_arr_res,
+   sp_alloc.h), so each holder of the box sees the one Array CRuby has. The
+   typed payload stays as it was at that moment, which is what a holder of
+   the typed pointer goes on reading.
+   The header has no word for it (an Integer and a Float array's block keeps
+   its slab class, below): the general Array is in a table beside
+   (sp_typed_fwd_get, lib/sp_array.c), and the mark of an array that
+   forwards is its GC scanner, sp_typed_fwd_scan, which no other object
+   has. */
 /* frozen is a flag (32 bits); nil_lo shares its word: the lowest physical
    slot that can hold a nil while nilbits is set (SP_NILBITS_NEW_A, sp_array.h) */
 typedef struct{sp_int*data;sp_int start;sp_int len;sp_int cap;int32_t frozen;uint32_t nil_lo;uint64_t*nilbits;}sp_IntArray;

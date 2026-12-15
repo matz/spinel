@@ -1001,6 +1001,10 @@ int cplan_main_singleton_call(Compiler *c, int id);
    recorded the plan's answer (cplan_main_singleton_call): its receiver is
    main, so its value is main's text. Every phase may ask it. */
 int cplan_main_text_call(const Compiler *c, int id);
+/* Plain receiver calls whose builtin can supply a String value.
+   A to_s with targets still needs the narrowed-receiver check in Repr. */
+typedef enum { CSV_NONE, CSV_ITSELF, CSV_DUP, CSV_CLONE, CSV_TO_S, CSV_TO_S_TARGETS } CplanStringValue;
+CplanStringValue cplan_string_value(Compiler *c, int id);
 /* Object's fallback for receivers no class arm took. A rewritten
    builtin super bypasses the program method. Returns its scope or -1. */
 int cplan_object_default(Compiler *c, int id, const char *name);
@@ -1041,6 +1045,8 @@ int cplan_targets(Compiler *c, int id, int *out, int cap);
 /* 1 when the last cplan_targets answered CPT_UNKNOWN for a receiver not yet typed (not held: a later
    ask may answer) */
 int cplan_targets_unsettled(void);
+/* cplan_targets' answer to one question: is mi among them (1, 0, or CPT_UNKNOWN), with no copy */
+int cplan_targets_has(Compiler *c, int id, int mi);
 /* The method the implied call `name` node id makes on operand op runs on
    an instance of cls (side 0; CT_CMETHOD its class object, CT_OWN its own
    method, CT_TOP the top-level function of the name, cls not read; CIT_TABLE
@@ -3492,7 +3498,10 @@ int cplan_class_opens_cmp(Compiler *c, int k);
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
-CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape);
+/* A Kernel conversion can also reach a generated to_f reader. Its
+   resolved attribute name and owner identify the field to read. */
+typedef struct { int owner; const char *name; } CplanConvReader;
+CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);

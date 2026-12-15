@@ -153,7 +153,6 @@ void ren_copy_free(RenCopy *k);
 typedef struct { int sv, from; RenCopy k; int arm; } RenPark;
 RenPark ren_park(int from);
 void ren_unpark(RenPark *p);
-const char *strbuf_local_name(Compiler *c, int recv);
 int attr_assign_slot(Compiler *c, int id, HolderRef *out);
 int attr_orw_slot(Compiler *c, int id, HolderRef *out);
 const int *codegen_node_parents(Compiler *c, int node);
@@ -196,7 +195,8 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
 void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* The handle such a slot takes from value v: its own, or a new one */
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b);
-void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b);
+/* A remaining String source with no byte view to materialize. */
+int emit_str_handle_direct(Compiler *c, int v, Buf *b);
 int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b);
 /* the leaf targets of multiple write (or nested target) node, in Ruby's order, a nested (a, b) where it stands: fills out (when given) and answers the count */
 int masgn_flat_targets(const NodeTable *nt, int node, int *out, int n);
@@ -218,9 +218,6 @@ TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
-int strbuf_self_reader_slot(Compiler *c, int id);
-int strbuf_poly_ivar_get(Compiler *c, int n);
-int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
@@ -231,9 +228,6 @@ int scan_block_hoists(Compiler *c, int id);
 /* Is call id one an in-place String row of stage 7 owns (String#[]=,
    insert, clear, slice!), which takes its receiver's handle itself? */
 int str_in_place_row(Compiler *c, int id);
-/* The handle a String mutator's receiver hands on, emitted once into b
-   whatever its length (codegen_stmt.c) */
-int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b);
 /* Is call id being emitted on trial by the operand-order rewrite, its
    operands bound to temps the rewrite keeps only if the call reads them
    (codegen_call.c)? */
@@ -249,10 +243,6 @@ int strbuf_poly_to_s(Compiler *c, int v);
    a route (read once, nil raising NoMethodError for id), 0 neither
    (codegen_stmt.c) */
 int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out);
-/* Emit the receiver handle for String mutator name. A nullable result
-   raises NoMethodError. Returns 2 for a checked read, 1 for a direct read
-   or 0 when this receiver has no handle slot. */
-int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *out);
 /* Root receiver handle _t<t> when strbuf_recv_handle answered a route (hr
    2) and something can allocate while it is live: the mutator (argv NULL)
    or one of its argc ty operands argv; a slot's needs none (codegen_stmt.c) */
@@ -341,11 +331,8 @@ int emit_strbuf_local_write_handle(Compiler *c, int node, Buf *out);
 int emit_str_equal(Compiler *c, int id, Buf *b);
 /* Node v into a slot that holds a String handle. */
 void emit_str_form_handle(Compiler *c, int v, Buf *b);
-/* The sp_String * an element read, pop or shift of a String Array of
-   handles answers (codegen_util.c), and whether an element read reads like
-   a variable's slot (a local's Array at a literal or local index) */
+/* Render the element handle supplied by a typed String container. */
 void strh_elem_handle_text(Compiler *c, int v, Buf *b);
-int strh_elem_slot(Compiler *c, int v);
 /* ...and boxed: the element's own box (a handle box under the mode, which keeps
    the String's identity where a box of its bytes made a second object) */
 #define ONE_SA_BOX ("SP_SEBOX(_sa->data[_si])")
@@ -750,8 +737,12 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 #define ARGOV_HELD     4u
 #define ARGOV_HANDLE   8u
 #define ARGOV_RETAINED 16u
+/* Only an unconverted temporary can be reused as a value. A String
+   may also carry a separate handle, including on a byte read. */
+typedef struct { int value, handle, read; } BoundTemps;
 typedef struct {
   int *node;
+  BoundTemps *temps;
   char (*text)[ARGOV_TEXT_LEN];
   unsigned char *flag;
   int n;
@@ -829,10 +820,8 @@ void plain_note_parsed(Compiler *c);
    word or a by-name call with a name that is no def's) */
 int program_defines_unseen(Compiler *c);
 int operand_is_held_read(Compiler *c, int id);
-/* Is the call a reader the emitter lowers to a plain field read? *allocates is
-   set when the read builds a copy (a shared String slot); NULL asks no such
-   thing. codegen_call.c */
-int call_is_field_read(Compiler *c, int id, int *allocates);
+/* Does this reader lower to a plain field read? */
+int call_is_field_read(Compiler *c, int id);
 /* Is the receiverless call a class's own attr reader, lowered to a plain
    read of self's slot? codegen_call.c */
 int implicit_self_is_field_read(Compiler *c, int id);
@@ -1696,9 +1685,10 @@ int arg_ran_first(int node, int from);
 /* The handle temp a shared String slot's argument took when it ran first
    (emit_arg_temp), -1 when there is none. */
 int ran_first_handle(int node);
-void ran_first_unbind(int n);
+/* Substitute a direct temp without marking the operand as run. */
+int view_substitute_temp(int node, int t);
 /* Bind node v to its value temp _t<t>, with th its handle's temp or -1
-   (codegen_fold.c) */
+   (codegen_view.c) */
 void ran_first_bind(int v, int t, int th);
 /* Return the binding slot so the binder can record its root. */
 int ran_first_bind_o(int v, int t, int th, int to);
@@ -2346,7 +2336,6 @@ int emit_const_recv_wrap(Compiler *c, int id, Buf *b);
 typedef struct { int view, inl, in_pre; size_t at; Buf own; Buf *sv_pre; } ConstHold;
 int const_recv_hold_open(Compiler *c, int id, Buf *b, ConstHold *h, int inline_only);
 void const_recv_hold_close(Compiler *c, ConstHold *h, Buf *b);
-int str_changing_name(const char *nm);   /* a String method that changes its receiver: a mutator or an encoding one */
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail);
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
 const char *ffi_c_type(const char *spec);
@@ -2392,6 +2381,8 @@ const char *nil_value(TyKind t);
 int cvar_defined_probed(Compiler *c, const char *nm);
 void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *b);
 void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
+int gvar_defined_probed(Compiler *c, const char *gn);   /* defined?($g) reads a gvdef_<g> flag */
+char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int cvar_removed_somewhere(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
@@ -2399,6 +2390,7 @@ void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b)
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 /* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
 int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
+int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out);
 /* the same for any receiver the call guards: an ivar as above, or a param or
    local that can hold nil (codegen_call.c) */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
@@ -2484,7 +2476,10 @@ int emit_poly_rhs_coerced(Compiler *c, TyKind slot, int v, Buf *b);
 int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
 /* A frozen literal from its C-escaped bytes: a reference to the one file-scope
    object for that content, whose definition fzl_emit_defs writes. */
-void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
+int emit_frozen_literal_handle(Compiler *c, int v, Buf *b);
+int fzl_intern_raw(const char *content, size_t len);
+void emit_frozen_literal_bytes(Buf *b, int id);
+int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 int fzl_text_id(const char *t);
 void emit_str_append_text(Buf *b, const char *sref, const char *t);

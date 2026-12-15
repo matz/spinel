@@ -26,6 +26,29 @@ TyKind repr_class_switch_ret(Compiler *c, const CplanClassSwitch *p, int *oint) 
   return ty_is_nil_void_or_unknown(ret) ? TY_POLY : ret;
 }
 
+/* An Object or Kernel method can read @x through boxed self. A mutator
+   such as << also applies to Arrays, so require a matching String slot. */
+int repr_boxed_ivar_mutation(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *method = nt_str(nt, n, "name");
+  if (!method || !sp_streq(method, "instance_variable_get")) return 0;
+  int parent = comp_recv_parent(c, n);
+  const char *name = parent >= 0 ? nt_str(nt, parent, "name") : NULL;
+  if (!an_str_changing_name(name) || is_freeze_name(name)) return 0;
+  int ac = 0, recv = nt_ref(nt, n, "receiver");
+  const int *av = nt_call_args(nt, n, &ac);
+  if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode ||
+      recv < 0 || repr_as_ty(c, recv) != TY_POLY) return 0;
+  const char *ivn = nt_str(nt, av[0], "value");
+  if (!ivn) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    HolderRef h;
+    if (holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) && h.r.handle) return 1;
+  }
+  return 0;
+}
+
 /* The reader method `nm` resolved on class cid: the ivar it answers, when
    that ivar carries a nil bit (its read is an sp_oint). */
 static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {
@@ -713,6 +736,25 @@ static int repr_elem_nil(TyKind elem, int marked, int pmarked) {
   return nil_fact_tracked(elem) && pmarked;
 }
 
+/* Numeric marks live on the family owner. Pointer facts belong to the
+   actual slot. The storage dump excludes marks reached only through aliases. */
+static int repr_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem, int marks) {
+  const ClassInfo *ci = &c->classes[cid];
+  int marked = 0;
+  if (ty_is_int_or_float(elem)) {
+    ClassInfo *owner = NULL;
+    int slot = nullable_elem_ivar_in(c, cid, ci->ivars[iv], &owner);
+    if (slot >= 0 && owner->ivar_nullable_int_elem) marked = owner->ivar_nullable_int_elem[slot] & marks;
+  }
+  return repr_elem_nil(elem, marked, iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
+                       ci->ivar_elem_may_nil[iv]);
+}
+
+int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv) {
+  TyKind t = c->classes[cid].ivar_types[iv];
+  return ty_is_array(t) && repr_ivar_elem_nil(c, cid, iv, ty_array_elem(t), NIE_MARKED | NIE_REACH);
+}
+
 int repr_hash_is(Repr r, TyKind key, TyKind val) {
   return r.key != TY_UNKNOWN && r.key == key && r.val == val;
 }
@@ -850,15 +892,10 @@ int repr_write_share(const Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-      k == NK_LocalVariableOperatorWriteNode) {
-    const char *ln = nt_str(nt, node, "name");
-    Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    return s && repr_of_slot(c, scope_local(s, ln)).handle;
-  }
-  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-      k == NK_InstanceVariableAndWriteNode) {
+      k == NK_LocalVariableOperatorWriteNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) {
     HolderRef h;
-    return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
+    return holder_of_node(c, node, &h) && h.r.handle;
   }
   if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
       k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode)
@@ -1109,6 +1146,23 @@ int repr_native_call_handle(Compiler *c, int v) {
 int repr_call_returns_handle(Compiler *c, int v) {
   return repr_native_call_handle(c, nt_paren_single(c->nt, v));
 }
+/* A native result proven non-nil can be used directly, including
+   super. Otherwise only String expressions with a handle-producing
+   value path can supply a computed receiver. Slot reads and previously
+   evaluated operands are handled separately by the emitter. */
+int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, int *nonnil) {
+  Repr r = repr_of(c, recv);
+  *nonnil = (!r.may_nil || nil_tested) && repr_native_call_handle(c, inner);
+  if (*nonnil) return 1;
+  if (!ty_is_string(r.as_ty) || inner < 0) return 0;
+  NodeKind k = nt_kind(c->nt, inner);
+  return nt_is_cond_kind(k) || k == NK_CaseNode || k == NK_CaseMatchNode ||
+         k == NK_OrNode || k == NK_AndNode || k == NK_ParenthesesNode ||
+         k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_YieldNode ||
+         k == NK_CallNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+         nt_is_write_kind(k);
+}
+
 /* A boxed receiver's reader arms already box their shared fields as
    handles. A String demand can take that boxed result without a copy.
    Names with a builtin face keep their own route. */
@@ -1235,30 +1289,42 @@ TyKind comp_recv_type(Compiler *c, int recv) {
   return t;
 }
 
-int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+static StrhOp string_element_op(Compiler *c, int v, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (v < 0) return 0;
+  if (v < 0) return STRH_NONE;
   /* (a parenthesized sequence is its last statement) */
   while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
     int body = nt_ref(nt, v, "body"), n = 0;
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     v = n >= 1 ? st[n - 1] : -1;
   }
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return STRH_NONE;
   /* (a read whose emitter answers a box, a fetch with a default or a poly
      index's, is no handle source) */
-  { TyKind vt0 = comp_ntype(c, v); if (!ty_is_string(vt0)) return 0; }
-  int recv0 = nt_ref(nt, v, "receiver");
-  if (rt == TY_UNKNOWN && recv0 >= 0) rt = comp_ntype(c, recv0);
-  /* (an Array's reads and removals of one element, which the runtime
-     answers as the element, are the builtin's unless the program gives
-     Array a method of the name: strh_call_op) */
-  if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
-  if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int argc; const int *av = nt_call_args(nt, v, &argc);
-  if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
-  return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
+  if (!ty_is_string(comp_ntype(c, v))) return STRH_NONE;
+  int recv = nt_ref(nt, v, "receiver");
+  if (rt == TY_UNKNOWN && recv >= 0) rt = comp_ntype(c, recv);
+  return strh_call_op(c, v, rt);
+}
+
+int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+  return string_element_op(c, v, rt) != STRH_NONE;
+}
+
+/* Returning the stored String does not make the expression a slot.
+   Removals, sampling, computed receivers and indices must run once.
+   Keep the whole expression for sequences, even when their tail is a
+   simple element read. */
+int repr_string_element_slot(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, v, "receiver");
+  if (!strh_var_read(nt, recv) || string_element_op(c, v, TY_UNKNOWN) != STRH_ELEM) return 0;
+  int argc;
+  const int *argv = nt_call_args(nt, v, &argc);
+  if (!argc) return is_endpoint_query(nt_str(nt, v, "name"));
+  NodeKind k = nt_kind(nt, argv[0]);
+  return k == NK_IntegerNode || k == NK_LocalVariableReadNode || k == NK_StringNode || k == NK_SymbolNode;
 }
 
 /* A builtin receiver conversion on a String keeps its handle, and so does
@@ -1273,53 +1339,24 @@ int repr_string_conversion_operand(Compiler *c, int v) {
          comp_recv_type(c, r) == TY_STRING &&
          (cplan_user(c, v).dispatch == CP_NONE || repr_user_answers_self(c, v)) ? r : -1;
 }
-/* A String-typed environment write hands back a String handle. */
-int repr_env_store_operand(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
-  const char *name = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver"), argc;
-  const int *argv = call_args(nt, v, &argc);
-  if (recv < 0 || !name || !is_store_alias(name) || argc != 2 ||
-      !env_value_recv(c, recv, comp_ntype(c, recv))) return -1;
-  TyKind ty = comp_ntype_settled(c, argv[1]);
-  return ty_is_string(ty) ? argv[1] : -1;
-}
-/* Where the boxed form of a shared-mutable String comes from, as emit_boxed
-   decides it for a node stored as (or holding) the handle. */
-static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
-  Compiler *mc = (Compiler *)c;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, node);
+/* A String read can come from an actual handle or from a boxed
+   local narrowed at this use. The node's type alone cannot tell which.
+   A sequence is handled by its value emitter, including any effects. */
+static ReprStrSrc repr_strbuf_src(const Compiler *c, int node, const Repr *r, const LocalVar *local) {
   if (repr_self_shared(c, node)) return RS_HANDLE;
-  /* an element a String Array of handles reads or removes is the handle
-     the Array keeps, as a String Range's endpoint is (#8328 step 5): the
-     call as written. A sequence in parentheses that ends in one is stored
-     as any String of either face is: an argument held ahead of its call
-     as its handle is bound as that handle, and a consumer of bytes without
-     a face of its own (eql?, casecmp?) reads the bound text as it is */
-  if ((ty_is_string(t)) && k == NK_CallNode && one_str_elem_call(mc, node, TY_UNKNOWN)) return RS_HANDLE;
-  if (t == TY_STRING) {
-    /* a global holding the handle: its read boxes it */
-    if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
-    /* An ivar promoted after the node types settled still reads as
-       String here. Its box carries the shared slot's handle too. */
-    if (k == NK_InstanceVariableReadNode) {
-      HolderRef h;
-      return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle ? RS_HANDLE : RS_NONE;
-    }
-    /* a write in value position whose slot holds the handle the rule
-       assigned: its value is that slot, as the slot's read is */
-    if (repr_write_share(c, node)) return RS_HANDLE;
-    /* a local promoted to the handle after the node types were final */
-    if (k != NK_LocalVariableReadNode) return RS_NONE;
-    const char *ln = nt_str(nt, node, "name");
-    Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv && lv->type == TY_POLY && comp_nilnarrow_of(c, node) == TY_STRING) return RS_SLOT_POLY;
-    return lv && repr_of_slot(c, lv).handle ? RS_HANDLE : RS_NONE;
+  if (r->as_ty != TY_STRING) return RS_NONE;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_LocalVariableReadNode) {
+    if (local && local->type == TY_POLY && r->narrowed == TY_STRING) return RS_SLOT_POLY;
+    return local && repr_of_slot(c, local).handle ? RS_HANDLE : RS_NONE;
   }
-  return RS_NONE;
+  if (k == NK_InstanceVariableReadNode) {
+    HolderRef h;
+    return holder_of_node(c, node, &h) && h.r.handle ? RS_HANDLE : RS_NONE;
+  }
+  if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
+  if (k == NK_CallNode && one_str_elem_call((Compiler *)c, node, TY_UNKNOWN)) return RS_HANDLE;
+  return repr_write_share(c, node) ? RS_HANDLE : RS_NONE;
 }
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
@@ -1404,20 +1441,20 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
     r.may_nil = 1;
   }
   r.opt_producer = (unsigned)opt_producer;
-  r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
+  LocalVar *local = NULL;
+  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
+    const char *ln = nt_str(c->nt, node, "name");
+    Scope *s = ln ? comp_scope_of((Compiler *)c, node) : NULL;
+    local = s ? scope_local(s, ln) : NULL;
+    if (local) repr_slot_storage(&r, local);
+  }
+  r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, &r, local);
   if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
      nil fact says may be nil too, whose layout has no nil to hold it in */
   if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
       repr_may_nil(kt, nil_fact_tracked(kt) && nil_fact_node(c, node)))
     r.may_nil = 1;
-  /* a local read says what its slot does about where the value lives */
-  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
-    const char *ln = nt_str(c->nt, node, "name");
-    Scope *s = ln ? comp_scope_of((Compiler *)c, node) : NULL;
-    LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv) repr_slot_storage(&r, lv);
-  }
   return r;
 }
 
@@ -2245,19 +2282,6 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
   ls->v[ls->n++] = strdup(line);
 }
 
-static int repr_dump_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem) {
-  const ClassInfo *ci = &c->classes[cid];
-  int ec = cid, ek = iv;
-  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
-    int k = comp_ivar_index((ClassInfo *)&c->classes[p], ci->ivars[iv]);
-    if (k < 0) break;
-    ec = p; ek = k;
-  }
-  return repr_elem_nil(elem, c->classes[ec].ivar_nullable_int_elem[ek] & NIE_MARKED,
-                       iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
-                       ci->ivar_elem_may_nil[iv]);
-}
-
 static int repr_line_cmp(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -2298,7 +2322,7 @@ char *repr_dump(const Compiler *c) {
     for (int iv = 0; iv < c->classes[cid].nivars; iv++) {
       snprintf(where, sizeof where, "ivar %s %s", c->classes[cid].name, c->classes[cid].ivars[iv]);
       Repr r = repr_of_ivar(c, cid, iv);
-      repr_dump_line(c, &ls, where, r, repr_dump_ivar_elem_nil(c, cid, iv, r.elem), 0);
+      repr_dump_line(c, &ls, where, r, repr_ivar_elem_nil(c, cid, iv, r.elem, NIE_MARKED), 0);
     }
   for (int cid = 0; cid < c->nclasses; cid++)
     for (int cv = 0; cv < c->classes[cid].ncvars; cv++) {

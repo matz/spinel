@@ -11840,7 +11840,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* `undef_method(name)` / `remove_method(name)` in a class method on self
      with a name the run gives answers the class, and `private(name)` (public,
-     protected) its argument, as CRuby's do (emit_dedit_undef) */
+     protected) its argument, or an Array of its arguments for several, as
+     CRuby's do (emit_dedit_undef) */
   {
     const char *dn = nt_str(nt, id, "name");
     int dr = nt_ref(nt, id, "receiver");
@@ -11851,13 +11852,21 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       int lit = 1;
       for (int i = 0; dv && i < da; i++) {
         NodeKind k = nt_kind(nt, dv[i]);
+        /* (a visibility word takes one splat, or Arrays of names, as dedit_edit_call does) */
+        if (vis && k == NK_SplatNode && da == 1) { lit = 0; break; }
+        if (vis && k == NK_ArrayNode) {
+          int ne = 0; const int *el = nt_arr(nt, dv[i], "elements", &ne);
+          for (int j = 0; el && j < ne; j++)
+            if (nt_kind(nt, el[j]) != NK_SymbolNode && nt_kind(nt, el[j]) != NK_StringNode) { lit = 0; break; }
+          if (ne >= 1) continue;
+        }
         if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
         if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
       }
       const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
       if (ds && ds->is_cmethod && ds->class_id >= 0) {
         if (edit) return TY_CLASS;
-        if (da == 1) return TY_POLY;
+        if (da >= 1) return TY_POLY;
       }
     }
   }
@@ -13417,16 +13426,23 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
       int obj_k = comp_core_class(c, CORE_OBJECT);
       /* (a constant a value's path writes is read as before: by the classes
          that hold it themselves, then by its name) */
-      int through = const_written_through_value(c, nm), dyn_cls1 = -1;
+      int through = const_written_through_value(c, nm), dyn_cls1 = -1, nval = 0;
       for (int k = 0; k < c->nclasses; k++) {
         if (k == obj_k) continue;
-        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
+        int is_cls = 0;
+        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
+                          : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
-        if (nc == 0) { ct = c->consts[ci2].type; dyn_cls1 = k; }
-        else if (c->consts[ci2].type != ct) uniform = 0;
-        if (!ty_boxable(c->consts[ci2].type)) boxable = 0;
+        /* (a class nested under NM in the chain reads as that class) */
+        TyKind at = is_cls ? TY_CLASS : c->consts[ci2].type;
+        nval += !is_cls;
+        if (nc == 0) { ct = at; dyn_cls1 = k; }
+        else if (at != ct) uniform = 0;
+        if (!ty_boxable(at)) boxable = 0;
         nc++;
       }
+      /* (classes alone are the class-path reads' to answer) */
+      if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, boxable = 1;
       free(cands);
       /* (`self::NM` in the body of the one class holding NM, as the emitter
          reads it plainly, codegen_expr.c) */
@@ -13528,6 +13544,14 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm)
     { *out = TY_INT; return 1; }
   if (nm && const_node_class_index(c, id) >= 0) { *out = TY_CLASS; return 1; }
+  /* (a module of the program that includes Errno or Math: the runtime's
+     exception class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
+  if (nm && par_nm) {
+    int pk = const_node_class_index(c, par_id);
+    if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, nm, NULL) && class_lacks_const(c, pk, nm) &&
+        class_reaches_runtime_exc_named(c, pk, nm, NULL, 0))
+      { *out = TY_CLASS; return 1; }
+  }
   /* a builtin scope holds no top-level builtin (Array::String): it names
      nothing, as String::Foo does */
   {

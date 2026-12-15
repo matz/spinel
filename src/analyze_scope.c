@@ -6975,8 +6975,12 @@ void register_globals_consts(Compiler *c) {
     const char *old = old_id >= 0 ? nt_str(nt, old_id, "name") : NULL;
     if (nw && nw[0] == '$' && is_c_ident(nw + 1) &&
         old && old[0] == '$' && is_c_ident(old + 1)) {
-      comp_gvar_intern(c, old + 1);             /* intern the original */
-      comp_add_gvar_alias(c, nw + 1, old + 1); /* $new -> $old */
+      /* (an alias names the global its old name stands for where it is
+         made: `alias $c $a` after `alias $a $b` is $b too) */
+      const char *to = comp_resolve_gvar(c, old + 1);
+      if (sp_streq(to, nw + 1)) continue;
+      comp_gvar_intern(c, to);             /* intern the original */
+      comp_add_gvar_alias(c, nw + 1, to); /* $new -> $old */
     }
   }
   /* `$-v` and `$-w` are the interpreter's other names for `$VERBOSE`, and
@@ -17701,6 +17705,7 @@ typedef struct {
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
   char **ext; int next;   /* extends: ancestors of the singleton class */
   int const_missing;    /* defines `def self.const_missing` in its body */
+  int cm_seen;          /* ... one the last walk has passed: defined where the load is */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
 } BcMod;
 
@@ -17714,6 +17719,10 @@ typedef struct {
   BcSet builtin_held;    /* leaf names the program defines in a builtin class */
   BcSet written;         /* constants assigned a value other than an anonymous class */
   BcSet written_leaf;    /* ... the leaf names of those assigned where the cref is unknown */
+  BcSet written_again;   /* ... those assigned more than once */
+  /* top-level constants that name a namespace of the program's
+     (`Goods = Shop::Item`): the write, and the namespace once resolved */
+  struct { char *from, *to; int id, value, opened; } *al; int nal;
   BcMod *mods; int nmods;
   int *modix; unsigned modcap;
   int global_unknown;    /* a computed module included into an unknown receiver */
@@ -17722,6 +17731,7 @@ typedef struct {
   int cm_unattributed;  /* a const_missing defined other than `def self.const_missing` in a class body */
   int scoped_defined;   /* the program has a defined?(P::n) */
   int give_up;
+  int in_def;           /* the walk is in a method's body */
   const char *cref[64]; int ncref;
   char **strs; int nstrs, cstrs;   /* owned strings the cref stack points at */
 } Bc;
@@ -17904,8 +17914,16 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   return r;
 }
 
-/* The full name a constant expression denotes, or NULL. */
+/* The full name a constant expression denotes, or NULL: through a
+   followed alias, the namespace's (bc_follow_aliases). */
+static char *bc_resolve_name(Bc *b, int id);
+static void bc_canon_in(const Bc *b, char **full);
 static char *bc_resolve(Bc *b, int id) {
+  char *r = bc_resolve_name(b, id);
+  if (r && b->nal) bc_canon_in(b, &r);
+  return r;
+}
+static char *bc_resolve_name(Bc *b, int id) {
   const NodeTable *nt = b->nt;
   if (id < 0) return NULL;
   const char *ty = nt_type(nt, id);
@@ -18037,10 +18055,81 @@ static void bc_alias_const(Bc *b, const char *full) {
   if (leaf) bc_add(&b->unknown_set, leaf + 1);
 }
 
+/* `full` with a resolved alias at its head (bc_follow_aliases) read as
+   the namespace it names, owned; NULL when it has none. */
+static char *bc_canon(const Bc *b, const char *full) {
+  if (!full) return NULL;
+  for (int i = 0; i < b->nal; i++) {
+    const char *f = b->al[i].from;
+    size_t fl = strlen(f);
+    if (!b->al[i].to || strncmp(full, f, fl) != 0 || (full[fl] && strncmp(full + fl, "::", 2) != 0)) continue;
+    char *r = sp_xmalloc(strlen(b->al[i].to) + strlen(full + fl) + 1);
+    strcpy(r, b->al[i].to); strcat(r, full + fl);
+    return r;
+  }
+  return NULL;
+}
+/* ...the same, in place: *full becomes the namespace's name */
+static void bc_canon_in(const Bc *b, char **full) {
+  char *r = bc_canon(b, *full);
+  if (r) { free(*full); *full = r; }
+}
+
+/* After the first walk: a top-level constant written once, with a constant
+   that names a class or module the program defines and that is itself no
+   alias, is that namespace. What the walk credited to it -- the constants
+   its reopened body (`class Goods`) defines, a const_set on it, a
+   const_missing in it -- is the namespace's, and the later walks name the
+   body by the namespace, so its own constants and its lookups are those of
+   the namespace, not unknown. (A body opened before the write would be
+   another class; CRuby warns of the constant's second value there.) */
+static int bc_top_stmt(const Bc *b, int id) {
+  for (int r = 0; r < nt_nroots(b->nt); r++) {
+    int st = prog_root_stmts(b->c, r), n = 0;
+    const int *body = st >= 0 ? nt_arr(b->nt, st, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) if (body[i] == id) return 1;
+  }
+  return 0;
+}
+static void bc_follow_aliases(Bc *b) {
+  for (int i = 0; i < b->nal; i++) {
+    const char *f = b->al[i].from;
+    /* (a write in a branch may not run, and `class Goods` then makes a class) */
+    if (b->al[i].opened || bc_has(&b->written_again, f) || bc_has(&b->written_leaf, f) || !bc_top_stmt(b, b->al[i].id)) continue;
+    char *t = bc_resolve(b, b->al[i].value);
+    BcMod *tm = t && *t && !sp_streq(t, f) ? bc_mod(b, t, 0) : NULL;
+    if (!tm || tm->builtin_reopen || bc_aliased(b, t)) { free(t); continue; }
+    b->al[i].to = t;
+  }
+  for (int i = 0; i < b->nal; i++) {
+    if (!b->al[i].to) continue;
+    BcMod *fm = bc_mod(b, b->al[i].from, 0);
+    if (fm) {
+      BcMod *tm = bc_mod(b, b->al[i].to, 0);
+      if (fm->dyn_consts) tm->dyn_consts = 1;
+      if (fm->const_missing) tm->const_missing = 1;
+      if (fm->inst_const_missing) tm->inst_const_missing = 1;
+    }
+  }
+  int nd = b->defs.cap;
+  char **add = NULL; int nadd = 0;
+  for (int i = 0; i < nd; i++) {
+    const char *d = b->defs.slots[i];
+    char *r = d && strstr(d, "::") ? bc_canon(b, d) : NULL;
+    if (!r) continue;
+    add = sp_xrealloc(add, sizeof *add * (size_t)(nadd + 1));
+    add[nadd++] = r;
+  }
+  for (int i = 0; i < nadd; i++) { bc_define(b, add[i]); free(add[i]); }
+  free(add);
+}
+
 /* After the first walk: the namespaces and constants it credited to an alias. */
 static void bc_mark_aliased(Bc *b) {
   for (int i = 0; i < b->nmods; i++) {
     BcMod *m = &b->mods[i];
+    char *cn = bc_canon(b, m->name);
+    if (cn) { free(cn); continue; }   /* (followed: bc_follow_aliases) */
     int al = bc_aliased(b, m->name);
     if (!al) continue;
     m->aliased = 1;
@@ -18053,6 +18142,8 @@ static void bc_mark_aliased(Bc *b) {
     if (!leaf || leaf - d < 2) continue;
     char *ns = sp_xstrdup(d);
     ns[leaf - d - 1] = 0;
+    char *cn = bc_canon(b, ns);
+    if (cn) { free(cn); free(ns); continue; }
     int al = bc_aliased(b, ns);
     if (al) bc_alias_const(b, d);
     if (al > 0) bc_alias_seen(b);
@@ -18096,10 +18187,82 @@ static int bc_const_missing_reaches(Bc *b, const char *top) {
   return 0;
 }
 
+/* The const_missing a miss looked up from cref `top` calls, when it is
+   sure: a `def self.const_missing` on top or a superclass, with nothing
+   unknown before it (no class an extend or a superclass the model cannot
+   follow, no extended module that may bring one). */
+static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
+  if (!b->has_const_missing || b->cm_unattributed || !top || !*top || *top == '?' || *top == '#') return 0;
+  const char *k = top;
+  for (int g = 0; k && *k && g < 64; g++) {
+    BcMod *m = bc_mod(b, k, 0);
+    if (!m || m->super_unknown || m->ext_unknown || m->aliased) return 0;
+    if (m->const_missing) { *owner = m; return 1; }
+    for (int e = 0; e < m->next; e++) {
+      BcMod *x = bc_mod(b, m->ext[e], 0);
+      if (!x || x->inst_const_missing || x->inc_unknown || x->ninc > 0) return 0;
+    }
+    k = m->super;
+  }
+  return 0;
+}
+
+/* A bare read of a name defined nowhere, from a cref whose const_missing is
+   sure: CRuby calls `top.const_missing(:n)`, and the read becomes that call.
+   A read the load runs (not in a method) does so only once the walk, in
+   the program's order, has passed the hook's definition. */
+static int bc_missing_call(Bc *b, int id, const char *n) {
+  NodeTable *nt = (NodeTable *)b->nt;
+  const char *top = b->cref[b->ncref - 1];
+  BcMod *owner = NULL;
+  if (is_toplevel_const_name(n) || bc_has(&b->nested, n) || bc_has(&b->defs, n) || !bc_const_missing_sure(b, top, &owner)) return 0;
+  if (!b->in_def && !owner->cm_seen) return 0;
+  char *hit = NULL;
+  int r = bc_lookup(b, n, &hit);
+  free(hit);
+  if (r != 0) return 0;
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  /* the receiver: ::A::B for top "A::B" */
+  int recv = -1;
+  char seg[256];
+  for (const char *p = top; *p; ) {
+    const char *e = strstr(p, "::");
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    if (len >= sizeof seg) return 0;
+    memcpy(seg, p, len); seg[len] = 0;
+    int cp = nt_new_node(nt, "ConstantPathNode");
+    if (cp < 0) return 0;
+    nt_node_set_str(nt, cp, "name", seg);
+    nt_node_set_ref(nt, cp, "parent", recv);
+    if (ln) nt_node_set_int(nt, cp, "node_line", ln);
+    if (fl) nt_node_set_int(nt, cp, "node_file", fl);
+    recv = cp;
+    p = e ? e + 2 : p + len;
+  }
+  int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
+  if (recv < 0 || sym < 0 || args < 0) return 0;
+  nt_node_set_str(nt, sym, "value", n);
+  nt_node_set_arr(nt, args, "arguments", &sym, 1);
+  int all[2] = { sym, args };
+  for (int k = 0; k < 2; k++) {
+    if (ln) nt_node_set_int(nt, all[k], "node_line", ln);
+    if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
+  }
+  nt_node_reset(nt, id, "CallNode");
+  if (ln) nt_node_set_int(nt, id, "node_line", ln);
+  if (fl) nt_node_set_int(nt, id, "node_file", fl);
+  nt_node_set_str(nt, id, "name", "const_missing");
+  nt_node_set_ref(nt, id, "receiver", recv);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_node_set_ref(nt, id, "block", -1);
+  return 1;
+}
+
 /* Mode 2: one bare read */
 static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
   const char *n = nt_str(nt, id, "name");
+  if (n && !in_defined && bc_missing_call(b, id, n)) return;
   if (!n || !bc_has(&b->nested, n) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
@@ -18231,6 +18394,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       full = bc_resolve(b, cp);
       if (mode == 2) bc_walk(b, nt_ref(nt, cp, "parent"), self, mode);
     }
+    if (mode != 0) bc_canon_in(b, &full);
     int al = mode != 0 ? bc_aliased(b, full) : 0;
     if (al) { free(full); full = NULL; }
     if (al > 0) bc_alias_seen(b);
@@ -18283,6 +18447,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     const char *nm = nt_str(nt, id, "name");
     int rv = nt_ref(nt, id, "receiver");
     NodeKind rk = nt_kind(nt, rv);
+    /* (in program order: a read the load runs after it finds it defined) */
+    if (mode == 2 && nm && sp_streq(nm, "const_missing") && rk == NK_SelfNode && self && *self && *self != '?') {
+      BcMod *cm = bc_mod(b, self, 0);
+      if (cm) cm->cm_seen = 1;
+    }
     if (mode == 0 && nm && sp_streq(nm, "const_missing")) {
       b->has_const_missing = 1;
       /* `def self.const_missing` in a class or module body: that class's */
@@ -18300,8 +18469,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else b->cm_unattributed = 1;
     }
     const char *ds = (rk == NK_SelfNode) ? self : NULL;
+    b->in_def++;
     bc_walk(b, nt_ref(nt, id, "parameters"), ds, mode);
     bc_walk(b, nt_ref(nt, id, "body"), ds, mode);
+    b->in_def--;
     return;
   }
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
@@ -18315,8 +18486,17 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     int am = 0;
     int anon = bc_anon_class_call(nt, v, &am);
     if (mode == 0 && !anon) {
+      if (full && bc_has(&b->written, full)) bc_add(&b->written_again, full);
       if (full) bc_add(&b->written, full);
       else if (nm) bc_add(&b->written_leaf, nm);
+      /* a top-level constant written a constant: maybe a namespace's alias */
+        if (full && !*top && k == NK_ConstantWriteNode && bc_is_const_node(nt, v)) {
+        b->al = sp_xrealloc(b->al, sizeof *b->al * (size_t)(b->nal + 1));
+        b->al[b->nal].from = sp_xstrdup(full); b->al[b->nal].to = NULL;
+        b->al[b->nal].id = id; b->al[b->nal].value = v;
+        b->al[b->nal].opened = bc_mod(b, full, 0) != NULL;   /* a body under the name before it */
+        b->nal++;
+      }
     }
     if (full && anon) {
       /* X = Class.new(S) do .. end: the block's self is X (its cref is not) */
@@ -18350,7 +18530,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (mode == 0 && full && *full) bc_define(b, full);
       /* `self::X = v`, `obj::X = v`: X may be in any namespace */
       if (mode == 0 && !full && nt_str(nt, tg, "name")) bc_add(&b->unknown_set, nt_str(nt, tg, "name"));
-      if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) bc_add(&b->written, full);
+      if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) {
+        if (bc_has(&b->written, full)) bc_add(&b->written_again, full);
+        bc_add(&b->written, full);
+      }
       if (mode == 1 && full) {
         char *par = sp_xstrdup(full), *cut = NULL;
         for (char *q = par; (q = strstr(q, "::")); q += 2) cut = q;
@@ -18399,6 +18582,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     if (on_self) { target = self ? sp_xstrdup(self) : NULL; target_known = self != NULL && self[0] != '?'; }
     else if (bc_is_const_node(nt, rv) && (mode == 0 || mode == 1)) {
       target = bc_resolve(b, rv); target_known = target != NULL;
+      if (mode != 0) bc_canon_in(b, &target);
     }
     if (target && target[0] == '?') target_known = 0;
     /* A C extension's declarations, which desugar_cext_decls grafts as classes, modules and constants only after
@@ -18493,7 +18677,9 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     if (nm && is_eval_exec_family(nm)) {
       if (on_self) bself = self;
       else if (bc_is_const_node(nt, rv)) {
-        bown = bc_resolve(b, rv); bself = bown ? bc_own(b, bown) : NULL;
+        bown = bc_resolve(b, rv);
+        if (mode != 0) bc_canon_in(b, &bown);
+        bself = bown ? bc_own(b, bown) : NULL;
         if (mode != 0 && bc_aliased(b, bself)) bself = "?";
       }
     }
@@ -18523,14 +18709,17 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   /* each pass reads every file's tree */
   int nr = nt_nroots(c->nt);
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
+  bc_follow_aliases(b);
   bc_mark_aliased(b);
-  if ((b->nested.n > 0 || b->scoped_defined) && !b->give_up) {
+  if ((b->nested.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
     for (int r = 0; r < nr && !b->give_up; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 2); }
   }
   bc_set_free(&b->defs); bc_set_free(&b->nested);
   bc_set_free(&b->unknown_set); bc_set_free(&b->unknown_inc); bc_set_free(&b->builtin_held);
-  bc_set_free(&b->written); bc_set_free(&b->written_leaf);
+  bc_set_free(&b->written); bc_set_free(&b->written_leaf); bc_set_free(&b->written_again);
+  for (int i = 0; i < b->nal; i++) { free(b->al[i].from); free(b->al[i].to); }
+  free(b->al);
   for (int i = 0; i < b->nmods; i++) {
     BcMod *m = &b->mods[i];
     free(m->name); free(m->super);

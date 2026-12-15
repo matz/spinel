@@ -97,6 +97,9 @@ static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);
+/* Can recv (inner after stripping single parentheses) supply a computed
+   String receiver? nil_tested is the caller's existing guard. */
+int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, int *nonnil);
 int repr_string_iterator_handle(Compiler *c, int node);
 /* The handle entry of a zero-argument native String reader. */
 const char *repr_native_string_symbol(const NativeMethod *m);
@@ -107,12 +110,12 @@ const NativeMethod *repr_super_native_keeps(Compiler *c, int n); /* super into a
 const NativeMethod *repr_native_arm_handle(Compiler *c, int v, int k);
 /* A builtin receiver conversion's String operand, or -1. */
 int repr_string_conversion_operand(Compiler *c, int v);
-/* An ENV store's value operand whose identity the result can keep, or -1. */
-int repr_env_store_operand(Compiler *c, int v);
 /* A boxed to_s that keeps its String receiver beside fresh user returns. */
 int repr_boxed_to_s_operand(Compiler *c, int v);
 /* A boxed call whose reader arms all hold shared String handles. */
 int repr_boxed_reader_handle(Compiler *c, int v);
+/* A reflected ivar whose box can supply a String mutator's receiver. */
+int repr_boxed_ivar_mutation(Compiler *c, int n);
 /* The representation of node `node`'s value. */
 Repr repr_of(const Compiler *c, int node);
 /* repr_of(c, node).as_ty alone: the type the value is stored as, without
@@ -125,6 +128,9 @@ Repr repr_of_static(const Compiler *c, int node);
 /* Whether an Integer or Float Array expression can hold a nil element at run
    time through any alias of it (NIE_MARKED or NIE_REACH). */
 int repr_elem_nil_reach(const Compiler *c, int node);
+/* Can the Array in an ivar slot contain nil, including through an alias?
+   Covers both numeric and pointer elements. */
+int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv);
 /* Is the node an Integer Range held by value (an sp_Range)? */
 int repr_range_value(const Compiler *c, int v);
 int repr_self_handle(const Compiler *c, int scope);
@@ -250,6 +256,8 @@ TyKind comp_recv_type(Compiler *c, int recv);
 /* Is v a String-element read/removal on a String Array or String-valued Hash
    that answers the container's handle directly? */
 int one_str_elem_call(Compiler *c, int v, TyKind rt);
+/* Can this element handle be read like a variable slot? */
+int repr_string_element_slot(Compiler *c, int v);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts

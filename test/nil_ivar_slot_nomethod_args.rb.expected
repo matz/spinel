@@ -1,0 +1,7 @@
+push arg
+[:a_push, "undefined method 'push' for nil", nil]
+key arg
+[:h_key, "undefined method 'key?' for nil", nil]
+[:a_size, "undefined method 'size' for nil", [], nil]
+[:s_length, "undefined method 'length' for nil", [], nil]
+[:t_value, "undefined method 'value' for nil", [], nil]

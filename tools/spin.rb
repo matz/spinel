@@ -1874,12 +1874,14 @@ def cmd_pack(prj, targets, outdir)
       cflags += " " + val
       threaded = true if val == "-DSP_THREADS"
     elsif kind == "lib"
-      # -lcrypt is the one ingredient the compiler reports for ITS platform
-      # rather than the program's: String#crypt is libc crypt(3), which glibc
-      # ships as a separate library and Darwin folds into libSystem. A pack
-      # made on a Mac would omit it and fail to link on Linux, so the Makefile
-      # decides it from the recipient's uname instead (below).
-      libs += " " + val unless val == "-lcrypt"
+      # -lcrypt and -landroid-execinfo are the ingredients the compiler
+      # reports for ITS platform rather than the program's: String#crypt is
+      # libc crypt(3), which glibc ships as a separate library and Darwin
+      # folds into libSystem, and Android's libc has backtrace(3) only from
+      # API 33. A pack made on a Mac would omit -lcrypt and fail to link on
+      # Linux, so the Makefile decides -lcrypt from the recipient's uname
+      # and -landroid-execinfo by asking $(CC) instead (below).
+      libs += " " + val unless val == "-lcrypt" || val == "-landroid-execinfo"
     elsif kind == "include"
       # every include pointed into the compiler's tree; the pack has its own
     elsif kind == "source"
@@ -1992,6 +1994,16 @@ def cmd_pack(prj, targets, outdir)
 "        "ifeq ($(filter Darwin OpenBSD,$(shell uname -s)),)
 "        "LIBS += -lcrypt
 "        "endif
+"        "# backtrace(3), which the runtime calls, is in Android's libc from API
+"        "# 33; Termux, whose clang targets an older one, has it in
+"        "# libandroid-execinfo. Asked of $(CC) $(CFLAGS), as the link below
+"        "# asks, since either may name a target other than this host's: the
+"        "# library goes in when backtrace links with it, not without. The probe
+"        "# works in a directory of its own that mktemp makes here, so a second
+"        "# make at the same time, or a file of the same name, is left alone;
+"        "# here and not in $TMPDIR, which a sandbox may not let it write.
+"        "SP_BACKTRACE_LIB := $(shell d=$$(mktemp -d .sp_backtrace_probe.XXXXXX) || exit; printf '\\043include <execinfo.h>\\nint main(void){void *b[1];return backtrace(b,1)<0;}\\n' > $$d/p.c && ! $(CC) $(CFLAGS) $$d/p.c -o $$d/p >/dev/null 2>&1 && $(CC) $(CFLAGS) $$d/p.c -landroid-execinfo -o $$d/p >/dev/null 2>&1 && echo -landroid-execinfo; rm -rf $$d)
+"        "LIBS += $(SP_BACKTRACE_LIB)
 "        "
 "        "RT := $(wildcard lib/*.c) $(wildcard lib/regexp/*.c)
 "        "NATIVE :=#{natives}

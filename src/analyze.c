@@ -43937,6 +43937,64 @@ static int cm_alias_order_unproven(Compiler *c, const int *par, int id, int an) 
   }
   return 0;
 }
+/* A call of a builtin's singleton alias on a value, not on the constant (`def via(k) = k.root(25)`, k holding
+   Integer): the value may be the class, which no table tells at the call. Asked where it runs:
+
+     k.root(25)  ->  (__k = k; ($flag && __k.equal?(Integer)) ? Integer.root(25) : __k.root(25))
+
+   whose first call is renamed to the builtin's as a call on the constant is, and whose second stays as written:
+   the NoMethodError CRuby raises until the alias is made, and the value's own method for any other value. Only
+   for a name one builtin class aliases. */
+static int cm_alias_value_call(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), ci = -1, si = c->nscope[id];
+  if (!nm || recv < 0 || si < 0 || nt_safe_nav(nt, id) || nt_int(nt, id, "cm_alias_early", 0) || nt_int(nt, id, "cm_alias_checked", 0)) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (nt_is_const_ref_kind(rk) || rk == NK_SelfNode) return 0;
+  if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
+      rk != NK_CallNode && rk != NK_ParenthesesNode) return 0;
+  for (int i = 0; i < g_ncm_alias_flagged; i++) {
+    if (!sp_streq(g_cm_alias_flagged[i].nm, nm)) continue;
+    if (ci >= 0) return 0;
+    ci = g_cm_alias_flagged[i].ci;
+  }
+  if (ci < 0) return 0;
+  char flag[400], tmp[64];
+  cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
+  snprintf(tmp, sizeof tmp, "__cmav_%d", id);
+  scope_local_intern(&c->scopes[si], tmp);
+  if (!scope_local(&c->scopes[si], tmp)) return 0;
+  int base = nt->count;
+  int live = nt_clone_subtree(nt, id), early = nt_clone_subtree(nt, id);
+  int hold = ast_lvar_write(nt, tmp, recv);
+  nt_node_set_ref(nt, live, "receiver", ast_const_read(nt, c->classes[ci].name));
+  nt_node_set_int(nt, live, "cm_alias_checked", 1);
+  nt_node_set_ref(nt, early, "receiver", ast_lvar_read(nt, tmp));
+  nt_node_set_int(nt, early, "cm_alias_early", 1);
+  nt_node_set_int(nt, live, "cm_alias_unsure", 0);   /* (the flag is its proof) */
+  nt_node_set_int(nt, early, "cm_alias_unsure", 0);
+  int carg = ast_const_read(nt, c->classes[ci].name);
+  int same = ast_call_args(nt, ast_lvar_read(nt, tmp), "equal?", &carg, 1);
+  int both = nt_new_node(nt, "AndNode");
+  nt_node_set_ref(nt, both, "left", ast_gvar_read(nt, flag));
+  nt_node_set_ref(nt, both, "right", same);
+  int tst = ast_stmts(nt, &live, 1), est = ast_stmts(nt, &early, 1);
+  int els = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, els, "statements", est);
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", both);
+  nt_node_set_ref(nt, ifn, "statements", tst);
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int all[2] = { hold, ifn };
+  int ost = ast_stmts(nt, all, 2);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ost);
+  comp_stamp_scope_from(c, base, id);
+  comp_node_set_class(c, nt_ref(nt, live, "receiver"), ci);
+  comp_node_set_class(c, carg, ci);
+  rewrite_builtin_cm_alias_call_in(c, live, 1);
+  return 1;
+}
 static void rewrite_builtin_cm_alias_calls(Compiler *c) {
   if (!c->has_cm_builtin_alias) return;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -44007,6 +44065,7 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
   free(stmt_of);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (cm_alias_value_call(c, id)) continue;
     rewrite_builtin_cm_alias_call_in(c, id, 1);
   }
   free(unsure);

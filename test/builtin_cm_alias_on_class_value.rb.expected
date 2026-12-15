@@ -1,0 +1,23 @@
+"NoMethodError: undefined method 'root' for class Integer"
+"NoMethodError: undefined method 'stamp' for class Time"
+"NoMethodError: undefined method 'root' for class Integer"
+"plant root 25"
+Symbol
+"plant root 49"
+"NoMethodError: undefined method 'root' for class Integer"
+"plant root 16"
+"NoMethodError: undefined method 'root' for class Integer"
+5
+Time
+7
+"plant root 25"
+Symbol
+"plant root 49"
+4
+"plant root 16"
+3
+"NoMethodError: undefined method 'root' for class Float"
+"NoMethodError: undefined method 'root' for an instance of Integer"
+"NoMethodError: undefined method 'root' for nil"
+6
+6

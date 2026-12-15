@@ -28186,13 +28186,27 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     }
     int ymi = -1;
     if (ntgt > 0) {
-      if (recv < 0) ymi = comp_self_call_mi(c, id, name);
-      else if (infer_type(c, recv) == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
+      TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
+      if (rt == TY_IO) {
+        /* Dispatch selects the handle's nearest method at run time. Each
+           Ruby body supplies yield sites, even when the callable is a proc. */
+        CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
+        for (int i = 0; i < io.n; i++)
+          for (int j = 0; j < ntgt; j++)
+            changed |= bind_method_obj_block_sites(c, io.arm[i].mi, bmns[j], id);
+        free(io.arm);
+        if (io.block) {
+          free(bmns);
+          return changed | 2;
+        }
+      }
+      else if (recv < 0) ymi = comp_self_call_mi(c, id, name);
+      else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
       else if (sp_streq(name, "new") && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
         int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
         if (cid >= 0) ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
       }
-      else if (ty_is_object(infer_type(c, recv))) ymi = call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL);
+      else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
     if (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0) {

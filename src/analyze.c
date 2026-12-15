@@ -8729,10 +8729,28 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
       int head = te_call(nt, nt_new_frozen_str_like(nt, id, msg), "+", te_args1(nt, cn), -1);
       mn = te_call(nt, head, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, "' is private")), -1);
     }
-    int ra = nt_new_node(nt, "ArgumentsNode");
-    int rav[2] = { te_const(nt, "NameError"), mn };
-    nt_node_set_arr(nt, ra, "arguments", rav, 2);
-    m = te_call(nt, -1, "raise", ra, -1);
+    /* (NameError.new(message, :format, receiver: <the receiver's class>), the name and receiver CRuby's
+       NameError carries: the class read off a receiver that reads again, else a builtin's by its constant) */
+    int ksym = nt_new_node(nt, "SymbolNode");
+    nt_node_set_str(nt, ksym, "value", sym);
+    int rcls = -1;
+    if (!subtree_has_side_effect(c, recv)) rcls = te_call(nt, nt_clone_subtree(nt, recv), "class", -1, -1);
+    else if (cname && !ty_is_object(rt)) rcls = te_const(nt, cname);
+    int na = nt_new_node(nt, "ArgumentsNode");
+    int nav[3] = { mn, ksym, -1 }, nn = 2;
+    if (rcls >= 0) {
+      int key = nt_new_node(nt, "SymbolNode");
+      nt_node_set_str(nt, key, "value", "receiver");
+      int as = nt_new_node(nt, "AssocNode");
+      nt_node_set_ref(nt, as, "key", key);
+      nt_node_set_ref(nt, as, "value", rcls);
+      int kh = nt_new_node(nt, "KeywordHashNode");
+      nt_node_set_arr(nt, kh, "elements", &as, 1);
+      nav[nn++] = kh;
+    }
+    nt_node_set_arr(nt, na, "arguments", nav, nn);
+    int exc = te_call(nt, te_const(nt, "NameError"), "new", na, -1);
+    m = te_call(nt, -1, "raise", te_args1(nt, exc), -1);
   }
   else if (!subtree_has_side_effect(c, recv)) {
     /* (a receiver that reads: the capture itself drops it, which the Method's own readers find as they are) */
@@ -8775,6 +8793,54 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
   if (!pub) bam_make_kernel_wrapper(c, m, sym, -1, 0);
+  return 1;
+}
+
+/* recv.public_method(:initialize), a name Ruby makes private wherever it is defined (initialize,
+   initialize_copy, respond_to_missing?, ...): whatever the receiver, CRuby's NameError,
+   `raise NameError.new("method 'initialize' for class '" + recv.class.to_s + "' is private", :initialize,
+   receiver: recv.class)`, the receiver read where it stands. A typed receiver of a class of the program whose
+   method of the name a `public` opened is left to its capture. */
+static int bam_public_auto_private(Compiler *c, int id, int recv, const char *sym) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (recv < 0 || !nt_int(nt, id, "public_capture", 0) || !builtin_private_object_method(sym)) return 0;
+  if (nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv)) return 0;
+  int an = 0; nt_call_args(nt, id, &an);
+  if (an != 1) return 0;
+  /* (a class of the program the receiver can be, with a method of the name it may have made public) */
+  TyKind rt = infer_type(c, recv);
+  if (ty_is_object(rt) || rt == TY_POLY)
+    for (int k = ty_is_object(rt) ? ty_object_class(rt) : 0; k >= 0 && k < c->nclasses; k++) {
+      MethodLookup ml = { .def_class = -1 };
+      if ((call_target(c, -1, k, sym, 0, &ml) >= 0 || ml.unsure) && cplan_method_vis(c, id, k, sym, 0, NULL) != SP_VIS_PRIVATE)
+        return 0;
+      if (rt != TY_POLY) break;
+    }
+  int base = nt->count;
+  char msg[300];
+  snprintf(msg, sizeof msg, "method '%s' for class '", sym);
+  int cn = te_call(nt, te_call(nt, nt_clone_subtree(nt, recv), "class", -1, -1), "to_s", -1, -1);
+  int head = te_call(nt, nt_new_frozen_str_like(nt, id, msg), "+", te_args1(nt, cn), -1);
+  int mn = te_call(nt, head, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, "' is private")), -1);
+  int ksym = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, ksym, "value", sym);
+  int key = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, key, "value", "receiver");
+  int as = nt_new_node(nt, "AssocNode");
+  nt_node_set_ref(nt, as, "key", key);
+  nt_node_set_ref(nt, as, "value", te_call(nt, nt_clone_subtree(nt, recv), "class", -1, -1));
+  int kh = nt_new_node(nt, "KeywordHashNode");
+  nt_node_set_arr(nt, kh, "elements", &as, 1);
+  int na = nt_new_node(nt, "ArgumentsNode");
+  int nav[3] = { mn, ksym, kh };
+  nt_node_set_arr(nt, na, "arguments", nav, 3);
+  int m = te_call(nt, -1, "raise", te_args1(nt, te_call(nt, te_const(nt, "NameError"), "new", na, -1)), -1);
+  int body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", &m, 1);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
   return 1;
 }
 
@@ -8931,6 +8997,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *sym = method_sym_arg(c, id);
     if (!sym || !sym[0] || sym[0] == '_') continue;   /* already rewritten / internal */
     if (!imcap && bam_class_new(c, id, recv, sym)) { changed = 1; continue; }
+    if (!imcap && bam_public_auto_private(c, id, recv, sym)) { changed = 1; continue; }
     /* the builtin's method behind a program method (desugar_builtin_super_method) */
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */

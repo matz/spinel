@@ -2035,6 +2035,14 @@ int is_implicitly_private_name(const char *n) {
 }
 
 int is_initialize_copy_name(const char *n) { return sp_streq(n, "initialize_copy"); }
+/* the methods Ruby makes private wherever they are defined, which every
+   object has: public_method finds them and refuses them */
+int builtin_private_object_method(const char *n) {
+  static const char *const names[] = { "initialize", "initialize_copy", "initialize_dup", "initialize_clone",
+                                       "respond_to_missing?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
 int is_initialize_family(const char *n) {
   return is_initialize_copy_name(n) || is_initialize_name(n);
 }

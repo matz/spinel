@@ -25,6 +25,18 @@ $(RUBYSPEC_DIR)/.pinned:
 # extract as HARNESS-SKEW, leaving nothing to defend.)
 RUBYSPEC_SUITES := language core/array core/string core/hash core/integer core/range core/symbol core/float core/matchdata core/set core/math core/rational core/nil core/true core/false core/time core/proc core/regexp core/exception core/struct core/complex core/random
 
+# The driver's default PCH is for -O2, and --debug's -O0 includes -g.
+# Precompile once for the level run.sh will pass, after .written has
+# cleared the old headers. A failed PCH still leaves the textual build.
+ifeq ($(words $(RUBYSPEC_OPT)),1)
+ifneq ($(filter -O0 -O1 -O3 -Og -Os,$(RUBYSPEC_OPT)),)
+export RUBYSPEC_OPT
+rubyspec rubyspec-gate: | lib/pch/.rubyspec$(RUBYSPEC_OPT)
+lib/pch/.rubyspec$(RUBYSPEC_OPT): lib/pch/.written
+	@if test -f $< && $(SPINEL) --write-pch $(RUBYSPEC_OPT) -e ''; then touch $@; fi
+endif
+endif
+
 rubyspec: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT)
 	@for d in $(RUBYSPEC_SUITES); do \
 	  nm=$$(echo $$d | tr / -); \

@@ -886,13 +886,13 @@ static int incremental_write_dir(const char *cmd, size_t src_at, size_t src_end,
    does for a small program (hello world: 75 of clang's 150 ms), so `make`
    and `make install` precompile it (--write-pch) for the flags a build
    passes in front of the source, into <lib>/pch/<hash of those flags>/,
-   with the flags themselves beside it in `flags`. The generated C opens
-   with at most one of the defines below before `#include "spinel_rt.h"`
-   (codegen.c), and each is a header of its own. */
+   with the flags themselves beside it in `flags`. Use a separate header for
+   each supported single define before `#include "spinel_rt.h"`. */
 static const char *const pch_variants[][2] = {
   { "plain", NULL },
   { "nopoly", "SP_TU_NO_POLY_RENDER" },
   { "novalues", "SP_TU_NO_POLY_VALUES" },
+  { "reopen", "SP_TU_REOPENS_BUILTIN_CLASS" },
 };
 #define PCH_VARIANTS ((int)(sizeof pch_variants / sizeof pch_variants[0]))
 

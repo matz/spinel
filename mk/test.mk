@@ -260,9 +260,8 @@ RBS_SEED_STRICT := -Werror=incompatible-pointer-types
 
 # ---- Precompiled runtime header for the per-test compiles ----
 # Every generated test TU includes lib/spinel_rt.h. Parsing it takes a large
-# share of a cache miss, so precompile it once per configuration. Three
-# variants cover the plain header and the two single defines that omit
-# polymorphic render or value code. GCC
+# share of a cache miss, so precompile it once per configuration. Use the
+# same single-define variants as src/main.c (pch_variants). GCC
 # finds the .gch on the include path. Clang needs an explicit -include-pch.
 # Each variant dir also carries a copy of spinel_rt.h so gcc degrades to a
 # normal textual include if the .gch is unusable. Key the directory on every
@@ -299,7 +298,7 @@ TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
 TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) '$(subst ','\'',$(CURDIR))'))
 PCH_ROOT := build/pch/$(CC_KIND)-$(TEST_PCH_KEY)
 TEST_HOST_OS := $(shell uname -s)
-TEST_PCHS := $(if $(TEST_PCH_KEY),$(addsuffix /spinel_rt.h.gch,$(addprefix $(PCH_ROOT)/,plain nopoly novalues)))
+TEST_PCHS := $(if $(TEST_PCH_KEY),$(addsuffix /spinel_rt.h.gch,$(addprefix $(PCH_ROOT)/,plain nopoly novalues reopen)))
 SP_LIB_HDRS := $(wildcard lib/*.h) $(PLATFORM_HDRS)
 
 .PHONY: test-pch
@@ -322,6 +321,7 @@ test-pch-flags-check:
 
 $(PCH_ROOT)/nopoly/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_RENDER=1
 $(PCH_ROOT)/novalues/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_VALUES=1
+$(PCH_ROOT)/reopen/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_REOPENS_BUILTIN_CLASS=1
 ifneq ($(TEST_PCHS),)
 $(TEST_PCHS): $(SP_LIB_HDRS) lib/spinel_rt_responds_generated.h
 	@mkdir -p $(@D)
@@ -1236,6 +1236,12 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/pchbin" >"$$tmp/pch.out" 2>&1 && \
 	  [ "$$("$$tmp/pchbin")" = "hello" ] && grep -qF -- "$$pchd" "$$tmp/ccwrap.args" || \
 	  { echo "cli-opts-test: FAIL (a build whose flags have a PCH in lib/pch did not compile against it)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" test/reopened_builtin_class_identity.rb -o "$$tmp/reopen" >"$$tmp/pch.out" 2>&1 && \
+	  grep -qF -- "$$pchd/reopen" "$$tmp/ccwrap.args" && \
+	  [ "$$(grep -cF -- "-o $$tmp/reopen" "$$tmp/ccwrap.args")" = 1 ] && "$$tmp/reopen" > "$$tmp/reopen.out" && \
+	  cmp -s "$$tmp/reopen.out" test/reopened_builtin_class_identity.rb.expected || \
+	  { echo "cli-opts-test: FAIL (reopened builtin class identity with PCH)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
 	for g in "$$pchd"/*/spinel_rt.h.gch; do echo broken > "$$g"; done; \
 	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/pchbin2" 2>"$$tmp/pch.err" >/dev/null && \
 	  [ "$$("$$tmp/pchbin2")" = "hello" ] && ! grep -qvF -- ' -> ' "$$tmp/pch.err" || \

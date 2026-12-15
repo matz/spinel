@@ -2120,13 +2120,11 @@ ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
 ScopeAbi repr_scope_abi(Compiler *c, int si) {
   ScopeAbi abi;
   memset(&abi, 0, sizeof abi);
-  abi.ret_ty = TY_UNKNOWN;
+  abi.ret.ty = abi.ret.as_ty = TY_UNKNOWN;
   if (!c || si < 0 || si >= c->nscopes) return abi;
   Scope *s = &c->scopes[si];
-  abi.ret_ty = repr_method_ret_ty(s);
-  abi.ret_void = (unsigned)(!is_scalar_ret(abi.ret_ty));
-  abi.ret_oint = (unsigned)(!abi.ret_void && method_ret_is_oint(s));
-  abi.ret_handle = (unsigned)(!abi.ret_void && abi.ret_ty == TY_STRING);
+  abi.ret = repr_of_ret(c, s);
+  abi.ret_void = !is_scalar_ret(abi.ret.as_ty);
   abi.has_blk_param = (unsigned)(s->blk_param && s->blk_param[0] && !s->yields);
   if (s->is_cmethod) {
     if (cmethod_takes_self_cls(c, s)) {
@@ -2152,7 +2150,7 @@ Repr repr_of_ret(const Compiler *c, const Scope *sc) {
   r.as_ty = repr_method_ret_ty(sc);
   r.narrowed = TY_UNKNOWN;
   repr_layout(&r, r.ty);
-  r.handle = r.as_ty == TY_STRING;   /* (after the layout: see repr_of_slot) */
+  r.handle = repr_method_ret_is_handle(sc);   /* after the layout, see repr_of_slot */
   r.kind = (unsigned char)repr_kind_of_type(c, r.as_ty);
   if (method_ret_is_oint(sc)) {
     r.kind = RK_OPT;

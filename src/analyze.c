@@ -23630,11 +23630,12 @@ static int npi_is_int_op(const char *nm) {
     "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "**", NULL };
   return str_in(nm, ops);
 }
+static int npi_candidate(const LocalVar *lv) {
+  return lv->type == TY_POLY && !lv->is_param && !lv->is_block_param && !lv->is_cell && !lv->rbs_seeded && !lv->range_held;
+}
 static void narrow_poly_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nc = nt->count ? nt->count : 1;
-  char *is_read = (char *)sp_xmalloc(nc);
-  char *claimed = (char *)sp_xmalloc(nc);
   /* Every check below only cares about nodes in the candidate local's own
      scope (a read's consumer in receiver/argument position shares the read's
      scope -- only a block opens a new one, and blocks are separate refs).
@@ -23644,9 +23645,9 @@ static void narrow_poly_int_locals(Compiler *c) {
   int *sc_cnt = (int *)sp_xcalloc((size_t)(c->nscopes + 1), sizeof(int));
   int *sc_off = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
   int *sc_nodes = (int *)sp_xmalloc(sizeof(int) * (size_t)nc);
-  if (!is_read || !claimed || !sc_cnt || !sc_off || !sc_nodes) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  memset(is_read, 0, (size_t)nc);
-  memset(claimed, 0, (size_t)nc);
+  /* Not the scope's every node per candidate: a large top level's candidates made that most of the late widening */
+  int *head = (int *)sp_xmalloc(sizeof(int) * (size_t)nc);
+  int *ncnt = NULL, *noff = NULL, *nlist = NULL, ncap = 0, *ue = NULL, nue = 0, uecap = 0;
   for (int id = 0; id < nt->count; id++) {
     int s2 = c->nscope[id];
     if (s2 >= 0 && s2 < c->nscopes) sc_cnt[s2]++;
@@ -23660,91 +23661,113 @@ static void narrow_poly_int_locals(Compiler *c) {
   }
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
+    ANameHash names = { 0 };
+    int nn = 0;
+    for (int li = 0; li < sc->nlocals; li++)
+      if (npi_candidate(&sc->locals[li]) && sc->locals[li].name && !anh_has(&names, sc->locals[li].name)) {
+        anh_add(&names, sc->locals[li].name);
+        nn++;
+      }
+    if (!nn) { anh_free(&names); continue; }
+    SP_VEC_ENSURE(ncnt, ncap, nn + 1, 64);
+    noff = sp_xrealloc(noff, sizeof(int) * (size_t)(nn + 1));
+    memset(ncnt, 0, sizeof(int) * (size_t)(nn + 1));
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1) {
+        noff[0] = 0;
+        for (int i = 0; i < nn; i++) noff[i + 1] = noff[i] + ncnt[i];
+        nlist = sp_xrealloc(nlist, sizeof(int) * (size_t)(noff[nn] ? noff[nn] : 1));
+        memset(ncnt, 0, sizeof(int) * (size_t)nn);
+      }
+      for (int k = sc_off[s]; k < sc_off[s + 1]; k++) {
+        int id = sc_nodes[k];
+        NodeKind ty_k = nt_kind(nt, id);
+        if (ty_k != NK_LocalVariableOperatorWriteNode && ty_k != NK_LocalVariableAndWriteNode &&
+            ty_k != NK_LocalVariableOrWriteNode && ty_k != NK_LocalVariableTargetNode &&
+            ty_k != NK_LocalVariableWriteNode && ty_k != NK_LocalVariableReadNode) continue;
+        const char *wn = nt_str(nt, id, "name");
+        int ix = wn ? anh_find(&names, wn) : -1;
+        if (ix < 0) continue;
+        if (pass == 0) ncnt[ix]++;
+        else nlist[noff[ix] + ncnt[ix]++] = id;
+      }
+    }
+    /* (read, call, index use?) entries, chained per read */
+    for (int k = sc_off[s]; k < sc_off[s + 1]; k++) head[sc_nodes[k]] = -1;
+    nue = 0;
+    for (int k = sc_off[s]; k < sc_off[s + 1]; k++) {
+      int id = sc_nodes[k];
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      const char *cn = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      int args = nt_ref(nt, id, "arguments"); int an = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      int is_idx = cn && (sp_streq(cn, "[]") || sp_streq(cn, "at") || sp_streq(cn, "[]="));
+      int int_op = npi_is_int_op(cn), idx_use = !int_op && is_idx && an >= 1;
+      int nu = int_op ? an + 1 : idx_use;
+      for (int u = 0; u < nu; u++) {
+        int r = int_op ? (u == 0 ? recv : av[u - 1]) : av[0];
+        if (r < 0 || r >= nt->count || nt_kind(nt, r) != NK_LocalVariableReadNode || c->nscope[r] != s) continue;
+        const char *rn = nt_str(nt, r, "name");
+        if (!rn || anh_find(&names, rn) < 0) continue;
+        SP_VEC_ENSURE(ue, uecap, 3 * (nue + 1), 192);
+        ue[3 * nue] = id; ue[3 * nue + 1] = idx_use; ue[3 * nue + 2] = head[r];
+        head[r] = nue++;
+      }
+    }
     for (int li = 0; li < sc->nlocals; li++) {
       LocalVar *lv = &sc->locals[li];
-      if (lv->type != TY_POLY) continue;
-      if (lv->is_param || lv->is_block_param || lv->is_cell || lv->rbs_seeded || lv->range_held) continue;
+      if (!npi_candidate(lv) || !lv->name) continue;
       const char *nm = lv->name;
-      int ok = 1, saw_write = 0;
+      int ix = anh_find(&names, nm), ok = 1, saw_write = 0;
+      if (ix < 0) continue;
 
       /* 1. writes: plain LocalVariableWriteNode with an int/poly value; any
             op/and/or-write or multi-target leaves it poly. */
-      for (int k = sc_off[s]; k < sc_off[s + 1] && ok; k++) {
-        int id = sc_nodes[k];
-        const char *ty = nt_type(nt, id);
+      for (int q = noff[ix]; q < noff[ix + 1] && ok; q++) {
+        int id = nlist[q];
         NodeKind ty_k = nt_kind(nt, id);
-        if (!ty) continue;
-        if (ty_k == NK_LocalVariableOperatorWriteNode ||
-            ty_k == NK_LocalVariableAndWriteNode ||
-            ty_k == NK_LocalVariableOrWriteNode ||
-            ty_k == NK_LocalVariableTargetNode) {
-          const char *wn = nt_str(nt, id, "name");
-          if (wn && sp_streq(wn, nm)) ok = 0;
-        }
-        else if (ty_k == NK_LocalVariableWriteNode) {
-          const char *wn = nt_str(nt, id, "name");
-          if (!wn || !sp_streq(wn, nm)) continue;
-          saw_write = 1;
-          int v = nt_ref(nt, id, "value");
-          TyKind vt = v >= 0 ? infer_type(c, v) : TY_UNKNOWN;
-          if (vt != TY_INT && vt != TY_POLY) ok = 0;
-          /* a value that may be a Range indexes too, and takes the slice:
-             one whose facts admit a Range (an element of a mixed Array)
-             is no Integer, as a range_held slot's is not */
-          else if (vt == TY_POLY && index_may_be_range(c, v)) ok = 0;
-          /* nor one that may hold another kind: an index converts an
-             object through its #to_int, truncates a Float and refuses a
-             String, and arithmetic beside it sees the value itself */
-          else if (vt == TY_POLY && value_may_be_non_int(c, v)) ok = 0;
-        }
+        if (!nt_type(nt, id) || ty_k == NK_LocalVariableReadNode) continue;
+        if (ty_k != NK_LocalVariableWriteNode) { ok = 0; continue; }
+        saw_write = 1;
+        int v = nt_ref(nt, id, "value");
+        TyKind vt = v >= 0 ? infer_type(c, v) : TY_UNKNOWN;
+        if (vt != TY_INT && vt != TY_POLY) ok = 0;
+        /* a value that may be a Range indexes too, and takes the slice:
+           one whose facts admit a Range (an element of a mixed Array)
+           is no Integer, as a range_held slot's is not */
+        else if (vt == TY_POLY && index_may_be_range(c, v)) ok = 0;
+        /* nor one that may hold another kind: an index converts an
+           object through its #to_int, truncates a Float and refuses a
+           String, and arithmetic beside it sees the value itself */
+        else if (vt == TY_POLY && value_may_be_non_int(c, v)) ok = 0;
       }
       if (!ok || !saw_write) continue;
 
-      /* 2. map this local's reads, then claim those in an int context.
-         (is_read/claimed are re-cleared per candidate over this scope's nodes
-         only -- nothing outside the scope is ever set.) */
-      for (int k = sc_off[s]; k < sc_off[s + 1]; k++) {
-        int id = sc_nodes[k];
-        is_read[id] = 0; claimed[id] = 0;
-        NodeKind ty_k = nt_kind(nt, id);
-        if (ty_k != NK_LocalVariableReadNode) continue;
-        const char *rn = nt_str(nt, id, "name");
-        if (rn && sp_streq(rn, nm)) is_read[id] = 1;
-      }
+      /* 2. every read must be in an int context, and at least one must be an
+         index (which proves the value is an integer, making a poly-source
+         coercion sound): an operand of an arithmetic operator, or arg 0 of
+         an ARRAY index (a hash key can be any type; a `[]=` value, arg 1,
+         is no index). */
       int has_index = 0;
-      for (int k = sc_off[s]; k < sc_off[s + 1]; k++) {
-        int id = sc_nodes[k];
-        NodeKind ty_k = nt_kind(nt, id);
-        if (ty_k == NK_NONE) continue;
-        if (ty_k == NK_CallNode) {
-          const char *cn = nt_str(nt, id, "name");
-          int recv = nt_ref(nt, id, "receiver");
-          int args = nt_ref(nt, id, "arguments"); int an = 0;
-          const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-          int is_idx = cn && (sp_streq(cn, "[]") || sp_streq(cn, "at") || sp_streq(cn, "[]="));
-          if (npi_is_int_op(cn)) {
-            if (recv >= 0 && is_read[recv]) claimed[recv] = 1;
-            for (int k2 = 0; k2 < an; k2++) if (is_read[av[k2]]) claimed[av[k2]] = 1;
-          }
-          else if (is_idx && an >= 1 && is_read[av[0]]) {
-            /* the index is arg 0, and only an ARRAY index proves an int (a hash
-               key can be any type). A `[]=` value (arg 1) is not an index. */
-            TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
-            if (ty_is_array(rt) || ty_is_obj_array(rt)) { claimed[av[0]] = 1; has_index = 1; }
-          }
+      for (int q = noff[ix]; q < noff[ix + 1] && ok; q++) {
+        int id = nlist[q];
+        if (nt_kind(nt, id) != NK_LocalVariableReadNode) continue;
+        int claimed = 0;
+        for (int e = head[id]; e >= 0; e = ue[3 * e + 2]) {
+          if (!ue[3 * e + 1]) { claimed = 1; continue; }
+          int recv = nt_ref(nt, ue[3 * e], "receiver");
+          TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+          if (ty_is_array(rt) || ty_is_obj_array(rt)) { claimed = 1; has_index = 1; }
         }
-      }
-      /* every read must be claimed, and at least one must be an index (which
-         proves the value is an integer, making a poly-source coercion sound). */
-      for (int k = sc_off[s]; k < sc_off[s + 1] && ok; k++) {
-        int id = sc_nodes[k];
-        if (is_read[id] && !claimed[id]) ok = 0;
+        if (!claimed) ok = 0;
       }
       if (ok && has_index) lv_set_type(lv, TY_INT);
     }
+    anh_free(&names);
   }
   free(sc_cnt); free(sc_off); free(sc_nodes);
-  free(is_read); free(claimed);
+  free(head); free(ncnt); free(noff); free(nlist); free(ue);
 }
 
 /* ---- `rescue K => e`: an arm's reads take that arm's class (#4343) --------

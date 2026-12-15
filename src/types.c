@@ -18,7 +18,9 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"seed", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
-  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
+  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG, 0, 0, 0},
+  {"gsub!", PF_STRING | PF_STR_BANG, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"upcase!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"downcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"capitalize!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"swapcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"strip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"lstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1},
@@ -75,8 +77,7 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"minmax", PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, -1},
   /* The Enumerable names a boxed receiver shares with Array: its elements
      (a hash's [key, value] pairs) materialize into a poly array once. */
-  {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1}, {"product", PF_ENUM, 0, -1, -1},
-  {"combination", PF_ENUM, 0, -1, -1}, {"permutation", PF_ENUM, 0, -1, -1},
+  {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1},
   {"group_by", PF_ENUM, 0, -1, 1}, {"partition", PF_ENUM, 0, -1, 1},
   {"each_with_object", PF_ENUM, 0, -1, 1}, {"chunk_while", PF_ENUM, 0, -1, 1},
   {"slice_when", PF_ENUM, 0, -1, 1},
@@ -88,6 +89,9 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"flatten!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 1, 0}, {"fill", PF_ARRAY | PF_MUT | PF_VAL_SELF, 1, 3, 0},
   {"fill", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 2, 1},
   {"to_ary", PF_ARRAY, 0, 0, 0}, {"transpose", PF_ARRAY, 0, 0, 0},
+  /* (no Enumerable names: a Hash, a String or a Range has none of them) */
+  {"product", PF_ARRAY, 0, -1, -1},
+  {"combination", PF_ARRAY, 0, -1, -1}, {"permutation", PF_ARRAY, 0, -1, -1},
   /* and the Enumerable names that had no arm at all */
   {"grep", PF_ENUM, 1, 1, -1}, {"minmax_by", PF_ENUM, 0, 0, 1},
   /* The String mutators String alone owns. */

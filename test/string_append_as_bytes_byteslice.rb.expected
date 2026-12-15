@@ -1,0 +1,23 @@
+"h\xC3\xA9\xC3\xB6\xB6rld"
+"h\xC3\xA9\xC3\xB6\xB6rld"
+"h\xC3\xA9\xC3\xB6\xB6rld"
+"h\xC3\xA9\xC3\xB6\xB6rld"
+"TypeError: wrong argument type NilClass (expected String or Integer)"
+"TypeError: wrong argument type NilClass (expected String or Integer)"
+"TypeError: wrong argument type NilClass (expected String or Integer)"
+"h\xC3\xA9\xC3\xB6\xB6rld"
+"h\xC3\xA9\xC3\xB6\xB6rld"
+9
+#<Encoding:BINARY (ASCII-8BIT)>
+3
+#<Encoding:UTF-8>
+false
+7
+"abcdefbcdcd"
+"abcdefbcdcd"
+"abcdefbcdcd"
+"FrozenError: can't modify frozen String: \"lit\""
+40000
+true
+"ddd"
+TypeError

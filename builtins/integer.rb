@@ -135,6 +135,14 @@ class Integer
     # Integer"). The quotient is held in a local before it is negated: a
     # Bignum's `-@` is 0 - q, and the 0 it allocates first could be
     # collected while the quotient was made.
+    # An Integer divisor takes the floored quotient up by one when the
+    # division leaves a remainder: the same answer, without the negations,
+    # which overflow the word for a divisor of 1 or -2**63 where the
+    # answer fits (-2**63.ceildiv(1) is -2**63).
+    if other.is_a?(Integer)
+      q = self.div(other)
+      return (self % other) == 0 ? q : q + 1
+    end
     q = self.div(0 - other)
     -q
   end

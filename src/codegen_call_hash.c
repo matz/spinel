@@ -311,6 +311,7 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
      coerced to its name; that was an older Hash.new{} model (#4531). */
   if (!ty_is_untyped(hash_kt) &&
       arg_ktr.kind != RK_BOXED && arg_kt != TY_UNKNOWN && arg_kt != hash_kt &&
+      !(hash_kt == TY_STRING && ty_is_object(arg_kt) && comp_ary_is_str(c, ty_object_class(arg_kt))) &&
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);
@@ -553,7 +554,11 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
 /* Hash#to_s: the inspect text, or "" for a receiver that may be nil */
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b) {
   char fn[64]; snprintf(fn, sizeof fn, "sp_%sHash_inspect", ty_hash_cname(x->rt));
+  /* (a call asked for as a String handle, as the argument of a method that takes one: the text goes in as its bytes) */
+  int hdl = x->id >= 0 && native_handle_wanted(c, x->id);
+  if (hdl) buf_puts(b, "sp_strface_h_bytes(");
   emit_null_guarded_call(c, x->recv, x->rt, fn, "sp_str_empty", b);
+  if (hdl) buf_puts(b, ")");
   return 1;
 }
 

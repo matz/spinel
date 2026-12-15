@@ -77,30 +77,100 @@ int holder_cvar_owner(const Compiler *c, int node, const char *nm, int body) {
   return k >= 0 ? comp_cvar_owner(c, k, nm) : -1;
 }
 
-static int g_holder_bare;   /* (holder_of_node_slot) */
-void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *out) {
+static int holder_ivar_at(const Compiler *c, int cid, const char *name, int mask, int idx, int bare, HolderRef *out) {
+  int valid_cid = cid >= 0 && cid < c->nclasses;
+  const ClassInfo *ci = valid_cid ? &c->classes[cid] : NULL;
+  if (!out) return idx >= 0;
   memset(out, 0, sizeof *out);
   out->kind = HK_IVAR;
-  out->node = node;
-  out->name = nt_str(c->nt, node, "name");
-  out->cid = cid;
-  out->cls_slot = (unsigned char)(cls_slot != 0);
-  /* (the side's own entry: a class-level ivar is no instance's field) */
-  ClassInfo *ci = cid >= 0 && out->name ? &((Compiler *)c)->classes[cid] : NULL;
-  out->idx = !ci ? -1 : cls_slot ? comp_class_ivar_index(ci, out->name) : comp_inst_ivar_index(ci, out->name);
-  if (!g_holder_bare) out->r = repr_of_holder(c, out);
+  out->node = -1;
+  out->name = name;
+  out->cid = valid_cid ? cid : -1;
+  out->cls_slot = (unsigned char)(mask == IVS_CLASS ||
+                  (mask != IVS_INST && idx >= 0 && comp_ivar_on(ci, idx, IVS_CLASS) && !comp_ivar_on(ci, idx, IVS_INST)));
+  out->idx = idx;
+  if (!bare) out->r = repr_of_holder(c, out);
+  return idx >= 0;
 }
 
-int holder_const(const Compiler *c, int node, const char *key, HolderRef *out) {
+static int holder_ivar_named_impl(const Compiler *c, int cid, const char *name, int side, int bare, HolderRef *out) {
+  int valid_cid = cid >= 0 && cid < c->nclasses;
+  int mask = side & (IVS_INST | IVS_CLASS);
+  ClassInfo *ci = valid_cid && name && mask ? &((Compiler *)c)->classes[cid] : NULL;
+  int idx = !ci ? -1
+          : mask == (IVS_INST | IVS_CLASS) ? comp_ivar_index(ci, name)
+          : mask == IVS_CLASS ? comp_class_ivar_index(ci, name)
+          : comp_inst_ivar_index(ci, name);
+  return holder_ivar_at(c, cid, name, mask, idx, bare, out);
+}
+
+int holder_ivar_named(const Compiler *c, int cid, const char *name, int side, HolderRef *out) {
+  return holder_ivar_named_impl(c, cid, name, side, 0, out);
+}
+
+int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, HolderRef *out) {
+  return holder_ivar_named_impl(c, cid, name, side, 1, out);
+}
+
+int holder_ivar_attr(const Compiler *c, int cid, const char *base, HolderRef *out) {
+  ClassInfo *ci = base && cid >= 0 && cid < c->nclasses ? &c->classes[cid] : NULL;
+  int idx = ci ? comp_attr_ivar_index(ci, base) : -1;
+  return holder_ivar_at(c, cid, idx >= 0 ? ci->ivars[idx] : NULL, IVS_INST | IVS_CLASS, idx, 0, out);
+}
+
+void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *out) {
+  /* (the side's own entry: a class-level ivar is no instance's field) */
+  holder_ivar_named_impl(c, cid, nt_str(c->nt, node, "name"), cls_slot ? IVS_CLASS : IVS_INST, 0, out);
+  out->node = node;
+}
+
+int holder_gvar(const Compiler *c, const char *name, HolderRef *out) {
+  LocalVar *lv = name ? comp_gvar((Compiler *)c, name) : NULL;
+  if (!out) return lv != NULL;
+  memset(out, 0, sizeof *out);
+  out->cid = out->idx = -1;
+  out->kind = HK_GVAR;
+  out->node = -1;
+  out->name = name;
+  out->lv = lv;
+  out->r = repr_of_holder(c, out);
+  return lv != NULL;
+}
+
+int holder_cvar(const Compiler *c, int cid, const char *name, HolderRef *out) {
+  int valid_cid = cid >= 0 && cid < c->nclasses;
+  ClassInfo *ci = valid_cid && name ? &((Compiler *)c)->classes[cid] : NULL;
+  int idx = ci ? comp_cvar_index(ci, name) : -1;
+  if (!out) return idx >= 0;
+  memset(out, 0, sizeof *out);
+  out->kind = HK_CVAR;
+  out->node = -1;
+  out->name = name;
+  out->cid = valid_cid ? cid : -1;
+  out->idx = idx;
+  out->r = repr_of_holder(c, out);
+  return idx >= 0;
+}
+
+static int holder_const_impl(const Compiler *c, int node, const char *key, int bare, HolderRef *out) {
+  LocalVar *lv = key ? comp_const((Compiler *)c, key) : NULL;
+  if (!out) return lv != NULL;
   memset(out, 0, sizeof *out);
   out->cid = out->idx = -1;
   out->kind = HK_CONST;
   out->node = node;
   out->name = key;
-  out->lv = key ? comp_const((Compiler *)c, key) : NULL;
-  if (!out->lv) return 0;
-  if (!g_holder_bare) out->r = repr_of_holder(c, out);
-  return 1;
+  out->lv = lv;
+  if (!bare) out->r = repr_of_holder(c, out);
+  return lv != NULL;
+}
+
+int holder_const(const Compiler *c, int node, const char *key, HolderRef *out) {
+  return holder_const_impl(c, node, key, 0, out);
+}
+
+int holder_const_slot(const Compiler *c, int node, const char *key, HolderRef *out) {
+  return holder_const_impl(c, node, key, 1, out);
 }
 
 /* Is constant path `id` read off a Class VALUE (`k::BUF`, `pick::BUF`,
@@ -125,8 +195,9 @@ int const_path_on_class_value(const Compiler *c, int id, TyKind prt) {
   return (prt == TY_CLASS || prt == TY_POLY) && !const_leaf_bound(mc, id);
 }
 
+static int holder_of_node_impl(const Compiler *c, int node, int body, int bare, HolderRef *out);
 int holder_of_node(const Compiler *c, int node, HolderRef *out) {
-  return holder_of_node_in(c, node, holder_cbody(c, node), out);
+  return holder_of_node_impl(c, node, holder_cbody(c, node), 0, out);
 }
 int cvar_holder_unset(const Compiler *c, const HolderRef *h) {
   return h->kind == HK_CVAR && h->idx < 0 && !c->cvar_set_unplaced;
@@ -143,10 +214,7 @@ int cvar_read_raises(const Compiler *c, int node) {
    aliasing write in every round, and the ivar's nil-byte family walk
    behind each Repr was most of its time) */
 int holder_of_node_slot(const Compiler *c, int node, HolderRef *out) {
-  g_holder_bare = 1;
-  int r = holder_of_node(c, node, out);
-  g_holder_bare = 0;
-  return r;
+  return holder_of_node_impl(c, node, holder_cbody(c, node), 1, out);
 }
 
 int holder_ie_class_id(void) { return g_ie_class_id; }
@@ -196,6 +264,10 @@ int ivar_node_classes(const Compiler *c, int node, int *out, int max, int *side,
 }
 
 int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
+  return holder_of_node_impl(c, node, body, 0, out);
+}
+
+static int holder_of_node_impl(const Compiler *c, int node, int body, int bare, HolderRef *out) {
   Compiler *mc = (Compiler *)c;
   NodeKind nk = node >= 0 ? nt_kind(c->nt, node) : NK_NONE;
   HolderKind hk = holder_kind_of(nk);
@@ -209,7 +281,8 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
   if (hk == HK_IVAR) {
     int cid, side = holder_ivar_side(c, node, &cid);
     if (!side) return 0;
-    holder_ivar(c, node, cid, side == IVS_CLASS, out);
+    holder_ivar_named_impl(c, cid, nt_str(c->nt, node, "name"), side, bare, out);
+    out->node = node;
     return 1;
   }
   out->kind = (unsigned char)hk;
@@ -262,7 +335,7 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
   default:
     return 0;
   }
-  if (!g_holder_bare) out->r = repr_of_holder(c, out);
+  if (!bare) out->r = repr_of_holder(c, out);
   return 1;
 }
 
@@ -282,7 +355,9 @@ Repr repr_of_holder(const Compiler *c, const HolderRef *h) {
     break;
   }
   memset(&r, 0, sizeof r);
-  r.ty = r.as_ty = r.narrowed = r.elem = r.key = r.val = TY_UNKNOWN;
+  r.ty = r.as_ty = r.narrowed = r.elem = r.key = r.val = r.range = TY_UNKNOWN;
+  r.kind = RK_NONE;
+  r.untyped = 1;
   return r;
 }
 

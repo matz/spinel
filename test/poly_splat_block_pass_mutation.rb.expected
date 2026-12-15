@@ -1,0 +1,4 @@
+blk_splat: wrong number of arguments (given 2, expected 0)
+blk_splat_kw: wrong number of arguments (given 2, expected 0)
+blk_empty_splat: 42
+blk_rest_splat: [[1, "x"], 0]

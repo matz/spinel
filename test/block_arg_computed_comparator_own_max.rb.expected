@@ -1,0 +1,4 @@
+[:own_max, 2, :blk]
+[:own_max, 2, :noblk]
+[1, 2, 3]
+[1, 3]

@@ -1,0 +1,35 @@
+[1, 2]
+[3]
+true
+[:o, [1, 2]]
+[:o, [2, 3]]
+true
+[[:a, 1], [:b, 2]]
+true
+[1, 2]
+[2, 3]
+[3, 4]
+true
+Enumerator
+#<Enumerator: {a: 1, b: 2}:each_slice(1)>
+{a: 1, b: 2}
+#<Enumerator: {a: 1, b: 2}:each_cons(2)>
+2
+[2]
+[3, 4]
+[[1], [2]]
+[[1, 2], [2, 3]]
+[:slice, 1, 1]
+[:cons, 2, 1]
+1127251
+"#<Enumerator: 1..5:each_slice(2)>"
+"#<Enumerator: [1, 2, 3]:each_slice(2)>"
+2
+25001
+Enumerator
+[["a", "b"], ["b", "c"]]
+[["a", "b"], ["c", "d"]]
+nil
+true
+true
+true

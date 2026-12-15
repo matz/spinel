@@ -13653,6 +13653,21 @@ static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
    only protects a name it supplies, including inherited core methods. */
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
   CplanCaptureGuard g = {0};
+  g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
+                  !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1);
+  /* (nor a method the program gives every class value: a top-level def, a
+     reopening of Object, Kernel, Module or Class) */
+  static const char *const roots[] = { "Class", "Module", "Object", "Kernel", "BasicObject" };
+  for (int k = 0; g.class_value && k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    int root = 0;
+    for (int i = 0; kn && i < (int)(sizeof roots / sizeof roots[0]); i++) root |= sp_streq(kn, roots[i]);
+    if (!root) continue;
+    mtab_enter(c);   /* (the plan's own read: the name on a root's chain) */
+    if (comp_method_in_chain(c, k, sym, NULL) >= 0) g.class_value = 0;
+    mtab_leave(c);
+  }
+  if (g.class_value && call_target(c, -1, -1, sym, CT_TOP, NULL) >= 0) g.class_value = 0;
   int def = c->scopes[wrapper].def_node;
   if (nt_int(c->nt, def, "bam_may_lack", 0))
     g.builtin = nt_int(c->nt, def, "bam_never_made", 0) ? CP_BAM_NEVER : CP_BAM_BUILTIN;

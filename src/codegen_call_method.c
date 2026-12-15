@@ -3480,8 +3480,23 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
    Method, even if the caller never invokes it. */
 static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
   CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
-  if (!g.n && !g.builtin) return;
+  /* a class value lacks the name where neither the Class surface nor a
+     class method of the name, of any visibility, answers for it (the
+     respond_to?(sym, true) a class value takes) */
+  int cv = g.class_value;
+  if (!g.n && !g.builtin && !cv) return;
   buf_puts(b, "if (");
+  if (cv) {
+    CplanPresList l;
+    cplan_class_value_presence_mask(c, id, sym, 7, &l);
+    buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, ")");
+    class_value_responds(c, &l, tv, b);
+    buf_puts(b, "))");
+    cplan_presence_list_free(&l);
+    if (g.n || g.builtin) buf_puts(b, " || ");
+  }
   if (g.builtin) {
     buf_printf(b, "%s(_t%d, ", g.builtin == CP_BAM_NEVER ? "sp_poly_lacks_never_made" : "sp_poly_lacks_builtin_method", tv);
     emit_str_literal(b, sym);

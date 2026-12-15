@@ -375,9 +375,12 @@ typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } C
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
 /* Which boxed receivers are known to lack the requested method at
-   capture. The caller frees missing. Other classes keep their wrapper. */
+   capture. The caller frees missing. Other classes keep their wrapper.
+   class_value: a class value is asked too, by its class methods and the
+   Class surface (a name that is not one of Object's, nor Class's or
+   Module's private ones, which every class value has). */
 typedef enum { CP_BAM_UNCHECKED, CP_BAM_BUILTIN, CP_BAM_NEVER } CplanBuiltinMiss;
-typedef struct { CplanBuiltinMiss builtin; int *missing, n; } CplanCaptureGuard;
+typedef struct { CplanBuiltinMiss builtin; int *missing, n, class_value; } CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's
    instance side through its chain, CT_CMETHOD on its class side, CT_OWN

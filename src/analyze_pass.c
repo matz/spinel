@@ -5836,6 +5836,22 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
   return ak >= 0 && call_target(c, id, ak, nm, CT_METHODS, NULL) >= 0;
 }
 static int store_recv_passes_value(Compiler *c, int recv);
+/* Does the def of scope q yield, and yield nothing but its self as the one argument (`def tap2; yield self; self; end`)? */
+static int yields_self_only(Compiler *c, int q) {
+  const NodeTable *nt = c->nt;
+  int def = c->scopes[q].def_node, ny = 0, bad = 0;
+  if (!c->scopes[q].yields) return 0;
+  NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+    Scope *ys = comp_scope_of(c, y);
+    if (!ys || ys != &c->scopes[q]) continue;
+    int a = nt_ref(nt, y, "arguments"), an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    ny++;
+    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) bad = 1;
+  }
+  (void)def;
+  return ny > 0 && !bad;
+}
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
    fills the literal as `[1] << :s` does. -1 otherwise. */
@@ -5855,6 +5871,27 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
       if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
     }
+  /* a program's method that yields its self and nothing else: the block parameter is the receiver the same way */
+  for (int q = 0; q < c->nscopes && found != -2; q++) {
+    const char *dn = c->scopes[q].name;
+    int dd = c->scopes[q].def_node;
+    if (!dn || dd < 0 || !yields_self_only(c, q)) continue;
+    static const char *const via[] = { NULL, "send", "public_send", "__send__" };
+    for (int vi = 0; vi < 4 && found != -2; vi++)
+    for (int k = an_calls_named_first(c, via[vi] ? via[vi] : dn); k >= 0 && found != -2; k = an_calls_named_next(k)) {
+      int blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
+      if (nt_kind(nt, k) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+          comp_scope_of(c, blk) != sc) continue;
+      if (via[vi]) {
+        int ca = nt_ref(nt, k, "arguments"), cn = 0;
+        const int *cv = ca >= 0 ? nt_arr(nt, ca, "arguments", &cn) : NULL;
+        const char *sn = cn == 1 && nt_kind(nt, cv[0]) == NK_SymbolNode ? nt_str(nt, cv[0], "value") : NULL;
+        if (!sn || !sp_streq(sn, dn)) continue;
+      }
+      const char *pn = block_param_name(c, blk, 0);
+      if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
+    }
+  }
   if (found < 0 || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
   return found;
 }
@@ -11097,8 +11134,8 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
    only while the generation of infer_param_types' shared walks holds
    (wbas_shared_gen), where nothing was written; a sub-walk hands what it
    read to the walk that asked through cl_join. An ask within an
-   inference that records what it reads walks unkept, and so does one
-   that follows `h[k] ||= v`. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
+   inference that records what it reads walks unkept; one that follows
+   `h[k] ||= v` is kept as a typed one is. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
    answer afresh and reports where the two differ. */
 typedef struct {
   const NodeTable *nt; unsigned long edits; unsigned ver, sgen, sedit, tgen, vgen, igen, shape, mixin, drops;
@@ -11106,7 +11143,7 @@ typedef struct {
 } ClStamp;
 typedef struct {
   VoKey key; char *name;   /* (the key's name, owned) */
-  int depth, levels, builders, calls, typed;
+  int depth, levels, builders, calls, or_writes, typed;
   unsigned gen;            /* the generation a typed answer was walked in */
   int *items, count;
 } ClKept;
@@ -11154,24 +11191,24 @@ static struct ContainerMemo *cl_memo(Compiler *c) {
   }
   return m;
 }
-static unsigned cl_kept_hash(VoKey key, int depth, int levels, int builders, int calls) {
-  unsigned v = (unsigned)(((levels + 1) * 8 + depth) * 4 + builders * 2 + calls);
+static unsigned cl_kept_hash(VoKey key, int depth, int levels, int builders, int calls, int or_writes) {
+  unsigned v = (unsigned)((((levels + 1) * 8 + depth) * 4 + builders * 2 + calls) * 2 + or_writes);
   return vo_key_hash(key) ^ v * 40503u;
 }
 /* The slot of (key, depth, levels, builders, calls): its entry, or the
    free slot it goes in (key.kind 0) */
-static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int levels, int builders, int calls) {
+static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int levels, int builders, int calls, int or_writes) {
   if (!m->cap) return NULL;
-  unsigned mask = (unsigned)(m->cap - 1), h = cl_kept_hash(key, depth, levels, builders, calls) & mask;
+  unsigned mask = (unsigned)(m->cap - 1), h = cl_kept_hash(key, depth, levels, builders, calls, or_writes) & mask;
   for (;; h = (h + 1) & mask) {
     ClKept *e = &m->e[h];
     if (!e->key.kind || (vo_key_eq(e->key, key) && e->depth == depth && e->levels == levels &&
-                         e->builders == builders && e->calls == calls)) return e;
+                         e->builders == builders && e->calls == calls && e->or_writes == or_writes)) return e;
   }
 }
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
 static const ClKept *cl_kept_find(Compiler *c, VoKey key, int depth, const ContainerLiterals *out, int levels) {
-  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls);
+  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls, out->or_writes);
   if (!e || !e->key.kind) return NULL;
   unsigned gen = wbas_shared_gen();
   return !e->typed || (gen && e->gen == gen) ? e : NULL;
@@ -11188,15 +11225,16 @@ static void cl_kept_put(Compiler *c, VoKey key, int depth, int levels, const Con
     m->e = sp_xcalloc((size_t)m->cap, sizeof *m->e);
     for (int i = 0; i < old.cap; i++) {
       if (!old.e[i].key.kind) continue;
-      *cl_kept_slot(m, old.e[i].key, old.e[i].depth, old.e[i].levels, old.e[i].builders, old.e[i].calls) = old.e[i];
+      *cl_kept_slot(m, old.e[i].key, old.e[i].depth, old.e[i].levels, old.e[i].builders, old.e[i].calls, old.e[i].or_writes) = old.e[i];
       m->used++;
     }
     free(old.e);
   }
-  ClKept *e = cl_kept_slot(m, key, depth, levels, got->builders, got->calls);
+  ClKept *e = cl_kept_slot(m, key, depth, levels, got->builders, got->calls, got->or_writes);
   if (e->key.kind) cl_kept_clear(e);
   else m->used++;
   e->key = key; e->depth = depth; e->levels = levels; e->builders = got->builders; e->calls = got->calls;
+  e->or_writes = got->or_writes;
   if (key.name) e->key.name = e->name = sp_xstrdup(key.name);
   e->typed = got->typed; e->gen = gen;
   e->count = got->count;
@@ -11222,6 +11260,7 @@ static void cl_kept_shadow(Compiler *c, const ClKept *e, ContainerLiterals *out,
   m->shadowing++; m->walking++;
   step(c, &fresh, depth, arg);
   m->shadowing--; m->walking--;
+  if (fresh.or_writes) fresh.typed = 1;   /* (as container_kept keeps such an answer) */
   int same = fresh.count == was.count && fresh.typed == was.typed;
   for (int q = 0; same && q < was.count; q++) same = fresh.items[q] == was.items[q];
   if (cl_stamp_eq(&cl_memo(c)->at, &at)) m->shadow_hits++;
@@ -11262,7 +11301,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
   struct ContainerMemo *m = cl_memo(c);
   if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
-  if (imemo_dep_on || out->or_writes) {
+  if (imemo_dep_on) {
     m->walking++;
     step(c, out, depth, arg);
     m->walking--;
@@ -11284,6 +11323,8 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   m->walking++;
   step(c, &own, depth, arg);
   m->walking--;
+  /* (not kept past the generation: the `||=` arms read what earlier writes left, which no stamp covers) */
+  if (own.or_writes) own.typed = 1;
   cl_join(out, own.items, own.count, own.typed, c->nt->count);
   cl_kept_put(c, key, depth, out->levels, &own, &at, gen);
   free_container_literals(&own);
@@ -15878,6 +15919,31 @@ static int cext_parameter_seen(Compiler *c, CextWalk *seen, int si, int pi) {
   return 0;
 }
 
+/* Not a fresh visited set per binding: each binding into an extension scope walked the same producers again. */
+static struct { CextWalk walk; unsigned gen, version; int count, live; } cext_shared;
+static CextWalk *cext_walk_begin(Compiler *c, CextWalk *own) {
+  if (!wbas_shared) {
+    *own = (CextWalk){sp_xcalloc((size_t)c->nt->count + 1, 1), c->nt->count + 1};
+    return own;
+  }
+  if (wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
+  CextWalk *w = &cext_shared.walk;
+  if (!cext_shared.live || cext_shared.gen != wbas_gen || cext_shared.version != c->nt->version ||
+      cext_shared.count != c->nt->count) {
+    if (w->nodes) memset(w->nodes, 0, (size_t)w->capacity);
+    if (w->locals) memset(w->locals, 0, sizeof *w->locals * (size_t)w->locals_cap);
+    w->locals_n = 0;
+    w->locals_version = 0;
+    cext_shared.gen = wbas_gen; cext_shared.version = c->nt->version; cext_shared.count = c->nt->count;
+    cext_shared.live = 1;
+  }
+  return w;
+}
+static void cext_walk_end(CextWalk *w, CextWalk *own, int changed) {
+  if (w == own) { cext_walk_free(own); return; }
+  /* (not left to the generation: bind_call_params binds several targets before the pass sees this change) */
+  if (changed) cext_shared.live = 0;
+}
 static void cext_walk_grow(Compiler *c, CextWalk *seen) {
   if (c->nt->count <= seen->capacity) return;
   int old = seen->capacity;
@@ -16464,9 +16530,9 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   Scope *m = &c->scopes[mi];
   int changed = 0, any_changed = 0;  /* any_changed: what wbas_share_step took out of changed */
   if (cext_scope(c, mi)) {
-    CextWalk seen = {sp_xcalloc((size_t)c->nt->count + 1, 1), c->nt->count + 1};
-    for (int k = 0; k < argc; k++) changed |= cext_widen_containers(c, argv[k], &seen);
-    cext_walk_free(&seen);
+    CextWalk own, *seen = cext_walk_begin(c, &own);
+    for (int k = 0; k < argc; k++) changed |= cext_widen_containers(c, argv[k], seen);
+    cext_walk_end(seen, &own, changed);
   }
 
   /* what the pass changed before this binding, and what this binding
@@ -20101,9 +20167,11 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         nt_int(nt, id, "cext_synthetic", 0)) {
       int ac = 0, an = nt_ref(nt, id, "arguments");
       const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-      CextWalk seen = {sp_xcalloc((size_t)nt->count + 1, 1), nt->count + 1};
-      for (int j = 0; j < ac; j++) changed |= cext_widen_containers(c, av[j], &seen);
-      cext_walk_free(&seen);
+      CextWalk own, *seen = cext_walk_begin(c, &own);
+      int walked = 0;
+      for (int j = 0; j < ac; j++) walked |= cext_widen_containers(c, av[j], seen);
+      cext_walk_end(seen, &own, walked);
+      changed |= walked;
       continue;
     }
 
@@ -32487,6 +32555,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(wbas_lmemo.key); free(wbas_lmemo.rec);
   memset(&wbas_lmemo, 0, sizeof wbas_lmemo);
   wbas_gen = wbas_gen_next = 1; wbas_shared = 0;
+  cext_shared.live = 0;
   wbas_share_changed = wbas_share_any = NULL;
 
   free(cwc_idx.off); free(cwc_idx.calls);

@@ -144,7 +144,8 @@ static inline void comp_touch_key(int key) {
 #define CLS_BK_WORDS ((CORE_N + 64) / 64)
 typedef struct { unsigned char all, bv, os, pr, bc, ec; unsigned long long bk[CLS_BK_WORDS]; int n, nw; unsigned long long *w; int *wi; } ClsSet;
 /* A hashed name set (keys borrowed, not copied); zero-initialize to start (anh_*, analyze_internal.h). */
-typedef struct { const char **key; int *next, *head, n, cap, nb; } ANameHash;
+typedef struct { const char *key; unsigned hash; int idx; } AnhSlot;
+typedef struct { const char **key; int *next; AnhSlot *tab; int n, cap, nb, ndistinct; } ANameHash;
 static inline int cls_bk_has(const ClsSet *s, int k) { return (int)((s->bk[k >> 6] >> (k & 63)) & 1); }
 /* does the builtin part by class hold any class (a literal's seed has it with bv 0)? */
 static inline int cls_bk_any(const ClsSet *s) {
@@ -231,6 +232,8 @@ typedef struct {
   int nil_default_boxed; /* (params) a Time, Complex, Rational or Tms
                        parameter boxed for its `= nil` default: it holds no
                        Integer, so a Range of it stays boxed in promote mode */
+  int rbs_box;      /* (params) a seed's Array or String (1, 3) taken boxed because a subclass value
+                       can reach it: the entry checks the value is one of that builtin or a subclass */
   int rbs_seeded;   /* param type pinned from an --rbs advisory seed: the
                        fixpoint must not widen it (see apply_rbs_seeds) */
   TyKind rbs_decl_type; /* original type declared by an --rbs / inline RBS
@@ -3728,6 +3731,12 @@ void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
+/* The classes whose parent link names cls, by parent link alone (more
+   than is_descendant answers for a class no code names, never fewer):
+   for (k = comp_class_first_kid(c, cls); k >= 0; k = comp_class_next_kid(c, k)).
+   Cached per class count and shape. */
+int comp_class_first_kid(Compiler *c, int cls);
+int comp_class_next_kid(Compiler *c, int kid);
 int class_has_subclass(Compiler *c, int ocid);
 int ivar_name_sub_reach(Compiler *c, int k, int base);
 int is_exc_name(const char *n);

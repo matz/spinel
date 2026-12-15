@@ -1928,6 +1928,14 @@ static void emit_block_binds_close(Compiler *c, int blk, int ykw, Scope *bsc, in
   }
 }
 
+/* Read the stored element at a run-time index. A String Array already
+   holds the handle that a block parameter or a box needs. */
+static void gathered_element(char *out, size_t size, TyKind at, int array, int index) {
+  const char *kind = at == TY_POLY_ARRAY ? "Poly" : array_kind(at);
+  snprintf(out, size, "sp_%sArray_get%s(_t%d, _t%d)", kind ? kind : "Int",
+           typed_elem_store_sfx(at), array, index);
+}
+
 /* Bind block `blk`'s parameters from values whose count only the run time
    knows, gathered into one array in temp `_t<t>` of type `at` (its first
    `sure_n` elements surely there), by the proc distribution sp_proc_fill
@@ -2062,10 +2070,9 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_printf(b, "for (sp_int _t%d = %d + _t%d; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, ",
                jj, P, t_ot, jj, t_ps, jj, rest_tmp);
     char acc[96];
-    if (at == TY_POLY_ARRAY) snprintf(acc, sizeof acc, "sp_PolyArray_get(_t%d, _t%d)", t, jj);
-    else snprintf(acc, sizeof acc, "sp_%sArray_get(_t%d, _t%d)", array_kind(at) ? array_kind(at) : "Int", t, jj);
+    gathered_element(acc, sizeof acc, at, t, jj);
     if (at == TY_POLY_ARRAY) buf_puts(b, acc);
-    else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, et, acc, &bx); buf_puts(b, bx.p ? bx.p : acc); free(bx.p); }
+    else emit_boxed_text_h(c, et, typed_elem_is_handle(at), acc, b);
     buf_puts(b, as_expr ? "); " : ");\n");
   }
   /* Post-required params (`|a, *b, c, d|`): bind from the post start index
@@ -2087,18 +2094,15 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_printf(b, "({ sp_int _t%d = _t%d + %d; (_t%d < (_t%d ? _t%d->len : 0) ? ",
                te, t_ps, qi, te, t, t);
     char acc[96];
-    if (at == TY_POLY_ARRAY) snprintf(acc, sizeof acc, "sp_PolyArray_get(_t%d, _t%d)", t, te);
-    else snprintf(acc, sizeof acc, "sp_%sArray_get(_t%d, _t%d)", array_kind(at) ? array_kind(at) : "Int", t, te);
+    gathered_element(acc, sizeof acc, at, t, te);
     /* a post that holds its nil takes the element with it, nil past the end */
     int qo = ql && oint_kind(qt) && slot_is_oint(ql);
     if (qo && at == TY_POLY_ARRAY) buf_printf(b, "%s(%s)", oint_unbox(qt), acc);
     else if (qo && array_kind(at) && oint_kind(et))
       buf_printf(b, "sp_%sArray_oget(_t%d, _t%d)", array_kind(at), t, te);
     else if (qo) buf_printf(b, "%s(%s)", oint_of(qt), acc);
-    else if (qt == TY_POLY && !ty_is_untyped(et)) {
-      Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, et, acc, &bx);
-      buf_puts(b, bx.p ? bx.p : acc); free(bx.p);
-    }
+    else if (qt == TY_POLY && !ty_is_untyped(et))
+      emit_boxed_text_h(c, et, typed_elem_is_handle(at), acc, b);
     else if (et == TY_POLY && !ty_is_untyped(qt))
       emit_unbox_text_h(c, qt, qh, acc, b);
     else buf_puts(b, acc);
@@ -7670,11 +7674,15 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        break, next or redo of its own runs as a value and feeds the walker
        its answer (the walk pulled the element; nil was fed before). A
        `x.n += 1` still written as one is a store with no value, kept where
-       no y.yield reads the answer (cow_statement_dropped) */
+       no y.yield reads the answer (cow_statement_dropped). A receiver the
+       call plan proves holds no Enumerator has no generator to feed
+       (cplan_block_value_ignored): the step runs as statements, its last
+       call free to be a void one (an_unread_returns) */
     int last_bn = 0;
     const int *last_b = body >= 0 ? nt_arr(c->nt, body, "body", &last_bn) : NULL;
     int feed_walk = twres && !(last_bn > 0 && nt_kind(c->nt, last_b[last_bn - 1]) == NK_CallOperatorWriteNode) && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
-                    !iter_step_needs_frame(c, block) && vp_first_jump(c->nt, body, VJ_BREAK) < 0;
+                    !iter_step_needs_frame(c, block) && vp_first_jump(c->nt, body, VJ_BREAK) < 0 &&
+                    !cplan_block_value_ignored(c, id);
     if (feed_walk) {
       Buf *sv_pre = g_pre; Buf sp = {0}, vb = {0};
       g_pre = &sp;

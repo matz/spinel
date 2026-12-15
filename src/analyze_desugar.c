@@ -15038,7 +15038,7 @@ static int cow_statement_dropped(Compiler *c, const int *parent, int id) {
   int bc = parent[owner];
   /* (a boxed each's block that runs as a proc too hands its value to the
      Enumerator the receiver can be) */
-  return bc >= 0 && cplan_block_value_ignored(c, bc) && !an_block_in_collector_arm(c, bc);
+  return an_block_value_dropped(c, bc);
 }
 
 /* `$0 += s`, `$0 ||= s`, `$0 &&= s` (and `$PROGRAM_NAME`'s): `$0 = $0 + s`,

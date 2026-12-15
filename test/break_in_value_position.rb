@@ -1,5 +1,6 @@
 # A `break` an expression holds leaves the iteration from there: the arm
-# of a value-position if, or a block's last expression.
+# of a value-position if, or a block's last expression. A `return` there
+# leaves the method the same way.
 a = ['a', 'b', 'c', 'd']
 b = a.map { |i|
   if i == 'c'
@@ -32,3 +33,14 @@ v = loop do
 end
 p v
 p(a.map { |i| i == 'z' ? (break 1) : i })
+
+def ret_in_rescue_arm(c)
+  x = begin; c ? (return :r) : 2; rescue; 3; end
+  x
+end
+def bare_ret_in_rescue_arm(c)
+  x = begin; c ? (return) : 2; rescue; 3; end
+  x
+end
+p ret_in_rescue_arm(true), ret_in_rescue_arm(false)
+p bare_ret_in_rescue_arm(true), bare_ret_in_rescue_arm(false)

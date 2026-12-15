@@ -5349,12 +5349,15 @@ static int cmp_ans_by_sign(Compiler *c, TyKind t) {
    the element lacks (`&:nope` becomes `{ |a, b| a.nope(b) }`)? It is taken
    as a boxed answer, so the block runs and raises for the first pair.
    Standing down let the blockless sort, min or max run, and the block and
-   its exception vanished. A `break` or `return` tail is no call: it stays
-   on the path it had. */
-static int cmp_tail_raises(Compiler *c, int tail, TyKind cmp_ty, int cmp_boxed) {
+   its exception vanished. A `break` or `return` tail leaves the block
+   with no answer either (`xs.min { |a, b| break 9 }` answers 9), and is
+   taken the same way. */
+static int cmp_tail_answers_nothing(Compiler *c, int tail, TyKind cmp_ty, int cmp_boxed) {
   const NodeTable *nt = c->nt;
   if (cmp_boxed || (!ty_is_unknown_or_void(cmp_ty))) return 0;
-  return tail >= 0 && nt_kind(nt, tail) == NK_CallNode && nt_ref(nt, tail, "block") < 0;
+  if (tail < 0) return 0;
+  NodeKind tk = nt_kind(nt, tail);
+  return (tk == NK_CallNode && nt_ref(nt, tail, "block") < 0) || tk == NK_BreakNode || tk == NK_ReturnNode;
 }
 
 /* The sign a sort, min or max comparator block answers for elements `ea`
@@ -5400,7 +5403,7 @@ static int cmp_block_shape(Compiler *c, int block, int bn, const int *bb,
      block has a `next` is boxed, as the next's value can be of another
      kind than the tail's */
   if (!nil_cmp && !cmp_boxed && cmp_ans_by_sign(c, cmp_ty) && iter_step_needs_frame(c, block)) nil_cmp = 1;
-  if (cmp_tail_raises(c, bn > 0 ? bb[bn - 1] : -1, cmp_ty, cmp_boxed)) nil_cmp = 1;
+  if (cmp_tail_answers_nothing(c, bn > 0 ? bb[bn - 1] : -1, cmp_ty, cmp_boxed)) nil_cmp = 1;
   if (nil_cmp) cmp_boxed = 1;
   /* any other answer, a String, a Symbol, an Array, true, is asked `> 0`
      and `< 0` as rb_cmpint asks it (sp_poly_cmp_ans), which raises for

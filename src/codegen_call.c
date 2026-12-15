@@ -10983,6 +10983,9 @@ const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, vo
    jump or a label, a setjmp, a `_` name other than a temp, a frozen-literal
    guard (_fzl_) or the runtime's own (_sp_), or a #line directive unless
    line_ok. */
+/* (the generic entry's arms only: an emitter's local list there moves with
+   the arm, which is the whole function) */
+static int pd_allow_alocal;
 static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char **tdecl_out, int *nt_out) {
   int cap = 64, nt = 0;
   int *tnum = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -11029,7 +11032,24 @@ static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out
     if (!is_t) {
       int fzl = len > 5 && memcmp(w, "_fzl_", 5) == 0;
       int spn = len > 4 && (memcmp(w, "_sp_", 4) == 0 || memcmp(w, "_SP_", 4) == 0);
-      if (!fzl && !spn) { ok = 0; break; }
+      /* an emitter's own local list (`_a<n>`, `_a<n>_<k>`) the region
+         declares itself: `sp_RbVal _a4_0 = ...`, `sp_String *const _a6[] = ...` */
+      int al = 0;
+      if (!fzl && !spn && pd_allow_alocal && len > 2 && w[1] == 'a') {
+        al = 1;
+        for (size_t k = 2; k < len && al; k++) if (!((w[k] >= '0' && w[k] <= '9') || (w[k] == '_' && k > 2))) al = 0;
+        if (al) {
+          char dk[80]; int found = 0;
+          if (len < 60) {
+            for (int f = 0; f < 2 && !found; f++) {
+              int dl = snprintf(dk, sizeof dk, f ? " %.*s[] = " : " %.*s = ", (int)len, w);
+              found = memmem(r, rn, dk, (size_t)dl) != NULL;
+            }
+          }
+          al = found;
+        }
+      }
+      if (!fzl && !spn && !al) { ok = 0; break; }
       continue;
     }
     int num = atoi(w + 2);
@@ -11284,7 +11304,9 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
     if (ok && one.p) {
       int ntm = 0, *tnum = NULL;
       char *tdecl = NULL;
+      pd_allow_alocal = 1;
       self_contained = pd_region_temps(one.p, one.len, 1, &tnum, &tdecl, &ntm);
+      pd_allow_alocal = 0;
       for (int k = 0; k < ntm && self_contained; k++)
         if (!tdecl[k] && tnum[k] != tv && tnum[k] != tr) self_contained = 0;
       free(tnum); free(tdecl);

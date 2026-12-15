@@ -23991,14 +23991,10 @@ static void narrow_poly_int_locals(Compiler *c) {
       int args = nt_ref(nt, id, "arguments"); int an = 0;
       const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
       int is_idx = cn && (sp_streq(cn, "[]") || sp_streq(cn, "at") || sp_streq(cn, "[]="));
-      int uses[64], nu = 0, idx_use = 0;
-      if (npi_is_int_op(cn)) {
-        if (recv >= 0) uses[nu++] = recv;
-        for (int k2 = 0; k2 < an && nu < 64; k2++) uses[nu++] = av[k2];
-      }
-      else if (is_idx && an >= 1) { uses[nu++] = av[0]; idx_use = 1; }
+      int int_op = npi_is_int_op(cn), idx_use = !int_op && is_idx && an >= 1;
+      int nu = int_op ? an + 1 : idx_use;
       for (int u = 0; u < nu; u++) {
-        int r = uses[u];
+        int r = int_op ? (u == 0 ? recv : av[u - 1]) : av[0];
         if (r < 0 || r >= nt->count || nt_kind(nt, r) != NK_LocalVariableReadNode || c->nscope[r] != s) continue;
         const char *rn = nt_str(nt, r, "name");
         if (!rn || anh_find(&names, rn) < 0) continue;

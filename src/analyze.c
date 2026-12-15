@@ -26797,6 +26797,11 @@ int an_str_mutator_name(const char *nm) {
   return sp_str_mutator(nm, SP_MUT_LOCAL) || (l > 1 && nm[l - 1] == '!');
 }
 
+/* A receiver may also change through an encoding operation. */
+int an_str_changing_name(const char *nm) {
+  return nm && (an_str_mutator_name(nm) || is_encoding_mutator(nm));
+}
+
 /* ANY method scope with this name, or -1. A name's methods are one group,
    so a caller asking about parameter j may ask any member and get the
    group's answer. Asking for the UNIQUE one instead made a second

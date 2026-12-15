@@ -219,8 +219,6 @@ TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
-int strbuf_poly_ivar_get(Compiler *c, int n);
-int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
@@ -2346,7 +2344,6 @@ int emit_const_recv_wrap(Compiler *c, int id, Buf *b);
 typedef struct { int view, inl, in_pre; size_t at; Buf own; Buf *sv_pre; } ConstHold;
 int const_recv_hold_open(Compiler *c, int id, Buf *b, ConstHold *h, int inline_only);
 void const_recv_hold_close(Compiler *c, ConstHold *h, Buf *b);
-int str_changing_name(const char *nm);   /* a String method that changes its receiver: a mutator or an encoding one */
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail);
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
 const char *ffi_c_type(const char *spec);

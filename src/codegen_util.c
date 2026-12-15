@@ -3215,39 +3215,6 @@ int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent) {
   cg_pre_leave(sv_pre);
   return mark;
 }
-/* is call n `instance_variable_get(:@x)` (a literal name)
-   on a boxed receiver, which an Object or Kernel method's `@x` reads as
-   (its self is any class)? Its read is a box holding the handle where the
-   slot keeps one. */
-int strbuf_poly_ivar_get(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, n, "name");
-  int recv = nt_ref(nt, n, "receiver"), a = nt_ref(nt, n, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-  return nm && sp_streq(nm, "instance_variable_get") && recv >= 0 && repr_as_ty(c, recv) == TY_POLY &&
-         ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && nt_ref(nt, n, "block") < 0;
-}
-/* ...and is it the receiver of a String mutator, which changes the String
-   the slot keeps in place? */
-int str_changing_name(const char *nm) {
-  return nm && (an_str_mutator_name(nm) || is_encoding_mutator(nm));
-}
-int strbuf_poly_ivar_mutated(Compiler *c, int n) {
-  int pc = comp_recv_parent(c, n);
-  const char *pn = pc >= 0 ? nt_str(c->nt, pc, "name") : NULL;
-  if (!pn || !str_changing_name(pn) || is_freeze_name(pn)) return 0;
-  /* (a mutator's name a Hash or an Array answers too, `[]=` or `<<`: only
-     a slot of the name some class keeps a String in has a handle to give) */
-  int ac; const int *av = nt_call_args(c->nt, n, &ac);
-  const char *ivn = ac == 1 ? nt_str(c->nt, av[0], "value") : NULL;
-  if (!ivn) return 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    HolderRef h;
-    if (holder_ivar_slot(c, k, ivn, IVS_INST | IVS_CLASS, &h) && ty_is_string(c->classes[k].ivar_types[h.idx])) return 1;
-  }
-  return 0;
-}
 /* The handle text of recv's slot, appended to b of any length, and with b
    NULL only the answer is given, nothing emitted. The one place the paths
    are decided: strbuf_slot_text and strbuf_slot_has are this. */
@@ -3410,7 +3377,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
      expression. */
   /* (an Object method's `@x` through its boxed self: the handle the box
      holds, read as the box) */
-  if (strbuf_poly_ivar_get(c, recv) && strbuf_poly_ivar_mutated(c, recv) && !arg_ran_first(recv, 0)) {
+  if (!arg_ran_first(recv, 0) && repr_boxed_ivar_mutation(c, recv)) {
     if (!b) return 1;
     Buf rb3; memset(&rb3, 0, sizeof rb3);
     int vw = view_push(c, recv, TY_POLY);
@@ -3900,7 +3867,7 @@ static int const_recv_on_class(Compiler *c, int id) {
 static int const_class_slot_held(Compiler *c, int id, int r) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  return nm && (str_changing_name(nm) || is_freeze_name(nm)) && const_recv_held(c, r) >= 0 &&
+  return nm && (an_str_changing_name(nm) || is_freeze_name(nm)) && const_recv_held(c, r) >= 0 &&
          const_path_on_class_value(c, r, repr_as_ty(c, nt_ref(nt, r, "parent"))) &&
          repr_is_strbuf(repr_of(c, r)) && !sb_shadowed_reader(c, r);
 }

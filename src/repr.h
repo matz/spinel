@@ -113,6 +113,8 @@ int repr_env_store_operand(Compiler *c, int v);
 int repr_boxed_to_s_operand(Compiler *c, int v);
 /* A boxed call whose reader arms all hold shared String handles. */
 int repr_boxed_reader_handle(Compiler *c, int v);
+/* A reflected ivar whose box can supply a String mutator's receiver. */
+int repr_boxed_ivar_mutation(Compiler *c, int n);
 /* The representation of node `node`'s value. */
 Repr repr_of(const Compiler *c, int node);
 /* repr_of(c, node).as_ty alone: the type the value is stored as, without

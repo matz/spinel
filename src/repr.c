@@ -26,6 +26,29 @@ TyKind repr_class_switch_ret(Compiler *c, const CplanClassSwitch *p, int *oint) 
   return ty_is_nil_void_or_unknown(ret) ? TY_POLY : ret;
 }
 
+/* An Object or Kernel method can read @x through boxed self. A mutator
+   such as << also applies to Arrays, so require a matching String slot. */
+int repr_boxed_ivar_mutation(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *method = nt_str(nt, n, "name");
+  if (!method || !sp_streq(method, "instance_variable_get")) return 0;
+  int parent = comp_recv_parent(c, n);
+  const char *name = parent >= 0 ? nt_str(nt, parent, "name") : NULL;
+  if (!an_str_changing_name(name) || is_freeze_name(name)) return 0;
+  int ac = 0, recv = nt_ref(nt, n, "receiver");
+  const int *av = nt_call_args(nt, n, &ac);
+  if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode ||
+      recv < 0 || repr_as_ty(c, recv) != TY_POLY) return 0;
+  const char *ivn = nt_str(nt, av[0], "value");
+  if (!ivn) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    HolderRef h;
+    if (holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) && h.r.handle) return 1;
+  }
+  return 0;
+}
+
 /* The reader method `nm` resolved on class cid: the ivar it answers, when
    that ivar carries a nil bit (its read is an sp_oint). */
 static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {

@@ -9707,7 +9707,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
       MethodLookup rml = { .def_class = -1 };
       /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
       int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
-      if (!main_sg && !bown && !bpriv && (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
+      /* A top-level lookup can serve a bare capture. A boxed receiver
+         needs its forwarding wrapper even when main has the name. */
+      if (rt != TY_POLY && !main_sg && !bown && !bpriv &&
+          (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
       /* Comparable's methods (between?, clamp) and Numeric's (abs2, quo,
          positive?) are the class's through the module or the superclass,
          which the class's own table leaves out */
@@ -10101,6 +10104,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* retarget the Method at the wrapper */
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an == 1 && av) {
+      if (nt_kind(nt, av[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av[0], "SymbolNode");
       nt_node_set_str(nt, av[0], "bam_sym", sym);   /* the name the program captured */
       nt_node_set_str(nt, av[0], "value", wname);
     }

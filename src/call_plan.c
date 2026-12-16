@@ -919,6 +919,7 @@ static int main_unsure_hist(Compiler *c, int call, const char *name, int *cell) 
    an explicit receiver, runs where the root lookup finds the def open to it:
    public at the call, as the load record has it there (cplan_root_method).
    A top-level def is Object's method from where it runs, and takes no self.
+   A send or Method wrapper skips the visibility check.
    -1 for a call on self, which is the def's own call, and for a def closed
    to the call. Where the lookup cannot tell the visibility, and the def is
    main's only version, which has surely run where the call does, with a word
@@ -938,12 +939,14 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
      not the receiver's */
   if (cplan_top_name_reads_self(c, name)) return -1;
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
-  if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) return -1;
+  if (rm < 0 || c->scopes[rm].class_id >= 0) return -1;
+  int enforce = cplan_call_enforces_vis(c, call);
+  if (enforce && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) return -1;
   /* (a public method of a builtin of the name answers the call, as it did
      before: the program's def of a builtin's name, which has no self but
      main, is left to it; asked last, of the few calls the lookup binds) */
   if (core_vis_of_bit(core_method_vis(cls, name, 1, NULL)) == SP_VIS_PUBLIC) return -1;
-  if (v != SP_VIS_PUBLIC) {
+  if (enforce && v != SP_VIS_PUBLIC) {
     int cl = -1;
     if (v != -1 || !cell || cplan_top_lone_vis(c, name, 0, &cl) != -1 || cl < 0 || !cplan_top_def_surely_live(c, call, name) ||
         nt_ref(nt, call, "block") >= 0) return -1;

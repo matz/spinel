@@ -39,8 +39,6 @@ include common.mk
 PRISM_VERSION ?= 1.9.0
 ifneq ($(wildcard vendor/prism/include/prism.h),)
   PRISM_DIR ?= vendor/prism
-else
-  PRISM_DIR ?= $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
 endif
 
 PRISM_INC    = $(PRISM_DIR)/include
@@ -313,6 +311,11 @@ dist: deps
 	tar -C build/dist -cJf build/dist/$(DIST_NAME).tar.xz $(DIST_NAME)
 	@rm -rf build/dist/$(DIST_NAME)
 	@ls -l build/dist/$(DIST_NAME).tar.xz
+
+# Run Ruby after exporting the library search paths it may need.
+ifeq ($(origin PRISM_DIR),undefined)
+  PRISM_DIR := $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
+endif
 
 # If PRISM_DIR ended up empty (no vendor/prism, no gem), halt with a clear
 # message before trying to build anything that needs it.

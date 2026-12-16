@@ -3149,8 +3149,8 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
   g_pre = sv_pre;
   buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, ref, th);
   buf_drain_to(&vpre, b);
-  buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); sp_String_new_fresh(sp_str_plus(_t%d ? sp_String_cstr(_t%d) : NULL, _t%d)); })",
-             tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
+  buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); sp_String_plus_cstr(_t%d, _t%d); })",
+             tb, vval.p ? vval.p : "NULL", tb, th, tb);
   free(vval.p);
 }
 /* A user-defined OP in target OP= rhs takes the same argument as a
@@ -3227,16 +3227,16 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
        its NoMethodError and a nil operand String's TypeError, once the
        operand has run, as CRuby raises them */
     if (!subtree_has_side_effect(c, v)) {
-      buf_printf(b, "%s = sp_String_new_fresh(sp_str_plus(%s ? sp_String_cstr(%s) : NULL, ", lval, lval, lval);
+      buf_printf(b, "%s = sp_String_plus_cstr(%s, ", lval, lval);
       emit_op_assign_str_rhs(c, v, 1, b);
-      buf_puts(b, "));\n");
+      buf_puts(b, ");\n");
       return;
     }
     int th = ++g_tmp, tr = ++g_tmp;
     buf_printf(b, "%s = ({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); const char *_t%d = ", lval, th, lval, th, tr);
     emit_op_assign_str_rhs(c, v, 1, b);
-    buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_String_new_fresh(sp_str_plus(_t%d ? sp_String_cstr(_t%d) : NULL, _t%d)); });\n",
-               tr, th, th, tr);
+    buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_String_plus_cstr(_t%d, _t%d); });\n",
+               tr, th, tr);
     return;
   }
   /* a loop-bounded counter's `+= k` is a plain C add (see above) */

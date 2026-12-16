@@ -45146,7 +45146,10 @@ static int mm_kernel_closed(Compiler *c, int id, int k, const char *nm) {
 static int mm_user_cached(Compiler *c, int id, int k, const int *mm_cls_cache) {
   if (k < 0 || k >= c->nclasses) return -1;
   int v = mm_cls_cache[k];
-  return v == -2 ? mm_user(c, id, k) : v;
+  v = v == -2 ? mm_user(c, id, k) : v;
+  /* (an undef_method :method_missing in force at the call takes the hook away: the call raises for its own name) */
+  if (v >= 0 && id >= 0 && cplan_undef_before(c, id, k, METHOD_MISSING_NAME)) return -1;
+  return v;
 }
 static int mm_set_intersects_bits(const ClsSet *s, const unsigned long long *bits, int nwords) {
   for (int p = 0; p < s->nw; p++) {

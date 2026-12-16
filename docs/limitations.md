@@ -818,7 +818,12 @@ ahead-of-time model:
   subclass inherits taken away too; after a remove the superclass's method
   (or the builtin's) answers, or the call raises, `respond_to?` and
   `instance_methods` following it, and removing a name the class has no
-  method of raises NameError. In a class's method body, literal-name
+  method of raises NameError. Undefining `method_missing` takes a
+  superclass's hook away from the class: a call no method answers raises
+  NoMethodError naming the call. With a rescue modifier, `undef_method
+  :method_missing rescue nil` is that undef where no edit of
+  `method_missing` up the class's chain may run before it; undef_method calls
+  of another name with a rescue modifier remain refused. In a class's method body, literal-name
   `remove_method`, `undef_method` (on implicit/`self` when `self` is a fixed
   class) and keyword `undef` (on the lexical class or `class << self` frame)
   update the target history's version cell at run time and raise `NameError`

@@ -1,0 +1,13 @@
+B mm v
+7
+B mm w
+[NoMethodError, 0]
+NoMethodError
+[NoMethodError, "undefined method 'v' for an instance of E"]
+B mm v
+7
+:own
+[NoMethodError, "undefined method 'v' for an instance of G"]
+false
+B mm v
+7

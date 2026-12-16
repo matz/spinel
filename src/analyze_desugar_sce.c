@@ -2739,6 +2739,122 @@ int desugar_guarded_include_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* `undef_method :method_missing rescue nil`, a statement of a class body,
+   where nothing else in the program undefines or removes method_missing:
+   every class has the method (BasicObject's), so the undef always finds it,
+   the rescue never runs, and the statement is the undef_method the load
+   record takes. */
+/* The class body ClassNode n is in, or -1 */
+static int undef_rescued_class_of(Compiler *c, LowerCtx *lc, int n) {
+  const int *par = lower_parents(c, lc);
+  for (int p = par ? par[n] : -1; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(c->nt, p);
+    if (pk == NK_ClassNode) return p;
+    if (pk == NK_ModuleNode || pk == NK_SingletonClassNode || pk == NK_DefNode) return -1;
+  }
+  return -1;
+}
+/* Might an edit other than call x (an undef_method, remove_method or undef of
+   method_missing) take the method away from the class ClassNode k makes before
+   x runs: one in k's body or in a class its superclass chain names (by the
+   constants the class statements write), or one the scan cannot place? */
+static int undef_rescued_taken_above(Compiler *c, LowerCtx *lc, int k, int x) {
+  const NodeTable *nt = c->nt;
+  const char *chain[17]; int nch = 0;
+  chain[nch++] = class_def_name(nt, k);
+  for (int q = k; nch < 17;) {
+    int sup = nt_ref(nt, q, "superclass");
+    if (sup < 0) break;
+    if (nt_kind(nt, sup) != NK_ConstantReadNode) return 1;
+    const char *sn = nt_str(nt, sup, "name");
+    chain[nch++] = sn;
+    int next = -1;
+    NT_FOREACH_KIND(nt, NK_ClassNode, d) {
+      const char *dn = class_def_name(nt, d);
+      if (dn && sn && sp_streq(dn, sn) && nt_ref(nt, d, "superclass") >= 0) { next = d; break; }
+    }
+    if (next < 0) break;
+    q = next;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; return 1; }
+  NT_FOREACH_KIND(nt, NK_CallNode, e) {
+    if (e == x) continue;
+    const char *en = nt_str(nt, e, "name");
+    if (!en || (!sp_streq(en, "undef_method") && !sp_streq(en, "remove_method"))) continue;
+    int ok = 1, en_ac = 0; const int *eav = nt_call_args(nt, e, &en_ac);
+    for (int j = 0; j < en_ac; j++) {
+      const char *a = vis_arg_name(nt, eav[j]);
+      if (!a) return 1;
+      if (sp_streq(a, METHOD_MISSING_NAME)) ok = 0;
+    }
+    if (ok) continue;
+    int ek = undef_rescued_class_of(c, lc, e);
+    const char *en2 = ek >= 0 ? class_def_name(nt, ek) : NULL;
+    if (!en2) return 1;
+    for (int i = 0; i < nch; i++) if (chain[i] && sp_streq(chain[i], en2)) return 1;
+  }
+  return 0;
+}
+static int undef_rescued_parts(Compiler *c, LowerCtx *lc, int id, int *call) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_RescueModifierNode) return 0;
+  int x = nt_ref(nt, id, "expression"), r = nt_ref(nt, id, "rescue_expression");
+  if (x < 0 || r < 0 || nt_kind(nt, x) != NK_CallNode || nt_kind(nt, r) != NK_NilNode) return 0;
+  const char *nm = nt_str(nt, x, "name");
+  int recv = nt_ref(nt, x, "receiver");
+  if (!nm || !sp_streq(nm, "undef_method") || nt_ref(nt, x, "block") >= 0 ||
+      (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
+  const int *par = lower_parents(c, lc);
+  int p = par ? par[id] : -1;
+  if (p < 0 || nt_kind(nt, p) != NK_StatementsNode) return 0;
+  int k = par[p];
+  if (k < 0 || nt_kind(nt, k) != NK_ClassNode || nt_ref(nt, k, "body") != p) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, x, &ac);
+  if (ac == 0) return 0;
+  for (int i = 0; i < ac; i++) {
+    const char *m = vis_arg_name(nt, av[i]);
+    if (!m || (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode)) return 0;
+    /* (method_missing alone: a plain undef of another builtin name on a class of the
+       program, `undef_method :to_s`, still leaves the builtin's answer) */
+    if (!sp_streq(m, METHOD_MISSING_NAME)) return 0;
+    if (undef_rescued_taken_above(c, lc, k, x)) return 0;
+  }
+  *call = x;
+  return 1;
+}
+/* Not where the program defines its own undef_method, or a method_undefined
+   hook (which may raise what the rescue would take). */
+int desugar_undef_rescued_gate(Compiler *c, LowerCtx *lc) {
+  (void)lc;
+  return !cb_program_defines(c->nt, "undef_method", NULL) && !cb_program_defines(c->nt, "method_undefined", NULL);
+}
+int desugar_undef_rescued_left(Compiler *c, LowerCtx *lc, int id) {
+  int x;
+  return undef_rescued_parts(c, lc, id, &x);
+}
+int desugar_undef_rescued_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int x;
+  if (!undef_rescued_parts(c, lc, id, &x)) return 0;
+  int recv = nt_ref(nt, x, "receiver"), args = nt_ref(nt, x, "arguments");
+  const char *nm = nt_str(nt, x, "name");
+  long long at[3] = { nt_int(nt, x, "node_line", 0), nt_int(nt, x, "node_file", 0), nt_int(nt, x, "node_col", 0) };
+  int r = nt_ref(nt, id, "rescue_expression");
+  /* the call's parts move to the statement; its own node and the rescue's are left as nothing */
+  nt_node_set_ref(nt, x, "arguments", -1);
+  nt_node_set_ref(nt, x, "receiver", -1);
+  nt_node_reset(nt, x, "NilNode");
+  if (r >= 0) nt_node_reset(nt, r, "NilNode");
+  nt_node_reset(nt, id, "CallNode");
+  nt_node_set_str(nt, id, "name", nm);
+  nt_node_set_ref(nt, id, "receiver", recv);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_node_set_int(nt, id, "node_line", at[0]);
+  nt_node_set_int(nt, id, "node_file", at[1]);
+  nt_node_set_int(nt, id, "node_col", at[2]);
+  return 1;
+}
+
 /* How many times subtree n writes local `name` (an assignment or a target of
    one, at any depth, a block's included: a block shares its scope's locals);
    a call of binding, through which a local may be written, counts as two. A

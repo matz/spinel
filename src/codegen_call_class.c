@@ -1621,6 +1621,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             first = 0;
           }
           free(xr);
+          /* (a top-level def is Object's method too, public where a word makes it so: root_method_vis) */
+          if (call_target(c, -1, -1, qm, CT_TOP, NULL) >= 0) root_seen = 1;
           /* A root class's method (a `class Object` reopening) answers for
              every other value, by the first of Object, Kernel and
              BasicObject that defines it: a private one only to a true

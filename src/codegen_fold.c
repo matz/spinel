@@ -2358,11 +2358,16 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   /* A two-param block over a boxed HASH walks [key, value] pairs, so the
      element auto-splats across the params -- binding only the first left the
      second nil, and `h.sum { |k, v| v }` added nil to the accumulator. */
+  /* (and each parameter past the second its element of the Array: `|a, b, w|`
+     took w nil) */
   { const char *p1 = block_param_name(c, block, 1);
     if (p0r && p1 && !block_binds_gathered(c, block)) {
-      const char *p1r = rename_local(p1);
-      buf_printf(b, "sp_RbVal lv_%s = sp_poly_massign_get(lv_%s, 1LL); "
-                    "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p1r, p0r, p0r, p0r);
+      for (int k = 1; k < 64; k++) {
+        const char *pk = block_param_name(c, block, k);
+        if (!pk) break;
+        buf_printf(b, "sp_RbVal lv_%s = sp_poly_massign_get(lv_%s, %dLL); ", rename_local(pk), p0r, k);
+      }
+      buf_printf(b, "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p0r, p0r);
     } }
   {
     Buf inner = {0}, valb = {0};

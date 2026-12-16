@@ -2409,10 +2409,10 @@ sp_bool sp_io_instance_of(sp_File *f, const char *cls) {SP_GC_ROOT(f);
 /* Socket:: numeric constants. Their values differ between Linux and the BSDs
    (SO_REUSEADDR is 2 on Linux, 0x0004 on macOS), so they are resolved here --
    where the system headers are in scope -- rather than baked into the emitted
-   C as literals. Unknown names answer -1; the caller raises NameError. */
-sp_int sp_sock_const(const char *n) {
-  if (!n) return -1;
-  struct { const char *n; sp_int v; } T[] = {
+   C as literals. Some systems define EAI_BADFLAGS as -1, so a numeric
+   result alone cannot tell a Ruby constant from a missing name. */
+typedef struct { const char *name; sp_int value; } SpSockConst;
+static const SpSockConst sp_sock_constants[] = {
     { "SOL_SOCKET", SOL_SOCKET }, { "IPPROTO_TCP", IPPROTO_TCP },
     { "IPPROTO_IP", IPPROTO_IP }, { "IPPROTO_UDP", IPPROTO_UDP },
     { "SO_REUSEADDR", SO_REUSEADDR }, { "SO_KEEPALIVE", SO_KEEPALIVE },
@@ -2567,10 +2567,6 @@ sp_int sp_sock_const(const char *n) {
     { "PF_INET", PF_INET }, { "PF_INET6", PF_INET6 }, { "PF_UNIX", PF_UNIX },
     { "SOCK_STREAM", SOCK_STREAM }, { "SOCK_DGRAM", SOCK_DGRAM },
     { "SHUT_RD", SHUT_RD }, { "SHUT_WR", SHUT_WR }, { "SHUT_RDWR", SHUT_RDWR },
-    /* the rest of the names CRuby's ext/socket/mkconstants.rb lists, each
-       where the platform's headers have it (the EAI_ codes, negative on
-       some systems, are left out: a negative answer here is "no such
-       constant") */
 #ifdef SOCK_PACKET
     { "SOCK_PACKET", SOCK_PACKET },
 #endif
@@ -3414,10 +3410,72 @@ sp_int sp_sock_const(const char *n) {
 #ifdef LOCAL_CONNWAIT
     { "LOCAL_CONNWAIT", LOCAL_CONNWAIT },
 #endif
-    { NULL, 0 }
-  };
-  for (int i = 0; T[i].n; i++) if (strcmp(T[i].n, n) == 0) return T[i].v;
-  return -1;
+#ifdef EAI_ADDRFAMILY
+    { "EAI_ADDRFAMILY", EAI_ADDRFAMILY },
+#endif
+#ifdef EAI_AGAIN
+    { "EAI_AGAIN", EAI_AGAIN },
+#endif
+#ifdef EAI_BADFLAGS
+    { "EAI_BADFLAGS", EAI_BADFLAGS },
+#endif
+#ifdef EAI_BADHINTS
+    { "EAI_BADHINTS", EAI_BADHINTS },
+#endif
+#ifdef EAI_FAIL
+    { "EAI_FAIL", EAI_FAIL },
+#endif
+#ifdef EAI_FAMILY
+    { "EAI_FAMILY", EAI_FAMILY },
+#endif
+#ifdef EAI_MEMORY
+    { "EAI_MEMORY", EAI_MEMORY },
+#endif
+#ifdef EAI_NODATA
+    { "EAI_NODATA", EAI_NODATA },
+#endif
+#ifdef EAI_NONAME
+    { "EAI_NONAME", EAI_NONAME },
+#endif
+#ifdef EAI_OVERFLOW
+    { "EAI_OVERFLOW", EAI_OVERFLOW },
+#endif
+#ifdef EAI_PROTOCOL
+    { "EAI_PROTOCOL", EAI_PROTOCOL },
+#endif
+#ifdef EAI_SERVICE
+    { "EAI_SERVICE", EAI_SERVICE },
+#endif
+#ifdef EAI_SOCKTYPE
+    { "EAI_SOCKTYPE", EAI_SOCKTYPE },
+#endif
+#ifdef EAI_SYSTEM
+    { "EAI_SYSTEM", EAI_SYSTEM },
+#endif
+#ifdef EAI_MAX
+    { "EAI_MAX", EAI_MAX },
+#endif
+};
+
+static const SpSockConst *sp_sock_const_find(const char *name) {
+  if (!name) return NULL;
+  for (size_t i = 0; i < sizeof sp_sock_constants / sizeof sp_sock_constants[0]; i++) {
+    const SpSockConst *entry = &sp_sock_constants[i];
+    if (entry->name[0] == name[0] && strcmp(entry->name, name) == 0) return entry;
+  }
+  return NULL;
+}
+
+/* Family, type and option callers use -1 for an unknown name. */
+sp_int sp_sock_const(const char *name) {
+  const SpSockConst *entry = sp_sock_const_find(name);
+  return entry ? entry->value : -1;
+}
+
+sp_int sp_sock_const_get(const char *name) {
+  const SpSockConst *entry = sp_sock_const_find(name);
+  if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  return entry->value;
 }
 
 /* Socket.const_defined?(name) for a name known at run time. CRuby walks a
@@ -3444,7 +3502,7 @@ sp_bool sp_sock_const_defined(const char *n) {
   /* a path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
      names the table's constant, as CRuby resolves the path */
   if (len == 6 && strncmp(seg, "Socket", 6) == 0 && sep && sep[2]) return sp_sock_const_defined(sep + 2);
-  return sp_sock_const(s) >= 0;
+  return sp_sock_const_find(s) != NULL;
 }
 
 /* Socket.const_defined?(name, inherit) of a run-time name: a String or a

@@ -16465,7 +16465,10 @@ else {
        with Base#succ raising and Gen#succ an Integer) takes the switch
        arm's conversion too; assigned as it was, the C did not build */
     int wrap_o = pf_d < 0 && slot.kind == RK_OPT && m && !method_ret_is_oint(m);
-    if ((pf_d >= 0 || wrap_o) && !ret_is_void) b = &pf_call;
+    /* (so does a private def's face twin, which only raises and so answers nothing, where a subclass's public word
+       opens the def and its value types the call) */
+    int wrap_v = pf_d < 0 && result_id >= 0 && m && method_is_void(m) && cplan_private_face(c, (int)(m - c->scopes));
+    if ((pf_d >= 0 || wrap_o || wrap_v) && !ret_is_void) b = &pf_call;
     /* (the same where the call node, not the dispatch, holds the oint: the
        receiver's class is known and the callee answers plain) */
     int lift_o = pf_d < 0 && !wrap_o && !ret_is_void && oint_kind(ret) && m && !method_ret_is_oint(m) &&

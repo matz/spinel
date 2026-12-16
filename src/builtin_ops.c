@@ -617,6 +617,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ADDRINFO, "ipv6_mc_orglocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 14)" },
   { TY_ADDRINFO, "ipv6_mc_global?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 15)" },
   { TY_ADDRINFO, "to_sockaddr",  0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
+  { TY_ADDRINFO, "inspect_sockaddr", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect_sockaddr($r)" },
   { TY_ADDRINFO, "inspect",      0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect($r)" },
   { TY_ADDRINFO, "to_s",         0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
   { TY_ADDRINFO, "class",        0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },

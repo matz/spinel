@@ -4290,6 +4290,11 @@ static sp_Addrinfo *sp_addrinfo_unix_bytes(const char *p, size_t n, sp_int stype
    type and protocol, from a host and a port (an IP one) or a path (a UNIX
    one); one given an Addrinfo answers it, when its family and type are the
    receiver's. Any other count of arguments raises ArgumentError. */
+/* Addrinfo.unix(path[, socktype]): the path's bytes, a NUL and what
+   follows it included (an abstract name) */
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype) {SP_GC_ROOT_STR(path);
+  return sp_addrinfo_unix_bytes(path ? path : "", path ? (size_t)sp_str_byte_len(path) : 0, stype);
+}
 sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(x); SP_GC_ROOT_RBVAL(y);
@@ -5416,6 +5421,97 @@ const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
     return sp_sprintf("%s %d>", head, v);
   extern const char *sp_str_inspect(const char *s);
   return sp_sprintf("%s %s>", head, sp_str_inspect(o->data));
+}
+/* Socket.getnameinfo(sockaddr, flags = 0): [host, service] of a packed
+   sockaddr, an Addrinfo, or an array [family, port, host] / [family, port,
+   name, address] (the last element is looked up), as CRuby's
+   sock_s_getnameinfo reads them */
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
+  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_int sp_poly_length_m(sp_RbVal v);
+  extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+  SP_GC_ROOT_RBVAL(sa);
+  int fl = flags.tag == SP_TAG_NIL ? 0 : flags.tag == SP_TAG_INT ? (int)flags.v.i : (int)sp_sock_opt_int(flags);
+  struct sockaddr_storage ss;
+  socklen_t sslen = 0;
+  memset(&ss, 0, sizeof ss);
+  const char *bytes = NULL;
+  size_t blen = 0;
+  if (sp_rbval_is_string(sa)) {
+    bytes = sp_rbval_string_bytes(sa);
+    blen = (size_t)sp_str_byte_len(bytes);
+  } else if (sa.tag == SP_TAG_OBJ && sa.cls_id == SP_BUILTIN_ADDRINFO && sa.v.p) {
+    bytes = sp_addrinfo_to_sockaddr((sp_Addrinfo *)sa.v.p);
+    blen = (size_t)sp_str_byte_len(bytes);
+  }
+  if (bytes) {
+    if (blen > sizeof ss) sp_raise_cls("ArgumentError", "too long sockaddr");
+    memcpy(&ss, bytes, blen);
+    sslen = (socklen_t)blen;
+  } else {
+    sp_int len = sp_poly_length_m(sa);
+    if (len != 3 && len != 4)
+      sp_raise_cls("ArgumentError", sp_sprintf("array size should be 3 or 4, %lld given", (long long)len));
+    sp_RbVal af = sp_poly_index_poly(sa, sp_box_int(0));
+    SP_GC_ROOT_RBVAL(af);
+    sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+    SP_GC_ROOT_RBVAL(pv);
+    sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(len - 1));
+    SP_GC_ROOT_RBVAL(hv);
+    sp_int fam = af.tag == SP_TAG_INT ? af.v.i
+               : sp_rbval_is_string(af) ? sp_sock_named_const(sp_rbval_string_bytes(af), 1)
+               : af.tag == SP_TAG_SYM ? sp_sock_named_const(sp_sym_to_s_frozen((sp_sym)af.v.i), 1)
+               : sp_sock_opt_int(af);
+    char port[32];
+    const char *serv = NULL;
+    if (pv.tag == SP_TAG_INT) { snprintf(port, sizeof port, "%lld", (long long)pv.v.i); serv = port; }
+    else if (sp_rbval_is_string(pv)) serv = sp_rbval_string_bytes(pv);
+    else if (pv.tag != SP_TAG_NIL) serv = sp_sprintf("%lld", (long long)sp_sock_opt_int(pv));
+    if (!sp_rbval_is_string(hv) && hv.tag != SP_TAG_NIL)
+      sp_raise_cls("TypeError", "no implicit conversion into String");
+    const char *host = hv.tag == SP_TAG_NIL ? NULL : sp_rbval_string_bytes(hv);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = (int)fam;
+    hints.ai_socktype = (fl & NI_DGRAM) ? SOCK_DGRAM : 0;
+    int rc = getaddrinfo(host, serv, &hints, &res);
+    if (rc != 0) sp_raise_resolution_error(rc, sp_sprintf("getaddrinfo: %s", gai_strerror(rc)));
+    if (!res || res->ai_addrlen > sizeof ss) {
+      if (res) freeaddrinfo(res);
+      sp_raise_cls("SocketError", "sockaddr resolved to multiple nodename");
+    }
+    memcpy(&ss, res->ai_addr, res->ai_addrlen);
+    sslen = (socklen_t)res->ai_addrlen;
+    freeaddrinfo(res);
+  }
+  char hbuf[1025], sbuf[32];
+  int rc = getnameinfo((struct sockaddr *)&ss, sslen, hbuf, sizeof hbuf, sbuf, sizeof sbuf, fl);
+  if (rc != 0) sp_raise_resolution_error(rc, sp_sprintf("getnameinfo: %s", gai_strerror(rc)));
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  sp_PolyArray_push(r, sp_box_str_new(sp_str_dup_external(hbuf)));
+  sp_PolyArray_push(r, sp_box_str_new(sp_str_dup_external(sbuf)));
+  return r;
+}
+/* Socket.ip_address_list: an Addrinfo of no socket type for each address
+   of the host's interfaces */
+sp_PolyArray *sp_sock_ip_address_list(void) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  enum { W = 80, CAP = 256 };
+  char *rows = (char *)malloc((size_t)W * CAP);
+  if (!rows) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  int n = sp_net_ip_address_list(rows, W, CAP);
+  if (n < 0) { free(rows); sp_sock_raise_errno("getifaddrs"); }
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  for (int i = 0; i < n; i++) {
+    const char *ip = sp_str_dup_external(rows + (size_t)i * W);
+    SP_GC_ROOT_STR(ip);
+    sp_PolyArray_push(r, sp_box_addrinfo(sp_addrinfo_new(ip, 0, 0, 0)));
+  }
+  free(rows);
+  return r;
 }
 sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
   sp_sock_require(f, "listen");

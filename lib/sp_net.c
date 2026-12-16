@@ -33,6 +33,10 @@
 #include <sys/un.h>   /* UNIXSocket / UNIXServer */
 #if !defined(_WIN32) && !defined(__wasi__)
 #include <net/if.h>   /* if_indextoname: an IPv6 address's scope by name */
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 24
+#include <ifaddrs.h>  /* getifaddrs: Socket.ip_address_list */
+#define SP_NET_HAVE_IFADDRS 1
+#endif
 #endif
 #include <stddef.h>   /* offsetof (sockaddr_un packed length) */
 #include <stdint.h>   /* SIZE_MAX */
@@ -399,6 +403,30 @@ static int sp_net_sa_ip(const struct sockaddr *sa, char *ipbuf, int cap, int *po
         return AF_INET6;
     }
     return -1;
+}
+
+/* The IP addresses of the host's interfaces, as Socket.ip_address_list
+   lists them: each IPv4 and IPv6 address getifaddrs(3) reports, in its
+   order, written into rows of `width` bytes. Answers the count, or -1
+   (errno set) where the system has no getifaddrs. */
+int sp_net_ip_address_list(char *rows, int width, int cap) {
+#ifdef SP_NET_HAVE_IFADDRS
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all) != 0) return -1;
+    int n = 0;
+    for (struct ifaddrs *p = all; p && n < cap; p = p->ifa_next) {
+        if (!p->ifa_addr) continue;
+        if (p->ifa_addr->sa_family != AF_INET && p->ifa_addr->sa_family != AF_INET6) continue;
+        if (sp_net_sa_ip(p->ifa_addr, rows + (size_t)n * (size_t)width, width, NULL) < 0) continue;
+        n++;
+    }
+    freeifaddrs(all);
+    return n;
+#else
+    (void)rows; (void)width; (void)cap;
+    errno = ENOSYS;
+    return -1;
+#endif
 }
 
 /* The local/peer IP of a socket fd as text into ipbuf; returns the port, or

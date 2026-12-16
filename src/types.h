@@ -373,12 +373,16 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
     static const char *const ADDRINFO[] = {
       "ip_address", "unix_path", "afamily", "pfamily", "afamily_name",
       "ip_port", "socktype", "protocol", "ipv4?", "ipv6?", "unix?", "ip?",
-      "to_sockaddr", 0 };
+      "to_sockaddr", "inspect_sockaddr",
+      "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
+      "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
+      "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",
+      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?", 0 };
     for (int i = 0; ADDRINFO[i]; i++) if (sp_streq(nm, ADDRINFO[i])) return TY_ADDRINFO;
   }
   {
     static const char *const SOCKOPT[] = {
-      "int", "bool", "level", "optname", "family", 0 };
+      "int", "bool", "level", "optname", "family", "linger", 0 };
     for (int i = 0; SOCKOPT[i]; i++) if (sp_streq(nm, SOCKOPT[i])) return TY_SOCKOPT;
   }
   {

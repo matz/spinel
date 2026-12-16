@@ -3803,6 +3803,7 @@ sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
 sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
@@ -9995,6 +9996,33 @@ sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
   a->pfamily = AF_UNSPEC;
   return a;
 }
+/* Addrinfo#inspect_sockaddr, the address part of #inspect: ip:port
+   ([ip]:port for IPv6, the address alone for port 0), and a UNIX path as
+   CRuby shows it -- an absolute one as it is, another after "UNIX ", an
+   empty one as the sockaddr it packs, and one with a byte that is not a
+   printable ASCII graphic (an abstract name's NUL, a space) as hex bytes */
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a) {SP_GC_ROOT(a);
+  if (!a) return sp_sprintf("nil");
+  if (a->afamily == AF_UNSPEC) return sp_sprintf("empty-sockaddr");
+  if (strcmp(a->afname, "AF_UNIX") == 0) {
+    const char *p = a->ip ? a->ip : "";
+    size_t n = (size_t)sp_str_byte_len(p);
+    if (n == 0) return sp_sprintf("empty-path-AF_UNIX-sockaddr");
+    int graph = 1;
+    for (size_t i = 0; i < n && graph; i++) graph = (unsigned char)p[i] > 0x20 && (unsigned char)p[i] < 0x7f;
+    if (graph) return sp_sprintf(p[0] == '/' ? "%s" : "UNIX %s", p);
+    char *hex = (char *)malloc(5 + n * 3 + 1);
+    if (!hex) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+    size_t k = (size_t)snprintf(hex, 6, "UNIX");
+    for (size_t i = 0; i < n; i++) k += (size_t)snprintf(hex + k, 4, ":%02x", (unsigned char)p[i]);
+    const char *r = sp_sprintf("%s", hex);
+    free(hex);
+    return r;
+  }
+  if (a->port == 0) return sp_sprintf("%s", a->ip);
+  if (strcmp(a->afname, "AF_INET6") == 0) return sp_sprintf("[%s]:%lld", a->ip, (long long)a->port);
+  return sp_sprintf("%s:%lld", a->ip, (long long)a->port);
+}
 const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
   const char *ust = a->socktype == SOCK_DGRAM ? " SOCK_DGRAM"
@@ -10006,22 +10034,14 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
                   : a->socktype == SOCK_RAW ? " SOCK_RAW"
 #endif
                   : "";
-  if (a->afamily == AF_UNSPEC) return sp_sprintf("#<Addrinfo: empty-sockaddr%s>", ust);
-  if (strcmp(a->afname, "AF_UNIX") == 0) {
-    /* as CRuby shows the path: an absolute one as it is, another after
-       "UNIX ", and an empty one as the sockaddr it packs */
-    if (!a->ip || !a->ip[0]) return sp_sprintf("#<Addrinfo: empty-path-AF_UNIX-sockaddr%s>", ust);
-    return sp_sprintf(a->ip[0] == '/' ? "#<Addrinfo: %s%s>" : "#<Addrinfo: UNIX %s%s>", a->ip, ust);
-  }
+  const char *sa = sp_addrinfo_inspect_sockaddr(a);
+  SP_GC_ROOT_STR(sa);
+  if (a->afamily == AF_UNSPEC || strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", sa, ust);
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   /* the host name it was resolved from follows in parentheses, as CRuby's */
   const char *cn = a->canon ? sp_sprintf(" (%s)", a->canon) : "";
-  /* port 0 shows the address alone, an IPv6 one without brackets */
-  if (a->port == 0) return sp_sprintf("#<Addrinfo: %s%s%s>", a->ip, st, cn);
-  if (strcmp(a->afname, "AF_INET6") == 0)
-    return sp_sprintf("#<Addrinfo: [%s]:%lld%s%s>", a->ip, (long long)a->port, st, cn);
-  return sp_sprintf("#<Addrinfo: %s:%lld%s%s>", a->ip, (long long)a->port, st, cn);
+  return sp_sprintf("#<Addrinfo: %s%s%s>", sa, st, cn);
 }
 const char *sp_brat_to_s(sp_BigRational *r) {SP_GC_ROOT(r);
   /* Each text is a fresh string-heap string that nothing but its local refers

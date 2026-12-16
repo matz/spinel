@@ -27,3 +27,10 @@ begin
 rescue TypeError => e
   p e.message
 end
+
+a = [1, 2, 3]
+p a.fill { |i| a.clear if i == 1; 8 }
+b = [1, 2, 3]
+p b.fill { |i| b.clear if i == 1; i }
+b = "after"
+p b

@@ -4082,56 +4082,53 @@ static int emit_block_fill(Compiler *c, const BopCtx *x, const int *argv, int ar
   if (fill_str_h) { emit_iter_step_tail_handle(c, &st, &vb); vt = st_ty; }
   else vt = emit_iter_step_tail(c, &st, &vb);
   emit_indent(g_pre, g_indent + 1);
+  /* Yield before testing the slot. The block may have shortened the
+     receiver, in which case fill stops without growing it back. */
+  int value = ++g_tmp;
+  Buf sv = {0};
+  const char *fsfx = "";
   if (vb.p && text_diverges(vb.p)) buf_printf(g_pre, "(void)(%s);\n", vb.p);
-  else if (ffor) {
-    Buf bx; memset(&bx, 0, sizeof bx);
-    emit_boxed_text(c, vt, vb.p ? vb.p : "sp_box_nil()", &bx);
-    /* (sp_poly_elem_f takes an Integer as a Float: refused here) */
-    if (sp_streq(fk, "Float") && vt == TY_INT)
-      buf_printf(g_pre, "sp_raise_typed_elem(%s, \"Float\");\n", bx.p ? bx.p : "");
-    else if (sp_streq(fk, "Str"))
-      buf_printf(g_pre, "sp_StrArray_set_e(_t%d, _t%d, sp_poly_elem_e(%s));\n", trecv, ti, bx.p ? bx.p : "");
-    else {
-      emit_elem_entry(g_pre, 0, frt, fk, "set", "_nilable");
-      buf_printf(g_pre, "(_t%d, _t%d, sp_poly_elem_%s(%s));\n", trecv, ti,
-                 sp_streq(fk, "Int") ? "i" : "f", bx.p ? bx.p : "");
-    }
-    free(bx.p);
-  }
-  else if (sp_streq(fk, "Poly")) {
-    if (flive) { buf_printf(g_pre, "sp_poly_arr_live_set(_t%d, _t%d, ", g_face_live_box, ti); g_face_live_used = 1; }
-    else buf_printf(g_pre, "sp_PolyArray_set(_t%d, _t%d, ", trecv, ti);
-    if (!ty_is_untyped(vt)) emit_boxed_text(c, vt, vb.p ? vb.p : "sp_box_nil()", g_pre);
-    else buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");
-    buf_puts(g_pre, ");\n");
-  }
-  /* (one representation: a String Array's slot takes the String's handle) */
-  else if (fill_str_h) {
-    buf_printf(g_pre, "sp_StrArray_set_e(_t%d, _t%d, %s);\n", trecv, ti, vb.p ? vb.p : "NULL");
-  }
   else {
-    const char *fsfx = nil_store_sfx(c, fk, st.slot && st.slot_ty == TY_POLY ? NIL_STORE_BOXED : fbb[fbn - 1]);
-    /* the _nilable store takes the value with its nil (a block
-       parameter that can be nil, a nullable read); the plain store the
-       sink's plain value; a boxed value is checked against the
-       element's kind (sp_poly_elem_i / _f), not cut to it. Rendered
-       first: a value with lines of its own (a proc's call) puts them in
-       g_pre before the store begins. */
-    Buf sv; memset(&sv, 0, sizeof sv);
-    TyKind fet = sp_streq(fk, "Float") ? TY_FLOAT : TY_INT;
-    /* a framed body (a `next` with a value) left its value in the
-       step's slot: read there, the tail not run a second time */
-    if (fsfx[0] && st.slot) {
-      if (!emit_iter_step_tail_o(c, &st, fet, &sv)) {
-        if (st.slot_ty == TY_POLY) buf_printf(&sv, "sp_poly_elem_%s(_t%d)", fet == TY_FLOAT ? "f" : "i", st.slot);
-        else buf_printf(&sv, "%s(_t%d)", oint_of(fet), st.slot);
+    if (ffor || frt == TY_POLY_ARRAY) {
+      if (!ty_is_untyped(vt)) emit_boxed_text(c, vt, vb.p ? vb.p : "sp_box_nil()", &sv);
+      else buf_puts(&sv, vb.p ? vb.p : "sp_box_nil()");
+    } else if (fill_str_h) buf_puts(&sv, vb.p ? vb.p : "NULL");
+    else {
+      fsfx = nil_store_sfx(c, fk, st.slot && st.slot_ty == TY_POLY ? NIL_STORE_BOXED : fbb[fbn - 1]);
+      /* the _nilable store takes the value with its nil (a block
+         parameter that can be nil, a nullable read); the plain store the
+         sink's plain value; a boxed value is checked against the
+         element's kind (sp_poly_elem_i / _f), not cut to it. Rendered
+         first: a value with lines of its own (a proc's call) puts them in
+         g_pre before the store begins. */
+      TyKind fet = sp_streq(fk, "Float") ? TY_FLOAT : TY_INT;
+      /* a framed body (a `next` with a value) left its value in the
+         step's slot: read there, the tail not run a second time */
+      if (fsfx[0] && st.slot) {
+        if (!emit_iter_step_tail_o(c, &st, fet, &sv)) {
+          if (st.slot_ty == TY_POLY) buf_printf(&sv, "sp_poly_elem_%s(_t%d)", fet == TY_FLOAT ? "f" : "i", st.slot);
+          else buf_printf(&sv, "%s(_t%d)", oint_of(fet), st.slot);
+        }
       }
+      else if (fsfx[0]) emit_elem_store_value(c, fk, fbb[fbn - 1], &sv);
+      else emit_typed_sink_text(c, fbb[fbn - 1], sp_streq(fk, "Int") ? TY_INT : sp_streq(fk, "Float") ? TY_FLOAT : TY_UNKNOWN, vb.p ? vb.p : "", &sv);
     }
-    else if (fsfx[0]) emit_elem_store_value(c, fk, fbb[fbn - 1], &sv);
-    else emit_typed_sink_text(c, fbb[fbn - 1], sp_streq(fk, "Int") ? TY_INT : sp_streq(fk, "Float") ? TY_FLOAT : TY_UNKNOWN, vb.p ? vb.p : "", &sv);
-    emit_elem_entry(g_pre, 0, frt, fk, "set", fsfx);
-    buf_printf(g_pre, "(_t%d, _t%d, %s);\n", trecv, ti, sv.p ? sv.p : "");
+    buf_printf(g_pre, "__auto_type _t%d = (%s); ", value, sv.p);
     free(sv.p);
+    if (flive) buf_printf(g_pre, "if (_t%d >= sp_poly_arr_len(_t%d)) break; ", ti, g_face_live_box);
+    else buf_printf(g_pre, "if (_t%d >= sp_%sArray_length(_t%d)) break; ", ti, fk, trecv);
+    if (ffor && frt == TY_FLOAT_ARRAY && vt == TY_INT)
+      buf_printf(g_pre, "sp_raise_typed_elem(_t%d, \"Float\");\n", value);
+    else if (flive)
+      buf_printf(g_pre, "sp_poly_arr_live_set(_t%d, _t%d, _t%d);\n", g_face_live_box, ti, value);
+    else {
+      if (ffor && ty_is_num_array(frt)) fsfx = "_nilable";
+      emit_elem_entry(g_pre, 0, frt, fk, "set", fsfx);
+      buf_printf(g_pre, "(_t%d, _t%d, ", trecv, ti);
+      if (ffor) buf_printf(g_pre, "sp_poly_elem_%s(_t%d)", frt == TY_INT_ARRAY ? "i" : frt == TY_FLOAT_ARRAY ? "f" : "e", value);
+      else buf_printf(g_pre, "_t%d", value);
+      buf_puts(g_pre, ");\n");
+    }
   }
   free(vb.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -4219,10 +4216,9 @@ int emit_op_array_fill(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   int blk = nt_ref(c->nt, x->id, "block");
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
-    int arg = nt_ref(c->nt, blk, "expression");
-    if (arg < 0 || repr_as_ty(c, arg) != TY_PROC) blk = -1;
-  }
+  /* A forwarded block has already been expanded into its two paths.
+     Only a literal block has a body here. The other path fills by value. */
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) blk = -1;
   int first = blk >= 0 ? 0 : 1;
   if (argc < first || argc > first + 2) return 0;
   /* Inference widens a local at the write. A temporary may need to

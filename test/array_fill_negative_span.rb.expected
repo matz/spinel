@@ -11,3 +11,6 @@ length
 [1, 2, nil, nil, nil]
 "after"
 "no implicit conversion of String into Integer"
+[]
+[]
+"after"

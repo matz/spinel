@@ -1115,8 +1115,9 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
    or the entry over the versions (cplan_implied_target's ML_METHOD,
    ML_ENTRY). Into out[0..cap), with that method into mis[0..cap); the
    count. The lowering calls it in an arm of the class ahead of the
-   dispatcher. Patterns also get arms for no-block clones and methods
-   whose results need a type check at the call. */
+   dispatcher. Array patterns also get arms for no-block clones and
+   answers requiring validation. Hash patterns get every user method
+   since the keys and the return check belong to the pattern. */
 int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap);
 /* The classes an object held as class cls at operand node site may be: cls
    first, then the classes below it, less those no reached code names

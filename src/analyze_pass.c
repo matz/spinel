@@ -1447,6 +1447,10 @@ static int infer_case_pattern_locals(Compiler *c) {
           TyKind et = (elem_t != TY_UNKNOWN) ? elem_t : TY_POLY;
           TyKind mg = ty_unify(lv->type, et);
           if (mg != lv->type) lv_set_type(lv, mg);
+          /* A sparse numeric array can contain a gap at any index. A
+             successful user matcher can bind that nil to the target. */
+          if (ty_is_num_array(arr_t) && ty_is_int_or_float(mg) && !lv->rbs_seeded)
+            lv->nullable_int = 1;
         }
       }
       /* Bind simple LV target to scrutinee type */

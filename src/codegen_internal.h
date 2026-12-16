@@ -2593,7 +2593,6 @@ const char *mc_ring_setf(Compiler *c, const char *fmt, ...) __attribute__((forma
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_callable(Compiler *c, int mi);
-int comp_deconstruct_keys_callable(Compiler *c, int mi);
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */

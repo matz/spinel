@@ -29100,7 +29100,7 @@ static void pf_implied_sites(Compiler *c, PfImpliedSites *st) {
    answer at the site for a class its operand may hold, its type's class or one below it, any where it is boxed or
    not typed yet (a pattern's matched value: any of s's class and those below it), the `===` or the `==` Kernel#===
    runs (cplan_case_eqq_target); on the class side a class's own `===`, where the operand may be a class; for a
-   pattern's call also the dispatcher's, which a boxed match reaches (the call with no site)? The case and pattern
+   boxed array pattern also the deconstruct dispatcher's (the call with no site)? The case and pattern
    lowering calls it with no block, which only the clone takes (when_eqq_fn, emit_class_cmethod_eqq,
    comp_deconstruct_method), and a `===` in the shape it calls (eqq_takes_one). */
 static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
@@ -29122,7 +29122,8 @@ static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
       int at = pat  ? cplan_implied_target(c, host, op, k, src->name, 0, NULL)
              : cm ? cplan_implied_target(c, host, op, k, "===", CT_CMETHOD, NULL)
                   : cplan_case_eqq_target(c, host, op, k, NULL, NULL);
-      if (at == s || (pat && cplan_implied_target(c, -1, NTI_MATCHED, k, src->name, 0, NULL) == s)) return 1;
+      if (at == s || (pat && sp_streq(src->name, "deconstruct") &&
+                      cplan_implied_target(c, -1, NTI_MATCHED, k, src->name, 0, NULL) == s)) return 1;
     }
   }
   return 0;

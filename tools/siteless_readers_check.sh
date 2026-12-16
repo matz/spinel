@@ -38,9 +38,8 @@ cd "$ROOT" || exit 2
 # slots it hands its boxed arguments to.
 # object_cmp_ops_dispatched: whether Object's reopening opens only the comparisons the binop table's Object arms
 # dispatch, a survey of the program's Object asked once per program with no call behind it.
-# pf_implied_version_wanted: whether a yielding deconstruct or deconstruct_keys gets its proc-form clone asks, beside
-# each pattern's own site, what the boxed match's dispatcher runs for each class (one switch on the class id, emitted once
-# per program, as obj_deconstruct_keys_method's and user_deconstruct_scope's are): that arm has no call behind it.
+# pf_implied_version_wanted: a yielding deconstruct can also run through the program-wide array dispatcher
+# (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
 FUNCS="
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -49,7 +48,6 @@ src/codegen.c:emit_builtin_cls_reopen_display
 src/codegen.c:emit_exc_reinit_dispatch
 src/codegen.c:emit_struct_default_inspect
 src/codegen.c:obj_arm_calls_own_inspect1
-src/codegen.c:obj_deconstruct_keys_method
 src/codegen.c:pp_prints_by_rt
 src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display

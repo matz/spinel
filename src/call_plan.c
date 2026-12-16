@@ -5928,18 +5928,18 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
 /* See call_plan.h. */
 int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap) {
   int n = 0, np = 0;
+  /* Hash patterns pass the requested keys at the site. Plain objects'
+     deconstruct_keys methods are independent of the Struct/Data to_h hook. */
+  int keyed = op == NTI_MATCHED && sp_streq(name, "deconstruct_keys");
   const PolyCand *pc = comp_poly_candidates(c, name, &np);
   for (int i = 0; i < np && n < cap; i++) {
     MethodLookup ml = { .def_class = -1 };
     int vi = cplan_implied_target(c, id, op, pc[i].cls, name, 0, &ml);
-    if (vi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) continue;
-    if (vi == pc[i].mi) {
-      /* Keep a pattern's no-block clone or uncertain result at the site.
-         After generic dispatch, a missing method and a method returning
-         nil are indistinguishable. Only the latter raises TypeError. */
-      if (op != NTI_MATCHED) continue;
-      const Scope *s = &c->scopes[vi];
-      if (!s->yields && (sp_streq(name, "deconstruct") ? ty_is_array(s->ret) : ty_is_hash(s->ret))) continue;
+    if (vi < 0) continue;
+    if (!keyed) {
+      if (ml.kind != ML_METHOD && ml.kind != ML_ENTRY) continue;
+      if (vi == pc[i].mi && (op != NTI_MATCHED ||
+          (!c->scopes[vi].yields && ty_is_array(c->scopes[vi].ret)))) continue;
     }
     out[n] = pc[i].cls;
     mis[n++] = vi;

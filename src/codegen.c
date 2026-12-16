@@ -16046,36 +16046,6 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   else buf_puts(b, "    default: return NULL;\n  }\n}\n");
 }
 
-/* A user-defined #deconstruct_keys on a plain class. The hash-pattern path
-   reads its subject through sp_obj_to_h_fn, which knew only Struct and Data --
-   so a subject whose class is a UNION of two user classes matched nothing,
-   while a single class matched because its type is static there and the
-   method is called directly (#4019). */
-static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
-  int dc = -1;
-  int mi = comp_deconstruct_keys_method(c, -1, ci, &dc);
-  if (mi < 0 || !comp_deconstruct_keys_callable(c, mi)) return -1;
-  /* The general to_h dispatcher admits only a possible Hash. A pattern
-     calls its planned method even for a known bad answer, to raise. */
-  if (!ty_is_hash(c->scopes[mi].ret) && c->scopes[mi].ret != TY_POLY) return -1;
-  if (defc) *defc = dc;
-  return mi;
-}
-/* Can a boxed value's #deconstruct_keys call method mi (the scope whose function it calls,
-   comp_deconstruct_keys_method): an instance method this TU emits, or a yielding one's proc-form clone where
-   its source is reached (proc_form_live), of no parameter or of one the keys (an Array, or nil) fit. */
-int comp_deconstruct_keys_callable(Compiler *c, int mi) {
-  Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || !(m->is_proc_form ? proc_form_live(c, mi) : m->reachable)) return 0;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return 0;
-  if (m->nparams == 1) {
-    LocalVar *plv = scope_local(m, m->pnames[0]);
-    if (!plv || (plv->type != TY_POLY_ARRAY && plv->type != TY_POLY &&
-                 plv->type != TY_UNKNOWN)) return 0;
-  }
-  return 1;
-}
-
 /* Class#subclasses' entry for the program's class k, pushed onto the
    PolyArray arr: the class boxed by id (a class-side dispatch switches on
    it, and sp_class_to_s names it), listed once its header has run (the
@@ -16306,35 +16276,6 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ");\n");
     }
     buf_puts(b, "      return sp_box_obj(h, SP_BUILTIN_SYM_POLY_HASH);\n    }\n");
-  }
-  /* a plain class with its own #deconstruct_keys answers through it. A
-     module has no instances and its methods are emitted only as the
-     includer's, so an arm for it named a function no TU defines and the
-     program did not link (#4654, the shape of #4533 at this switch). */
-  for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    if (ci->is_struct || ci->is_data || !ci->instantiated || ci->is_native_class) continue;
-    if (comp_class_is_module(c, ci)) continue;
-    int defc = -1;
-    int mi = obj_deconstruct_keys_method(c, i, &defc);
-    if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];
-    int vobj = comp_ty_value_obj(c, ty_object(defc));
-    char argb[64]; argb[0] = 0;
-    if (m->nparams == 1) {
-      LocalVar *plv = scope_local(m, m->pnames[0]);
-      snprintf(argb, sizeof argb, ", %s",
-               (plv && plv->type == TY_POLY_ARRAY) ? "sp_PolyArray_new()" : "sp_box_nil()");
-    }
-    char callb[256];
-    snprintf(callb, sizeof callb, "%s(%s(sp_%s *)v.v.p%s%s)",
-             mc_method(c, m), vobj ? "*" : "",
-             c->classes[defc].c_name, argb, bridge_blk_arg(c, mi));
-    buf_printf(b, "    case %d: return ", i);
-    Buf bx; memset(&bx, 0, sizeof bx);
-    emit_boxed_ret_call(c, m, callb, &bx);
-    buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
-    buf_puts(b, ";\n");
   }
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }
@@ -25743,9 +25684,6 @@ static void scan_prologue_features(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     if (!c->classes[i].instantiated) continue;
     if (c->classes[i].is_struct || c->classes[i].is_data) { g_gen_obj_to_h = 1; break; }
-    /* a plain class answering #deconstruct_keys needs the dispatch too */
-    if (!c->classes[i].is_native_class &&
-        obj_deconstruct_keys_method(c, i, NULL) >= 0) { g_gen_obj_to_h = 1; break; }
   }
   /* A class-side name called on a boxed receiver: the sp_cls_* answers are
      generated for that program only, so every other program's C is as it was. */

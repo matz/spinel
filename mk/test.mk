@@ -3824,7 +3824,7 @@ elif [ $$built -eq 0 ]; then \
   fi; \
   if [ $$matched = 1 ]; then \
     echo PASS > "$@"; \
-    if [ -n "$$ckey" ]; then echo PASS | tools/result_cache.sh put "$$ckey"; fi; \
+    if [ -n "$$ckey" ]; then tools/result_cache.sh put-pass "$$ckey"; fi; \
     if [ -t 1 ]; then printf .; fi; \
   else \
     echo FAIL > "$@"; \

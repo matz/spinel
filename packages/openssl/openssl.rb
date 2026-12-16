@@ -74,6 +74,7 @@ module OpenSSL
     native_func :verify_digest, [:string], :int, "sp_openssl_verify_digest"
     native_func :verify_digest_free, [:int], :void, "sp_openssl_verify_digest_free"
     native_func :hmac_bytes, [:string, :string, :string], :cbinstr, "sp_openssl_hmac"
+    native_func :pbkdf2, [:string, :string, :int, :int, :string], :string, "sp_openssl_pbkdf2"
     native_func :fixed_length_secure_compare, [:string, :string], :int, "sp_openssl_fixed_length_secure_compare"
     native_func :pending,      [:int],                :int,    "sp_ssl_pending"
     native_func :close,        [:int],                :int,    "sp_ssl_close"

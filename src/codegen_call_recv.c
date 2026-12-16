@@ -3986,6 +3986,187 @@ static void emit_array_aseq_index(Compiler *c, int recv, int arg, TyKind rt, Buf
   free(vb.p);
 }
 
+/* Evaluate all index expressions before reading any element or running a
+   fallback. In particular a missing first key must not skip the effects
+   of later arguments. Keep conversions in the subsequent lookup loop. */
+static int hold_array_indices(Compiler *c, const int *argv, int argc, Buf *b) {
+  int mark = g_n_argov;
+  if (argc < 2) return mark;
+  Buf *saved = g_pre;
+  g_pre = b;
+  for (int i = 0; i < argc; i++) {
+    NodeKind k = nt_kind(c->nt, argv[i]);
+    if (k == NK_SplatNode) {
+      /* Expanding a splat captures its entries now, before the next
+         argument can mutate the source array. */
+      int t = ++g_tmp;
+      Buf arg = expr_buf(c, argv[i]);
+      buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_splat(%s); SP_GC_ROOT(_t%d); ",
+                 t, arg.p, t);
+      free(arg.p);
+      view_bind_temp(argv[i], t);
+    } else if (k != NK_IntegerNode) hold_and_bind_pre(c, argv[i], 1);
+  }
+  g_pre = saved;
+  return mark;
+}
+
+int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc, recv = x->recv;
+  const int *argv = call_args(nt, x->id, &argc);
+  TyKind rt = x->rt;
+  const char *an = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  if (!an) return 0;
+  /* an index past the end reads nil, the receiver's own nils come
+     along: an Integer or Float element is read as its oint */
+  int onum = ty_is_num_array(rt);
+  Buf pe = {0}; emit_elem_entry(&pe, 0, rt, an, "push", onum ? "_o" : "");
+  const char *vg = copy_entry_get(rt, onum);
+  int tr = ++g_tmp, to = ++g_tmp;
+  /* the receiver and the result are rooted across the indices, as
+     fetch_values roots its result */
+  buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_recv_rooted(c, recv, tr, rt, b);
+  buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", an, to, an, to);
+  int mark = hold_array_indices(c, argv, argc, b);
+  for (int a = 0; a < argc; a++) {
+    Repr ar = repr_of(c, argv[a]);
+    TyKind at = ar.as_ty;
+    if (nt_kind(nt, argv[a]) == NK_SplatNode) {
+      /* values_at(*idx): each element of the splatted array is a
+         separate index (#3277). */
+      int ts = ++g_tmp, tk = ++g_tmp;
+      char ev[64]; snprintf(ev, sizeof ev, "sp_PolyArray_get(_t%d, _t%d)", ts, tk);
+      buf_printf(b, "{ sp_PolyArray *_t%d = ", ts); emit_expr(c, argv[a], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) ", ts, tk, tk, ts, tk);
+      emit_values_at_boxed(an, pe.p, vg, to, tr, ev, b);
+      buf_puts(b, "} ");
+    }
+    else if (ar.kind == RK_BOXED) {
+      Buf bv = {0, 0, 0}; emit_boxed(c, argv[a], &bv);
+      emit_values_at_boxed(an, pe.p, vg, to, tr, bv.p ? bv.p : "sp_box_nil()", b);
+      free(bv.p);
+    }
+    else if (at == TY_RANGE) {
+      /* an open or negative endpoint resolves against the length, the
+         way Array#[] resolves it: read raw, an endless range ran to
+         INTPTR_MAX and pushed until the process died (#3847) */
+      int trng = ++g_tmp, ti = ++g_tmp, tlen = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, traw = ++g_tmp;
+      buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
+      buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
+      buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
+      buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
+                    " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
+                 tlo, trng, trng, trng, tlen, trng);
+      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str(_t%d)));",
+                 tlo, traw);
+      buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
+                    " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
+                 thi, trng, tlen, trng, trng, tlen, trng, trng);
+      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d <= _t%d; _t%d++)"
+                    " %s(_t%d, sp_%sArray_%s(_t%d, _t%d)); } ",
+                 ti, tlo, ti, thi, ti, pe.p, to, an, vg, tr, ti);
+    }
+    else {
+      /* the index is an index: a Float one converts here, as it does for
+         every other index-taking method. Emitted raw, a literal Float
+         reached `sp_XArray_get`'s sp_int parameter and the C compiler
+         truncated it with a warning of its own (#3936). */
+      buf_printf(b, "%s(_t%d, sp_%sArray_%s(_t%d, ", pe.p, to, an, vg, tr);
+      emit_int_expr(c, argv[a], b); buf_puts(b, ")); ");
+    }
+  }
+  buf_printf(b, "_t%d; })", to);
+  view_unbind(mark);
+  free(pe.p);
+  return 1;
+}
+
+int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc, recv = x->recv;
+  const int *argv = call_args(nt, x->id, &argc);
+  TyKind rt = x->rt;
+  const char *an = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  if (!an) return 0;
+  int fblk = nt_ref(nt, x->id, "block");
+  int fvarg = fblk >= 0 && nt_kind(nt, fblk) == NK_BlockArgumentNode;
+  int fallback = fvarg || (fblk >= 0 && nt_kind(nt, fblk) == NK_BlockNode);
+  const char *fp0 = fallback && !fvarg ? block_param_name(c, fblk, 0) : NULL;
+  const char *fp0r = fp0 ? rename_local(fp0) : NULL;
+  int tr = ++g_tmp, to = ++g_tmp, tpa = -1;
+  buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_recv_rooted(c, recv, tr, rt, b);
+  int mark = hold_array_indices(c, argv, argc, b);
+  const char *dest = fallback ? "Poly" : an;
+  buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", dest, to, dest, to);
+  if (fvarg) {
+    /* a proc handed in (`&b` holding one, or nil): called with each
+       missing index, where a nil one leaves the IndexError */
+    Buf pp; memset(&pp, 0, sizeof pp);
+    int pb = resolve_forwarded_block(c, fblk);
+    const char *fwd = forwarded_real_proc(fblk, pb);
+    if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
+    else buf_puts(&pp, fwd ? fwd : "NULL");
+    tpa = ++g_tmp;
+    buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tpa, pp.p ? pp.p : "NULL", tpa);
+    free(pp.p);
+  }
+  Buf pe = {0};
+  const char *sfx = nil_store_sfx(c, an, NIL_STORE_BOXED);
+  if (!fallback) emit_elem_entry(&pe, 0, rt, an, "push", sfx);
+  for (int a = 0; a < argc; a++) {
+    int ti = ++g_tmp;
+    int splat = nt_kind(nt, argv[a]) == NK_SplatNode;
+    if (splat) {
+      int ts = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "{ sp_PolyArray *_t%d = ", ts); emit_expr(c, argv[a], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
+                    " { sp_int _t%d = sp_poly_arg_int_chk(sp_PolyArray_get(_t%d, _t%d))",
+                 ts, tk, tk, ts, tk, ti, ts, tk);
+    } else {
+      buf_printf(b, "{ sp_int _t%d = ", ti); emit_int_expr(c, argv[a], b);
+    }
+    buf_printf(b, "; sp_int _len = sp_%sArray_length(_t%d);"
+                  " sp_int _ix = _t%d < 0 ? _t%d + _len : _t%d;"
+                  " if (_ix < 0 || _ix >= _len) { ",
+               an, tr, ti, ti, ti);
+    if (!fallback || fvarg) {
+      if (fvarg) buf_printf(b, "if (!_t%d) ", tpa);
+      buf_printf(b, "sp_raise_cls(\"IndexError\","
+                    " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
+                    " (long long)_t%d, (long long)-_len, (long long)_len));", ti);
+    }
+    if (!fallback) {
+      buf_printf(b, " } %s(_t%d, sp_%sArray_%s(_t%d, _ix)); } ",
+                 pe.p, to, an, copy_entry_get(rt, sfx[0]), tr);
+      if (splat) buf_puts(b, "} ");
+      continue;
+    }
+    if (fvarg) {
+      buf_printf(b, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                    " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl));",
+                 ti, ti, to, tpa);
+    } else {
+      Buf bind = {0};
+      if (fp0r) buf_printf(&bind, "lv_%s = _t%d; ", fp0r, ti);
+      buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
+      emit_fallback_block_value(c, fblk, bind.p, 1, TY_POLY, b);
+      buf_puts(b, ");");
+      free(bind.p);
+    }
+    char getx[96]; typed_elem_getf(getx, sizeof getx, rt, an, "_t%d, _ix", tr);
+    buf_printf(b, " } else { sp_PolyArray_push(_t%d, ", to);
+    if (rt == TY_POLY_ARRAY) buf_puts(b, getx);
+    else emit_boxed_text(c, ty_array_elem(rt), getx, b);
+    buf_puts(b, "); } } ");
+    if (splat) buf_puts(b, "} ");
+  }
+  buf_printf(b, "_t%d; })", to);
+  view_unbind(mark);
+  free(pe.p);
+  return 1;
+}
+
 static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind res, int *out) {
   if (!(recv >= 0 && ty_is_array(rt))) return 0;
   if (emit_scalar_array_conversion(c, id, recv, rt, name, argc, b)) { *out = 1; return 1; }
@@ -4101,170 +4282,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     free(ids);
     { *out = 1; return 1; }
   }
-  /* values_at(i, j, ...) -> fresh same-kind array of the picked elements
-     (works for typed and poly arrays alike, and range args) */
-  if (sp_streq(name, "values_at") && argc >= 1) {
-    const char *an = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
-    if (an) {
-      /* an index past the end reads nil, the receiver's own nils come
-         along: an Integer or Float element is read as its oint */
-      int onum = ty_is_num_array(rt);
-      Buf pe = {0}; emit_elem_entry(&pe, 0, rt, an, "push", onum ? "_o" : "");
-      const char *vg = copy_entry_get(rt, onum);
-      int tr = ++g_tmp, to = ++g_tmp;
-      /* the receiver and the result are rooted across the indices, as
-         fetch_values roots its result */
-      buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_recv_rooted(c, recv, tr, rt, b);
-      buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", an, to, an, to);
-      for (int a = 0; a < argc; a++) {
-        Repr ar = repr_of(c, argv[a]);
-        TyKind at = ar.as_ty;
-        if (nt_kind(nt, argv[a]) == NK_SplatNode) {
-          /* values_at(*idx): each element of the splatted array is a
-             separate index (#3277). */
-          int ts = ++g_tmp, tk = ++g_tmp;
-          char ev[64]; snprintf(ev, sizeof ev, "sp_PolyArray_get(_t%d, _t%d)", ts, tk);
-          buf_printf(b, "{ sp_PolyArray *_t%d = ", ts); emit_expr(c, argv[a], b);
-          buf_printf(b, "; for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) ", tk, tk, ts, tk);
-          emit_values_at_boxed(an, pe.p, vg, to, tr, ev, b);
-          buf_puts(b, "} ");
-        }
-        else if (ar.kind == RK_BOXED) {
-          Buf bv = {0, 0, 0}; emit_boxed(c, argv[a], &bv);
-          emit_values_at_boxed(an, pe.p, vg, to, tr, bv.p ? bv.p : "sp_box_nil()", b);
-          free(bv.p);
-        }
-        else if (at == TY_RANGE) {
-          /* an open or negative endpoint resolves against the length, the
-             way Array#[] resolves it: read raw, an endless range ran to
-             INTPTR_MAX and pushed until the process died (#3847) */
-          int trng = ++g_tmp, ti = ++g_tmp, tlen = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, traw = ++g_tmp;
-          buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
-          buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
-          buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
-          buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
-                        " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
-                     tlo, trng, trng, trng, tlen, trng);
-          buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str(_t%d)));",
-                     tlo, traw);
-          buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
-                        " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
-                     thi, trng, tlen, trng, trng, tlen, trng, trng);
-          buf_printf(b, " for (sp_int _t%d = _t%d; _t%d <= _t%d; _t%d++)"
-                        " %s(_t%d, sp_%sArray_%s(_t%d, _t%d)); } ",
-                     ti, tlo, ti, thi, ti, pe.p, to, an, vg, tr, ti);
-        }
-        else {
-          /* the index is an index: a Float one converts here, as it does for
-             every other index-taking method. Emitted raw, a literal Float
-             reached `sp_XArray_get`'s sp_int parameter and the C compiler
-             truncated it with a warning of its own (#3936). */
-          buf_printf(b, "%s(_t%d, sp_%sArray_%s(_t%d, ", pe.p, to, an, vg, tr);
-          emit_int_expr(c, argv[a], b); buf_puts(b, ")); ");
-        }
-      }
-      buf_printf(b, "_t%d; })", to);
-      free(pe.p); { *out = 1; return 1; }
-    }
-  }
-  /* fetch_values(i, ...): like values_at but raises IndexError on an
-     out-of-range index (#2321) */
-  /* fetch_values(i, ...) { |i| fallback }: an out-of-range index takes the
-     block's value instead of raising; the mixed result is a poly array. */
-  if (sp_streq(name, "fetch_values") && argc >= 1 && nt_ref(nt, id, "block") >= 0 &&
-      (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode ||
-       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)) {
-    const char *an = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
-    if (an) {
-      int fblk = nt_ref(nt, id, "block");
-      int fvarg = nt_kind(nt, fblk) == NK_BlockArgumentNode;
-      const char *fp0 = fvarg ? NULL : block_param_name(c, fblk, 0);
-      const char *fp0r = fp0 ? rename_local(fp0) : NULL;
-      int fbody = fvarg ? -1 : nt_ref(nt, fblk, "body");
-      int tr = ++g_tmp, to = ++g_tmp, tpa = -1;
-      buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_expr(c, recv, b);
-      /* the receiver is rooted across the fallback calls, as the result is */
-      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tr, to, to);
-      if (fvarg) {
-        /* a proc handed in (`&b` holding one, or nil): called with each
-           missing index, where a nil one leaves the IndexError */
-        Buf pp; memset(&pp, 0, sizeof pp);
-        int pb = resolve_forwarded_block(c, fblk);
-        const char *fwd = forwarded_real_proc(fblk, pb);
-        if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
-        else buf_puts(&pp, fwd ? fwd : "NULL");
-        tpa = ++g_tmp;
-        buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tpa, pp.p ? pp.p : "NULL", tpa);
-        free(pp.p);
-      }
-      for (int a = 0; a < argc; a++) {
-        int ti = ++g_tmp;
-        buf_printf(b, "{ sp_int _t%d = ", ti); emit_int_expr(c, argv[a], b);
-        buf_printf(b, "; sp_int _len = sp_%sArray_length(_t%d);"
-                      " sp_int _ix = _t%d < 0 ? _t%d + _len : _t%d;"
-                      " if (_ix < 0 || _ix >= _len) { ",
-                   an, tr, ti, ti, ti);
-        Buf bind; memset(&bind, 0, sizeof bind);
-        if (fp0r) buf_printf(&bind, "lv_%s = _t%d; ", fp0r, ti);
-        if (fvarg) {
-          buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
-                        " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
-                        " (long long)_t%d, (long long)-_len, (long long)_len));"
-                        " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                        " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }\nelse { ",
-                     tpa, ti, ti, ti, to, tpa);
-        } else {
-        buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
-        /* Build the fallback value after binding the missing index; its
-           literal setup must stay inside this out-of-range branch. */
-        emit_fallback_block_value(c, fblk, bind.p, 1, TY_POLY, b);
-        buf_puts(b, "); }\nelse { ");
-        }
-        free(bind.p);
-        { char getx[96]; typed_elem_getf(getx, sizeof getx, rt, an, "_t%d, _ix", tr);
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
-          if (rt == TY_POLY_ARRAY) buf_puts(b, getx);
-          else emit_boxed_text(c, ty_array_elem(rt), getx, b);
-          buf_puts(b, "); } } "); }
-      }
-      buf_printf(b, "_t%d; })", to);
-      { *out = 1; return 1; }
-    }
-  }
-  if (sp_streq(name, "fetch_values") && argc >= 1) {
-    const char *an = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
-    if (an) {
-      int tr = ++g_tmp, to = ++g_tmp;
-      /* the receiver is rooted across the indices, as the result already is */
-      buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_recv_rooted(c, recv, tr, rt, b);
-      buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", an, to, an, to);
-      /* a `_nilable` store takes the element with its nil (oget) */
-      Buf pe = {0}; emit_elem_entry(&pe, 0, rt, an, "push", nil_store_sfx(c, an, NIL_STORE_BOXED));
-      for (int a = 0; a < argc; a++) {
-        int ti = ++g_tmp;
-        buf_printf(b, "{ sp_int _t%d = ", ti); emit_int_expr(c, argv[a], b);
-        buf_printf(b, "; sp_int _len = sp_%sArray_length(_t%d);"
-                      " sp_int _ix = _t%d < 0 ? _t%d + _len : _t%d;"
-                      " if (_ix < 0 || _ix >= _len) sp_raise_cls(\"IndexError\","
-                      " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
-                      " (long long)_t%d, (long long)-_len, (long long)_len));"
-                      " %s(_t%d, sp_%sArray_%s(_t%d, _ix)); } ",
-                   an, tr, ti, ti, ti, ti, pe.p, to, an, copy_entry_get(rt, nil_store_sfx(c, an, NIL_STORE_BOXED)[0]), tr);
-      }
-      buf_printf(b, "_t%d; })", to);
-      free(pe.p); { *out = 1; return 1; }
-    }
-  }
   const char *k = array_kind(rt);
-  /* fetch_values with no keys reads nothing, of a boxed-element array too
-     (an empty literal is one) */
-  if (sp_streq(name, "fetch_values") && argc == 0 && rt == TY_POLY_ARRAY &&
-      !an_zero_arg_builtin_shadowed(c, name, argc)) {
-    int tr = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = ", tr); emit_expr(c, recv, b);
-    buf_printf(b, "; if (!_t%d) sp_nil_recv(\"fetch_values\"); sp_PolyArray_new(); })", tr);
-    { *out = 1; return 1; }
-  }
   /* poly-array max/min: boxed elements compared at runtime (numerics,
      strings, int-array tuples lexicographically). */
   if ((is_minmax_query(name)) && argc == 0 &&

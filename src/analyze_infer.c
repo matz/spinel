@@ -15509,7 +15509,12 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (nk == NK_NumberedReferenceReadNode) return TY_STRING;  /* $1..$9: capture, or nil (NULL) */
   if (nk == NK_BackReferenceReadNode) return TY_STRING;  /* $&/$`/$'/$~/$+: nullable string */
   { TyKind r; if (infer_constant_path(c, id, nt, nk, &r)) return r; }
-  if (nk == NK_SelfNode) { if (!g_self_raw && nt_int(nt, id, "ie_rself", 0)) return TY_POLY;
+  if (nk == NK_SelfNode) {
+    int binding = nt_int(nt, id, "ie_rself", 0);
+    if (!g_self_raw && binding) {
+      if (binding == IE_RSELF_INHERITED && ie_class_eval_target(c, id) >= -1) return TY_CLASS;
+      return TY_POLY;
+    }
     if (nt_int(nt, id, "main_self", 0)) return TY_POLY;   /* main, a boxed Object (#4926): a split on self names it */
     if (sclass_self_target(c, id) >= 0) return TY_CLASS;
     if (ie_class_eval_target(c, id) >= -1) return TY_CLASS;

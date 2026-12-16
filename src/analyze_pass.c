@@ -23377,50 +23377,65 @@ static int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rc
   }
   return 1;
 }
-static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
+
+static int ie_receiver_read(Compiler *c, int root, const char *tmp) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (root < 0 || root >= nt->count || depth > 200) return;
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  if (rd < 0) return -1;
+  nt_node_set_str(nt, rd, "name", tmp);
+  comp_grow_node_arrays(c);
+  c->nscope[rd] = c->nscope[root];
+  return rd;
+}
+
+/* Return the rewritten root as well: a parameter default may be the
+   self read itself, with no parent inside the subtree to replace it. */
+static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (root < 0 || root >= nt->count || depth > 200) return root;
   NodeKind k = nt_kind(nt, root);
-  if (nt_is_class_mod_def_kind(k)) return;
+  if (nt_is_class_mod_def_kind(k)) return root;
+  if (k == NK_SelfNode) return ie_receiver_read(c, root, tmp);
+  /* A nested Proc uses the temporary only for its ordinary-call
+     fallback. Keep its self reads dynamic so instance_exec can supply
+     a different receiver at invocation time. */
+  if (nt_is_block_kind(k) && nt_int(nt, nt_ref(nt, root, "body"), "ie_rself_lit", 0) == 1) {
+    int rd = ie_receiver_read(c, root, tmp);
+    if (rd < 0) return root;
+    nt_node_set_ref(nt, root, "ie_fallback", rd);
+    return root;
+  }
+  int skip = -1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
+    /* A nested instance_exec evaluates its receiver and arguments here,
+       but its literal block has a receiver of its own. */
+    if (elab_ie_runs_block_now(c, nm)) {
+      int block = nt_ref(nt, root, "block");
+      if (nt_kind(nt, block) == NK_BlockNode) skip = block;
+    }
     if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm) && !ie_bare_top_def(c, root, nm, rcls)) {
-      int rd = nt_new_node(nt, "LocalVariableReadNode");
-      if (rd < 0) return;
-      nt_node_set_str(nt, rd, "name", tmp);
-      comp_grow_node_arrays(c);
-      c->nscope[rd] = c->nscope[root];
+      int rd = ie_receiver_read(c, root, tmp);
+      if (rd < 0) return root;
       nt_node_set_ref(nt, root, "receiver", rd);
       nt_set_vcall(nt, root, 0);   /* no longer a bare identifier */
     }
   }
   for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++) {
     int ch = nt_ref_at(nt, root, i);
-    if (ch >= 0 && nt_kind(nt, ch) == NK_SelfNode) {
-      int rd = nt_new_node(nt, "LocalVariableReadNode");
-      if (rd < 0) return;
-      nt_node_set_str(nt, rd, "name", tmp);
-      comp_grow_node_arrays(c);
-      c->nscope[rd] = c->nscope[root];
-      nt_set_ref_at(nt, root, i, rd);
-    }
-    else ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+    if (ch == skip) continue;
+    int rd = ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+    if (rd >= 0 && rd != ch) nt_set_ref_at(nt, root, i, rd);
   }
   for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
     int an = 0; nt_arr_at(nt, root, i, &an);
     for (int j = 0; j < an; j++) {
       int ch = nt_arr_at(nt, root, i, &an)[j];
-      if (ch >= 0 && nt_kind(nt, ch) == NK_SelfNode) {
-        int rd = nt_new_node(nt, "LocalVariableReadNode");
-        if (rd < 0) return;
-        nt_node_set_str(nt, rd, "name", tmp);
-        comp_grow_node_arrays(c);
-        c->nscope[rd] = c->nscope[root];
-        nt_set_arr_elem_at(nt, root, i, j, rd);
-      }
-      else ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+      int rd = ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+      if (rd >= 0 && rd != ch) nt_set_arr_elem_at(nt, root, i, j, rd);
     }
   }
+  return root;
 }
 
 /* Give each receiverless call in an instance_eval/exec body (other than a
@@ -24039,9 +24054,9 @@ int desugar_instance_eval_builtin(Compiler *c) {
          would strand every user at UNKNOWN forever (#2723) */
       lv->rbs_seeded = 1;
     }
-    ie_subtree_retarget(c, body, tmp, ie_rcls, 0);
+    body = ie_subtree_retarget(c, body, tmp, ie_rcls, 0);
     for (int k = 0; k < np; k++)
-      if (pdef[k]) ie_subtree_retarget(c, pvals[k], tmp, ie_rcls, 0);
+      if (pdef[k]) pvals[k] = ie_subtree_retarget(c, pvals[k], tmp, ie_rcls, 0);
 
     int base = nt->count;
     int items[16 + 66]; int ni = 0;

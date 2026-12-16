@@ -17794,7 +17794,7 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
     holder_gvar(c, name, &gh);
     if (gh.r.kind == RK_BOXED)
       buf_printf(b, "({ sp_RbVal _sel = gv_%s; _sel.tag == SP_TAG_INT && _sel.v.i > 0; })", name);
-    else if (gvar_is_oint(c, gh.lv))
+    else if (gh.r.kind == RK_OPT)
       buf_printf(b, "({ sp_oint _sel = gv_%s; !_sel.nil && _sel.v > 0; })", name);
     else buf_printf(b, "(gv_%s > 0)", name);
     return 1;

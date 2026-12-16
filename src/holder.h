@@ -141,9 +141,10 @@ int holder_cvar(const Compiler *c, int cid, const char *name, HolderRef *out);
 int holder_const(const Compiler *c, int node, const char *key, HolderRef *out);
 int holder_const_slot(const Compiler *c, int node, const char *key, HolderRef *out);
 
-/* The representation of h's slot: repr_of_slot for a local, a global or a
-   constant, repr_of_ivar / repr_of_cvar for an ivar or a class variable
-   (an empty Repr, TY_UNKNOWN, when its class has no entry). */
+/* The representation of h's slot: repr_of_slot for a local or a constant,
+   repr_of_slot with gvar_is_oint -> RK_OPT for a global, repr_of_ivar /
+   repr_of_cvar for an ivar or a class variable (an empty Repr, TY_UNKNOWN,
+   when its class has no entry). */
 Repr repr_of_holder(const Compiler *c, const HolderRef *h);
 
 /* (holder_slot_buf, h's C slot as an lvalue appended to a Buf, and

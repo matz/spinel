@@ -342,8 +342,18 @@ static int holder_of_node_impl(const Compiler *c, int node, int body, int bare, 
 Repr repr_of_holder(const Compiler *c, const HolderRef *h) {
   Repr r;
   switch (h->kind) {
-  case HK_LOCAL: case HK_GVAR: case HK_CONST:
+  case HK_LOCAL: case HK_CONST:
     if (h->lv) return repr_of_slot(c, h->lv);
+    break;
+  case HK_GVAR:
+    if (h->lv) {
+      r = repr_of_slot(c, h->lv);
+      if (gvar_is_oint((Compiler *)c, h->lv)) {
+        r.kind = RK_OPT;
+        r.may_nil = 1;
+      }
+      return r;
+    }
     break;
   case HK_IVAR:
     if (h->idx >= 0) return repr_of_ivar(c, h->cid, h->idx);

@@ -453,10 +453,10 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
   NodeKind rk = nt_kind(nt, r);
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  /* a user object, Array, Hash, IO or thread handle (cplan_nil_thread_kind)
-     in a local (or a parameter) an argument or the block reassigns (`l.m((l = nil; x))`): the receiver Ruby read first
-     is held, where the slot would be tested after the write. A String is
-     tested in its slot, where a mutator writes back. */
+  /* a user object, Array, Hash, IO, String or thread handle
+     (cplan_nil_thread_kind) in a local (or a parameter) an argument or the
+     block reassigns (`l.m((l = nil; x))`): the receiver Ruby read first is
+     held, where the slot would be tested and read after the write. */
   int rebound = 0;
   TyKind rty = rk == NK_LocalVariableReadNode ? repr_as_ty(c, r) : TY_UNKNOWN;
   /* (a boxed local too, where a boxed String is a
@@ -465,7 +465,7 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
      would be stale) */
   if (rk == NK_LocalVariableReadNode &&
       (ty_is_object(rty) || ty_is_array(rty) || ty_is_obj_array(rty) || ty_is_hash(rty) ||
-       rty == TY_IO || cplan_nil_thread_kind(rty) || (rty == TY_POLY))) {
+       rty == TY_IO || rty == TY_STRING || cplan_nil_thread_kind(rty) || (rty == TY_POLY))) {
     const char *ln = nt_str(nt, r, "name");
     int blk = nt_ref(nt, id, "block");
     for (int i = 0; ln && i < an && !rebound; i++) rebound = subtree_writes_var(c, av[i], ln, VW_LOCAL);

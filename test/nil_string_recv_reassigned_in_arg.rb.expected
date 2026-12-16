@@ -1,0 +1,6 @@
+[:saved, "old!"]
+[:saved_mut, "old?!"]
+[:saved_nil, [:raised, "other"]]
+[:saved_shovel, ["old!", "other"]]
+[:saved_closure, "old!"]
+[:saved_block, ["!ld", "other"]]

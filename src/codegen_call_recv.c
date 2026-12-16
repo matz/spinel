@@ -18062,6 +18062,11 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       NodeKind rcvk = nt_kind(nt, recv);
       int recv_is_lvalue = (rcvk == NK_LocalVariableReadNode ||
                                      rcvk == NK_InstanceVariableReadNode);
+      /* (not where an operand runs code, `@d[sw(0)] = 0` with sw rebinding @d: the store
+         lands in the Array read first, which the widening forwards where it stands, and the
+         slot keeps what the code put there) */
+      for (int a = 0; recv_is_lvalue && a < argc; a++)
+        if (subtree_has_side_effect(c, argv[a])) recv_is_lvalue = 0;
       int outer, oidx;
       if (recv_is_lvalue) {
         emit_recv_slot(c, recv, b);

@@ -1390,18 +1390,11 @@ static int emit_struct_mixed_splat_new(Compiler *c, ClassInfo *cls, const int *a
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
   const NodeTable *nt = c->nt;
   Scope *sc = &c->scopes[initm];
+  ScopeParams sp = repr_scope_params(c, initm);
   int pn = sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1;
-  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
-  const int *kws = NULL;
-  int has_rest = 0, has_kwrest = 0;
-  if (pn >= 0) {
-    nt_arr(nt, pn, "requireds", &nreq);
-    nt_arr(nt, pn, "optionals", &nopt);
-    nt_arr(nt, pn, "posts", &npost);
-    kws = nt_arr(nt, pn, "keywords", &nkw);
-    has_rest = nt_ref(nt, pn, "rest") >= 0;
-    has_kwrest = nt_ref(nt, pn, "keyword_rest") >= 0;
-  }
+  int nreq = sp.nreq, nopt = sp.nopt, npost = sp.npost, nkw = sp.nkw;
+  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", NULL) : NULL;
+  int has_rest = sp.has_rest, has_kwrest = sp.has_kwrest;
   int npos = 0, kwsplat = 0, kwh = -1, psplat = 0;
   for (int a = 0; a < argc; a++) {
     NodeKind k = nt_kind(nt, argv[a]);
@@ -1472,11 +1465,8 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
    evaluated inside the arm taken, so once. */
 /* Does this initialize take keywords at all (named or **rest)? */
 static int init_takes_keywords(Compiler *c, int initm) {
-  const NodeTable *nt = c->nt;
-  int pn = c->scopes[initm].def_node >= 0 ? nt_ref(nt, c->scopes[initm].def_node, "parameters") : -1;
-  if (pn < 0) return 0;
-  int nkw = 0; nt_arr(nt, pn, "keywords", &nkw);
-  return nkw > 0 || nt_ref(nt, pn, "keyword_rest") >= 0;
+  ScopeParams sp = repr_scope_params(c, initm);
+  return sp.nkw > 0 || sp.has_kwrest;
 }
 
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b);
@@ -1827,14 +1817,13 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
   int req = 0, opt = 0, rest = 0, nkw = 0;
   const char *kws[32];
   if (pn >= 0) {
-    int nr = 0, np2 = 0, nk = 0;
-    nt_arr(nt, pn, "requireds", &nr);
-    nt_arr(nt, pn, "posts", &np2);
-    nt_arr(nt, pn, "optionals", &opt);
-    req = nr + np2;
-    rest = nt_ref(nt, pn, "rest") >= 0;
+    ScopeParams sp = repr_scope_params(c, initm);
+    req = sp.nreq + sp.npost;
+    opt = sp.nopt;
+    rest = sp.has_rest;
     int kr = nt_ref(nt, pn, "keyword_rest");
     if (kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode) return 0;
+    int nk = 0;
     const int *kwn = nt_arr(nt, pn, "keywords", &nk);
     for (int i = 0; i < nk; i++) {
       if (nt_kind(nt, kwn[i]) != NK_RequiredKeywordParameterNode) continue;
@@ -2481,10 +2470,8 @@ int class_value_new_kw_handles_struct(Compiler *c, int id, int ci) {
                  !nt_argv_has_splat(nt, argv, argc) &&
                  !kwh_gathers(c, &c->scopes[initm], lkw0, argv, argc - 1);
   if (kw_funds) {
-    int req = 0, post = 0;
-    int pn0 = c->scopes[initm].def_node >= 0 ? nt_ref(nt, c->scopes[initm].def_node, "parameters") : -1;
-    if (pn0 >= 0) { nt_arr(nt, pn0, "requireds", &req); nt_arr(nt, pn0, "posts", &post); }
-    kw_funds = argc - 1 < req + post;
+    ScopeParams sp = repr_scope_params(c, initm);
+    kw_funds = argc - 1 < sp.nreq + sp.npost;
   }
   if (kw_funds || !init_accepts_kw_call(c, initm, argv, argc)) return k->instantiated;
   return nt_argv_has_splat(nt, argv, argc) || dynamic_new_may_reach(c, id, ci);
@@ -2699,10 +2686,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
                    !nt_argv_has_splat(nt, argv, argc) &&
                    !kwh_gathers(c, &c->scopes[initm], lkw0, argv, argc - 1);
     if (kw_funds) {
-      int req = 0, post = 0;
-      int pn0 = c->scopes[initm].def_node >= 0 ? nt_ref(nt, c->scopes[initm].def_node, "parameters") : -1;
-      if (pn0 >= 0) { nt_arr(nt, pn0, "requireds", &req); nt_arr(nt, pn0, "posts", &post); }
-      kw_funds = argc - 1 < req + post;
+      ScopeParams sp = repr_scope_params(c, initm);
+      kw_funds = argc - 1 < sp.nreq + sp.npost;
     }
     if (kw_funds || !init_accepts_kw_call(c, initm, argv, argc)) {
       /* the class exists and constructs, just not with these arguments:
@@ -2747,8 +2732,9 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
         NodeKind ak = nt_kind(nt, argv[a]);
         if (ak != NK_KeywordHashNode && ak != NK_BlockArgumentNode) npos++;
       }
+      ScopeParams sp = repr_scope_params(c, initm);
+      nreq = sp.nreq; nopt = sp.nopt;
       int pn = c->scopes[initm].def_node >= 0 ? nt_ref(nt, c->scopes[initm].def_node, "parameters") : -1;
-      if (pn >= 0) { nt_arr(nt, pn, "requireds", &nreq); nt_arr(nt, pn, "optionals", &nopt); }
       char kw[256], am[512];
       arity_kw_suffix(c, pn, kw, sizeof kw);
       arity_message(am, sizeof am, npos + 1, nreq, nreq + nopt, kw);

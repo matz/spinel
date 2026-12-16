@@ -21,7 +21,8 @@ static int order_typed_index(Compiler *c, int id) {
   int a = nt_ref(nt, id, "arguments"); int ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   return nm && is_aref_name(nm) && recv >= 0 && ac == 1 && nt_ref(nt, id, "block") < 0 &&
-         ty_is_array(repr_as_ty(c, recv)) && repr_as_ty(c, av[0]) == TY_INT;
+         ty_is_array(repr_as_ty(c, recv)) && repr_as_ty(c, av[0]) == TY_INT &&
+         !cplan_builtin_overridden(c, "Array", nm);
 }
 /* ...or its count (`size`, `length`, `empty?`), or a typed Hash's: the
    builtin reads a field, so where the program gives Array or Hash no method

@@ -5453,10 +5453,14 @@ else {
     }
     int sym_poly = (repr_hash_is(hr, TY_SYMBOL, TY_POLY) || repr_hash_is(hr, TY_STRING, TY_POLY));
     int poly_poly = (repr_hash_is(hr, TY_POLY, TY_POLY));
+    Buf deferred = {0};
+    int defer_active = 0;
     for (int j = 0; j < n; j++) {
       NodeKind ek = nt_kind(nt, els[j]);
       if (kwh_elem_dropped(nt, id, j)) { emit_dropped_value(c, nt_ref(nt, els[j], "value"), g_pre); continue; }
       if (ek == NK_AssocSplatNode) {
+        if (deferred.p) { buf_puts(g_pre, deferred.p); free(deferred.p); memset(&deferred, 0, sizeof deferred); }
+        defer_active = 0;
         /* `**h`: merge the spread hash into the fresh literal. In `{ **h, k: v }`
            the splat is emitted before the explicit assocs, so a following key
            overrides the merged one (Ruby's last-wins). Only a same-variant
@@ -5512,6 +5516,102 @@ else {
       }
       int key = nt_ref(nt, els[j], "key");
       int val = nt_ref(nt, els[j], "value");
+      /* In CRuby, contiguous plain assoc pairs evaluate all keys and values before
+         inserting into the Hash (flushed ahead of any `**` splat). When a pair has
+         a potentially mutable String key and a later pair in the same run can run
+         code (`{s => 1, "z" => change(s)}`), capture each pair's key (as its live
+         sp_String * handle or boxed sp_RbVal) and value into rooted temps in Ruby
+         order, then emit the Hash_set calls once the run finishes so in-place key
+         mutations from later pairs are visible at insertion time while preserving
+         insertion order and last-wins key overwrite. */
+      TyKind kty = repr_as_ty(c, key);
+      int key_immut = repr_frozen_literal(c, key) ||
+                      (poly_poly && (kty == TY_INT || kty == TY_FLOAT || kty == TY_BIGINT ||
+                                     kty == TY_RATIONAL || kty == TY_COMPLEX ||
+                                     kty == TY_SYMBOL || kty == TY_BOOL || kty == TY_NIL));
+      if (!defer_active && ty_is_hash(ht) && (ty_hash_key(ht) == TY_STRING || poly_poly) && !key_immut) {
+        for (int m = j + 1; m < n; m++) {
+          if (nt_kind(nt, els[m]) == NK_AssocSplatNode) break;
+          if (kwh_elem_dropped(nt, id, m)) {
+            if (order_runs_code(c, nt_ref(nt, els[m], "value"))) { defer_active = 1; break; }
+            continue;
+          }
+          if (order_runs_code(c, nt_ref(nt, els[m], "key")) ||
+              order_runs_code(c, nt_ref(nt, els[m], "value"))) {
+            defer_active = 1;
+            break;
+          }
+        }
+      }
+      if (defer_active) {
+        int key_u = nt_paren_single(nt, key);
+        int tk = ++g_tmp;
+        int tk_is_handle = 0;
+        Buf kb = {0};
+        if (poly_poly) {
+          emit_boxed(c, key, &kb);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "sp_RbVal _t%d = %s; ", tk, kb.p ? kb.p : "sp_box_nil()");
+          emit_gc_root_tmp_h(c, TY_POLY, 0, tk, g_pre);
+          buf_puts(g_pre, "\n");
+        }
+        else if (ty_hash_key(ht) == TY_STRING && !view_head_held(c, key) && string_slot_read(c, key)) {
+          emit_strbuf_handle_of(c, key_u, &kb);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "sp_String *_t%d = %s; ", tk, kb.p ? kb.p : "NULL");
+          emit_gc_root_tmp_h(c, TY_STRING, 1, tk, g_pre);
+          buf_puts(g_pre, "\n");
+          tk_is_handle = 1;
+        }
+        else if (ty_hash_key(ht) == TY_STRING && repr_as_ty(c, key) == TY_STRING && repr_of(c, key).kind != RK_BOXED) {
+          emit_str_form_handle(c, key, &kb);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "sp_String *_t%d = %s; ", tk, kb.p ? kb.p : "NULL");
+          emit_gc_root_tmp_h(c, TY_STRING, 1, tk, g_pre);
+          buf_puts(g_pre, "\n");
+          tk_is_handle = 1;
+        }
+        else {
+          TyKind kt = ty_hash_key(ht);
+          emit_coerce(c, key, kt, CO_HOLD, "a Hash literal's key", &kb);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "%s _t%d = %s; ", c_bytes_type_name(kt), tk, kb.p ? kb.p : "");
+          if (needs_root(kt)) emit_gc_root_tmp(c, kt, tk, g_pre);
+          buf_puts(g_pre, "\n");
+        }
+        free(kb.p);
+
+        Buf vb = {0};
+        if (sym_poly || poly_poly) {
+          emit_boxed(c, val, &vb);
+        }
+        else if (typed_elem_is_handle(ht)) {
+          Buf ev = {0};
+          if (emit_typed_elem_coerce(c, val, ht, "a Hash literal's value", &ev)) buf_puts(&vb, ev.p ? ev.p : "");
+          else emit_typed_elem_hold(c, val, ht, ev.p ? ev.p : "", &vb);
+          free(ev.p);
+        }
+        else emit_coerce(c, val, ty_hash_val(ht), CO_HOLD, "a Hash literal's value", &vb);
+        int vheld = typed_elem_is_handle(ht);
+        TyKind vt = (sym_poly || poly_poly) ? TY_POLY : vheld ? TY_STRING : ty_hash_val(ht);
+        int vt_h = !(sym_poly || poly_poly) && vheld;
+        int tv = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "%s _t%d = %s; ",
+                   vt == TY_POLY ? "sp_RbVal" : c_repr_type_name(repr_rendered(c, vt, vt_h)),
+                   tv, vb.p ? vb.p : "");
+        emit_gc_root_tmp_h(c, vt, vt_h, tv, g_pre);
+        buf_puts(g_pre, "\n");
+        free(vb.p);
+
+        emit_indent(&deferred, g_indent);
+        emit_elem_entry(&deferred, 1, ht, hn, "set", typed_elem_store_sfx(ht));
+        buf_printf(&deferred, "(_t%d, ", t);
+        if (tk_is_handle) buf_printf(&deferred, "sp_strbuf_read(_t%d)", tk);
+        else buf_printf(&deferred, "_t%d", tk);
+        buf_printf(&deferred, ", _t%d);\n", tv);
+        continue;
+      }
       Buf kb; memset(&kb, 0, sizeof kb);
       if (poly_poly) emit_boxed(c, key, &kb);
       else if (ty_is_hash(ht)) emit_coerce(c, key, ty_hash_key(ht), CO_HOLD, "a Hash literal's key", &kb);
@@ -5588,6 +5688,7 @@ else {
       buf_puts(g_pre, (tk >= 0 || tv >= 0) ? "); }\n" : ");\n");
       free(kb.p); free(vb.p);
     }
+    if (deferred.p) { buf_puts(g_pre, deferred.p); free(deferred.p); }
     buf_printf(b, "_t%d", t);
     return 1;
   }

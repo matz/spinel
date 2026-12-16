@@ -108,6 +108,12 @@ static void emit_int_array_delete(Compiler *c, const char *arr, int arg, int nil
     buf_puts(b, "sp_oint_nil(); })");
     return;
   }
+  /* a needle no Integer equals (a Class or a Module, a String, a Symbol, true or false) deletes nothing: nil, once it
+     has run */
+  if (at == TY_CLASS || ty_is_string(at) || at == TY_SYMBOL || at == TY_BOOL) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "), sp_oint_nil())");
+    return;
+  }
   /* a needle that may itself be nil deletes the nils then */
   buf_printf(b, "sp_IntArray_delete_on(%s, ", arr);
   emit_oint_expr(c, arg, TY_INT, b);
@@ -639,7 +645,8 @@ static TyKind emit_product_operand(Compiler *c, int node, TyKind at, Buf *b) {
   /* a boxed operand is an Array only at run time: taken as one, or the
      implicit-conversion TypeError CRuby raises for anything else (a String,
      nil). Declared as the poly array it holds, the box did not build. */
-  if (at == TY_POLY) {
+  /* (and so is a Class or a Module value: its TypeError names the class it is an instance of) */
+  if (at == TY_POLY || at == TY_CLASS) {
     buf_puts(b, "sp_poly_set_operand("); emit_boxed(c, node, b); buf_puts(b, ")");
     return TY_POLY_ARRAY;
   }
@@ -957,6 +964,8 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     if (at[j] == TY_NIL || at[j] == TY_BOOL || at[j] == TY_INT ||
         at[j] == TY_FLOAT || at[j] == TY_STRING ||
         at[j] == TY_SYMBOL || at[j] == TY_VOID || ty_is_object(at[j]) ||
+        /* (a Class or a Module value: no :each, the TypeError naming it) */
+        at[j] == TY_CLASS ||
         /* a String Range enumerates as Range#each */
         at[j] == TY_STR_RANGE ||
         /* a Hash or an Enumerator DOES respond to :each; the same helper

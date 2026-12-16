@@ -15861,6 +15861,7 @@ sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e);
 sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v);
 
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e);
+sp_Enumerator *sp_enum_bsearch_walk(sp_Enumerator *e);   /* sp_cold.c: the walk a boxed each runs of a blockless bsearch */
 /* Enumerator#size, defined after sp_proc_call so a callable size can be driven
    through the boxed-return channel. */
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e);

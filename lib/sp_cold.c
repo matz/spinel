@@ -6477,6 +6477,64 @@ static void sp_enum_bsearch_advance(sp_Enumerator *e) {
   else e->bsearch_lo = e->bsearch_mid + 1;
   e->bsearch_waiting = FALSE;
 }
+/* The walk of a blockless bsearch's Enumerator that a boxed receiver's each
+   runs (sp_poly_iter_walk): each step's element is the one the block's
+   answer for the step before leads to (the feed), as sp_enum_bsearch_next
+   steps; at the end the walk returns the element found, nil for none,
+   which the each answers */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_Enumerator *search;       /* a copy of the search, which this run moves */
+} sp_BsearchRun;
+static void sp_bsearch_run_scan(void *p) {
+  sp_BsearchRun *run = (sp_BsearchRun *)p;
+  sp_mark_rbval(run->direct.last);
+  if (run->search) sp_gc_mark(run->search);
+}
+static sp_EnumDirect *sp_bsearch_run_fresh(sp_EnumDirect *direct) {
+  sp_BsearchRun *source = (sp_BsearchRun *)direct;
+  SP_GC_ROOT(source);
+  sp_BsearchRun *run = (sp_BsearchRun *)sp_gc_alloc(sizeof *run, NULL, sp_bsearch_run_scan);
+  SP_GC_ROOT(run);
+  run->direct.fresh = direct->fresh;
+  run->direct.pull = direct->pull;
+  sp_Enumerator *s = sp_Enumerator_dup(source->search);
+  sp_gc_wb((void *)run);
+  run->search = s;
+  sp_Enumerator_rewind(s);
+  return &run->direct;
+}
+static sp_EnumRunStep sp_bsearch_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_BsearchRun *run = (sp_BsearchRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_Enumerator *e = run->search;
+  /* (a find-any block's 0 is the element found: the search ends there, as the block form's does) */
+  if (e->bsearch_waiting && ((feed.tag == SP_TAG_INT && feed.v.i == 0) || (feed.tag == SP_TAG_FLT && feed.v.f == 0.0))) {
+    e->bsearch_waiting = FALSE;
+    *out = e->items->data[e->bsearch_mid];
+    return SP_ENUM_RUN_RETURN;
+  }
+  if (e->bsearch_waiting) { sp_gc_wb((void *)e); e->feed = feed; e->has_feed = TRUE; }
+  sp_enum_bsearch_advance(e);
+  if (e->bsearch_lo > e->bsearch_hi) { *out = e->bsearch_result; return SP_ENUM_RUN_RETURN; }
+  e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
+  e->bsearch_waiting = TRUE;
+  *out = e->items->data[e->bsearch_mid];
+  return SP_ENUM_RUN_YIELD;
+}
+sp_Enumerator *sp_enum_bsearch_walk(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_BsearchRun *saved = (sp_BsearchRun *)sp_gc_alloc(sizeof *saved, NULL, sp_bsearch_run_scan);
+  SP_GC_ROOT(saved);
+  saved->direct.fresh = sp_bsearch_run_fresh;
+  saved->direct.pull = sp_bsearch_run_pull;
+  sp_gc_wb((void *)saved);
+  saved->search = e;
+  sp_Enumerator *w = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
+  SP_GC_ROOT(w);
+  sp_enum_with_src(w, e->source, SPL("bsearch"));
+  return w;
+}
 static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_enum_bsearch_advance(e);

@@ -17550,6 +17550,9 @@ sp_RbVal sp_poly_iter_walk(sp_RbVal v) {
     return sp_enum_walker_boxed(sp_dir_each_enumerator((sp_Dir *)v.v.p));
   if (sp_poly_io_lines_p(v)) return sp_enum_walker_boxed(sp_poly_io_as_lines(v));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
+    /* (a blockless bsearch's steps are the elements the block's answers lead to: sp_enum_bsearch_walk) */
+    if (((sp_Enumerator *)v.v.p)->is_bsearch && ((sp_Enumerator *)v.v.p)->items)
+      return sp_enum_walker_boxed(sp_box_obj(sp_enum_bsearch_walk((sp_Enumerator *)v.v.p), SP_BUILTIN_ENUMERATOR));
     sp_RbVal w = sp_enum_walker_boxed(v);
     if (w.tag != SP_TAG_NIL) return w;
   }

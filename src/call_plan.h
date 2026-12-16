@@ -378,8 +378,8 @@ typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } C
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
 /* Which boxed receivers are known to lack the requested method at
-   capture. For public_method, closed_root is the visibility of an inherited
-   private or protected method, or zero. overrides lists the program classes
+   capture. For public_method, root_vis is the inherited method visibility,
+   or -1 without a program root. overrides lists the program classes
    with a different effective visibility. The caller frees both lists.
    class_value: a class value is asked too, by its class methods and the
    Class surface (a name that is not one of Object's, nor Class's or
@@ -390,7 +390,7 @@ typedef struct {
   CplanBuiltinMiss builtin;
   int *missing, n, class_value;
   CplanCaptureVis *overrides;
-  int closed_root, noverrides;
+  int root_vis, noverrides;
 } CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's

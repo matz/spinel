@@ -21328,14 +21328,14 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
   if (core < 0) return 0;
-  /* (nil's own method of the name, as cplan_nil_program_method binds it, is first in NilClass's chain: the shape's
+  /* (nil's own method of the name, as cplan_nil_lookup binds it, is first in NilClass's chain: the shape's
      answer is cached, where the nil test and the binding below walk the value and the record) */
   int nk0 = comp_core_class(c, CORE_NILCLASS);
   MethodLookup nml = { .def_class = -1 };
   if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
   if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
-  int nilcls = 0, nmi = cplan_nil_program_method(c, id, name, &nilcls);
-  if (nmi < 0 || !nilcls) return 0;
+  CplanNilLookup nl = cplan_nil_lookup(c, id, name);
+  if (nl.mi < 0 || nl.owner != CNL_NILCLASS) return 0;
   /* a method of the name on Kernel, BasicObject or at the top level, or
      a private one on Object, keeps the old path */
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
@@ -22081,11 +22081,21 @@ const LocalVar *cplan_top_def_cell(Compiler *c, int call, const char *name) {
   return cplan_vis_cell_var(c, &g);
 }
 
-int cplan_nil_program_method(Compiler *c, int call, const char *name, int *nilcls) {
-  int v, mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
-  int k = mi >= 0 ? c->scopes[mi].class_id : -1;
-  *nilcls = k >= 0 && k == comp_core_class(c, CORE_NILCLASS);
-  return k >= 0 && (*nilcls || k == comp_core_class(c, CORE_OBJECT)) ? mi : -1;
+CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name) {
+  CplanNilLookup r = { -1, CNL_NONE, -1 };
+  if (!name) return r;
+  int v = -1;
+  int mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
+  if (mi < 0) return r;
+  int k = c->scopes[mi].class_id;
+  r.mi = mi;
+  r.visibility = v;
+  if (k < 0) r.owner = CNL_TOP;
+  else if (k == comp_core_class(c, CORE_NILCLASS)) r.owner = CNL_NILCLASS;
+  else if (k == comp_core_class(c, CORE_OBJECT)) r.owner = CNL_OBJECT;
+  else if (k == comp_core_class(c, CORE_KERNEL)) r.owner = CNL_KERNEL;
+  else if (k == comp_core_class(c, CORE_BASIC_OBJECT)) r.owner = CNL_BASIC_OBJECT;
+  return r;
 }
 
 /* nil's answer to respond_to?(name) by a method of the program's: the
@@ -22126,7 +22136,9 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
 static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *name) {
   /* (a method closed to the call raises for nil, where the receiver's
      class may run its own) */
-  int nilcls = 0, pmi = cplan_nil_program_method(c, call, name, &nilcls);
+  CplanNilLookup nl = cplan_nil_lookup(c, call, name);
+  int nilcls = nl.owner == CNL_NILCLASS;
+  int pmi = (nilcls || nl.owner == CNL_OBJECT) ? nl.mi : -1;
   int nmi = cplan_nil_closed_method(c, call, name, NULL);
   if (nmi < 0) nmi = pmi;
   if (nmi < 0) return 0;
@@ -22403,9 +22415,10 @@ int cplan_nil(Compiler *c, int id) {
   /* (a builtin method NilClass has of its own answers for nil ahead of a
      top-level def or a Kernel or BasicObject method of the name: nil's
      answer, where neither NilClass nor Object has one of the program's) */
-  int pnil = 0;
-  int nil_own = builtin_answers_ahead_of("NilClass", nm, "Object") && cplan_nil_program_method(c, id, nm, &pnil) < 0;
-  if (!nil_own && cplan_root_method(c, id, core_class_name(CORE_NILCLASS), nm, NULL) >= 0)
+  CplanNilLookup nl = cplan_nil_lookup(c, id, nm);
+  int nil_own = builtin_answers_ahead_of("NilClass", nm, "Object") &&
+                !(nl.owner == CNL_NILCLASS || nl.owner == CNL_OBJECT);
+  if (!nil_own && nl.mi >= 0)
     return rr.kind == RK_PTR && cplan_nil_runs_other(c, id, rt, nm) &&
            cplan_nil_program_served(c, id)
            ? CN_PROGRAM : CN_NONE;

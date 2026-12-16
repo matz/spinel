@@ -2553,13 +2553,6 @@ void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *
    a global carries a gvdef_<g> flag, so every other program's writes stay
    plain stores. */
 int is_c_ident(const char *s);
-static int gvar_runtime_owned(const char *gn) {
-  /* (the run time's globals are defined from the start: $_, $~, $0, $-w,
-     $stdout, $LOAD_PATH, $VERBOSE, $FILENAME and their kin) */
-  return !gn[1] || (!gn[2] && !isalpha((unsigned char)gn[1])) || gn[1] == '-' || is_load_path_global(gn) ||
-         is_loaded_features_global(gn) || is_program_name_global(gn) || comp_gvar_is_interp_flag(gn + 1) ||
-         sp_streq(gn, "$stdin") || sp_streq(gn, "$stdout") || sp_streq(gn, "$stderr") || sp_streq(gn, "$FILENAME");
-}
 /* Is `nm` ("$g") a name of the global whose own name is `canon` (no `$`)? */
 static int gvar_names_canon(Compiler *c, const char *nm, const char *canon) {
   return nm && nm[0] == '$' && nm[1] && sp_streq(comp_resolve_gvar(c, nm + 1), canon);
@@ -2568,8 +2561,7 @@ int gvar_defined_probed(Compiler *c, const char *gn) {
   const NodeTable *nt = c->nt;
   if (!gn || gn[0] != '$' || gvar_runtime_owned(gn)) return 0;
   const char *canon = comp_resolve_gvar(c, gn + 1);
-  { char cn[256]; snprintf(cn, sizeof cn, "$%s", canon);
-    if (gvar_runtime_owned(cn)) return 0; }
+  if (gvar_name_runtime_owned(canon)) return 0;
   int asked = 0;
   NT_FOREACH_KIND(nt, NK_DefinedNode, k) {
     int v = nt_ref(nt, k, "value");
@@ -2604,7 +2596,8 @@ static void gvar_set_flags_rec(Compiler *c, int id, Buf *b) {
   if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
       k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableTargetNode) {
     HolderRef h;
-    if (gvar_defined_probed(c, nt_str(nt, id, "name")) && holder_of_node_in(c, id, g_class_body_id, &h) && h.lv)
+    if (holder_of_node_in(c, id, g_class_body_id, &h) && h.lv && !h.runtime_owned &&
+        gvar_defined_probed(c, nt_str(nt, id, "name")))
       buf_printf(b, "gvdef_%s = 1; ", h.lv->name);
     return;
   }

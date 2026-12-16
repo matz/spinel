@@ -16433,8 +16433,11 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
        emitter gave it, which the consumer reads through the face macros) */
     /* (a String answer and a user object, whose C type c_type_name does
        not carry, take the type of the call) */
+    /* (an Integer or a Float the call answers with its nil, `h.default = x` of an x that may be nil: the value is
+       the sp_oint or sp_ofloat the call's slot holds) */
     else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })",
-                    ty_is_string(nat) || !c_type_name(nat) ? "__auto_type" : c_type_name(nat),
+                    ty_is_int_or_float(nat) && repr_opt_producer(c, id) ? (nat == TY_FLOAT ? "sp_ofloat" : "sp_oint")
+                    : ty_is_string(nat) || !c_type_name(nat) ? "__auto_type" : c_type_name(nat),
                     tr, call, wb.p, tr);
     free(wb.p);
   }

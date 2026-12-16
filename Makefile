@@ -1206,7 +1206,9 @@ bin/spinel-bisect: tools/bisect_search.rb
 
 # The builds, gate driver and OpenSSL prefix probes need no corpus scan.
 # gate-legs and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show,$(MAKECMDGOALS)),)
+ifneq ($(filter-out all deps regexp $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show \
+    $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) \
+    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o,$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk

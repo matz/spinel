@@ -5159,6 +5159,24 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
       (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM ||
        (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))))
     return sp_poly_index_poly(recv, sp_poly_frange_ix(idx));
+  /* a Rational index into an Array, a String or a Symbol, and a Rational
+     or Float one into a MatchData, is the Integer its to_int truncates it
+     to, as CRuby reads it: the arms below raised TypeError for the
+     Rational, and a MatchData took either for group 0 */
+  if (SP_UNLIKELY(idx.tag == SP_TAG_OBJ && (idx.cls_id == SP_BUILTIN_RATIONAL || idx.cls_id == SP_BUILTIN_BIG_RATIONAL) && idx.v.p) &&
+      (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM ||
+       (recv.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(recv.cls_id) || recv.cls_id == SP_BUILTIN_MATCHDATA)))) {
+    if (idx.cls_id == SP_BUILTIN_RATIONAL) {
+      sp_Rational q = *(sp_Rational *)idx.v.p;
+      return sp_poly_index_poly(recv, sp_box_int(q.den ? q.num / q.den : 0));
+    }
+    double f = sp_poly_to_f(idx);
+    if (f > -9.2e18 && f < 9.2e18) return sp_poly_index_poly(recv, sp_box_int((sp_int)f));
+  }
+  if (SP_UNLIKELY(idx.tag == SP_TAG_FLT) && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_MATCHDATA) {
+    sp_float_arg_check(idx.v.f);
+    return sp_poly_index_poly(recv, sp_box_int((sp_int)idx.v.f));
+  }
   /* an Integer index into an array is the common read, and it matches nothing
      below until the very last line (array kinds are builtin, so the Struct arm
      with its cls_id >= 0 test cannot claim it) */

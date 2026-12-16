@@ -38144,7 +38144,17 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
     int fd = *add, fb = nt_ref(nt, fd, "body"), fbn = 0;
     const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
     nt_node_set_str(nt, fd, "alias_of_builtin", odc);
-    if (fbn == 1) nt_node_set_int(nt, fbb[0], "alias_fwd", 1);
+    if (fbn == 1) {
+      nt_node_set_int(nt, fbb[0], "alias_fwd", 1);
+      /* (the builtin's own call, by its name: a splat the forwarder hands
+         on spreads into it, where under the hidden alias's name it reached
+         the builtin as one Array argument; slice and `[]`, whose count
+         depends on the receiver's class, keep the alias's) */
+      if (nt_kind(nt, fbb[0]) == NK_CallNode && !sp_streq(odc, "slice") && !sp_streq(odc, "[]")) {
+        nt_node_set_str(nt, fbb[0], "name", odc);
+        nt_mark_builtin_call(nt, fbb[0]);
+      }
+    }
   }
   return 2;
 }
@@ -38259,6 +38269,12 @@ int desugar_builtin_alias_calls(Compiler *c) {
       nt_node_set_int(nt, id, "alias_call_recv", recv);
     }
     nt_node_set_str(nt, id, "name", sp_xstrdup(od));
+    /* a splat the expansion left whole under the alias's name (it is no
+       builtin's) spreads now, as the builtin's own call does: unspread, the
+       builtin took the Array as its one argument (`h.get(*[:a])` looked up
+       the key [:a]) */
+    { int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1); }
     /* a receiverless one is self's (the subclass rewrite gave the bare
        calls their self before this ran), and no longer a bare identifier */
     if (recv < 0) {

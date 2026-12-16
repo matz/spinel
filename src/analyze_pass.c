@@ -26433,6 +26433,22 @@ static void ple_mark_tail_literals(Compiler *c, int tail) {
   for (int q = 0; q < pl.nlit; q++) ple_escaped[pl.lit[q]] = 1;
   free(pl.lit);
 }
+typedef struct { Compiler *c; int any; } PleNames;
+static int ple_name_leaf(const VpLeaf *leaf, void *ud) {
+  PleNames *p = ud;
+  NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(p->c->nt, leaf->node) : NK_NONE;
+  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || nt_is_const_ref_kind(k)) p->any = 1;
+  return 0;
+}
+static int ple_ivar_has_reader(Compiler *c, int w) {
+  HolderRef h;
+  if (!holder_of_node_slot(c, w, &h) || h.cid < 0 || !h.name || h.name[0] != '@') return 0;
+  const char *rn = h.name + 1;
+  if (h.cls_slot) return comp_is_sg_reader(&c->classes[h.cid], rn);
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_is_reader(&c->classes[k], rn) && (k == h.cid || comp_ivar_index(&c->classes[k], h.name) >= 0)) return 1;
+  return 0;
+}
 static void ple_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
@@ -26483,19 +26499,17 @@ static void ple_build(Compiler *c) {
      `attr_reader :b` for one `initialize` writes): the caller of `V.b` has
      the type-erased proc, so the literal escapes. An instance ivar's reader
      may be declared by any class that has the slot (a subclass's). */
-  for (int i = 0; i < ple_npw; i++) {
-    if (ple_pw[i * 4] != 2) continue;
-    HolderRef h;
-    int w = ple_pw[i * 4 + 2];
-    if (!holder_of_node_slot(c, w, &h) || h.cid < 0 || !h.name || h.name[0] != '@') continue;
-    const char *rn = h.name + 1;
-    int hit = 0;
-    if (h.cls_slot) hit = comp_is_sg_reader(&c->classes[h.cid], rn);
-    else
-      for (int k = 0; k < c->nclasses && !hit; k++)
-        hit = comp_is_reader(&c->classes[k], rn) &&
-              (k == h.cid || comp_ivar_index(&c->classes[k], h.name) >= 0);
-    if (hit) ple_escaped[ple_pw[i * 4 + 3]] = 1;
+  for (int i = 0; i < ple_npw; i++)
+    if (ple_pw[i * 4] == 2 && ple_ivar_has_reader(c, ple_pw[i * 4 + 2])) ple_escaped[ple_pw[i * 4 + 3]] = 1;
+  /* (and the literal a name holds, written there: `@h = HANDLER` behind a reader hands out HANDLER's lambda) */
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || val >= n) continue;
+    PleNames pn = { c, 0 };
+    for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_name_leaf, &pn);
+    if (!pn.any || !ple_ivar_has_reader(c, w)) continue;
+    PleMark m = { c, -1 };
+    for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_mark_leaf, &m);
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int ca = nt_ref(nt, id, "arguments");
@@ -28698,11 +28712,23 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
     a->changed = 1;
   return 0;
 }
+static int *cpn_walk, *cpn_depth, cpn_cap, cpn_cur;
 static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, int depth) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   NodeKind rk = nt_kind(nt, recv);
   if (rk == NK_NONE) return 0;
+  if (depth == 0) cpn_cur++;
+  if (recv >= cpn_cap) {
+    int ncap = nt->count > recv ? nt->count : recv + 1;
+    cpn_walk = realloc(cpn_walk, ncap * sizeof *cpn_walk);
+    cpn_depth = realloc(cpn_depth, ncap * sizeof *cpn_depth);
+    memset(cpn_walk + cpn_cap, 0, (ncap - cpn_cap) * sizeof *cpn_walk);
+    cpn_cap = ncap;
+  }
+  /* a node this call site's walk already reached no deeper reaches nothing new: walking it again made a chain of defs' arms exponential */
+  if (cpn_walk[recv] == cpn_cur && cpn_depth[recv] <= depth) return 0;
+  cpn_walk[recv] = cpn_cur; cpn_depth[recv] = depth;
   /* The receiver is itself a proc/lambda literal -- e.g. a desugared inline
      `&->(x){...}` clone, whose params no var write would let us find -- so type
      its own params directly from the call args. */
@@ -29218,7 +29244,10 @@ int infer_block_params(Compiler *c) {
     if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
     int recv = nt_ref(nt, id, "receiver");
     /* (a boxed receiver may be a proc too: `#: untyped` on the attribute that holds it) */
-    if (recv < 0 || (infer_type(c, recv) != TY_PROC && infer_type(c, recv) != TY_POLY)) continue;
+    if (recv < 0) continue;
+    TyKind rt = infer_type(c, recv);
+    /* (not a boxed `[]`: that is nearly always a Hash or an Array, and following every one stalled a Rails app's analysis) */
+    if (rt != TY_PROC && (rt != TY_POLY || best == 2)) continue;
     int call_args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = NULL;
     if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);

@@ -4,7 +4,11 @@ p(Socket::SO_KEEPALIVE.is_a?(Integer))
 p(Socket::IPPROTO_TCP.is_a?(Integer))
 if RUBY_PLATFORM.include?("darwin")
   p(!Socket.const_defined?(:TCP_KEEPIDLE) && Socket::TCP_KEEPALIVE.is_a?(Integer))
-  p(defined?(Socket::IPV6_PKTINFO) == "constant" && Socket::IPV6_RECVPKTINFO.is_a?(Integer))
+  # Darwin exposes IPV6_PKTINFO in both APIs. The RFC 3542 receive
+  # options appear together and are absent with explicit RFC 2292.
+  p(defined?(Socket::IPV6_PKTINFO) == "constant" && Socket::IPV6_PKTINFO.is_a?(Integer) &&
+    (Socket.const_defined?(:IPV6_RECVHOPLIMIT) ? Socket::IPV6_RECVPKTINFO.is_a?(Integer) :
+      !Socket.const_defined?(:IPV6_RECVPKTINFO)))
 else
   p(Socket::TCP_KEEPIDLE.is_a?(Integer))
   p(Socket.const_defined?(:IPV6_PKTINFO) == !!defined?(Socket::IPV6_PKTINFO))

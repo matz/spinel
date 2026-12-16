@@ -1869,6 +1869,8 @@ void sce_text_names_fail(int stmt);
 int dmc_local_kind(NodeKind k);
 int cb_program_defines(const NodeTable *nt, const char *nm, const char *cname);
 extern int sce_names_only;
+/* analyze_narrow_int.c */
+void narrow_poly_int_locals(Compiler *c);
 /* shared by analyze.c and analyze_capture.c (proc capture detection); the
    (key, scope) -> node list index is analyze.c's (mp_add) */
 typedef struct MpEnt { const char *key; int sc; int *ids; int n, cap; struct MpEnt *next; } MpEnt;

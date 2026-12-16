@@ -9930,12 +9930,28 @@ static const char *disp_arms_selector(const NodeTable *nt, int def) {
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;
 }
-/* (a dispatcher's twin, ver_vcall_twins, is no dispatcher of its own, but its arms test the original's selector:
-   twin_arms) */
+/* (the selector global of lowered dispatcher def `def`, NULL for any other def) */
+static const char *cond_disp_selector(const NodeTable *nt, int def) {
+  return def < 0 || !nt_int(nt, def, "cond_lone_disp", 0) ? NULL : disp_arms_selector(nt, def);
+}
+/* (a dispatcher's twin, ver_vcall_twins or ver_disp_face_twins, is no dispatcher of its own, but its arms test the
+   original's selector: twin_arms) */
 const char *cplan_conditional_entry_selector(Compiler *c, int mi) {
   int def = mi < 0 ? -1 : c->scopes[mi].def_node;
-  if (def < 0 || (!nt_int(c->nt, def, "cond_lone_disp", 0) && !nt_int(c->nt, def, "twin_arms", 0))) return NULL;
-  return disp_arms_selector(c->nt, def);
+  if (def >= 0 && nt_int(c->nt, def, "twin_arms", 0)) return disp_arms_selector(c->nt, def);
+  return cond_disp_selector(c->nt, def);
+}
+/* `<sel> == 1 || ...`, one test for each arm of lowered dispatcher def `def` whose selector is sel: some arm's branch
+   ran, so the dispatcher answers */
+static int cond_disp_any_arm(NodeTable *nt, int def, const char *sel) {
+  int n = 0;
+  for (int a = nt_int(nt, def, "cond_first_arm", 0); a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) n++;
+  if (!n) return -1;
+  DispArm *arms = sp_xmalloc(sizeof *arms * (size_t)n);
+  for (int k = 0; k < n; k++) arms[k] = (DispArm){ sel, k + 1, NULL, 0, 0 };
+  int any = disp_cell_any(nt, arms, n);
+  free(arms);
+  return any;
 }
 
 /* See call_plan.h. */
@@ -20686,7 +20702,7 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
 
 static int ver_refl_named(Compiler *c, int id) {
   int args = nt_ref(c->nt, id, "arguments"), an = 0;
-  if (!c->nver_refl && !c->nver_refl_priv) return 0;
+  if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &an);
   const char *q = an ? method_sym_arg(c, id) : NULL;
   /* (a name Ruby makes private by itself, which the builtin has on every object, answers the same whether the branch
@@ -20745,7 +20761,24 @@ static int ver_vis_may_change(const NodeTable *nt, const char *name) {
   }
   return 0;
 }
-static int ver_list_chain(Compiler *c, int k, int sg, const char *own) {
+/* Can m, a conditional scope (ver_cond_scope) class k's instance chain finds, not change list `list` of k's
+   (a method list's name, method_list_vis_mask), whether or not it has run? Only for a list that names no private
+   method, where every version the record has on k's chain for m's name is a private def or alias, which no word may
+   make another visibility later (ver_vis_may_change), and no builtin answers the name but privately
+   (refl_builtin_vis): where a version ran the name is private, where none did no method the list names answers
+   it, so the list is the same either way. */
+static int ver_list_unchanged(Compiler *c, const char *list, int k, int sg, int m) {
+  int mask = method_list_vis_mask(list);
+  if (!mask || (mask & (1 << SP_VIS_PRIVATE)) || k < 0 || sg) return 0;
+  const char *name = comp_scope_user_name(&c->scopes[m]);
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS), bv = refl_builtin_vis(c, k, name, 1, 0, NULL);
+  if (n <= 0 || bv < 0 || (bv > 0 && core_vis_of_bit(bv) != SP_VIS_PRIVATE)) return 0;
+  for (int i = 0; i < n; i++)
+    if ((vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_ALIAS) || elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE) return 0;
+  return !ver_vis_may_change(c->nt, name);
+}
+static int ver_list_chain(Compiler *c, int k, int sg, const char *own, const char *list) {
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     /* (a module's method an include copies into k, origin_module_ci, is the module's, not k's own) */
@@ -20754,7 +20787,7 @@ static int ver_list_chain(Compiler *c, int k, int sg, const char *own) {
         !ver_list_vis_named(own, comp_method_vis(&c->classes[k], s->name))) continue;
     int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
     if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m]) &&
-        (!own || (c->scopes[m].class_id == k && !c->scopes[m].origin_module_ci))) return 1;
+        (!own || (c->scopes[m].class_id == k && !c->scopes[m].origin_module_ci)) && !ver_list_unchanged(c, list, k, sg, m)) return 1;
   }
   return 0;
 }
@@ -20786,19 +20819,19 @@ static int ver_list_held(Compiler *c, int id) {
     /* a read a pass rewrote from a local has no place in the record: its
        name, as the list builtin resolves it */
     if (k < -1 && rk == NK_ConstantReadNode) k = const_node_class_index(c, r);
-    return k < 0 || ver_list_chain(c, k, sg, own);
+    return k < 0 || ver_list_chain(c, k, sg, own, name);
   }
   /* self in a class or module body is that class, as a constant naming
      it is (a list a body makes of the methods it has defined) */
   int bare = r < 0 || rk == NK_SelfNode;   /* (`self.instance_methods(false)` there too) */
   const Scope *cs = bare ? comp_scope_of(c, id) : NULL;
   int body = bare ? self_class_body(c, id) : -1;
-  if (!(cs && cs->name) && body >= 0) return ver_list_chain(c, body, sg, own);
+  if (!(cs && cs->name) && body >= 0) return ver_list_chain(c, body, sg, own, name);
   TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
   if (rt == TY_CLASS) {
     for (int si = 1; si < c->nscopes; si++) {
       const Scope *s = &c->scopes[si];
-      if (!s->is_cmethod == !sg && ver_cond_scope(c, s) && poly_cls_value_reaches(c, id, s->class_id)) return 1;
+      if (!s->is_cmethod == !sg && ver_cond_scope(c, s) && !ver_list_unchanged(c, name, s->class_id, sg, si) && poly_cls_value_reaches(c, id, s->class_id)) return 1;
     }
     return 0;
   }
@@ -20811,11 +20844,11 @@ static int ver_list_held(Compiler *c, int id) {
     if (!poly_recv_classes(c, id, &nk)) return 1;
     for (int si = 1; si < c->nscopes; si++) {
       const Scope *s = &c->scopes[si];
-      if (!s->is_cmethod == !sg && ver_cond_scope(c, s) && poly_cls_value_reaches(c, id, s->class_id)) return 1;
+      if (!s->is_cmethod == !sg && ver_cond_scope(c, s) && !ver_list_unchanged(c, name, s->class_id, sg, si) && poly_cls_value_reaches(c, id, s->class_id)) return 1;
     }
     if (is_singleton_method_list(name)) return 0;
     for (int k = 0; k < c->nclasses; k++)
-      if (poly_recv_may_be(c, id, k) && ver_list_chain(c, k, 0, NULL)) return 1;
+      if (poly_recv_may_be(c, id, k) && ver_list_chain(c, k, 0, NULL, name)) return 1;
     return 0;
   }
   if (!ty_is_object(rt)) return 1;
@@ -20823,7 +20856,7 @@ static int ver_list_held(Compiler *c, int id) {
   for (int k = 0; k < c->nclasses; k++) {
     int a = k;
     while (a >= 0 && a != ty_object_class(rt)) a = c->classes[a].parent;
-    if (a >= 0 && ver_list_chain(c, k, 0, NULL)) return 1;
+    if (a >= 0 && ver_list_chain(c, k, 0, NULL, name)) return 1;
   }
   return 0;
 }
@@ -25231,6 +25264,8 @@ static int mm_run(Compiler *c, int id, int t) {
   int at = id < 0 ? ELAB_UNKNOWN : elab_method_at(c, h->class_id, METHOD_MISSING_NAME, h->is_cmethod, elab_point_of(c, id), &d);
   return at == ELAB_NO ? MM_NOT_RUN : at == ELAB_YES && d && !d->may ? MM_RAN : MM_UNKNOWN;
 }
+/* See call_plan.h. */
+int cplan_mm_hook_def(const char *name, int sg) { return !sg && is_method_missing_method(name); }
 /* See MmOwner. */
 static MmOwner cplan_mm_owner(Compiler *c, int id, int ci, int cmethod) {
   MmOwner a = { MM_NONE, -1, MM_RAN };
@@ -26543,7 +26578,9 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name) {
 
 /* See call_plan.h. */
 int cplan_top_def_closed(Compiler *c, int call, const char *name) {
-  return call >= 0 && cplan_call_enforces_vis(c, call) && cplan_top_def_vis(c, call, name) == SP_VIS_PRIVATE;
+  if (call < 0 || !cplan_call_enforces_vis(c, call)) return 0;
+  int v = cplan_top_def_vis(c, call, name);
+  return v == SP_VIS_PRIVATE || (v < 0 && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0 && cplan_top_def_live_hist(c, name, NULL));
 }
 
 /* See call_plan.h. */
@@ -29292,9 +29329,20 @@ typedef struct VerNamedAsks { Compiler *c; VerNamed *v; int n; const unsigned ch
 static int ver_named_else(Compiler *c, const VerNamed *w);
 static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last);
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
-/* (a name reflection does not answer: a private one is no public list's, feature_limit) */
-static void ver_refl_count(Compiler *c, int vis) {
-  if (vis == SP_VIS_PRIVATE) c->nver_refl_priv++;
+/* (a history whose name reflection does not answer: a private one is no public list's, feature_limit. The hook's,
+   a method_missing under a run-time condition, whose owner answers that only its cells tell whether it has run
+   (MM_UNKNOWN), which no list reads, holds the lists along its class's chain (ver_list_held), as the dispatcher a lone
+   def is lowered to does, and every list where it is main's, Object's, BasicObject's or a module's: those chains
+   reach every class) */
+static void ver_refl_count(Compiler *c, const VerNamed *w) {
+  int k = w->cls;
+  if (cplan_mm_hook_def(w->name, w->sg) && cplan_mm_owner(c, -1, k, w->sg).run == MM_UNKNOWN) {
+    c->ncond_disp++;
+    if (k < 0 || k == comp_core_class(c, CORE_OBJECT) || k == comp_core_class(c, CORE_BASIC_OBJECT) ||
+        comp_class_is_module(c, &c->classes[k]))
+      c->ncond_lone_disp++;
+  }
+  else if (w->vs[0].v->vis == SP_VIS_PRIVATE) c->nver_refl_priv++;
   else c->nver_refl++;
 }
 /* A captured Method's empty history arm calls the pinned builtin directly. */
@@ -29341,7 +29389,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
       comp_touch_scope(c->scopes[to[i]].idx);
     }
     c->nver_bycount++;
-    ver_refl_count(c, w->vs[0].v->vis);
+    ver_refl_count(c, w);
     return;
   }
   if (w->refuse) nt_node_set_int(nt, els = disp_raise_no_method(c, w->name, w->name, 0, 0), w->refuse, 1);
@@ -29360,7 +29408,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
     scope_local_intern(&c->scopes[e], "__bmm_m");
     if (w->ar < 0) { scope_local_intern(&c->scopes[e], "__bmm_n"); scope_local_intern(&c->scopes[e], "__bmm_a"); }
   }
-  if (w->refl) { nt_node_set_int(nt, c->scopes[e].def_node, "cond_def_refl", 1); ver_refl_count(c, w->vs[0].v->vis); }
+  if (w->refl) { nt_node_set_int(nt, c->scopes[e].def_node, "cond_def_refl", 1); ver_refl_count(c, w); }
   /* (one an accessor under a run-time condition holds: its readers answer by the cells, entry_end_finds) */
   for (int i = 0; !w->refuse && i < nv; i++)
     if (ver_cond_accessor(c, &w->vs[i])) {
@@ -29402,7 +29450,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
     finds = ver_refuse_builtin_finds(c, w, last);
     if (finds < 0) {
       nt_node_set_int(nt, c->scopes[e].def_node, "cond_def_refl", 1);
-      ver_refl_count(c, w->vs[0].v->vis);
+      ver_refl_count(c, w);
     }
   }
   /* (an includer's: under the module's instance side) */
@@ -31681,31 +31729,53 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
 
 /* A conditional dispatcher exists even before its first arm runs.
    The selector, rather than the definition of the dispatcher, records
-   the presence of the Ruby method. */
-static int conditional_arm_guard(Compiler *c, int scope, const char *name) {
+   the presence of the Ruby method. -1 for a method that is none. */
+static int conditional_arm_guard(Compiler *c, int scope) {
   const char *selector = cplan_conditional_entry_selector(c, scope);
-  if (selector) {
-    const NodeTable *nt = c->nt;
-    int def = c->scopes[scope].def_node, n = 0, cap = 0;
-    /* The dispatcher links all arms, independent of the bound on
-       distinct method versions. An inactive dispatcher is still absent. */
-    DispArm *arms = NULL;
-    for (int a = nt_int(nt, def, "cond_first_arm", 0); a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) {
-      SP_VEC_ENSURE(arms, cap, n + 1, 8);
-      arms[n] = (DispArm){ selector, n + 1, name, 0, 0 };
-      n++;
-    }
-    int guard = n ? disp_cell_any((NodeTable *)nt, arms, n) : -1;
-    free(arms);
-    return guard;
+  return selector ? cond_disp_any_arm((NodeTable *)c->nt, c->scopes[scope].def_node, selector) : -1;
+}
+/* See call_plan.h. */
+int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int prot, int plain) {
+  ElabVersion v[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, cls, 0, name, v, VER_MAX_ARMS);
+  if (n <= 0) return -1;
+  /* (a version the cells tell: a def's, an alias's or an undef's at a point, whose own visibility is the method's;
+     not a word's, which changes another's, a version a body makes, or a statement it runs inside) */
+  for (int i = 0; i < n; i++) {
+    const LrDef *d = v[i].v;
+    if (d->body || d->may == LR_MAY_IN || d->cut || d->gate || d->kind == LR_VIS || d->kind == LR_WRITE || d->kind == LR_OPAQUE) return -1;
+    /* (a lowered conditional def's dispatcher answers where an arm's branch ran: its selector tells it) */
+    if (d->arm1 && (!cond_disp_selector(c->nt, d->node) || !nt_int(c->nt, d->node, "cond_first_arm", 0))) return -1;
   }
-  return -1;
+  if (plain < 0) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (the nearest live version answers: one live in a history ahead of another hides that one; a remove leaves its
+     history without the name, so the next one answers) */
+  int acc = nt_clone_subtree(nt, plain);
+  for (int i = n - 1; i >= 0; i--) {
+    const LrDef *d = v[i].v;
+    if (d->kind == LR_REMOVE) continue;
+    int ans = d->kind == LR_UNDEF || d->vis == SP_VIS_PUBLIC ? plain : d->vis == SP_VIS_PRIVATE ? priv : prot;
+    char sel[32];
+    ver_cell_name(v[i].cell, sel);
+    DispArm arm = { sel, v[i].n, name, v[i].cell + 1, 0 };
+    int live = disp_cell_any(nt, &arm, 1);
+    if (d->arm1) {
+      int ran = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, ran, "left", live);
+      nt_node_set_ref(nt, ran, "right", cond_disp_any_arm(nt, d->node, cond_disp_selector(nt, d->node)));
+      live = ran;
+    }
+    acc = disp_choose(nt, live, nt_clone_subtree(nt, ans), acc);
+  }
+  ver_need_chain_guard(c, cls, name);
+  return acc;
 }
 
 int cplan_string_hook_guard(Compiler *c, int id, int hook) {
   int cls = comp_core_class(c, CORE_STRING);
   if (hook < 0 || c->scopes[hook].class_id != cls) return -1;
-  if (cplan_conditional_entry_selector(c, hook)) return conditional_arm_guard(c, hook, METHOD_MISSING_NAME);
+  if (cplan_conditional_entry_selector(c, hook)) return conditional_arm_guard(c, hook);
   int framed = elab_plan_enter(c, id);
   const LrDef *d = NULL;
   int placed = elab_method_at(c, cls, METHOD_MISSING_NAME, 0, elab_point_of(c, id), &d);
@@ -36216,7 +36286,7 @@ static int range_each_guards(Compiler *c, int id, int ci, const ElabVersion *vs,
     if (vs[0].v->arm1) {
       int owner = -1;
       int mi = ct_def_version(c, ci, "each", 0, vs[0].v, &owner);
-      int active = conditional_arm_guard(c, mi, "each");
+      int active = conditional_arm_guard(c, mi);
       if (active >= 0) {
         int absent = disp_choose(nt, active, nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
         DispArm group = { sel, vs[0].n, "each", vs[0].cell + 1, 0 };

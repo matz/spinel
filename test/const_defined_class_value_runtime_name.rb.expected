@@ -1,0 +1,8 @@
+Missing
+1
+1
+0
+[NoMethodError, "undefined method 'const_defined?' for an instance of Integer"]
+String
+[NameError, "wrong constant name x"]
+Outer::Inner::Deep

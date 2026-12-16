@@ -2737,17 +2737,32 @@ static int emit_cls_value_switch(Compiler *c, int id, Buf *b) {
   int sv_tmp = g_tmp;
   int tv = ++g_tmp;
   /* asked before the receiver is held, so a call none answers keeps its C */
-  if (!cls_value_known_arms(c, id, &p, tv, ret, 1, -1, &arms)) {
+  int kept = cls_value_known_arms(c, id, &p, tv, ret, 1, -1, &arms);
+  /* const_defined? on a class value no arm names (Object, a class the plan
+     leaves out): the answer the Class emitter gives for a class it does not
+     know statically, which asks the classes that see the name at run time */
+  Buf gen; memset(&gen, 0, sizeof gen);
+  int want_gen = sp_streq(nm, "const_defined?");
+  int has_gen = want_gen && cls_value_known_arm(c, id, -1, 0, tv, ret, &gen);
+  if (!kept && !has_gen) {
     g_tmp = sv_tmp;
-    free(arms.p); return 0;
+    free(arms.p); free(gen.p); return 0;
   }
   int th = hold_operand_pre(c, recv, TY_POLY, 1, tv, 1);
   int frame = g_plan_check ? pa_begin(id) : -1;
   if (th != tv || frame >= 0) {
     free(arms.p); memset(&arms, 0, sizeof arms);
+    free(gen.p); memset(&gen, 0, sizeof gen);
     tv = th;
     cls_value_known_arms(c, id, &p, tv, ret, 1, frame, &arms);
+    has_gen = want_gen && cls_value_known_arm(c, id, -1, 0, tv, ret, &gen);
   }
+  if (has_gen) {
+    buf_printf(&arms, "_t%d.tag == SP_TAG_CLASS ? ", tv);
+    buf_puts(&arms, gen.p);
+    buf_puts(&arms, " : ");
+  }
+  free(gen.p);
   nd_stamp(id, ND_SWITCH);
   char raise[320];
   if (boxed)

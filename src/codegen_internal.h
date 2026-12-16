@@ -2764,6 +2764,9 @@ void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b);
 void emit_struct_members_ctor_name(Compiler *c, int cid, Buf *b);
 void emit_pool_fwd(Compiler *c, int cid);
 void emit_pool_fwd_ahead(Compiler *c, int cid);
+/* A run-time-name send's switch over the name, from b[start] (`sp_RbVal _r<t>; switch (_t<t>) {`) to
+   the end of b, written once as a function that each send of the same switch calls (switch_share). */
+void dsend_share(Compiler *c, Buf *b, size_t start, int t);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);
 void ahead_body_leave(Compiler *c);

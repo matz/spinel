@@ -58,9 +58,10 @@ static struct {
 } g_dt = { .on = -1, .mm = -1 };
 
 /* The names a send may reach (dt_names) from which the program's sends go to the table with nothing asked: each
-   name is a case of every such send's switch, about 400 bytes of C a name a site. Above what any program of the
-   test corpus has (4221), so theirs is the C it was. */
-enum { DT_AUTO_NAMES = 4300 };
+   name is a case of every such send's switch, about 400 bytes of C a name a site, in one C function the C
+   compiler cannot split (4000 names: 1.6 MB, and gigabytes to compile at 16000). Three programs of the test
+   corpus are past it. */
+enum { DT_AUTO_NAMES = 1000 };
 /* SPINEL_DSEND at compile time: `table` takes the table for a program of any size, `switch` never. */
 static int dt_env_mode(void) {
   static int m = -1;

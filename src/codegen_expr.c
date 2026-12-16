@@ -6456,7 +6456,10 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       /* an empty `[]` or `{}` has no element type of its own and takes
          the other arm's, as a ternary arm does; emitted bare it is an
          IntArray in a StrArray slot (`s.split(".") rescue []`) */
-      else if (node_is_empty_container(c, r) && (ty_is_array(rt) || ty_is_hash(rt)))
+      /* A sequence ending in nil runs its statements and writes the
+         result slot's nil, as a ternary arm does. */
+      else if ((node_is_empty_container(c, r) && (ty_is_array(rt) || ty_is_hash(rt))) ||
+               (repr_of(c, r).as_ty == TY_NIL && rs >= 0 && nt_kind(nt, rs) != NK_NilNode))
         emit_ternary_arm_o(c, r, rt, res_o, &rv);
       else emit_expr_slot(c, r, rt, &rv);
       g_rescue_save_depth--;

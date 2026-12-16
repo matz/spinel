@@ -339,6 +339,30 @@ int imemo_step_close(int rec, int *dep) {
   }
   return n;
 }
+/* See compiler.h. */
+int imemo_sub_open(void) {
+  if (g_imemo_rec_n >= IMEMO_REC_MAX) return -1;
+  int i = g_imemo_rec_n++;
+  g_imemo_rec[i].n = 0;
+  imemo_dep_on = 1;
+  return i;
+}
+/* See compiler.h. */
+int imemo_sub_close(int rec, int *dep) {
+  if (rec < 0) { imemo_deps_join(NULL, -1); return -1; }
+  ImemoRec r = g_imemo_rec[rec];
+  g_imemo_rec_n = rec;
+  imemo_dep_on = g_imemo_rec_n > 0;
+  if (r.n > 0) memcpy(dep, r.dep, sizeof(int) * (size_t)r.n);
+  imemo_deps_join(r.dep, r.n);
+  return r.n;
+}
+/* See compiler.h. */
+void imemo_deps_join(const int *dep, int n) {
+  if (g_imemo_rec_n <= 0) return;
+  ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+  if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
+}
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;

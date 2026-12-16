@@ -6387,17 +6387,15 @@ static int bp_block_callable(Compiler *c, int id, int blk, int depth) {
   const char *ln = nt_str(nt, ex, "name");
   if (!ls || !ln) return 0;
   for (int i = 0; i < ls->nparams; i++) if (ls->pnames[i] && sp_streq(ls->pnames[i], ln)) return 0;
-  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
-                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
   int saw = 0;
-  for (int i = 0; i < 5; i++)
-    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != ls) continue;
-      int bv = i == 0 && write_is_body_stmt(c, w) ? bp_value(c, nt_ref(nt, w, "value")) : BP_ANY;
-      if (bv != BP_WITH && bv != BP_WITHOUT) return 0;
-      saw = 1;
-    }
+  /* (the local's writes of every kind, through the (scope, name) index) */
+  for (int w = comp_lvw_first_sc(c, (int)(ls - c->scopes), ln); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != ls) continue;
+    int bv = nt_kind(nt, w) == NK_LocalVariableWriteNode && write_is_body_stmt(c, w) ? bp_value(c, nt_ref(nt, w, "value")) : BP_ANY;
+    if (bv != BP_WITH && bv != BP_WITHOUT) return 0;
+    saw = 1;
+  }
   return saw;
 }
 /* Does every call that enters method mi hand it no block, a literal block
@@ -6408,18 +6406,105 @@ static int bp_callers_callable_walk(Compiler *c, int mi, int depth);
 /* (a method already on the walk's stack hands on what its other callers
    hand it, which the walk below it reads) */
 static int bp_cc_stack[6], bp_cc_depth;
+/* Each method's answer, where it does not depend on where the walk asked
+   it: a 0 whose walk met no limit (bp_cc_cut: the stack's or the depth's;
+   a method on the stack answers 1, so another answer can only be 0 too),
+   a 1 whose walk met no limit and no method below it on the stack
+   (bp_cc_low). Kept as long as infer_type's memo keeps the types they were
+   derived from (infer_memo_edits) and the tables the plan's lookups read
+   stand, while that memo is in use. A method_missing's walk reads every
+   `&x` of the program, each forwarded block parameter's callers in turn,
+   and a send of a name other than a literal enters every method, so where
+   many methods forward `&b` each walk visited the same methods over and
+   over, and inference asked again for every `&x` call it typed: a program
+   that required uri beside two method_missing forwarders took minutes. */
+static int bp_cc_low = INT_MAX, bp_cc_cut;
+static int *bpcc_ans; static unsigned *bpcc_stamp; static int bpcc_cap;
+/* (a 1 whose walk met a method below it on the stack holds while that
+   method's frame does, bp_cc_serial, and no walk since answered 0, which
+   ends what was assumed of the frames: bpcc_prov_gen) */
+static unsigned bp_cc_serial[6], bp_cc_serial_n, bpcc_prov_gen = 1;
+static unsigned *bpcc_pstamp, *bpcc_pgen, *bpcc_pser; static int *bpcc_plow;
+/* (the owners each kept answer's walk read, imemo_sub_open: a hit joins
+   them to the inference asking, which would have read them itself) */
+static int *bpcc_dep, *bpcc_depn;
+static unsigned bpcc_gen = 1;
+static unsigned long bpcc_edits = (unsigned long)-1;
+static unsigned bpcc_tables[3];
+/* (the memo's generation for what inference holds now, 0 where it is not in use) */
+static unsigned bpcc_sync(Compiler *c, int mi) {
+  if (!infer_memo_usable()) return 0;
+  unsigned long edits = infer_memo_edits(c);
+  unsigned tables[3] = { comp_table_gen, comp_vis_gen, comp_instantiated_gen };
+  if (edits != bpcc_edits || memcmp(tables, bpcc_tables, sizeof tables) || mi >= bpcc_cap) {
+    if (mi >= bpcc_cap) {
+      int cap = c->nscopes > mi + 1 ? c->nscopes : mi + 1;
+      free(bpcc_ans); free(bpcc_stamp); free(bpcc_pstamp); free(bpcc_pgen); free(bpcc_pser); free(bpcc_plow);
+      free(bpcc_dep); free(bpcc_depn);
+      bpcc_dep = sp_xmalloc(sizeof(int) * (size_t)cap * IMEMO_DEPS_MAX);
+      bpcc_depn = sp_xmalloc(sizeof(int) * (size_t)cap);
+      bpcc_ans = sp_xmalloc(sizeof(int) * (size_t)cap);
+      bpcc_stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
+      bpcc_pstamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
+      bpcc_pgen = sp_xmalloc(sizeof(unsigned) * (size_t)cap);
+      bpcc_pser = sp_xmalloc(sizeof(unsigned) * (size_t)cap);
+      bpcc_plow = sp_xmalloc(sizeof(int) * (size_t)cap);
+      bpcc_cap = cap;
+    }
+    bpcc_edits = edits;
+    memcpy(bpcc_tables, tables, sizeof tables);
+    if (++bpcc_gen == 0) {
+      memset(bpcc_stamp, 0, sizeof(unsigned) * (size_t)bpcc_cap);
+      memset(bpcc_pstamp, 0, sizeof(unsigned) * (size_t)bpcc_cap);
+      bpcc_gen = 1;
+    }
+  }
+  return bpcc_gen;
+}
 static int bp_callers_callable(Compiler *c, int mi, int depth) {
-  for (int i = 0; i < bp_cc_depth; i++) if (bp_cc_stack[i] == mi) return 1;
-  if (bp_cc_depth >= 6) return 0;
+  for (int i = 0; i < bp_cc_depth; i++)
+    if (bp_cc_stack[i] == mi) { if (i < bp_cc_low) bp_cc_low = i; return 1; }
+  if (bp_cc_depth >= 6) { bp_cc_cut = 1; return 0; }
+  unsigned gen = bpcc_sync(c, mi);
+  if (gen && bpcc_stamp[mi] == gen) {
+    imemo_deps_join(&bpcc_dep[(size_t)mi * IMEMO_DEPS_MAX], bpcc_depn[mi]);
+    return bpcc_ans[mi];
+  }
+  if (gen && bpcc_pstamp[mi] == gen && bpcc_pgen[mi] == bpcc_prov_gen) {
+    int pl = bpcc_plow[mi];
+    if (pl < bp_cc_depth && bp_cc_serial[pl] == bpcc_pser[mi]) {
+      if (pl < bp_cc_low) bp_cc_low = pl;
+      imemo_deps_join(&bpcc_dep[(size_t)mi * IMEMO_DEPS_MAX], bpcc_depn[mi]);
+      return 1;
+    }
+  }
+  int sv_low = bp_cc_low, sv_cut = bp_cc_cut, at = bp_cc_depth;
+  bp_cc_low = INT_MAX; bp_cc_cut = 0;
+  bp_cc_serial[bp_cc_depth] = ++bp_cc_serial_n;
   bp_cc_stack[bp_cc_depth++] = mi;
+  int dep[IMEMO_DEPS_MAX], rec = gen ? imemo_sub_open() : -1;
   int ok = bp_callers_callable_walk(c, mi, depth);
+  int ndep = gen ? imemo_sub_close(rec, dep) : -1;
   bp_cc_depth--;
+  int low = bp_cc_low, cut = bp_cc_cut;
+  if (!ok) bpcc_prov_gen++;
+  /* (the walk's inferences may have moved the memo on: an answer from
+     before that is not kept) */
+  if (gen && !cut && bpcc_sync(c, mi) == gen) {
+    if (!ok || low >= at) { bpcc_ans[mi] = ok; bpcc_stamp[mi] = gen; }
+    else { bpcc_pstamp[mi] = gen; bpcc_pgen[mi] = bpcc_prov_gen; bpcc_plow[mi] = low; bpcc_pser[mi] = bp_cc_serial[low]; }
+    bpcc_depn[mi] = ndep;
+    if (ndep > 0) memcpy(&bpcc_dep[(size_t)mi * IMEMO_DEPS_MAX], dep, sizeof(int) * (size_t)ndep);
+  }
+  bp_cc_low = low < at && low < sv_low ? low : sv_low;
+  bp_cc_cut = sv_cut || cut;
   return ok;
 }
 static int bp_callers_callable_walk(Compiler *c, int mi, int depth) {
   const NodeTable *nt = c->nt;
   const Scope *m = &c->scopes[mi];
-  if (depth > 4 || !m->name || m->is_proc_form) return 0;
+  if (depth > 4) { bp_cc_cut = 1; return 0; }
+  if (!m->name || m->is_proc_form) return 0;
   /* a method_missing is entered by the call of a name nothing defines, so
      its block is any call's: each `&x` given anywhere is a Proc or nil */
   if (sp_streq(m->name, "method_missing") && !m->is_cmethod) {

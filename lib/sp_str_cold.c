@@ -826,8 +826,8 @@ const char *sp_str_dump(const char *s) {
   if (bin) sp_str_mark_binary(r);
   return r;
 }
-const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);return sp_str_bin_like(s,r);}
-const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* strip / lstrip / rstrip. CRuby strips the set "\0\t\n\v\f\r " from the
    ends -- i.e. isspace() plus the NUL byte. Use sp_str_byte_len (not
    strlen) so a heap string carrying an embedded NUL (e.g. from pack /
@@ -835,9 +835,9 @@ const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_
    length-tracked heap string so any interior NUL survives. (A frozen
    literal with an embedded NUL is still truncated at the C level -- that
    needs length-tracked literals, out of scope.) */
-const char*sp_str_strip(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("strip");size_t len=sp_str_byte_len(s);size_t a=0;while(a<len&&(isspace((unsigned char)s[a])||s[a]=='\0'))a++;sp_str_lstrip_check(s,a,len);sp_str_rstrip_check(s);size_t b=len;while(b>a&&(isspace((unsigned char)s[b-1])||s[b-1]=='\0'))b--;size_t n=b-a;char*r=sp_str_alloc(n);memcpy(r,s+a,n);r[n]=0;return sp_str_bin_like(s,r);}
+const char*sp_str_strip(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("strip");size_t len=sp_str_byte_len(s);size_t a=0;while(a<len&&(isspace((unsigned char)s[a])||s[a]=='\0'))a++;sp_str_lstrip_check(s,a,len);sp_str_rstrip_check(s);size_t b=len;while(b>a&&(isspace((unsigned char)s[b-1])||s[b-1]=='\0'))b--;size_t n=b-a;char*r=sp_str_alloc(n);memcpy(r,s+a,n);r[n]=0;if(n==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* chomp of the "\n" separator: a trailing "\r\n", "\n" or "\r" */
-static const char*sp_str_chomp_nl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chomp");size_t l=sp_str_byte_len(s);if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else if(l>0&&s[l-1]=='\n')l--;else if(l>0&&s[l-1]=='\r')l--;char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);return sp_str_bin_like(s,r);}
+static const char*sp_str_chomp_nl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chomp");size_t l=sp_str_byte_len(s);if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else if(l>0&&s[l-1]=='\n')l--;else if(l>0&&s[l-1]=='\r')l--;char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* chomp with no argument takes `$/`, "\n" until a program assigns another */
 const char*sp_str_chomp(const char*s){return sp_rs_set?sp_str_chomp_sep(s,sp_rs):sp_str_chomp_nl(s);}
 /* Issue #881: `"hello!".chomp("!")` strips the explicit separator.
@@ -869,9 +869,10 @@ else {
   memcpy(r, s, l);
   r[l] = 0;
   sp_str_set_len(r, l);
+  if (l == 0 || sp_str_is_ascii7(s)) sp_str_mark_ascii7(r);
   return sp_str_bin_like(s,r);
 }
-const char*sp_str_chop(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chop");size_t l=sp_str_byte_len(s);if(l>0){if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else{l--;/* back up over any UTF-8 continuation bytes to the char boundary (#3085); a BINARY String's bytes are its characters */if(!sp_str_is_binary(s))while(l>0&&((unsigned char)s[l]&0xC0)==0x80)l--;}}char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);return sp_str_bin_like(s,r);}
+const char*sp_str_chop(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chop");size_t l=sp_str_byte_len(s);if(l>0){if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else{l--;/* back up over any UTF-8 continuation bytes to the char boundary (#3085); a BINARY String's bytes are its characters */if(!sp_str_is_binary(s))while(l>0&&((unsigned char)s[l]&0xC0)==0x80)l--;}}char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* byte-exact search and lengths: strstr/strlen stop at an embedded NUL, so a
    pattern or subject holding one matched the wrong place or not at all (the
    opportunistic NUL policy -- fix what is met). */
@@ -1356,4 +1357,117 @@ const char *sp_str_gsub(const char *s, const char *pat, const char *rep) {
   free(out);
   if (rep_exp) free(rep_exp);
   return sp_str_bin_cat_like(s, rep, r);
+}
+
+/* ---- grapheme clusters (String#grapheme_clusters, #each_grapheme_cluster) ----
+   Extended grapheme clusters as UAX #29 draws them, with the Unicode tables
+   of the CRuby the table generator ran on (lib/sp_grapheme_tab.h). A BINARY
+   string's clusters are its bytes, and a byte that starts no UTF-8 character
+   is a cluster of its own, as in CRuby. */
+#include "sp_grapheme_tab.h"
+enum {
+  SP_GCB_OTHER, SP_GCB_CR, SP_GCB_LF, SP_GCB_CONTROL, SP_GCB_EXTEND, SP_GCB_ZWJ,
+  SP_GCB_RI, SP_GCB_PREPEND, SP_GCB_SPACINGMARK, SP_GCB_L, SP_GCB_V, SP_GCB_T,
+  SP_GCB_LV, SP_GCB_LVT
+};
+#define SP_GCB_KIND(p) ((p) & 0x0f)
+#define SP_GCB_PICT(p) (((p) >> 4) & 1)
+#define SP_GCB_INCB(p) (((p) >> 5) & 3)
+
+/* The break properties of the character at byte at, and its width in *w. */
+static unsigned sp_gcb_at(const char *s, size_t blen, size_t at, size_t *w) {
+  unsigned char c = (unsigned char)s[at];
+  if (c < 0x80) {
+    *w = 1;
+    if (c == '\r') return SP_GCB_CR;
+    if (c == '\n') return SP_GCB_LF;
+    if (c < 0x20 || c == 0x7f) return SP_GCB_CONTROL;
+    return SP_GCB_OTHER;
+  }
+  size_t n = sp_utf8_unit_len(s + at, blen - at);
+  *w = n;
+  if (n == 1) return SP_GCB_CONTROL;
+  uint32_t cp;
+  sp_utf8_decode(s + at, &cp);
+  size_t lo = 0, hi = SP_GRAPHEME_RUNS;
+  while (hi - lo > 1) {
+    size_t mid = (lo + hi) / 2;
+    if ((sp_grapheme_runs[mid] >> 8) <= cp) lo = mid; else hi = mid;
+  }
+  return sp_grapheme_runs[lo] & 0xff;
+}
+
+/* The width in bytes of the grapheme cluster at byte at of s (blen bytes). */
+size_t sp_str_gcluster_width(const char *s, size_t blen, size_t at) {
+  if (at >= blen) return 0;
+  if (sp_str_is_binary(s)) return 1;
+  size_t w;
+  unsigned p = sp_gcb_at(s, blen, at, &w);
+  size_t end = at + w;
+  int ri = SP_GCB_KIND(p) == SP_GCB_RI;          /* regional indicators in a row */
+  int pict = SP_GCB_PICT(p);                     /* 1: a pictograph and Extend*, 2: then a ZWJ */
+  int incb = SP_GCB_INCB(p) == 1;                /* 1: a consonant and Extend*, 2: a linker among them */
+  while (end < blen) {
+    size_t w2;
+    unsigned q = sp_gcb_at(s, blen, end, &w2);
+    unsigned a = SP_GCB_KIND(p), b = SP_GCB_KIND(q);
+    int join;
+    if (a == SP_GCB_CR && b == SP_GCB_LF) join = 1;
+    else if (a == SP_GCB_CR || a == SP_GCB_LF || a == SP_GCB_CONTROL) join = 0;
+    else if (b == SP_GCB_CR || b == SP_GCB_LF || b == SP_GCB_CONTROL) join = 0;
+    else if (a == SP_GCB_L && (b == SP_GCB_L || b == SP_GCB_V || b == SP_GCB_LV || b == SP_GCB_LVT)) join = 1;
+    else if ((a == SP_GCB_LV || a == SP_GCB_V) && (b == SP_GCB_V || b == SP_GCB_T)) join = 1;
+    else if ((a == SP_GCB_LVT || a == SP_GCB_T) && b == SP_GCB_T) join = 1;
+    else if (b == SP_GCB_EXTEND || b == SP_GCB_ZWJ || b == SP_GCB_SPACINGMARK) join = 1;
+    else if (a == SP_GCB_PREPEND) join = 1;
+    else if (incb == 2 && SP_GCB_INCB(q) == 1) join = 1;
+    else if (pict == 2 && SP_GCB_PICT(q)) join = 1;
+    else if (a == SP_GCB_RI && b == SP_GCB_RI && (ri & 1)) join = 1;
+    else join = 0;
+    if (!join) break;
+    ri = b == SP_GCB_RI ? ri + 1 : 0;
+    if (SP_GCB_PICT(q)) pict = 1;
+    else if (pict == 1 && b == SP_GCB_EXTEND) pict = 1;
+    else if (pict == 1 && b == SP_GCB_ZWJ) pict = 2;
+    else pict = 0;
+    unsigned ic = SP_GCB_INCB(q);
+    if (ic == 1) incb = 1;
+    else if (incb && ic == 2) incb = 2;
+    else if (incb && ic == 3) ;
+    else incb = 0;
+    p = q;
+    end += w2;
+  }
+  return end - at;
+}
+
+/* each_grapheme_cluster's step: the cluster at byte *at of s, *at moved past it. */
+const char *sp_str_gcluster_step(const char *s, size_t blen, size_t *at) {
+  SP_GC_ROOT_STR(s);
+  size_t off = *at, n = sp_str_gcluster_width(s, blen, off);
+  if (n <= 1 || sp_str_is_binary(s)) return sp_str_char_step(s, blen, at);
+  *at = off + n;
+  char *r = sp_str_alloc_raw(n + 1);
+  memcpy(r, s + off, n); r[n] = 0;
+  sp_str_set_len(r, n);
+  int a7 = 1;
+  for (size_t i = 0; i < n; i++) if ((unsigned char)r[i] >= 0x80) { a7 = 0; break; }
+  if (a7) sp_str_mark_ascii7(r);
+  return r;
+}
+
+sp_StrArray *sp_str_gclusters(const char *s) {
+  SP_GC_ROOT_STR(s);
+  if (!s) sp_nil_recv("grapheme_clusters");
+  if (sp_str_is_binary(s)) return sp_str_chars(s);
+  size_t bl = sp_str_byte_len(s);
+  sp_StrArray *a = sp_StrArray_new();
+  SP_GC_ROOT(a);
+  for (size_t at = 0; at < bl; ) {
+    size_t n = sp_str_gcluster_width(s, bl, at);
+    sp_String *g = sp_String_new_inline_len(s + at, (int64_t)n);
+    sp_StrArray_push_e(a, g);
+    at += n;
+  }
+  return a;
 }

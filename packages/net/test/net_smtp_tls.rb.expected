@@ -1,0 +1,43 @@
+-- starttls, then AUTH PLAIN over TLS
+true
+250 2.0.0 queued
+plain EHLO client.example
+plain STARTTLS
+tls EHLO client.example
+tls AUTH PLAIN AGFsaWNlAHMzY3IzdA==
+tls MAIL FROM:<a@example.com>
+tls RCPT TO:<b@example.com>
+tls DATA
+tls QUIT
+quit
+-- smtps
+true
+250 2.0.0 queued
+tls EHLO client.example
+tls MAIL FROM:<a@example.com>
+tls RCPT TO:<b@example.com>
+tls DATA
+tls QUIT
+quit
+-- starttls to a certificate the store does not trust
+OpenSSL::SSL::SSLError
+plain EHLO client.example
+plain STARTTLS
+handshake failed
+-- smtps to a name the certificate does not have
+OpenSSL::SSL::SSLError
+handshake failed
+-- starttls :always to a server without it
+Net::SMTPUnsupportedCommand
+STARTTLS is not supported on this server
+plain EHLO client.example
+closed
+-- starttls :auto to a server without it
+false
+250 2.0.0 queued
+plain EHLO client.example
+plain MAIL FROM:<a@example.com>
+plain RCPT TO:<b@example.com>
+plain DATA
+plain QUIT
+quit

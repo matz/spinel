@@ -1,0 +1,6 @@
+http://example.com/a
+http://example.com/b
+http://example.com/c/d
+example.com
+/c/d
+{"url":"http://example.com/c/d"}

@@ -1,17 +1,12 @@
 # Tests the corpus does not run under --int-overflow=promote (#8331).
-# The tests that pin raise mode's answers are left out in the Makefile.
 #
-# Gaps found when the lane began, at bcce09575: a wrong answer or C that
-# does not build. A gap leaves this list with its fix.
+# By design: none here. The tests that pin raise mode's answers are
+# RAISE_MODE_PINS in mk/test.mk.
 #
-# Date#to_s appends its month-and-day suffix to the year's to_s, which
-# promote boxes: that String route is refused as shared and changed in place
-# (#9258), so a test that requires date does not compile under promote. The
-# one-String mode carries it; a test leaves with that mode as the default.
-test/date_plus_inherited_by_datetime.rb
-test/alias_date_compare_without_coercion.rb
-
-# A fused lazy chain's `first(n)` declares its count as an sp_int and reads
-# a count of a method call as it is; promote boxes the call's Integer, so
-# the C does not build (sp_RbVal into sp_int).
-test/lazy_chain_in_instance_eval_block.rb
+# Gaps: a wrong answer or C that does not build. A gap leaves this list
+# with its fix.
+#
+# Under promote an Integer is boxed and its division is the runtime's
+# sp_poly_div family, whose ZeroDivisionError names no raise point
+# (docs/limitations.md).
+test/raise_frame_builtin.rb

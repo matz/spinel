@@ -71,7 +71,7 @@ static void iob_writable(sp_IOBuffer *b) {
 
 /* the value's Ruby spelling for TypeError messages (nil/true/false read as
    themselves, like CRuby's) */
-static const char *iob_val_name(sp_RbVal v) {
+static const char *iob_val_name(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_rbval_is_string(v)) return sp_poly_class_name(v);
   switch (v.tag) {
     case SP_TAG_NIL:  return "nil";

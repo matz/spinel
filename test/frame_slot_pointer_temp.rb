@@ -69,15 +69,17 @@ end
 p scan(20)
 
 # A `case` arm in a loop ends in its `break`: the arm's slot is cleared
-# before it, so the arm still takes a slot.
+# before it, so the arm still takes a slot. (A receiver that is never nil:
+# one a call tests for nil is held inside the call's own expression.)
+def fresh(i) = i % 3 == 0 ? Leaf.new(i) : i % 3 == 1 ? Twig.new(i) : Node.new(i)
 def tally(n)
   out = []
   i = 0
   while i < n
     case i % 3
-    when 0 then out << pick(i).label
-    when 1 then out << pick(i).label + "!"
-    else out << pick(i).v.to_s
+    when 0 then out << fresh(i).label
+    when 1 then out << fresh(i).label + "!"
+    else out << fresh(i).v.to_s
     end
     i += 1
   end

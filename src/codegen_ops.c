@@ -724,6 +724,8 @@ static int emit_selected_op(Compiler *c, const BopCtx *x, int observe, Buf *b) {
 static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const char *name,
                               const char *rtext, int t0, int stage, int observe, Buf *b) {
   if (recv < 0 && rt != BOP_KERNEL) return 0;
+  /* (grapheme_clusters, renamed chars: emit_scalar_call walks clusters) */
+  if (rt == TY_STRING && name && sp_streq(name, "chars") && node_is_grapheme(c->nt, id)) return 0;
   int argc = 0;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, stage, &argc);
   BopCtx x = { id, recv, argc, rt, name, op, rtext, t0 };

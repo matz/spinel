@@ -1,6 +1,5 @@
-# grapheme_clusters / each_grapheme_cluster alias to the chars/each_char
-# machinery -- equivalent over the supported text domain (no combining
-# sequences).
+# grapheme_clusters / each_grapheme_cluster over text whose clusters are
+# its characters.
 p "hello".grapheme_clusters
 acc = []
 "abc".each_grapheme_cluster { |ch| acc << ch }

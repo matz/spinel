@@ -1,0 +1,3 @@
+child: writable closed=true closed stays=true readonly closed=false
+parent: writable closed=false readonly closed=false
+[[0]]

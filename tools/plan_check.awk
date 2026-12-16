@@ -49,7 +49,7 @@ function program_failed(file, kind) {
         poly[15] += $15
     } else if (kind == "refuse") {
         gsub(/[(),]/, "")
-        for (i = 2; i <= 18; i += 2) refusal[i] += $i
+        for (i = 2; i <= 16; i += 2) refusal[i] += $i
     } else if (kind ~ /^cplan-(served|fallback|conflict|missing)$/) {
         # Keep the small list of codegen sites sorted as they first appear.
         site = $2
@@ -91,8 +91,8 @@ END {
     examples("poly-missing")
     examples("poly-extra")
     examples("refuse-wrong")
-    printf "plan-check: refusals: %d refuse-ok, %d refuse-wrong, %d refuse-codegen (%d call, %d shape, %d nomethod, %d string-copy, %d feature), %d refuse-unreached\n",
-        refusal[2], refusal[4], refusal[6], refusal[8], refusal[10], refusal[12], refusal[14], refusal[16], refusal[18]
+    printf "plan-check: refusals: %d refuse-ok, %d refuse-wrong, %d refuse-codegen (%d call, %d shape, %d nomethod, %d feature), %d refuse-unreached\n",
+        refusal[2], refusal[4], refusal[6], refusal[8], refusal[10], refusal[12], refusal[14], refusal[16]
     examples("iter-row-error")
     printf "plan-check: iterator rows: %d errors\n", count["iter-row-error"]
     examples("name-index")

@@ -39,7 +39,7 @@ static const struct { unsigned short off; short id; } sp_bcls_rows[] = { SP_BUIL
 #undef X
 #define SP_BCLS_NAME(i) ((const char *)&sp_bcls_names + sp_bcls_rows[i].off)
 #define SP_BCLS_NROWS ((int)(sizeof sp_bcls_rows / sizeof sp_bcls_rows[0]))
-#define SP_BCLS_SLOTS 256   /* a power of two, over twice the rows */
+#define SP_BCLS_SLOTS 512   /* a power of two, over twice the rows */
 _Static_assert(SP_BCLS_SLOTS >= 2 * (int)(sizeof sp_bcls_rows / sizeof sp_bcls_rows[0]), "raise SP_BCLS_SLOTS");
 static unsigned char sp_bcls_slot[SP_BCLS_SLOTS];
 static int sp_bcls_state;   /* 0 not built, 1 a thread is building it, 2 built */

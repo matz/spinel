@@ -12,7 +12,7 @@
 #   * a node built with nil and literal fields, promoted, then given a young
 #     child
 #   * literals whose bytes look like the end of one in the emitted C (a NUL, a
-#     quote, a backslash, `})`), since the pass decides on that text, and one
+#     quote, a backslash, `})`), and one
 #     that spells a store, which must come back as it was written
 #   * an initialize that allocates before and after its nil stores, and one
 #     that stores what it allocated

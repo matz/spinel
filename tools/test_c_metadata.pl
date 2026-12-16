@@ -18,6 +18,8 @@ while (my $line = <STDIN>) {
                 $pch = 'nopoly';
             } elsif ($pch eq 'plain' && $line eq '#define SP_TU_NO_POLY_VALUES 1') {
                 $pch = 'novalues';
+            } elsif ($pch eq 'plain' && $line eq '#define SP_TU_REOPENS_BUILTIN_CLASS 1') {
+                $pch = 'reopen';
             } else {
                 $pch = 'textual';
             }

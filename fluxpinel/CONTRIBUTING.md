@@ -17,6 +17,50 @@ make test-host
 make regress
 ```
 
+## When the Fluxpinel job is red
+
+A change of spinel can break a check of Fluxpinel. You do not need to know
+the interpreter to correct most of these failures. Do these steps:
+
+1. Open the failed run of the workflow `Fluxpinel`. Read the name of each
+   failed step: `Build Fluxpinel`, `make test`, `make regress` or
+   `make test-host`.
+2. Build spinel on your machine. Run `make` in the directory of spinel.
+3. Build Fluxpinel. Run `make gems`, `make libs` and `make` in the
+   directory `fluxpinel`. The first two fetch what the tests read, and
+   one run of them is enough.
+4. Run the failed check in the directory `fluxpinel`. `make park-audit`
+   and `make regress` are the fast ones.
+5. Find the message of the check in the table of
+   [docs/development.md](docs/development.md), section "When a change of
+   spinel breaks a check". The table gives the cause and what to do.
+6. Run `make test`, `make regress` and `make test-host` again.
+
+Most failures have one of these causes:
+
+- **The build stops.** A function of the runtime has a new name or new
+  parameters. Change the calls in `src/`.
+- **`park_audit` names a call.** A function of the runtime now waits. Put
+  the call inside `FX_UNLOCKED`. For a call whose result is a value of the
+  heap, use `FX_UNLOCKED_ROOT` (`docs/development.md` gives the forms).
+- **`make regress` names a test.** A test of spinel asks for a behavior
+  that the interpreter does not have. Fix the interpreter, or run
+  `make agree` to take the test off the list.
+- **`census` names a new shadow.** The builtin table of spinel has a new
+  row for a method that the interpreter writes by hand. Add a line to
+  `tools/shadowed_known.txt`.
+
+A failure can have no line in the table: a test of `test/m3` that differs
+from CRuby is one. No list takes such a test off. Open an issue of
+[matz/spinel](https://github.com/matz/spinel) with the name of the test,
+the output of the check and the commit of spinel. The maintainer of
+Fluxpinel corrects it.
+
+A fix of the interpreter is the better result. When the fix is not small,
+take the test off the list and go on. Name each test that left the list in
+the commit message, with the reason. The maintainer of Fluxpinel reads
+these messages and does the fix later.
+
 ## Tests
 
 A change of what a Ruby program gets comes with a test.
@@ -35,8 +79,8 @@ A change of what a Ruby program gets comes with a test.
 
 - Keep one topic in one pull request. A small pull request is fast to
   review and seldom conflicts with another one.
-- Do not edit `tools/oracle_agree.txt` by hand. `make agree` writes the
-  list (`docs/development.md`).
+- Do not edit `tools/oracle_agree.txt` or `tools/reject_agree.txt` by
+  hand. `make agree` writes the lists (`docs/development.md`).
 - Report a defect of spinel as an issue of
   [matz/spinel](https://github.com/matz/spinel).
 - A builtin method comes from the runtime of spinel when spinel has it. A

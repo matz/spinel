@@ -270,6 +270,9 @@ sp_int sp_str_sum_bits(const char*s,sp_int bits);   /* String#sum(bits=16) */
 sp_IntArray*sp_str_codepoints(const char*s);
 sp_IntArray*sp_str_codepoints_all(const char*s);
 sp_StrArray*sp_str_chars(const char*s);
+sp_StrArray*sp_str_gclusters(const char*s);
+size_t sp_str_gcluster_width(const char*s,size_t blen,size_t at);
+const char*sp_str_gcluster_step(const char*s,size_t blen,size_t*at);
 const char*sp_str_tr(const char*s,const char*from,const char*to);
 const char*sp_str_tr_s(const char*s,const char*from,const char*to);
 extern SP_TLS int sp_str_tr_hit;   /* the last tr / tr_s found a character of its set: tr! and tr_s! answer self */

@@ -289,11 +289,13 @@ module OpenSSL
       # gives for those two, set through the writer as CRuby's set_params
       # sets them: Net::SMTP's tls_verify: false passes VERIFY_NONE here, and
       # a server context asks for a client certificate unless params says
-      # VERIFY_NONE. min_version and max_version go to their writers too, in
-      # the order params gives them, as CRuby sends each key to its writer:
-      # an unknown version raises here, and a bound set before it stays. The
-      # other keys CRuby's takes name members this context does not have,
-      # and are not read. The answer is CRuby's: the defaults merged with
+      # VERIFY_NONE. min_version, max_version, cert_store, cert, key,
+      # extra_chain_cert and alpn_protocols go to their writers too, in the
+      # order params gives them, as CRuby sends each key to its writer: an
+      # unknown version raises here, and a bound set before it stays (so
+      # Net::SMTP's ssl_context_params: { cert_store: store } trusts that
+      # store). The other keys CRuby's takes name members this context does
+      # not have, and are not read. The answer is CRuby's: the defaults merged with
       # params, without :options.
       def set_params(params = nil)
         mode = VERIFY_PEER
@@ -314,6 +316,16 @@ module OpenSSL
               self.min_version = params[:min_version]
             elsif name == :max_version
               self.max_version = params[:max_version]
+            elsif name == :cert_store
+              self.cert_store = params[:cert_store]
+            elsif name == :cert
+              self.cert = params[:cert]
+            elsif name == :key
+              self.key = params[:key]
+            elsif name == :extra_chain_cert
+              self.extra_chain_cert = params[:extra_chain_cert]
+            elsif name == :alpn_protocols
+              self.alpn_protocols = params[:alpn_protocols]
             end
           end
         end
@@ -551,6 +563,12 @@ module OpenSSL
         @io
       end
 
+      # CRuby's SocketForwarder#closed?: the underlying socket's. Net::SMTP
+      # (Net::InternetMessageIO#closed?) asks it before sending QUIT.
+      def closed?
+        @io.closed?
+      end
+
       # CRuby forwards the socket options to the underlying socket
       # (OpenSSL::SSL::SocketForwarder)
       def setsockopt(level, optname, optval)
@@ -653,7 +671,19 @@ module OpenSSL
           return :wait_writable unless exception
           raise SSLErrorWaitWritable, "write would block"
         else
-          raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
+          # the handle goes as accept_nonblock's does: a shutdown of the
+          # unfinished connection at sysclose left its error in the thread's
+          # queue, which the next read of another socket took for its own
+          reason = Native.last_error
+          err = @alpn_error
+          @alpn_error = nil
+          clear_alpn_token
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
+          end
+          raise err, cause: err.cause if err
+          raise SSLError, "SSL_connect returned an error: #{reason}"
         end
       end
 

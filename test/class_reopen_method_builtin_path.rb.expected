@@ -1,0 +1,23 @@
+"class String"
+"class Errno::ENOENT"
+8
+"class Process::Status"
+"module Errno"
+"module Process"
+"module Comparable"
+"module Errno::ENOENT"
+"module IO::WaitReadable"
+["Errno::EPIPE", SystemCallError, false, true]
+["Errno::ENOENT", SystemCallError, true, true]
+"class Errno::ENOENT"
+"module Errno::ENOENT"
+"class Float"
+"class String"
+"class Errno::ENOENT"
+"<Errno::EEXIST>"
+"[Errno::EEXIST]"
+true
+true
+"class Errno::EINVAL"
+"class Integer"
+[4, 4]

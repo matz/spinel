@@ -375,7 +375,7 @@ static void bn_trait_init(void) {
     "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
-    "select",
+    "select", "trap",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");
   BN_ADD(BN_KERNEL_FN_USES_SELF, "binding", "puts", "print", "printf", "gets", "readline", "readlines");
   BN_ADD(BN_NUMERIC_OWNS,
@@ -2035,6 +2035,14 @@ int is_implicitly_private_name(const char *n) {
 }
 
 int is_initialize_copy_name(const char *n) { return sp_streq(n, "initialize_copy"); }
+/* the methods Ruby makes private wherever they are defined, which every
+   object has: public_method finds them and refuses them */
+int builtin_private_object_method(const char *n) {
+  static const char *const names[] = { "initialize", "initialize_copy", "initialize_dup", "initialize_clone",
+                                       "respond_to_missing?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
 int is_initialize_family(const char *n) {
   return is_initialize_copy_name(n) || is_initialize_name(n);
 }
@@ -2268,6 +2276,8 @@ int builtin_mixin_module_id(const char *n) {
   int id = n ? builtin_class_id(n) : 0;
   return id == -114 || id == -115 || id == -119 || id == -130 ? id : 0;
 }
+/* See builtin_names.h. */
+int is_file_constants_name(const char *n) { return sp_streq(n, "File::Constants"); }
 int is_include_name(const char *n) { return sp_streq(n, "include"); }
 int is_prepend_name(const char *n) { return sp_streq(n, "prepend"); }
 int is_load_name(const char *n) { return sp_streq(n, "load"); }
@@ -2727,6 +2737,96 @@ int builtin_module_method_known(const char *m) {
 int is_object_method_name(const char *nm) {
   BnTraits t = bn_traits(nm);
   return BN_TEST(t, BN_OBJECT_METHOD_NAME) || BN_TEST(t, BN_KERNEL_PRIVATE);
+}
+
+/* The private methods of builtin_private_method, by the class or module that defines them, read from
+   CRuby 4.0.10 (`K.instance_method(m)`'s owner, arity, parameters and #inspect): a class not listed for
+   a name has it from its superclass, and in the end from BasicObject (initialize) or Kernel. */
+static const BuiltinPrivMethod sp_builtin_priv_tbl[] = {
+  {"BasicObject", "initialize", 0, "", NULL},
+  {"Kernel", "initialize_copy", 1, "req", NULL},
+  {"Kernel", "initialize_dup", 1, "req", NULL},
+  {"Kernel", "initialize_clone", -1, "rest", NULL},
+  {"Kernel", "respond_to_missing?", 2, "req req", NULL},
+  {"Array", "initialize", -1, "rest", NULL},
+  {"Array", "initialize_copy", 1, "req", NULL},
+  {"Hash", "initialize", -1, "opt:ifnone key:capacity block:block", "<internal:hash>:37"},
+  {"Hash", "initialize_copy", 1, "req", NULL},
+  {"String", "initialize", -1, "rest", NULL},
+  {"String", "initialize_copy", 1, "req", NULL},
+  {"Range", "initialize", -1, "rest", NULL},
+  {"Range", "initialize_copy", 1, "req", NULL},
+  {"Regexp", "initialize", -1, "rest", NULL},
+  {"Regexp", "initialize_copy", 1, "req", NULL},
+  {"Time", "initialize", -1,
+   "opt:year opt:mon opt:mday opt:hour opt:min opt:sec opt:zone key:in key:precision", "<internal:timev>:440"},
+  {"Time", "initialize_copy", 1, "req", NULL},
+  {"Struct", "initialize", -1, "rest", NULL},
+  {"Struct", "initialize_copy", 1, "req", NULL},
+  {"Data", "initialize", -1, "rest", NULL},
+  {"Data", "initialize_copy", 1, "req", NULL},
+  {"Set", "initialize", -1, "rest", NULL},
+  {"Set", "initialize_copy", 1, "req", NULL},
+  {"MatchData", "initialize_copy", 1, "req", NULL},
+  {"IO", "initialize", -1, "rest", NULL},
+  {"IO", "initialize_copy", 1, "req", NULL},
+  {"File", "initialize", -1, "rest", NULL},
+  {"Dir", "initialize", -2, "req:name key:encoding", "<internal:dir>:211"},
+  {"Module", "initialize", 0, "", NULL},
+  {"Module", "initialize_clone", -1, "rest", NULL},
+  {"Class", "initialize", -1, "rest", NULL},
+  {"Thread", "initialize", -1, "rest", NULL},
+  {"Thread::Mutex", "initialize", 0, "", "<internal:thread_sync>:76"},
+  {"Enumerator", "initialize", -1, "rest", NULL},
+  {"Enumerator", "initialize_copy", 1, "req", NULL},
+  {"Random::Base", "initialize", -1, "rest", NULL},
+  {"Random", "initialize_copy", 1, "req", NULL},
+  {"Exception", "initialize", -1, "rest", NULL},
+  {"Exception", "respond_to_missing?", 2, "req req", NULL},
+  {"FrozenError", "initialize", -1, "rest", NULL},
+  {"Interrupt", "initialize", -1, "rest", NULL},
+  {"KeyError", "initialize", -1, "rest", NULL},
+  {"NameError", "initialize", -1, "rest", NULL},
+  {"NoMatchingPatternKeyError", "initialize", -1, "rest", NULL},
+  {"NoMethodError", "initialize", -1, "rest", NULL},
+  {"SignalException", "initialize", -1, "rest", NULL},
+  {"SyntaxError", "initialize", -1, "rest", NULL},
+  {"SystemCallError", "initialize", -1, "rest", NULL},
+  {"SystemExit", "initialize", -1, "rest", NULL},
+  {"UncaughtThrowError", "initialize", -1, "rest", NULL},
+  {NULL, NULL, 0, NULL, NULL}
+};
+static const BuiltinPrivMethod *builtin_priv_row(const char *owner, const char *m) {
+  for (int i = 0; sp_builtin_priv_tbl[i].owner; i++)
+    if (sp_streq(sp_builtin_priv_tbl[i].owner, owner) && sp_streq(sp_builtin_priv_tbl[i].m, m))
+      return &sp_builtin_priv_tbl[i];
+  return NULL;
+}
+/* The superclass whose private methods a builtin class has where it lists none of its own: File's
+   IO, Mutex's and Random's own rows, an exception's Exception (or the one of its ancestors with a row) */
+static const char *builtin_priv_parent(const char *cls) {
+  static const char *const up[][2] = {
+    {"File", "IO"}, {"Mutex", "Thread::Mutex"}, {"Random", "Random::Base"},
+    {"Interrupt", "SignalException"}, {"NoMethodError", "NameError"},
+    {"NoMatchingPatternKeyError", "NoMatchingPatternError"}, {"NoMatchingPatternError", "StandardError"},
+    {"FrozenError", "RuntimeError"}, {"KeyError", "IndexError"}, {"UncaughtThrowError", "ArgumentError"},
+    {"SyntaxError", "ScriptError"}, {"SystemCallError", "StandardError"},
+    {NULL, NULL}};
+  for (int i = 0; up[i][0]; i++)
+    if (sp_streq(up[i][0], cls)) return up[i][1];
+  if (!strncmp(cls, "Errno::", 7)) return "SystemCallError";
+  if (!sp_streq(cls, "Exception") && is_builtin_exception_name(cls)) return "Exception";
+  return NULL;
+}
+const BuiltinPrivMethod *builtin_private_method(const char *cls, const char *m) {
+  if (!cls || !m) return NULL;
+  if (!sp_streq(m, "initialize") && !sp_streq(m, "initialize_copy") && !sp_streq(m, "initialize_dup") &&
+      !sp_streq(m, "initialize_clone") && !sp_streq(m, "respond_to_missing?")) return NULL;
+  for (const char *k = cls; k; k = builtin_priv_parent(k)) {
+    const BuiltinPrivMethod *r = builtin_priv_row(k, m);
+    if (r) return r;
+  }
+  return builtin_priv_row(sp_streq(m, "initialize") ? "BasicObject" : "Kernel", m);
 }
 
 /* The builtin class or module that defines instance method m of cls (one
@@ -3382,6 +3482,14 @@ int builtin_owns_instance_method(const char *cls, const char *m) {
   if (!t || !m || !(t->flags & must)) return 0;
   const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
   return s && s->has && (!must || (s->flags & must));
+}
+/* Does builtin class or module cls own public instance method m itself, in a library the program has? */
+int builtin_owns_public_instance_method(const char *cls, const char *m) {
+  const BuiltinMethodTable *t = bmt_find(cls);
+  unsigned must = bmt_loaded();
+  if (!t || !m || !(t->flags & must)) return 0;
+  const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
+  return s && s->has && (s->flags & must) && (s->flags & BMT_PUBLIC);
 }
 /* does the builtin class with run-time id `id` (-105 for Hash), or a builtin class above it and below Object,
    answer m? A program's class under it (`class MyH < Hash`) answers m by that method before a top-level def */
@@ -4731,6 +4839,14 @@ int boxed_stat_reader(const char *name) {
   return sp_streq(name, "mtime") || sp_streq(name, "atime") || sp_streq(name, "ftype");
 }
 
+/* File::Stat shares the TY_IO carrier with streams, but does not
+   inherit their methods. Include readers with dedicated boxed arms. */
+int builtin_stat_method_known(const char *m) {
+  return boxed_stat_name(m) || boxed_stat_reader(m) || boxed_stat_pred(m) >= 0 ||
+         sp_streq(m, "size") || sp_streq(m, "zero?") ||
+         sp_streq(m, "ctime") || sp_streq(m, "birthtime");
+}
+
 /* The lowerings onto a library's method (builtin_names.h, LowerRow): one
    row per shape, in the order each family's desugar asked its names. */
 static const char *const lr_walk_sources[] = { "each", "cycle", "new", NULL };
@@ -4740,8 +4856,10 @@ static const LowerRow lower_rows[] = {
     "__sp_system_spawn", "builtins/system_spawn" },
   { LR_SYSTEM_OPTIONS, "system", LR_RECV_CONST, "Kernel", NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
     "__sp_system_spawn", "builtins/system_spawn" },
-  /* IO.popen(cmd) { |io| ... }: read through a pipe, the child reaped */
-  { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+  /* IO.popen(cmd) { |io| ... } / IO.popen(cmd): the command on a pipe, the
+     child reaped by the close (the blockless form's target is __sp_popen_io,
+     in the same library) */
+  { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, 0, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
@@ -5291,6 +5409,20 @@ const char *kernel_fn_counted_at(int i) {
 int kernel_private_method(const char *name) {
   return bn_has(name, BN_KERNEL_PRIVATE);
 }
+/* The names the program's aliases of Kernel functions give every object
+   (`alias say puts` at the top level): private methods too, for the
+   NoMethodError an explicit receiver gets */
+static char *kernel_fn_aliases[32];
+int kernel_fn_alias_name(const char *name);
+static int nkernel_fn_aliases;
+void kernel_fn_alias_add(const char *name) {
+  if (!name || kernel_fn_alias_name(name) || nkernel_fn_aliases >= 32) return;
+  kernel_fn_aliases[nkernel_fn_aliases++] = strdup(name);
+}
+int kernel_fn_alias_name(const char *name) {
+  for (int i = 0; name && i < nkernel_fn_aliases; i++) if (sp_streq(kernel_fn_aliases[i], name)) return 1;
+  return 0;
+}
 /* ...the i-th of them, NULL past the last */
 const char *kernel_private_method_at(int i) {
   static const char *const names[] = {
@@ -5579,5 +5711,93 @@ int is_pure_numeric_const(const char *mod, const char *name) {
            sp_streq(name, "MIN") || sp_streq(name, "EPSILON");
   if (sp_streq(mod, "Math"))
     return sp_streq(name, "PI") || sp_streq(name, "E");
+  return 0;
+}
+
+/* Is call id of an Enumerable method one that runs each before anything
+   else it does (so that, with no each, it raises NoMethodError for each):
+   with a block, all but those that return an Enumerator; without one, those
+   that never return one. An argument CRuby reads before each runs changes
+   the result (`first(0)` is [], `first(-1)` and `each_slice(0) { }` an
+   ArgumentError), but for the methods that hand the argument on. */
+int enum_call_runs_each_first(const NodeTable *nt, int id) {
+  static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
+  static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
+    "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
+  /* (the predicates' pattern, `any?(1)`, is only compared with what each yields) */
+  static const char *const hands_on[] = { "include?", "member?", "count", "sum", "each_with_object", "inject", "reduce",
+    "find", "detect", "any?", "all?", "none?", "one?", NULL };
+  const char *name = nt_str(nt, id, "name");
+  int ar;
+  if (!name || !builtin_enumerable_arity(name, &ar)) return 0;
+  int blk = nt_ref(nt, id, "block"), in_lazy = 0, in_eager = 0, in_hands = 0;
+  for (int i = 0; lazy[i]; i++) in_lazy |= sp_streq(name, lazy[i]);
+  for (int i = 0; eager[i]; i++) in_eager |= sp_streq(name, eager[i]);
+  for (int i = 0; hands_on[i]; i++) in_hands |= sp_streq(name, hands_on[i]);
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  /* (find_index(obj) only compares obj with what each yields) */
+  if (blk < 0 && ac == 1 && sp_streq(name, "find_index")) return 1;
+  if (blk >= 0 ? in_lazy : !in_eager) return 0;
+  /* (each_slice(n) and each_cons(n) with a block check n first: a literal n above 0 passes) */
+  if (blk >= 0 && ac == 1 && (sp_streq(name, "each_slice") || sp_streq(name, "each_cons")))
+    return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
+  return !(ac > 1 || (ac == 1 && !in_hands));
+}
+
+/* What a call of an Enumerable method answers, on a class with no each,
+   that the two tests around this one leave out: ENE_EMPTY for first(0) and
+   take(0), which answer [] before each; ENE_ARGERR for a count CRuby
+   refuses first (each_slice(0), each_cons(-1), first(-1), take(-1)), its
+   message in *msg; ENE_EACH for a call that runs each with a count it
+   passes (first(2), take(2)) or Arrays to zip; ENE_GEN for chunk_while,
+   slice_when, slice_before, slice_after and chunk with a block, which
+   answer an Enumerator over a generator; ENE_LAZY for lazy. */
+int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg) {
+  const char *name = nt_str(nt, id, "name");
+  if (!name) return ENE_NONE;
+  int blk = nt_ref(nt, id, "block");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  int lit = ac == 1 && nt_kind(nt, av[0]) == NK_IntegerNode;
+  long long n = lit ? nt_int(nt, av[0], "value", 0) : 0;
+  if (lit && (sp_streq(name, "each_slice") || sp_streq(name, "each_cons")) && n <= 0) {
+    *msg = sp_streq(name, "each_slice") ? "invalid slice size" : "invalid size";
+    return ENE_ARGERR;
+  }
+  if (blk < 0 && lit && (sp_streq(name, "first") || sp_streq(name, "take"))) {
+    if (n < 0) { *msg = "attempt to take negative size"; return ENE_ARGERR; }
+    return n == 0 ? ENE_EMPTY : ENE_EACH;
+  }
+  if (sp_streq(name, "zip") && ac > 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
+    for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) != NK_ArrayNode) return ENE_NONE;
+    return ENE_EACH;
+  }
+  if (ac == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+      (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when") || sp_streq(name, "slice_before") ||
+       sp_streq(name, "slice_after") || sp_streq(name, "chunk")))
+    return ENE_GEN;
+  if (ac == 0 && blk < 0 && sp_streq(name, "lazy")) return ENE_LAZY;
+  return ENE_NONE;
+}
+
+/* Is call id a blockless call of an Enumerable method that answers an
+   Enumerator without running each (`b.map`, `b.each_slice(2)`): with no
+   argument, or one CRuby checks first that a literal passes (each_slice(n)
+   and each_cons(n), n above 0) or only keeps (each_with_object(memo))? */
+int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
+  static const char *const plain[] = { "map", "collect", "flat_map", "collect_concat", "select", "filter",
+    "filter_map", "reject", "find_all", "partition", "group_by", "min_by", "max_by", "minmax_by", "sort_by",
+    "each_with_index", "each_entry", "find", "detect", "find_index", "take_while", "drop_while", "chunk",
+    "reverse_each", NULL };
+  const char *name = nt_str(nt, id, "name");
+  if (!name || nt_ref(nt, id, "block") >= 0) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac == 0) {
+    for (int i = 0; plain[i]; i++) if (sp_streq(name, plain[i])) return 1;
+    return 0;
+  }
+  if (ac != 1) return 0;
+  if (sp_streq(name, "each_with_object")) return 1;
+  if (sp_streq(name, "each_slice") || sp_streq(name, "each_cons"))
+    return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
   return 0;
 }

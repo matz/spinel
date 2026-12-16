@@ -12,7 +12,9 @@
 
    wasm32-wasi has no user or group database (docs/wasm.md): there a
    lookup finds no entry, a walk finds none, and the login name is
-   $USER's. */
+   $USER's. Android's libc has getpwent(3) from API 26, and a build for an
+   older API walks no users on any device: Termux's clang targets 24, and
+   Termux's own Ruby walks none either. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE   /* sched_getaffinity / CPU_COUNT for Etc.nprocessors */
 #endif
@@ -150,7 +152,7 @@ const char *sp_etc_getgrgid(sp_int gid) { return one_group(getgrgid((gid_t)gid))
 /* Every entry of the user database, from the first. */
 const char *sp_etc_passwd_all(void) {
   etc_buf b = { 0 };
-#ifndef __wasi__
+#if !defined(__wasi__) && !(defined(__ANDROID__) && __ANDROID_API__ < 26)
   const struct passwd *pw;
   setpwent();
   while ((pw = getpwent()) != NULL) {

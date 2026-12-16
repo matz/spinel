@@ -1,0 +1,80 @@
+[Regexp, -1, [[:rest]]]
+#<Method: Regexp#initialize(*)>
+[Exception, -1, [[:rest]]]
+#<Method: ArgumentError(Exception)#initialize(*)>
+[NameError, -1, [[:rest]]]
+#<Method: NameError#initialize(*)>
+[Exception, -1, [[:rest]]]
+#<Method: MyErr(Exception)#initialize(*)>
+[SystemCallError, -1, [[:rest]]]
+#<Method: Errno::ENOENT(SystemCallError)#initialize(*)>
+[KeyError, -1, [[:rest]]]
+#<Method: KeyError#initialize(*)>
+[Struct, -1, [[:rest]]]
+#<Method: #<Class:X>(Struct)#initialize(*)>
+[IO, -1, [[:rest]]]
+#<Method: IO#initialize(*)>
+[Range, -1, [[:rest]]]
+#<Method: Range#initialize(*)>
+[String, -1, [[:rest]]]
+#<Method: String#initialize(*)>
+[BasicObject, 0, []]
+#<Method: Object(BasicObject)#initialize()>
+[Regexp, 1, [[:req]]]
+#<Method: Regexp#initialize_copy(_)>
+[Kernel, 1, [[:req]]]
+#<Method: ArgumentError(Kernel)#initialize_copy(_)>
+[Kernel, 1, [[:req]]]
+#<Method: NameError(Kernel)#initialize_copy(_)>
+[Kernel, 1, [[:req]]]
+#<Method: MyErr(Kernel)#initialize_copy(_)>
+[Kernel, 1, [[:req]]]
+#<Method: Errno::ENOENT(Kernel)#initialize_copy(_)>
+[Kernel, 1, [[:req]]]
+#<Method: KeyError(Kernel)#initialize_copy(_)>
+[Struct, 1, [[:req]]]
+#<Method: #<Class:X>(Struct)#initialize_copy(_)>
+[IO, 1, [[:req]]]
+#<Method: IO#initialize_copy(_)>
+[Range, 1, [[:req]]]
+#<Method: Range#initialize_copy(_)>
+[String, 1, [[:req]]]
+#<Method: String#initialize_copy(_)>
+[Kernel, 1, [[:req]]]
+#<Method: Object(Kernel)#initialize_copy(_)>
+[Kernel, 2, [[:req], [:req]]]
+#<Method: Regexp(Kernel)#respond_to_missing?(_, _)>
+[Exception, 2, [[:req], [:req]]]
+#<Method: ArgumentError(Exception)#respond_to_missing?(_, _)>
+[Exception, 2, [[:req], [:req]]]
+#<Method: NameError(Exception)#respond_to_missing?(_, _)>
+[Exception, 2, [[:req], [:req]]]
+#<Method: MyErr(Exception)#respond_to_missing?(_, _)>
+[Exception, 2, [[:req], [:req]]]
+#<Method: Errno::ENOENT(Exception)#respond_to_missing?(_, _)>
+[Exception, 2, [[:req], [:req]]]
+#<Method: KeyError(Exception)#respond_to_missing?(_, _)>
+[Kernel, 2, [[:req], [:req]]]
+#<Method: #<Class:X>(Kernel)#respond_to_missing?(_, _)>
+[Kernel, 2, [[:req], [:req]]]
+#<Method: IO(Kernel)#respond_to_missing?(_, _)>
+[Kernel, 2, [[:req], [:req]]]
+#<Method: Range(Kernel)#respond_to_missing?(_, _)>
+[Kernel, 2, [[:req], [:req]]]
+#<Method: String(Kernel)#respond_to_missing?(_, _)>
+[Kernel, 2, [[:req], [:req]]]
+#<Method: Object(Kernel)#respond_to_missing?(_, _)>
+Method
+Array
+-1
+[[:rest]]
+[2]
+#<Method: Array#initialize(*)>
+Array
+[3]
+#<Method: Array#initialize(*)>
+String
+1
+#<Method: String#initialize_copy(_)>
+Regexp
+#<Method: Regexp#initialize(*)>

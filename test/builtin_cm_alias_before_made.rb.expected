@@ -1,0 +1,21 @@
+NoMethodError: undefined method 'stamp' for class Time
+NoMethodError: undefined method 'root' for class Integer
+NoMethodError: undefined method 'root' for class Integer
+NoMethodError: undefined method 'stamp' for class Time
+NoMethodError: undefined method 'root' for class Integer
+ok Time
+4
+2
+ok Time
+9
+5
+NoMethodError: undefined method 'moment' for class Time
+ok Time
+NoMethodError: undefined method 'never' for class Time
+NoMethodError: undefined method 'zulu' for class Time
+ok Time
+[:none, 7]
+3
+6
+NoMethodError: undefined method 'cube_root' for class Integer
+5

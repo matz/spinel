@@ -263,6 +263,8 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
   if (!fx_is_string(r)) return 0;
+  if ((FX_IS("index") || FX_IS("rindex") || FX_IS("byteindex") || FX_IS("byterindex")) && (argc < 1 || argc > 2))
+    fx_arity_error(argc, 1, 1, 0);
   if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
   if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);

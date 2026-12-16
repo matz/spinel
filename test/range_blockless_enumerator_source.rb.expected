@@ -1,0 +1,60 @@
+#<Enumerator: 1.5..2.5:map>
+#<Enumerator: "a".."c":map>
+#<Enumerator: 1.5..2.5:select>
+#<Enumerator: "a".."c":select>
+#<Enumerator: 1.5..2.5:reject>
+#<Enumerator: "a".."c":reject>
+#<Enumerator: 1.5..2.5:find>
+#<Enumerator: "a".."c":find>
+#<Enumerator: 1.5..2.5:find_index>
+#<Enumerator: "a".."c":find_index>
+#<Enumerator: 1.5..2.5:group_by>
+#<Enumerator: "a".."c":group_by>
+#<Enumerator: 1.5..2.5:partition>
+#<Enumerator: "a".."c":partition>
+#<Enumerator: 1.5..2.5:min_by>
+#<Enumerator: "a".."c":min_by>
+#<Enumerator: 1.5..2.5:max_by>
+#<Enumerator: "a".."c":max_by>
+#<Enumerator: 1.5..2.5:minmax_by>
+#<Enumerator: "a".."c":minmax_by>
+#<Enumerator: 1.5..2.5:sort_by>
+#<Enumerator: "a".."c":sort_by>
+#<Enumerator: 1.5..2.5:flat_map>
+#<Enumerator: "a".."c":flat_map>
+#<Enumerator: 1.5..2.5:filter_map>
+#<Enumerator: "a".."c":filter_map>
+#<Enumerator: 1.5..2.5:each_with_index>
+#<Enumerator: "a".."c":each_with_index>
+#<Enumerator: 1.5..2.5:each_entry>
+#<Enumerator: "a".."c":each_entry>
+#<Enumerator: 1.5..2.5:reverse_each>
+#<Enumerator: "a".."c":reverse_each>
+#<Enumerator: 1.5..2.5:cycle>
+#<Enumerator: "a".."c":cycle>
+#<Enumerator: 1.5..2.5:each>
+#<Enumerator: "a".."c":each>
+#<Enumerator: 1.5..2.5:map>
+#<Enumerator: "a".."c":select>
+#<Enumerator: 1.5..2.5:each_with_index>
+#<Enumerator: "a".."c":min_by>
+"tried to create Proc object without a block"
+"tried to create Proc object without a block"
+#<Enumerator: 1.5..2.5:max_by>
+#<Enumerator: 1.5..2.5:map>
+#<Enumerator: [3, 1]:max_by>
+#<Enumerator: [3, 1]:map>
+#<Enumerator: "a".."c":max_by>
+#<Enumerator: "a".."c":map>
+#<Enumerator: 1.5..2.5:each_with_index>
+#<Enumerator: "a".."c":each_with_index>
+"can't iterate from Float"
+"can't iterate from Float"
+"can't iterate from Float"
+["b", "c", "d"]
+nil
+[["a", 0], ["b", 1], ["c", 2]]
+nil
+Enumerator
+1
+["aa", "bb"]

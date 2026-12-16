@@ -41,6 +41,7 @@ sp_StringIO *sp_StringIO_new_s(sp_int cls_id, const char *init);
 sp_StringIO *sp_StringIO_new_sm(sp_int cls_id, const char *init, const char *mode);
 sp_StringIO *sp_StringIO_new_si(sp_int cls_id, const char *init, sp_int flags);
 sp_StringIO *sp_StringIO_new_sa(sp_int cls_id, const char *init, sp_RbVal mode);
+sp_StringIO *sp_StringIO_new_saa(sp_int cls_id, const char *init, sp_RbVal mode, sp_RbVal opts);
 const char *sp_StringIO_string(sp_StringIO *s);
 sp_int sp_StringIO_pos(sp_StringIO *s);
 sp_int sp_StringIO_set_pos(sp_StringIO *s, sp_int p);
@@ -116,6 +117,7 @@ void sp_StringIO_init_s(sp_StringIO *s, sp_int cls_id, const char *init);
 void sp_StringIO_init_sm(sp_StringIO *s, sp_int cls_id, const char *init, const char *mode);
 void sp_StringIO_init_si(sp_StringIO *s, sp_int cls_id, const char *init, sp_int flags);
 void sp_StringIO_init_sa(sp_StringIO *s, sp_int cls_id, const char *init, sp_RbVal mode);
+void sp_StringIO_init_saa(sp_StringIO *s, sp_int cls_id, const char *init, sp_RbVal mode, sp_RbVal opts);
 /* The handle forms over the String as its shared handle (the binding's
    `native_share`): opened on it, with a mode, or on a String of its own;
    and #string answering that handle itself */

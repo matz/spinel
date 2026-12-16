@@ -20,6 +20,7 @@ static const BuiltinClass *builtin_row(const char *n) {
   if (!r) return NULL;
   if ((r->flags & BC_SOCKET) && !sp_feature_required("socket")) return NULL;
   if ((r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return NULL;
+  if ((r->flags & BC_MONITOR) && !sp_feature_enabled("monitor")) return NULL;
   return r;
 }
 
@@ -30,6 +31,7 @@ static int builtin_gated_core_slot(const char *n) {
   const BuiltinClass *r = builtin_class_at(i);
   if (r && (r->flags & BC_SOCKET) && !sp_feature_required("socket")) return -1;
   if (r && (r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return -1;
+  if (r && (r->flags & BC_MONITOR) && !sp_feature_enabled("monitor")) return -1;
   return i;
 }
 
@@ -93,9 +95,9 @@ int builtin_module_at(int i, const char **name, int *id) {
 int is_builtin_exception_name(const char *n) {
   const BuiltinClass *r = builtin_row(n);
   if (r && (r->flags & BC_EXCEPTION)) return 1;
-  /* the Errno:: family is open -- the runtime picks a name from errno -- so
-     any qualified Errno name is an exception class (#2922 follow-up) */
-  return n && strncmp(n, "Errno::", 7) == 0;
+  /* the Errno:: family: the runtime picks a name from errno, out of CRuby's
+     Errno names (lib/sp_errno_names.h), each an exception class */
+  return n && strncmp(n, "Errno::", 7) == 0 && errno_const_listed(n + 7);
 }
 /* The pairs (class or module name, constant name) the program writes a
    constant under, for the tree as it is (program_writes_const_in): one
@@ -1861,6 +1863,41 @@ int builtin_class_id(const char *name) {
   const BuiltinClass *r = builtin_row(name);
   return r ? r->id : 0;
 }
+/* Is name a builtin class or module of the table: one with an id, or one
+   its class value carries by name alone (Errno::ENOENT)? */
+int builtin_class_known(const char *name) {
+  return name && builtin_row(name) != NULL;
+}
+/* The builtin a constant path names whole (`Errno::ENOENT`, `File::Stat`,
+   whose leaves name no builtin): the table's own name, NULL for a path that
+   is none or a node that is no path. */
+const char *const_path_builtin_name(const Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_ConstantPathNode) return NULL;
+  const char *leaf = nt_str(nt, n, "name");
+  char q[256]; size_t o = leaf ? strlen(leaf) : 0;
+  if (!leaf || o >= sizeof q) return NULL;
+  memcpy(q, leaf, o + 1);
+  int any = 0;
+  for (int par = nt_ref(nt, n, "parent"); par >= 0; par = nt_ref(nt, par, "parent")) {
+    NodeKind pk = nt_kind(nt, par);
+    const char *pn = nt_str(nt, par, "name");
+    if (!pn || !nt_is_const_ref_kind(pk)) return NULL;
+    size_t pl = strlen(pn);
+    if (o + pl + 2 >= sizeof q) return NULL;
+    memmove(q + pl + 2, q, o + 1); memcpy(q, pn, pl); q[pl] = ':'; q[pl + 1] = ':';
+    o += pl + 2; any = 1;
+    if (pk == NK_ConstantReadNode) break;
+  }
+  const BuiltinClass *r = any ? builtin_row(q) : NULL;
+  if (r) return r->name;
+  if (!any || !is_builtin_exception_name(q)) return NULL;
+  /* (an Errno class the table has no row for: named by the exception names) */
+  static char **interned; static int ninterned, cap;
+  for (int i = 0; i < ninterned; i++) if (sp_streq(interned[i], q)) return interned[i];
+  SP_VEC_ENSURE(interned, cap, ninterned + 1, 16);
+  return interned[ninterned++] = sp_xstrdup(q);
+}
 /* The cls_id a builtin's class value carries in the program (the id of the
    constant naming it), -1 for a name the table gives none. */
 int builtin_class_val_id(const char *name) {
@@ -3538,6 +3575,25 @@ static int cg_builtin_reaches(const char *rb, const char *kn) {
   }
   return 0;
 }
+/* The class a header made under Kernel or BasicObject by its leaf (`module
+   Kernel::Helper`), which every lookup ends at, past Object's own of the
+   name: Object's ancestors close each class's and module's; -1 for none,
+   or where Object has the name itself. RK is the receiver the lookup
+   starts at. */
+static int cg_object_tail_member(Compiler *c, int rk, const char *cgn) {
+  if (!cgn || strstr(cgn, "::")) return -1;
+  /* (a class below BasicObject reaches no Object and no Kernel) */
+  int bare = rk >= 0 && rk < c->nclasses && class_below_object(c, rk);
+  if (!bare && (comp_class_at_ruby_path(c, cgn) >= 0 || const_name_resolves_top_level(c, cgn))) return -1;
+  const char *const top[2] = { "Kernel", "BasicObject" };
+  char path[320];
+  for (int i = bare; i < 2; i++) {
+    snprintf(path, sizeof path, "%s::%s", top[i], cgn);
+    int k = comp_class_at_ruby_path(c, path);
+    if (k >= 0) return k;
+  }
+  return -1;
+}
 /* The class a header made under builtin RB, or under one of the builtins
    RB's lookup goes through, by its leaf (`class String::Helper` for
    `String.const_get(:Helper)`): the first in the lookup's order; -1 for
@@ -3548,11 +3604,13 @@ static int cg_builtin_member(Compiler *c, const char *rb, const char *cgn) {
   const char *a = rb;
   for (int i = 0; a; a = builtin_ancestor_at(rb, i++)) {
     if (i > 0 && sp_streq(a, rb)) continue;
+    /* (Object's own is no builtin's member: the caller's lookup has it) */
+    if (sp_streq(a, "Object") && (comp_class_at_ruby_path(c, cgn) >= 0 || const_name_resolves_top_level(c, cgn))) return -1;
     snprintf(path, sizeof path, "%s::%s", a, cgn);
     int k = comp_class_at_ruby_path(c, path);
     if (k >= 0) return k;
   }
-  return -1;
+  return cg_object_tail_member(c, CG_NONE, cgn);
 }
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
@@ -3649,6 +3707,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   const char *rb = rk == CG_NONE ? NULL : rk < 0 ? cg_recv_builtin_name(rk) :
                    rk < c->nclasses && c->classes[rk].is_builtin_const ? c->classes[rk].name : NULL;
   if (rb && (*cls = cg_builtin_member(c, rb, cgn)) >= 0) return NULL;
+  if (!rb && rk != CG_NONE && (*cls = cg_object_tail_member(c, rk, cgn)) >= 0) return NULL;
   *cls = -1;
   if (!cg_flat_seen(c, rk, cgn)) return NULL;
   *cls = comp_class_at_ruby_path(c, cgn);
@@ -3818,7 +3877,10 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
       depth--;
       if (seen) return 1;
     }
+    /* (and what a header wrote under Kernel or BasicObject) */
+    if (cg_object_tail_member(c, k0, cgn) >= 0) return 1;
   }
+  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && class_below_object(c, k0) && cg_object_tail_member(c, k0, cgn) >= 0) return 1;
   return 0;
 }
 /* The constant `m::NM` reads when m holds class or module K at run time,
@@ -3997,6 +4059,27 @@ int const_path_value_const(Compiler *c, int k, const char *nm, const int *cands,
   if (k < 0 || k >= c->nclasses || !nm) return -1;
   return cpv_walk(c, k, nm, cands, ncands, 0);
 }
+/* What `m::NM` reads when m holds K, the first holder of NM in K's chain:
+   a value constant (its index in c->consts) or a class nested there under
+   NM (its class index, *cls set); -1 for none */
+int const_path_value_or_class(Compiler *c, int k, const char *nm, const int *cands, int ncands, int *cls) {
+  *cls = 0;
+  if (k < 0 || k >= c->nclasses || !nm) return -1;
+  int v = cpv_own(c, k, nm, cands, ncands);
+  if (v >= 0) return v;
+  int x = class_nested_leaf(c, k, nm);
+  if (x >= 0) { *cls = 1; return x; }
+  enum { CAP = 1024 };
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
+  int n = cpv_order(c, k, L, CAP, 0, 0), r = -1;
+  for (int i = 0; i < n && r < 0; i++) {
+    if (L[i].kind == CPV_HEAD || L[i].m == k) continue;
+    r = cpv_own(c, L[i].m, nm, cands, ncands);
+    if (r < 0 && (r = class_nested_leaf(c, L[i].m, nm)) >= 0) *cls = 1;
+  }
+  free(L);
+  return r;
+}
 /* The class or module `m::NM` names when m holds K: one nested under NM in
    K's chain, walked as const_path_value_const walks it (-1 for none) */
 int const_path_value_class(Compiler *c, int k, const char *nm) {
@@ -4051,6 +4134,10 @@ int const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn) {
   if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) return 0;
   const char *rn = nt_str(nt, recv, "name");
   if (!rn || !sp_streq(rn, "BasicObject") || !cgn || sp_streq(cgn, "BasicObject") || strstr(cgn, "::")) return 0;
+  /* (its own too where a header wrote one under it, `class BasicObject::Probe`) */
+  char own[320];
+  snprintf(own, sizeof own, "BasicObject::%s", cgn);
+  if (comp_class_at_ruby_path(c, own) >= 0) return 0;
   int bk = comp_builtin_class_named(c, "BasicObject");
   return bk < 0 || !const_seen_by_class(c, bk, cgn);
 }
@@ -4213,7 +4300,18 @@ int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own,
    reachable binding is unconditionally present (a builtin, an unflagged value
    constant, or a class with no presence flag), `always` is set and no runtime
    check is emitted. Caller frees with const_defined_presence_free. */
+static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const char *cgn, int own);
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own) {
+  ConstDefinedPresence p = const_defined_presence_in(c, rk, cgn, own);
+  /* a name no class on the receiver's way holds: Kernel's or BasicObject's,
+     which Object's ancestors end every lookup at */
+  if (!own && cgn && rk != CG_NONE && !p.always && p.nlvs == 0 && p.ncls == 0) {
+    int m = cg_object_tail_member(c, rk, cgn);
+    if (m >= 0) cdp_add_cls(c, &p, m);
+  }
+  return p;
+}
+static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const char *cgn, int own) {
   ConstDefinedPresence p = {0};
   if (!cgn) { p.always = 1; return p; }
   int obj_ci = comp_core_class(c, CORE_OBJECT);
@@ -5325,6 +5423,15 @@ static TyKind yvt_literal_block_value(Compiler *c, int blk) {
   if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
   return bt;
 }
+/* yield_value_type's first-site rule, for a site that hands the method a
+   real proc (a forwarded block, a Proc value): the body spliced there yields
+   through the proc ABI and reads the method's one yield type, so its value
+   joins whatever the first site decided. A literal block's site is spliced
+   with its own block and keeps the first-site rule. */
+static void yvt_first_join(TyKind *result, int *fixed, TyKind t) {
+  if (!*fixed) { *result = t; *fixed = 1; return; }
+  if (t != TY_UNKNOWN) *result = ty_unify(*result, t);
+}
 TyKind yield_value_type(Compiler *c, int mi) {
   for (int i = 0; i < c->an.yvt_depth; i++)
     if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
@@ -5365,6 +5472,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
   prog_sort(c, site, nsite, y->ids);
   /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
   int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
+  int fixed = 0;   /* (first: a site has decided; only the proc sites after it still join) */
   for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
     /* A `callee(...)` forward carries its block implicitly inside the `...`
@@ -5384,7 +5492,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
          enclosing method's own block forwarded on. */
       if (!call_forwards_own_block(c, cid)) {
         TyKind pt = yvt_proc_arg_value(c, blk);
-        if (first) { result = pt; break; }
+        if (first) { yvt_first_join(&result, &fixed, pt); continue; }
         result = ty_unify(result, pt);
         continue;
       }
@@ -5393,16 +5501,19 @@ TyKind yield_value_type(Compiler *c, int mi) {
       /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
          `&__bam_b` is the block the Method's call is given: no site of its
          own types it either) */
-      if (ft == TY_UNKNOWN && emi >= 0 &&
-          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym"))))
-        pf_fwd = 1;
+      int pf_here = ft == TY_UNKNOWN && emi >= 0 &&
+          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
+      if (pf_here) pf_fwd = 1;
       if (first) {
-        if (ft != TY_UNKNOWN) { result = ft; break; }
+        /* (a proc form's block is any caller's: boxed) */
+        if (pf_here) ft = TY_POLY;
+        if (ft != TY_UNKNOWN) yvt_first_join(&result, &fixed, ft);
         continue;
       }
       result = ty_unify(result, ft);
       continue;
     }
+    if (fixed) continue;
     /* a block that leaves only by `break`, `redo` or `retry` (no `next`
        hands it a value: block_leaving_jump) hands the yield no value: it
        types nothing, and the next site's block does (a `return` is typed as
@@ -5415,7 +5526,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
-    if (first) { result = bt; break; }
+    if (first) { result = bt; fixed = 1; continue; }
     result = ty_unify(result, bt);
   }
   /* A proc form forwarding its block (`def self.f(a, &) = g(a, &)` called
@@ -8422,6 +8533,31 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
   return VO_CONT;
 }
 
+/* See analyze.h */
+int an_missing_name_param(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || arg >= nt->count || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, arg, "name");
+  Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
+  if (!sc || !sc->name || !sp_streq(sc->name, "method_missing") || sc->def_node < 0 || sc->is_cmethod) return 0;
+  int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
+  if (nreq < 1 || !req) return 0;
+  const char *p0 = nt_str(nt, req[0], "name");
+  if (!p0 || !sp_streq(p0, vn)) return 0;
+  /* no write of it, and no parameter of a block in the method takes its name */
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
+  }
+  for (int id = sc->def_node; id < nt->count; id++) {
+    if (id == req[0] || !nt_is_param_kind(nt_kind(nt, id))) continue;
+    const char *n2 = nt_str(nt, id, "name");
+    if (n2 && sp_streq(n2, vn) && comp_scope_of(c, id) == sc) return 0;
+  }
+  return 1;
+}
+
 int an_send_name_is_computed(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (arg < 0 || arg >= nt->count) return 0;
@@ -8732,11 +8868,17 @@ int comp_value_dropped(Compiler *c, int n) {
 
 int strh_call_op(Compiler *c, int call, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (rt != TY_STR_ARRAY || call < 0 || nt_kind(nt, call) != NK_CallNode) return STRH_NONE;
+  int hash = rt == TY_STR_STR_HASH || rt == TY_INT_STR_HASH;
+  if ((!hash && rt != TY_STR_ARRAY) || call < 0 || nt_kind(nt, call) != NK_CallNode) return STRH_NONE;
   const char *nm = nt_str(nt, call, "name");
-  int ca = nt_ref(nt, call, "arguments"), argc = 0, blk = nt_ref(nt, call, "block");
-  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &argc) : NULL;
-  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return STRH_NONE;
+  int argc, blk = nt_ref(nt, call, "block");
+  const int *av = nt_call_args(nt, call, &argc);
+  if (!nm || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return STRH_NONE;
+  if (hash) {
+    if (argc != 1 || blk >= 0 || cplan_builtin_overridden(c, "Hash", nm)) return STRH_NONE;
+    if (sp_streq(nm, "delete")) return STRH_DELETE;
+    return is_aref_name(nm) || is_fetch_name(nm) ? STRH_ELEM : STRH_NONE;
+  }
   int op = strh_op(nm, argc, blk < 0 ? 0 : nt_kind(nt, blk) == NK_BlockNode ? 1 : 2);
   if (op == STRH_NONE || cplan_builtin_overridden(c, "Array", nm)) return STRH_NONE;
   if (argc == 1) {
@@ -9328,16 +9470,62 @@ int respond_to_cells_shape(const NodeTable *nt, int id) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : recv == -1 ? NK_SelfNode : NK_NONE;
   return rk == NK_SelfNode || rk == NK_ConstantReadNode || rk == NK_ConstantPathNode;
 }
+static int list_self_at(Compiler *c, int id, int *head);
 /* See analyze_internal.h. */
-int list_cells_shape(const NodeTable *nt, int id) {
-  int ac = 0, recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  const char *nm = recv >= 0 ? nt_str(nt, id, "name") : NULL;
+int list_cells_shape(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int ac = 0, call = nt_kind(nt, id) == NK_CallNode, recv = call ? nt_ref(nt, id, "receiver") : -1;
+  const char *nm = call ? nt_str(nt, id, "name") : NULL;
   int side = !nm ? 0 : is_singleton_method_list(nm) ? 1 : is_instance_method_list(nm) ? 2 : 0;
   if (!side || nt_ref(nt, id, "block") >= 0) return 0;
   const int *av = call_args(nt, id, &ac);
-  NodeKind rk = nt_kind(nt, recv), ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE, ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
+  /* (a class's own instance-method list on self, written so or receiverless, where self is the class a class
+     body or a class_eval block runs on: list_recv_static_ci) */
+  int self_list = side == 2 && (recv < 0 || rk == NK_SelfNode) && list_self_at(c, id, NULL);
   /* (an instance-method list folds only in its `(false)` form, emit_class_own_instance_methods) */
-  return ac <= 1 && (nt_is_const_ref_kind(rk)) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
+  return ac <= 1 && (nt_is_const_ref_kind(rk) || self_list) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
+}
+/* Is list id, receiverless or on self, written where self is one class: a statement of a class body, or
+   of a class_eval block (`class_eval`, `module_eval` and their _exec kin) on the body's self or on a constant, with
+   no def, `class << x`, lambda or other block between? The record asks it before any desugaring gives the list a
+   self receiver, and before the classes are known: *head, where given, is the class's constant path or the constant
+   the class_eval is called on. */
+static int list_self_at(Compiler *c, int id, int *head) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  /* (a self the class_eval marks as its block's, ie_self, is the class: the walk below takes no other block) */
+  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE))) return 0;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int p = par[id], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode) {
+      int cp = nt_ref(nt, p, "constant_path");
+      if (head) *head = cp;
+      return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp));
+    }
+    /* (a module's body lists by the module's own path: emit_class_own_instance_methods) */
+    if (k == NK_ModuleNode || k == NK_DefNode || k == NK_SingletonClassNode || k == NK_LambdaNode || k == NK_ProgramNode) return 0;
+    if (k == NK_BlockNode) {
+      int call = par[p];
+      const char *bn = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p ? nt_str(nt, call, "name") : NULL;
+      if (!bn || !is_class_eval_family(bn)) return 0;
+      int r = nt_ref(nt, call, "receiver");
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+        if (head) *head = r;
+        return nt_is_const_ref_kind(nt_kind(nt, r));
+      }
+      p = call;   /* (on self: the self around the call) */
+    }
+  }
+  return 0;
+}
+/* See analyze_internal.h. */
+int list_recv_static_ci(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), head = -1;
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return class_recv_static_ci(c, recv);
+  return list_self_at(c, id, &head) ? class_recv_static_ci(c, head) : -1;
 }
 /* See analyze_internal.h. */
 int list_chain_shape(const NodeTable *nt, int id) {
@@ -11001,4 +11189,44 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
     }
   }
   return 0;
+}
+/* Does the runtime give class or module k, or one above it, an exception
+   class nm that no source of the program writes (JSON::ParserError, which
+   `include JSON` lets a module reach under its own name)? `seen` holds, per
+   class, one more than the least depth the search entered it at (0: not
+   yet): a class met again no nearer is not searched again, since modules
+   that each include several of the ones before them are reached by a
+   number of routes that grows with every link. */
+static int class_reaches_runtime_exc_from(Compiler *c, int k, const char *nm, int depth, int *seen, char *out, size_t on) {
+  if (k < 0 || k >= c->nclasses || depth > 32) return 0;
+  if (seen[k] && seen[k] <= depth + 1) return 0;
+  seen[k] = depth + 1;
+  const ClassInfo *ki = &c->classes[k];
+  const char *rn = class_ruby_name(c, k);
+  char qn[256];
+  if (rn && snprintf(qn, sizeof qn, "%s::%s", rn, nm) < (int)sizeof qn && is_builtin_exception_name(qn)) {
+    if (out) snprintf(out, on, "%s", qn);
+    return 1;
+  }
+  if (class_reaches_runtime_exc_from(c, ki->parent, nm, depth + 1, seen, out, on)) return 1;
+  /* (a builtin module included by its name, Errno or Math) */
+  for (int i = 0; i < ki->nincluded_mod_names; i++)
+    if (ki->included_mod_names[i] && snprintf(qn, sizeof qn, "%s::%s", ki->included_mod_names[i], nm) < (int)sizeof qn &&
+        is_builtin_exception_name(qn)) {
+      if (out) snprintf(out, on, "%s", qn);
+      return 1;
+    }
+  for (int i = 0; i < ki->nincluded_mods; i++)
+    if (class_reaches_runtime_exc_from(c, ki->included_mods[i], nm, depth + 1, seen, out, on)) return 1;
+  for (int i = 0; i < ki->nprepended_mods; i++)
+    if (class_reaches_runtime_exc_from(c, ki->prepended_mods[i], nm, depth + 1, seen, out, on)) return 1;
+  return 0;
+}
+/* ... and the name the runtime raises it under in out (when not NULL) */
+int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on) {
+  int *seen = calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof *seen);
+  if (!seen) return 1;   /* unknown: keep the match by name */
+  int r = class_reaches_runtime_exc_from(c, k, nm, 0, seen, out, on);
+  free(seen);
+  return r;
 }

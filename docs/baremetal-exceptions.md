@@ -21,7 +21,9 @@ A host build with `--debug` or `-g` gives the full uncaught report
 instead (the exception's own `#message`, the backtrace with `--debug`,
 then the `at_exit` hooks) before it traps. It links the report form of
 the runtime, `lib/libspinel_rt_noexc_report.a`, where the default is
-`lib/libspinel_rt_noexc.a`; both are built with the other host runtimes.
+`lib/libspinel_rt_noexc.a`. Plain `make` does not build them: in a
+source tree run `make noexc-runtimes` (spinel names it when one is
+missing); `make install` builds and installs both.
 The wasm32-wasi build keeps the short form either way.
 
 What needs a frame to catch an exception is refused at compile time,

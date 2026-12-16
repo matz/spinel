@@ -1,0 +1,24 @@
+[]
+[]
+[]
+[[1, 2], 3]
+[1, 3]
+[2, nil]
+[3]
+true
+3
+[1, 2]
+["undefined method 'each' for an instance of Plain", :each]
+["undefined method 'each' for an instance of Plain", :each]
+["undefined method 'each' for an instance of Box", :each]
+["undefined method 'each' for an instance of Box", :each]
+["undefined method 'each' for an instance of Box", :each]
+Enumerator
+Enumerator
+Enumerator
+Enumerator
+5
+Enumerator
+nil
+["undefined method 'each' for an instance of Box", :each]
+["undefined method 'each' for an instance of Box", :each]

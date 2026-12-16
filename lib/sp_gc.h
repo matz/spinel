@@ -24,6 +24,10 @@
 #define SP_TAG_OBJ 5
 /* Not 0xfd: 0xfd marks a handle payload, which sp_gc_mark follows to its owner. */
 #define SP_STATIC_GUARD 0xff
+/* The main thread and root fiber need the header's frozen bit even though
+   the last byte tells the collector to skip them. */
+typedef union { sp_gc_hdr hdr; unsigned char bytes[sizeof(sp_gc_hdr)]; } sp_static_gc_hdr;
+#define SP_STATIC_GC_HDR_INIT { .bytes = { [sizeof(sp_gc_hdr) - 1] = SP_STATIC_GUARD } }
 #define SP_TAG_SYM 6
 #define SP_TAG_CLASS 7
 #define SP_TAG_ENCODING 8
@@ -253,6 +257,11 @@ static inline void sp_gc_pop_mark(sp_gc_root_mark *mark) { if (mark->value) --*m
    The set is a plain array with a dirty bit for deduplication. Overflow is
    safe rather than fatal: a full set means the next collection marks whole-heap
    (sp_gc_rem_overflow), which is exactly what today's collector always does. */
+/* A field given nil or an immortal literal cannot acquire a young edge.
+   Keep the assignment expression (including its result) explicit so the
+   barrier pass never has to recognize a literal's C representation. */
+#define SP_GC_STORE_STATIC(slot, value) ((slot) = (value))
+
 /* Wrap the OBJECT of a reference store: runs the barrier and yields the object
    itself, so it works wherever the store appears -- a statement, or an
    assignment inside a larger expression. The statement expression evaluates the

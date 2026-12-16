@@ -98,6 +98,7 @@
   X(ENUMERATOR_CHAIN, "Enumerator::Chain", 0, BC_CLASS) \
   X(ENUMERATOR_LAZY, "Enumerator::Lazy", 0, BC_CLASS) \
   X(ENUMERATOR_PRODUCT, "Enumerator::Product", 0, BC_CLASS) \
+  X(FILE_STAT, "File::Stat", 0, BC_CLASS) \
   /* the json package's errors, which lib/sp_exc.c gives their parents (JSONError < StandardError): \
      a known name makes `rescue JSON::JSONError` climb that hierarchy, not compare a name (#7797) */ \
   X(JSON_JSONERROR, "JSON::JSONError", 0, BC_EXCEPTION) \
@@ -110,6 +111,7 @@
   X(ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", 0, BC_EXCEPTION) \
   X(ERRNO_ENOENT, "Errno::ENOENT", 0, BC_EXCEPTION) \
   X(ERRNO, "Errno", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
+  X(FILE_CONSTANTS, "File::Constants", 0, BC_CLASS | BC_MODULE) \
   X(FILETEST, "FileTest", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(GC, "GC", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(IO_EAGAINWAITREADABLE, "IO::EAGAINWaitReadable", 0, BC_EXCEPTION) \
@@ -130,6 +132,7 @@
   X(METHOD, "Method", 0, BC_CLASS) \
   X(NOMEMORYERROR, "NoMemoryError", 0, BC_EXCEPTION) \
   X(OBJECTSPACE, "ObjectSpace", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
+  X(MONITOR, "Monitor", 0, BC_CLASS | BC_MONITOR) \
   X(OPENSTRUCT, "OpenStruct", 0, BC_CLASS | BC_OSTRUCT) \
   X(PROCESS, "Process", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(RANDOM, "Random", 0, BC_CLASS) \

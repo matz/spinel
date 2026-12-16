@@ -1,0 +1,18 @@
+[:outer, NameError, "uninitialized constant Errno::NOPE"]
+[:outer, NameError, "uninitialized constant Encoding::NOPE"]
+[:outer, TypeError, "class or module required for rescue clause"]
+[:outer, TypeError, "class or module required for rescue clause"]
+[:outer, TypeError, "class or module required for rescue clause"]
+[:outer, TypeError, "class or module required for rescue clause"]
+:first
+[:enoent, Errno::ENOENT]
+:ce
+Errno::ENOENT
+true
+Math::DomainError
+:mine
+Errno::ENOENT
+[:domain, Math::DomainError]
+[:outer, NameError, "uninitialized constant MyErrno::NOPE"]
+[:outer, NameError, "uninitialized constant Errno::NOPE"]
+[:outer, NameError, "uninitialized constant Errno::EFOO"]

@@ -1632,6 +1632,28 @@ static void nf_ivar_write(NF *f, int cls, const char *ivn, int why) {
   nf_set_u8(f, &e->wr, why);
 }
 
+/* The fact of value v stored into a slot a signature pins to type slot_t
+   (`pinned`): v's own, and a written nil where v is a box and the slot a
+   pointer. The store lets the box's nil through as the pointer's NULL
+   (nf_returns says the same of a seeded return). A slot the analysis typed
+   itself keeps v's own fact. */
+static int nf_stored(NF *f, int v, TyKind slot_t, int pinned) {
+  int w = nf_expr(f, v);
+  return pinned && w != NFW_NIL && v >= 0 && nf_tracked(f->c, slot_t) && comp_ntype(f->c, v) == TY_POLY ? NFW_NIL : w;
+}
+/* the type a signature pins class cls's ivar `ivn` to, TY_UNKNOWN where
+   none does */
+static TyKind nf_ivar_pin_ty(NF *f, int cls, const char *ivn) {
+  Compiler *c = f->c;
+  if (cls < 0 || cls >= c->nclasses || !ivn) return TY_UNKNOWN;
+  const ClassInfo *ci = &c->classes[cls];
+  int pinned = 0;
+  for (int i = 0; i < ci->n_rbs_orig_ivars && !pinned; i++) pinned = sp_streq(ci->rbs_orig_ivars[i], ivn);
+  for (int i = 0; pinned && i < ci->nivars; i++)
+    if (sp_streq(ci->ivars[i], ivn)) return ci->ivar_types[i];
+  return TY_UNKNOWN;
+}
+
 static void nf_writes(NF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
@@ -1640,7 +1662,7 @@ static void nf_writes(NF *f) {
   for (int q = 0; q < 3; q++)
     NT_FOREACH_KIND(nt, lw[q], w) {
       LocalVar *lv = nf_local_of(f, w, nt_str(nt, w, "name"));
-      if (lv && nf_open(lv->obj_may_nil)) nf_set(f, &lv->obj_may_nil, nf_expr(f, nt_ref(nt, w, "value")));
+      if (lv && nf_open(lv->obj_may_nil)) nf_set(f, &lv->obj_may_nil, nf_stored(f, nt_ref(nt, w, "value"), lv->type, lv->rbs_seeded && lv->rbs_decl_type != TY_UNKNOWN));
     }
   NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, w) {
     LocalVar *lv = nf_local_of(f, w, nt_str(nt, w, "name"));
@@ -1653,8 +1675,11 @@ static void nf_writes(NF *f) {
   static const NodeKind iw[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
                                  NK_InstanceVariableAndWriteNode };
   for (int q = 0; q < 3; q++)
-    NT_FOREACH_KIND(nt, iw[q], w)
-      nf_ivar_write(f, nf_ivar_owner(f, w), nt_str(nt, w, "name"), nf_expr(f, nt_ref(nt, w, "value")));
+    NT_FOREACH_KIND(nt, iw[q], w) {
+      int own = nf_ivar_owner(f, w);
+      const char *ivn = nt_str(nt, w, "name");
+      nf_ivar_write(f, own, ivn, nf_stored(f, nt_ref(nt, w, "value"), nf_ivar_pin_ty(f, own, ivn), 1));
+    }
   NT_FOREACH_KIND(nt, NK_InstanceVariableTargetNode, w)
     nf_ivar_write(f, nf_ivar_owner(f, w), nt_str(nt, w, "name"), nf_target_nil(f, w));
   NT_FOREACH_KIND(nt, NK_InstanceVariableOperatorWriteNode, w)
@@ -2072,7 +2097,7 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
       if (call_attr_target(c, -1, ty_object_class(comp_ntype(c, r)), base, CT_WRITER, &wml) &&
           (dc = wml.def_class) >= 0) {
         char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
-        nf_ivar_write(f, dc, ivn, nf_expr(f, av[0]));
+        nf_ivar_write(f, dc, ivn, nf_stored(f, av[0], nf_ivar_pin_ty(f, dc, ivn), 1));
         /* the ivar and the written Array are one Array */
         if (nf_elem(f, av[0], 0)) (void)nf_elem_ivar_op(f, dc, ivn, NF_EL_HOLDS);
         if (nf_elem_ivar_op(f, dc, ivn, 0) & NF_EL_STORED) nf_elem_mark_back(f, av[0], 0);
@@ -2109,6 +2134,24 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
   }
 }
 
+/* Is a value method m answers a box: its body's last statement, or a
+   `return`'s? */
+static int nf_ret_boxed(NF *f, Scope *m, const int *rets, int nrets) {
+  Compiler *c = f->c;
+  const NodeTable *nt = f->nt;
+  int last = m->body;
+  if (last >= 0 && nt_kind(nt, last) == NK_StatementsNode) {
+    int bn = 0; const int *bv = nt_arr(nt, last, "body", &bn);
+    last = bn > 0 ? bv[bn - 1] : -1;
+  }
+  if (last >= 0 && comp_ntype(c, last) == TY_POLY) return 1;
+  for (int k = 0; k < nrets; k++) {
+    int rn; const int *rv = nt_call_args(nt, rets[k], &rn);
+    if (rn == 1 && comp_ntype(c, rv[0]) == TY_POLY) return 1;
+  }
+  return 0;
+}
+
 /* A method's value: its body's, or a `return`'s */
 static void nf_returns(NF *f, int **rets, int *nrets) {
   Compiler *c = f->c;
@@ -2122,6 +2165,12 @@ static void nf_returns(NF *f, int **rets, int *nrets) {
       int rn; const int *rv = nt_call_args(nt, rets[mi][k], &rn);
       why = nf_or(why, rn == 0 ? NFW_NIL : rn == 1 ? nf_expr(f, rv[0]) : NFW_NONE);
     }
+    /* a signature types the value as the class and the body answers a box,
+       which may hold nil: the return lets the nil through as the pointer's
+       NULL, so a call on the value tests for it, as one on a seeded
+       parameter a box reaches does (mark_nullable_params_of_call) */
+    if (why != NFW_NIL && m->ret_rbs_seeded && m->ret_rbs_type != TY_UNKNOWN && nf_tracked(c, m->ret) && nf_ret_boxed(f, m, rets[mi], nrets[mi]))
+      why = NFW_NIL;
     nf_set(f, &m->ret_obj_may_nil, why);
   }
 }

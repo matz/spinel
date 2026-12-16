@@ -26955,8 +26955,15 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
   int nreq = 0, nfixed = 0;
   for (int k = shift; k < np && bind; k++) {
     if (k == tm->rest_idx || k == tm->kwrest_idx) continue;
-    if (!tm->pnames[k] ||
-        (!fixed_boxed_wrapper && tm->pnames[k][0] == '_' && tm->pnames[k][1] == '_')) { bind = 0; break; }
+    /* A hidden slot is not a Ruby argument. A lowered destructuring
+       parameter has an internal spelling too, but the parameter list
+       still binds it and its neighboring defaults still need binding. */
+    const char *name = tm->pnames[k];
+    if (!name || (!fixed_boxed_wrapper && name[0] == '_' && name[1] == '_' &&
+                  !nt_param_binds(nt, nt_ref(nt, tm->def_node, "parameters"), name))) {
+      bind = 0;
+      break;
+    }
     if (callee_has_kwarg(c, tm, tm->pnames[k])) {
       /* A declared keyword param is not positional: it binds from the
          call's keyword hash and does not count against the positional

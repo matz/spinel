@@ -49542,17 +49542,28 @@ static int pdl_move_defaults(NodeTable *nt, int def, const char *init_local) {
   nt_node_set_ref(nt, def, "body", nbody);
   return 1;
 }
-/* A closure created by a default must capture the method's binding,
-   not a call-site temporary. Match lexical depth so block parameters
-   and locals of a nested block do not count as method locals. */
-static int pdl_captures_local(const NodeTable *nt, int node, int depth) {
+/* A method unpacks destructured arguments after its defaults run. A
+   default sees those locals in the same frame, still nil unless an
+   earlier default assigned them. A closure can read them later too. */
+static int pdl_pattern_local(const NodeTable *nt, int def, const char *name) {
+  int n = 0;
+  const int *stmts = nt_arr(nt, nt_ref(nt, def, "body"), "body", &n);
+  for (int i = 0; i < n && nt_int(nt, stmts[i], "destr_splice", 0); i++)
+    if (nt_param_binds(nt, stmts[i], name)) return 1;
+  return 0;
+}
+
+/* Match lexical depth so block parameters and locals of a nested block
+   do not count as method locals. */
+static int pdl_needs_frame(const NodeTable *nt, int def, int node, int depth) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return 0;
-  if (depth && nt_is_lvar_kind(k) && nt_int(nt, node, "depth", 0) == depth) return 1;
+  if (nt_is_lvar_kind(k) && nt_int(nt, node, "depth", 0) == depth &&
+      (depth || pdl_pattern_local(nt, def, nt_str(nt, node, "name")))) return 1;
   int child, inner = depth + nt_is_block_kind(k);
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
-    if (pdl_captures_local(nt, child, inner)) return 1;
+    if (pdl_needs_frame(nt, def, child, inner)) return 1;
   return 0;
 }
 int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
@@ -49562,7 +49573,7 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   for (int i = 0; i < np; i++) {
     NodeKind k = nt_kind(nt, ps[i]);
     if ((k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
-        pdl_captures_local(nt, nt_ref(nt, ps[i], "value"), 0))
+        pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0))
       return pdl_move_defaults(nt, def, NULL);
   }
   int pro[64]; int npro = 0;

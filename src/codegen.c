@@ -2251,8 +2251,14 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      type-checks for every one of them, and the raise means the NULL is never
      read. Keyed on the token rather than on the placeholder, since it is the
      token that says the expression cannot return. */
+  size_t tl = strlen(txt);
   if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0)
     buf_printf(b, "((void)(%s), (const char *)NULL)", txt);
+  /* (an expression run for its effect whose value is nil, `((void)(x), sp_box_nil())` -- a method
+     on what a stub that only raises answers, `host << stub(...).join(".")` -- is an sp_RbVal: the
+     slot's check takes it, raising for the nil as CRuby does, where it was passed on raw) */
+  else if (strncmp(txt, "((void)(", 8) == 0 && tl > 15 && strcmp(txt + tl - 15, ", sp_box_nil())") == 0)
+    buf_printf(b, "sp_poly_arg_str_chk(%s)", txt);
   else
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
   free(tmp.p);

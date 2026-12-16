@@ -2064,10 +2064,14 @@ The result is poly (any constant), so what follows is the boxed-value
 surface: `.new`, `.name`, `::CONST` on a class value all work. The
 candidates are the constants the receiver can reach, by their own name: those
 the receiver, its superclasses and the modules they include hold, the
-top-level ones, and the paths of nested classes and modules (`"Outer::Inner"`)
+top-level ones, and the paths from the top of nested classes and modules
+(`"Outer::Inner"`) and of the value constants they hold (`"Outer::LIMIT"`)
 that start at one of them. A receiver known only at run time takes every
-constant of the program. A path to a value constant (`"Outer::LIMIT"`) is not
-matched and raises. The call needs a class or module receiver, explicit
+constant of the program. A path that starts at a constant the receiver holds
+rather than at a top-level one (`Outer.const_get("Inner::MAX")`) is not
+matched and raises `NameError`, and a path that names nothing is named whole in
+the message (`uninitialized constant Inner::MAX`, where CRuby names the first
+segment it misses, `Inner`). The call needs a class or module receiver, explicit
 or the implicit self of a class method or class body; in an instance method
 an instance has no `const_get`, and the call is refused where it is written.
 

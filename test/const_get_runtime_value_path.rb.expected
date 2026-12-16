@@ -1,0 +1,24 @@
+10
+3
+Outer::Inner
+"x"
+["a", "b"]
+1
+[NameError, "uninitialized constant Outer::NOPE"]
+10
+3
+Outer::Inner
+"x"
+["a", "b"]
+1
+[NameError, "uninitialized constant Outer::NOPE"]
+true
+true
+true
+true
+true
+true
+false
+1
+1
+13

@@ -6487,6 +6487,9 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     return 1;
   }
   buf_printf(b, "{ if (!(_t%d[0] >= 'A' && _t%d[0] <= 'Z')) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); ", t, t, t);
+  /* (a path, "Outer::NOPE", is named as it was written: its first segment
+     is read from the top, as the arms read it) */
+  buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); ", t, t);
   if (ts >= 0)
     buf_printf(b, "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%%s\", sp_class_val_name(sp_box_class(_t%d)), _t%d)); ",
                ts, t);

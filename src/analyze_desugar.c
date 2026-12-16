@@ -4405,6 +4405,21 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     const char *qn = class_ruby_name(c, k);
     if (qn && strstr(qn, "::")) cg_cand_add(cs, qn, -2, 1);
   }
+  /* ... and each value constant a class or module holds, by its path from
+     the top ("Outer::LIMIT"), which the literal rule reads the same way */
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
+    int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
+    const char *v = w >= 0 ? nt_str(nt, w, "name") : NULL;
+    int owner = k == NK_ConstantWriteNode ? (c->node_cbody ? c->node_cbody[id] : -1)
+                                          : (w >= 0 ? elab_const_write_owner(c, w) : -1);
+    const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
+    if (!v || !qn || !*qn) continue;
+    char path[512];
+    if (snprintf(path, sizeof path, "%s::%s", qn, v) >= (int)sizeof path) continue;
+    cg_cand_add(cs, path, -2, 1);
+  }
 }
 
 /* Mark class K, its superclasses and the modules they include in VIS. */
@@ -43001,19 +43016,19 @@ int desugar_holder_block_self_const(Compiler *c) {
   return changed;
 }
 
-/* ---- const_get / const_defined? with a name known only at run time ----
+/* ---- const_defined? with a name known only at run time ----
  *
  * A module's constants are all known when the program is compiled, so a name
- * computed at run time (`Archive.const_get("COMPRESSION_#{c.upcase}")`) is a
- * lookup into a table of them. Each module whose const_get is called that way
- * gets
+ * computed at run time (`Archive.const_defined?("COMPRESSION_#{c.upcase}")`)
+ * is a lookup into a table of them. Each module whose const_defined? is
+ * called that way gets
  *
- *   def self.__const_get__(n)     = {"A" => A, "B" => B, ...}[n.to_s]
  *   def self.__const_defined__(n) = {"A" => A, ...}.key?(n.to_s)
  *
  * built from the constants its bodies assign and the classes and modules
- * they define, and the call is renamed to it. A name outside the table
- * raises NameError (const_get) / answers false (const_defined?). */
+ * they define, and the call is renamed to it; a name outside the table
+ * answers false. (A const_get with such a name takes the arms of
+ * desugar_dynamic_const_get_arms, which read a path as well.) */
 /* Append CN to the table's names unless it is there already. */
 static void cg_add_name(const char *cn, char ***names, int *nn, int *cap) {
   for (int q = 0; q < *nn; q++) if (sp_streq((*names)[q], cn)) return;
@@ -46835,9 +46850,10 @@ int desugar_dynamic_const_get(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    int is_get = nm && sp_streq(nm, "const_get");
-    int is_def = nm && sp_streq(nm, "const_defined?");
-    if (!is_get && !is_def) continue;
+    /* (a const_get takes the arms of desugar_dynamic_const_get_arms, which
+       read a path, "Inner::MAX" or "Outer::LIMIT", as the literal rule does:
+       a table holds the module's own names alone) */
+    if (!nm || !sp_streq(nm, "const_defined?")) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (an < 1 || !av) continue;
@@ -46889,19 +46905,6 @@ int desugar_dynamic_const_get(Compiler *c) {
       char **names = NULL; int nn = 0, cap = 0;
       if (g >= 0) cg_collect_qual(nt, parent, &q, g, n0, &names, &nn, &cap);
       else cg_collect(nt, mn, n0, &names, &nn, &cap);
-      /* a class or module reads Object's constants last: the builtin top-level names the program
-         writes (String, Comparable) are in the table, as the arms of a const_get on Object have them */
-      if (is_get && !cg_blank_slate(nt, n0, first, 0)) {
-        int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
-        int nb = 0; while (builtin_class_at(nb)) nb++;
-        for (int w = 0; w < nw + nb; w++) {
-          const BuiltinClass *br = w >= nw ? builtin_class_at(w - nw) : NULL;
-          const char *wn = w < nw ? comp_wellknown_const_at(w) : br ? br->name : NULL;
-          if (!wn || (w >= nw && !is_builtin_toplevel_const(wn)) || sp_streq(wn, "ObjectSpace") ||
-              !cg_builtin_name_written(c, n0, wn)) continue;
-          cg_add_name(wn, &names, &nn, &cap);
-        }
-      }
       /* a module builder's block does not open the module's constant scope,
          so a constant written under it by path (`V::Entry = 1`) would be read
          there as the surrounding scope's: such a module keeps its call as
@@ -46915,8 +46918,6 @@ int desugar_dynamic_const_get(Compiler *c) {
       int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
       int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 2));
       memcpy(out, bs, sizeof(int) * (size_t)bn);
-      int d1 = cg_def(nt, id, "__const_get__", "[]", names, nn, key, NULL, 1);
-      /* (key: the module's qualified Ruby name when the receiver resolved) */
       /* no Object fallback when the program defines a const_defined? (it
          may answer the generated Object call) or the class descends from
          BasicObject (its lookup never reaches Object) */
@@ -46925,7 +46926,6 @@ int desugar_dynamic_const_get(Compiler *c) {
         for (int m = q.head[g]; m >= 0 && !plain; m = q.next[m]) plain = cg_blank_slate(nt, n0, m, 0);
       int d2 = cg_def(nt, id, "__const_defined__", "key?", names, nn, NULL, g >= 0 ? key : NULL, plain);
       int no = bn;
-      if (d1 >= 0) out[no++] = d1;
       if (d2 >= 0) out[no++] = d2;
       nt_node_set_arr(nt, body, "body", out, no);
       free(out);
@@ -46934,10 +46934,9 @@ int desugar_dynamic_const_get(Compiler *c) {
       done = sp_xrealloc(done, sizeof(char *) * (size_t)(ndone + 1));
       done[ndone++] = sp_xstrdup(key);
     }
-    nt_node_set_str(nt, id, "name", is_get ? "__const_get__" : "__const_defined__");
-    /* a second argument (inherit) has no meaning for const_get's table;
-       const_defined? reads it for the Object fallback */
-    if (an > (is_get ? 1 : 2)) nt_node_set_arr(nt, args, "arguments", av, is_get ? 1 : 2);
+    nt_node_set_str(nt, id, "name", "__const_defined__");
+    /* (const_defined? reads a second argument, inherit, for the Object fallback) */
+    if (an > 2) nt_node_set_arr(nt, args, "arguments", av, 2);
     changed = 1;
   }
   for (int k = 0; k < ndone; k++) free(done[k]);

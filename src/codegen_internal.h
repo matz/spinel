@@ -4316,6 +4316,7 @@ int ctor_block_fresh(Compiler *c, int id);
 int np_check_ahead_ok(Compiler *c, int id, int fe);
 int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
 void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);
+void emit_fiber_ctor_spread(Compiler *c, int argc, const int *argv, int ta, int thread, Buf *b);
 void emit_fiber_pass_spread(Compiler *c, int argc, const int *argv, int ta, Buf *b);
 void emit_sysexit_alloc(Compiler *c, int ci, const char **dim, Buf *b);
 int exc_attrs_family_name(const char *cn);

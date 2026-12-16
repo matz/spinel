@@ -15317,17 +15317,21 @@ void sp_Fiber_init_opts(sp_Fiber *f, sp_RbVal kw) {
   if (kw.tag != SP_TAG_OBJ) return;
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(kw);
   sp_PolyArray *ks = sp_poly_keys(kw); SP_GC_ROOT(ks);
+  sp_sym blocking = sp_sym_intern("blocking"), storage = sp_sym_intern("storage"), pool = sp_sym_intern("pool");
   char list[256]; int n = 0, cnt = 0; list[0] = 0;
   for (sp_int i = 0; i < ks->len; i++) {
     sp_RbVal k = ks->data[i];
-    if (k.tag != SP_TAG_SYM || ((sp_sym)k.v.i != sp_sym_intern("blocking") && (sp_sym)k.v.i != sp_sym_intern("storage")))
+    if (k.tag != SP_TAG_SYM || ((sp_sym)k.v.i != blocking && (sp_sym)k.v.i != storage && (sp_sym)k.v.i != pool))
       sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(k));
   }
   if (cnt) sp_raise_kw_error("unknown", cnt, list);
+  if (!f) return;  /* validate keywords before reporting a missing block */
   for (sp_int i = 0; i < ks->len; i++) {
+    /* pool: is a stack allocation hint. Spinel owns its fiber stacks. */
+    if ((sp_sym)ks->data[i].v.i == pool) continue;
     sp_bool found;
     sp_RbVal v = sp_poly_hash_get_pair_val(kw, ks->data[i], &found);
-    if ((sp_sym)ks->data[i].v.i == sp_sym_intern("blocking")) f->blocking = sp_poly_truthy(v);
+    if ((sp_sym)ks->data[i].v.i == blocking) f->blocking = sp_poly_truthy(v);
     else sp_Fiber_with_storage(f, v);
   }
 }

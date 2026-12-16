@@ -10465,8 +10465,15 @@ static int fiber_chain_uses_self(Compiler *c, int id, int arg) { (void)arg; retu
 /* The size argument for a generator Enumerator (Enumerator.new(size) { |y| },
    or the threaded __size of a to_enum size-callable): a boxed value/proc, or nil
    when none was given. #size returns it (calling it when it is a Proc). */
-static void emit_enum_size_arg(Compiler *c, int size_node, Buf *b) {
-  if (size_node >= 0) emit_boxed(c, size_node, b);
+static void emit_enum_size_arg(Compiler *c, int id, int size_node, Buf *b) {
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (nt_argv_has_splat(c->nt, argv, argc) || (argc && kwh_only_spreads(c->nt, argv[argc - 1]))) {
+    int ta = ++g_tmp;
+    emit_fiber_ctor_spread(c, argc, argv, ta, 0, b);
+    buf_printf(b, " sp_arity_check(_n%d, 0, 1, NULL); sp_PolyArray_get(_t%d, 0); })", ta, ta);
+  }
+  else if (size_node >= 0) emit_boxed(c, size_node, b);
   else buf_puts(b, "sp_box_nil()");
 }
 
@@ -10728,7 +10735,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     return;
   }
   if (blk < 0) {
-    if (as_gen) { buf_puts(b, "sp_Enumerator_new_gen(NULL, NULL, "); emit_enum_size_arg(c, size_node, b); buf_puts(b, ")"); }
+    if (as_gen) { buf_puts(b, "sp_Enumerator_new_gen(NULL, NULL, "); emit_enum_size_arg(c, id, size_node, b); buf_puts(b, ")"); }
     else buf_puts(b, "sp_Fiber_new(NULL)");
     return;
   }
@@ -11343,7 +11350,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     free(cap_rn);
     if (as_gen) {
       buf_printf(b, "sp_enum_mark_pair(sp_Enumerator_new_gen(%s, _t%d, ", fname, tc);
-      emit_enum_size_arg(c, size_node, b);
+      emit_enum_size_arg(c, id, size_node, b);
       buf_puts(b, "))");
     }
     else {
@@ -11354,7 +11361,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   }
   else if (as_gen) {
     buf_printf(b, "sp_enum_mark_pair(sp_Enumerator_new_gen(%s, NULL, ", fname);
-    emit_enum_size_arg(c, size_node, b);
+    emit_enum_size_arg(c, id, size_node, b);
     buf_puts(b, "))");
   }
   else {

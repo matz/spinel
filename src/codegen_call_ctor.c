@@ -4557,6 +4557,167 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   free(mh.p);
 }
 
+static void emit_creation_site(Compiler *c, int id, Buf *b) {
+  const char *path = c->nt->source_file;
+  buf_puts(b, ", \"");
+  emit_c_escaped(b, path && *path ? path : "source.rb");
+  buf_printf(b, "\", %d)", (int)nt_int(c->nt, id, "node_line", 0));
+}
+
+/* A **spread contributes a final Hash only if it has keys. Keep the
+   count and the thread's keyword flag in sync with the packed values. */
+void emit_fiber_ctor_spread(Compiler *c, int argc, const int *argv, int ta, int thread, Buf *b) {
+  int kw = nt_argv_kwh(c->nt, argv, argc);
+  int dyn = kw >= 0 && kwh_only_spreads(c->nt, kw);
+  emit_fiber_pass_spread(c, argc - dyn, argv, ta, b);
+  if (!dyn) return;
+  int h = hold_operand(c, kw, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  buf_printf(b, "if (sp_poly_length(_t%d)) { sp_PolyArray_push(_t%d, _t%d); _n%d++; ", h, ta, h, ta);
+  if (thread) buf_printf(b, "_t%d->pass_kw = 1; ", thread);
+  buf_puts(b, "} ");
+}
+
+static void emit_thread_constructor(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* The fiber and the argument are both allocations, and each is the
+     other's sibling argument: a root taken inside a statement expression
+     is popped at its closing brace, before the sibling is evaluated, so
+     the argument array of `Thread.new(lo, hi) { |a, b| }` sat unrooted
+     through the fiber's allocation and a collection there freed it --
+     the next Thread.new was handed the same array, and two threads ran
+     with one's arguments. Both go into temps rooted for the whole call. */
+  int tfb = ++g_tmp, targ = ++g_tmp;
+  buf_printf(b, "({ sp_Fiber *_t%d = ", tfb);
+  emit_fiber_new(c, id, b, 0, -1);
+  buf_printf(b, "; SP_GC_ROOT(_t%d);", tfb);
+  /* The block takes the arguments as a first resume hands them over
+     (emit_fiber_pass_call): none is nil, one is itself, more are packed
+     into a poly array, and pass_argc says how many there were, so that
+     |a| takes the first of several and |*r| all of them, and one Array
+     spreads over |a, b| (#2976); Thread.new(args, &x) calls x with them.
+     A splat is spread at run time, and the count is known only then.
+     Keywords are the last value, and pass_kw says so. */
+  int kw = nt_argv_kwh(nt, argv, argc);
+  int dyn = kw >= 0 && kwh_only_spreads(nt, kw);
+  if (kw >= 0 && !dyn) buf_printf(b, " _t%d->pass_kw = 1;", tfb);
+  if (dyn || nt_argv_has_splat(nt, argv, argc)) {
+    int tpa = ++g_tmp;
+    buf_printf(b, " sp_RbVal _t%d = ", targ);
+    emit_fiber_ctor_spread(c, argc, argv, tpa, tfb, b);
+    buf_printf(b, " _t%d->pass_argc = (int)_n%d;"
+                  " _n%d == 0 ? sp_box_nil() : _n%d == 1 ? sp_PolyArray_get(_t%d, 0) : sp_box_poly_array(_t%d); })",
+               tfb, tpa, tpa, tpa, tpa, tpa);
+  }
+  else {
+    buf_printf(b, " _t%d->pass_argc = %d; sp_RbVal _t%d = ", tfb, argc, targ);
+    emit_fiber_pass_value(c, argc, argv, b);
+  }
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Thread_spawn_fiber_at(_t%d, _t%d", targ, tfb, targ);
+  emit_creation_site(c, id, b);
+  buf_puts(b, "; })");
+}
+
+static void emit_missing_constructor_block(Compiler *c, int id, int thread, Buf *b) {
+  if (thread)
+    buf_printf(b, "(sp_raise_cls(\"ThreadError\", (&(\"\\xff\" \"must be called with a block\")[1])), %s)",
+               default_value_from_compiler(c, repr_as_ty(c, id)));
+  else
+    buf_printf(b, "(sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])), %s)",
+               default_value_from_compiler(c, repr_as_ty(c, id)));
+}
+
+/* A single literal option needs no Hash. In every other case the
+   existing Fiber initializer reads the merged keywords, including
+   storage: nil and the distinction between absent and false. */
+static void emit_fiber_constructor(Compiler *c, int id, int argc, const int *argv, int block, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int kw = nt_argv_kwh(nt, argv, argc), n = 0;
+  int pos = argc - (kw >= 0);
+  int spread = kw >= 0 && nt_argv_has_splat(nt, argv, pos);
+  if (pos && !spread) emit_args_run(c, argv, pos);
+  const int *pairs = kw >= 0 ? nt_arr(nt, kw, "elements", &n) : NULL;
+  int key = n == 1 && nt_kind(nt, pairs[0]) == NK_AssocNode ? nt_ref(nt, pairs[0], "key") : -1;
+  const char *name = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+  int blocking = name && sp_streq(name, "blocking");
+  int storage = name && sp_streq(name, "storage");
+  int opt = 0;
+  if (kw >= 0) {
+    buf_puts(b, "({ ");
+    int count = 0;
+    if (spread) {
+      count = ++g_tmp;
+      int ta = ++g_tmp;
+      buf_printf(b, "sp_int _t%d = ", count);
+      emit_fiber_pass_spread(c, pos, argv, ta, b);
+      buf_printf(b, " _n%d; }); ", ta);
+    }
+    int arg = blocking || storage ? nt_ref(nt, pairs[0], "value") : kw;
+    opt = hold_operand(c, arg, TY_POLY, 1, ++g_tmp, 1, " ", b);
+    /* Without keywords CRuby ignores positionals here. An empty
+       **spread is also a call without keywords. */
+    if (pos) {
+      if (!blocking && !storage) buf_printf(b, "if (sp_poly_length(_t%d)) ", opt);
+      if (count) buf_printf(b, "sp_arity_check(_t%d, 0, 0, NULL); ", count);
+      else buf_printf(b, "sp_raise_arity(%d, 0, 0, 0); ", pos);
+    }
+  }
+  if (!block) {
+    if (opt && !blocking && !storage)
+      buf_printf(b, "sp_Fiber_init_opts(NULL, _t%d); ", opt);
+    emit_missing_constructor_block(c, id, 0, b);
+    if (opt) buf_puts(b, "; })");
+    return;
+  }
+  int tf = 0;
+  if (opt) { tf = ++g_tmp; buf_printf(b, "sp_Fiber *_t%d = ", tf); }
+  buf_puts(b, "sp_Fiber_at(");
+  emit_fiber_new(c, id, b, 0, -1);
+  emit_creation_site(c, id, b);
+  if (!opt) return;
+  buf_printf(b, "; SP_GC_ROOT(_t%d); ", tf);
+  if (blocking) buf_printf(b, "_t%d->blocking = sp_poly_truthy(_t%d); ", tf, opt);
+  else if (storage) buf_printf(b, "sp_Fiber_with_storage(_t%d, _t%d); ", tf, opt);
+  else buf_printf(b, "sp_Fiber_init_opts(_t%d, _t%d); ", tf, opt);
+  buf_printf(b, "_t%d; })", tf);
+}
+
+static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b) {
+  const char *empty = NULL;
+  if (sp_streq(cn, "Mutex")) empty = "sp_Mutex_new()";
+  else if (sp_streq(cn, "Monitor") && sp_feature_enabled("monitor")) empty = "sp_Monitor_new()";
+  else if (sp_streq(cn, "ConditionVariable")) empty = "sp_CondVar_new()";
+  if (empty) {
+    if (argc) {
+      buf_puts(b, "({ ");
+      emit_no_param_arity(c, argv, argc, 0, b);
+      buf_puts(b, "; ");
+    }
+    buf_puts(b, empty);
+    if (argc) buf_puts(b, "; })");
+    return 1;
+  }
+  if (sp_streq(cn, "Queue")) { emit_queue_new(c, argc, argv, b); return 1; }
+  if (sp_streq(cn, "SizedQueue") && argc == 1) {
+    buf_puts(b, "sp_SizedQueue_new("); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  int thread = is_thread_const_name(cn), fiber = sp_streq(cn, "Fiber");
+  if (!thread && !fiber && !sp_streq(cn, "Enumerator")) return 0;
+  int block = nt_ref(c->nt, id, "block") >= 0;
+  if (fiber) emit_fiber_constructor(c, id, argc, argv, block, b);
+  else if (!block) {
+    if (argc) emit_args_run(c, argv, argc);
+    emit_missing_constructor_block(c, id, thread, b);
+  }
+  else if (thread) emit_thread_constructor(c, id, argc, argv, b);
+  else if (argc > 1 && !nt_argv_has_splat(c->nt, argv, argc) && !kwh_only_spreads(c->nt, argv[argc - 1])) {
+    emit_args_run(c, argv, argc);
+    buf_printf(b, "(sp_raise_arity(%d, 0, 1, 0), %s)", argc, default_value_from_compiler(c, repr_as_ty(c, id)));
+  }
+  else emit_fiber_new(c, id, b, 1, argc ? argv[0] : -1);
+  return 1;
+}
+
 /* Is call id's `&` argument a value typed nil (`&(log(x); nil)`)? It
    passes no block: Array.new builds as with none, and a count is checked
    as the bare call's (arity_call_block); the operand still runs, after the
@@ -5599,129 +5760,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_puts(b, "sp_box_obj(sp_Object_new(), SP_BUILTIN_BASIC_OBJECT)");
       { *out = 1; return 1; }
     }
-    if (cn && sp_streq(cn, "Mutex")) { buf_puts(b, "sp_Mutex_new()"); { *out = 1; return 1; } }
-    /* Monitor is a Mutex with reentrancy on: `m.synchronize { m.synchronize
-       { } }` is what it is for, and a plain Mutex raises ThreadError there.
-       Gated like the docs say -- CRuby only defines Monitor after
-       `require "monitor"`. */
-    if (cn && sp_streq(cn, "Monitor") && sp_feature_enabled("monitor")) {
-      buf_puts(b, "sp_Monitor_new()"); { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "ConditionVariable")) {
-      buf_puts(b, "sp_CondVar_new()"); { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Enumerator") && nt_ref(nt, id, "block") >= 0) {
-      /* Enumerator.new(size) { |y| ... }: a fiber-backed generator where
-         `y << v` lowers to a Fiber.yield. The optional leading arg is the
-         #size (a value or a callable), stored on the enumerator. */
-      emit_fiber_new(c, id, b, 1, argc >= 1 ? argv[0] : -1);
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Thread") && nt_ref(nt, id, "block") < 0) {
-      /* Thread.new without a block is a ThreadError, not a NameError (#2978) */
-      buf_printf(b, "(sp_raise_cls(\"ThreadError\", (&(\"\\xff\" \"must be called with a block\")[1])), %s)",
-                 default_value_from_compiler(c, repr_as_ty(c, id)));
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Fiber") && nt_ref(nt, id, "block") < 0) {
-      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])), %s)",
-                 default_value_from_compiler(c, repr_as_ty(c, id)));
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Thread") && nt_ref(nt, id, "block") >= 0) {
-      /* Thread.new(arg): an eager green thread wrapping a fiber built exactly
-         like a Fiber.new block (the block result lands in fiber->yielded_value,
-         read back by #value). Thread.new's arguments become the block's
-         params on entry; they are handed to the scheduler as the thread arg. */
-      /* __FILE__/__LINE__ resolve through the emitted #line directives to
-         the Ruby creation site, which #inspect carries (#3126) */
-      /* The fiber and the argument are both allocations, and each is the
-         other's sibling argument: a root taken inside a statement expression
-         is popped at its closing brace, before the sibling is evaluated, so
-         the argument array of `Thread.new(lo, hi) { |a, b| }` sat unrooted
-         through the fiber's allocation and a collection there freed it --
-         the next Thread.new was handed the same array, and two threads ran
-         with one's arguments. Both go into temps rooted for the whole call. */
-      int tfb = ++g_tmp, targ = ++g_tmp;
-      buf_printf(b, "({ sp_Fiber *_t%d = ", tfb);
-      emit_fiber_new(c, id, b, 0, -1);
-      buf_printf(b, "; SP_GC_ROOT(_t%d);", tfb);
-      /* The block takes the arguments as a first resume hands them over
-         (emit_fiber_pass_call): none is nil, one is itself, more are packed
-         into a poly array, and pass_argc says how many there were, so that
-         |a| takes the first of several and |*r| all of them, and one Array
-         spreads over |a, b| (#2976); Thread.new(args, &x) calls x with them.
-         A splat is spread at run time, and the count is known only then.
-         Keywords are the last value, and pass_kw says so. */
-      if (nt_argv_kwh(nt, argv, argc) >= 0) buf_printf(b, " _t%d->pass_kw = 1;", tfb);
-      if (nt_argv_has_splat(nt, argv, argc)) {
-        int tpa = ++g_tmp;
-        buf_printf(b, " sp_RbVal _t%d = ", targ);
-        emit_fiber_pass_spread(c, argc, argv, tpa, b);
-        buf_printf(b, " _t%d->pass_argc = (int)_n%d;"
-                      " _n%d == 0 ? sp_box_nil() : _n%d == 1 ? sp_PolyArray_get(_t%d, 0) : sp_box_poly_array(_t%d); })",
-                   tfb, tpa, tpa, tpa, tpa, tpa);
-      }
-      else {
-        buf_printf(b, " _t%d->pass_argc = %d; sp_RbVal _t%d = ", tfb, argc, targ);
-        emit_fiber_pass_value(c, argc, argv, b);
-      }
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Thread_spawn_fiber_at(_t%d, _t%d", targ, tfb, targ);
-      /* the Ruby creation site, straight from the node -- the C __FILE__
-         macro would name the generated C under --no-line-map (#3126) */
-      {
-        const char *bpath = c->nt->source_file;
-        int bln = (int)nt_int(nt, id, "node_line", 0);
-        buf_puts(b, ", \"");
-        emit_c_escaped(b, bpath && *bpath ? bpath : "source.rb");
-        buf_printf(b, "\", %d); })", bln);
-      }
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Fiber") && nt_ref(nt, id, "block") >= 0) {
-      /* the Ruby creation site, which #inspect carries (as Thread's does) */
-      const char *fpath = c->nt->source_file;
-      /* Fiber.new(blocking: x): evaluated first, as CRuby does, and kept
-         rooted while the fiber is allocated */
-      int fbl = -1;
-      if (nt_argv_kwh(nt, argv, argc) >= 0) {
-        int kwn = 0; const int *kwels = nt_arr(nt, argv[argc - 1], "elements", &kwn);
-        int e = kwh_elem_named(c, kwn, kwels, "blocking");
-        if (e >= 0) fbl = nt_ref(nt, kwels[e], "value");
-      }
-      int tbl = 0, tfb = 0;
-      if (fbl >= 0) {
-        tbl = ++g_tmp; tfb = ++g_tmp;
-        buf_puts(b, "({ "); tbl = hold_operand(c, fbl, TY_POLY, 1, tbl, 1, " ", b);
-        buf_printf(b, "sp_Fiber *_t%d = ", tfb);
-      }
-      /* Fiber.new(storage: x): the store it starts with */
-      int fst = -1;
-      if (nt_argv_kwh(nt, argv, argc) >= 0) {
-        int kwn = 0; const int *kwels = nt_arr(nt, argv[argc - 1], "elements", &kwn);
-        int e = kwh_elem_named(c, kwn, kwels, "storage");
-        if (e >= 0) fst = nt_ref(nt, kwels[e], "value");
-      }
-      /* storage: is evaluated first, as CRuby does, and stays rooted
-         while the fiber is allocated */
-      int tst = 0;
-      if (fst >= 0) {
-        tst = ++g_tmp;
-        buf_puts(b, "({ "); tst = hold_operand(c, fst, TY_POLY, 1, tst, 1, " ", b);
-        buf_puts(b, "sp_Fiber_with_storage(");
-      }
-      buf_puts(b, "sp_Fiber_at(");
-      emit_fiber_new(c, id, b, 0, -1);
-      buf_puts(b, ", \"");
-      emit_c_escaped(b, fpath && *fpath ? fpath : "source.rb");
-      buf_printf(b, "\", %d)", (int)nt_int(nt, id, "node_line", 0));
-      if (tst) buf_printf(b, ", _t%d); })", tst);
-      if (tfb) buf_printf(b, "; _t%d->blocking = sp_poly_truthy(_t%d); _t%d; })", tfb, tbl, tfb);
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Queue")) { emit_queue_new(c, argc, argv, b); { *out = 1; return 1; } }
-    if (cn && sp_streq(cn, "SizedQueue") && argc == 1) {
-      buf_puts(b, "sp_SizedQueue_new("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); { *out = 1; return 1; }
+    if (cn && emit_thread_family_new(c, id, cn, argc, argv, b)) {
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "Random")) {
       if (argc >= 1) {

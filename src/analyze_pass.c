@@ -27279,16 +27279,24 @@ static int proc_params_poly(const NodeTable *nt, Scope *bs, int pn, const char *
   return changed;
 }
 
+/* A runtime-width tuple supplies a boxed value to each leading
+   parameter, including nil past the end. A lone parameter takes the
+   tuple itself. The iterator shape pass has lowered rest and defaults. */
+static int infer_boxed_tuple_params(Compiler *c, int block) {
+  Scope *s = comp_scope_of(c, block);
+  int changed = 0;
+  const char *name;
+  for (int j = 0; (name = block_param_name(c, block, j)); j++)
+    changed |= bp_widen(s, name, TY_POLY);
+  return changed;
+}
+
 static int infer_zip_block_params(Compiler *c, int id, int block, const char *p0, TyKind rt) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   int zn; const int *zv = nt_call_args(nt, id, &zn);
-  if (zn != 1 || (zv && nt_kind(nt, zv[0]) == NK_SplatNode)) {
-    Scope *zs = comp_scope_of(c, block);
-    for (int j = 0; block_param_name(c, block, j); j++)
-      if (bp_widen(zs, block_param_name(c, block, j), TY_POLY)) changed = 1;
-    return changed;
-  }
+  if (zn != 1 || (zv && nt_kind(nt, zv[0]) == NK_SplatNode))
+    return infer_boxed_tuple_params(c, block);
   Scope *zs = comp_scope_of(c, block);
   const char *zp1s = block_param_name(c, block, 1);
   /* a SOLO param receives the boxed TUPLE ([e1, e2]); two params
@@ -27502,17 +27510,14 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
     return changed | 2;
   }
 
-  /* array.product(other) { |pair| } binds the boxed pair array; `|x, y|`
-     takes it apart, x an element of the receiver and y one of other, as
-     zip's block does (and its emitter reads them from the arrays) */
+  /* A product with one known Array operand can use zip's typed
+     pair. All other shapes yield one boxed tuple of variable width. */
   if (sp_streq(name, "product") && ty_is_array(rt) && p0) {
     int pn; const int *pv = nt_call_args(nt, id, &pn);
     if (product_block_binds_elems(c, block) && pn == 1 && nt_kind(nt, pv[0]) != NK_SplatNode &&
         ty_is_array(infer_type(c, pv[0])))
       return infer_zip_block_params(c, id, block, p0, rt) | 2;
-    Scope *aps = comp_scope_of(c, block);
-    if (bp_widen(aps, p0, TY_POLY)) changed = 1;
-    return changed | 2;
+    return infer_boxed_tuple_params(c, block) | 2;
   }
   /* array.fetch(i) { |i| } binds the (int) index */
   if (sp_streq(name, "fetch") && ty_is_array(rt) && p0) {

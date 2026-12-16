@@ -7525,6 +7525,19 @@ sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   return v;
 }
 
+/* Comparable#between? on a boxed value and bounds: v <=> lo, then v <=> hi, each raising Comparable's
+   ArgumentError where the pair has no order (a nil bound included, which between? does not take as open) */
+sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(lo); SP_GC_ROOT_RBVAL(hi);
+  sp_bool ok;
+  sp_int c = sp_poly_cmp(v, lo, &ok);
+  if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(v), sp_poly_cmp_err_repr(lo)));
+  if (c < 0) return 0;
+  c = sp_poly_cmp(v, hi, &ok);
+  if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(v), sp_poly_cmp_err_repr(hi)));
+  return c <= 0;
+}
+
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;

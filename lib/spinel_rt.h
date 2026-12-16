@@ -7459,6 +7459,7 @@ static const char *sp_poly_cmp_err_repr(sp_RbVal v) {
   return sp_poly_cmp_err_immediate_p(v) ? sp_poly_inspect(v) : sp_poly_class_name(v);
 }
 sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
+sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 /* clamp(lo, hi) where a nil bound is an open (unbounded) side: a nil lo skips
    the lower comparison, a nil hi the upper. Returns the chosen boxed operand so
    its Integer/Float class is preserved. Both bounds present falls back to the

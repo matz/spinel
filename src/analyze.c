@@ -1763,9 +1763,11 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     if (i < 0 || !cr_live_body_escapes(c, class_def_body(c->nt, id))) continue;
     for (int k = lv->seg_first[i]; k >= 0; k = lv->seg_next[k]) { lv->held_c[k] = lv->held_i[k] = lv->held_v[k] = 0; lv->pend_c[k] = -2; }
   }
-  /* (the classes a hook's module is mixed into: included, prepended, or extended by) */
+  /* (the classes a hook's module is mixed into: included, prepended, or extended by; and the
+     module itself, whose singleton holds what the hook's base.class_eval defines) */
   for (int h = 0; h < nhook; h++) {
     int m = hook_mods[h];
+    if (lv->pend_c[m] != -2) { lv->held_c[m] = lv->held_i[m] = lv->held_v[m] = 0; lv->pend_c[m] = -2; }
     for (int k = 0; k < c->nclasses; k++) {
       if (lv->pend_c[k] == -2) continue;
       int hit = k != m && comp_mixes_in(c, k, m, 1);

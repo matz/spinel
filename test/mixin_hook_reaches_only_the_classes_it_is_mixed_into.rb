@@ -19,6 +19,22 @@ module ByPrepend
   def greet = "prepended #{super}"
 end
 
+# (a class method the hook's base.class_eval defines, asked through self.class)
+module Escaping
+  def self.included(base)
+    base.class_eval do
+      @escape = true
+      def self.escape = @escape
+      def self.escape? = !!escape
+    end
+  end
+  def render = self.class.escape? ? "escaped" : "raw"
+end
+
+class Renderer
+  include Escaping
+end
+
 module Stubbed
   def self.included(base) = raise(NotImplementedError, "never runs")
 end
@@ -49,3 +65,4 @@ end
 
 REG.each { |o| puts o.greet }
 puts Fwd.find.new.greet
+puts Renderer.new.render

@@ -7283,6 +7283,18 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
   /* CRuby names the offending value by its class, EXCEPT nil/true/false, which
      it spells as themselves -- and the two messages disagree about Symbol:
      "no implicit conversion" says Symbol, "can't be coerced" says :sym. */
+  /* String#+ converts an object of the program by its #to_str, as the typed receiver's does */
+  if (sp_rbval_is_string(recv) && op[0] == '+' && !op[1] && arg.tag == SP_TAG_OBJ && arg.cls_id >= 0 && arg.v.p &&
+      sp_obj_to_str_fn) {
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(arg);
+    int found = 0;
+    sp_RbVal r = sp_obj_to_str_fn((int)arg.cls_id, arg.v.p, &found);
+    if (found) {
+      SP_GC_ROOT_RBVAL(r);
+      const char *bytes = sp_obj_to_str_answer(r, sp_poly_class_name(arg));
+      return sp_box_str_new(sp_str_concat(sp_rbval_string_bytes(recv), bytes));
+    }
+  }
   if (sp_rbval_is_string(recv) || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into %s",
                                          sp_convert_src_name(arg), rc));

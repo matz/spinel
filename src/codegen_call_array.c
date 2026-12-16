@@ -1562,32 +1562,51 @@ int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
-static int untyped_empty_array(Compiler *c, int recv);
-
 /* Reserve consecutive temporaries before rendering any operand. Each box
    stays rooted while later operands run and product converts them. */
 static int emit_product_tuples(Compiler *c, const BopCtx *x, const int *argv, int argc, int blk, Buf *b) {
-  int tr = ++g_tmp, tp = ++g_tmp, first = g_tmp + 1;
-  g_tmp += argc;
+  int tr = ++g_tmp, tp = ++g_tmp;
   buf_puts(b, "({ ");
   tr = hold_operand(c, x->recv, TY_POLY, 1, tr, 1, " ", b);
+  /* A later argument's setup runs after the earlier operands have
+     been captured, including the entries of an expanded splat. */
+  Buf *saved = g_pre;
+  g_pre = b;
+  int spread = nt_argv_has_splat(c->nt, argv, argc);
+  int first = g_tmp + 1;
+  g_tmp += argc;
+  if (spread)
+    buf_printf(b, "sp_PolyArray *_tp%d = sp_PolyArray_new(); SP_GC_ROOT(_tp%d); ", tp, tp);
   for (int i = 0; i < argc; i++) {
-    buf_printf(b, "sp_RbVal _t%d = ", first + i); emit_boxed(c, argv[i], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", first + i);
+    int t = first + i;
+    if (nt_kind(c->nt, argv[i]) == NK_SplatNode) {
+      Buf values = expr_buf(c, argv[i]);
+      buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray_append_all(_tp%d, _t%d); ",
+                 t, values.p, t, tp, t);
+      free(values.p);
+    } else {
+      Buf arg = {0}; emit_boxed(c, argv[i], &arg);
+      buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", t, arg.p, t);
+      free(arg.p);
+      if (spread) buf_printf(b, "sp_PolyArray_push(_tp%d, _t%d); ", tp, t);
+    }
   }
-  buf_printf(b, "sp_RbVal _tp%d[%d] = { _t%d", tp, argc + 1, tr);
-  for (int i = 0; i < argc; i++) buf_printf(b, ", _t%d", first + i);
-  buf_puts(b, " }; ");
+  g_pre = saved;
+  if (spread) buf_printf(b, "sp_PolyArray *_t%d = sp_poly_product_n(_t%d, _tp%d);", tp, tr, tp);
+  else {
+    buf_printf(b, "sp_RbVal _tp%d[%d] = { _t%d", tp, argc + 1, tr);
+    for (int i = 0; i < argc; i++) buf_printf(b, ", _t%d", first + i);
+    buf_printf(b, " }; sp_PolyArray *_t%d = sp_poly_product(_tp%d, %d);", tp, tp, argc + 1);
+  }
   if (blk < 0) {
-    buf_printf(b, "sp_poly_product(_tp%d, %d); })", tp, argc + 1);
+    buf_printf(b, " _t%d; })", tp);
     return 1;
   }
 
   /* Build the tuples before yielding: block mutations must not change
      the remaining tuples. The call itself answers the original receiver. */
   int ti = ++g_tmp;
-  buf_printf(b, "sp_PolyArray *_t%d = sp_poly_product(_tp%d, %d); SP_GC_ROOT(_t%d);",
-             tp, tp, argc + 1, tp);
+  buf_printf(b, " SP_GC_ROOT(_t%d);", tp);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {",
              ti, ti, tp, ti);
   char tuple[64]; snprintf(tuple, sizeof tuple, "sp_PolyArray_get(_t%d, _t%d)", tp, ti);
@@ -1611,16 +1630,7 @@ int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b) {
   int id = x->id, recv = x->recv, argc;
   const int *argv = call_args(nt, id, &argc);
   int blk = nt_ref(nt, id, "block");
-  /* A remaining splat spreads across the argument list. Only a known
-     empty list has a fixed arity here (#4298). */
-  for (int i = 0; i < argc; i++) {
-    if (nt_kind(nt, argv[i]) != NK_SplatNode) continue;
-    if (argc != 1 || !untyped_empty_array(c, nt_ref(nt, argv[i], "expression"))) {
-      unsupported_feature(c, id, "Array#product with a splatted argument list");
-      return 1;
-    }
-    argc = 0;
-  }
+  if (nt_argv_has_splat(nt, argv, argc)) return emit_product_tuples(c, x, argv, argc, blk, b);
   /* The typed pair loop can bind its two elements directly. */
   if (argc == 1 && x->rt != TY_POLY_ARRAY) return 0;
   if (blk >= 0 || argc >= 2) return emit_product_tuples(c, x, argv, argc, blk, b);

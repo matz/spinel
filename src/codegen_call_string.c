@@ -1784,7 +1784,8 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   buf_printf(b, " ({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d; ",
              ta, tr);
-  int bind, v;
+  int bind;
+  ViewMark v;
   /* the second argument runs before either form reads the first */
   int b2 = -1;
   if (two) {

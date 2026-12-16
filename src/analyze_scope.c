@@ -12533,6 +12533,12 @@ void register_extends(Compiler *c) {
       int is_body = mx[j].body > 0;
       int body = mx[j].fbody;
       int own_bi = mx[j].own_bi;
+      /* Comparable, a builtin module with no class of its own, put on the
+         singleton chain unconditionally: the class (and each subclass) is
+         then a Comparable itself, `K.is_a?(Comparable)` */
+      if (mod_id < 0 && !is_body && !mx[j].conditional && mx[j].ref >= 0 &&
+          nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref)) && is_comparable_module_name(key_name(c, mx[j].ref)))
+        c->classes[ci].cmp_extended = 1;
       int list = is_body ? mx[j].list : body;
       int set_list = list;
       if (!is_body && !list_has_stmt(c->nt, set_list, s)) {
@@ -14477,6 +14483,8 @@ void inherit_members(Compiler *c) {
       /* a reader the parent's own later def (or alias) replaces is not the
          parent's method any more: the def answers the child too */
       if (!ci->is_struct && elab_inst_attr_replaced(c, p, pc->readers[k])) continue;
+      /* nor one a call may meet before it is made: its method, an entry's version, answers the child */
+      if (!ci->is_struct && elab_inst_attr_late(c, p, pc->readers[k])) continue;
       /* nor is one a module the parent prepends defines: the module's
          method stands in front of it for the child too */
       if (!ci->is_struct && prepend_defines(c, p, pc->readers[k])) continue;
@@ -14486,7 +14494,7 @@ void inherit_members(Compiler *c) {
     for (int k = 0; k < pc->nwriters; k++) {
       char wn[300];
       snprintf(wn, sizeof wn, "%s=", pc->writers[k]);
-      if (!ci->is_struct && (elab_inst_attr_replaced(c, p, wn) || prepend_defines(c, p, wn))) continue;
+      if (!ci->is_struct && (elab_inst_attr_replaced(c, p, wn) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
       if (!class_defines_member(c, i, wn)) comp_add_writer(ci, pc->writers[k]);
     }
     }

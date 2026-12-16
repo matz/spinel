@@ -580,7 +580,7 @@ static const char *nil_sum_ck_text(Compiler *c, int recv, TyKind rt, int float_s
 static void emit_values_at_boxed(const char *an, const char *pe, const char *vg, int to, int tr, const char *val, Buf *b) {
   int k = ++g_tmp;
   buf_printf(b, "{ sp_RbVal _v%d = %s; SP_GC_ROOT_RBVAL(_v%d); sp_RbVal _e%d = sp_poly_frange_ix(_v%d); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
-                " sp_Range _r%d = *(sp_Range *)_e%d.v.p; sp_int _n%d = sp_%sArray_length(_t%d);"
+                " sp_Range _r%d = sp_range_ix(*(sp_Range *)_e%d.v.p); sp_int _n%d = sp_%sArray_length(_t%d);"
                 " sp_int _f%d = _r%d.first == INTPTR_MIN ? 0 : (_r%d.first < 0 ? _r%d.first + _n%d : _r%d.first);",
              k, val, k, k, k, k, k, k, k, k, an, tr, k, k, k, k, k, k);
   buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));"
@@ -6410,7 +6410,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_Enumerator_to_a(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "", ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
     view_unwind(v);
     return 1;
@@ -6437,7 +6437,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
     view_unwind(v);
     return 1;
@@ -6667,7 +6667,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"zip\"); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
     view_unwind(v);
     return 1;
@@ -10299,7 +10299,7 @@ static int str_arms_poly_pattern(Compiler *c, int id, Buf *b, const NodeTable *n
      operands have run, before testing the pattern. */
   if (!recv_never_nil(c, recv)) { nil_recv_check(name, ts, &eb); buf_puts(&eb, " "); }
   buf_printf(&eb, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX) ? (", tp, tp);
-  int v = bind_boxed_index_arm(c, argv[0], tp, TY_REGEX);
+  ViewMark v = bind_boxed_index_arm(c, argv[0], tp, TY_REGEX);
   int ok = str_arms_text(c, id, &eb, nt, name, recv, argc, argv, rs);
   view_unwind(v);
   /* a String takes the String arms: s[str] read it as an Integer index */
@@ -15751,7 +15751,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     /* find_all on the pair array is Enumerable select (a hash receiver only
        lands here through the redispatch, so the hash-returning Hash#select
        emitter is out of the picture) */
@@ -15829,7 +15829,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                  ta, tr, rb.p ? rb.p : "", tr, ta);
       free(rb.p);
-      int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
+      ViewMark v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
       emit_call(c, id, b);
       view_unwind(v);
       return 1;
@@ -16987,7 +16987,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   /* a bang CRuby tests for frozen before it reads its arguments */
   if (nt_ref(nt, id, "arguments") >= 0 && str_bang_frozen_first(bang))
     snprintf(tob_rd + strlen(tob_rd), sizeof tob_rd - strlen(tob_rd), " sp_poly_str_modify_chk(_t%d);", tvb);
-  int v = view_bind_typed_temp(c, recv, tob, TY_STRING);
+  ViewMark v = view_bind_typed_temp(c, recv, tob, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
@@ -21424,6 +21424,21 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
        served by the per-class dispatch, whose String arm comes back here. */
     TyKind pty = repr_of(c, argv[0]).as_ty;
     NodeKind pnk = nt_kind(nt, argv[0]);
+    /* a String pattern with a Hash replacement: the match is looked up in
+       the Hash, on the receiver's bytes (a receiver that is no String
+       raises NoMethodError in sp_poly_recv_s) */
+    if (pty == TY_STRING && repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
+      int boxed = repr_of(c, id).as_ty == TY_POLY;
+      if (boxed) buf_puts(b, "sp_box_str_new(");
+      buf_puts(b, "sp_poly_pat_gsub_v(");
+      emit_boxed(c, argv[0], b);
+      buf_puts(b, ", sp_poly_recv_s(");
+      emit_expr(c, recv, b);
+      buf_printf(b, ", \"%s\"), ", name); emit_boxed(c, argv[1], b);
+      buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
+      if (boxed) buf_puts(b, ")");
+      return 1;
+    }
     if ((pnk == NK_InterpolatedRegularExpressionNode) || pty == TY_REGEX ||
         (pty == TY_POLY && (!repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING) ||
                             repr_of(c, argv[1]).kind != RK_BOXED))) {
@@ -21508,7 +21523,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
           buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_poly_as_pattern(%s);\n", trx, rbx.p ? rbx.p : "sp_box_nil()");
         free(rbx.p);
         Buf rx; memset(&rx, 0, sizeof rx);
-        int v = view_bind_typed_temp(c, recv, trx, TY_REGEX);
+        ViewMark v = view_bind_typed_temp(c, recv, trx, TY_REGEX);
         int ok = emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx);
         view_unwind(v);
         Buf gen; memset(&gen, 0, sizeof gen);
@@ -21535,7 +21550,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
                  trx, tbx, tbx, tbx);
       free(rbx.p);
       Buf rx; memset(&rx, 0, sizeof rx);
-      int v = view_bind_typed_temp(c, recv, trx, TY_REGEX);
+      ViewMark v = view_bind_typed_temp(c, recv, trx, TY_REGEX);
       /* (a boxed call, where a module of the program defines the name too:
          the Regexp's value boxed) */
       if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx))
@@ -21550,7 +21565,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_MatchData *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA ? (sp_MatchData *)_t%d.v.p : NULL;\n",
                    tmd, tbx, tbx, tbx);
-        int vm = view_bind_typed_temp(c, recv, tmd, TY_MATCHDATA);
+        ViewMark vm = view_bind_typed_temp(c, recv, tmd, TY_MATCHDATA);
         if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_MATCHDATA, name, &mx))
           emit_call(c, id, &mx);
         view_unwind(vm);

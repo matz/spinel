@@ -25872,7 +25872,7 @@ typedef struct EmitUnitState {
      the top level has none of */
   const char *orw_store_guard;
   int move_depth;   /* instance_exec scope moves (comp_scope_move_unwind) */
-  int view_depth;   /* codegen views (view_unwind) */
+  ViewMark views;
   MtabMark mt;      /* --method-table-check's frame and brackets (mtab_unwind) */
   /* the header cache's region and versioned loops (hc_state_restore): a
      refusal inside a cached loop left the region pointing into its frame,
@@ -25892,7 +25892,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->mt = mtab_mark(c);
   hc_state_save(&s->hc);
   s->move_depth = comp_scope_move_depth();
-  s->view_depth = view_mark();
+  s->views = view_mark();
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
   s->sub_bang = g_sub_bang;
@@ -25908,7 +25908,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   mtab_unwind(c, s->mt);
   hc_state_restore(&s->hc);
   comp_scope_move_unwind(s->move_depth);
-  view_unwind(s->view_depth);
+  view_unwind(s->views);
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
   g_sub_bang = s->sub_bang;
@@ -28467,7 +28467,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        are spliced in here at the end, and only when the program calls
        sp_poly_is_a: most programs that extend a module never do. */
     { int any_ext = 0;
-      for (int k = 0; k < c->nclasses && !any_ext; k++) if (cplan_class_extends_any(c, k)) any_ext = 1;
+      for (int k = 0; k < c->nclasses && !any_ext; k++)
+        if (cplan_class_extends_any(c, k) || comp_class_singleton_has_comparable(c, k)) any_ext = 1;
       if (any_ext) {
         Buf eb; memset(&eb, 0, sizeof eb);
         buf_puts(&eb, "  if (obj.tag == SP_TAG_CLASS) switch ("); emit_class_value_key(c, -1, "sp_unbox_class(obj)", &eb); buf_puts(&eb, ") {\n");
@@ -28476,9 +28477,12 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         int *mods = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), nmods = 0;
         for (int m = 0; m < c->nclasses; m++) if (comp_class_is_module(c, &c->classes[m])) mods[nmods++] = m;
         for (int k = 0; k < c->nclasses; k++) {
-          if (!cplan_class_extends_any(c, k)) continue;
+          int scmp = comp_class_singleton_has_comparable(c, k);
+          if (!cplan_class_extends_any(c, k) && !scmp) continue;
           buf_printf(&eb, "  case %d: if (", k);
           int any = 0;
+          /* (Comparable, the builtin's id: no class of its own) */
+          if (scmp) { buf_printf(&eb, "klass.cls_id == %d", builtin_class_id("Comparable")); any = 1; }
           for (int mi = 0, m; mi < nmods && (m = mods[mi], 1); mi++)
             if (cplan_class_singleton_has_module(c, k, m)) {
               buf_printf(&eb, "%s(klass.cls_id == %d", any ? " || " : "", m);
@@ -31411,7 +31415,11 @@ char *codegen_program(const NodeTable *nt) {
     emit_struct_members_ctors(c, smt, 5, &g_pd_protos, &g_pd_defs);
     emit_obj_to_ary_entry_dispatch(c, &g_pd_protos, &g_pd_defs); }
   if (isa_ext) {
-    if (calls_poly_is_a(b.p + isa_ext_at) || calls_poly_is_a(g_procs.p) ||
+    /* (a class-side Comparable's arm: the runtime's is_a?(Comparable) of a
+       class value asks the hook, sp_poly_kind_of_builtin) */
+    int scmp = 0;
+    for (int k = 0; k < c->nclasses && !scmp; k++) scmp = comp_class_singleton_has_comparable(c, k);
+    if (scmp || calls_poly_is_a(b.p + isa_ext_at) || calls_poly_is_a(g_procs.p) ||
         calls_poly_is_a(body->p) || calls_poly_is_a(hooks.p) || calls_poly_is_a(g_pd_defs.p))
       buf_insert_at(&b, isa_ext_at, isa_ext);
     free(isa_ext);

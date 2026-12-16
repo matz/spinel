@@ -2358,11 +2358,16 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   /* A two-param block over a boxed HASH walks [key, value] pairs, so the
      element auto-splats across the params -- binding only the first left the
      second nil, and `h.sum { |k, v| v }` added nil to the accumulator. */
+  /* (and each parameter past the second its element of the Array: `|a, b, w|`
+     took w nil) */
   { const char *p1 = block_param_name(c, block, 1);
     if (p0r && p1 && !block_binds_gathered(c, block)) {
-      const char *p1r = rename_local(p1);
-      buf_printf(b, "sp_RbVal lv_%s = sp_poly_massign_get(lv_%s, 1LL); "
-                    "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p1r, p0r, p0r, p0r);
+      for (int k = 1; k < 64; k++) {
+        const char *pk = block_param_name(c, block, k);
+        if (!pk) break;
+        buf_printf(b, "sp_RbVal lv_%s = sp_poly_massign_get(lv_%s, %dLL); ", rename_local(pk), p0r, k);
+      }
+      buf_printf(b, "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p0r, p0r);
     } }
   {
     Buf inner = {0}, valb = {0};
@@ -5636,7 +5641,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     int handled = emit_minmax_cmp_expr(c, id, b);
     view_unwind(v);
     return handled;
@@ -5650,7 +5655,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                ta, tr, rb.p ? rb.p : "", tr, ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
     int handled = emit_minmax_cmp_expr(c, id, b);
     view_unwind(v);
     return handled;
@@ -5947,7 +5952,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                  ta, tr, rb.p ? rb.p : "", tr, ta);
       free(rb.p);
-      int v = view_bind_typed_temp(c, es_recv, ta, TY_INT_ARRAY);
+      ViewMark v = view_bind_typed_temp(c, es_recv, ta, TY_INT_ARRAY);
       int done = emit_collect_expr(c, id, b);
       view_unwind(v);
       return done;
@@ -7352,9 +7357,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   if (inc)
     buf_printf(g_pre, "int _t%d = FALSE;\n", tres);
   /* (one? counts the hits; the others hold the answer, flipped by the
-     element that decides it) */
+     element that decides it. volatile: the count is read after the
+     StopIteration's longjmp, where a register copy of it is the one
+     setjmp saved, 0) */
   else if (quant)
-    buf_printf(g_pre, "int _t%d = %s;\n", tres, (q_all || q_none) ? "TRUE" : "0");
+    buf_printf(g_pre, "volatile int _t%d = %s;\n", tres, (q_all || q_none) ? "TRUE" : "0");
   else if (take)
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
   else

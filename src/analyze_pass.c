@@ -16904,7 +16904,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     int own = 0;
     for (int i = 0; i < m->nparams && !own; i++) own = L.from[i] == ARG_NODE && L.arg[i] == k;
     if (!own && nt_kind(c->nt, argv[k]) != NK_SplatNode && value_may_be_range(c, argv[k])) {
-      rlv->range_held = 1;
+      rlv->range_held = 1; comp_touch_scope(rlv->owner);
       changed = 1;
     }
   }
@@ -16976,10 +16976,16 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
        more than one type): a parameter the other call sites typed takes it
        boxed, rather than converting what it holds */
     int boxed_unknown = 0;
+    /* (so is a call on such a local, whose answer the local's type gives:
+       `id(a << e)` with `a` the memo of `each_with_object(m)`, `m = []`) */
+    int unk_read = anode;
+    while (at == TY_UNKNOWN && c->an.final_bind_pass && unk_read >= 0 && nt_kind(nt, unk_read) == NK_CallNode &&
+           !nt_safe_nav(nt, unk_read) && infer_type(c, unk_read) == TY_UNKNOWN)
+      unk_read = nt_ref(nt, unk_read, "receiver");
     if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
-        nt_kind(nt, anode) == NK_LocalVariableReadNode) {
-      const char *an_nm = nt_str(nt, anode, "name");
-      Scope *as = comp_scope_of(c, anode);
+        unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
+      const char *an_nm = nt_str(nt, unk_read, "name");
+      Scope *as = comp_scope_of(c, unk_read);
       LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
       /* (not from a method no call reaches: it is not emitted, and its
          locals are untyped only because its parameters were never bound) */
@@ -29347,7 +29353,7 @@ int infer_block_params(Compiler *c) {
     if (rt == TY_POLY_ARRAY && p0 && !c->range_unheld && strbuf_elem_first_iterator(name)) {
       LocalVar *lv = scope_local(comp_scope_of(c, block), p0);
       if (lv && !lv->range_held && array_may_yield_range(c, recv)) {
-        lv->range_held = 1;
+        lv->range_held = 1; comp_touch_scope(lv->owner);
         changed = 1;
       }
     }
@@ -30321,7 +30327,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   (void)ret_empty; (void)ret_next;
   int ch = 0;
   Scope *sc = &c->scopes[s];
-  if (!sc->ret_range && sc->name && scope_value_may_be_range(c, s)) { sc->ret_range = 1; ch = 1; }
+  if (!sc->ret_range && sc->name && scope_value_may_be_range(c, s)) { sc->ret_range = 1; comp_touch_scope(sc->idx); ch = 1; }
   /* Specialized inherited-cls-new copies keep their fixed subclass return
      type (the shared body's bare `new` would otherwise infer the base). */
   if (sc->ret_specialized) return ch;
@@ -30619,8 +30625,9 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     scope_set_ret(sc, r); ch = 1;
     /* Typing the body can reveal a Range after the check at entry. Its
        callers need that fact when the worklist visits them below. */
-    if (r == TY_RANGE && !sc->ret_range && sc->name && scope_value_may_be_range(c, s))
-      sc->ret_range = 1;
+    if (r == TY_RANGE && !sc->ret_range && sc->name && scope_value_may_be_range(c, s)) {
+      sc->ret_range = 1; comp_touch_scope(sc->idx);
+    }
   }
   /* For a method with a &block param, record the value type its block yields
      (unified across all call sites). Blocks passed to it are emitted returning
@@ -30805,6 +30812,130 @@ int isa_guard_class(Compiler *c, int id, int *ret) {
   return kcid;
 }
 
+/* A scope whose return irt_scope derived again to no change, with nothing it
+   read moved since, would be derived to no change again: skip it. What it
+   read is the owners its inferences and lookups noted (an imemo step record,
+   the scope's own slots first), its entries in the pass's return tables, the
+   node table and the modes the derivation reads. Only a run that moved no
+   owner at all and answered no change is kept, so the state it saw is the
+   state it left. SPINEL_SKIP_CHECK=1 derives a skipped scope anyway and
+   aborts if that moves anything; SPINEL_IRT_SKIP=0 skips nothing. */
+typedef struct {
+  unsigned long at, key;
+  TyKind acc;
+  unsigned long narrow, self;
+  char has, empty, valid;
+  int n;
+  int *dep;
+} IrtStamp;
+static IrtStamp *g_irt_st;
+static int g_irt_cap;
+static unsigned long irt_mix(unsigned long h, unsigned long v) { return (h ^ v) * 1099511628211UL; }
+static unsigned long irt_skip_key(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  unsigned long h = 1469598103934665603UL;
+  h = irt_mix(h, (unsigned long)(uintptr_t)nt);
+  h = irt_mix(h, (unsigned long)nt->count); h = irt_mix(h, nt->version); h = irt_mix(h, an_nt_net_edits(nt));
+  h = irt_mix(h, (unsigned long)c->nscopes); h = irt_mix(h, (unsigned long)c->nclasses);
+  h = irt_mix(h, c->scope_edit_gen); h = irt_mix(h, comp_scope_index_gen()); h = irt_mix(h, comp_table_gen);
+  h = irt_mix(h, comp_vis_gen); h = irt_mix(h, comp_instantiated_gen);
+  h = irt_mix(h, (unsigned long)g_infer_optimistic);
+  h = irt_mix(h, (unsigned long)c->an.ret_no_new_poly); h = irt_mix(h, (unsigned long)c->an.infer_ignore_brk);
+  h = irt_mix(h, (unsigned long)c->an.final_bind_pass);
+  /* (the modes ret_seed_holds and the inferences read) */
+  h = irt_mix(h, (unsigned long)g_seed_box_settled); h = irt_mix(h, (unsigned long)g_infer_write_round);
+  h = irt_mix(h, (unsigned long)g_enum_late); h = irt_mix(h, (unsigned long)(an_ie_class_id + 1));
+  h = irt_mix(h, (unsigned long)g_scopes_settled); h = irt_mix(h, (unsigned long)c->range_unheld);
+  return h;
+}
+static unsigned long irt_narrow_sig(const IrtCtx *x, int s) {
+  unsigned long h = 7;
+  if (x->ret_head && x->ret_next && x->has_ret && x->has_ret[s])
+    for (int r = x->ret_head[s]; r >= 0; r = x->ret_next[r])
+      h = irt_mix(irt_mix(h, (unsigned long)r), x->ret_narrow ? (unsigned long)x->ret_narrow[r] : 0);
+  return h;
+}
+/* the scope a run left is the one it found, but for what its readers keep
+   off the node table (the parameter shape, the block presence: answers
+   kept, read again by their own stamps) */
+static void irt_scope_plain(Scope *t, const Scope *s) {
+  memcpy(t, s, sizeof *t);
+  t->ps_nt = NULL; t->ps_edits = 0; t->ps_def = 0; t->ps_pn = 0;
+  t->ps_nkw = 0; t->ps_kws = NULL; t->ps_fwd = 0; t->ps_obr = 0;
+  t->bp_edits = 0; t->bp_bits = 0;
+}
+static int irt_scope_kept(const Scope *was, const Scope *now) {
+  Scope a, b;
+  irt_scope_plain(&a, was); irt_scope_plain(&b, now);
+  return memcmp(&a, &b, sizeof a) == 0;
+}
+/* the scope's own fields, the ones irt_scope reads that no setter counts
+   (its seeds, pins and marks) among them */
+static unsigned long irt_scope_sig(const Scope *s) {
+  Scope a;
+  irt_scope_plain(&a, s);
+  const unsigned char *p = (const unsigned char *)&a;
+  unsigned long h = 1469598103934665603UL;
+  for (size_t i = 0; i < sizeof a; i++) h = (h ^ p[i]) * 1099511628211UL;
+  return h;
+}
+static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
+  static int on = -1, check = 0;
+  if (on < 0) {
+    const char *e = getenv("SPINEL_IRT_SKIP");
+    on = !(e && e[0] == '0');
+    e = getenv("SPINEL_SKIP_CHECK");
+    check = e && e[0] && e[0] != '0';
+  }
+  if (!on) return irt_scope(c, s, x);
+  /* (another compilation's, or edit counts begun again: none stands) */
+  static const Compiler *kc;
+  static unsigned long k_edits;
+  if (kc != c || comp_ty_edits < k_edits) {
+    for (int i = 0; i < g_irt_cap; i++) free(g_irt_st[i].dep);
+    if (g_irt_cap) memset(g_irt_st, 0, sizeof(IrtStamp) * (size_t)g_irt_cap);
+    kc = c;
+  }
+  k_edits = comp_ty_edits;
+  if (s >= g_irt_cap) {
+    int ncap = c->nscopes > s + 1 ? c->nscopes : s + 1;
+    g_irt_st = sp_xrealloc(g_irt_st, sizeof(IrtStamp) * (size_t)ncap);
+    memset(g_irt_st + g_irt_cap, 0, sizeof(IrtStamp) * (size_t)(ncap - g_irt_cap));
+    g_irt_cap = ncap;
+  }
+  IrtStamp *st = &g_irt_st[s];
+  TyKind acc = x->has_ret && x->has_ret[s] && x->ret_acc ? x->ret_acc[s] : TY_UNKNOWN;
+  char has = x->has_ret ? x->has_ret[s] : 0, empty = x->ret_empty ? x->ret_empty[s] : 0;
+  unsigned long narrow = irt_narrow_sig(x, s);
+  int same = st->valid && st->key == key && st->acc == acc && st->has == has && st->empty == empty &&
+             st->narrow == narrow && imemo_owners_stand(st->dep, st->n, st->at) && st->self == irt_scope_sig(&c->scopes[s]);
+  if (same && !check) return 0;
+  /* (the scope as it was: a run that left a field of it changed without an
+     owner's move, a mark of its own, is no quiet one) */
+  Scope snap;
+  memcpy(&snap, &c->scopes[s], sizeof snap);
+  unsigned long at = comp_ty_edits, moves = comp_owner_moves;
+  int rec = imemo_step_open(s);
+  int ch = irt_scope(c, s, x);
+  static int dep[IMEMO_STEP_DEPS];
+  int n = imemo_step_close(rec, dep);
+  int quiet = !ch && comp_owner_moves == moves && rec >= 0 && irt_scope_kept(&snap, &c->scopes[s]);
+  if (same && !quiet) {
+    fprintf(stderr, "spinel: skip check: infer_return_types skipped scope %d (%s), and deriving it again %s\n", s,
+            c->scopes[s].name ? c->scopes[s].name : "?",
+            ch ? "changed it" : comp_owner_moves != moves ? "moved an owner" : "changed a field of the scope");
+    abort();
+  }
+  st->valid = quiet && n >= 0;
+  if (st->valid) {
+    st->at = at; st->key = key; st->acc = acc; st->has = has; st->empty = empty; st->narrow = narrow;
+    st->self = irt_scope_sig(&c->scopes[s]);
+    st->n = n;
+    st->dep = sp_xrealloc(st->dep, sizeof(int) * (size_t)(n + 1));
+    memcpy(st->dep, dep, sizeof(int) * (size_t)n);
+  }
+  return ch;
+}
 int infer_return_types(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -30908,9 +31039,10 @@ int infer_return_types(Compiler *c) {
   /* implicit return: the body's value */
   char *moved = sp_xcalloc((size_t)(ns > 0 ? ns : 1), 1);
   IrtCtx x = { ret_acc, has_ret, ret_empty, ret_head, ret_next, ret_narrow, moved };
+  unsigned long irt_key = irt_skip_key(c);
   for (int s = 1; s < c->nscopes; s++) {
     TyKind before = c->scopes[s].ret;
-    changed |= irt_scope(c, s, &x);
+    changed |= irt_scope_or_skip(c, s, &x, irt_key);
     if (c->scopes[s].ret != before) moved[s] = 1;
   }
   if (ret_acc && has_ret) changed |= irt_settle_callers(c, &x);

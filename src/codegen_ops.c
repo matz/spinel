@@ -764,7 +764,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   size_t at = b->len;
   Buf *pre = g_pre;
   size_t pre_at = pre ? pre->len : 0;
-  int mark = view_mark();
+  ViewMark mark = view_mark();
   int recv = nt_ref(c->nt, id, "receiver"), argc;
   call_args(c->nt, id, &argc);
   int explicit_kernel = op->recv == BOP_KERNEL && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode;

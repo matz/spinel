@@ -1387,7 +1387,9 @@ void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason
 
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node) {
   int held = 0;
-  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
+  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) {
+    lv->range_held = 1; held = 1; comp_touch_scope(lv->owner);
+  }
   /* Integer walks with different endpoint types share TY_RANGE. A new
      endpoint possibility changes the readers even if the slot type stays. */
   if (t == TY_RANGE && !lv->range_float_end && range_may_end_float(c, node)) {
@@ -1455,8 +1457,11 @@ int range_may_end_float(Compiler *c, int node) {
 static int local_slot_range_held(Compiler *c, Scope *s, const char *nm) {
   LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
   if (!lv) return 0;
+  /* (the marks are their scopes' slots: noted for infer_type's memo) */
+  if (imemo_dep_on) imemo_dep_scope(lv->owner);
   if (lv->range_held) return 1;
   LocalVar *src = range_param_source(c, s, lv);
+  if (src && imemo_dep_on) imemo_dep_scope(src->owner);
   return src && src->range_held;
 }
 
@@ -1536,6 +1541,7 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
       return VO_STOP_1;
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) mi = call_target(c, node, ty_object_class(comp_ntype(c, recv)), nm, 0, NULL);
+    if (mi >= 0 && mi < c->nscopes && imemo_dep_on) imemo_dep_scope(mi);   /* (its ret_range) */
     return (mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range) ? VO_STOP_1 : VO_STOP_0;
   }
   default:
@@ -1584,8 +1590,49 @@ int value_may_be_range(Compiler *c, int node) {
   return walk_range_source(c, node, range_value_node);
 }
 
+/* ...or an Enumerator (an ArithmeticSequence selects every step-th
+   element, as a Range selects a span): its static type, or a local one of
+   whose writes in its scope is one, or an element read out of an Array
+   literal holding one (`[s, 1][0]`) */
+static int index_value_enum(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  if (comp_ntype(c, v) == TY_ENUMERATOR) return 1;
+  if (nt_kind(nt, v) == NK_ArrayNode) {
+    int ne = 0; const int *el = nt_arr(nt, v, "elements", &ne);
+    for (int k = 0; k < ne; k++) if (comp_ntype(c, el[k]) == TY_ENUMERATOR) return 1;
+  }
+  return 0;
+}
+static int index_may_be_enum(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count) return 0;
+  if (comp_ntype(c, node) == TY_ENUMERATOR) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int r = nt_ref(nt, node, "receiver");
+    if (nm && sp_streq(nm, "[]") && r >= 0 && nt_kind(nt, r) == NK_ArrayNode && index_value_enum(c, r)) return 1;
+    /* (a Range's blockless step or %, on a receiver that may be one) */
+    return nm && (sp_streq(nm, "step") || sp_streq(nm, "%")) && r >= 0 && nt_ref(nt, node, "block") < 0 &&
+           value_may_be_range(c, r);
+  }
+  if (k != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, node, "name");
+  Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+  if (!sc) return 0;
+  int si = (int)(sc - c->scopes);
+  for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+    if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
+    const char *wn = nt_str(nt, wi, "name");
+    int v = nt_ref(nt, wi, "value");
+    if (wn && sp_streq(wn, vn) && v >= 0 && (comp_ntype(c, v) == TY_ENUMERATOR ||
+        (nt_kind(nt, v) == NK_CallNode && index_may_be_enum(c, v)))) return 1;
+  }
+  return 0;
+}
 int index_may_be_range(Compiler *c, int node) {
-  return value_may_be_range(c, node);
+  return value_may_be_range(c, node) || index_may_be_enum(c, node);
 }
 
 /* ---- may a boxed value be other than an Integer? -----------------------
@@ -2910,7 +2957,7 @@ unsigned comp_class_shape_gen(void) { return cmc_shape; }
 /* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
    linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
 typedef struct { const char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
-typedef struct { int *resp; int n; } CmcResp;
+typedef struct { int *resp; int n, gkey; } CmcResp;
 static CmcSlot *cmc_slots;
 static int *cmc_snext; static unsigned char *cmc_sbits;
 static CmcResp *cmc_resp;
@@ -3328,7 +3375,8 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
   int sid = cmc_slot(c, name, is_cm);
   if (sid == -2) {
     *n = 0;
-    if (imemo_dep_on) imemo_dep_global();
+    /* (no class answers it: an answer the class structure's stamps keep, as the memo does) */
+    if (imemo_dep_on) imemo_dep_struct();
     return &cmc_empty_resp;
   }
   if (sid < 0) { *n = -1; return NULL; }
@@ -3355,10 +3403,10 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
       int nc = cmc_resp_cap ? cmc_resp_cap * 2 : 128;
       while (nc <= sid) nc *= 2;
       cmc_resp = sp_xrealloc(cmc_resp, sizeof *cmc_resp * (size_t)nc);
-      for (int i = cmc_resp_cap; i < nc; i++) { cmc_resp[i].resp = NULL; cmc_resp[i].n = -1; }
+      for (int i = cmc_resp_cap; i < nc; i++) { cmc_resp[i].resp = NULL; cmc_resp[i].n = -1; cmc_resp[i].gkey = 0; }
       cmc_resp_cap = nc;
     }
-    if (cmc_resp[sid].n < 0) { cmc_resp[sid].resp = r; cmc_resp[sid].n = cnt; }
+    if (cmc_resp[sid].n < 0) { cmc_resp[sid].resp = r; cmc_resp[sid].n = cnt; cmc_resp[sid].gkey = 0; }
     else free(r);
   }
   *n = cmc_resp[sid].n;
@@ -3368,8 +3416,17 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
   const int *resp = comp_name_responders_nodep(c, name, is_cm, n);
   /* (the responders are read over every class, and each method found is
-     what the asker reads next) */
+     what the asker reads next. The list is the memo's, kept while the class
+     structure's stamps stand: its group, of the methods found, stands for
+     both, where noting each method ran past an answer's owners for a name
+     many classes answer and left the answer the program's) */
   if (resp && imemo_dep_on) {
+    int sid = *n > 0 ? cmc_slot(c, name, is_cm) : -1;
+    if (sid >= 0 && sid < cmc_resp_cap && cmc_resp[sid].resp == resp) {
+      if (!cmc_resp[sid].gkey) cmc_resp[sid].gkey = imemo_group_key_scopes(resp + 1, *n, 2);
+      if (cmc_resp[sid].gkey > 0) { imemo_dep_group(cmc_resp[sid].gkey); return resp; }
+    }
+    if (*n == 0) { imemo_dep_struct(); return resp; }
     imemo_dep_global();
     for (int i = 0; i < *n; i++) imemo_dep_scope(resp[2 * i + 1]);
   }
@@ -5493,6 +5550,10 @@ static void pc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
       pc.mi = -1; pc.rdcls = rdc;
     }
     if (!pc.native && pc.mi < 0 && pc.rdcls < 0) continue;
+    /* a builtin module the class includes below the definer (Enumerable,
+       Comparable) answers the name ahead of it: `Kid < Base`, Kid includes
+       Enumerable, Base defines count; the builtin dispatch answers it */
+    if (!pc.native && (comp_enum_answers_first(c, -1, k, name) || comp_comparable_answers_first(c, -1, k, name))) continue;
     SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n++] = pc;
   }
@@ -8163,6 +8224,17 @@ int comp_mixes_in(Compiler *c, int m, int k, int prepends) {
   if (seen != sbuf) free(seen);
   if (work != wbuf) free(work);
   return found;
+}
+/* Is Comparable among class `ci`'s singleton ancestors: it, or a module the
+   class or a superclass extends that brings it, is on the chain? Then
+   `ci.is_a?(Comparable)` is true. */
+int comp_class_singleton_has_comparable(Compiler *c, int ci) {
+  for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    if (c->classes[k].cmp_extended) return 1;
+    for (int e = 0; e < c->classes[k].nextended_mods; e++)
+      if (comp_comparable_reaches(c, c->classes[k].extended_mods[e])) return 1;
+  }
+  return 0;
 }
 /* Does module `mod` -- or a module including it -- take part in class `ci`'s
    singleton ancestors, through an `extend` of `ci` or of a superclass? Then

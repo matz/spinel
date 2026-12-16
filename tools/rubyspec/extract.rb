@@ -26,7 +26,7 @@
 # Most of ruby/spec's fixture classes live there, and an example that names
 # one is otherwise a NameError. A fixture file is pruned per example:
 # spinel compiles every method a program defines, so one fixture class the
-# example never touches could make it a REJECT. See fixture_text.
+# example never touches could make it a REJECT. See fixture_pruner.
 
 # ruby/spec sources are UTF-8. Under an empty or C locale Ruby read them as
 # US-ASCII, and the first non-ASCII line raised mid-glob, leaving every later
@@ -131,42 +131,47 @@ def fixture_chunks(src)
   out << glue.(pos, src.bytesize)
 end
 
-# fixture_text(src, text): src keeping only the pieces text needs: the :def
-# pieces it names, the :stmt pieces that go with them, and what those name,
-# transitively. A fixture Prism cannot parse is kept whole, and one that is
-# not valid UTF-8 whole or not at all (the CRuby oracle judges the result).
-def fixture_text(src, text)
+# Keep Prism parse failures whole and invalid UTF-8 fixtures only when named.
+def fixture_pruner(src)
   # the files a fixture loads are inlined ahead of it (fixture_files), and the
   # extracted program has no directory to load anything else from
   src = src.b.gsub(/^[ \t]*require(?:_relative)?[ \t(].*$/n, "").force_encoding(Encoding::UTF_8)
+  word = ->(name) { /(?<![\w@$])#{Regexp.escape(name)}(?![\w?!])/ }
   unless src.valid_encoding?
     # a fixture in another encoding (iso-8859-9) is inlined whole when the
     # example names a class, module or method it defines, and left out else
     names = src.b.scan(/^\s*(?:class|module|def)\s+(?:self\.)?([A-Za-z_]\w*[?!]?)/n).flatten.uniq
-    return names.any? { |n| text =~ /(?<![\w@$])#{Regexp.escape(n.force_encoding("UTF-8"))}(?![\w?!])/ } ? src : ""
+    patterns = names.map { |name| word.(name.force_encoding(Encoding::UTF_8)) }
+    return ->(text) { patterns.any? { |pattern| pattern.match?(text) } ? src : "" }
   end
-  chunks = fixture_chunks(src) or return src
-  word = ->(name) { /(?<![\w@$])#{Regexp.escape(name)}(?![\w?!])/ }
+  chunks = fixture_chunks(src) or return ->(_text) { src }
+  patterns = chunks.flat_map { |name, _, _, own| name ? [name] : own }
+                   .uniq.to_h { |name| [name, word.(name)] }
   defs = chunks.each_index.select { |i| chunks[i][2] == :def }
   # the :def pieces each :stmt names; a :stmt that names none is always kept
   names = {}
   chunks.each_with_index do |(_, body, kind, _), i|
-    names[i] = defs.select { |d| body =~ word.(chunks[d][0]) } if kind == :stmt
+    names[i] = defs.select { |d| patterns[chunks[d][0]].match?(body) } if kind == :stmt
   end
-  kept = chunks.each_with_index.map { |(_, _, kind, own), i| kind == :glue || (kind == :stmt && names[i].empty? && own.empty?) }
-  look = text + "\n" + chunks.each_index.select { |i| kept[i] }.map { |i| chunks[i][1] }.join("\n")
-  loop do
-    grew = false
-    chunks.each_with_index do |(name, body, kind, own), i|
-      next if kept[i]
-      need = kind == :def ? look =~ word.(name) :
-             names[i].any? { |d| kept[d] } || own.any? { |m| look =~ word.(m) }
-      next unless need
-      kept[i] = true; look += "\n" + body; grew = true   # apart, so names stay words
+  initial_kept = chunks.each_with_index.map { |(_, _, kind, own), i| kind == :glue || (kind == :stmt && names[i].empty? && own.empty?) }
+  initial_text = chunks.each_index.select { |i| initial_kept[i] }.map { |i| chunks[i][1] }.join("\n")
+
+  ->(text) do
+    kept = initial_kept.dup
+    look = text + "\n" + initial_text
+    loop do
+      grew = false
+      chunks.each_with_index do |(name, body, kind, own), i|
+        next if kept[i]
+        need = kind == :def ? patterns[name].match?(look) :
+               names[i].any? { |d| kept[d] } || own.any? { |m| patterns[m].match?(look) }
+        next unless need
+        kept[i] = true; look += "\n" + body; grew = true
+      end
+      break unless grew
     end
-    break unless grew
+    chunks.each_with_index.map { |(_, body, _, _), i| kept[i] ? body : "" }.join
   end
-  chunks.each_with_index.map { |(_, body, _, _), i| kept[i] ? body : "" }.join
 end
 
 def rewrite(line)
@@ -317,7 +322,7 @@ def shared_expansion(src, shared)
 end
 
 total = 0
-fx_src = {}             # fixture path -> source, read once per run
+fx_pruners = {}
 Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
   path = File.join(SPEC_DIR, rel)
   base = rel.delete_suffix(".rb").tr("/", "-")
@@ -395,7 +400,10 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
           out << "scratch_pad = nil\n"
           unless fxs.empty?
             text = pre.join + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
-            fxs.each { |fx| out << fixture_text(fx_src[fx] ||= File.read(fx), text) << "\n" }
+            fxs.each do |fx|
+              prune = fx_pruners[fx] ||= fixture_pruner(File.read(fx))
+              out << prune.(text) << "\n"
+            end
           end
           out << pre.join
           stack.each { |b| out << b[:befores].join }

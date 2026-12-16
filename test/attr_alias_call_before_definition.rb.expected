@@ -1,0 +1,24 @@
+[:a]
+[:a, :late_in_body]
+"undefined method 'r' for an instance of K"
+"undefined method 'w=' for an instance of K"
+"undefined method 'a2' for an instance of K"
+false
+false
+false
+false
+false
+[:a, :late_in_body]
+nil
+4
+1
+3
+5
+true
+true
+true
+[:a, :a2, :late_in_body, :r, :w=, :x, :x=]
+"undefined method 'r' for an instance of Q"
+"undefined method 'a2' for an instance of Q"
+nil
+1

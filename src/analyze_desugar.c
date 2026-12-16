@@ -33500,6 +33500,12 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       const char *concrete = cmp_cls ? cmp_cls : rt == TY_FLOAT ? "Float" : "Integer";
       int cci = comp_builtin_class_named(c, concrete);
       if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+      /* (so does a Numeric reopening's, which an Integer's or a Float's
+         lookup reaches ahead of Comparable's: `class Numeric; def kind`) */
+      if (!cmp_cls) {
+        int nci = comp_builtin_class_named(c, "Numeric");
+        if (nci >= 0 && call_target(c, id, nci, name, 0, NULL) >= 0) continue;
+      }
     }
     /* Which def `copy` clones -- the spliced generic, or a program's own
        reopen -- was already decided in desugar_builtin_scalar_defs' name
@@ -44548,7 +44554,12 @@ int desugar_nil_count_arg(Compiler *c) {
     }
     else if (ak != NK_NilNode && ak != NK_LocalVariableReadNode) asked = 1;
     TyKind rt = infer_type(c, recv);
-    if (!(ty_is_array(rt) || (minmax && ty_is_hash(rt)))) continue;
+    /* (a receiver of more than one type, given a nil written out: its max
+       or min reads it as no count too, but for a Range's, which raises, and
+       a method of the program's of the name) */
+    int boxed = minmax && !asked && ty_is_untyped(rt) && rt != TY_UNKNOWN && !value_may_be_range(c, recv) &&
+                !an_user_defines_method(c, nm);
+    if (!boxed && !(ty_is_array(rt) || (minmax && ty_is_hash(rt)))) continue;
     if (cplan_user(c, id).mi >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, nm) >= 0) continue;
     if (!asked) {
       nt_node_set_ref(nt, id, "arguments", -1);
@@ -53631,6 +53642,84 @@ int desugar_class_eval_block_stmts(Compiler *c) {
   }
   free(names);
   free(top);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* The value of `K.class_eval do defs; tail end` where the call stands as one (`x = K.class_eval do def a = 1; :last
+   end`, an argument, a method's last statement): the block's definitions, then statements that only compute
+   (ceb_tail_stmt_ok) ->
+
+     (K.class_eval do defs end; K.class_eval do tail end)
+
+   The first call is the reopening the definitions alone make (class_eval_reopen_class) and the second a value body
+   (desugar_class_eval_value): the tail runs after the definitions with self K, and the block's value is its last
+   statement's, as in CRuby. Only on a constant (read twice, which runs nothing) and for a block that takes no
+   parameter: the definitions write no local the tail could read. Before the load record, which reads the two calls
+   so. */
+static int ceb_tail_stmt_ok(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (nt_subtree_has_kind(nt, st, NK_DefNode) || nt_subtree_has_kind(nt, st, NK_AliasMethodNode) ||
+      nt_subtree_has_kind(nt, st, NK_UndefNode) || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  const char *dn = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  return !(dn && (visibility_of_name(dn) || is_alias_method_name(dn) || is_define_method_name(dn) ||
+                  sp_streq(dn, "attr_reader") || sp_streq(dn, "attr_writer") || sp_streq(dn, "attr_accessor") ||
+                  sp_streq(dn, "attr") || sp_streq(dn, "include") || sp_streq(dn, "prepend") || sp_streq(dn, "extend") ||
+                  sp_streq(dn, "remove_method") || sp_streq(dn, "undef_method")));
+}
+int desugar_class_eval_value_tail(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *par = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || !is_class_eval_family(nt_str(nt, id, "name"))) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0;
+    (void)nt_call_args(nt, id, &an);
+    if (an || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) continue;
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn < 2) continue;
+    int last_def = -1, defs = 1;
+    for (int i = 0; i < bn; i++) if (nt_kind(nt, bb[i]) == NK_DefNode) last_def = i;
+    if (last_def < 0 || last_def == bn - 1) continue;
+    for (int i = 0; i < last_def; i++) defs &= nt_kind(nt, bb[i]) == NK_DefNode;
+    for (int i = last_def + 1; i < bn && defs; i++) defs = ceb_tail_stmt_ok(nt, bb[i]);
+    if (!defs) continue;
+    /* (where the call's value is read: not a statement of a body that drops it, which the statement form takes) */
+    if (!par) par = an_parent_map(nt);
+    int up = par ? par[id] : -1;
+    if (up < 0 || nt_kind(nt, up) == NK_ParenthesesNode) continue;
+    if (nt_kind(nt, up) == NK_StatementsNode) {
+      int pn = 0; const int *pb = nt_arr(nt, up, "body", &pn);
+      if (!pn || pb[pn - 1] != id) continue;
+      int gp = par[up];
+      if (gp < 0 || nt_kind(nt, gp) == NK_ProgramNode || nt_kind(nt, gp) == NK_ParenthesesNode || nt_is_class_or_mod_kind(nt_kind(nt, gp))) continue;
+    }
+    int tail = nt_new_node(nt, "StatementsNode"), tblk = nt_new_node(nt, "BlockNode"), tcall = nt_new_node(nt, "CallNode");
+    int trecv = nt_clone_subtree(nt, recv), st = nt_new_node(nt, "StatementsNode"), pr = nt_new_node(nt, "ParenthesesNode");
+    if (tail < 0 || tblk < 0 || tcall < 0 || trecv < 0 || st < 0 || pr < 0) continue;
+    int *all = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(all, bb, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, tail, "body", all + last_def + 1, bn - last_def - 1);
+    nt_node_set_arr(nt, body, "body", all, last_def + 1);
+    free(all);
+    nt_copy_loc(nt, tblk, blk);
+    nt_node_set_ref(nt, tblk, "parameters", -1);
+    nt_node_set_ref(nt, tblk, "body", tail);
+    { const char *lc = nt_str(nt, blk, "locals"); if (lc) nt_node_set_str(nt, tblk, "locals", lc); }
+    nt_copy_loc(nt, tcall, id);
+    nt_node_set_ref(nt, tcall, "receiver", trecv);
+    nt_node_set_str(nt, tcall, "name", nt_str(nt, id, "name"));
+    nt_node_set_ref(nt, tcall, "arguments", -1);
+    nt_node_set_ref(nt, tcall, "block", tblk);
+    int items[2] = { id, tcall };
+    nt_node_set_arr(nt, st, "body", items, 2);
+    nt_node_set_ref(nt, pr, "body", st);
+    nt_replace_child(nt, up, id, pr);
+    changed = 1;
+  }
+  free(par);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

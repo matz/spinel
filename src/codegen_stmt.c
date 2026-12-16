@@ -1719,26 +1719,19 @@ static int emit_string_handle_call(Compiler *c, int v, Buf *b) {
   return 1;
 }
 
+static void emit_unbound_strbuf_value(Compiler *c, int v, Buf *b);
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
-  int held = ran_first_handle(v);
-  if (held < 0) held = ran_first_handle(nt_paren_single(c->nt, v));
-  if (held >= 0) { buf_printf(b, "_t%d", held); return; }
+  int slot = view_value_slot(c, v);
+  if (slot >= 0 && g_argov.temps[slot].handle >= 0) {
+    buf_printf(b, "_t%d", g_argov.temps[slot].handle);
+    return;
+  }
   TyKind storage = repr_of(c, v).as_ty;
   if (ty_is_object(storage) && comp_ary_is_str(c, ty_object_class(storage))) {
     buf_puts(b, "(sp_String *)("); emit_expr(c, v, b); buf_puts(b, ")");
     return;
   }
-  /* (one representation: a node an emitter has bound to a temp of either
-     face ran there; emitting it again would run its statements twice. The
-     handle is the temp's: itself, or the owner of the view it holds.) */
-  {
-    int vp = nt_paren_single(c->nt, v);
-    for (int i = g_n_argov - 1; i >= 0; i--)
-      if (g_argov_node[i] == v || g_argov_node[i] == vp) {
-        emit_argov_handle(i, b);
-        return;
-      }
-  }
+  if (slot >= 0) { emit_argov_handle(slot, b); return; }
   if (emit_string_handle_call(c, v, b)) return;
   if (v >= 0 && nt_kind(c->nt, v) == NK_NilNode) { buf_puts(b, "(sp_String *)NULL"); return; }
   /* a reader of a boxed receiver whose every arm reads a String field
@@ -1756,7 +1749,7 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
       return;
     }
   }
-  emit_strbuf_value(c, v, b);
+  emit_unbound_strbuf_value(c, v, b);
 }
 /* Handle for a boxed receiver's `to_s`/`to_str` (preserving String subclass
    copy semantics and user dispatch arms); 1 if emitted, 0 otherwise. */
@@ -1926,19 +1919,11 @@ static int strbuf_boxed_local_read(Compiler *c, int v) {
   return vl && vl->type == TY_POLY;
 }
 
-static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
+static void emit_unbound_strbuf_value(Compiler *c, int v, Buf *b) {
   /* a parenthesized sequence whose value is nil is the slot's NULL, after
      its statements, as `nil` is: wrapped as a String, its nil was an
      integer handed to the new handle */
   if (strbuf_seq_nil_tail(c, v)) { emit_strbuf_seq_nil(c, v, b); return; }
-  /* a value that ran ahead into a temp (emit_arg_temp, `r.body = x.to_s`
-     with r a call evaluated first) ran there: the slot takes that temp's
-     handle (emit_strbuf_handle_of). A route below re-emitted the
-     conversion's receiver, a second call, or read the temp's bytes face
-     into the handle slot, which did not compile. */
-  { int vp = nt_paren_single(c->nt, v);
-    if (arg_ran_first(v, 0) || (vp >= 0 && arg_ran_first(vp, 0))) { emit_strbuf_handle_of(c, v, b); return; } }
-  if (emit_string_handle_call(c, v, b)) return;
   /* `x&.itself` is x, nil or not, and so is its handle */
   int inner = nt_paren_single(c->nt, v);
   CplanStringValue call = cplan_string_value(c, inner);
@@ -2011,7 +1996,8 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
   free(srefV.p);
 }
 void emit_strbuf_value(Compiler *c, int v, Buf *b) {
-  emit_strbuf_value_in(c, v, b);
+  if (view_value_slot(c, v) >= 0) { emit_strbuf_handle_of(c, v, b); return; }
+  if (!emit_string_handle_call(c, v, b)) emit_unbound_strbuf_value(c, v, b);
 }
 /* Does call v take a splat argument (`s.concat(*a)`)? Its emission does not
    build with one, so the handle routes below leave such a call to

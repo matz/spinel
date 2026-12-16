@@ -96,6 +96,7 @@ static inline int repr_is_strbuf(Repr r) {
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
+int repr_direct_box_handle(Compiler *c, int v);
 int repr_call_returns_handle(Compiler *c, int v);
 /* Can recv (inner after stripping single parentheses) supply a computed
    String receiver? nil_tested is the caller's existing guard. */

@@ -8133,13 +8133,13 @@ int emit_strbuf_local_write_handle(Compiler *c, int node, Buf *out) {
   if (local ? !repr_of_slot(c, lv).handle : !repr_write_share(c, nt_paren_single(c->nt, node))) return 0;
   /* a write that ran first is its temp, or the handle emit_arg_temp took
      of a shared one */
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) {
-      int th = ran_first_handle(node);
-      if (th >= 0) buf_printf(out, "_t%d", th);
-      else buf_puts(out, g_argov_text[i]);
-      return 1;
-    }
+  int slot = view_value_slot(c, node);
+  if (slot >= 0) {
+    int th = g_argov.temps[slot].handle;
+    if (th >= 0) buf_printf(out, "_t%d", th);
+    else buf_puts(out, g_argov_text[slot]);
+    return 1;
+  }
   if (!local) return emit_strbuf_write_handle(c, node, out);
   buf_puts(out, "({ ");
   emit_assign(c, node, out, 0);

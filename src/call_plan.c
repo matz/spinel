@@ -28315,6 +28315,7 @@ void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out) {
   out->vcid = -1;
   out->vrecv = -1;
   out->mi = -1;
+  out->protected_guard = -1;
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
   int stamped = nt_str(nt, id, "vis_enforce") != NULL && !nt_int(nt, id, "kernel_mod_call", 0);
@@ -28384,8 +28385,10 @@ void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out) {
   if (top_priv) cplan_root_method(c, id, core_class_name(CORE_OBJECT), vnm, &top_vis);
   int vis = top_priv ? (top_vis >= 0 ? top_vis : SP_VIS_PRIVATE)
           : kern_priv ? SP_VIS_PRIVATE
-          : plain ? method_vis_for_caller(c, id, vcid, vnm)
+          : plain ? caller_vis(c, id, vcid, vnm, &out->protected_guard)
                   : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
+  if (out->protected_guard >= 0 && !at_main && cplan_guarded_call_visibility(c, id, vcid, vnm))
+    out->protected_guard = -1;
   if (vis == SP_VIS_PUBLIC) return;
   if (!at_main && top_priv && top_vis < 0) {
     CallPlan up = cplan_user(c, id);

@@ -3476,7 +3476,8 @@ typedef struct {
   CplanVisRefusalKind kind;
   int         vis;
   int         vcid;
-  int         mi;        /* CVR_ROOT: closed root method scope id */
+  int         mi;              /* CVR_ROOT: closed root method scope id */
+  int         protected_guard; /* runtime protected-self owner class id, or -1 */
   int         at_main;
   int         plain;
   int         vrecv;

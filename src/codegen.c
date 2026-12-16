@@ -25127,6 +25127,10 @@ static int program_needs_class_machinery(Compiler *c) {
   if (refl_md_dynamic_used(c)) return 1;
   /* ...as does the run-time method table's miss, naming the receiver's class (emit_dsend_table) */
   if (dsend_table_on(c)) return 1;
+  /* ...and an Array, Hash, String, Time or Range subclass: the runtime's
+     hooks read its class off a boxed value (sp_bsub_cls_of), which the
+     machinery defines, even where the program makes no instance */
+  if (program_has_arysub(c)) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     /* a reopened builtin exception can be raised by the runtime itself */
     if (class_is_exc_reopen(c, k)) return 1;

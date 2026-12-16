@@ -7309,6 +7309,15 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
    their class straight from the call's argument node. Returns 1 on success.
    Consumed as the switch's default arm so builtin scalars and un-overridden
    objects answer these alongside the per-class user arms. */
+/* The name a boxed value's class answers for builtin class cn, for an
+   exact instance_of? test: Mutex, Queue, SizedQueue and ConditionVariable
+   name Thread's own, whose values' class is Thread::Mutex and so on. */
+static const char *iof_builtin_class_name(const char *cn, char *buf, size_t n) {
+  static const char *const thread_own[] = { "Mutex", "Queue", "SizedQueue", "ConditionVariable", NULL };
+  for (int i = 0; cn && thread_own[i]; i++)
+    if (sp_streq(cn, thread_own[i])) { snprintf(buf, n, "Thread::%s", cn); return buf; }
+  return cn;
+}
 int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
                                 const char *argref, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -7335,7 +7344,9 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
     const char *cn = isa_match_class(c, arg, qbuf, sizeof qbuf, &target);
     if (cn) {
       if (is_iof) {   /* exact class match by name (builtin or user class) */
-        buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", tvref, cn);
+        char tb[208];
+        buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", tvref,
+                   target < 0 ? iof_builtin_class_name(cn, tb, sizeof tb) : cn);
         return 1;
       }
       /* a program module may be mixed into a builtin by reopening it, so a
@@ -22478,7 +22489,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
        entry): defer to the runtime ancestry helper rather than a blanket
        false. */
     else if (!exact) buf_printf(b, "sp_poly_kind_of_builtin(%s, \"%s\")", v, cn);
-    else buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", v, cn);
+    else { char tb[208]; buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", v, iof_builtin_class_name(cn, tb, sizeof tb)); }
   }
   return 1;
 }

@@ -10508,6 +10508,16 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   const Scope *rs = r >= 0 ? &c->scopes[r] : NULL;
   int tw = rs && c->nvcall_twins && id >= 0 && rs->def_node >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_vcall(c->nt, id)
            ? (int)nt_int(c->nt, rs->def_node, "vcall_twin", 0) - 1 : -1;
+  /* (a def the copies of a class method for each class share, `@reg ||= []` in a class method of a class with
+     subclasses: the twin of the scope the call found, not the one the shared def names last) */
+  if (tw >= 0 && c->scopes[tw].def_node >= 0 && nt_int(c->nt, c->scopes[tw].def_node, "twin_of", r + 1) != r + 1) {
+    int own = -1;
+    for (int s = 0; s < c->nscopes && own < 0; s++)
+      if (c->scopes[s].entry == ENTRY_DISPATCH && c->scopes[s].def_node >= 0 &&
+          nt_int(c->nt, c->scopes[s].def_node, "twin_of", 0) == r + 1)
+        own = s;
+    tw = own;
+  }
   if (tw >= 0) r = tw;
   if (r >= 0 && c->scopes[r].entry && ml->kind != ML_ENTRY) {   /* (an entry answered by name too) */
     ml->kind = ML_ENTRY;
@@ -26243,6 +26253,7 @@ static void ver_vcall_twins(Compiler *c) {
     nt_node_set_int(nt, def, "cond_def_refl", 0);
     nt_node_set_int(nt, def, "vcall_twin", 0);
     nt_node_set_int(nt, def, "twin_arms", 1);   /* (its arms test the original's cells: no cell of its own, ver_cells_put) */
+    nt_node_set_int(nt, def, "twin_of", d + 1);   /* (the scope it is the twin of: a def several classes' copies share names the last one's twin) */
     /* (a class method's: one of a `class << self` body, a module_function's
        copy, which the clone's own def does not say) */
     if (c->scopes[d].is_cmethod && nt_ref(nt, def, "receiver") < 0) nt_node_set_ref(nt, def, "receiver", nt_new_node(nt, "SelfNode"));

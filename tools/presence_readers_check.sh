@@ -32,7 +32,7 @@ src/codegen_call.c:emit_io_responds
 src/codegen_call_class.c:emit_literal_builtin_responds
 src/codegen_call.c:emit_class_value_responds_helper
 src/codegen_call_class.c:emit_refl_method_defined
-src/analyze_desugar.c:desugar_respond_to_probe
+src/analyze_desugar_respond_to.c:desugar_respond_to_probe
 src/codegen_call_class.c:object_reopen_responds_name
 src/codegen_call_class.c:emit_object_reopen_responds
 src/codegen_call_class.c:rtr_lists_build

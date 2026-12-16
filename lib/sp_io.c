@@ -27,6 +27,9 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <net/if.h>   /* the IFF_ flags and IFNAMSIZ of Socket's constants */
+#endif
 #ifdef __APPLE__
 /* TCPS_CLOSED / TCPS_LISTEN for the socket read probe. macOS's SDK has
    netinet/tcp_fsm.h and iOS's does not; the two states are XNU's on both. */
@@ -2555,6 +2558,853 @@ sp_int sp_sock_const(const char *n) {
     { "PF_INET", PF_INET }, { "PF_INET6", PF_INET6 }, { "PF_UNIX", PF_UNIX },
     { "SOCK_STREAM", SOCK_STREAM }, { "SOCK_DGRAM", SOCK_DGRAM },
     { "SHUT_RD", SHUT_RD }, { "SHUT_WR", SHUT_WR }, { "SHUT_RDWR", SHUT_RDWR },
+    /* the rest of the names CRuby's ext/socket/mkconstants.rb lists, each
+       where the platform's headers have it (the EAI_ codes, negative on
+       some systems, are left out: a negative answer here is "no such
+       constant") */
+#ifdef SOCK_PACKET
+    { "SOCK_PACKET", SOCK_PACKET },
+#endif
+#ifdef SOCK_NONBLOCK
+    { "SOCK_NONBLOCK", SOCK_NONBLOCK },
+#endif
+#ifdef SOCK_CLOEXEC
+    { "SOCK_CLOEXEC", SOCK_CLOEXEC },
+#endif
+#ifdef AF_AX25
+    { "AF_AX25", AF_AX25 },
+#endif
+#ifdef PF_AX25
+    { "PF_AX25", PF_AX25 },
+#endif
+#ifdef AF_IPX
+    { "AF_IPX", AF_IPX },
+#endif
+#ifdef PF_IPX
+    { "PF_IPX", PF_IPX },
+#endif
+#ifdef AF_APPLETALK
+    { "AF_APPLETALK", AF_APPLETALK },
+#endif
+#ifdef PF_APPLETALK
+    { "PF_APPLETALK", PF_APPLETALK },
+#endif
+#ifdef AF_LOCAL
+    { "AF_LOCAL", AF_LOCAL },
+#endif
+#ifdef PF_LOCAL
+    { "PF_LOCAL", PF_LOCAL },
+#endif
+#ifdef AF_IMPLINK
+    { "AF_IMPLINK", AF_IMPLINK },
+#endif
+#ifdef PF_IMPLINK
+    { "PF_IMPLINK", PF_IMPLINK },
+#endif
+#ifdef AF_PUP
+    { "AF_PUP", AF_PUP },
+#endif
+#ifdef PF_PUP
+    { "PF_PUP", PF_PUP },
+#endif
+#ifdef AF_CHAOS
+    { "AF_CHAOS", AF_CHAOS },
+#endif
+#ifdef PF_CHAOS
+    { "PF_CHAOS", PF_CHAOS },
+#endif
+#ifdef AF_NS
+    { "AF_NS", AF_NS },
+#endif
+#ifdef PF_NS
+    { "PF_NS", PF_NS },
+#endif
+#ifdef AF_ISO
+    { "AF_ISO", AF_ISO },
+#endif
+#ifdef PF_ISO
+    { "PF_ISO", PF_ISO },
+#endif
+#ifdef AF_OSI
+    { "AF_OSI", AF_OSI },
+#endif
+#ifdef PF_OSI
+    { "PF_OSI", PF_OSI },
+#endif
+#ifdef AF_ECMA
+    { "AF_ECMA", AF_ECMA },
+#endif
+#ifdef PF_ECMA
+    { "PF_ECMA", PF_ECMA },
+#endif
+#ifdef AF_DATAKIT
+    { "AF_DATAKIT", AF_DATAKIT },
+#endif
+#ifdef PF_DATAKIT
+    { "PF_DATAKIT", PF_DATAKIT },
+#endif
+#ifdef AF_CCITT
+    { "AF_CCITT", AF_CCITT },
+#endif
+#ifdef PF_CCITT
+    { "PF_CCITT", PF_CCITT },
+#endif
+#ifdef AF_SNA
+    { "AF_SNA", AF_SNA },
+#endif
+#ifdef PF_SNA
+    { "PF_SNA", PF_SNA },
+#endif
+#ifdef AF_DEC
+    { "AF_DEC", AF_DEC },
+#endif
+#ifdef PF_DEC
+    { "PF_DEC", PF_DEC },
+#endif
+#ifdef AF_DECnet
+    { "AF_DECnet", AF_DECnet },
+#endif
+#ifdef PF_DECnet
+    { "PF_DECnet", PF_DECnet },
+#endif
+#ifdef AF_DLI
+    { "AF_DLI", AF_DLI },
+#endif
+#ifdef PF_DLI
+    { "PF_DLI", PF_DLI },
+#endif
+#ifdef AF_LAT
+    { "AF_LAT", AF_LAT },
+#endif
+#ifdef PF_LAT
+    { "PF_LAT", PF_LAT },
+#endif
+#ifdef AF_HYLINK
+    { "AF_HYLINK", AF_HYLINK },
+#endif
+#ifdef PF_HYLINK
+    { "PF_HYLINK", PF_HYLINK },
+#endif
+#ifdef AF_ROUTE
+    { "AF_ROUTE", AF_ROUTE },
+#endif
+#ifdef PF_ROUTE
+    { "PF_ROUTE", PF_ROUTE },
+#endif
+#ifdef AF_LINK
+    { "AF_LINK", AF_LINK },
+#endif
+#ifdef PF_LINK
+    { "PF_LINK", PF_LINK },
+#endif
+#ifdef AF_COIP
+    { "AF_COIP", AF_COIP },
+#endif
+#ifdef PF_COIP
+    { "PF_COIP", PF_COIP },
+#endif
+#ifdef AF_CNT
+    { "AF_CNT", AF_CNT },
+#endif
+#ifdef PF_CNT
+    { "PF_CNT", PF_CNT },
+#endif
+#ifdef AF_SIP
+    { "AF_SIP", AF_SIP },
+#endif
+#ifdef PF_SIP
+    { "PF_SIP", PF_SIP },
+#endif
+#ifdef AF_NDRV
+    { "AF_NDRV", AF_NDRV },
+#endif
+#ifdef PF_NDRV
+    { "PF_NDRV", PF_NDRV },
+#endif
+#ifdef AF_ISDN
+    { "AF_ISDN", AF_ISDN },
+#endif
+#ifdef PF_ISDN
+    { "PF_ISDN", PF_ISDN },
+#endif
+#ifdef AF_NATM
+    { "AF_NATM", AF_NATM },
+#endif
+#ifdef PF_NATM
+    { "PF_NATM", PF_NATM },
+#endif
+#ifdef AF_SYSTEM
+    { "AF_SYSTEM", AF_SYSTEM },
+#endif
+#ifdef PF_SYSTEM
+    { "PF_SYSTEM", PF_SYSTEM },
+#endif
+#ifdef AF_NETBIOS
+    { "AF_NETBIOS", AF_NETBIOS },
+#endif
+#ifdef PF_NETBIOS
+    { "PF_NETBIOS", PF_NETBIOS },
+#endif
+#ifdef AF_PPP
+    { "AF_PPP", AF_PPP },
+#endif
+#ifdef PF_PPP
+    { "PF_PPP", PF_PPP },
+#endif
+#ifdef AF_ATM
+    { "AF_ATM", AF_ATM },
+#endif
+#ifdef PF_ATM
+    { "PF_ATM", PF_ATM },
+#endif
+#ifdef AF_NETGRAPH
+    { "AF_NETGRAPH", AF_NETGRAPH },
+#endif
+#ifdef PF_NETGRAPH
+    { "PF_NETGRAPH", PF_NETGRAPH },
+#endif
+#ifdef AF_MAX
+    { "AF_MAX", AF_MAX },
+#endif
+#ifdef PF_MAX
+    { "PF_MAX", PF_MAX },
+#endif
+#ifdef AF_PACKET
+    { "AF_PACKET", AF_PACKET },
+#endif
+#ifdef PF_PACKET
+    { "PF_PACKET", PF_PACKET },
+#endif
+#ifdef AF_E164
+    { "AF_E164", AF_E164 },
+#endif
+#ifdef PF_XTP
+    { "PF_XTP", PF_XTP },
+#endif
+#ifdef PF_RTIP
+    { "PF_RTIP", PF_RTIP },
+#endif
+#ifdef PF_PIP
+    { "PF_PIP", PF_PIP },
+#endif
+#ifdef AF_KEY
+    { "AF_KEY", AF_KEY },
+#endif
+#ifdef PF_KEY
+    { "PF_KEY", PF_KEY },
+#endif
+#ifdef AF_NETLINK
+    { "AF_NETLINK", AF_NETLINK },
+#endif
+#ifdef PF_NETLINK
+    { "PF_NETLINK", PF_NETLINK },
+#endif
+#ifdef AF_RDS
+    { "AF_RDS", AF_RDS },
+#endif
+#ifdef PF_RDS
+    { "PF_RDS", PF_RDS },
+#endif
+#ifdef AF_PPPOX
+    { "AF_PPPOX", AF_PPPOX },
+#endif
+#ifdef PF_PPPOX
+    { "PF_PPPOX", PF_PPPOX },
+#endif
+#ifdef AF_LLC
+    { "AF_LLC", AF_LLC },
+#endif
+#ifdef PF_LLC
+    { "PF_LLC", PF_LLC },
+#endif
+#ifdef AF_IB
+    { "AF_IB", AF_IB },
+#endif
+#ifdef PF_IB
+    { "PF_IB", PF_IB },
+#endif
+#ifdef AF_MPLS
+    { "AF_MPLS", AF_MPLS },
+#endif
+#ifdef PF_MPLS
+    { "PF_MPLS", PF_MPLS },
+#endif
+#ifdef AF_CAN
+    { "AF_CAN", AF_CAN },
+#endif
+#ifdef PF_CAN
+    { "PF_CAN", PF_CAN },
+#endif
+#ifdef AF_TIPC
+    { "AF_TIPC", AF_TIPC },
+#endif
+#ifdef PF_TIPC
+    { "PF_TIPC", PF_TIPC },
+#endif
+#ifdef AF_BLUETOOTH
+    { "AF_BLUETOOTH", AF_BLUETOOTH },
+#endif
+#ifdef PF_BLUETOOTH
+    { "PF_BLUETOOTH", PF_BLUETOOTH },
+#endif
+#ifdef AF_ALG
+    { "AF_ALG", AF_ALG },
+#endif
+#ifdef PF_ALG
+    { "PF_ALG", PF_ALG },
+#endif
+#ifdef AF_VSOCK
+    { "AF_VSOCK", AF_VSOCK },
+#endif
+#ifdef PF_VSOCK
+    { "PF_VSOCK", PF_VSOCK },
+#endif
+#ifdef AF_KCM
+    { "AF_KCM", AF_KCM },
+#endif
+#ifdef PF_KCM
+    { "PF_KCM", PF_KCM },
+#endif
+#ifdef AF_XDP
+    { "AF_XDP", AF_XDP },
+#endif
+#ifdef PF_XDP
+    { "PF_XDP", PF_XDP },
+#endif
+#ifdef MSG_EOR
+    { "MSG_EOR", MSG_EOR },
+#endif
+#ifdef MSG_TRUNC
+    { "MSG_TRUNC", MSG_TRUNC },
+#endif
+#ifdef MSG_CTRUNC
+    { "MSG_CTRUNC", MSG_CTRUNC },
+#endif
+#ifdef MSG_DONTWAIT
+    { "MSG_DONTWAIT", MSG_DONTWAIT },
+#endif
+#ifdef MSG_EOF
+    { "MSG_EOF", MSG_EOF },
+#endif
+#ifdef MSG_FLUSH
+    { "MSG_FLUSH", MSG_FLUSH },
+#endif
+#ifdef MSG_HOLD
+    { "MSG_HOLD", MSG_HOLD },
+#endif
+#ifdef MSG_SEND
+    { "MSG_SEND", MSG_SEND },
+#endif
+#ifdef MSG_HAVEMORE
+    { "MSG_HAVEMORE", MSG_HAVEMORE },
+#endif
+#ifdef MSG_RCVMORE
+    { "MSG_RCVMORE", MSG_RCVMORE },
+#endif
+#ifdef MSG_COMPAT
+    { "MSG_COMPAT", MSG_COMPAT },
+#endif
+#ifdef MSG_PROXY
+    { "MSG_PROXY", MSG_PROXY },
+#endif
+#ifdef MSG_CONFIRM
+    { "MSG_CONFIRM", MSG_CONFIRM },
+#endif
+#ifdef MSG_ERRQUEUE
+    { "MSG_ERRQUEUE", MSG_ERRQUEUE },
+#endif
+#ifdef MSG_NOSIGNAL
+    { "MSG_NOSIGNAL", MSG_NOSIGNAL },
+#endif
+#ifdef MSG_MORE
+    { "MSG_MORE", MSG_MORE },
+#endif
+#ifdef SOL_IP
+    { "SOL_IP", SOL_IP },
+#endif
+#ifdef SOL_IPX
+    { "SOL_IPX", SOL_IPX },
+#endif
+#ifdef SOL_AX25
+    { "SOL_AX25", SOL_AX25 },
+#endif
+#ifdef SOL_ATALK
+    { "SOL_ATALK", SOL_ATALK },
+#endif
+#ifdef SOL_TCP
+    { "SOL_TCP", SOL_TCP },
+#endif
+#ifdef SOL_UDP
+    { "SOL_UDP", SOL_UDP },
+#endif
+#ifdef IPPROTO_IGMP
+    { "IPPROTO_IGMP", IPPROTO_IGMP },
+#endif
+#ifdef IPPROTO_GGP
+    { "IPPROTO_GGP", IPPROTO_GGP },
+#endif
+#ifdef IPPROTO_EGP
+    { "IPPROTO_EGP", IPPROTO_EGP },
+#endif
+#ifdef IPPROTO_PUP
+    { "IPPROTO_PUP", IPPROTO_PUP },
+#endif
+#ifdef IPPROTO_IDP
+    { "IPPROTO_IDP", IPPROTO_IDP },
+#endif
+#ifdef IPPROTO_HELLO
+    { "IPPROTO_HELLO", IPPROTO_HELLO },
+#endif
+#ifdef IPPROTO_ND
+    { "IPPROTO_ND", IPPROTO_ND },
+#endif
+#ifdef IPPROTO_TP
+    { "IPPROTO_TP", IPPROTO_TP },
+#endif
+#ifdef IPPROTO_XTP
+    { "IPPROTO_XTP", IPPROTO_XTP },
+#endif
+#ifdef IPPROTO_EON
+    { "IPPROTO_EON", IPPROTO_EON },
+#endif
+#ifdef IPPROTO_AH
+    { "IPPROTO_AH", IPPROTO_AH },
+#endif
+#ifdef IPPROTO_DSTOPTS
+    { "IPPROTO_DSTOPTS", IPPROTO_DSTOPTS },
+#endif
+#ifdef IPPROTO_ESP
+    { "IPPROTO_ESP", IPPROTO_ESP },
+#endif
+#ifdef IPPROTO_FRAGMENT
+    { "IPPROTO_FRAGMENT", IPPROTO_FRAGMENT },
+#endif
+#ifdef IPPROTO_HOPOPTS
+    { "IPPROTO_HOPOPTS", IPPROTO_HOPOPTS },
+#endif
+#ifdef IPPROTO_NONE
+    { "IPPROTO_NONE", IPPROTO_NONE },
+#endif
+#ifdef IPPROTO_ROUTING
+    { "IPPROTO_ROUTING", IPPROTO_ROUTING },
+#endif
+#ifdef IPPROTO_MAX
+    { "IPPROTO_MAX", IPPROTO_MAX },
+#endif
+#ifdef IPPORT_RESERVED
+    { "IPPORT_RESERVED", IPPORT_RESERVED },
+#endif
+#ifdef IPPORT_USERRESERVED
+    { "IPPORT_USERRESERVED", IPPORT_USERRESERVED },
+#endif
+#ifdef INADDR_ANY
+    { "INADDR_ANY", INADDR_ANY },
+#endif
+#ifdef INADDR_BROADCAST
+    { "INADDR_BROADCAST", INADDR_BROADCAST },
+#endif
+#ifdef INADDR_LOOPBACK
+    { "INADDR_LOOPBACK", INADDR_LOOPBACK },
+#endif
+#ifdef INADDR_UNSPEC_GROUP
+    { "INADDR_UNSPEC_GROUP", INADDR_UNSPEC_GROUP },
+#endif
+#ifdef INADDR_ALLHOSTS_GROUP
+    { "INADDR_ALLHOSTS_GROUP", INADDR_ALLHOSTS_GROUP },
+#endif
+#ifdef INADDR_MAX_LOCAL_GROUP
+    { "INADDR_MAX_LOCAL_GROUP", INADDR_MAX_LOCAL_GROUP },
+#endif
+#ifdef INADDR_NONE
+    { "INADDR_NONE", INADDR_NONE },
+#endif
+#ifdef IP_OPTIONS
+    { "IP_OPTIONS", IP_OPTIONS },
+#endif
+#ifdef IP_RECVOPTS
+    { "IP_RECVOPTS", IP_RECVOPTS },
+#endif
+#ifdef IP_RECVRETOPTS
+    { "IP_RECVRETOPTS", IP_RECVRETOPTS },
+#endif
+#ifdef IP_RECVDSTADDR
+    { "IP_RECVDSTADDR", IP_RECVDSTADDR },
+#endif
+#ifdef IP_RETOPTS
+    { "IP_RETOPTS", IP_RETOPTS },
+#endif
+#ifdef IP_MINTTL
+    { "IP_MINTTL", IP_MINTTL },
+#endif
+#ifdef IP_DONTFRAG
+    { "IP_DONTFRAG", IP_DONTFRAG },
+#endif
+#ifdef IP_SENDSRCADDR
+    { "IP_SENDSRCADDR", IP_SENDSRCADDR },
+#endif
+#ifdef IP_ONESBCAST
+    { "IP_ONESBCAST", IP_ONESBCAST },
+#endif
+#ifdef IP_RECVTTL
+    { "IP_RECVTTL", IP_RECVTTL },
+#endif
+#ifdef IP_RECVIF
+    { "IP_RECVIF", IP_RECVIF },
+#endif
+#ifdef IP_RECVSLLA
+    { "IP_RECVSLLA", IP_RECVSLLA },
+#endif
+#ifdef IP_PORTRANGE
+    { "IP_PORTRANGE", IP_PORTRANGE },
+#endif
+#ifdef IP_DEFAULT_MULTICAST_TTL
+    { "IP_DEFAULT_MULTICAST_TTL", IP_DEFAULT_MULTICAST_TTL },
+#endif
+#ifdef IP_DEFAULT_MULTICAST_LOOP
+    { "IP_DEFAULT_MULTICAST_LOOP", IP_DEFAULT_MULTICAST_LOOP },
+#endif
+#ifdef IP_MAX_MEMBERSHIPS
+    { "IP_MAX_MEMBERSHIPS", IP_MAX_MEMBERSHIPS },
+#endif
+#ifdef IP_ROUTER_ALERT
+    { "IP_ROUTER_ALERT", IP_ROUTER_ALERT },
+#endif
+#ifdef IP_PKTINFO
+    { "IP_PKTINFO", IP_PKTINFO },
+#endif
+#ifdef IP_PKTOPTIONS
+    { "IP_PKTOPTIONS", IP_PKTOPTIONS },
+#endif
+#ifdef IP_MTU_DISCOVER
+    { "IP_MTU_DISCOVER", IP_MTU_DISCOVER },
+#endif
+#ifdef IP_RECVERR
+    { "IP_RECVERR", IP_RECVERR },
+#endif
+#ifdef IP_RECVTOS
+    { "IP_RECVTOS", IP_RECVTOS },
+#endif
+#ifdef IP_MTU
+    { "IP_MTU", IP_MTU },
+#endif
+#ifdef IP_FREEBIND
+    { "IP_FREEBIND", IP_FREEBIND },
+#endif
+#ifdef IP_IPSEC_POLICY
+    { "IP_IPSEC_POLICY", IP_IPSEC_POLICY },
+#endif
+#ifdef IP_PASSSEC
+    { "IP_PASSSEC", IP_PASSSEC },
+#endif
+#ifdef IP_PMTUDISC_DONT
+    { "IP_PMTUDISC_DONT", IP_PMTUDISC_DONT },
+#endif
+#ifdef IP_PMTUDISC_WANT
+    { "IP_PMTUDISC_WANT", IP_PMTUDISC_WANT },
+#endif
+#ifdef IP_PMTUDISC_DO
+    { "IP_PMTUDISC_DO", IP_PMTUDISC_DO },
+#endif
+#ifdef IP_UNBLOCK_SOURCE
+    { "IP_UNBLOCK_SOURCE", IP_UNBLOCK_SOURCE },
+#endif
+#ifdef IP_BLOCK_SOURCE
+    { "IP_BLOCK_SOURCE", IP_BLOCK_SOURCE },
+#endif
+#ifdef IP_ADD_SOURCE_MEMBERSHIP
+    { "IP_ADD_SOURCE_MEMBERSHIP", IP_ADD_SOURCE_MEMBERSHIP },
+#endif
+#ifdef IP_DROP_SOURCE_MEMBERSHIP
+    { "IP_DROP_SOURCE_MEMBERSHIP", IP_DROP_SOURCE_MEMBERSHIP },
+#endif
+#ifdef IP_MSFILTER
+    { "IP_MSFILTER", IP_MSFILTER },
+#endif
+#ifdef MCAST_JOIN_GROUP
+    { "MCAST_JOIN_GROUP", MCAST_JOIN_GROUP },
+#endif
+#ifdef MCAST_BLOCK_SOURCE
+    { "MCAST_BLOCK_SOURCE", MCAST_BLOCK_SOURCE },
+#endif
+#ifdef MCAST_UNBLOCK_SOURCE
+    { "MCAST_UNBLOCK_SOURCE", MCAST_UNBLOCK_SOURCE },
+#endif
+#ifdef MCAST_LEAVE_GROUP
+    { "MCAST_LEAVE_GROUP", MCAST_LEAVE_GROUP },
+#endif
+#ifdef MCAST_JOIN_SOURCE_GROUP
+    { "MCAST_JOIN_SOURCE_GROUP", MCAST_JOIN_SOURCE_GROUP },
+#endif
+#ifdef MCAST_LEAVE_SOURCE_GROUP
+    { "MCAST_LEAVE_SOURCE_GROUP", MCAST_LEAVE_SOURCE_GROUP },
+#endif
+#ifdef MCAST_MSFILTER
+    { "MCAST_MSFILTER", MCAST_MSFILTER },
+#endif
+#ifdef MCAST_EXCLUDE
+    { "MCAST_EXCLUDE", MCAST_EXCLUDE },
+#endif
+#ifdef MCAST_INCLUDE
+    { "MCAST_INCLUDE", MCAST_INCLUDE },
+#endif
+#ifdef SO_DEBUG
+    { "SO_DEBUG", SO_DEBUG },
+#endif
+#ifdef SO_NO_CHECK
+    { "SO_NO_CHECK", SO_NO_CHECK },
+#endif
+#ifdef SO_PRIORITY
+    { "SO_PRIORITY", SO_PRIORITY },
+#endif
+#ifdef SO_PASSCRED
+    { "SO_PASSCRED", SO_PASSCRED },
+#endif
+#ifdef SO_PEERCRED
+    { "SO_PEERCRED", SO_PEERCRED },
+#endif
+#ifdef SO_USELOOPBACK
+    { "SO_USELOOPBACK", SO_USELOOPBACK },
+#endif
+#ifdef SO_ACCEPTFILTER
+    { "SO_ACCEPTFILTER", SO_ACCEPTFILTER },
+#endif
+#ifdef SO_USER_COOKIE
+    { "SO_USER_COOKIE", SO_USER_COOKIE },
+#endif
+#ifdef SO_DONTTRUNC
+    { "SO_DONTTRUNC", SO_DONTTRUNC },
+#endif
+#ifdef SO_WANTMORE
+    { "SO_WANTMORE", SO_WANTMORE },
+#endif
+#ifdef SO_WANTOOBFLAG
+    { "SO_WANTOOBFLAG", SO_WANTOOBFLAG },
+#endif
+#ifdef SO_NREAD
+    { "SO_NREAD", SO_NREAD },
+#endif
+#ifdef SO_NKE
+    { "SO_NKE", SO_NKE },
+#endif
+#ifdef SO_BINDTODEVICE
+    { "SO_BINDTODEVICE", SO_BINDTODEVICE },
+#endif
+#ifdef SO_ATTACH_FILTER
+    { "SO_ATTACH_FILTER", SO_ATTACH_FILTER },
+#endif
+#ifdef SO_DETACH_FILTER
+    { "SO_DETACH_FILTER", SO_DETACH_FILTER },
+#endif
+#ifdef SO_PEERNAME
+    { "SO_PEERNAME", SO_PEERNAME },
+#endif
+#ifdef SO_TIMESTAMPNS
+    { "SO_TIMESTAMPNS", SO_TIMESTAMPNS },
+#endif
+#ifdef SO_BINTIME
+    { "SO_BINTIME", SO_BINTIME },
+#endif
+#ifdef SO_RECVUCRED
+    { "SO_RECVUCRED", SO_RECVUCRED },
+#endif
+#ifdef SO_MAC_EXEMPT
+    { "SO_MAC_EXEMPT", SO_MAC_EXEMPT },
+#endif
+#ifdef SO_ALLZONES
+    { "SO_ALLZONES", SO_ALLZONES },
+#endif
+#ifdef SOPRI_INTERACTIVE
+    { "SOPRI_INTERACTIVE", SOPRI_INTERACTIVE },
+#endif
+#ifdef SOPRI_NORMAL
+    { "SOPRI_NORMAL", SOPRI_NORMAL },
+#endif
+#ifdef SOPRI_BACKGROUND
+    { "SOPRI_BACKGROUND", SOPRI_BACKGROUND },
+#endif
+#ifdef TCP_DEFER_ACCEPT
+    { "TCP_DEFER_ACCEPT", TCP_DEFER_ACCEPT },
+#endif
+#ifdef TCP_INFO
+    { "TCP_INFO", TCP_INFO },
+#endif
+#ifdef TCP_LINGER2
+    { "TCP_LINGER2", TCP_LINGER2 },
+#endif
+#ifdef TCP_MD5SIG
+    { "TCP_MD5SIG", TCP_MD5SIG },
+#endif
+#ifdef TCP_NOOPT
+    { "TCP_NOOPT", TCP_NOOPT },
+#endif
+#ifdef TCP_QUICKACK
+    { "TCP_QUICKACK", TCP_QUICKACK },
+#endif
+#ifdef TCP_SYNCNT
+    { "TCP_SYNCNT", TCP_SYNCNT },
+#endif
+#ifdef TCP_WINDOW_CLAMP
+    { "TCP_WINDOW_CLAMP", TCP_WINDOW_CLAMP },
+#endif
+#ifdef UDP_CORK
+    { "UDP_CORK", UDP_CORK },
+#endif
+#ifdef AI_PASSIVE
+    { "AI_PASSIVE", AI_PASSIVE },
+#endif
+#ifdef AI_CANONNAME
+    { "AI_CANONNAME", AI_CANONNAME },
+#endif
+#ifdef AI_NUMERICHOST
+    { "AI_NUMERICHOST", AI_NUMERICHOST },
+#endif
+#ifdef AI_NUMERICSERV
+    { "AI_NUMERICSERV", AI_NUMERICSERV },
+#endif
+#ifdef AI_MASK
+    { "AI_MASK", AI_MASK },
+#endif
+#ifdef AI_ALL
+    { "AI_ALL", AI_ALL },
+#endif
+#ifdef AI_V4MAPPED_CFG
+    { "AI_V4MAPPED_CFG", AI_V4MAPPED_CFG },
+#endif
+#ifdef AI_ADDRCONFIG
+    { "AI_ADDRCONFIG", AI_ADDRCONFIG },
+#endif
+#ifdef AI_V4MAPPED
+    { "AI_V4MAPPED", AI_V4MAPPED },
+#endif
+#ifdef AI_DEFAULT
+    { "AI_DEFAULT", AI_DEFAULT },
+#endif
+#ifdef NI_MAXHOST
+    { "NI_MAXHOST", NI_MAXHOST },
+#endif
+#ifdef NI_MAXSERV
+    { "NI_MAXSERV", NI_MAXSERV },
+#endif
+#ifdef NI_NOFQDN
+    { "NI_NOFQDN", NI_NOFQDN },
+#endif
+#ifdef NI_NUMERICHOST
+    { "NI_NUMERICHOST", NI_NUMERICHOST },
+#endif
+#ifdef NI_NAMEREQD
+    { "NI_NAMEREQD", NI_NAMEREQD },
+#endif
+#ifdef NI_NUMERICSERV
+    { "NI_NUMERICSERV", NI_NUMERICSERV },
+#endif
+#ifdef NI_DGRAM
+    { "NI_DGRAM", NI_DGRAM },
+#endif
+#ifdef IPV6_CHECKSUM
+    { "IPV6_CHECKSUM", IPV6_CHECKSUM },
+#endif
+#ifdef IPV6_DONTFRAG
+    { "IPV6_DONTFRAG", IPV6_DONTFRAG },
+#endif
+#ifdef IPV6_DSTOPTS
+    { "IPV6_DSTOPTS", IPV6_DSTOPTS },
+#endif
+#ifdef IPV6_HOPLIMIT
+    { "IPV6_HOPLIMIT", IPV6_HOPLIMIT },
+#endif
+#ifdef IPV6_HOPOPTS
+    { "IPV6_HOPOPTS", IPV6_HOPOPTS },
+#endif
+#ifdef IPV6_NEXTHOP
+    { "IPV6_NEXTHOP", IPV6_NEXTHOP },
+#endif
+#ifdef IPV6_PATHMTU
+    { "IPV6_PATHMTU", IPV6_PATHMTU },
+#endif
+#ifdef IPV6_PKTINFO
+    { "IPV6_PKTINFO", IPV6_PKTINFO },
+#endif
+#ifdef IPV6_RECVDSTOPTS
+    { "IPV6_RECVDSTOPTS", IPV6_RECVDSTOPTS },
+#endif
+#ifdef IPV6_RECVERR
+    { "IPV6_RECVERR", IPV6_RECVERR },
+#endif
+#ifdef IPV6_RECVHOPLIMIT
+    { "IPV6_RECVHOPLIMIT", IPV6_RECVHOPLIMIT },
+#endif
+#ifdef IPV6_RECVHOPOPTS
+    { "IPV6_RECVHOPOPTS", IPV6_RECVHOPOPTS },
+#endif
+#ifdef IPV6_RECVPKTINFO
+    { "IPV6_RECVPKTINFO", IPV6_RECVPKTINFO },
+#endif
+#ifdef IPV6_RECVRTHDR
+    { "IPV6_RECVRTHDR", IPV6_RECVRTHDR },
+#endif
+#ifdef IPV6_RECVTCLASS
+    { "IPV6_RECVTCLASS", IPV6_RECVTCLASS },
+#endif
+#ifdef IPV6_RTHDR
+    { "IPV6_RTHDR", IPV6_RTHDR },
+#endif
+#ifdef IPV6_RTHDRDSTOPTS
+    { "IPV6_RTHDRDSTOPTS", IPV6_RTHDRDSTOPTS },
+#endif
+#ifdef IPV6_RTHDR_TYPE_0
+    { "IPV6_RTHDR_TYPE_0", IPV6_RTHDR_TYPE_0 },
+#endif
+#ifdef IPV6_RECVPATHMTU
+    { "IPV6_RECVPATHMTU", IPV6_RECVPATHMTU },
+#endif
+#ifdef IPV6_TCLASS
+    { "IPV6_TCLASS", IPV6_TCLASS },
+#endif
+#ifdef IPV6_USE_MIN_MTU
+    { "IPV6_USE_MIN_MTU", IPV6_USE_MIN_MTU },
+#endif
+#ifdef INET_ADDRSTRLEN
+    { "INET_ADDRSTRLEN", INET_ADDRSTRLEN },
+#endif
+#ifdef INET6_ADDRSTRLEN
+    { "INET6_ADDRSTRLEN", INET6_ADDRSTRLEN },
+#endif
+#ifdef IFNAMSIZ
+    { "IFNAMSIZ", IFNAMSIZ },
+#endif
+#ifdef IF_NAMESIZE
+    { "IF_NAMESIZE", IF_NAMESIZE },
+#endif
+#ifdef SCM_RIGHTS
+    { "SCM_RIGHTS", SCM_RIGHTS },
+#endif
+#ifdef SCM_TIMESTAMP
+    { "SCM_TIMESTAMP", SCM_TIMESTAMP },
+#endif
+#ifdef SCM_TIMESTAMPNS
+    { "SCM_TIMESTAMPNS", SCM_TIMESTAMPNS },
+#endif
+#ifdef SCM_BINTIME
+    { "SCM_BINTIME", SCM_BINTIME },
+#endif
+#ifdef SCM_CREDENTIALS
+    { "SCM_CREDENTIALS", SCM_CREDENTIALS },
+#endif
+#ifdef SCM_CREDS
+    { "SCM_CREDS", SCM_CREDS },
+#endif
+#ifdef SCM_UCRED
+    { "SCM_UCRED", SCM_UCRED },
+#endif
+#ifdef LOCAL_PEERCRED
+    { "LOCAL_PEERCRED", LOCAL_PEERCRED },
+#endif
+#ifdef LOCAL_CREDS
+    { "LOCAL_CREDS", LOCAL_CREDS },
+#endif
+#ifdef LOCAL_CONNWAIT
+    { "LOCAL_CONNWAIT", LOCAL_CONNWAIT },
+#endif
     { NULL, 0 }
   };
   for (int i = 0; T[i].n; i++) if (strcmp(T[i].n, n) == 0) return T[i].v;

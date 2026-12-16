@@ -2177,13 +2177,16 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (ak == NK_StringNode) qm = nt_str(nt, argv[0], "content");
     /* a run-time name asks Socket's table as a literal one does: the program
        declares none of the system's constants for desugar's arms to list */
-    if (!qm && argc == 1 && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
+    if (!qm && (argc == 1 || argc == 2) && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
       TyKind st = repr_as_ty(c, argv[0]);
+      /* (the inherit flag, which Socket's table has no ancestors for) */
+      if (argc == 2) { buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
       buf_puts(b, "sp_sock_const_defined(");
       if (st == TY_STRING) emit_expr(c, argv[0], b);
       else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
       buf_puts(b, ")");
+      if (argc == 2) buf_puts(b, ")");
       return 1;
     }
     if (qm) {

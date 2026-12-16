@@ -8288,6 +8288,24 @@ void emit_ivar_text_nilbit(Compiler *c, int cid, int iv, const char *obj, const 
   buf_printf(b, "({ %s _t%d = %s; %s; _t%d.v; })", oint_ctype(t), to, otext, ba, to);
 }
 
+/* Emit a complete assignment only when its value is known to have no
+   young references. A frozen result alone is insufficient. Conversions,
+   sequences and substituted operands still need their normal evaluation. */
+int emit_static_slot_store(Compiler *c, Repr slot, const char *ref, int v, Buf *out) {
+  if (v < 0 || view_value_slot(c, v) >= 0) return 0;
+  if (nt_kind(c->nt, v) == NK_NilNode) {
+    if (slot.kind != RK_BOXED && slot.kind != RK_PTR) return 0;
+    buf_printf(out, "SP_GC_STORE_STATIC(%s, %s)", ref, slot.kind == RK_BOXED ? "sp_box_nil()" : "NULL");
+    return 1;
+  }
+  if (!slot.handle) return 0;
+  Buf value = {0};
+  if (!emit_frozen_literal_handle(c, v, &value)) return 0;
+  buf_printf(out, "SP_GC_STORE_STATIC(%s, %s)", ref, value.p);
+  free(value.p);
+  return 1;
+}
+
 /* The right-hand side of `@x = nil` for an Integer or Float ivar named by
    write node `id`: a field with a nil bit sets it (the value is its 0), an
    oint static takes its nil, a plain field (nothing marks it) the TypeError

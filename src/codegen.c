@@ -8785,11 +8785,10 @@ static size_t wb_paren_stmt_end(const Buf *b, size_t st, size_t i, size_t q, siz
   if (k >= b->len || b->p[k] != ';') return 0;
   return wb_ends_value(b, k) ? 0 : k;
 }
-static size_t wb_value_never_young(const Buf *b, size_t q);
 /* Whether the segment `[seg, e)` of a parenthesised statement stores what a
    barrier has to record, asked as the pass asks of any store: a reference
-   field of the holder class `hc` (any class's, for -1) given a value that can
-   be young. An Integer, Float or bool field, or a nil, needs none. */
+   field of the holder class `hc` (any class's, for -1). Known static
+   stores use SP_GC_STORE_STATIC and are not ordinary assignments. */
 static int wb_seg_needs_barrier(Compiler *c, int hc, const Buf *b, size_t seg, size_t e) {
   for (size_t j = seg; j + 5 < e; j++) {
     if (b->p[j] != '-' || b->p[j+1] != '>' || strncmp(b->p + j + 2, "iv_", 3)) continue;
@@ -8798,9 +8797,8 @@ static int wb_seg_needs_barrier(Compiler *c, int hc, const Buf *b, size_t seg, s
     size_t q = fe;
     while (q < e && b->p[q] == ' ') q++;
     if (q >= e || b->p[q] != '=' || b->p[q+1] == '=') continue;   /* a read, or == */
-    int ref = hc >= 0 && wb_class_has_field(c, hc, b->p + f, fe - f)
+    return hc >= 0 && wb_class_has_field(c, hc, b->p + f, fe - f)
                 ? wb_field_is_ref_in(c, hc, b->p + f, fe - f) : wb_field_is_ref(c, b->p + f, fe - f);
-    return ref && !wb_value_never_young(b, q);
   }
   return 0;
 }
@@ -8981,50 +8979,6 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
   (void)c;
 }
 
-/* Is the value stored at `q` (the `=` of a store) one the barrier need not
-   record: nil, or a frozen string literal? nil is no object, and the literal
-   is static storage: its bytes under the 0xf1 marker, which sp_mark_string
-   steps over, and its handle a static object (sp_StringLiteral). Neither is
-   ever swept, and neither references anything collectable. The barrier
-   exists so that a minor collection marks a young object an old holder now
-   points at; one that is never freed and holds nothing needs no mark to
-   survive, so such a store needs none, whoever the holder is and however
-   old. A constructor is mostly these -- `@left = nil`, `@tag = "n"` -- and
-   gcbench ran three per Node.
-
-   Decided on the emitted text, like everything else in this pass, and only
-   when the value is the whole right-hand side: `NULL`, `sp_box_nil()`, or
-   exactly the byte or handle reference to a frozen literal. Anything else,
-   `sp_str_dup(<literal>)` included, keeps its barrier.
-
-   Answers where the value ends, 0 for no. The scan goes on from there: a
-   store it wraps is stepped over whole. */
-static size_t wb_value_never_young(const Buf *b, size_t q) {
-  static const char fzl[] = "((char *)_fzl_", data[] = ".d)";
-  static const char fzh[] = "(&_fzl_", obj[] = "_o.s)";
-  size_t fn = sizeof fzl - 1, dn = sizeof data - 1, hn = sizeof fzh - 1, on = sizeof obj - 1;
-  const char *p = b->p + q + 1, *end = b->p + b->len;
-  while (p < end && *p == ' ') p++;
-  if (!strncmp(p, "NULL", 4)) p += 4;
-  else if (!strncmp(p, "sp_box_nil()", 12)) p += 12;
-  else if (!strncmp(p, fzl, fn) && isxdigit((unsigned char)p[fn])) {
-    const char *s = p + fn;
-    while (s < end && (isxdigit((unsigned char)*s) || *s == '_')) s++;
-    if (strncmp(s, data, dn)) return 0;
-    p = s + dn;
-  }
-  else if (!strncmp(p, fzh, hn) && isxdigit((unsigned char)p[hn])) {
-    const char *s = p + hn;
-    while (s < end && isxdigit((unsigned char)*s)) s++;
-    if (*s == '_' && isdigit((unsigned char)s[1])) for (s++; s < end && isdigit((unsigned char)*s); s++) {}
-    if (strncmp(s, obj, on)) return 0;
-    p = s + on;
-  }
-  else return 0;
-  while (p < end && *p == ' ') p++;
-  return p < end && (*p == ';' || *p == ')' || *p == ',') ? (size_t)(p - b->p) : 0;
-}
-
 static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off);
 /* Each insertion shifts the rest of the buffer, so over the whole program the
    splices cost (barriers x output size): 9,462 barriers into 43 MB on lobsters
@@ -9112,8 +9066,6 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
     /* the store a value-position rewrite below made (`_wbN->f = _wvN;`) */
     if (i - st > 3 && !strncmp(b->p + st, "_wb", 3) && q + 4 < b->len && !strncmp(b->p + q + 1, " _wv", 4)) continue;
     if (st >= 14 && !strncmp(b->p + st - 14, "sp_gc_wb((void ", 15 - 1)) continue;
-    size_t bare_end = wb_value_never_young(b, q);
-    if (bare_end) { i = bare_end - 1; continue; }
     /* A bare identifier can be named twice, so the barrier goes in front as its
        own statement -- which the C compiler optimizes far better than the
        statement expression the general form needs (8% vs noise on optcarrot).
@@ -14770,9 +14722,9 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
     const char *name = iv_c(ci->ivars[i] + 1);  /* skip leading '@', mangle to a C field */
     if (ci->ivar_types[i] == TY_POLY && poly_ivar_unset_marked(c, cid, i))
-      buf_printf(b, "%s%siv_%s = ((sp_RbVal){SP_TAG_NIL, 0x%x, {0}})%s", lead, lv, name, SP_IVAR_UNSET_MARK, term);
+      buf_printf(b, "%sSP_GC_STORE_STATIC(%siv_%s, ((sp_RbVal){SP_TAG_NIL, 0x%x, {0}}))%s", lead, lv, name, SP_IVAR_UNSET_MARK, term);
     else if (ci->ivar_types[i] == TY_POLY)
-      buf_printf(b, "%s%siv_%s = sp_box_nil()%s", lead, lv, name, term);
+      buf_printf(b, "%sSP_GC_STORE_STATIC(%siv_%s, sp_box_nil())%s", lead, lv, name, term);
     else {
       const char *nv = ivar_scalar_nil_init(ci->ivar_types[i]);
       if (nv) buf_printf(b, "%s%siv_%s = %s%s", lead, lv, name, nv, term);
@@ -19543,8 +19495,8 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b) {
 
 
 /* Member a of Struct class cls, which super `id` leaves out
-   (struct_super_omits), set nil as Struct's initialize sets it: the store
-   and ", " into b. A number's nil is its nil byte, refused where the
+   (struct_super_omits), set nil as Struct's initialize sets it: one store
+   statement into b. A number's nil is its nil byte, refused where the
    analysis gave the member none; pointer-backed members are cleared to NULL
    explicitly too, so a write before `super` or an earlier `super` does not
    survive it. */
@@ -19557,14 +19509,14 @@ static void emit_struct_member_nil(Compiler *c, ClassInfo *cls, int a, int id, B
     char pfx[160], bs[200];
     snprintf(pfx, sizeof pfx, "%s->", g_self);
     ivar_nilbit_set(c, cid, a, pfx, bs, sizeof bs);
-    buf_printf(b, "%s->iv_%s = 0, %s, ", g_self, f, bs);
+    buf_printf(b, "%s->iv_%s = 0; %s; ", g_self, f, bs);
     return;
   }
   const char *nv = t == TY_POLY ? "sp_box_nil()" : ivar_scalar_nil_init(t);
   if (!nv && (ty_null_is_nil(t) || ty_is_hash(t) || ty_is_builtin_ptr(t) ||
               (ty_is_object(t) && !comp_ty_value_obj(c, t))))
     nv = "NULL";
-  if (nv) buf_printf(b, "%s->iv_%s = %s, ", g_self, f, nv);
+  if (nv) buf_printf(b, "SP_GC_STORE_STATIC(%s->iv_%s, %s); ", g_self, f, nv);
 }
 /* `super(...)` into a Struct / Data member with a nil bit: the value with
    its nil, into the field and its nil byte (the store's left side is written) */
@@ -20639,7 +20591,10 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           }
         if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
       }
-      buf_puts(b, "(");
+      /* Each member is a complete store. A later allocating value must
+         run after the preceding store and its barrier, even if the first
+         member was a static literal. */
+      buf_puts(b, "({ ");
       /* a key naming no member: a literal one is CRuby's ArgumentError where
          the super runs (Data's wording, `unknown keyword: :z`, a Struct's
          `unknown keywords: z`), and a `**h` of a local's is checked as it
@@ -20663,7 +20618,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           char um[700];
           if (cls->is_data) kw_error_message(um, sizeof um, "unknown", nu, ul);
           else snprintf(um, sizeof um, "unknown keywords: %s", ul);
-          buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "), ");
+          buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "); ");
         }
         for (int e = 0; e < kn && cls->nmembers <= 64; e++) {
           if (nt_kind(c->nt, ke[e]) != NK_AssocSplatNode) continue;
@@ -20676,7 +20631,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           }
           int tsv = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
-          buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }), ",
+          buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }); ",
                      tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
           free(ml.p); free(lb.p);
         }
@@ -20689,7 +20644,16 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         int roff = -1;
         int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;
         if (is_fwd && pk < 0) continue;
-        buf_printf(b, "%s->iv_%s = ", g_self, iv_c(cls->ivars[a] + 1));
+        int v = is_fwd ? -1 : kwh >= 0 ? struct_kwarg_value(c, kwh, cls->ivars[a] + 1) : sargv[a];
+        Buf member = {0};
+        buf_printf(&member, "%s->iv_%s", g_self, iv_c(cls->ivars[a] + 1));
+        if (emit_static_slot_store(c, repr_storage(c, ivt), member.p, v, b)) {
+          free(member.p);
+          buf_puts(b, "; ");
+          continue;
+        }
+        buf_drain_to(&member, b);
+        buf_puts(b, " = ");
         if (is_fwd && roff >= 0) {
           LocalVar *rv = scope_local(s, s->pnames[pk]);
           Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
@@ -20729,26 +20693,22 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           else buf_puts(b, src.p);
           free(src.p);
         }
-        else if (kwh >= 0) {
-          int vnode = struct_kwarg_value(c, kwh, cls->ivars[a] + 1);
-          if (vnode < 0) {
-            /* CRuby raises ArgumentError when a keyword super omits a member.
-               The trailing zero-value is dead (sp_raise_cls is noreturn) but
-               still type-checks against the member slot -- a value-type-object
-               member is an inline struct, so `NULL` won't assign; give it the
-               compound-literal zero instead. */
-            buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", kmiss);
-            if (comp_ty_value_obj(c, ivt))
-              buf_printf(b, "(sp_%s){0})", c->classes[ty_object_class(ivt)].c_name);
-            else
-              buf_printf(b, "%s)", default_value_from_compiler(c, ivt));
-          }
-          else emit_super_member_arg(c, cls, a, vnode, b);
+        else if (v < 0) {
+          /* CRuby raises ArgumentError when a keyword super omits a member.
+             The trailing zero-value is dead (sp_raise_cls is noreturn) but
+             still type-checks against the member slot -- a value-type-object
+             member is an inline struct, so `NULL` won't assign; give it the
+             compound-literal zero instead. */
+          buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", kmiss);
+          if (comp_ty_value_obj(c, ivt))
+            buf_printf(b, "(sp_%s){0})", c->classes[ty_object_class(ivt)].c_name);
+          else
+            buf_printf(b, "%s)", default_value_from_compiler(c, ivt));
         }
-        else emit_super_member_arg(c, cls, a, sargv[a], b);
-        buf_puts(b, ", ");
+        else emit_super_member_arg(c, cls, a, v, b);
+        buf_puts(b, "; ");
       }
-      buf_printf(b, "%s)", default_value_from_compiler(c, repr_as_ty(c, id)));
+      buf_printf(b, "%s; })", default_value_from_compiler(c, repr_as_ty(c, id)));
       return;
     }
     /* `super()` from an initialize no ancestor defines reaches Object's, which

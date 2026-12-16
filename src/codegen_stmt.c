@@ -18917,17 +18917,22 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         emit_frozen_obj_guard(c, rc2, rb.p ? rb.p : "", &fb);
         masgn_guard_line(&fb, b, indent);
         emit_indent(b, indent);
-        buf_printf(b, "(%s)->iv_%s = ", rb.p ? rb.p : "", iv_c(base2));
-        if (nb2) {
-          char pfx2[320]; snprintf(pfx2, sizeof pfx2, "(%s)->", rb.p ? rb.p : "");
-          Buf ob; memset(&ob, 0, sizeof ob);
-          masgn_conv_o(c, ivt2, tmpts[i], masgn_nil_el(c, els[i]) ? NULL : expr2, &ob);
-          emit_ivar_text_nilbit(c, wcls2, iv2, pfx2, ob.p ? ob.p : oint_nil(ivt2), b);
-          free(ob.p);
+        const char *el = masgn_nil_el(c, els[i]) ? NULL : expr2;
+        Buf ref = {0};
+        buf_printf(&ref, "(%s)->iv_%s", rb.p ? rb.p : "", iv_c(base2));
+        if (el || !emit_static_slot_store(c, repr_storage(c, ivt2), ref.p, els[i], b)) {
+          buf_printf(b, "%s = ", ref.p);
+          if (nb2) {
+            char pfx2[320]; snprintf(pfx2, sizeof pfx2, "(%s)->", rb.p ? rb.p : "");
+            Buf ob; memset(&ob, 0, sizeof ob);
+            masgn_conv_o(c, ivt2, tmpts[i], el, &ob);
+            emit_ivar_text_nilbit(c, wcls2, iv2, pfx2, ob.p ? ob.p : oint_nil(ivt2), b);
+            free(ob.p);
+          }
+          else masgn_conv_h(c, id, ivt2, ivt2_h, tmpts[i], tmpts_h[i], el, b);
         }
+        free(ref.p);
       }
-      /* a nil element lands the slot's own nil, not the boxed temp */
-      if (!nb2) masgn_conv_h(c, id, ivt2, ivt2_h, tmpts[i], tmpts_h[i], masgn_nil_el(c, els[i]) ? NULL : expr2, b);
       char ro[300], mk[300];
       snprintf(ro, sizeof ro, "(%s)", rb.p ? rb.p : "");
       const char *m = iv2 >= 0 ? ivar_set_mark(c, wcls2, ivn2, ro, "->", mk, sizeof mk) : NULL;
@@ -19645,7 +19650,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               int tw = hold_recv ? ++g_tmp : -1;
               char twn[32] = "";
               Buf rhs = {0}, *sv_pre = g_pre;
-              Buf *val_out = hold_recv ? &rhs : b;
+              Buf ref = {0}, *val_out = &rhs;
               if (hold_recv) {
                 snprintf(twn, sizeof twn, "_t%d", tw);
                 Buf rv = {0};
@@ -19662,11 +19667,15 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                   buf_puts(b, " ");
                 }
                 g_pre = b;
+                buf_puts(&ref, twn);
               }
               else {
-                buf_puts(b, "("); emit_expr(c, recv, b); buf_printf(b, ")->iv_%s = ", iv_c(base));
+                buf_puts(&ref, "("); emit_expr(c, recv, &ref); buf_puts(&ref, ")");
               }
-              if (ivt == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_boxed(c, argv[0], val_out);
+              buf_printf(&ref, "->iv_%s", iv_c(base));
+              int fixed = 0;
+              if (emit_static_slot_store(c, h.r, ref.p, argv[0], val_out)) fixed = 1;
+              else if (ivt == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_boxed(c, argv[0], val_out);
               /* nil into a scalar field sets its nil bit, as `@x = nil` writes it */
               else if (has_nilbit) {
                 char spf[40];
@@ -19704,19 +19713,15 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               if (hold_recv) {
                 g_pre = sv_pre;
                 if (fo) emit_frozen_obj_guard(c, rc, twn, b);
-                if (m) {
-                  int tv = ++g_tmp;
-                  buf_printf(b, "__auto_type _t%d = (_t%d->iv_%s = ", tv, tw, iv_c(base));
-                  buf_drain_to(&rhs, b);
-                  buf_printf(b, "); %s _t%d; });\n", m, tv);
-                }
-                else {
-                  buf_printf(b, "_t%d->iv_%s = ", tw, iv_c(base));
-                  buf_drain_to(&rhs, b);
-                  buf_puts(b, "; });\n");
-                }
               }
-              else buf_puts(b, ";\n");
+              int tv = m ? ++g_tmp : -1;
+              if (m) buf_printf(b, "__auto_type _t%d = (", tv);
+              if (!fixed) buf_printf(b, "%s = ", ref.p);
+              free(ref.p);
+              buf_drain_to(&rhs, b);
+              if (m) buf_printf(b, "); %s _t%d", m, tv);
+              if (hold_recv) buf_puts(b, "; })");
+              buf_puts(b, ";\n");
               return 1;
             }
           }
@@ -20048,7 +20053,6 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     /* Ivar write inside instance_eval block: access ivar via receiver pointer. */
     if (cws && cws->class_id < 0 && !cws->is_cmethod && g_ie_class_id >= 0) {
       emit_indent(b, indent);
-      buf_printf(b, "%s%siv_%s = ", g_self, g_self_deref, iv_c(nm + 1));
     }
     /* Ivar write in a class/module body (outside any def): write to the
        module-level civ_ variable. */
@@ -20088,7 +20092,6 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       else {
         if (cws && cws->class_id >= 0)
           emit_frozen_obj_guard(c, cws->class_id, g_self ? g_self : "self", b);
-        buf_printf(b, "%s%siv_%s = ", g_self, g_self_deref, iv_c(nm + 1));
       }
     }
     const char *vty = nt_type(nt, v);
@@ -20098,13 +20101,22 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     if (sc < 0) sc = c->toplevel_class;
     TyKind ivt = TY_INT;
     int ivt_h = 0;
-    if (sc >= 0) {
-      HolderRef ivh;
-      holder_ivar(c, id, sc, cls_slot, &ivh);
-      if (ivh.idx >= 0) {
-        ivt = ivh.r.as_ty;
-        ivt_h = ivh.r.handle;
+    HolderRef ivh;
+    holder_ivar(c, id, sc, cls_slot, &ivh);
+    if (ivh.idx >= 0) {
+      ivt = ivh.r.as_ty;
+      ivt_h = ivh.r.handle;
+    }
+    if (!cls_slot) {
+      Buf ref = {0};
+      holder_slot_buf(c, &ivh, &ref);
+      if (ivh.idx >= 0 && emit_static_slot_store(c, ivh.r, ref.p, v, b)) {
+        free(ref.p);
+        buf_puts(b, ";\n");
+        return 1;
       }
+      buf_drain_to(&ref, b);
+      buf_puts(b, " = ");
     }
     int ven = 0;
     int v_empty_array = vk == NK_ArrayNode && (nt_arr(nt, v, "elements", &ven), ven == 0);

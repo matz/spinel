@@ -3724,7 +3724,7 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   }
   else {
     emit_repr_ctype(c, repr_rendered(c, t, t_h), b);
-    buf_printf(b, " _t%d = %s; %s = %s; ", tv, ex, ex, nilv);
+    buf_printf(b, " _t%d = %s; SP_GC_STORE_STATIC(%s, (%s)); ", tv, ex, ex, nilv);
   }
   if (kind == 3) buf_printf(b, "_t%d->_sp_set_%s = FALSE; ", tr, iv_c(sym + 1));
   if (nb) ivar_remove_oint_result(c, id, t, tv, b);

@@ -2901,8 +2901,14 @@ sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family) {
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {SP_GC_ROOT_STR(host);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   unsigned char abuf[sizeof(struct in6_addr)];
-  if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1)
-    return sp_addrinfo_new(host, port, stype, 0);
+  /* the protocol getaddrinfo(3) answers for the type: Addrinfo.tcp's is
+     IPPROTO_TCP and .udp's IPPROTO_UDP, as CRuby's; .ip's 0 */
+  sp_int proto = stype == SOCK_STREAM ? IPPROTO_TCP : stype == SOCK_DGRAM ? IPPROTO_UDP : 0;
+  if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1) {
+    sp_Addrinfo *a = sp_addrinfo_new(host, port, stype, 0);
+    a->protocol = proto;
+    return a;
+  }
   sp_net_addr_row row;
   int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
@@ -2910,11 +2916,14 @@ sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {S
   const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
   SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = sp_addrinfo_new(ip, port, stype, 0);
+  a->protocol = proto;
   SP_GC_ROOT(a);
   const char *cn = sp_sprintf("%s", host);
   sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
   return a;
 }
+
+static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt);
 
 /* Addrinfo#ipv4_loopback?, #ipv6_v4mapped? and the rest: the class of the
    address, false for an address of the other family (or none), as CRuby's
@@ -2960,12 +2969,124 @@ sp_int sp_sock_port_arg(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return 0;
   if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into Integer");
   const char *s = sp_rbval_string_bytes(v);
-  int port = sp_net_service_port(s);
+  int port = sp_net_service_port(s, 0);
   if (port < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
     sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: unknown service %s", s));
   }
   return port;
+}
+
+/* Addrinfo#family_addrinfo: an Addrinfo of the receiver's family, socket
+   type and protocol, from a host and a port (an IP one) or a path (a UNIX
+   one); one given an Addrinfo answers it, when its family and type are the
+   receiver's. Any other count of arguments raises ArgumentError. */
+sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(x); SP_GC_ROOT_RBVAL(y);
+  if (argc == 0) sp_raise_cls("ArgumentError", "no address specified");
+  if (x.tag == SP_TAG_OBJ && x.cls_id == SP_BUILTIN_ADDRINFO) {
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    sp_Addrinfo *o = (sp_Addrinfo *)x.v.p;
+    if (o->pfamily != a->pfamily) sp_raise_cls("ArgumentError", "Addrinfo type mismatch");
+    if (o->socktype != a->socktype) sp_raise_cls("ArgumentError", "Addrinfo type mismatch");
+    return o;
+  }
+  if (a->afamily == AF_UNIX) {
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
+    const struct sp_String_s *ps = x.v.p;
+    const char *path = sp_str_from_bytes(ps->data, (size_t)ps->len);
+    SP_GC_ROOT_STR(path);
+    sp_Addrinfo *r = sp_addrinfo_new(path, 0, a->socktype, 1);
+    r->pfamily = a->pfamily;
+    r->protocol = a->protocol;
+    return r;
+  }
+  if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 2)", argc));
+  if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
+  const char *host = sp_rbval_string_bytes(x);
+  sp_int port = sp_sock_port_arg(y);
+  sp_net_addr_row row;
+  int n = sp_net_getaddrinfo_all(host, (int)port, (int)a->afamily, (int)a->socktype, &row, 1);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host));
+  const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+  SP_GC_ROOT_STR(ip);
+  sp_Addrinfo *r = sp_addrinfo_new(ip, port, a->socktype, 0);
+  r->pfamily = a->pfamily;
+  r->protocol = a->protocol;
+  return r;
+}
+
+/* Addrinfo.getaddrinfo(host, port, family, socktype, protocol, flags): an
+   Addrinfo for each address getaddrinfo(3) answers, restricted by family,
+   socket type and protocol as CRuby's are; nil leaves each open. */
+sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  SP_GC_ROOT_STR(host);
+  sp_int fam = family.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(family, 1);
+  sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
+  sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
+  sp_net_addr_row rows[64];
+  int n = sp_net_getaddrinfo_all(host, (int)port, (int)fam, (int)st, rows, 64);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  for (int i = 0; i < n; i++) {
+    if (pr && rows[i].protocol != pr) continue;
+    const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
+    SP_GC_ROOT_STR(ip);
+    sp_Addrinfo *a = sp_addrinfo_new(ip, (sp_int)rows[i].port, (sp_int)rows[i].socktype, 0);
+    a->pfamily = rows[i].family;
+    a->protocol = rows[i].protocol;
+    sp_PolyArray_push(out, sp_box_addrinfo(a));
+  }
+  return out;
+}
+
+/* Socket.getservbyname(service, protocol = "tcp"): the port the service
+   has for the protocol; SocketError for one the system does not know */
+sp_int sp_sock_getservbyname(const char *service, const char *proto) {
+  int st = !proto || strcmp(proto, "tcp") == 0 ? SOCK_STREAM : strcmp(proto, "udp") == 0 ? SOCK_DGRAM : 0;
+  int port = sp_net_service_port(service, st);
+  if (port < 0)
+    sp_raise_cls("SocketError", sp_sprintf("no such service %s/%s", service, proto ? proto : "tcp"));
+  return port;
+}
+
+/* Socket.gethostbyname(host), obsolete in CRuby but there: [name, aliases,
+   family, packed address...], the addresses of the first family the name
+   resolves to, each 4 or 16 bytes. "<broadcast>" and "<any>" stand for
+   255.255.255.255 and 0.0.0.0, as CRuby reads them. */
+sp_PolyArray *sp_sock_gethostbyname(const char *host) {SP_GC_ROOT_STR(host);
+  const char *h = host ? host : "";
+  if (strcmp(h, "<broadcast>") == 0) h = "255.255.255.255";
+  else if (strcmp(h, "<any>") == 0) h = "0.0.0.0";
+  sp_net_addr_row rows[16];
+  int n = sp_net_getaddrinfo_all(h, 0, 0, SOCK_STREAM, rows, 16);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", h));
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  sp_PolyArray_push(out, sp_box_str_new(sp_str_from_bytes(h, strlen(h))));
+  sp_PolyArray_push(out, sp_box_poly_array(sp_PolyArray_new()));
+  int fam = rows[0].family;
+  sp_PolyArray_push(out, sp_box_int((sp_int)fam));
+  for (int i = 0; i < n; i++) {
+    if (rows[i].family != fam) continue;
+    unsigned char b[16];
+    if (inet_pton(fam, rows[i].ip, b) != 1) continue;
+    int len = fam == AF_INET6 ? 16 : 4;
+    int dup = 0;
+    for (int j = 0; j < i; j++) if (rows[j].family == fam && strcmp(rows[j].ip, rows[i].ip) == 0) dup = 1;
+    if (dup) continue;
+    char *s = (char *)sp_str_from_bytes((const char *)b, (size_t)len);
+    sp_str_mark_binary(s);
+    sp_PolyArray_push(out, sp_box_str_new(s));
+  }
+  return out;
 }
 
 /* Addrinfo.new(sockaddr, family = nil, socktype = nil, protocol = nil), as

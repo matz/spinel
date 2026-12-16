@@ -5456,6 +5456,7 @@ void sp_Enumerator_scan(void *p) {
   if (e->gen_cap) sp_gc_mark(e->gen_cap);
   if (e->peeked) sp_mark_rbval(e->peek_val);
   if (e->is_bsearch) sp_mark_rbval(e->bsearch_result);
+  if (e->bsearch_src) sp_gc_mark(e->bsearch_src);
   sp_mark_rbval(e->sub_pat);
   sp_mark_rbval(e->size);
   if (e->has_feed) sp_mark_rbval(e->feed);
@@ -6461,17 +6462,17 @@ static void sp_enum_bsearch_advance(sp_Enumerator *e) {
   sp_RbVal v = e->has_feed ? e->feed : sp_box_nil();
   e->has_feed = FALSE; e->feed = sp_box_nil();
   if (v.tag == SP_TAG_INT) {
-    if (v.v.i == 0) { e->bsearch_result = e->items->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
+    if (v.v.i == 0) { e->bsearch_result = e->bsearch_src->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
     else if (v.v.i < 0) e->bsearch_hi = e->bsearch_mid - 1;
     else e->bsearch_lo = e->bsearch_mid + 1;
   }
   else if (v.tag == SP_TAG_FLT) {
-    if (v.v.f == 0.0) { e->bsearch_result = e->items->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
+    if (v.v.f == 0.0) { e->bsearch_result = e->bsearch_src->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
     else if (v.v.f < 0.0) e->bsearch_hi = e->bsearch_mid - 1;
     else e->bsearch_lo = e->bsearch_mid + 1;
   }
   else if (v.tag != SP_TAG_NIL && !(v.tag == SP_TAG_BOOL && !v.v.b)) {
-    e->bsearch_result = e->items->data[e->bsearch_mid];
+    e->bsearch_result = e->bsearch_src->data[e->bsearch_mid];
     e->bsearch_hi = e->bsearch_mid - 1;
   }
   else e->bsearch_lo = e->bsearch_mid + 1;
@@ -6511,7 +6512,7 @@ static sp_EnumRunStep sp_bsearch_run_pull(sp_EnumDirect *direct, sp_RbVal feed, 
   /* (a find-any block's 0 is the element found: the search ends there, as the block form's does) */
   if (e->bsearch_waiting && ((feed.tag == SP_TAG_INT && feed.v.i == 0) || (feed.tag == SP_TAG_FLT && feed.v.f == 0.0))) {
     e->bsearch_waiting = FALSE;
-    *out = e->items->data[e->bsearch_mid];
+    *out = e->bsearch_src->data[e->bsearch_mid];
     return SP_ENUM_RUN_RETURN;
   }
   if (e->bsearch_waiting) { sp_gc_wb((void *)e); e->feed = feed; e->has_feed = TRUE; }
@@ -6519,7 +6520,7 @@ static sp_EnumRunStep sp_bsearch_run_pull(sp_EnumDirect *direct, sp_RbVal feed, 
   if (e->bsearch_lo > e->bsearch_hi) { *out = e->bsearch_result; return SP_ENUM_RUN_RETURN; }
   e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
   e->bsearch_waiting = TRUE;
-  *out = e->items->data[e->bsearch_mid];
+  *out = e->bsearch_src->data[e->bsearch_mid];
   return SP_ENUM_RUN_YIELD;
 }
 sp_Enumerator *sp_enum_bsearch_walk(sp_Enumerator *e) {
@@ -6541,7 +6542,7 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
   if (e->bsearch_lo > e->bsearch_hi) sp_raise_stop_iteration(e->bsearch_result);
   e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
   e->bsearch_waiting = TRUE;
-  return e->items->data[e->bsearch_mid];
+  return e->bsearch_src->data[e->bsearch_mid];
 }
 /* What a materialized Enumerator's each returns, StopIteration#result at
    its end: its source, or a blockless each_with_object's memo */
@@ -6589,7 +6590,7 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
       sp_enum_bsearch_advance(e);
       if (e->bsearch_lo > e->bsearch_hi) sp_raise_stop_iteration(e->bsearch_result);
       e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
-      e->peek_val = e->items->data[e->bsearch_mid]; e->peeked = TRUE;
+      e->peek_val = e->bsearch_src->data[e->bsearch_mid]; e->peeked = TRUE;
     }
     return e->peek_val;
   }
@@ -6618,7 +6619,7 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else { e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
-  if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->items ? e->items->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
+  if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;
 }

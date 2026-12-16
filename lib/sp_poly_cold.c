@@ -11733,13 +11733,13 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
 
 sp_RbVal sp_enum_bsearch_each_proc(sp_Enumerator *e, sp_Proc *blk) {
   SP_GC_ROOT(e); SP_GC_ROOT(blk);
-  if (!e || !e->items || !blk) return sp_box_nil();
-  sp_int lo = 0, hi = e->items->len;
+  if (!e || !e->bsearch_src || !blk) return sp_box_nil();
+  sp_int lo = 0, hi = e->bsearch_src->len;
   sp_RbVal found = sp_box_nil(); SP_GC_ROOT_RBVAL(found);
   sp_bool sat = FALSE;
   while (lo < hi) {
     sp_int mid = lo + (hi - lo) / 2;
-    sp_RbVal item = e->items->data[mid]; SP_GC_ROOT_RBVAL(item);
+    sp_RbVal item = e->bsearch_src->data[mid]; SP_GC_ROOT_RBVAL(item);
     sp_int slots[16] = {0};
     _sp_proc_poly_args[0] = item;
     _sp_proc_poly_ret = sp_box_nil();
@@ -11748,8 +11748,8 @@ sp_RbVal sp_enum_bsearch_each_proc(sp_Enumerator *e, sp_Proc *blk) {
     if (sp_enum_bsearch_narrow(&lo, &hi, mid, result, &sat)) { found = item; sat = FALSE; break; }
   }
   /* once an answer was true, the element at low, as rb_ary_bsearch_index answers */
-  if (sat && lo < e->items->len) found = e->items->data[lo];
-  e->bsearch_lo = 0; e->bsearch_hi = e->items->len - 1;
+  if (sat && lo < e->bsearch_src->len) found = e->bsearch_src->data[lo];
+  e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src->len - 1;
   e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil();
   e->peeked = FALSE;
   return found;
@@ -19599,8 +19599,18 @@ sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, c
 sp_Enumerator *sp_poly_bsearch_enum(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_PolyArray *items = sp_enum_items_from(v); SP_GC_ROOT(items);
-  sp_Enumerator *e = sp_Enumerator_new_from_items(items); SP_GC_ROOT(e);
+  /* (the elements a search visits when every answer is nil, as each of CRuby's Enumerable walks answers: the
+     upper half each time) */
+  sp_PolyArray *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
+  for (sp_int lo = 0, hi = items->len; lo < hi; ) {
+    sp_int mid = lo + (hi - lo) / 2;
+    sp_PolyArray_push(seen, items->data[mid]);
+    lo = mid + 1;
+  }
+  sp_Enumerator *e = sp_Enumerator_new_from_items(seen); SP_GC_ROOT(e);
   sp_enum_with_src(e, v, SPL("bsearch"));
+  sp_gc_wb((void *)e);
+  e->bsearch_src = items;
   e->is_bsearch = TRUE; e->bsearch_lo = 0; e->bsearch_hi = items->len - 1;
   e->bsearch_mid = -1; e->bsearch_result = sp_box_nil();
   return e;

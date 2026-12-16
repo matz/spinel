@@ -40624,7 +40624,7 @@ static int bo_builtin_value(const NodeTable *nt, int e) {
   }
 }
 /* Can evaluating `e` do anything observable? A read of a local, an ivar or a
-   constant, a literal, self, `&:sym`, and a lambda or `proc { }` literal
+   known constant, a literal, self, `&:sym`, and a lambda or `proc { }` literal
    cannot, nor a literal container of such values; anything else (a call,
    above all) may. A `proc`, `lambda` or `method` call is the builtin's only
    while the program defines no method of that name, and a Hash pair's key or
@@ -40635,10 +40635,12 @@ int bo_may_act(Compiler *c, int e) {
   if (e < 0) return 0;
   switch (nt_kind(nt, e)) {
   case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-  case NK_ConstantReadNode: case NK_SelfNode: case NK_NilNode: case NK_TrueNode:
+  case NK_SelfNode: case NK_NilNode: case NK_TrueNode:
   case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
   case NK_StringNode: case NK_LambdaNode:
     return 0;
+  case NK_ConstantReadNode:
+    return an_const_read_may_raise(c, e);
   /* a literal container of such values, and parentheses around one */
   case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: {
     int en = 0; const int *el = nt_arr(nt, e, "elements", &en);

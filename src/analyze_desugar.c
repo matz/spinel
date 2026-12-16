@@ -33500,6 +33500,12 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       const char *concrete = cmp_cls ? cmp_cls : rt == TY_FLOAT ? "Float" : "Integer";
       int cci = comp_builtin_class_named(c, concrete);
       if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+      /* (so does a Numeric reopening's, which an Integer's or a Float's
+         lookup reaches ahead of Comparable's: `class Numeric; def kind`) */
+      if (!cmp_cls) {
+        int nci = comp_builtin_class_named(c, "Numeric");
+        if (nci >= 0 && call_target(c, id, nci, name, 0, NULL) >= 0) continue;
+      }
     }
     /* Which def `copy` clones -- the spliced generic, or a program's own
        reopen -- was already decided in desugar_builtin_scalar_defs' name

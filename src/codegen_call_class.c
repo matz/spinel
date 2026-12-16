@@ -6194,7 +6194,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
 static int some_class_own_cmethod_eqq(Compiler *c, int row) {
   int host = row >= 0 ? ic_operand_host(c, row) : -1;
   for (int k = 0; k < c->nclasses; k++)
-    if (class_own_cmethod_eqq(c, host, row, k) >= 0) return 1;
+    if ((row < 0 || cls_value_reaches(c, row, k)) && class_own_cmethod_eqq(c, host, row, k) >= 0) return 1;
   return 0;
 }
 
@@ -6209,6 +6209,8 @@ static int emit_class_value_eqq_switch(Compiler *c, int recv, int row, const cha
   int sw = 0, host = row >= 0 ? ic_operand_host(c, row) : -1;
   for (int k = 0; k < c->nclasses; k++) {
     Buf t; memset(&t, 0, sizeof t);
+    /* An unreachable arm must not demand a conversion of the subject. */
+    if (!cls_value_reaches(c, recv, k)) continue;
     if (class_own_cmethod_eqq(c, host, row, k) >= 0 &&
         emit_class_cmethod_eqq(c, k, sref, oref, at, TY_UNKNOWN, row, bx, clv, &t) && t.p) {
       if (!sw) {

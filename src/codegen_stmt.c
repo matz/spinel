@@ -8035,8 +8035,11 @@ static void emit_case_subject_arg(Compiler *c, int site, Scope *method, TyKind p
     else emit_boxed_text(c, pt, subj, b);
   }
   else if (ty_is_string(pt) && wpr.handle) buf_printf(b, "sp_strface_h_bytes(%s)", subj);
-  else if (wpr.as_ty == TY_POLY_ARRAY && pt == TY_POLY)
-    emit_boxed_param_arg(c, wp, wpr.as_ty, wp->name, boxed_subj ? boxed_subj : subj, b);
+  else if (pt == TY_POLY) {
+    const char *box = boxed_subj ? boxed_subj : subj;
+    if (slot_is_oint(wp)) buf_printf(b, "%s(%s)", oint_unbox(wpr.as_ty), box);
+    else emit_boxed_param_arg(c, wp, wpr.as_ty, wp->name, box, b);
+  }
   else if (wpr.as_ty == TY_POLY_ARRAY && ty_is_array(pt) && pt != TY_POLY_ARRAY) {
     /* If widening failed, apply the written call's mutation check to
        the subject. The matcher itself says nothing about its freshness. */
@@ -8114,6 +8117,9 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
 static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
   if (!wp) return 0;
   Repr wpr = repr_of_slot(c, wp);
+  /* A seeded scalar parameter converts a dynamic argument just as a
+     written call does. The element's box need not be the slot's type. */
+  if (pt == TY_POLY && wp->rbs_seeded && (oint_kind(wpr.as_ty) || wpr.as_ty == TY_BOOL || wpr.as_ty == TY_SYMBOL)) return 1;
   if (pt == TY_POLY && !ty_is_untyped(ety) && !when_eqq_param_ok(c, wp, ety, TY_UNKNOWN)) return 0;
   return wpr.kind == RK_BOXED || wpr.kind == RK_NONE || (pt != TY_POLY && wpr.as_ty == pt) ||
          (wpr.as_ty == TY_POLY_ARRAY && (ty_is_array(pt) || pt == TY_POLY));

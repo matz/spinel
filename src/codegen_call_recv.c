@@ -16906,7 +16906,12 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   /* a bang CRuby tests for frozen before it reads its arguments */
   if (nt_ref(nt, id, "arguments") >= 0 && str_bang_frozen_first(bang))
     snprintf(tob_rd + strlen(tob_rd), sizeof tob_rd - strlen(tob_rd), " sp_poly_str_modify_chk(_t%d);", tvb);
-  ViewMark v = view_bind_typed_temp(c, recv, tob, TY_STRING);
+  /* The transform reads the receiver where it reads it, after the
+     arguments it converts (`s.delete_suffix!(x)`, whose x.to_str may change
+     s): the box's bytes then, not those read above */
+  ViewMark v = view_mark();
+  view_bind_temp_read(recv, "sp_poly_unbox_s", tvb);
+  view_push(c, recv, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
@@ -16932,7 +16937,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   int tchg = 0;
   if (nil_nc) {
     tchg = ++g_tmp;
-    buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb,
+    buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
                (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
   }
   /* A shared handle absorbs the new contents; a plain string box cannot,

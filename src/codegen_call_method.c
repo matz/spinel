@@ -3529,8 +3529,7 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
       buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, g.public_cls[i]);
     free(g.public_cls);
     for (int i = 0; BAM_RECV_CLS[i]; i++) {
-      int def = cplan_builtin_reopen_def(c, id, BAM_RECV_CLS[i], sym, NULL);
-      if (def < 0 || !cplan_reopen_def_public(c, id, def, sym)) continue;
+      if (!cplan_capture_builtin_public(c, id, BAM_RECV_CLS[i], sym)) continue;
       buf_puts(b, " || ("); buf_printf(b, BAM_RECV_TST[i], tv, tv); buf_puts(b, ")");
     }
     buf_printf(b, ")) { sp_exc_stage_recv(sp_box_class(sp_poly_class_val(_t%d))); sp_exc_stage_name(", tv);
@@ -3550,11 +3549,18 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
     buf_puts(b, ")");
     class_value_responds(c, &l, tv, b);
     cplan_presence_list_free(&l);
-    buf_printf(b, ")) { sp_exc_stage_name(");
+    /* The nearer singleton can be closed with a different visibility
+       from the root. Ask the same presence plan for that visibility. */
+    int other = g.closed_root == SP_VIS_PROTECTED ? SP_VIS_PRIVATE : SP_VIS_PROTECTED;
+    cplan_class_value_presence_mask(c, id, sym, core_bit_of_vis(other), &l);
+    buf_printf(b, ")) { if (_t%d.cls_id != SP_CLASS_BY_NAME) sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(_t%d.cls_id)})); sp_exc_stage_name(", tv, tv);
     emit_str_literal(b, sym);
-    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '#<Class:%%s>' is %s\", ", kind);
+    buf_puts(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '#<Class:%s>' is %s\", ");
     emit_str_literal(b, sym);
-    buf_printf(b, ", sp_class_val_display(_t%d))); } ", tv);
+    buf_printf(b, ", sp_class_val_display(_t%d), (0", tv);
+    class_value_responds(c, &l, tv, b);
+    cplan_presence_list_free(&l);
+    buf_printf(b, ") ? \"%s\" : \"%s\")); } ", other == SP_VIS_PRIVATE ? "private" : "protected", kind);
   }
 }
 /* Table-driven classification for Method / UnboundMethod capture and bind_call arms. */

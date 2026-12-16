@@ -5494,6 +5494,20 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
   return r;
 }
 /* See call_plan.h. */
+int cplan_capture_builtin_public(Compiler *c, int site, const char *cls, const char *sym) {
+  /* A visibility word in a reopening can publish an inherited method
+     without defining a new body on the receiver's class. */
+  int k = comp_builtin_class_named(c, cls);
+  if (k >= 0 && elab_history_vis_word(c, k, 0, sym)) {
+    int framed = elab_plan_enter(c, site);
+    int vis = elab_method_vis_at(c, k, sym, 0, elab_point_of(c, site));
+    if (framed) elab_plan_leave(c);
+    if (vis >= 0) return vis == SP_VIS_PUBLIC;
+  }
+  int mi = cplan_builtin_reopen_def(c, site, cls, sym, NULL);
+  return mi >= 0 && cplan_reopen_def_public(c, site, mi, sym);
+}
+/* See call_plan.h. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym) {
   int framed = elab_plan_enter(c, site);
   int vis = mi >= 0 ? elab_method_vis_at(c, c->scopes[mi].class_id, sym, 0, elab_point_of(c, site)) : -1;

@@ -14015,6 +14015,10 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         if (wn && sp_streq(wn, "merge") && recv >= 0 && ac == 1 &&
             ty_is_hash(infer_type(c, recv)) && value_arm_is(nt, av[0], id) &&
             yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+        /* `p yield` / `pp yield` answers its one argument: a slot typed
+           from the first site's block took the other site's value converted */
+        if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && nt_ref(nt, w, "block") < 0 &&
+            yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }

@@ -362,6 +362,9 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
    the final one (a `public :sym` that follows does not count)? Not where the
    record cannot tell it. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym);
+/* Does this builtin receiver have a public override of a closed root
+   at the capture, through a definition or a visibility word? */
+int cplan_capture_builtin_public(Compiler *c, int site, const char *cls, const char *sym);
 /* How a Method of `sym` that node mn makes stands for each class of the
    program a boxed receiver may be of at run time, in ascending class order:
    CP_CARM_METHOD the def's scope the capture meets there (call_target's

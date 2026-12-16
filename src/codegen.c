@@ -24927,13 +24927,17 @@ int write_text_file(const char *path, const char *text) {
   size_t len = strlen(text), done = 0, piece = (size_t)1 << 28;
   while (done < len) {
     size_t n = len - done < piece ? len - done : piece;
-    if (fwrite(text + done, 1, n, f) != n) break;
-    done += n;
+    size_t w = fwrite(text + done, 1, n, f);
+    done += w;
+    if (w != n) break;
   }
   int ok = done == len && fflush(f) == 0 && !ferror(f);
   if (fclose(f) != 0) ok = 0;
+  /* (the part written is no file to keep: a caller that fails here leaves
+     before the cleanup it would have set up, -e's temporary source among them) */
   if (!ok) {
     fprintf(stderr, "spinel: cannot write '%s' (%zu of %zu bytes written)\n", path, done, len);
+    remove(path);
     return 0;
   }
   return 1;

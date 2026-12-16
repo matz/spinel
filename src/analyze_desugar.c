@@ -15876,6 +15876,10 @@ int desugar_array_first_last(Compiler *c) {
   if (user_fl) return 0;
   static const char *const calls_of[] = { "first", "last", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  int inference_may_rewrite_receiver = c->has_cm_builtin_alias;
+  int hold = c->an.vsite_hold;
+  c->an.vsite_hold = !inference_may_rewrite_receiver;
+  c->an.vsite_hold_ready = 0;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -15903,6 +15907,8 @@ int desugar_array_first_last(Compiler *c) {
     nt_node_set_str(nt, id, "name", "[]");
     changed = 1;
   }
+  c->an.vsite_hold = hold;
+  c->an.vsite_hold_ready = 0;
   free(calls);
   return changed;
 }

@@ -10,8 +10,8 @@ class Implicit
   def initialize
     @name = "copy"
   end
-  def initialize_copy(other, flag = block_given?, name = @name)
-    p flag, name
+  def initialize_copy(other, flag = block_given?, name = (p :default; @name), echo = name)
+    p flag, echo
   end
 end
 

@@ -21562,7 +21562,7 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
    runs: the program's initialize_dup / initialize_clone, else its
    initialize_copy, which Object's of those names calls, as the typed copy
    picks it. The parameters after the original take their defaults
-   (emit_init_copy_rest_args); one more required parameter is not run. */
+   (emit_init_copy_call); one more required parameter is not run. */
 static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   if (!c->classes[k].instantiated) return -1;
   int mi = cplan_copy_hook_fn(c, -1, k, clone ? "initialize_clone" : "initialize_dup", defcls);
@@ -21579,7 +21579,7 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
 /* The call of copy hook mi (defined at defcls, user_init_copy_scope) on the
    copy `copy` (a pointer) of the original, `orig_box` boxed and `orig_ptr`
    its object pointer: the parameter takes whichever it is typed */
-static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char *copy,
+static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char *clone, const char *copy,
                                      const char *orig_box, const char *orig_ptr, Buf *b) {
   Scope *m = &c->scopes[mi];
   TyKind pt = scope_local(m, m->pnames[0])->type;
@@ -21587,11 +21587,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
   snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
   if (pt == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(pt)].c_name, orig_ptr);
-  Buf rest; memset(&rest, 0, sizeof rest);
-  emit_init_copy_rest_args(c, -1, m, self, a0, &rest);
-  buf_puts(b, mc_method(c, m));
-  buf_printf(b, "(%s, %s%s%s);", self, a0, rest.p ? rest.p : "", m->blk_param && m->blk_param[0] ? ", NULL" : "");
-  free(rest.p);
+  emit_init_copy_call(c, -1, m, self, a0, -1, clone, b);
 }
 
 /* class k's copy hooks, a dup's and a clone's, as a statement: one call where
@@ -21602,11 +21598,11 @@ static int emit_user_init_copy_calls(Compiler *c, int k, const char *clone, cons
   int ddef = -1, dmi = user_init_copy_scope(c, k, 0, &ddef);
   int cdef = -1, cmi = user_init_copy_scope(c, k, 1, &cdef);
   if (dmi < 0 && cmi < 0) return 0;
-  if (dmi == cmi) { emit_user_init_copy_call(c, dmi, ddef, copy, orig_box, orig_ptr, b); return 1; }
+  if (dmi == cmi) { emit_user_init_copy_call(c, dmi, ddef, clone, copy, orig_box, orig_ptr, b); return 1; }
   buf_printf(b, "if (%s) { ", clone);
-  if (cmi >= 0) emit_user_init_copy_call(c, cmi, cdef, copy, orig_box, orig_ptr, b);
+  if (cmi >= 0) emit_user_init_copy_call(c, cmi, cdef, clone, copy, orig_box, orig_ptr, b);
   buf_puts(b, " } else { ");
-  if (dmi >= 0) emit_user_init_copy_call(c, dmi, ddef, copy, orig_box, orig_ptr, b);
+  if (dmi >= 0) emit_user_init_copy_call(c, dmi, ddef, clone, copy, orig_box, orig_ptr, b);
   buf_puts(b, " }");
   return 1;
 }
@@ -21635,7 +21631,6 @@ static void emit_cmeth_eqq_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return 0;\n  }\n}\n");
 }
 
-extern const char *g_clone_freeze_rt;   /* codegen_call_object.c */
 static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "copy");
@@ -21643,9 +21638,7 @@ static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     Buf t; memset(&t, 0, sizeof t);
     /* (an initialize_clone's freeze: keyword, which the run hands in clone) */
-    g_clone_freeze_rt = "clone";
     int has = emit_user_init_copy_calls(c, k, "clone", "copy.v.p", "orig", "orig.v.p", &t);
-    g_clone_freeze_rt = NULL;
     if (has) buf_printf(b, "    case %d: %s break;\n", k, t.p);
     free(t.p);
   }

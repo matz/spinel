@@ -16550,6 +16550,7 @@ sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk);
 /* Thread.handle_interrupt(mask) { } and Thread.pending_interrupt?(err)
    (lib/sp_poly_cold.c): the mask holds the running thread's #raise and #kill
    while the block runs, with the frame above */
+sp_RbVal sp_Thread_handle_interrupt(sp_RbVal mask, sp_RbVal (*body)(void *), void *ctx);
 sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk);
 sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err);
 /* ---- Signal.trap proc call ----

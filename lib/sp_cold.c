@@ -9748,7 +9748,12 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
    nanosleep(); Windows uses Sleep() (milliseconds). Negative or NaN
    inputs no-op. */
 void sp_sleep(sp_float s) {
-  if (!(s > 0.0)) return;
+  if (!(s > 0.0)) {
+#ifdef SP_THREADS
+    if (s == 0.0) sp_fiber_fire_inject_if_pending();
+#endif
+    return;
+  }
 #ifdef SP_THREADS
   /* Scheduler-aware: park the green thread and free its OS worker for others; a
      monitor thread wakes it after the duration (see lib/sp_sched.c). */

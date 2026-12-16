@@ -1255,14 +1255,21 @@ void sp_fiber_undefer_inject(void){sp_Fiber*f=sp_fiber_current;if(f&&f->inject_d
    #kill is no exception, and CRuby takes it for an Integer, so only Integer's
    ancestors (Object, Kernel, BasicObject among them) mask it. */
 int sp_exc_nearest_cls(const char *raised, const char *const *targets, int n);   /* lib/sp_exc.c */
+int (*sp_fiber_imask_match_fn)(const char *, void *, const char *const *, int);
+const char *(*sp_fiber_imask_key_fn)(sp_RbVal);
 static const char *const sp_kill_line[6] = { "Integer", "Numeric", "Comparable", "Object", "Kernel", "BasicObject" };
-static int sp_imask_timing(const sp_imask *m, int is_kill, const char *cls) {
+static int sp_imask_timing_of(const sp_imask *m, int is_kill, const char *cls, void *obj) {
   static const char *const root_line[] = { "Object", "Kernel", "BasicObject" };
   for (; m; m = m->prev) {
     if (is_kill) {
       for (int a = 0; a < 6; a++)
         for (int i = 0; i < m->n; i++) if (!strcmp(m->cls[i], sp_kill_line[a])) return m->mode[i];
       continue;
+    }
+    if (cls && sp_fiber_imask_match_fn) {
+      int hit = sp_fiber_imask_match_fn(cls, obj, m->cls, m->n);
+      if (hit >= 0) return m->mode[hit];
+      if (hit != SP_IMASK_UNKNOWN_CLASS) continue;
     }
     /* (an exception's own line ends at Exception; Object, Kernel and
        BasicObject are above it) */
@@ -1277,18 +1284,34 @@ static int sp_imask_timing(const sp_imask *m, int is_kill, const char *cls) {
     for (int a = 0; a < 3; a++)
       for (int i = 0; i < m->n; i++) if (!strcmp(m->cls[i], root_line[a])) return m->mode[i];
   }
-  return SP_IMASK_IMMEDIATE;
+  return -1;
 }
+/* The masks of the logical thread, innermost entry first, kept on its home
+   fiber: CRuby keeps them per thread, so a Fiber the thread resumes inside a
+   mask runs under it, and a mask a Fiber enters stays in force after the
+   Fiber yields or transfers away, until its block ends */
+static sp_Fiber *sp_imask_home(void) {
+  sp_Fiber *h = sp_thread_imask_home();
+  return h ? h : &sp_fiber_root;
+}
+static int sp_imask_timing(int is_kill, const char *cls, void *obj) {
+  const sp_Fiber *h = sp_imask_home();
+  int t = h->imask ? sp_imask_timing_of(h->imask, is_kill, cls, obj) : -1;
+  return t >= 0 ? t : SP_IMASK_IMMEDIATE;
+}
+static int sp_imask_any(void) { return sp_fiber_current && sp_imask_home()->imask != NULL; }
 /* Do f's masks hold the interrupt pending in slot s now: at a blocking wait
    (blocking) only a :never holds it, elsewhere an :on_blocking too. A
    Fiber#raise (kind 1) is no interrupt of the thread's, and no mask holds it. */
 static int sp_fiber_masked(sp_Fiber *f, sp_Fiber *s, int blocking) {
-  if (!f || !f->imask || !s || !SP_INJECT_PEEK(s)) return 0;
+  (void)f;
+  if (!sp_imask_any() || !s || !SP_INJECT_PEEK(s)) return 0;
   int kind = sp_fiber_inject_lock(s);
   const char *cl = s->inj_cls;
+  void *ob = s->inj_obj;
   sp_fiber_inject_unlock(s, kind);
   if (kind != 2 && kind != 3) return 0;
-  int t = sp_imask_timing(f->imask, kind == 2, cl);
+  int t = sp_imask_timing(kind == 2, cl, ob);
   return t == SP_IMASK_NEVER || (t == SP_IMASK_ON_BLOCKING && !blocking);
 }
 /* The slot an interrupt of the running thread waits in: the fiber's own, or
@@ -1297,22 +1320,39 @@ static sp_Fiber *sp_fiber_inj_slot(sp_Fiber *f) {
   if (!f || SP_INJECT_PEEK(f) || f->thread_main || f == &sp_fiber_root) return f;
   return sp_thread_inject_home();
 }
-void sp_fiber_imask_push(sp_imask *m) { sp_Fiber *f = sp_fiber_current; if (!f) return; m->prev = f->imask; f->imask = m; }
-void sp_fiber_imask_pop(sp_imask *m) { sp_Fiber *f = sp_fiber_current; if (f && f->imask == m) f->imask = m->prev; }
-int sp_fiber_imask_defers(int is_kill, const char *cls) {
-  sp_Fiber *f = sp_fiber_current;
-  if (!f || !f->imask) return 0;
-  int t = sp_imask_timing(f->imask, is_kill, cls);
+/* (a node of its own on the home fiber's list, so a mask a Fiber left
+   suspended inside its block never points into that Fiber's stack; the
+   block's end unlinks it, wherever it is in the list by then) */
+void sp_fiber_imask_push(sp_imask *m) {
+  if (!sp_fiber_current) return;
+  sp_imask *e = malloc(sizeof *e);
+  if (!e) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  *e = *m;
+  sp_Fiber *h = sp_imask_home();
+  e->prev = h->imask; h->imask = e;
+}
+void sp_fiber_imask_pop(sp_imask *m) {
+  if (!sp_fiber_current) return;
+  for (sp_imask **p = &sp_imask_home()->imask; *p; p = &(*p)->prev)
+    if ((*p)->cls == m->cls) { sp_imask *e = *p; *p = e->prev; free(e); return; }
+}
+int sp_fiber_imask_defers(int is_kill, const char *cls, void *obj) {
+  if (!sp_imask_any()) return 0;
+  int t = sp_imask_timing(is_kill, cls, obj);
   return t == SP_IMASK_NEVER || t == SP_IMASK_ON_BLOCKING;
 }
 /* Thread.pending_interrupt?(err): an interrupt of the running thread waits,
    one that is a kind of err where err names a class or module (a #kill is an
    Integer's) */
-static int sp_inj_is_a(int kind, const char *cls, const char *err) {
+static int sp_inj_is_a(int kind, const char *cls, void *obj, const char *err) {
   if (!err) return 1;
   if (kind == 2) {
     for (int a = 0; a < 6; a++) if (!strcmp(err, sp_kill_line[a])) return 1;
     return 0;
+  }
+  if (cls && sp_fiber_imask_match_fn) {
+    int hit = sp_fiber_imask_match_fn(cls, obj, &err, 1);
+    if (hit != SP_IMASK_UNKNOWN_CLASS) return hit >= 0;
   }
   return sp_exc_cls_matches(cls, err);
 }
@@ -1321,8 +1361,8 @@ int sp_fiber_pending_interrupt(const char *err) {
   if (!s || !SP_INJECT_PEEK(s)) return 0;
   int kind = sp_fiber_inject_lock(s), ans = 0;
   if (kind == 2 || kind == 3) {
-    ans = sp_inj_is_a(kind, s->inj_cls, err);
-    for (struct sp_fiber_inj *n = s->inj_qh; n && !ans; n = n->next) ans = sp_inj_is_a(3, n->cls, err);
+    ans = sp_inj_is_a(kind, s->inj_cls, s->inj_obj, err);
+    for (struct sp_fiber_inj *n = s->inj_qh; n && !ans; n = n->next) ans = sp_inj_is_a(3, n->cls, n->obj, err);
   }
   sp_fiber_inject_unlock(s, kind);
   return ans;

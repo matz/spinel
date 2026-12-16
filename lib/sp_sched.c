@@ -2418,6 +2418,8 @@ static int sp_thread_inject_pending(sp_thread *t) {
 /* The same for the running thread, for a delivery inside a Fiber it resumed
    (sp_fiber_fire_inject_if_pending, lib/sp_fiber.c). */
 sp_Fiber *sp_thread_inject_home(void) { return g_current ? sp_thread_inject_fiber(g_current) : NULL; }
+/* The fiber a thread other than the main one keeps its handle_interrupt masks on (NULL: the main thread's) */
+sp_Fiber *sp_thread_imask_home(void) { return g_current && g_current != &g_main_thread ? g_current->fiber : NULL; }
 static void sp_sched_mark_fiber_injects(sp_Fiber *f) {
   if (!f) return;
   if (f->inj_obj) sp_gc_mark(f->inj_obj);
@@ -4439,6 +4441,7 @@ static int  sp_sched_unpark(sp_thread *t);   /* below */
    not be allocated (the caller raises, after any cleanup of its own). */
 static int sp_sched_sleep_park(double seconds) {
   if (!g_sysmon_started) {   /* the monitor was not started: plain blocking sleep */
+    sp_fiber_fire_inject_if_pending();
     /* nothing else could wake us; a trap delivered meanwhile runs */
     if (seconds < 0.0) for (;;) { pause(); sp_sig_run_if_pending(); }
     sp_sleep_plain(seconds, 0, sp_sig_run_if_pending_fn);
@@ -4603,6 +4606,7 @@ static int sp_poll_plain(struct pollfd *pp, nfds_t np, double timeout_s) {
 static int sp_sched_wait_io_impl(int fd, short events, struct pollfd *set, int n, double timeout_s,
                                  const unsigned char *cancel) {
   if ((set ? n <= 0 : fd < 0) || !g_sysmon_started) {   /* no monitor: plain blocking poll */
+    sp_fiber_fire_inject_if_pending();
     struct pollfd pf; pf.fd = fd; pf.events = events; pf.revents = 0;
     return sp_poll_plain(set ? set : &pf, set ? (nfds_t)n : 1, timeout_s);
   }
@@ -5611,12 +5615,17 @@ static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *
 static void sp_thread_deliver(sp_thread *t, int is_kill,
                               const char *cls, const char *msg, void *obj) {
   if (t == g_current) {
-    if (t == &g_main_thread) return;   /* (a kill of the main thread is an exit, raised by sp_Thread_kill_m) */
+    if (is_kill && t == &g_main_thread) return;   /* sp_Thread_kill_m raises SystemExit */
     /* a raise a Thread.handle_interrupt mask holds waits in the thread's own
        slot, raised where the mask lets it go (the block's end); a kill of
        itself is at once, as CRuby's is */
-    if (!is_kill && t->fiber && sp_fiber_imask_defers(0, cls)) {
-      sp_fiber_set_raise_inject(t->fiber, cls, msg, obj);
+    sp_Fiber *f = sp_thread_inject_fiber(t);
+    if (!is_kill && f && sp_fiber_imask_defers(0, cls, obj)) {
+      /* behind one it holds already, in the order they came */
+      if (!sp_fiber_set_raise_inject_behind_exit(f, cls, msg, obj)) {
+        fputs("unhandled exception: out of memory\n", stderr);
+        _exit(1);
+      }
       return;
     }
     if (is_kill) sp_fiber_raise_kill_self();   /* noreturn */

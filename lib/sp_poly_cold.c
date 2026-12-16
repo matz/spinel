@@ -11740,11 +11740,16 @@ sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk) {
 
 /* Thread.handle_interrupt(mask) { }: the mask, a Hash of a class or module
    to :immediate, :on_blocking or :never, holds the #raise and #kill of the
-   running thread it names while the block runs (lib/sp_fiber.c). An
+   running thread by class while the block runs (lib/sp_fiber.c). An
    interrupt it held is raised as the block ends, ahead of any exception the
    block raised, as CRuby checks its pending interrupts there. */
-sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
-  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(mask);
+static const char *sp_imask_key(sp_RbVal k) {
+  const char *key = sp_fiber_imask_key_fn ? sp_fiber_imask_key_fn(k) : NULL;
+  return key ? key : sp_class_val_name(k);
+}
+
+sp_RbVal sp_Thread_handle_interrupt(sp_RbVal mask, sp_RbVal (*body)(void *), void *ctx) {
+  SP_GC_ROOT_RBVAL(mask);
   if (!(mask.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(mask.cls_id)))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(mask)));
   sp_PolyArray *pairs = sp_enum_items_from(mask);
@@ -11770,10 +11775,13 @@ sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
       free(m.cls); free(m.mode);
       sp_raise_cls("ArgumentError", "unknown mask signature");
     }
-    /* (a key that is no class or module names nothing an interrupt is) */
     if (k.tag != SP_TAG_CLASS) continue;
-    m.cls[m.n] = strdup(sp_class_val_name(k));
-    if (!m.cls[m.n]) continue;
+    m.cls[m.n] = strdup(sp_imask_key(k));
+    if (!m.cls[m.n]) {
+      for (int j = 0; j < m.n; j++) free((void *)m.cls[j]);
+      free(m.cls); free(m.mode);
+      sp_raise_cls("NoMemoryError", "failed to allocate memory");
+    }
     m.mode[m.n++] = (unsigned char)mode;
   }
   sp_RbVal r = sp_box_nil();
@@ -11787,11 +11795,7 @@ sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
     /* one pending that this mask lets go is raised as the block starts */
     sp_fiber_fire_inject_at_check();
-    sp_int slot = 0;
-    _sp_proc_poly_args[0] = sp_box_nil();
-    _sp_proc_poly_ret = sp_box_nil();
-    sp_proc_call(blk, 1, &slot);
-    r = _sp_proc_poly_ret;
+    r = body(ctx);
     sp_exc_top--;
   }
   else {
@@ -11810,13 +11814,26 @@ sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
   return r;
 }
 
+static sp_RbVal sp_thread_interrupt_proc_body(void *ctx) {
+  sp_int slot = 0;
+  _sp_proc_poly_args[0] = sp_box_nil();
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call((sp_Proc *)ctx, 1, &slot);
+  return _sp_proc_poly_ret;
+}
+
+sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
+  SP_GC_ROOT(blk);
+  return sp_Thread_handle_interrupt(mask, sp_thread_interrupt_proc_body, blk);
+}
+
 /* Thread.pending_interrupt?(err = nil): does a #raise or #kill wait for the
    running thread (one that is a kind of err, a class or module)? */
 sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err) {
   if (!sp_fiber_pending_interrupt(NULL)) return 0;
   if (!has_err) return 1;
-  if (err.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module required");
-  return sp_fiber_pending_interrupt(sp_class_val_name(err)) ? 1 : 0;
+  if (err.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module required for rescue clause");
+  return sp_fiber_pending_interrupt(sp_imask_key(err)) ? 1 : 0;
 }
 
 sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)

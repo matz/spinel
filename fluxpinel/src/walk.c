@@ -1609,7 +1609,7 @@ static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVa
     if (k->refines[i]->refined == c) r = k->refines[i];
   if (!r) {
     r = fx_class_anon(0, c, f ? f->cref : k);
-    r->name = fx_name_dup(sp_sprintf("#<refinement:%s@%s>", c->name, k->name));
+    fx_class_set_name(r, fx_name_dup(sp_sprintf("#<refinement:%s@%s>", c->name, k->name)));
     r->refined = c;
     fx_push_class(&k->refines, &k->nrefines, &k->refines_cap, r);
   }

@@ -34341,6 +34341,14 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       if (is_aref_name(sn) && nn_index_inbounds(c, v)) return 0; }
     /* a call that answers nothing (`$stdout.puts(x)`) is nil */
     { TyKind cvt = nn_node_type(c, v); if (ty_is_nil_or_void(cvt)) return 1; }
+    /* `K.instance_method(:m).bind_call(obj, args)` the plan binds to one
+       method answers that method's nil (infer_call's target return) */
+    { const char *bn = nt_str(nt, v, "name");
+      int br = nt_ref(nt, v, "receiver");
+      if (bn && is_bind_call(bn) && br >= 0 && nn_node_type(c, br) == TY_METHOD) {
+        CallPlan bp = cplan_method_call(c, v);
+        if (bp.dispatch != CP_SWITCH && bp.mi >= 0 && c->scopes[bp.mi].ret_nullable_int) return 1;
+      } }
     /* a native class's method declared to answer an Integer or a Float
        (IO::Buffer#<=>) answers one */
     if (native_call_ret_plain_num(c, v)) return 0;

@@ -599,6 +599,12 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       if (target >= 0) return method_ret_is_oint(&c->scopes[target]);
       return 0;
     }
+    /* ...and so does `K.instance_method(:m).bind_call(obj, args)` the plan
+       binds to one method, called directly (its C function answers its oint) */
+    if (r >= 0 && is_bind_call(nm)) {
+      CallPlan bp = cplan_method_call(c, node);
+      if (bp.method_call && bp.dispatch != CP_SWITCH && bp.mi >= 0) return method_ret_is_oint(&c->scopes[bp.mi]);
+    }
     /* a search with its needle; without one the call is an arity error, no nil */
     if (rt == TY_STRING && an2 >= 1 && (sp_streq(nm, "index") || sp_streq(nm, "rindex") ||
                                         sp_streq(nm, "byteindex") || sp_streq(nm, "byterindex"))) return 1;

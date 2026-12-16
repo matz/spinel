@@ -26103,6 +26103,11 @@ static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned fla
     int koc = pres_kernel_owner(c, id, k, nm);
     ver_need_history_vis(c, koc >= 0 ? koc : k, 0, nm);
   }
+  /* (...or one a reader may meet before its first version runs (elab_method_late): its chain's version cells, which
+     presence_module_cells reads) */
+  else if (!(flags & (CT_CMETHOD | CT_TOP)) && k >= 0 && k < c->nclasses && comp_class_is_module(c, &c->classes[k]) &&
+           ml.kind == ML_TABLE && elab_method_late(c, nm))
+    ver_need_history_guard(c, k, 0, nm);
   /* (a class's own list of a name its own history holds only an inherited class method's copies of: that history's
      cells, presence_own_copy) */
   if (!(flags & (CT_CMETHOD | CT_TOP))) {

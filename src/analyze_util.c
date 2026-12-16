@@ -9522,13 +9522,13 @@ int list_cells_shape(Compiler *c, int id) {
   if (!side || nt_ref(nt, id, "block") >= 0) return 0;
   const int *av = call_args(nt, id, &ac);
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE, ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
-  /* (a class's own instance-method list on self, written so or receiverless, where self is the class a class
-     body or a class_eval block runs on: list_recv_static_ci) */
+  /* (a class's or module's own instance-method list on self, written so or receiverless, where self is the class
+     a class or module body or a class_eval block runs on: list_recv_static_ci) */
   int self_list = side == 2 && (recv < 0 || rk == NK_SelfNode) && list_self_at(c, id, NULL);
   /* (an instance-method list folds only in its `(false)` form, emit_class_own_instance_methods) */
   return ac <= 1 && (nt_is_const_ref_kind(rk) || self_list) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
 }
-/* Is list id, receiverless or on self, written where self is one class: a statement of a class body, or
+/* Is list id, receiverless or on self, written where self is one class: a statement of a class or module body, or
    of a class_eval block (`class_eval`, `module_eval` and their _exec kin) on the body's self or on a constant, with
    no def, `class << x`, lambda or other block between? The record asks it before any desugaring gives the list a
    self receiver, and before the classes are known: *head, where given, is the class's constant path or the constant
@@ -9542,13 +9542,12 @@ static int list_self_at(Compiler *c, int id, int *head) {
   if (!par) return 0;
   for (int p = par[id], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_ClassNode) {
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
       int cp = nt_ref(nt, p, "constant_path");
       if (head) *head = cp;
       return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp));
     }
-    /* (a module's body lists by the module's own path: emit_class_own_instance_methods) */
-    if (k == NK_ModuleNode || k == NK_DefNode || k == NK_SingletonClassNode || k == NK_LambdaNode || k == NK_ProgramNode) return 0;
+    if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_LambdaNode || k == NK_ProgramNode) return 0;
     if (k == NK_BlockNode) {
       int call = par[p];
       const char *bn = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p ? nt_str(nt, call, "name") : NULL;

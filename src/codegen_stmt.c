@@ -4177,6 +4177,7 @@ typedef struct {
   TyKind elem_ty;
   Buf *stmt, *decl;
   int indent, replay;
+  int array_subject, array_cache;  /* lazy #deconstruct result for this case subject */
   struct { PmCheck *v; int n, cap; } checks;
 } PmCx;
 static int emit_pm_cond(Compiler *c, PmCx *px, int pat, int t, TyKind pt, Buf *b);
@@ -5237,6 +5238,31 @@ static void emit_obj_deconstruct_close(Compiler *c, TyKind pt, TyKind rt, Buf *b
   if (obj_deconstruct_guarded(c, pt, rt)) buf_puts(b, " : NULL");
 }
 
+/* A #deconstruct result is checked at the point the pattern reaches it.
+   Direct arms and alternatives use the same return representation. */
+static TyKind pm_array_type(Compiler *c, int dm) {
+  TyKind rt = c->scopes[dm].ret;
+  return ty_is_array(rt) && repr_of_ret(c, &c->scopes[dm]).as_ty != TY_POLY ? rt : TY_POLY_ARRAY;
+}
+
+static void emit_pm_array_call(Compiler *c, TyKind pt, int t, int dm, int ddef, Buf *b) {
+  Scope *m = &c->scopes[dm];
+  Buf call = {0};
+  buf_printf(&call, "%s(", mc_method(c, m));
+  if (!comp_ty_value_obj(c, pt)) buf_printf(&call, "(sp_%s *)", c->classes[ddef].c_name);
+  buf_printf(&call, "_t%d%s)", t, bridge_blk_arg(c, dm));
+  int boxed = repr_of_ret(c, m).as_ty == TY_POLY;
+  if (!boxed && ty_is_array(m->ret)) buf_puts(b, call.p);
+  else {
+    buf_puts(b, "sp_pm_deconstruct_arr(");
+    if (boxed) buf_puts(b, call.p);
+    else if (ty_is_nil_or_void(m->ret)) buf_printf(b, "(%s, sp_box_nil())", call.p);
+    else emit_boxed_ret_call(c, m, call.p, b);
+    buf_puts(b, ")");
+  }
+  free(call.p);
+}
+
 static int g_pm_hash_sink_indent = 0;
 /* Where a pattern's statement-form helpers go, at *indent: the arm's own block when a sink is set, else the
    statement's prologue (g_pre); NULL outside a statement */
@@ -5713,48 +5739,37 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
       int adef = -1;
       int am = comp_deconstruct_method(c, pat, ty_object_class(pt), &adef);
       if (am < 0 || adef < 0 || c->scopes[am].ret == TY_UNKNOWN) return 0;
-      TyKind art = c->scopes[am].ret;
-      const char *acn = c->classes[adef].c_name;
-      int aisv = comp_ty_value_obj(c, pt);
-      int at = ++g_tmp;
-      Buf *as = g_pm_hash_sink ? g_pm_hash_sink : g_pre;
-      int ai = g_pm_hash_sink ? g_pm_hash_sink_indent : g_indent;
-      Buf dc; memset(&dc, 0, sizeof dc);
-      const char *ablk = bridge_blk_arg(c, am);
-      if (aisv) buf_printf(&dc, "%s(_t%d%s)", mc_method(c, &c->scopes[am]), t, ablk);
-      else      buf_printf(&dc, "%s((sp_%s *)_t%d%s)", mc_method(c, &c->scopes[am]), acn, t, ablk);
-      /* an answer that may be no Array (nil beside one, boxed by
-         repr_of_ret, or none at all) is checked where the pattern asks it:
-         CRuby's TypeError for anything but an Array */
-      int aboxed = repr_of_ret(c, &c->scopes[am]).as_ty == TY_POLY;
-      int achk = aboxed || !ty_is_array(art);
-      TyKind ast = achk ? TY_POLY_ARRAY : art;
-      emit_indent(as, ai);
-      emit_ctype(c, ast, as);
-      buf_printf(as, " _t%d = ", at);
-      emit_obj_deconstruct_open(c, pt, ast, t, as);
-      if (!achk) buf_puts(as, dc.p);
-      else {
-        buf_puts(as, "sp_pm_deconstruct_arr(");
-        if (aboxed) buf_puts(as, dc.p);
-        else if (ty_is_nil_or_void(art)) buf_printf(as, "(%s, sp_box_nil())", dc.p);
-        else emit_boxed_ret_call(c, &c->scopes[am], dc.p, as);
-        buf_puts(as, ")");
+      TyKind art = pm_array_type(c, am);
+      int cache = t == px->array_subject ? px->array_cache : -1;
+      int at = cache >= 0 ? cache : ++g_tmp;
+      if (cache < 0) {
+        int ai;
+        Buf *as = pm_stmt_sink(&ai);
+        emit_indent(as, ai);
+        emit_ctype(c, art, as);
+        buf_printf(as, " _t%d = NULL; ", at);
+        emit_gc_root_tmp(c, art, at, as);
+        buf_puts(as, "\n");
       }
-      free(dc.p);
-      art = ast;
-      emit_obj_deconstruct_close(c, pt, art, as);
-      buf_puts(as, ";\n");
-      if (needs_root(art)) { emit_indent(as, ai); emit_gc_root_tmp(c, art, at, as); buf_puts(as, "\n"); }
-      /* the array walk boxes the temp before it looks at it, and a NULL
-         boxed is an object with no length to read: the arm needs the
-         subject live first */
-      if (!obj_deconstruct_guarded(c, pt, art)) return emit_pm_cond(c, px, pat, at, art, b);
-      Buf ac; memset(&ac, 0, sizeof ac);
-      int aok = emit_pm_cond(c, px, pat, at, art, &ac);
-      if (aok) buf_printf(b, "(_t%d != NULL && (%s))", t, ac.p ? ac.p : "1");
-      free(ac.p);
-      return aok;
+      /* Keep both calls inside the short-circuit expression. The qualifier
+         sees the object, only the element tests see the projection. */
+      buf_puts(b, "(");
+      int qn = nt_ref(nt, pat, "constant");
+      if (qn >= 0) {
+        buf_puts(b, "(");
+        if (!emit_pm_cond(c, px, qn, t, pt, b)) buf_puts(b, "1");
+        buf_puts(b, ") && ");
+      }
+      emit_obj_live(c, pt, t, b);
+      buf_puts(b, " && (");
+      if (cache >= 0) buf_printf(b, "_pm_array_ready%d || ", at);
+      buf_printf(b, "(_t%d = ", at);
+      emit_pm_array_call(c, pt, t, am, adef, b);
+      if (cache >= 0) buf_printf(b, ", _pm_array_ready%d = 1", at);
+      buf_puts(b, ", 1)) && (");
+      if (!emit_pm_cond_subj(c, px, pat, at, art, PM_SUBJ_FRESH, b)) buf_puts(b, "1");
+      buf_puts(b, "))");
+      return 1;
     }
     /* From here the scrutinee is a typed (int/float/str) array pointer. A nested
        array element can never match one, since a typed array cannot hold a
@@ -6944,6 +6959,23 @@ static int pm_lambda_binds(Compiler *c, int lam, int t, TyKind pt) {
   return plv && plv->type == pt && repr_of_slot(c, plv).kind == RK_OPT;
 }
 
+/* Only alternatives and captures keep matching the same subject.
+   An array element or hash value has its own deconstruction. */
+static int pm_array_attempts(const NodeTable *nt, int pat, int *first) {
+  switch (nt_kind(nt, pat)) {
+  case NK_ArrayPatternNode:
+    if (*first < 0) *first = pat;
+    return 1;
+  case NK_CapturePatternNode:
+    return pm_array_attempts(nt, nt_ref(nt, pat, "value"), first);
+  case NK_AlternationPatternNode: {
+    int left = pm_array_attempts(nt, nt_ref(nt, pat, "left"), first);
+    return left + pm_array_attempts(nt, nt_ref(nt, pat, "right"), first);
+  }
+  default: return 0;
+  }
+}
+
 /* A case tries several array arms against one subject. Cache its typed
    #deconstruct answer lazily: an earlier arm or a class qualifier may keep
    the call from being reached, and a failed guard still reuses the answer. */
@@ -6953,15 +6985,16 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   for (int w = 0; w < cn; w++) {
     int guard = -1, neg = 0;
     int pat = pm_unwrap_guard(c->nt, nt_ref(c->nt, conds[w], "pattern"), &guard, &neg);
-    if (nt_kind(c->nt, pat) == NK_ArrayPatternNode && arrays++ == 0) first = pat;
+    arrays += pm_array_attempts(c->nt, pat, &first);
   }
   if (arrays < 2) return -1;
   int dm = comp_deconstruct_method(c, first, ty_object_class(pt), NULL);   /* the method the arms call */
-  if (dm < 0 || !ty_is_array(c->scopes[dm].ret) || repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY) return -1;
+  if (dm < 0 || c->scopes[dm].ret == TY_UNKNOWN) return -1;
+  TyKind rt = pm_array_type(c, dm);
   int t = ++g_tmp;
-  emit_indent(b, indent); emit_ctype(c, c->scopes[dm].ret, b);
+  emit_indent(b, indent); emit_ctype(c, rt, b);
   buf_printf(b, " _t%d = NULL; ", t);
-  emit_gc_root_tmp(c, c->scopes[dm].ret, t, b);
+  emit_gc_root_tmp(c, rt, t, b);
   buf_printf(b, " sp_bool _pm_array_ready%d = 0;\n", t);
   return t;
 }
@@ -7022,6 +7055,8 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
   int saved_sentinel_t = g_pm_sentinel_t;
   g_pm_sentinel_t = case_subject_boxes_sentinel(c, pred, pt) ? t : -1;
   int array_cache = emit_pm_array_cache(c, pt, conds, cn, indent, b);
+  px->array_subject = t;
+  px->array_cache = array_cache;
 
   for (int w = 0; w < cn; w++) {
     NodeKind ck = nt_kind(nt, conds[w]);
@@ -7106,14 +7141,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
       int ddef = -1;
       int dm = comp_deconstruct_method(c, pat, ty_object_class(pt), &ddef);
       if (dm >= 0) {
-        TyKind rrt = (TyKind)c->scopes[dm].ret;
-        /* an answer that may be no Array (nil beside one, boxed by
-           repr_of_ret, or none at all) is checked: CRuby's TypeError for
-           anything but an Array (sp_pm_deconstruct_arr) */
-        int dboxed = repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY;
-        int dchk = dboxed || !ty_is_array(rrt);
-        TyKind drt = dchk ? TY_POLY_ARRAY : rrt;
-        const char *dcn = c->classes[ddef].c_name;
+        TyKind drt = pm_array_type(c, dm);
         arm_t = array_cache >= 0 ? array_cache : ++g_tmp;
         emit_indent(b, indent + 1);
         if (array_cache >= 0) {
@@ -7128,19 +7156,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         buf_printf(b, "_t%d = ", arm_t);
         /* (guarded on the Array it is read as: a boxed answer is checked into drt) */
         if (array_cache < 0) emit_obj_deconstruct_open(c, pt, drt, t, b);
-        Buf dc; memset(&dc, 0, sizeof dc);
-        const char *dblk = bridge_blk_arg(c, dm);
-        if (isv) buf_printf(&dc, "%s(_t%d%s)", mc_method(c, &c->scopes[dm]), t, dblk);
-        else     buf_printf(&dc, "%s((sp_%s *)_t%d%s)", mc_method(c, &c->scopes[dm]), dcn, t, dblk);
-        if (!dchk) buf_puts(b, dc.p);
-        else {
-          buf_puts(b, "sp_pm_deconstruct_arr(");
-          if (dboxed) buf_puts(b, dc.p);
-          else if (ty_is_nil_or_void(rrt)) buf_printf(b, "(%s, sp_box_nil())", dc.p);
-          else emit_boxed_ret_call(c, &c->scopes[dm], dc.p, b);
-          buf_puts(b, ")");
-        }
-        free(dc.p);
+        emit_pm_array_call(c, pt, t, dm, ddef, b);
         if (array_cache < 0) emit_obj_deconstruct_close(c, pt, drt, b);
         if (array_cache >= 0) buf_printf(b, "; _pm_array_ready%d = 1; }\n", array_cache);
         else {

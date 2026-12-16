@@ -21545,6 +21545,13 @@ int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name) {
     if (nt_kind(nt, argv[i]) != NK_SplatNode && subtree_has_side_effect(c, argv[i])) return 0;
   return 1;
 }
+/* May the Integer or Float v be nil: a value a write leaves nil in, or a
+   top-level or class-level ivar, whose static starts nil and is read
+   before a write the run may skip (an oint slot, ivar_read_slot_is_oint) */
+static int nil_scalar_may_nil(Compiler *c, int v) {
+  if (nullable_int_value(c, v)) return 1;
+  return nt_kind(c->nt, v) == NK_InstanceVariableReadNode && ivar_read_slot_is_oint(c, v);
+}
 int cplan_nil_scalar_reach(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
@@ -21560,7 +21567,7 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int nk0 = comp_core_class(c, CORE_NILCLASS);
   MethodLookup nml = { .def_class = -1 };
   if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
-  if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
+  if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nil_scalar_may_nil(c, recv)) return 0;
   CplanNilLookup nl = cplan_nil_lookup(c, id, name);
   if (nl.mi < 0 || nl.owner != CNL_NILCLASS) return 0;
   /* a method of the name on Kernel, BasicObject or at the top level, or
@@ -21640,7 +21647,7 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
      an Array the answer is pushed into is built boxed from the start, not
      typed by Object's method alone */
   int beside_obj = (ty_is_int_or_float(rt)) && omi >= 0 && cplan_method_vis(c, id, oc, name, 0, NULL) == SP_VIS_PUBLIC;
-  return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nullable_int_value(c, recv));
+  return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nil_scalar_may_nil(c, recv));
 }
 
 static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass);

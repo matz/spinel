@@ -24913,15 +24913,29 @@ static char *build_types_json(Compiler *c) {
   return b.p ? b.p : sp_xstrdup("{\n  \"types\": [\n\n  ],\n  \"diagnostics\": [\n\n  ],\n  \"codegen\": [\n\n  ]\n}\n");
 }
 
-/* Write `text` to `path`; warn (but don't abort) on failure. */
+/* Write `text` to `path`; warn (but don't abort) on failure. In pieces,
+   each write checked: macOS's fputs of a string past 2 GiB fails and leaves
+   zeros in the file where the text was, and of one past 4 GiB writes only
+   its length modulo 2^32. Unchecked, either left a large program's C cut
+   off or zeroed for the C compiler, with no word of it. */
 int write_text_file(const char *path, const char *text) {
   FILE *f = fopen(path, "wb");
   if (!f) {
     fprintf(stderr, "spinel: cannot write '%s'\n", path);
     return 0;
   }
-  fputs(text, f);
-  fclose(f);
+  size_t len = strlen(text), done = 0, piece = (size_t)1 << 28;
+  while (done < len) {
+    size_t n = len - done < piece ? len - done : piece;
+    if (fwrite(text + done, 1, n, f) != n) break;
+    done += n;
+  }
+  int ok = done == len && fflush(f) == 0 && !ferror(f);
+  if (fclose(f) != 0) ok = 0;
+  if (!ok) {
+    fprintf(stderr, "spinel: cannot write '%s' (%zu of %zu bytes written)\n", path, done, len);
+    return 0;
+  }
   return 1;
 }
 

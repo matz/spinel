@@ -247,7 +247,7 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_ENUMERATOR_PRODUCE] = { "desugar_enumerator_produce", 0, { NK_CallNode },
     desugar_enumerator_produce_at, desugar_enumerator_produce_left, "`Enumerator.produce(x) { }`" },
   [LW_PARAM_DEFAULT_ASSIGNS_LOCAL] = { "desugar_param_default_assigns_local", 0, { NK_DefNode },
-    desugar_param_default_assigns_local_at, NULL, "a parameter default that writes a local the body reads" },
+    desugar_param_default_assigns_local_at, NULL, "a parameter default that needs the method's local bindings" },
   [LW_RECURSIVE_PARAM_DEFAULTS] = { "desugar_recursive_param_defaults", LF_PROGRAM, { NK_NONE },
     desugar_recursive_param_defaults_at, NULL, "a default that calls its own method" },
 };

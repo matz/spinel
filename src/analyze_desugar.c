@@ -19696,14 +19696,19 @@ static int fwd_lazy_run_call(Compiler *c, int id) {
   return name && is_run_grouping(name) && !an_chunk_family_to_a(c, id);
 }
 
+/* Only a row covering every arity can describe a runtime splat.
+   Array#product, for example, always yields one tuple. */
+static int array_iter_all_arities(const IterRow *row) {
+  return row && !row->argc_min && row->argc_max == BOP_ARGC_ANY;
+}
+
 static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name, int anon, TyKind *pty) {
   int argc = 0;
   const int *av = call_args(c->nt, id, &argc);
-  /* (a splat gives a count only the run knows: no row is read off it) */
-  for (int k = 0; k < argc; k++) if (nt_kind(c->nt, av[k]) == NK_SplatNode) return 0;
   if (anon && fwd_lazy_run_call(c, id)) return 0;
   const IterRow *r = iter_row(BOP_ANY_ARRAY, name, argc, 0);
   if (!r || r->nyield < 1 || r->nyield > 4) return 0;
+  if (!array_iter_all_arities(r) && nt_argv_has_splat(c->nt, av, argc)) return 0;
   for (int k = 0; k < r->nyield; k++)
     pty[k] = r->yield[k] == YS_ELEM || r->yield[k] == YS_INDEX ? iter_yield_kind(r, k, rt) : TY_UNKNOWN;
   return r->nyield;
@@ -34702,10 +34707,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int bad = 0;
     int argc; const int *av = nt_call_args(nt, id, &argc);
     if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
-    /* A product yields one tuple at every arity. A runtime splat can
-       change the tuple length, never the number of yielded arguments. */
-    if (nt_argv_has_splat(nt, av, argc) && !sp_streq(nm, "product")) continue;
     TyKind rt = infer_type(c, recv);
+    if (nt_argv_has_splat(nt, av, argc)) {
+      const IterRow *r = iter_row(BOP_ANY_ARRAY, nm, argc, IRF_GAP_SHAPE);
+      if (!array_iter_all_arities(r)) continue;
+      if (!ty_is_array(rt) && !(rt == TY_POLY && (r->flags & IRF_SHAPE_BOXED))) continue;
+    }
     /* a program's own tap or then, on any receiver, yields what it likes,
        and so does its own method of the name on a boxed receiver */
     if ((rt == TY_POLY || is_tap_alias(nm)) &&

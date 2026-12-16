@@ -38,3 +38,10 @@ p a.product { |*xs| break xs }
 p a.product { |x = 99, *rest| p [x, rest] }
 p a.product(*[]) { |*xs| p xs }
 p a.product(*operands) { |x, *rest, y| p [x, rest, y] }
+
+def products(a, *args, &block)
+  a.product(*args, &block)
+end
+
+p products([1, 2], [3]) { |x, *r| p [x, r] }
+p products([1, 2], [3])

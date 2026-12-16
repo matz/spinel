@@ -362,9 +362,9 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
    the final one (a `public :sym` that follows does not count)? Not where the
    record cannot tell it. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym);
-/* Does this builtin receiver have a public override of a closed root
-   at the capture, through a definition or a visibility word? */
-int cplan_capture_builtin_public(Compiler *c, int site, const char *cls, const char *sym);
+/* Visibility of a program definition or declaration on this builtin's
+   lookup path at the capture, or -1 for no known override. */
+int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym);
 /* How a Method of `sym` that node mn makes stands for each class of the
    program a boxed receiver may be of at run time, in ascending class order:
    CP_CARM_METHOD the def's scope the capture meets there (call_target's
@@ -379,16 +379,18 @@ typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
 /* Which boxed receivers are known to lack the requested method at
    capture. For public_method, closed_root is the visibility of an inherited
-   private or protected method, or zero. public_cls lists the program classes
-   with a nearer public implementation. The caller frees both lists.
+   private or protected method, or zero. overrides lists the program classes
+   with a different effective visibility. The caller frees both lists.
    class_value: a class value is asked too, by its class methods and the
    Class surface (a name that is not one of Object's, nor Class's or
    Module's private ones, which every class value has). */
 typedef enum { CP_BAM_UNCHECKED, CP_BAM_BUILTIN, CP_BAM_NEVER } CplanBuiltinMiss;
+typedef struct { int cls, vis; } CplanCaptureVis;
 typedef struct {
   CplanBuiltinMiss builtin;
   int *missing, n, class_value;
-  int closed_root, *public_cls, npublic;
+  CplanCaptureVis *overrides;
+  int closed_root, noverrides;
 } CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's

@@ -3807,7 +3807,7 @@ UNREAD_NAME_SITES_LIMIT ?= 5.0
 # the desugar-register phase's work. A call of a name such a define_method
 # may make asks what the blocks may do, a walk of all N (lr_anon_defines),
 # kept only while no def was asked: walked again for each body, 2N+2 walks,
-# 3.10x at 2x the methods; one walk, 2.44x, kept until the outermost def ask
+# 2.98x at 2x the methods; one walk, 2.02x, kept until the outermost def ask
 # ends (lr_asked_drop). The limit sits between them.
 COMPUTED_DEFINE_METHODS_LIMIT ?= 2.75
 # N class-body macros, each a define_method of a computed name with a block

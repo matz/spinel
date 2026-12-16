@@ -560,7 +560,9 @@ static void emit_method_params_literal(Compiler *c, int mi, Buf *b) {
 
 /* The builtin classes a boxed receiver's Method reads its arity and
    parameters by, and the test of each on the receiver _t<n> (twice) */
-static const char *const BAM_RECV_CLS[] = { "String", "Array", "Hash", "Integer", "Float", "Symbol", "Range", NULL };
+static const char *const BAM_RECV_CLS[] = {
+  "String", "Array", "Hash", "Integer", "Float", "Symbol", "Range", "TrueClass", "FalseClass", "NilClass", NULL
+};
 static const char *const BAM_RECV_TST[] = {
   "sp_rbval_is_string(_t%d)",
   "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)",
@@ -568,7 +570,10 @@ static const char *const BAM_RECV_TST[] = {
   "_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT",
   "_t%d.tag == SP_TAG_FLT && _t%d.tag == SP_TAG_FLT",
   "_t%d.tag == SP_TAG_SYM && _t%d.tag == SP_TAG_SYM",
-  "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE" };
+  "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE",
+  "_t%d.tag == SP_TAG_BOOL && _t%d.v.b",
+  "_t%d.tag == SP_TAG_BOOL && !_t%d.v.b",
+  "_t%d.tag == SP_TAG_NIL" };
 /* What emit_priv_recv_arms answers of a private builtin's Method */
 enum { PRA_ARITY, PRA_PARAMS, PRA_DESC, PRA_OWNER };
 static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what, int tbr, Buf *b);
@@ -3486,8 +3491,7 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
 }
 /* The receiver is already held. A miss raises before allocating the
    Method, even if the caller never invokes it. */
-static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
-  CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
+static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const char *sym, int tv, Buf *b) {
   /* a class value lacks the name where neither the Class surface nor a
      class method of the name, of any visibility, answers for it (the
      respond_to?(sym, true) a class value takes) */
@@ -3520,10 +3524,39 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
   buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
   emit_str_literal(b, sym);
   buf_printf(b, ", _t%d)); ", tv);
+}
+
+static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
+  CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
+  emit_capture_miss(c, id, g, sym, tv, b);
+  if (!nt_int(c->nt, id, "public_capture", 0)) return;
+
+  const char *kind = g.root_vis == SP_VIS_PROTECTED ? "protected" : "private";
+  if (g.root_vis >= 0) {
+    /* Select the visibility once, for both admission and the diagnostic. */
+    int v = ++g_tmp;
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) { int _t%d = ", tv, v);
+    for (int i = 0; i < g.noverrides; i++)
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? %d : ", tv, tv, g.overrides[i].cls, g.overrides[i].vis);
+    free(g.overrides);
+    for (int i = 0; BAM_RECV_CLS[i]; i++) {
+      int vis = cplan_capture_builtin_vis(c, id, BAM_RECV_CLS[i], sym);
+      if (vis < 0) continue;
+      buf_puts(b, "("); buf_printf(b, BAM_RECV_TST[i], tv, tv); buf_printf(b, ") ? %d : ", vis);
+    }
+    buf_printf(b, "sp_poly_responds_builtin(_t%d, ", tv);
+    emit_str_literal(b, sym);
+    buf_printf(b, ") ? %d : %d; if (_t%d != %d) { sp_exc_stage_recv(sp_box_class(sp_poly_class_val(_t%d))); sp_exc_stage_name(",
+               SP_VIS_PUBLIC, g.root_vis, v, SP_VIS_PUBLIC, tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '%s' is %s\", ");
+    emit_str_literal(b, sym);
+    buf_printf(b, ", sp_poly_class_name(_t%d), _t%d == %d ? \"protected\" : \"private\")); } } ", tv, v, SP_VIS_PROTECTED);
+  }
   /* a public_method of a class value whose class method of the name is
      there but not public (private_class_method) is CRuby's NameError for
      its visibility */
-  if (cv && nt_int(c->nt, id, "public_capture", 0)) {
+  if (g.class_value || g.root_vis > SP_VIS_PUBLIC) {
     CplanPresList l;
     cplan_class_value_presence_mask(c, id, sym, 1, &l);
     buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
@@ -3531,11 +3564,18 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
     buf_puts(b, ")");
     class_value_responds(c, &l, tv, b);
     cplan_presence_list_free(&l);
-    buf_printf(b, ")) { sp_exc_stage_name(");
+    /* The nearer singleton can be closed with a different visibility
+       from the root. Ask the same presence plan for that visibility. */
+    int other = g.root_vis == SP_VIS_PROTECTED ? SP_VIS_PRIVATE : SP_VIS_PROTECTED;
+    cplan_class_value_presence_mask(c, id, sym, core_bit_of_vis(other), &l);
+    buf_printf(b, ")) { if (_t%d.cls_id != SP_CLASS_BY_NAME) sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(_t%d.cls_id)})); sp_exc_stage_name(", tv, tv);
     emit_str_literal(b, sym);
-    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '#<Class:%%s>' is private\", ");
+    buf_puts(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '#<Class:%s>' is %s\", ");
     emit_str_literal(b, sym);
-    buf_printf(b, ", sp_class_val_display(_t%d))); } ", tv);
+    buf_printf(b, ", sp_class_val_display(_t%d), (0", tv);
+    class_value_responds(c, &l, tv, b);
+    cplan_presence_list_free(&l);
+    buf_printf(b, ") ? \"%s\" : \"%s\")); } ", other == SP_VIS_PRIVATE ? "private" : "protected", kind);
   }
 }
 /* Table-driven classification for Method / UnboundMethod capture and bind_call arms. */

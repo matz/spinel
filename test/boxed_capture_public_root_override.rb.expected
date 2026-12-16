@@ -1,0 +1,16 @@
+method 'hidden_mark' for class 'Integer' is private
+:hidden_mark
+Integer
+:hidden_mark
+:hidden_mark
+method 'hidden_mark' for class 'TrueClass' is private
+:hidden_mark
+TrueClass
+:hidden_mark
+method 'hidden_mark' for class 'NilClass' is protected
+:hidden_mark
+NilClass
+method 'hidden_mark' for class 'Child' is protected
+:hidden_mark
+Child
+:hidden_mark

@@ -362,6 +362,9 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
    the final one (a `public :sym` that follows does not count)? Not where the
    record cannot tell it. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym);
+/* Visibility of a program definition or declaration on this builtin's
+   lookup path at the capture, or -1 for no known override. */
+int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym);
 /* How a Method of `sym` that node mn makes stands for each class of the
    program a boxed receiver may be of at run time, in ascending class order:
    CP_CARM_METHOD the def's scope the capture meets there (call_target's
@@ -375,12 +378,20 @@ typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } C
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
 /* Which boxed receivers are known to lack the requested method at
-   capture. The caller frees missing. Other classes keep their wrapper.
+   capture. For public_method, root_vis is the inherited method visibility,
+   or -1 without a program root. overrides lists the program classes
+   with a different effective visibility. The caller frees both lists.
    class_value: a class value is asked too, by its class methods and the
    Class surface (a name that is not one of Object's, nor Class's or
    Module's private ones, which every class value has). */
 typedef enum { CP_BAM_UNCHECKED, CP_BAM_BUILTIN, CP_BAM_NEVER } CplanBuiltinMiss;
-typedef struct { CplanBuiltinMiss builtin; int *missing, n, class_value; } CplanCaptureGuard;
+typedef struct { int cls, vis; } CplanCaptureVis;
+typedef struct {
+  CplanBuiltinMiss builtin;
+  int *missing, n, class_value;
+  CplanCaptureVis *overrides;
+  int root_vis, noverrides;
+} CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's
    instance side through its chain, CT_CMETHOD on its class side, CT_OWN

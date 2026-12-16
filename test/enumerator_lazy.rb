@@ -28,7 +28,12 @@ p xs.lazy.select { |x| next true if x > 5; false }.to_a
 p xs.lazy.reject { |x| next if x > 5; true }.to_a
 p xs.lazy.filter_map { |x| next x * 10 if x > 4; nil }.to_a
 p xs.lazy.take_while { |x| next true if x < 8; false }.to_a
-p xs.lazy.drop_while { |x| next true if x < 8; false }.to_a
+p xs.lazy.drop_while { |x| next false if x == 3; true }.to_a
 p xs.lazy.flat_map { |x| next [x, x] if x > 4; [] }.to_a
 p (1..).lazy.map { |x| next x * 100 if x.even?; x }.select { |x| next false if x == 3; true }.first(3)
 p xs.each.lazy.map { |x| begin; next -x if x > 4; x; ensure; print "."; end }.to_a
+begin
+  xs.lazy.map { |x| break 9 if x == 8; next 0 if x == 3; x }.to_a
+rescue LocalJumpError => e
+  puts e.message
+end

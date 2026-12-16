@@ -1551,6 +1551,7 @@ CgEmitState g_cg = {
     .next_ty = TY_UNKNOWN,
     .brk_skip_id = -1,
     .brk_call = -1,
+    .ljump_block = -1,
   },
   .yield = {
     .block_id = -1,

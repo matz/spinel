@@ -22551,6 +22551,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ty_k == NK_BreakNode) {
+    if (g_cg.loop.ljump_block >= 0 && vp_jump_leaves(nt, g_cg.loop.ljump_block, id)) {
+      emit_indent(b, indent);
+      buf_puts(b, "sp_brk_throw(-1, ");
+      emit_break_value(c, id, b);
+      buf_puts(b, ");\n");
+      return;
+    }
     /* A break in the receiver or the arguments of a call a break wrapper
        is emitting leaves the call (vp_jump_leaves): it is the loop or
        block's around the call, so it is emitted under the state there. */

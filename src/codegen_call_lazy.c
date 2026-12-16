@@ -435,13 +435,17 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
    it answers its tail: the body runs in a do { } while (0), whose
    `continue` leaves the block and not the pipeline's loop, and both values
    land in the boxed carrier _t<carrier> that the stage then reads. */
-static void emit_lazy_next_carrier(Compiler *c, int body, int carrier, int indent) {
+static void emit_lazy_next_carrier(Compiler *c, int block, int body, int carrier, int indent) {
   int bn = 0; const int *bb = nt_arr(c->nt, body, "body", &bn);
   char nx[24]; snprintf(nx, sizeof nx, "_t%d", carrier);
   CgLoopState sv_loop = g_cg.loop;
   g_ie_next_var = nx; g_ie_res_poly = 1; g_ie_next_ty = TY_UNKNOWN; g_ie_next_handle = 0; g_ie_next_oint = 0;
   g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth; g_loop_ensure_base = g_ensure_depth;
   g_c_loop_depth++;
+  /* the block's `break` is not the do's: the block runs when the chain is
+     forced, after the call that took it returned, so it is CRuby's
+     LocalJumpError */
+  g_cg.loop.ljump_block = block;
   emit_indent(g_pre, indent);
   buf_printf(g_pre, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", nx, nx);
   emit_indent(g_pre, indent); buf_puts(g_pre, "do {\n");
@@ -963,7 +967,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       int dwb = nt_ref(nt, blk, "body");
       int dwn = 0; const int *dwv = dwb >= 0 ? nt_arr(nt, dwb, "body", &dwn) : NULL;
       int dwc = dwn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
-      if (dwc) emit_lazy_next_carrier(c, dwb, dwc, g_indent + 2);
+      if (dwc) emit_lazy_next_carrier(c, blk, dwb, dwc, g_indent + 2);
       else emit_iter_step_lead(c, dwb, dwn - 1, g_pre, g_indent + 2);
       if (dwn >= 1) {
         Buf cb; memset(&cb, 0, sizeof cb);
@@ -981,7 +985,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     int bbody = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
     int carrier = bn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
-    if (carrier) emit_lazy_next_carrier(c, bbody, carrier, g_indent + 1);
+    if (carrier) emit_lazy_next_carrier(c, blk, bbody, carrier, g_indent + 1);
     else emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
     if (bn < 1) continue;
     if (ops[oi].kind == OP_MAP) {

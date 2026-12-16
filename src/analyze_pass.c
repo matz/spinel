@@ -20229,7 +20229,17 @@ static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
      version entry's arm reaches its version), which codegen calls there
      (emit_call_class_method_arms) and whose value the call answers */
   int un = cplan_user_new(c, id, cls);
-  if (un >= 0 && &c->scopes[un] != s && !c->scopes[un].yields) return bind_call_params(c, id, un);
+  if (un >= 0 && !c->scopes[un].yields) {
+    /* (and to each descendant's own `self.new` the call takes where self is
+       that descendant, cplan_bare_new_overrides) */
+    int *ks = sp_xmalloc(sizeof *ks * (size_t)c->nclasses), *ts = sp_xmalloc(sizeof *ts * (size_t)c->nclasses);
+    int nov = cplan_bare_new_overrides(c, id, s, cls, un, ks, ts);
+    changed = bind_call_params(c, id, un);
+    for (int i = 0; i < nov; i++)
+      if (!c->scopes[ts[i]].yields) changed |= bind_call_params(c, id, ts[i]);
+    free(ks); free(ts);
+    return changed;
+  }
   int si = cplan_hook_target(c, id, cls, "initialize", NULL), sl = cplan_hook_target(c, -1, cls, "initialize", NULL);
   int initmi = si >= 0 && si != sl ? si : sl;
   if (initmi >= 0) changed |= bind_call_params(c, id, initmi);

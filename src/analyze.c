@@ -29730,6 +29730,19 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
   if (sp_streq(name, "initialize")) return pf_dynamic_new(c);
+  /* a bare `new` (or `self.new`) in a class method of an ancestor runs on
+     self, and where self is this class the call takes this `self.new`
+     through the switch on the receiving class (cplan_bare_new_overrides),
+     which calls the function: a clone no arm calls is dropped by the C
+     compiler */
+  if (asker && asker->is_cmethod && asker->class_id >= 0 && sp_streq(name, "new"))
+    for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+      const Scope *s = comp_scope_of(c, id);
+      if (s && s->is_cmethod && s->class_id >= 0 && s->class_id != asker->class_id &&
+          is_descendant(c, asker->class_id, s->class_id)) return 1;
+    }
   /* (an implied to_ary, a block's splatted parameters or a multiple assignment, calls the function with no block
      spliced in, emit_obj_to_ary_call) */
   if (sp_streq(name, "to_ary")) return 1;

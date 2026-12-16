@@ -9378,6 +9378,20 @@ int cplan_user_new(Compiler *c, int id, int ci) {
   return id < 0 ? call_target(c, -1, ci, "new", CT_CMETHOD, NULL) : user_new_at(c, id, ci, NULL);
 }
 /* See call_plan.h. */
+int cplan_bare_new_overrides(Compiler *c, int id, const Scope *encl, int ci, int base, int *ks, int *ts) {
+  if (!encl || !encl->is_cmethod || base < 0 || ci < 0 || ci >= c->nclasses || cplan_pinned(c, id)) return 0;
+  int n = 0, nd = 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd; i++) {
+    int k = ds[i];
+    if (c->classes[k].unreferenced || !cplan_cmethod_may_run_on(c, encl, k)) continue;
+    int t = cplan_user_new(c, id, k);
+    if (t < 0 || t == base) continue;
+    ks[n] = k; ts[n] = t; n++;
+  }
+  return n;
+}
+/* See call_plan.h. */
 int cplan_aref_builds(Compiler *c, int id, int ci) {
   const ClassInfo *k = &c->classes[ci];
   return k->is_struct && !is_builtin_reopen(k->name) && !k->is_native_class && call_target(c, id, ci, "[]", CT_CMETHOD, NULL) < 0;

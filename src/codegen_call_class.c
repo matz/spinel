@@ -7296,6 +7296,86 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
 }
 
 /* a call that reaches a class method: a bare call inside a class method, a class body or a module_function's includer, obj.class.name / obj.class.cmeth, and a bare name in a class method */
+/* A bare call at id in class method encl to its sibling class method smi,
+   run for receiving class cls (owner: the class the plan binds the call
+   on), its value in the form the site's slot takes. In an arm of a switch
+   on the receiving class (arm), the arguments' prelude -- an arity error
+   among it -- runs in the arm, not before the switch. */
+static void emit_sibling_cmethod_call(Compiler *c, int id, Scope *encl, int smi, int cls, int owner, int arm, Buf *b) {
+  const NodeTable *nt = c->nt;
+  Scope *ms = &c->scopes[smi];
+  if (g_plan_check) ucall_observe(c, id, smi, owner, 0);
+  Buf cb = {0}, apre = {0};
+  CgPre sv_pre = arm ? cg_pre_enter(&apre, 0) : (CgPre){0};
+  buf_puts(&cb, mc_method(c, ms));
+  buf_puts(&cb, "(");
+  /* a sibling call keeps the receiving class: forward ours when this
+     body has one, else the class it is emitted for. A yielding body
+     has no function of its own and is inlined, where no `_sp_cls` is
+     declared: its receiving class is the self the inliner bound
+     (#5092). */
+  const char *lead2 = "";
+  if (cmethod_takes_self_cls(c, ms)) {
+    if (cmethod_takes_self_cls(c, encl)) {
+      buf_puts(&cb, cmethod_self_cls(c, encl));
+      lead2 = ", ";
+    }
+    else lead2 = emit_cmethod_self_cls_arg(c, smi, cls, NULL, &cb);
+  }
+  emit_args_filled(c, smi, nt_ref(nt, id, "arguments"), lead2, &cb);
+  emit_cmethod_block_arg(c, id, ms, -1, &cb);
+  buf_puts(&cb, ")");
+  if (arm) {
+    cg_pre_leave(sv_pre);
+    if (apre.len) {
+      Buf w = {0};
+      buf_printf(&w, "({ %s%s; })", apre.p, cb.p ? cb.p : "");
+      free(cb.p); cb = w;
+    }
+    free(apre.p);
+  }
+  /* The site's slot and the callee's return can disagree: this call is
+     devirtualized to the sibling's own C function, whose return is
+     concrete, while the inference typed the SITE poly -- a `create!`
+     inherited by several STI subclasses unifies to poly across them, and
+     `create!(attrs).tap { }` inside an inlined `transaction { }` then put
+     an sp_Room * straight into an sp_RbVal temp (#4428). The class-method
+     dispatch a few thousand lines up has always boxed this seam; the bare
+     sibling call is the same seam without the switch around it. */
+  Repr slot_tr = repr_of(c, id);
+  TyKind slot_t = slot_tr.as_ty;
+  TyKind kr = (TyKind)ms->ret;
+  if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
+      !method_is_void(ms))
+    emit_boxed_ret_call(c, ms, cb.p ? cb.p : "", b);
+  /* ...and the other way: a user `self.new` answers a boxed object
+     where the site is typed as the class it builds (#5409) */
+  else if (kr == TY_POLY && slot_tr.kind != RK_BOXED && slot_t != TY_UNKNOWN &&
+           slot_t != TY_VOID && is_scalar_ret(slot_t))
+    emit_unbox_text(c, slot_t, cb.p ? cb.p : "sp_box_nil()", b);
+  /* a sibling that only raises (no value) where the site wants one */
+  else if (slot_tr.kind == RK_BOXED && method_is_void(ms))
+    buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "0");
+  /* a site whose Integer can be nil (another class's sibling of the
+     name answers nil: node_is_oint): this class's answers in that form,
+     when it is of the site's kind (or no value at all) */
+  else if (oint_kind(slot_t) && repr_opt_producer(c, id) && !method_ret_is_oint(ms) &&
+           (kr == slot_t || kr == TY_NIL || method_is_void(ms))) {
+    if (method_is_void(ms) || kr == TY_NIL) buf_printf(b, "(%s, %s)", cb.p ? cb.p : "0", oint_nil(slot_t));
+    else buf_printf(b, "%s(%s)", oint_of(slot_t), cb.p ? cb.p : "0");
+  }
+  /* an arm of the switch on the receiving class fills the slot the arms'
+     values join to, as a dispatch arm does (emit_disp_arm_assign): an
+     Integer beside a Bignum, an object of a class below the slot's */
+  else if (arm && slot_tr.kind != RK_BOXED && slot_t == TY_BIGINT && kr == TY_INT)
+    buf_printf(b, "sp_bigint_new_int(%s)", cb.p ? cb.p : "0");
+  else if (arm && slot_tr.kind != RK_BOXED && slot_takes_subclass(c, slot_t, kr))
+    emit_coerce_text(c, -1, kr, slot_t, CO_HOLD, cb.p ? cb.p : "NULL", "a dispatch arm's value", b);
+  else
+    buf_puts(b, cb.p ? cb.p : "");
+  free(cb.p);
+}
+
 int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* A bare call inside a method: the enclosing class's own chain answers it
      before the top-level table does. A top-level `def` lands on Object, which
@@ -7340,12 +7420,12 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* ...unless the call reaches the class's own `self.new`, as the plan
          binds it (cplan_user_new: a version entry's arm reaches its
          version, and its else arm none, the builtin): bare `new` calls that
-         method, whose value the analysis types (#5405). The sibling class
+         method, whose value the analysis types (#5405) -- from inside that
+         method too, which calls itself as Ruby does. The sibling class
          method call below reaches it. */
       if (is_new_name(name) && c->classes[new_cls].is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
       int user_new = is_new_name(name) ? cplan_user_new(c, id, new_cls) : -1;
-      if (user_new >= 0 && (&c->scopes[user_new] == encl ||
-                            !scope_has_callable_symbol(c, user_new))) user_new = -1;
+      if (user_new >= 0 && !scope_has_callable_symbol(c, user_new)) user_new = -1;
       if (sp_streq(name, "allocate")) {
         int oc = allocate_on_own_class(c, id);
         if (oc >= 0 && !class_is_exc_subclass(c, oc)) { emit_own_class_alloc(c, id, oc, b); return 1; }
@@ -7457,60 +7537,36 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       int smi = cplan_method_target(c, id, encl->class_id, name, CT_CMETHOD, NULL);
       if (smi >= 0) {
-        Scope *ms = &c->scopes[smi];
-        if (g_plan_check) ucall_observe(c, id, smi, encl->class_id, 0);
-        Buf cb; memset(&cb, 0, sizeof cb);
-        buf_puts(&cb, mc_method(c, ms));
-        buf_puts(&cb, "(");
-        /* a sibling call keeps the receiving class: forward ours when this
-           body has one, else the class it is emitted for. A yielding body
-           has no function of its own and is inlined, where no `_sp_cls` is
-           declared: its receiving class is the self the inliner bound
-           (#5092). */
-        const char *lead2 = "";
-        if (cmethod_takes_self_cls(c, ms)) {
-          if (cmethod_takes_self_cls(c, encl)) {
-            buf_puts(&cb, cmethod_self_cls(c, encl));
-            lead2 = ", ";
+        /* a `new` that reaches the class's own `self.new` runs on self: a
+           descendant whose own `self.new` super reaches this method takes
+           its `self.new` (cplan_bare_new_overrides), a switch on the
+           receiving class whose default arm is this class's */
+        int nov = 0, *ks = NULL, *ts = NULL;
+        if (user_new >= 0 && cmethod_takes_self_cls(c, encl) && !(encl->yields && g_self)) {
+          ks = sp_xmalloc(sizeof *ks * (size_t)c->nclasses);
+          ts = sp_xmalloc(sizeof *ts * (size_t)c->nclasses);
+          nov = cplan_bare_new_overrides(c, id, encl, new_cls, user_new, ks, ts);
+        }
+        if (nov > 0) {
+          char key[512];
+          class_value_key(c, -1, cmethod_cls_token(c, encl), key, sizeof key);
+          ucall_arm_push();   /* (--plan-check: each call is an arm of the switch) */
+          buf_puts(b, "(");
+          for (int i = 0; i < nov; i++) {
+            /* (a yielding `self.new` is spliced where it is called: the arm
+               calls its proc form, which takes the call's block; one with
+               none written out has no function to call) */
+            int kmi = scope_unspliced_fn(c, ts[i]);
+            if (kmi < 0 || (kmi == ts[i] && !scope_has_callable_symbol(c, kmi)))
+              unsupported(c, id, "a bare `new` in `self.new` reaching a subclass's yielding `self.new`");
+            buf_printf(b, "%s == %d ? ", key, ks[i]);
+            emit_sibling_cmethod_call(c, id, encl, kmi, ks[i], ks[i], 1, b);
+            buf_puts(b, " : ");
           }
-          else lead2 = emit_cmethod_self_cls_arg(c, smi, new_cls, NULL, &cb);
         }
-        emit_args_filled(c, smi, nt_ref(nt, id, "arguments"), lead2, &cb);
-        emit_cmethod_block_arg(c, id, ms, -1, &cb);
-        buf_puts(&cb, ")");
-        /* The site's slot and the callee's return can disagree: this call is
-           devirtualized to the sibling's own C function, whose return is
-           concrete, while the inference typed the SITE poly -- a `create!`
-           inherited by several STI subclasses unifies to poly across them, and
-           `create!(attrs).tap { }` inside an inlined `transaction { }` then put
-           an sp_Room * straight into an sp_RbVal temp (#4428). The class-method
-           dispatch a few thousand lines up has always boxed this seam; the bare
-           sibling call is the same seam without the switch around it. */
-        Repr slot_tr = repr_of(c, id);
-        TyKind slot_t = slot_tr.as_ty;
-        TyKind kr = (TyKind)ms->ret;
-        if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
-            !method_is_void(ms))
-          emit_boxed_ret_call(c, ms, cb.p ? cb.p : "", b);
-        /* ...and the other way: a user `self.new` answers a boxed object
-           where the site is typed as the class it builds (#5409) */
-        else if (kr == TY_POLY && slot_tr.kind != RK_BOXED && slot_t != TY_UNKNOWN &&
-                 slot_t != TY_VOID && is_scalar_ret(slot_t))
-          emit_unbox_text(c, slot_t, cb.p ? cb.p : "sp_box_nil()", b);
-        /* a sibling that only raises (no value) where the site wants one */
-        else if (slot_tr.kind == RK_BOXED && method_is_void(ms))
-          buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "0");
-        /* a site whose Integer can be nil (another class's sibling of the
-           name answers nil: node_is_oint): this class's answers in that form,
-           when it is of the site's kind (or no value at all) */
-        else if (oint_kind(slot_t) && repr_opt_producer(c, id) && !method_ret_is_oint(ms) &&
-                 (kr == slot_t || kr == TY_NIL || method_is_void(ms))) {
-          if (method_is_void(ms) || kr == TY_NIL) buf_printf(b, "(%s, %s)", cb.p ? cb.p : "0", oint_nil(slot_t));
-          else buf_printf(b, "%s(%s)", oint_of(slot_t), cb.p ? cb.p : "0");
-        }
-        else
-          buf_puts(b, cb.p ? cb.p : "");
-        free(cb.p);
+        emit_sibling_cmethod_call(c, id, encl, smi, new_cls, encl->class_id, nov > 0, b);
+        if (nov > 0) { buf_puts(b, ")"); ucall_arm_pop(); }
+        free(ks); free(ts);
         return 1;
       }
     }

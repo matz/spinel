@@ -3240,6 +3240,56 @@ static void listed_value_const(Compiler *c, int node, const char **nm, const cha
    name Ruby lists for each: a constant or class whose leaf collided carries
    a qualified key (`Mod__NAME`), and the listing shows the leaf it was
    written with. */
+/* The constants statement x of a class body writes, appended to `out`: its
+   own, and those of the statements a condition, a loop or a begin around
+   them holds, which write the class's constants as well where they run (a
+   constant not written yet is left out at run time, emit_class_constants_push_from).
+   Not a def's, a block's or a lambda's, nor a nested class body's own. */
+static int class_stmt_constants(Compiler *c, int x, const char **out, const char **shown, int max, int n, int depth);
+static int class_stmts_constants(Compiler *c, int list, const char **out, const char **shown, int max, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  int bn = 0; const int *stmts = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &bn) : NULL;
+  for (int k = 0; k < bn && n < max; k++) n = class_stmt_constants(c, stmts[k], out, shown, max, n, depth);
+  return n;
+}
+static int class_stmt_constants(Compiler *c, int x, const char **out, const char **shown, int max, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (x < 0 || n >= max) return n;
+  NodeKind sk = nt_kind(nt, x);
+  if (depth < 16 && (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode ||
+                     sk == NK_RescueNode || sk == NK_EnsureNode || sk == NK_CaseNode || sk == NK_WhenNode ||
+                     sk == NK_WhileNode || sk == NK_UntilNode || sk == NK_ParenthesesNode || sk == NK_StatementsNode)) {
+    for (int i = 0, nr = nt_num_refs(nt, x); i < nr; i++) {
+      int ch = nt_ref_at(nt, x, i);
+      NodeKind ck = ch >= 0 ? nt_kind(nt, ch) : NK_NilNode;
+      n = ck == NK_StatementsNode ? class_stmts_constants(c, ch, out, shown, max, n, depth + 1)
+                                  : class_stmt_constants(c, ch, out, shown, max, n, depth + 1);
+    }
+    for (int i = 0, na = nt_num_arrs(nt, x); i < na; i++) {
+      int an = 0; const int *av = nt_arr_at(nt, x, i, &an);
+      for (int j = 0; j < an; j++) n = class_stmt_constants(c, av[j], out, shown, max, n, depth + 1);
+    }
+    return n;
+  }
+  const char *nm = NULL, *sh = NULL;
+  if (sk == NK_ConstantWriteNode) listed_value_const(c, x, &nm, &sh);
+  /* A nested class or module IS a constant of the enclosing one, and the
+     only kind this collected was the value-assigning form -- so a module
+     holding both reported the value and not the nested module (#4040).
+     A path header (`class Other::B`, `class ::B`) names a constant of
+     the module its path names, not of this one: the path pass lists
+     it there. */
+  else if (nt_is_class_or_mod_kind(sk)) {
+    int ncp = nt_ref(nt, x, "constant_path");
+    if (ncp >= 0 && nt_kind(nt, ncp) == NK_ConstantPathNode) return n;
+    /* the twin a class that extends Enumerable answers it through
+       (desugar_extend_enumerable) is the compiler's, not the program's */
+    if (nt_int(nt, x, "enum_twin", 0)) return n;
+    class_stmt_const_names(c, nt, x, &nm, &sh);
+  }
+  if (nm) n = add_listed_const(out, shown, n, nm, sh);
+  return n;
+}
 static int class_body_constants(Compiler *c, int ci, const char **out, const char **shown, int max, int n) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count && n < max; id++) {
@@ -3247,28 +3297,7 @@ static int class_body_constants(Compiler *c, int ci, const char **out, const cha
        Class.new block's are its cref's, never the class's) */
     if (!class_def_opens_cref(nt, id)) continue;
     if (elab_header_class(c, id, NULL, NULL) != ci) continue;
-    int body = class_def_body(nt, id);
-    int bn = 0; const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int k = 0; k < bn && n < max; k++) {
-      NodeKind sk = nt_kind(nt, stmts[k]);
-      const char *nm = NULL, *sh = NULL;
-      if (sk == NK_ConstantWriteNode) listed_value_const(c, stmts[k], &nm, &sh);
-      /* A nested class or module IS a constant of the enclosing one, and the
-         only kind this collected was the value-assigning form -- so a module
-         holding both reported the value and not the nested module (#4040).
-         A path header (`class Other::B`, `class ::B`) names a constant of
-         the module its path names, not of this one: the path pass lists
-         it there. */
-      else if (nt_is_class_or_mod_kind(sk)) {
-        int ncp = nt_ref(nt, stmts[k], "constant_path");
-        if (ncp >= 0 && nt_kind(nt, ncp) == NK_ConstantPathNode) continue;
-        /* the twin a class that extends Enumerable answers it through
-           (desugar_extend_enumerable) is the compiler's, not the program's */
-        if (nt_int(nt, stmts[k], "enum_twin", 0)) continue;
-        class_stmt_const_names(c, nt, stmts[k], &nm, &sh);
-      }
-      if (nm) n = add_listed_const(out, shown, n, nm, sh);
-    }
+    n = class_stmts_constants(c, class_def_body(nt, id), out, shown, max, n, 0);
   }
   return n;
 }

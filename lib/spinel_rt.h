@@ -9921,9 +9921,9 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key);
    Written against the generic pair reader so one function covers every source
    kind: sp_poly_each_elem renders a Hash entry as a boxed [k, v] pair for all
    of them. */
-static sp_StrPolyHash *sp_StrPolyHash_from_poly(sp_RbVal src);
-static sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src);
-static sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src);
+sp_StrPolyHash *sp_StrPolyHash_from_poly(sp_RbVal src);
+sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src);
+sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src);
 /* A poly `each` receiver that is no collection has no `each` at all, which is
    CRuby's NoMethodError. Iterating it zero times instead answered the receiver
    silently, and the chain carried on: `5.each { }.size` printed 8, Integer#size
@@ -10106,98 +10106,8 @@ static sp_File *sp_poly_warn_fp(sp_RbVal io) {
   return NULL;
 }
 
-/* A copy of a Hash in another variant (the three below) keeps the source's
-   default. The default value is copied as it is. A default block was compiled
-   for the source's own struct, so the copy keeps the source and, for a key it
-   lacks, runs the block there and takes the entry the block wrote: a
-   `Hash.new { |h, k| h[k] = [] }` built as one variant and held in a slot of
-   another answers a new key with an array -- the same array on every later
-   read -- where the entry-by-entry copy answered nil. */
-typedef struct sp_hash_conv_ctx { sp_RbVal source; } sp_hash_conv_ctx;
-void sp_hash_conv_ctx_scan(void *p);
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_bool sp_poly_has_key(sp_RbVal recv, sp_RbVal key);
-/* the source's default for `key`, run on the source; *has says whether the
-   block left the key in the source, and *stored is then that entry */
-static sp_RbVal sp_hash_conv_miss(void *self, sp_RbVal key, sp_RbVal *stored, int *has) {
-  sp_RbVal source = ((sp_hash_conv_ctx *)self)->source;
-  SP_GC_ROOT_RBVAL(source); SP_GC_ROOT_RBVAL(key);
-  sp_RbVal v = sp_poly_hash_foreign_miss(source, key);
-  SP_GC_ROOT_RBVAL(v);
-  *has = sp_poly_has_key(source, key);
-  *stored = *has ? sp_poly_index_poly(source, key) : sp_box_nil();
-  return v;
-}
-static sp_RbVal sp_StrPolyHash_conv_dproc(sp_StrPolyHash *h, const char *k, void *self) {
-  SP_GC_ROOT(h);
-  sp_RbVal stored; int has;
-  sp_RbVal v = sp_hash_conv_miss(self, sp_box_str_new(k), &stored, &has);
-  if (has) sp_StrPolyHash_set(h, k, stored);
-  return v;
-}
-static sp_RbVal sp_SymPolyHash_conv_dproc(sp_SymPolyHash *h, sp_sym k, void *self) {
-  SP_GC_ROOT(h);
-  sp_RbVal stored; int has;
-  sp_RbVal v = sp_hash_conv_miss(self, sp_box_sym(k), &stored, &has);
-  if (has) sp_SymPolyHash_set(h, k, stored);
-  return v;
-}
-static sp_RbVal sp_PolyPolyHash_conv_dproc(sp_PolyPolyHash *h, sp_RbVal k, void *self) {
-  SP_GC_ROOT(h);
-  sp_RbVal stored; int has;
-  sp_RbVal v = sp_hash_conv_miss(self, k, &stored, &has);
-  if (has) sp_PolyPolyHash_set(h, k, stored);
-  return v;
-}
-/* the copy `h` of `src` takes src's default: a block through `bridge`, else the value */
-#define SP_HASH_CONV_KEEP_DEFAULT(h, src, bridge) do { \
-    int has_proc_; sp_RbVal d_ = sp_marv_hash_default((src), &has_proc_); \
-    if (has_proc_) { \
-      sp_hash_conv_ctx *ctx_ = (sp_hash_conv_ctx *)sp_gc_alloc(sizeof(*ctx_), NULL, sp_hash_conv_ctx_scan); \
-      ctx_->source = (src); \
-      sp_gc_wb((void *)(h)); (h)->dproc = (bridge); (h)->dproc_self = ctx_; \
-    } else if (d_.tag != SP_TAG_NIL) { sp_gc_wb((void *)(h)); (h)->default_v = d_; } \
-  } while (0)
-static sp_StrPolyHash *sp_StrPolyHash_from_poly(sp_RbVal src) {
-  SP_GC_ROOT_RBVAL(src);   /* the source hash is a boxed temporary: the sets below allocate, and nothing else holds it */
-  sp_StrPolyHash *h = sp_StrPolyHash_new(); SP_GC_ROOT(h);
-  sp_int n = sp_poly_arr_len_ex(src);
-  for (sp_int i = 0; i < n; i++) {
-    sp_RbVal e = sp_poly_each_elem(src, i);
-    sp_RbVal k = sp_poly_arr_get(e, 0), v = sp_poly_arr_get(e, 1);
-    if (!sp_rbval_is_string(k)) sp_raise_cls("TypeError", sp_sprintf("cannot convert a Hash with a %s key into one Spinel typed with String keys", sp_poly_class_name(k)));
-    sp_StrPolyHash_set(h, sp_rbval_string_bytes(k), v);
-  }
-  SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_StrPolyHash_conv_dproc);
-  if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
-  return h;
-}
-static sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src) {
-  SP_GC_ROOT_RBVAL(src);   /* the source hash is a boxed temporary: the sets below allocate, and nothing else holds it */
-  sp_SymPolyHash *h = sp_SymPolyHash_new(); SP_GC_ROOT(h);
-  sp_int n = sp_poly_arr_len_ex(src);
-  for (sp_int i = 0; i < n; i++) {
-    sp_RbVal e = sp_poly_each_elem(src, i);
-    sp_RbVal k = sp_poly_arr_get(e, 0), v = sp_poly_arr_get(e, 1);
-    if (k.tag != SP_TAG_SYM) sp_raise_cls("TypeError", sp_sprintf("cannot convert a Hash with a %s key into one Spinel typed with Symbol keys", sp_poly_class_name(k)));
-    sp_SymPolyHash_set(h, (sp_sym)k.v.i, v);
-  }
-  SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_SymPolyHash_conv_dproc);
-  if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
-  return h;
-}
-static sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
-  SP_GC_ROOT_RBVAL(src);   /* the source hash is a boxed temporary: the sets below allocate, and nothing else holds it */
-  sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
-  sp_int n = sp_poly_arr_len_ex(src);
-  for (sp_int i = 0; i < n; i++) {
-    sp_RbVal e = sp_poly_each_elem(src, i);
-    sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
-  }
-  SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_PolyPolyHash_conv_dproc);
-  if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
-  return h;
-}
 /* A braceless String-keyed hash argument reaching a parameter the analysis
    typed as a concrete Hash[String, Integer] / Hash[String, String]: the
    dispatch collects such a hash as a PolyPolyHash, so it is rebuilt here.

@@ -2863,6 +2863,20 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
   r->ref_depth--;
   return ci;
 }
+/* The class header h makes, where every write of `name` in the program is a header of that class or module: -1 where
+   another write of the name (a value's, another class's header) is in the program */
+static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
+static int lr_one_header_class(Compiler *c, const char *name, int h) {
+  const NodeTable *nt = c->nt;
+  const LoadRecord *r = c->lrec;
+  int one = elab_header_class(c, h, NULL, NULL);
+  if (!name || one < 0 || one >= c->nclasses) return -1;
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
+    int w = r->srcw[i].node;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, w)) || elab_header_class(c, w, NULL, NULL) != one) return -1;
+  }
+  return one;
+}
 static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -2910,6 +2924,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
+  /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
+     read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`) */
+  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
+      nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node)) {
+    int one = lr_one_header_class(c, nm, d->node);
+    if (one >= 0) return one;
+  }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
     int slot = builtin_core_class_slot(nm);
@@ -2949,11 +2970,41 @@ static int lr_scg_const_arg(Compiler *c, int node, int *core) {
     return lr_class_of(c, d, core);
   return LR_UNKNOWN_CLASS;
 }
+/* The class or module plain constant read node names where every write of its name in the program is a header of that
+   one class or module, which a read finds or raises NameError for: -1 for any other */
+static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
+static int lr_may_header_ref(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_ConstantReadNode) return -1;
+  const char *nm = lr_written_name(nt, node);
+  const LoadRecord *r = c->lrec;
+  int one = -1, any = 0;
+  if (!nm) return -1;
+  /* (the lookup's own answer: a header of the name that may have run where the read is) */
+  const LrDef *d = NULL;
+  int at = lr_anchor(c, node);
+  if (lr_root_read(nt, node) || lr_const_at(c, at, nm, elab_point_of(c, at), &d, LR_KEY_CONST) != ELAB_UNKNOWN || !d ||
+      d->node < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, d->node)))
+    return -1;
+  for (int i = lr_srcw_next(r, nt, nm, -1, 0); i >= 0; i = lr_srcw_next(r, nt, nm, i, 0)) {
+    int w = r->srcw[i].node, k = nt_is_class_or_mod_kind(nt_kind(nt, w)) ? elab_header_class(c, w, NULL, NULL) : -1;
+    if (k < 0 || (one >= 0 && k != one)) return -1;
+    one = k;
+    any = 1;
+  }
+  return any && one >= 0 && one < c->nclasses && elab_header_class(c, d->node, NULL, NULL) == one ? one : -1;
+}
 /* lr_class_ref_at for a mixin argument: the plain reference, or the scg
    const_get marker a spliced hook leaves (lr_scg_const_arg) when that is
    unknown. Leaves LR_LATER and the other special codes untouched. */
 static int lr_mix_arg_ref(Compiler *c, int node, int *core) {
   int m = lr_class_ref_at(c, node, core);
+  if (m == LR_UNKNOWN_CLASS) {
+    /* (a constant every write of which is a header of one class or module, which may not have run: the mixin's read
+       raises NameError where none has, and is that module where one has, `if c then module L .. end end; include L`) */
+    int one = lr_may_header_ref(c, node);
+    if (one >= 0) return one;
+  }
   if (m != LR_UNKNOWN_CLASS) return m;
   int s = lr_scg_const_arg(c, node, core);
   return s >= 0 ? s : m;

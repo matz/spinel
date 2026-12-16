@@ -627,6 +627,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_ARRAY_MINMAX] = emit_op_array_minmax,
   [BOPE_ARRAY_SORT] = emit_op_array_sort,
   [BOPE_ARRAY_UNIQ] = emit_op_array_uniq,
+  [BOPE_ARRAY_FILL] = emit_op_array_fill,
   [BOPE_ARRAY_NMIN] = emit_op_array_nmin,
   [BOPE_ARRAY_SUM0] = emit_op_array_sum0,
   [BOPE_BOXED_ARRAY_COUNT] = emit_op_boxed_array_count,

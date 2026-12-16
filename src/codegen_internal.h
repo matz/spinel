@@ -2267,6 +2267,7 @@ int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n);
 int const_path_is_private(Compiler *c, int id);
+int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
@@ -3577,6 +3578,7 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_minmax(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_sort(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_uniq(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_fill(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_nmin(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_sum0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_boxed_array_count(Compiler *c, const BopCtx *x, Buf *b);

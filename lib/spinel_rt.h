@@ -557,6 +557,7 @@ int sp_process_io_fileno(void *f, int *owned);   /* lib/sp_poly_cold.c: the desc
 int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
+sp_PolyArray *sp_process_waitall(void);
 sp_int sp_process_waitpid(sp_int pid);   /* Process.wait / waitpid: the pid reaped */
 sp_RbVal sp_process_wait_flags(sp_int pid, sp_int flags, int pair);   /* the waits with flags: the pid or [pid, status], nil under WNOHANG for a running child */
 
@@ -9963,6 +9964,7 @@ static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);
+int sp_poly_rev_beginless(sp_RbVal *v);
 /* What a boxed receiver's element-by-element walk reads (the spliced poly
    each loop, sp_poly_enum_proc): a generator or endless Enumerator as a
    walker that runs its source one item ahead of the walk, so a block that
@@ -10144,6 +10146,30 @@ static sp_PolyPolyHash *sp_poly_as_poly_poly_hash(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return (sp_PolyPolyHash *)v.v.p;
   if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_PolyPolyHash *)0;
   return sp_PolyPolyHash_from_poly(v);
+}
+/* ...and the scalar-valued variants: the variant itself is the pointer, and
+   a box of another Hash is rebuilt, raising TypeError for an entry the
+   variant cannot hold. Cast as they were, an empty `{}` boxed as a
+   PolyPolyHash was read as a StrStrHash and its first `each` read garbage. */
+static SP_UNUSED sp_StrStrHash *sp_poly_as_str_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_STR_HASH) return (sp_StrStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrStrHash *)0;
+  return sp_StrStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_StrIntHash *sp_poly_as_str_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_INT_HASH) return (sp_StrIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrIntHash *)0;
+  return sp_StrIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_IntIntHash *sp_poly_as_int_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_INT_HASH) return (sp_IntIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_IntIntHash *)0;
+  return sp_IntIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_IntStrHash *sp_poly_as_int_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_STR_HASH) return (sp_IntStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_IntStrHash *)0;
+  return sp_IntStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
 }
 
 /* A boxed array entering a slot of a CONCRETE element kind. Exactly the defect

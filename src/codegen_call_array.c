@@ -1562,13 +1562,78 @@ int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
-/* Array#product without a block: no operand on any array, one operand on
-   a poly array */
+/* Reserve consecutive temporaries before rendering any operand. Each box
+   stays rooted while later operands run and product converts them. */
+static int emit_product_tuples(Compiler *c, const BopCtx *x, const int *argv, int argc, int blk, Buf *b) {
+  int tr = ++g_tmp, tp = ++g_tmp;
+  buf_puts(b, "({ ");
+  tr = hold_operand(c, x->recv, TY_POLY, 1, tr, 1, " ", b);
+  /* A later argument's setup runs after the earlier operands have
+     been captured, including the entries of an expanded splat. */
+  Buf *saved = g_pre;
+  g_pre = b;
+  int spread = nt_argv_has_splat(c->nt, argv, argc);
+  int first = g_tmp + 1;
+  g_tmp += argc;
+  if (spread)
+    buf_printf(b, "sp_PolyArray *_tp%d = sp_PolyArray_new(); SP_GC_ROOT(_tp%d); ", tp, tp);
+  for (int i = 0; i < argc; i++) {
+    int t = first + i;
+    if (nt_kind(c->nt, argv[i]) == NK_SplatNode) {
+      Buf values = expr_buf(c, argv[i]);
+      buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray_append_all(_tp%d, _t%d); ",
+                 t, values.p, t, tp, t);
+      free(values.p);
+    } else {
+      Buf arg = {0}; emit_boxed(c, argv[i], &arg);
+      buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", t, arg.p, t);
+      free(arg.p);
+      if (spread) buf_printf(b, "sp_PolyArray_push(_tp%d, _t%d); ", tp, t);
+    }
+  }
+  g_pre = saved;
+  if (spread) buf_printf(b, "sp_PolyArray *_t%d = sp_poly_product_n(_t%d, _tp%d);", tp, tr, tp);
+  else {
+    buf_printf(b, "sp_RbVal _tp%d[%d] = { _t%d", tp, argc + 1, tr);
+    for (int i = 0; i < argc; i++) buf_printf(b, ", _t%d", first + i);
+    buf_printf(b, " }; sp_PolyArray *_t%d = sp_poly_product(_tp%d, %d);", tp, tp, argc + 1);
+  }
+  if (blk < 0) {
+    buf_printf(b, " _t%d; })", tp);
+    return 1;
+  }
+
+  /* Build the tuples before yielding: block mutations must not change
+     the remaining tuples. The call itself answers the original receiver. */
+  int ti = ++g_tmp;
+  buf_printf(b, " SP_GC_ROOT(_t%d);", tp);
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {",
+             ti, ti, tp, ti);
+  char tuple[64]; snprintf(tuple, sizeof tuple, "sp_PolyArray_get(_t%d, _t%d)", tp, ti);
+  if (!emit_tuple_block_params(c, x->id, blk, tuple, b)) {
+    const char *param = block_param_name(c, blk, 0);
+    if (param) buf_printf(b, " lv_%s = %s;", rename_local(param), tuple);
+  }
+  buf_puts(b, " {");
+  emit_iter_step_body(c, blk, b, 0);
+  buf_puts(b, " } } ");
+  char receiver[32]; snprintf(receiver, sizeof receiver, "_t%d", tr);
+  Repr result = repr_of(c, x->id);
+  if (result.kind == RK_BOXED || result.as_ty == TY_UNKNOWN) buf_puts(b, receiver);
+  else emit_unbox_text(c, result.as_ty, receiver, b);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   const int *argv = call_args(nt, id, &argc);
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  int blk = nt_ref(nt, id, "block");
+  if (nt_argv_has_splat(nt, argv, argc)) return emit_product_tuples(c, x, argv, argc, blk, b);
+  /* The typed pair loop can bind its two elements directly. */
+  if (argc == 1 && x->rt != TY_POLY_ARRAY) return 0;
+  if (blk >= 0 || argc >= 2) return emit_product_tuples(c, x, argv, argc, blk, b);
   TyKind rt = x->rt;
   const char *k = array_kind(rt);
   if (rt == TY_POLY_ARRAY) {
@@ -3484,7 +3549,10 @@ static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
     }
     /* (arguments past the third are evaluated, and counted) */
     for (int i = 3; i < an; i++) { buf_puts(b, "(void)("); emit_boxed(c, av[i], b); buf_puts(b, "); "); }
-    buf_printf(b, "(sp_%s *)sp_rangesub_initialize((void *)_t%d, %d, _t%d, _t%d, _t%d); })", cn, t, an, x[0], x[1], x[2]);
+    /* (which answers nil, as Range#initialize does) */
+    buf_printf(b, "sp_rangesub_initialize((void *)_t%d, %d, _t%d, _t%d, _t%d); ", t, an, x[0], x[1], x[2]);
+    TyKind it = repr_as_ty(c, id);
+    buf_puts(b, it == TY_POLY ? "sp_box_nil(); })" : it == TY_NIL ? "0; })" : "(void *)0; })");
     return 1;
   }
   if (an != 1) return 0;

@@ -1,0 +1,16 @@
+#<Proc:XX proc_inspect_file_line.rb:5>
+#<Proc:XX proc_inspect_file_line.rb:7 (lambda)>
+#<Proc:XX proc_inspect_file_line.rb:10>
+#<Proc:XX proc_inspect_file_line.rb:11>
+["proc_inspect_file_line.rb", 12]
+#<Proc:XX (lambda)>
+#<Proc:XX(&:upcase) (lambda)>
+#<Proc:XX(&:size) (lambda)>
+nil
+nil
+#<Proc:XX(&:"a b") (lambda)>
+#<Proc:XX proc_inspect_file_line.rb:19>
+#<Proc:XX proc_inspect_file_line.rb:19>
+#<Proc:XX proc_inspect_file_line.rb:23>
+#<Proc:XX>
+["proc_inspect_file_line.rb", 19]

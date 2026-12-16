@@ -7416,6 +7416,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
             changed |= fold_store_kind(&lv->boxed_known_elem, TY_POLY);
             continue;
           }
+          /* A boxed key that is no parameter of the method's (those are
+             checked call by call, param_src_misfits) is a key of the one
+             kind the program gives it, or of any: evidence for a caller's
+             Hash, which an Array's index is not read against. */
+          if (kt == TY_POLY && !is_merge && !is_splice && knode >= 0 && unassigned_param_read(c, lsc, knode) < 0) {
+            int fit = 0, how = boxed_store_of(c, knode, &fit);
+            if (how != BOXED_STORE_NONE)
+              changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
+          }
           if (vt == TY_UNKNOWN || (is_splice && !is_fill && !splice_arr)) continue;
           if (vt == TY_POLY && !is_merge) {
             if (!is_splice && kt != TY_UNKNOWN && kt != TY_POLY)
@@ -7436,12 +7445,26 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         /* A typed hash parameter is the caller's hash: a key or a value its
            variant cannot hold widens it to the poly-keyed variant, and the
-           binding widens the caller's hash with it. A boxed key or value is
-           exempt, as it is for an ivar's hash: the typed setter converts it. */
+           binding widens the caller's hash with it. A boxed value is
+           evidence: it may be of any class, and the typed setter raised
+           TypeError for one the variant cannot hold where CRuby stores it
+           (`out[k] = v` with `v` read out of a poly Hash). So is a boxed
+           key (`h[i > 0 ? "k" : :k] = 5`), of the one kind the program
+           gives it when it has one (an Integer the promotion boxed), and
+           of any kind otherwise; one whose parts are still settling is
+           read again when they have. */
         if (is_idx_write && !is_push && !is_splice && ty_is_hash(lv->type) &&
             lv->type != TY_POLY_POLY_HASH) {
-          TyKind hkt = kt == TY_POLY && !is_merge ? ty_hash_key(lv->type) : kt;
-          TyKind hvt = vt == TY_POLY && !is_merge ? ty_hash_val(lv->type) : vt;
+          TyKind hkt = kt;
+          TyKind hvt = vt;
+          if (kt == TY_POLY && !is_merge) {
+            int fit = 0, how = knode >= 0 ? boxed_store_of(c, knode, &fit) : BOXED_STORE_NONE;
+            if (how == BOXED_STORE_NONE) hkt = ty_hash_key(lv->type);
+            else if (how == BOXED_STORE_KIND) hkt = vk_scalar_type(fit);
+            /* (the key alone decides where the value has no kind yet:
+               `h[k] ||= []`) */
+            if (hvt == TY_UNKNOWN && hkt != TY_UNKNOWN && hkt != ty_hash_key(lv->type)) hvt = ty_hash_val(lv->type);
+          }
           if (hkt == TY_UNKNOWN || hvt == TY_UNKNOWN) continue;
           TyKind folded = lv->type;
           int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
@@ -8723,6 +8746,31 @@ static TyKind lv_prior(const LocalVar *lv, int stashed) {
    its slot, which the slot is then joined with; TY_UNKNOWN is no evidence.
    An empty collection literal, an operator write and a copy of a hash read
    a slot's prior type (lv_prior, `stashed` as there). */
+/* 1 or 2 (an_empty_container_kind) when node v reads a local of its own scope every write of which is an empty
+   container of that one kind, or such a local's read in turn (`h0 = Hash.new(0); h1 = h0`), else 0. */
+static int local_read_empty_container_kind(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || depth > 4 || nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, v, "name");
+  Scope *sc = vn ? comp_scope_of(c, v) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param || lv->is_cell) return 0;
+  int sid = (int)(sc - c->scopes);
+  if (lv->owner != sid || sc->has_env_child) return 0;
+  int kind = 0;
+  for (int wi = comp_lvw_first_sc(c, sid, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+    const char *wn = nt_str(nt, wi, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, wi) != sc) continue;
+    if (nt_kind(nt, wi) != NK_LocalVariableWriteNode) return 0;
+    int val = nt_ref(nt, wi, "value");
+    int k = an_empty_container_kind(c, val);
+    if (!k) k = local_read_empty_container_kind(c, val, depth + 1);
+    if (!k || (kind && k != kind)) return 0;
+    kind = k;
+  }
+  return kind;
+}
+
 static TyKind local_write_ty(Compiler *c, int id, int stashed) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -8773,6 +8821,14 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
         TyKind gr = lv2 ? lv_prior(lv2, stashed) : TY_UNKNOWN;
         if (gr == TY_POLY || an_empty_container_disagrees(an_empty_container_kind(c, val_id), gr))
           newt = TY_POLY;
+      }
+      /* (and so does a copy of a local only an empty container is written to, `h1 = h0` with `h0 = Hash.new(0)`,
+         into a local that holds another kind: the slot of the other kind was given the hash) */
+      else {
+        int ek = local_read_empty_container_kind(c, val_id, 0);
+        LocalVar *lv2 = ek ? scope_local(comp_scope_of(c, id), nm) : NULL;
+        TyKind gr = lv2 ? lv_prior(lv2, stashed) : TY_UNKNOWN;
+        if (ek && (gr == TY_POLY || an_empty_container_disagrees(ek, gr))) newt = TY_POLY;
       }
       /* `d = h.dup/clone`: inherit receiver's hash type from prior iteration */
       if (newt == TY_UNKNOWN) {
@@ -15639,6 +15695,14 @@ int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *
     int a = isk || isv || ise || ism || iss ? layout_source_arg(c, m, argv, L, j) : -1;
     if (a < 0) continue;
     TyKind t = infer_type(c, a);
+    /* A boxed key for a Hash is of the one kind the program gives it, or
+       of any, which no typed Hash holds: the store raised TypeError for a
+       key of another class where CRuby stores it. */
+    if (t == TY_POLY && !arr && isk && !isv && !ise && !ism) {
+      int fit = 0, how = boxed_store_of(c, a, &fit);
+      if (how == BOXED_STORE_ANY) return 1;
+      if (how == BOXED_STORE_KIND) t = vk_scalar_type(fit);
+    }
       if (t == TY_UNKNOWN || t == TY_POLY || t == TY_VOID) continue;
     if (arr) {
       if (isv && t != ty_array_elem(ct)) return 1;
@@ -20704,6 +20768,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= widen_proc_params_poly(c, recv);
         changed |= widen_proc_params_poly(c, aav[0]);
       }
+      /* (an operand only the run time holds, a Proc read out of an Array, `tw << [pr].last`, hands the receiver
+         what it answers or is handed what the receiver answers, as well: the receiver's params take it boxed) */
+      else if (an == 1 && aav && infer_type(c, aav[0]) == TY_POLY)
+        changed |= widen_proc_params_poly(c, recv);
     }
 
     /* proc.curry: the deferred realization passes each accumulated argument
@@ -27211,16 +27279,24 @@ static int proc_params_poly(const NodeTable *nt, Scope *bs, int pn, const char *
   return changed;
 }
 
+/* A runtime-width tuple supplies a boxed value to each leading
+   parameter, including nil past the end. A lone parameter takes the
+   tuple itself. The iterator shape pass has lowered rest and defaults. */
+static int infer_boxed_tuple_params(Compiler *c, int block) {
+  Scope *s = comp_scope_of(c, block);
+  int changed = 0;
+  const char *name;
+  for (int j = 0; (name = block_param_name(c, block, j)); j++)
+    changed |= bp_widen(s, name, TY_POLY);
+  return changed;
+}
+
 static int infer_zip_block_params(Compiler *c, int id, int block, const char *p0, TyKind rt) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   int zn; const int *zv = nt_call_args(nt, id, &zn);
-  if (zn != 1 || (zv && nt_kind(nt, zv[0]) == NK_SplatNode)) {
-    Scope *zs = comp_scope_of(c, block);
-    for (int j = 0; block_param_name(c, block, j); j++)
-      if (bp_widen(zs, block_param_name(c, block, j), TY_POLY)) changed = 1;
-    return changed;
-  }
+  if (zn != 1 || (zv && nt_kind(nt, zv[0]) == NK_SplatNode))
+    return infer_boxed_tuple_params(c, block);
   Scope *zs = comp_scope_of(c, block);
   const char *zp1s = block_param_name(c, block, 1);
   /* a SOLO param receives the boxed TUPLE ([e1, e2]); two params
@@ -27434,17 +27510,14 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
     return changed | 2;
   }
 
-  /* array.product(other) { |pair| } binds the boxed pair array; `|x, y|`
-     takes it apart, x an element of the receiver and y one of other, as
-     zip's block does (and its emitter reads them from the arrays) */
+  /* A product with one known Array operand can use zip's typed
+     pair. All other shapes yield one boxed tuple of variable width. */
   if (sp_streq(name, "product") && ty_is_array(rt) && p0) {
     int pn; const int *pv = nt_call_args(nt, id, &pn);
     if (product_block_binds_elems(c, block) && pn == 1 && nt_kind(nt, pv[0]) != NK_SplatNode &&
         ty_is_array(infer_type(c, pv[0])))
       return infer_zip_block_params(c, id, block, p0, rt) | 2;
-    Scope *aps = comp_scope_of(c, block);
-    if (bp_widen(aps, p0, TY_POLY)) changed = 1;
-    return changed | 2;
+    return infer_boxed_tuple_params(c, block) | 2;
   }
   /* array.fetch(i) { |i| } binds the (int) index */
   if (sp_streq(name, "fetch") && ty_is_array(rt) && p0) {

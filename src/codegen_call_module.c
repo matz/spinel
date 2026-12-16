@@ -2487,7 +2487,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_streq(tcn, "Process")) {
       enum { BPROCOP_KILL = MOD_OP_BASE, BPROCOP_SPAWN, BPROCOP_WAIT1, BPROCOP_WAIT2 };
       static const ModArm k_process_cmethod_arms[] = {
-        {"last_status", MOD_LIT0, 0, 0, "sp_last_process_status()", 0}, {"kill", BPROCOP_KILL, 2, -1, NULL, 0},
+        {"last_status", MOD_LIT0, 0, 0, "sp_last_process_status()", 0},
+        {"waitall", MOD_LIT0, 0, 0, "sp_process_waitall()", 0}, {"kill", BPROCOP_KILL, 2, -1, NULL, 0},
         {"spawn", BPROCOP_SPAWN, 1, -1, NULL, 0}, {"exec", BPROCOP_SPAWN, 1, -1, NULL, 1},
         {"waitpid2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0}, {"wait2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0},
         {"wait", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0}, {"waitpid", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0},

@@ -10106,8 +10106,15 @@ sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oin
   sp_PolyArray *p = recv.cls_id == SP_BUILTIN_POLY_ARRAY ? (sp_PolyArray *)recv.v.p : NULL;
   sp_int alen = sp_poly_arr_len(recv), s = 0, e = alen;
   if (argc >= 2 && !start.nil) { s = start.v < 0 ? start.v + alen : start.v; if (s < 0) s = 0; }
-  if (argc == 3 && !len.nil) e = len.v < 0 ? s : s + len.v;
-  else if (s > alen) e = s;
+  if (argc == 3 && !len.nil) {
+    if (len.v < 0) return recv;
+    if (len.v > INTPTR_MAX - s) sp_raise_cls("ArgumentError", "argument too big");
+    e = s + len.v;
+    if (!len.v && e > alen) {
+      sp_poly_arr_live_grow(recv, e);
+      return recv;
+    }
+  }
   if (recv.cls_id == SP_BUILTIN_POLY_ARRAY) {
     for (sp_int i = s; i < e; i++) sp_PolyArray_set(p, i, v);
     return recv;
@@ -15918,6 +15925,24 @@ sp_RbVal sp_poly_shift(sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_nil();
 }
 
+/* A boxed beginless Integer Range's reverse_each counts down from its end
+   with no begin to stop at, as CRuby's does: *v becomes the Range from that
+   end down 2**62 steps, which the walk reads member by member, and the
+   answer is 1. A beginless one of a Float end cannot be iterated from nil;
+   anything else answers 0 and is left as it is. */
+int sp_poly_rev_beginless(sp_RbVal *v) {
+  sp_RbVal r = sp_arr_res(*v);
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_RANGE || !r.v.p) return 0;
+  sp_Range g = *(sp_Range *)r.v.p;
+  if (!g.nobeg || g.noend || sp_range_step(g) <= 0) return 0;
+  if (g.fe) sp_range_nil_begin_raise();
+  sp_int hi = g.last - (g.excl ? 1 : 0);
+  sp_int span = (sp_int)1 << 62;
+  sp_int lo = hi < INT64_MIN + (span - 1) ? INT64_MIN : hi - (span - 1);
+  *v = sp_box_range(sp_range_new(lo, hi, 0));
+  return 1;
+}
+
 sp_RbVal sp_poly_iter_subject(sp_RbVal v) {
   v = sp_poly_io_as_lines(v);
   /* a Range of objects walks its members by succ, and a Range of Times has none */
@@ -18134,7 +18159,7 @@ sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
   /* (a block parameter no block was passed to is nil, which has no such method) */
   if (!p) { sp_raise_nomethod(sp_nomethod_msg("source_location", sp_box_nil())); return NULL; }
   if (p->cap_scan == sp_method_proc_scan && p->cap) return sp_bm_source_location((sp_BoundMethod *)p->cap);
-  if (!p->src_file) return NULL;
+  if (!p->src_file || p->src_line < 0) return NULL;   /* (line -1: a Symbol's name, sp_proc_inspect) */
   SP_GC_ROOT(p);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_str_new(p->src_file));

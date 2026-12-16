@@ -1721,8 +1721,49 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   if (!nt_is_const_ref_kind(pk)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
-  /* the program's private_constant calls, read once for a node table: most
-     programs have none, and a path read asks this each time it is emitted */
+  return const_class_private(c, const_node_class_index(c, par), nm, msg, msg_n);
+}
+/* The same for a read of `nm` through class `ci` (a path's scope, or the
+   class a value holds): 1, with CRuby's message in `msg`, when the nearest
+   class of ci's superclass chain that holds nm makes it private. */
+/* const_class_private's question of one class or module k: 1 when k makes
+   nm private (msg set), 0 when k holds nm otherwise (the lookup ends
+   there), -1 when the lookup goes on past k */
+static int const_one_private(Compiler *c, int k, const char *nm, const int *calls, int ncalls, char *msg, size_t msg_n) {
+  const NodeTable *nt = c->nt;
+  if (k < 0 || k >= c->nclasses) return -1;
+  int priv = 0, pub = 0, holds = 0;
+  for (int i = 0; i < ncalls; i++)
+    if (calls[i] < c->node_cap && c->node_cbody[calls[i]] == k && const_visibility_names(nt, calls[i], nm)) priv = 1;
+  if (priv) {
+    NT_FOREACH_KIND(nt, NK_CallNode, cid) {
+      const char *cn = nt_str(nt, cid, "name");
+      if (cn && sp_streq(cn, "public_constant") && nt_ref(nt, cid, "receiver") < 0 && cid < c->node_cap &&
+          c->node_cbody[cid] == k && const_visibility_names(nt, cid, nm)) pub = 1;
+    }
+    if (!pub) {
+      snprintf(msg, msg_n, "private constant %s::%s referenced", class_ruby_name(c, k), nm);
+      return 1;
+    }
+    return 0;
+  }
+  /* a nearer class that holds the name answers the read with its own */
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, wid) {
+    const char *wn = nt_str(nt, wid, "name");
+    if (wn && sp_streq(wn, nm) && wid < c->node_cap && c->node_cbody[wid] == k) holds = 1;
+  }
+  for (int x = 0; x < c->nclasses && !holds; x++) {
+    int dn = c->classes[x].def_node;
+    const char *xn = dn >= 0 ? nt_str(nt, nt_ref(nt, dn, "constant_path"), "name") : NULL;
+    if (xn && sp_streq(xn, nm) && dn < c->node_cap && c->node_cbody[dn] == k) holds = 1;
+  }
+  return holds ? 0 : -1;
+}
+int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n) {
+  const NodeTable *nt = c->nt;
+  if (!c->node_cbody || !nm) return 0;
+  /* (the program's private_constant calls, read once for a node table: most
+     programs have none, and a path read asks this each time it is emitted) */
   static const NodeTable *seen_nt;
   static int ncalls, calls[256];
   if (seen_nt != nt) {
@@ -1735,34 +1776,22 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   int named = 0;
   for (int i = 0; i < ncalls && !named; i++) named = const_visibility_names(nt, calls[i], nm);
   if (!named) return 0;
-  int ci = const_node_class_index(c, par);
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
-    int priv = 0, pub = 0, holds = 0;
-    for (int i = 0; i < ncalls; i++)
-      if (calls[i] < c->node_cap && c->node_cbody[calls[i]] == k && const_visibility_names(nt, calls[i], nm)) priv = 1;
-    if (priv) {
-      NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-        const char *cn = nt_str(nt, cid, "name");
-        if (cn && sp_streq(cn, "public_constant") && nt_ref(nt, cid, "receiver") < 0 && cid < c->node_cap &&
-            c->node_cbody[cid] == k && const_visibility_names(nt, cid, nm)) pub = 1;
-      }
-      if (!pub) {
-        snprintf(msg, msg_n, "private constant %s::%s referenced", class_ruby_name(c, k), nm);
-        return 1;
-      }
-      return 0;
+    /* the class's own table, then its prepended modules, then its included
+       ones, the last included first, as the constant lookup walks them: a
+       constant lives in the class, not in the origin a prepend puts after
+       the prepended modules, so its own table comes first */
+    const ClassInfo *ki = &c->classes[k];
+    int r = const_one_private(c, k, nm, calls, ncalls, msg, msg_n);
+    if (r >= 0) return r;
+    for (int i = ki->nprepended_mods - 1; i >= 0; i--) {
+      r = const_one_private(c, ki->prepended_mods[i], nm, calls, ncalls, msg, msg_n);
+      if (r >= 0) return r;
     }
-    /* a nearer class that holds the name answers the read with its own */
-    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, wid) {
-      const char *wn = nt_str(nt, wid, "name");
-      if (wn && sp_streq(wn, nm) && wid < c->node_cap && c->node_cbody[wid] == k) holds = 1;
+    for (int i = ki->nincluded_mods - 1; i >= 0; i--) {
+      r = const_one_private(c, ki->included_mods[i], nm, calls, ncalls, msg, msg_n);
+      if (r >= 0) return r;
     }
-    for (int x = 0; x < c->nclasses && !holds; x++) {
-      int dn = c->classes[x].def_node;
-      const char *xn = dn >= 0 ? nt_str(nt, nt_ref(nt, dn, "constant_path"), "name") : NULL;
-      if (xn && sp_streq(xn, nm) && dn < c->node_cap && c->node_cbody[dn] == k) holds = 1;
-    }
-    if (holds) return 0;
   }
   return 0;
 }
@@ -2606,6 +2635,13 @@ int class_var_static_ci(Compiler *c, int node) {
     if (ci < 0 && class_def_is_record_call(nt, val)) {
       for (int k = comp_class_of_def(c, w); k >= 0; k = comp_class_def_next(c, k))
         if (c->classes[k].is_anon_struct) { ci = k; break; }
+    }
+    /* `i = k`, another local of the scope that holds one class, holds it
+       too (a bounded chain: `a = b; b = a` names none) */
+    if (ci < 0 && vk == NK_LocalVariableReadNode && nt_str(nt, val, "name") && !sp_streq(nt_str(nt, val, "name"), vn) &&
+        comp_scope_of(c, val) == sc) {
+      static int depth;
+      if (depth < 8) { depth++; ci = class_var_static_ci(c, val); depth--; }
     }
     if (ci < 0) return -1;                   /* a non-class write: dynamic */
     if (found >= 0 && found != ci) return -1; /* two classes: dynamic */
@@ -6977,6 +7013,28 @@ TyKind proc_ret_of(Compiler *c, int node) {
     LocalVar *lv = scope_local(s, nt_str(nt, node, "name"));
     return lv ? (TyKind)lv->proc_ret : TY_UNKNOWN;
   }
+  /* `c ? ->{ 1 } : ->{ {} }`: either arm's proc, so the join of what the
+     two answer. Unknown, the value was left out of the join its local and
+     the parameters it reaches make, and a call of it was read at the type
+     the other procs answer. */
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    int arms[2] = { nt_ref(nt, node, "statements"), -1 };
+    int sub = nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (sub >= 0) arms[1] = nt_kind(nt, sub) == NK_ElseNode ? nt_ref(nt, sub, "statements") : sub;
+    TyKind r = TY_UNKNOWN;
+    for (int i = 0; i < 2; i++) {
+      int a = arms[i];
+      if (a >= 0 && nt_kind(nt, a) == NK_StatementsNode) {
+        int bn = 0; const int *bb = nt_arr(nt, a, "body", &bn);
+        a = bn > 0 ? bb[bn - 1] : -1;
+      }
+      if (a < 0 || infer_type(c, a) != TY_PROC) return TY_UNKNOWN;   /* (nil or another value: not only procs) */
+      TyKind ar = proc_ret_of(c, a);
+      if (ar == TY_UNKNOWN) return TY_UNKNOWN;
+      r = i == 0 ? ar : ty_unify(r, ar);
+    }
+    return r;
+  }
   if (k == NK_CallNode) {
     /* a method call that returns a proc -> the callee's recorded proc return */
     int recv = nt_ref(nt, node, "receiver");
@@ -7209,6 +7267,9 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
      top-level defs; ie_class_of is -1 for any other block, and the class's chain asked above holds */
   int iec = mi >= 0 && c->scopes[mi].class_id >= 0 ? ie_class_of(c, id) : -1;
   if (iec >= 0) mi = call_target(c, id, iec, name, 0, NULL);
+  /* (and so does one written where self has no class of the program's, at the top level, whose own methods are
+     the top-level defs: the receiver class's method first) */
+  else if (mi < 0 && (iec = ie_class_of(c, id)) >= 0) mi = call_target(c, id, iec, name, 0, NULL);
   else if (mi >= 0 && c->scopes[mi].class_id >= 0 && ie_rebound_node(c, id)) mi = -1;
   if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
   return mi;
@@ -7966,8 +8027,8 @@ static int method_write_target(Compiler *c, int w) {
    Each of its writes must make one, by a `method(:sym)` node with a
    target: one with none raises NameError at the bind, where CRuby may
    find the method (a module function's instance copy, a name
-   respond_to_missing? answers), a boxed receiver's wrapper (bam_poly_wrapper)
-   names no method until its receiver's class is known, and of a builtin's
+   respond_to_missing? answers). A boxed receiver stamps its selected target
+   at capture (emit_capture_source). Of a fixed builtin's
    wrapper (bam_sym) only an accessor's (bam_accessor) and a method_missing
    Method's (cplan_missing_guard: none) have a known position: whether
    CRuby writes a builtin in C or in Ruby no fact tells. */
@@ -7982,8 +8043,8 @@ int method_recv_stamped(Compiler *c, int recv) {
     if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
     int mi = method_write_target(c, w);
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (dn < 0 || bam_poly_wrapper(c, mi) ||
-        (nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
+    if (dn < 0 || (!bam_poly_wrapper(c, mi) &&
+         nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
     n++;
   }
   return n > 0;

@@ -7937,6 +7937,28 @@ static int cfj_class_breaks(Compiler *c, int k, int join) {
    (kept while the node table's names and nodes stay as they are, as
    an_ivar_reflection_spelled keeps its answer) */
 static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; signed char r; } cfj_rf = { .r = -1 };
+/* Does name n reach an object a join may hold? respond_to? reaches none: it
+   asks the object's class, and the classes below a live join answer alike
+   (each has the join's methods and no hook of its own, cfj_class_breaks) */
+static int cfj_reach_name(const char *n) {
+  return is_object_reach_reflection(n) && !sp_streq(n, "respond_to?");
+}
+/* Does call v reach an object a join may hold? A method lookup on a
+   constant naming a class or module hands on that module, no instance
+   (a constant that may hold a value, reassigned or an alias, still
+   counts: an_const_read_is_value; so does a builtin class's name, which
+   that helper answers without asking whether it was reassigned) */
+static int cfj_call_reaches(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *n = nt_str(nt, v, "name");
+  if (!cfj_reach_name(n)) return 0;
+  if (sp_streq(n, "method") || sp_streq(n, "public_method") || sp_streq(n, "singleton_method")) {
+    int r = nt_ref(nt, v, "receiver");
+    const char *ck = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? const_key_at(c, r) : NULL;
+    if (ck && !is_builtin_class_name(ck) && const_node_class_index(c, r) >= 0 && !an_const_read_is_value(c, r)) return 0;
+  }
+  return 1;
+}
 static int cfj_program_reflects(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cfj_rf.r >= 0 && cfj_rf.c == c && cfj_rf.nt == nt && cfj_rf.ver == nt->version && cfj_rf.edits == nt->edits)
@@ -7948,7 +7970,8 @@ static int cfj_program_reflects(Compiler *c) {
   for (int pass = 0; pass < 3 && !r; pass++) {
     int n = 0;
     const int *v = nt_nodes_of_kind(nt, kinds[pass], &n);
-    for (int i = 0; i < n && !r; i++) r = is_object_reach_reflection(nt_str(nt, v[i], fields[pass]));
+    for (int i = 0; i < n && !r; i++)
+      r = pass == 0 ? cfj_call_reaches(c, v[i]) : cfj_reach_name(nt_str(nt, v[i], fields[pass]));
   }
   cfj_rf.c = c; cfj_rf.nt = nt; cfj_rf.ver = nt->version; cfj_rf.edits = nt->edits; cfj_rf.r = (signed char)r;
   return r;

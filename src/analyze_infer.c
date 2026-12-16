@@ -14713,6 +14713,26 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   if (nt_int(nt, id, "mm_if", 0) && (ty_is_unknown_or_void(joined))) return TY_POLY;
   return joined;
 }
+/* The one valued write of local nm, when it is a statement ahead of the read id's own in a statement list both are in */
+static int lr_sole_prior_write(Compiler *c, int id, Scope *s, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int si = s ? (int)(s - c->scopes) : -1;
+  if (si < 0 || !nm) return -1;
+  int w = comp_lvw_first_valued(c, si, nm);
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_lvw_next_valued(c, w, si, nm) >= 0) return -1;
+  const int *par = comp_parent_map(c);
+  int wp = par[w];
+  if (wp < 0 || nt_kind(nt, wp) != NK_StatementsNode) return -1;
+  int a = id;
+  while (a >= 0 && par[a] != wp) a = par[a];
+  if (a < 0 || a == w) return -1;
+  int n = 0; const int *body = nt_arr(nt, wp, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (body[i] == w) return w;
+    if (body[i] == a) return -1;
+  }
+  return -1;
+}
 TyKind infer_uncached(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, id);
@@ -15034,6 +15054,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           !lv->is_block_param && (TyKind)lv->gc_root != TY_UNKNOWN &&
           ((TyKind)lv->gc_root != TY_POLY || lv == c->an.infer_self_write))
         return (TyKind)lv->gc_root;
+      /* (not left UNKNOWN where no carry answers: a hold a desugar writes just ahead of its one read, `(__ugrp = y; __ugrp.m)`, read so took the call for no method's, and the round after for every method_missing's, two rounds to the period) */
+      if (lt == TY_UNKNOWN && g_infer_write_round && !lv->is_param && !lv->is_block_param) {
+        int w = lr_sole_prior_write(c, id, s, nm);
+        if (w >= 0) return infer_type(c, nt_ref(nt, w, "value"));
+      }
       return lt;
     }
     return TY_UNKNOWN;

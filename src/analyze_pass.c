@@ -29538,9 +29538,20 @@ int infer_block_params(Compiler *c) {
       pt = block_elem_ty(c, id, block, name, recv, rt);
     /* each_index { |i| } / fill { |i| } bind the index, not the element: always
        int (fill's block form takes the index and returns the value to store). */
-    else if ((sp_streq(name, "each_index") || sp_streq(name, "fill") ||
-              sp_streq(name, "fetch_values")) && ty_is_array(rt))  /* fetch_values yields the missing INDEX */
+    else if ((sp_streq(name, "each_index") || sp_streq(name, "fill")) && ty_is_array(rt))
       pt = TY_INT;
+    /* fetch_values yields the missing key as supplied. Conversion to
+       an integer is only for the lookup. */
+    else if (sp_streq(name, "fetch_values") && ty_is_array(rt)) {
+      int nkeys;
+      const int *keys = nt_call_args(nt, id, &nkeys);
+      pt = TY_INT;
+      for (int k = 0; k < nkeys; k++)
+        if (nt_kind(nt, keys[k]) == NK_SplatNode || infer_type(c, keys[k]) != TY_INT) {
+          pt = TY_POLY;
+          break;
+        }
+    }
     /* TY_POLY receiver with iteration methods: element type is TY_POLY */
     else if (rt == TY_POLY &&
              (sp_streq(name, "each") || ty_iter_shape(name) == TY_ITER_MAP ||

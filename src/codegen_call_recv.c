@@ -4117,12 +4117,20 @@ int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
   for (int a = 0; a < argc; a++) {
     int ti = ++g_tmp;
     int splat = nt_kind(nt, argv[a]) == NK_SplatNode;
+    int boxed = fvarg || (fp0 && block_param_is_boxed(c, fblk, x->id, fp0));
+    int key = ++g_tmp;
     if (splat) {
       int ts = ++g_tmp, tk = ++g_tmp;
-      buf_printf(b, "{ sp_PolyArray *_t%d = ", ts); emit_expr(c, argv[a], b);
+      buf_printf(b, "{ sp_PolyArray *_t%d = ", ts);
+      if (argc == 1 && fallback) buf_puts(b, "sp_PolyArray_splat(");
+      emit_expr(c, argv[a], b);
+      if (argc == 1 && fallback) buf_puts(b, ")");
       buf_printf(b, "; SP_GC_ROOT(_t%d); for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
-                    " { sp_int _t%d = sp_poly_arg_int_chk(sp_PolyArray_get(_t%d, _t%d))",
-                 ts, tk, tk, ts, tk, ti, ts, tk);
+                    " { sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d); sp_int _t%d = sp_poly_arg_int_chk(_t%d)",
+                 ts, tk, tk, ts, tk, key, ts, tk, ti, key);
+    } else if (boxed) {
+      buf_printf(b, "{ sp_RbVal _t%d = ", key); emit_boxed(c, argv[a], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_poly_arg_int_chk(_t%d)", key, ti, key);
     } else {
       buf_printf(b, "{ sp_int _t%d = ", ti); emit_int_expr(c, argv[a], b);
     }
@@ -4143,12 +4151,12 @@ int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
       continue;
     }
     if (fvarg) {
-      buf_printf(b, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+      buf_printf(b, " _sp_proc_poly_args[0] = _t%d; sp_int _sl[1] = { _t%d };"
                     " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl));",
-                 ti, ti, to, tpa);
+                 key, ti, to, tpa);
     } else {
       Buf bind = {0};
-      if (fp0r) buf_printf(&bind, "lv_%s = _t%d; ", fp0r, ti);
+      if (fp0r) buf_printf(&bind, "lv_%s = _t%d; ", fp0r, boxed ? key : ti);
       buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
       emit_fallback_block_value(c, fblk, bind.p, 1, TY_POLY, b);
       buf_puts(b, ");");

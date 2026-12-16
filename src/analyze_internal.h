@@ -59,6 +59,7 @@ int ffi_find_writer(Compiler *c, const char *mod, const char *name);
    -1 = no override; set to the receiver's class_id while inferring
    the block body so that InstanceVariableReadNode uses the right class. */
 extern int an_ie_class_id;
+extern int an_ie_usite_ver; /* bumped on each ie_usite mark, which adds no node */
 
 
 /* method(:sym) helpers (defined in analyze_util.c, shared with codegen) */

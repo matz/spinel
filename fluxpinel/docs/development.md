@@ -262,8 +262,27 @@ in the directory `fluxpinel`.
 | `make regress` prints `the test changed in spinel` under a test | The test asks for a behavior that Fluxpinel does not have. | Fix Fluxpinel. To go on without the fix, run `make agree` and give the reason in the commit message. |
 | `make regress` prints `the test is as it was` under a test | The runtime of spinel changed, or Fluxpinel changed. | Compile the test with spinel and run it. A wrong answer there is an issue of spinel. A right answer there points to Fluxpinel. |
 | `make test` prints a call from `park_audit` | A function of the runtime that Fluxpinel calls now waits for another thread. | Put the call inside `FX_UNLOCKED` (`docs/design.md`, section 3.3.5). |
+| `make regress` prints a program of `reject:` | A program of `test/reject` of spinel no longer gives the answer of CRuby under Fluxpinel. The line tells the class: `output`, `status` or `timeout`. | Fix Fluxpinel. To go on without the fix, run `make agree` and give the reason in the commit message. |
 
-`make census` runs at the end of `make regress`.
+`make census` runs at the end of `make regress`. `make park-audit` runs at
+the start of `make test`, and `make test` stops when it fails. Run
+`make park-audit` alone to see its calls: it takes a second.
+
+A call that `park_audit` names takes one of these forms:
+
+- `FX_UNLOCKED(stmt)` is for a call whose result is no value of the heap.
+- `FX_UNLOCKED_ROOT(stmt, root)` is for a call whose result is a value of
+  the heap. `root` names the result for the collector, by the type of the
+  result:
+  - `SP_GC_ROOT_STR(s)` for a String (`const char *`).
+  - `SP_GC_ROOT_RBVAL(v)` for an `sp_RbVal`.
+  - `SP_GC_ROOT(p)` for a pointer to an object: a handle or an Array.
+- A value that the code reads after the call needs a root of its own
+  before the call. A collection can run while the lock is away.
+- A call in `build/bop_gen_out.c` is in a generated wrapper. Add the name
+  of the function to the list of `parks` in `tools/bop_gen.c`.
+
+Other calls of the same file show the forms: `grep -n FX_UNLOCKED src/file.c`.
 
 Two files let the work go on before a fix. Each line in them needs a
 reason, and each line is work to do:
@@ -272,7 +291,9 @@ reason, and each line is work to do:
 - `tools/shadowed_known.txt` keeps a hand-written method beside a row.
 
 `make agree` takes a test off the agree list. The commit message then
-names the test and the reason.
+names the test and the reason. The same run writes
+`tools/reject_agree.txt`, the list of the programs of `test/reject` that
+give the answer of CRuby.
 
 ## The source archive
 

@@ -15941,8 +15941,10 @@ int sp_poly_rev_beginless(sp_RbVal *v) {
   if (!g.nobeg || g.noend || sp_range_step(g) <= 0) return 0;
   if (g.fe) sp_range_nil_begin_raise();
   sp_int hi = g.last - (g.excl ? 1 : 0);
-  sp_int span = (sp_int)1 << 62;
-  sp_int lo = hi < INT64_MIN + (span - 1) ? INT64_MIN : hi - (span - 1);
+  /* sp_int is pointer wide: 2**62 steps on a 64-bit build, 2**30 on a
+     32-bit one; the floor stays above SP_RANGE_NO_BEGIN */
+  sp_int span = (sp_int)1 << (sizeof(sp_int) * 8 - 2);
+  sp_int lo = hi < INTPTR_MIN + span ? INTPTR_MIN + 1 : hi - (span - 1);
   *v = sp_box_range(sp_range_new(lo, hi, 0));
   return 1;
 }

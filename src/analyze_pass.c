@@ -18611,6 +18611,15 @@ static void bcop_collect_cand_classes(Compiler *c, const char *nm, int only_nonp
    as the dispatch's own arms are (cls_fact_excludes, #8530): `q + 1` on a
    value that is only ever an Integer or a String boxed every program
    class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
+/* (the operators an Integer answers for Integer operands that the boxed
+   runtime operator hands a program object's own method, as it does the
+   arithmetic ones: `m >> 1` on a boxed M reaches M#>> with the boxed 1) */
+static int bcop_hook_op(const char *op) {
+  static const char *const set[] = { "<<", ">>", "&", "|", "^", NULL };
+  return is_arith_op(op) || str_in(op, set);
+}
+/* (a method whose first parameter is a rest, `alias << write` on `def write(*strs)`, takes the operand into
+   its Array: the parameter is no single value to widen) */
 static int bcop_widen_arith_ops(Compiler *c, const char *const *arith_ops, int narith) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -18643,7 +18652,7 @@ static int bcop_widen_arith_ops(Compiler *c, const char *const *arith_ops, int n
         int mi = resp[2 * ri + 1];
         if (mi < 0) continue;
         Scope *m = &c->scopes[mi];
-        if (m->nparams < 1 || !m->pnames[0]) continue;
+        if (m->nparams < 1 || !m->pnames[0] || m->rest_idx == 0) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
         act_k[nact] = k;
@@ -18705,7 +18714,7 @@ static int bcop_widen_arith_ops(Compiler *c, const char *const *arith_ops, int n
           int mi = call_target(c, id, k, nm, 0, NULL);
           if (mi < 0) { i++; continue; }
           Scope *m = &c->scopes[mi];
-          if (m->nparams < 1 || !m->pnames[0]) { i++; continue; }
+          if (m->nparams < 1 || !m->pnames[0] || m->rest_idx == 0) { i++; continue; }
           LocalVar *p = scope_local(m, m->pnames[0]);
           if (!p || p->rbs_seeded || p->type == TY_POLY) { i++; continue; }
           lv_set_type(p, TY_POLY); changed = 1;
@@ -18724,7 +18733,7 @@ static int bcop_widen_arith_ops(Compiler *c, const char *const *arith_ops, int n
           int mi = call_target(c, id, k, nm, 0, NULL);
           if (mi < 0) continue;
           Scope *m = &c->scopes[mi];
-          if (m->nparams < 1 || !m->pnames[0]) continue;
+          if (m->nparams < 1 || !m->pnames[0] || m->rest_idx == 0) continue;
           LocalVar *p = scope_local(m, m->pnames[0]);
           if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
           lv_set_type(p, TY_POLY); changed = 1;
@@ -18764,7 +18773,7 @@ int bind_coerce_operator_params(Compiler *c) {
     LocalVar *p0 = scope_local(sc, sc->pnames[0]);
     if (!p0 || p0->rbs_seeded || p0->type == TY_POLY) continue;
     if (sc->nparams == 1 && sc->rest_idx < 0 && is_spaceship_name(sc->name)) has_cmp_cand = 1;
-    if (is_arith_op(sc->name)) {
+    if (bcop_hook_op(sc->name)) {
       int dup = 0;
       for (int j = 0; j < narith && !dup; j++) dup = sp_streq(arith_ops[j], sc->name);
       if (!dup && narith < 16) arith_ops[narith++] = sc->name;
@@ -18781,7 +18790,7 @@ int bind_coerce_operator_params(Compiler *c) {
       const char *an = cl->alias_new[a];
       if (!an) continue;
       if (sp_streq(an, coerce_nm)) has_coerce_def = 1;
-      if (is_arith_op(an)) {
+      if (bcop_hook_op(an)) {
         int dup = 0;
         for (int j = 0; j < narith && !dup; j++) dup = sp_streq(arith_ops[j], an);
         if (!dup && narith < 16) arith_ops[narith++] = an;

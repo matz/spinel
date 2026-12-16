@@ -1893,6 +1893,10 @@ int block_keyword_default(Compiler *c, int block, int idx);
    here (not analyze_internal.h) so codegen can distinguish an inlined iteration
    block from a nested proc/lambda literal. */
 int is_proc_constant(const NodeTable *nt, int n);
+/* Shape shared by analysis and emission for a lambda, a proc call,
+   or a block lifted directly into a Proc. */
+int a_proc_params_node(Compiler *c, int create);
+int a_proc_body(Compiler *c, int create);
 int is_proc_literal(Compiler *c, int id);
 /* Can the callable call id forwards (`a.m(&b)`) be nil at run time? The
    enclosing method's own block is where some call enters the method

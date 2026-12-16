@@ -10053,19 +10053,7 @@ static int proc_implicit_it(Compiler *c, int create) {
   return (int)nt_int(c->nt, bpn >= 0 ? bpn : create, "implicit_it", 0);
 }
 int proc_params_node(Compiler *c, int create) {
-  NodeKind k = nt_kind(c->nt, create);
-  if (k == NK_LambdaNode) return nt_ref(c->nt, create, "parameters");
-  /* BlockNode used directly as a proc (escaped &block) */
-  if (k == NK_BlockNode) {
-    int bp = nt_ref(c->nt, create, "parameters");
-    if (bp < 0) return -1;
-    return nt_ref(c->nt, bp, "parameters");
-  }
-  int block = nt_ref(c->nt, create, "block");
-  if (block < 0) return -1;
-  int bp = nt_ref(c->nt, block, "parameters");   /* BlockParametersNode */
-  if (bp < 0) return -1;
-  return nt_ref(c->nt, bp, "parameters");        /* ParametersNode */
+  return a_proc_params_node(c, create);
 }
 const char *proc_param_name(Compiler *c, int create, int idx) {
   /* A numbered parameter IS a positional parameter of the proc; it just hangs
@@ -10144,11 +10132,7 @@ static int proc_opt_value(Compiler *c, int create, int idx) {
 
 /* The StatementsNode body of a proc-creating node. */
 int proc_body_node(Compiler *c, int create) {
-  NodeKind k = nt_kind(c->nt, create);
-  if (k == NK_LambdaNode) return nt_ref(c->nt, create, "body");
-  if (k == NK_BlockNode) return nt_ref(c->nt, create, "body");
-  int block = nt_ref(c->nt, create, "block");
-  return block >= 0 ? nt_ref(c->nt, block, "body") : -1;
+  return a_proc_body(c, create);
 }
 
 /* Proc args + return ride the sp_int slot of sp_proc_call. A value that fits
@@ -11535,6 +11519,85 @@ static int nested_block_declares(Compiler *c, int id, const char *nm) {
   return 0;
 }
 
+/* Internal binding names are distinct from the user-visible signature:
+   include synthetic parameters and keep the renamed slots for captures. */
+typedef struct {
+  int arity, nopts, nposts, nkw, nnumbered;
+  const char *rest;
+} ProcSignature;
+
+static int proc_add_param_names(const NodeTable *nt, int pn, const char *list, NameSet *params) {
+  int n = 0;
+  const int *nodes = pn >= 0 ? nt_arr(nt, pn, list, &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *name = nt_str(nt, nodes[i], "name");
+    if (name) nameset_add(params, name);
+  }
+  return n;
+}
+
+static ProcSignature proc_signature(Compiler *c, int create, int pn, NameSet *params) {
+  ProcSignature sig = {0};
+  const NodeTable *nt = c->nt;
+  sig.arity = proc_add_param_names(nt, pn, "requireds", params);
+  sig.nopts = proc_add_param_names(nt, pn, "optionals", params);
+  sig.nposts = proc_add_param_names(nt, pn, "posts", params);
+  sig.nkw = proc_add_param_names(nt, pn, "keywords", params);
+  sig.rest = proc_rest_name(c, create);
+  if (sig.rest && sig.rest[0]) nameset_add(params, sig.rest);
+  if (pn >= 0) {
+    int kw = nt_ref(nt, pn, "keyword_rest"), block = nt_ref(nt, pn, "block");
+    if (nt_kind(nt, kw) == NK_KeywordRestParameterNode && nt_str(nt, kw, "name"))
+      nameset_add(params, nt_str(nt, kw, "name"));
+    if (nt_kind(nt, block) == NK_BlockParameterNode && nt_str(nt, block, "name"))
+      nameset_add(params, nt_str(nt, block, "name"));
+  }
+  /* Explicit NumberedParametersNode slots bind as requireds. An arrow
+     lambda with no parameter node binds its implicit slots separately. */
+  int numbered = proc_numbered_params_node(c, create);
+  if (numbered >= 0) {
+    sig.nnumbered = (int)nt_int(nt, numbered, "maximum", 0);
+    if (sig.nnumbered > 9) sig.nnumbered = 9;
+    sig.arity = sig.nnumbered;
+  }
+  else if (!sig.arity && !sig.nposts && !sig.nopts && !(sig.rest && sig.rest[0]))
+    sig.nnumbered = (int)nt_int(nt, create, "numbered_max", 0);
+  for (int i = 0; i < sig.nnumbered; i++) {
+    const char *name = numbered_param_name(c, numbered >= 0 ? numbered : create, i);
+    if (name) nameset_add(params, name);
+  }
+  return sig;
+}
+
+/* Defaults execute in the same function as the body. A cell owned by
+   this invocation or by an inline block belongs to the locals, while
+   an outer cell must travel through the closure environment. */
+static int proc_classify_locals(Compiler *c, Scope *bs, int create, int body, NameSet used,
+                                NameSet *params, NameSet *locals, NameSet *caps) {
+  for (int i = 0; i < used.n; i++) {
+    const char *name = used.v[i];
+    if (nameset_has(params, name)) continue;
+    LocalVar *lv = scope_local(bs, name);
+    if (!lv || !lv->is_cell) {
+      if (nameset_has(locals, name)) continue;
+      static char msg[256];
+      snprintf(msg, sizeof msg, "proc referencing an uncaptured outer variable `%s` (later slice)", name);
+      unsupported(c, create, msg);
+      return 0;
+    }
+    if (proc_owns_local(c, create, name) || nested_block_declares(c, body, name)) {
+      nameset_add(locals, name);
+      continue;
+    }
+    if (!repr_cell_capturable(c, lv)) {
+      unsupported(c, create, "proc capturing a non-integer variable (later slice)");
+      return 0;
+    }
+    nameset_add(caps, name);
+  }
+  return 1;
+}
+
 static void emit_cell_alloc(Compiler *c, LocalVar *lv, const char *nm, Buf *b) {
   const char *vs = cell_value_struct(lv->type);
   emit_cell_elem_type(c, lv, b);
@@ -12311,122 +12374,20 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   Scope *bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
   int body = proc_body_node(c, create);
 
-  int arity = 0;
-  while (proc_param_name(c, create, arity)) arity++;
-
-  /* Classify the names used in the proc body: the proc's params, captured
-     enclosing locals (marked is_cell by analyze), and the proc's own body
-     locals. Captures populate the cap struct; body locals are declared inside
-     the fn; params come from args[]. */
+  int param_node = proc_params_node(c, create);
   NameSet params = {0}, used = {0}, locals = {0}, caps = {0};
-  for (int k = 0; k < arity; k++) nameset_add(&params, proc_param_name(c, create, k));
-  const char *restn = proc_rest_name(c, create);
-  int nposts = proc_post_count(c, create);
-  if (restn && restn[0]) nameset_add(&params, restn);
-  for (int j = 0; j < nposts; j++) {
-    const char *pp = proc_post_name(c, create, j);
-    if (pp) nameset_add(&params, pp);
-  }
-  /* optional and keyword params bind below (CRuby distribution / extraction
-     from the call-site kwargs hash); their NAMES join the param set so they
-     are never misdiagnosed as uncaptured outer variables. */
-  int nopts = proc_opt_count(c, create);
-  int nkw = 0;
-  { int pn0 = proc_params_node(c, create);
-    const int *kws  = pn0 >= 0 ? nt_arr(nt, pn0, "keywords", &nkw) : NULL;
-    for (int j = 0; j < nopts; j++) {
-      const char *on = proc_opt_name(c, create, j);
-      if (on) nameset_add(&params, on);
-    }
-    for (int j = 0; j < nkw; j++) {
-      const char *kn = nt_str(nt, kws[j], "name");
-      if (kn) nameset_add(&params, kn);
-    }
-    /* `&b` binds from the block side-channel in the prologue below */
-    {
-      int bpar0 = pn0 >= 0 ? nt_ref(nt, pn0, "block") : -1;
-      NodeKind bpty0_k = nt_kind(nt, bpar0);
-      if (bpty0_k == NK_BlockParameterNode) {
-        const char *bpn0 = nt_str(nt, bpar0, "name");
-        if (bpn0) nameset_add(&params, bpn0);
-      }
-    }
-    /* `**kw` binds the trailing kwargs hash in the prologue below, less the
-       named keywords when there are any */
-    int kwrest0 = pn0 >= 0 ? nt_ref(nt, pn0, "keyword_rest") : -1;
-    NodeKind kwrty0_k = nt_kind(nt, kwrest0);
-    if (kwrty0_k == NK_KeywordRestParameterNode) {
-      const char *krn = nt_str(nt, kwrest0, "name");
-      if (krn) nameset_add(&params, krn);
-    }
-  }
+  ProcSignature sig_info = proc_signature(c, create, param_node, &params);
   proc_collect_used(c, body, &used);
-  /* an optional or keyword default runs in this fn too, so what it reads is
-     captured like a body read */
-  proc_collect_used(c, proc_params_node(c, create), &used);
-  /* How many numbered parameters the proc declares. Read off the node rather
-     than off the names used in the body: proc_param_name answers them now, so
-     `arity` already counts them and the old "arity == 0" gate never fired --
-     which left Proc#parameters reporting none. The metadata below still names
-     them `_1` .. `_N`, which is what Ruby reports whatever the slot is
-     called internally. */
-  int nnumbered = 0;
-  { int bpn = proc_numbered_params_node(c, create);
-    if (bpn >= 0) {
-      /* Read off the node: proc_param_name answers numbered parameters now, so
-         `arity` counts them and the body-scan gate below never fires. */
-      nnumbered = (int)nt_int(nt, bpn, "maximum", 0);
-      if (nnumbered > 9) nnumbered = 9;
-    }
-    else if (arity == 0 && nposts == 0 && !(restn && restn[0]) && nopts == 0) {
-      /* `-> { _1 * 10 }` carries no parameters node at all -- the numbered
-         names surface as plain local reads -- so the count and the names
-         are on the lambda itself. */
-      nnumbered = (int)nt_int(nt, create, "numbered_max", 0);   /* (the bridge counted them on the lambda) */
-      for (int k = 1; k <= nnumbered; k++) {
-        const char *np = numbered_param_name(c, create, k - 1);
-        if (np) nameset_add(&params, np);
-      }
-    } }
-  /* Keyword params bind in the prologue below (extracted by name from the
-     call-site kwargs hash delivered on the boxed proc ABI). */
-  /* deep: include nested blocks' params/locals so a name used only inside a
-     nested block in the proc is classified as body-local, not flagged as an
-     uncaptured outer variable. */
+  proc_collect_used(c, param_node, &used);
   proc_collect_body_locals(c, body, &used, &locals);
-  proc_collect_body_locals(c, proc_params_node(c, create), &used, &locals);
-  for (int u = 0; u < used.n; u++) {
-    const char *nm = used.v[u];
-    if (nameset_has(&params, nm)) continue;
-    LocalVar *lv = scope_local(bs, nm);
-    /* A local the BLOCK declares is this frame's own, not the enclosing
-       frame's: capturing it made the outer frame's cell the one every
-       invocation shared (so per-iteration closures all saw the last value),
-       and the block-local reset then assigned a `_cell_x` no function here
-       declared -- the C build stopped (#4087). The prologue declares it. */
-    if (lv && lv->is_cell && (proc_owns_local(c, create, nm) || nested_block_declares(c, body, nm))) {
-      nameset_add(&locals, nm);
-      continue;
-    }
-    if (lv && lv->is_cell) {
-      if (!repr_cell_capturable(c, lv)) {
-        free(params.v); free(used.v); free(locals.v); free(caps.v);
-        unsupported(c, create, "proc capturing a non-integer variable (later slice)");
-        return;
-      }
-      nameset_add(&caps, nm);
-    }
-    else if (!nameset_has(&locals, nm)) {
-      /* read of an enclosing var that wasn't celled and isn't proc-local:
-         no storage exists for it inside the fn -- defer rather than miscompile */
-      { static char msg[256];
-        snprintf(msg, sizeof msg,
-                 "proc referencing an uncaptured outer variable `%s` (later slice)", nm);
-        free(params.v); free(used.v); free(locals.v); free(caps.v);
-        unsupported(c, create, msg); }
-      return;
-    }
+  proc_collect_body_locals(c, param_node, &used, &locals);
+  if (!proc_classify_locals(c, bs, create, body, used, &params, &locals, &caps)) {
+    free(params.v); free(used.v); free(locals.v); free(caps.v);
+    return;
   }
+  int arity = sig_info.arity, nopts = sig_info.nopts, nposts = sig_info.nposts;
+  int nkw = sig_info.nkw, nnumbered = sig_info.nnumbered;
+  const char *restn = sig_info.rest;
   /* Lowered self-recursive yield method: a `{ yield }` block forwards the
      enclosing method's block param (declared &block name or the synthetic
      __yblk__) down via capture.  The YieldNode is not a LocalVariableRead so
@@ -12441,14 +12402,13 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
                        !g_yield_proc_ref_fallback;
   const char *caller_lbn = caller_lowered ? g_yield_lowered_blk_fallback : NULL;
   if (g_current_scope_is_lowered || caller_lowered) {
-    int pb2 = proc_body_node(c, create);
     /* g_lowered_blk_name, not bs->blk_param: for an include-transplanted
        method comp_scope_of maps body nodes to the SOURCE scope, while the
        name in force is the emitting copy's -- the same one emit_yblk_ref
        will reference inside the proc body. */
     const char *lbn = caller_lowered ? caller_lbn : g_lowered_blk_name;
     const char *ybn = (lbn && lbn[0]) ? lbn : "__yblk__";
-    if (pb2 >= 0 && proc_body_has_yield(c, pb2) && !nameset_has(&caps, ybn)) {
+    if (body >= 0 && proc_body_has_yield(c, body) && !nameset_has(&caps, ybn)) {
       LocalVar *yblk_lv = scope_local(bs, ybn);
       if (yblk_lv && yblk_lv->is_cell) nameset_add(&caps, ybn);
     }

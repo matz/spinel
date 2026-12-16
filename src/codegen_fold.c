@@ -7352,9 +7352,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   if (inc)
     buf_printf(g_pre, "int _t%d = FALSE;\n", tres);
   /* (one? counts the hits; the others hold the answer, flipped by the
-     element that decides it) */
+     element that decides it. volatile: the count is read after the
+     StopIteration's longjmp, where a register copy of it is the one
+     setjmp saved, 0) */
   else if (quant)
-    buf_printf(g_pre, "int _t%d = %s;\n", tres, (q_all || q_none) ? "TRUE" : "0");
+    buf_printf(g_pre, "volatile int _t%d = %s;\n", tres, (q_all || q_none) ? "TRUE" : "0");
   else if (take)
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
   else

@@ -23715,7 +23715,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     }
     if (!held[i] && !state_read && !local_read && at[i] != OPA_AHEAD &&
         !subtree_has_side_effect(c, operand[i])) {
-      cand[i] = at[i] == OPA_HOLD || str_slot_hold;
+      /* (not a read the dispatch takes boxed, `@s` that may be a String or nil:
+         its arms read the box, never the handle's bytes) */
+      cand[i] = (at[i] == OPA_HOLD || str_slot_hold) && repr_of(c, operand[i]).kind != RK_BOXED;
       ncand += cand[i];
       continue;
     }

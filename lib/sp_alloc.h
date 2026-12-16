@@ -1248,6 +1248,8 @@ typedef struct {
   const char *ip;        /* numeric address, or the path for AF_UNIX */
   const char *afname;    /* "AF_INET" / "AF_INET6" / "AF_UNIX", for #inspect */
   sp_int afamily;       /* the AF_* value, which is what #afamily answers */
+  sp_int pfamily;       /* the PF_* value (#pfamily): the address's family, or
+                           the one Addrinfo.new was given, PF_UNSPEC for none */
   sp_int port;
   sp_int socktype;      /* SOCK_STREAM / SOCK_DGRAM */
   sp_int protocol;

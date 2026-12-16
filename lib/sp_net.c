@@ -799,6 +799,23 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
     return n;
 }
 
+/* The port a service name ("http", "smtp") or a String of digits stands
+   for, as getaddrinfo(3) reads a service: the port, or -1 with the error
+   kept for sp_net_take_resolution_error. */
+int sp_net_service_port(const char *service) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_flags = AI_PASSIVE;
+    if (sp_net_resolve(NULL, service, &hints, &res) != 0) return -1;
+    int port = -1;
+    char ip[INET6_ADDRSTRLEN + 64];
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next)
+        if (sp_net_sa_ip(ai->ai_addr, ip, (int)sizeof ip, &port) >= 0) break;
+    freeaddrinfo(res);
+    return port;
+}
+
 /* ---- socket options ---- */
 /* getsockopt/setsockopt over the integer-valued options, which is every option
    Ruby programs reach for in practice (SO_REUSEADDR, SO_KEEPALIVE,

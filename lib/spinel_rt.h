@@ -14435,6 +14435,12 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 /* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
+/* Addrinfo#ipv4_loopback? and the other address classes, by index (lib/sp_io.c) */
+sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which);
+/* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
+sp_int sp_sock_port_arg(sp_RbVal v);
+/* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
+sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
 const char *sp_sockopt_inspect(sp_SockOpt *o);

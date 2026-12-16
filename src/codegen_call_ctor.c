@@ -6098,8 +6098,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        IS an sp_File with a socket-kind mode label (#2922). */
     if (cn && sp_streq(cn, "TCPServer") && sp_feature_required("socket") && argc >= 1) {
       buf_puts(b, "sp_sock_tcp_server(");
-      if (argc >= 2) { emit_native_value_arg(c, "string?", argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
-      else { buf_puts(b, "NULL, "); emit_int_expr(c, argv[0], b); }
+      if (argc >= 2) { emit_native_value_arg(c, "string?", argv[0], b); buf_puts(b, ", "); emit_sock_port_arg(c, argv[1], b); }
+      else { buf_puts(b, "NULL, "); emit_sock_port_arg(c, argv[0], b); }
       buf_puts(b, ")");
       { *out = 1; return 1; }
     }
@@ -6107,7 +6107,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (emit_tcp_connect_timeout(c, argc, argv, b)) { *out = 1; return 1; }
       buf_puts(b, "sp_sock_tcp_client(");
       emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
-      emit_int_expr(c, argv[1], b);
+      emit_sock_port_arg(c, argv[1], b);
       buf_puts(b, ")");
       { *out = 1; return 1; }
     }

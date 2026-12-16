@@ -2530,6 +2530,9 @@ sp_int sp_sock_const(const char *n) {
 #ifdef SOCK_SEQPACKET
     { "SOCK_SEQPACKET", SOCK_SEQPACKET },
 #endif
+#ifdef SOCK_RDM
+    { "SOCK_RDM", SOCK_RDM },
+#endif
 #ifdef AF_UNSPEC
     { "AF_UNSPEC", AF_UNSPEC }, { "PF_UNSPEC", PF_UNSPEC },
 #endif
@@ -2912,6 +2915,147 @@ sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {S
   sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
   return a;
 }
+
+/* Addrinfo#ipv4_loopback?, #ipv6_v4mapped? and the rest: the class of the
+   address, false for an address of the other family (or none), as CRuby's
+   ext/socket answers them with the IN6_IS_ADDR_ macros, tested here on the
+   bytes (the Windows and wasm32-wasi headers have no such macros) */
+sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which) {
+  if (!a || !a->ip) return 0;
+  unsigned char b[16];
+  int v4 = a->afamily == AF_INET && inet_pton(AF_INET, a->ip, b) == 1;
+  int v6 = a->afamily == AF_INET6 && inet_pton(AF_INET6, a->ip, b) == 1;
+  /* the leading zero bytes of an IPv6 address, for the forms that embed
+     an IPv4 one or are all zero */
+  int z = 0;
+  if (v6) while (z < 16 && b[z] == 0) z++;
+  int mc = v6 && b[0] == 0xff, scope = b[1] & 0x0f;
+  switch (which) {
+  case 0: return v4 && b[0] == 127;
+  case 1: return v4 && b[0] >= 224 && b[0] <= 239;
+  case 2: return v4 && (b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168));
+  case 3: return v6 && z == 15 && b[15] == 1;
+  case 4: return mc;
+  case 5: return v6 && b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
+  case 6: return v6 && b[0] == 0xfe && (b[1] & 0xc0) == 0xc0;
+  case 7: return v6 && (b[0] & 0xfe) == 0xfc;
+  case 8: return v6 && z == 16;
+  /* ::a.b.c.d, but not :: or ::1 */
+  case 9: return v6 && z >= 12 && !(z == 16 || (z == 15 && b[15] == 1));
+  case 10: return v6 && z >= 10 && b[10] == 0xff && b[11] == 0xff;
+  case 11: return mc && scope == 0x1;
+  case 12: return mc && scope == 0x2;
+  case 13: return mc && scope == 0x5;
+  case 14: return mc && scope == 0x8;
+  case 15: return mc && scope == 0xe;
+  default: return 0;
+  }
+}
+
+/* A port argument: an Integer, a String of digits, or a service name the
+   system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
+   it does not know raises Socket::ResolutionError. */
+sp_int sp_sock_port_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (v.tag == SP_TAG_NIL) return 0;
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into Integer");
+  const char *s = sp_rbval_string_bytes(v);
+  int port = sp_net_service_port(s);
+  if (port < 0) {
+    sp_sock_raise_if_unresolved("getaddrinfo");
+    sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: unknown service %s", s));
+  }
+  return port;
+}
+
+/* Addrinfo.new(sockaddr, family = nil, socktype = nil, protocol = nil), as
+   CRuby's addrinfo_initialize: `sockaddr` is a packed sockaddr (what
+   Socket.sockaddr_in / sockaddr_un and #to_sockaddr give) or the array
+   IPSocket#addr gives, ["AF_INET", port, host, address] or ["AF_UNIX",
+   path]. A packed one keeps PF_UNSPEC for no family; an array names its
+   own. The array's address goes through getaddrinfo(3), numeric, with the
+   family and socket type, as CRuby's does: an address of another family or
+   a socket type the system has no use for raises SocketError. */
+static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt) {
+  if (v.tag == SP_TAG_NIL) return dflt;
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  sp_raise_cls("TypeError", "no implicit conversion into Integer");
+  return 0;
+}
+sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_int sp_poly_length_m(sp_RbVal v);
+  extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
+  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
+  SP_GC_ROOT_RBVAL(sa);
+  sp_int pf = family.tag == SP_TAG_NIL ? -1 : sp_sock_addrinfo_hint(family, 1);
+  sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
+  sp_int pr = sp_addrinfo_arg_int(proto, 0);
+  sp_Addrinfo *a = NULL;
+  if (sp_rbval_is_string(sa)) {
+    const struct sp_String_s *str = sa.v.p;
+    char buf[INET6_ADDRSTRLEN + 512];
+    int port = sp_net_unpack_sockaddr_in(str->data, (int)str->len, buf, (int)sizeof buf);
+    if (port >= 0) {
+      const char *ip = sp_str_from_bytes(buf, strlen(buf));
+      SP_GC_ROOT_STR(ip);
+      a = sp_addrinfo_new(ip, port, st, 0);
+    } else {
+      int n = sp_net_unpack_sockaddr_un(str->data, (int)str->len, buf, (int)sizeof buf);
+      if (n == -2) sp_raise_cls("ArgumentError", "too long AF_UNIX path");
+      if (n < 0) sp_raise_cls("ArgumentError", "unknown address family in sockaddr");
+      const char *path = sp_str_from_bytes(buf, (size_t)n);
+      SP_GC_ROOT_STR(path);
+      a = sp_addrinfo_new(path, 0, st, 1);
+    }
+    a->pfamily = pf < 0 ? AF_UNSPEC : pf;
+  } else {
+    sp_int len = sp_poly_length_m(sa);
+    sp_RbVal af = len > 0 ? sp_poly_index_poly(sa, sp_box_int(0)) : sp_box_nil();
+    if (!sp_rbval_is_string(af) && af.tag != SP_TAG_SYM && af.tag != SP_TAG_INT)
+      sp_raise_cls("TypeError", "expected array of a sockaddr");
+    sp_int afam = sp_sock_addrinfo_hint(af, 1);
+    if (afam == AF_UNIX) {
+      sp_RbVal p = len > 1 ? sp_poly_index_poly(sa, sp_box_int(1)) : sp_box_nil();
+      if (!sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
+      const struct sp_String_s *ps = p.v.p;
+      const char *path = sp_str_from_bytes(ps->data, (size_t)ps->len);
+      SP_GC_ROOT_STR(path);
+      a = sp_addrinfo_new(path, 0, st, 1);
+    } else {
+      if (len != 4) sp_raise_cls("ArgumentError", sp_sprintf("invalid address representation: %lld elements", (long long)len));
+      sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+      sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(2));
+      sp_RbVal iv = sp_poly_index_poly(sa, sp_box_int(3));
+      if (!sp_rbval_is_string(iv)) sp_raise_cls("TypeError", "no implicit conversion into String");
+      sp_int port = sp_addrinfo_arg_int(pv, 0);
+      const char *ipraw = sp_rbval_string_bytes(iv);
+      /* a numeric address, of the family the array names */
+      unsigned char abuf[sizeof(struct in6_addr)];
+      if (inet_pton(AF_INET, ipraw, abuf) != 1 && inet_pton(AF_INET6, ipraw, abuf) != 1)
+        sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
+      sp_net_addr_row row;
+      int n = sp_net_getaddrinfo_all(ipraw, (int)port, (int)afam, (int)st, &row, 1);
+      if (n <= 0) {
+        sp_sock_raise_if_unresolved("getaddrinfo");
+        sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", ipraw));
+      }
+      const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+      SP_GC_ROOT_STR(ip);
+      a = sp_addrinfo_new(ip, port, st, 0);
+      SP_GC_ROOT(a);
+      /* the host name beside the address shows in #inspect, as CRuby's */
+      if (sp_rbval_is_string(hv) && strcmp(sp_rbval_string_bytes(hv), ipraw) != 0) {
+        const char *h = sp_sprintf("%s", sp_rbval_string_bytes(hv));
+        sp_gc_wb((void *)a); a->canon = sp_str_retained(h);
+      }
+    }
+    a->pfamily = pf < 0 ? afam : pf;
+  }
+  a->protocol = pr;
+  return a;
+}
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
    of 0 (nil) leaves it unrestricted, as in CRuby. */
 sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);
@@ -3050,6 +3194,9 @@ const char *sp_sock_unix_path_of(sp_File *f) {SP_GC_ROOT(f);
 }
 
 /* #local_address / #remote_address -> Addrinfo for this end / the peer. */
+/* `peer` 0 is #local_address, 1 #remote_address, 2 #connect_address: the
+   local one with a wildcard address made the loopback of its family, as a
+   peer would connect to it, and SocketError for an unbound socket. */
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern int sp_net_sock_ip(int fd, int peer, char *ipbuf, int cap);
@@ -3057,8 +3204,11 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
                  sp_sprintf("undefined method '%s' for an instance of %s",
-                            peer ? "remote_address" : "local_address", sp_io_kind_name(f)));
+                            peer == 2 ? "connect_address" : peer ? "remote_address" : "local_address",
+                            sp_io_kind_name(f)));
   const char *k = sp_io_kind_name(f);
+  int conn = peer == 2;
+  if (conn) peer = 0;
   int is_unix = (strcmp(k, "UNIXSocket") == 0 || strcmp(k, "UNIXServer") == 0);
   /* The address goes to sp_addrinfo_new as a String: it roots its argument
      across its allocation, and a root on this stack buffer had the
@@ -3069,11 +3219,17 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   if (is_unix) {
     sp_net_unix_path(fd, (int)peer, buf, (int)sizeof buf);
     sp_io_fd_unuse(f);
+    if (conn && !buf[0]) sp_raise_cls("SocketError", "unbound Unix socket");
     return sp_addrinfo_new(sp_str_dup_external(buf), 0, SOCK_STREAM, 1);
   }
   int port = sp_net_sock_ip(fd, (int)peer, buf, (int)sizeof buf);
   sp_io_fd_unuse(f);
   if (port < 0) { buf[0] = '\0'; port = 0; }
+  if (conn) {
+    if (port == 0) sp_raise_cls("SocketError", "unbound IPv4 socket");
+    if (strcmp(buf, "0.0.0.0") == 0) strcpy(buf, "127.0.0.1");
+    else if (strcmp(buf, "::") == 0) strcpy(buf, "::1");
+  }
   int stype = (strcmp(k, "UDPSocket") == 0) ? SOCK_DGRAM : SOCK_STREAM;
   return sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, stype, 0);
 }

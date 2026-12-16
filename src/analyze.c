@@ -15364,10 +15364,10 @@ static int desugar_enum_method_recv(Compiler *c) {
         }
         /* the block forms of these answer the RECEIVING Enumerator, but the
            redirect makes the call read the materialized array, whose own
-           each_cons/each_slice/each_entry answers that array (#3591) */
+           each_cons/each_slice/each_entry/reverse_each answers that array (#3591) */
         if (blk >= 0 &&
             (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") ||
-             sp_streq(nm, "each_entry")))
+             sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each")))
           nt_node_set_int(nt, id, "enum_self_result", recv);
         int wrap = an_interpose_recv_call(c, id, "to_a", -1);
         if (wrap < 0) continue;

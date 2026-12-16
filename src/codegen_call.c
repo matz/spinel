@@ -5854,7 +5854,8 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
         emit_syserr_call(c, argv[0], "sp_syserr_msg_a", lead, argc >= 2 ? 1 : 0, argv + 1, b);
       }
     }
-    else if (argc >= 2) emit_expr(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
+    /* (a message of another type, or a boxed one, is the String its to_s gives, as the class value's below) */
+    else if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_puts(b, ", NULL");
   }
   else if (argc >= 1 && a0t == TY_CLASS) {

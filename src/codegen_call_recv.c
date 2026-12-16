@@ -3317,6 +3317,16 @@ else {
     buf_printf(b, "({ sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d); sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d);",
                k, ta, ra.p ? ra.p : "NULL", ta, kb, tb, rb2.p ? rb2.p : "NULL", tb);
     free(ra.p); free(rb2.p);
+    /* Both operands have run. Snapshot the iteration inputs, keeping the
+       receiver itself for the return. A yield can mutate either array. */
+    int original = ta;
+    ta = ++g_tmp;
+    buf_printf(b, " sp_%sArray *_t%d = sp_%sArray_dup(_t%d); SP_GC_ROOT(_t%d);",
+               k, ta, k, original, ta);
+    int operand = tb;
+    tb = ++g_tmp;
+    buf_printf(b, " sp_%sArray *_t%d = sp_%sArray_dup(_t%d); SP_GC_ROOT(_t%d);",
+               kb, tb, kb, operand, tb);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {", ti, ti, k, ta, ti);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {", tj, tj, kb, tb, tj);
     char e1[96], e2[96];
@@ -3342,7 +3352,7 @@ else {
       }
       buf_puts(b, " {");
       emit_iter_step_body(c, blk, b, 0);
-      buf_printf(b, " } } } _t%d; })", ta);
+      buf_printf(b, " } } } _t%d; })", original);
       if (pv >= 0) view_pop(c, pv);
       { *out = 1; return 1; }
     }
@@ -3357,7 +3367,7 @@ else {
     else if (fp0) buf_printf(b, " lv_%s = %s;", rename_local(fp0), tsrc);
     buf_puts(b, " {");
     emit_iter_step_body(c, blk, b, 0);
-    buf_printf(b, " } } } _t%d; })", ta);
+    buf_printf(b, " } } } _t%d; })", original);
     if (pv >= 0) view_pop(c, pv);
     { *out = 1; return 1; }
   }
@@ -3989,118 +3999,7 @@ static void emit_array_aseq_index(Compiler *c, int recv, int arg, TyKind rt, Buf
 static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind res, int *out) {
   if (!(recv >= 0 && ty_is_array(rt))) return 0;
   if (emit_scalar_array_conversion(c, id, recv, rt, name, argc, b)) { *out = 1; return 1; }
-  /* `product(*xs)` spreads xs across the ARGUMENT LIST, one operand array
-     per element. The arms below read a splat as a single operand instead,
-     so `[1,2].product(*[])` answered [] where CRuby answers [[1],[2]], and
-     `product(*[[3]])` nested the operand. Spreading a runtime-length list
-     needs a variadic helper these arms do not have; refuse rather than
-     answer wrongly (#4298). A splat of a literal empty array is the one
-     case with an answer here: no operands at all. */
-  if (sp_streq(name, "product") && argc >= 1) {
-    int spl = -1;
-    for (int ai = 0; ai < argc; ai++)
-      if (nt_kind(nt, argv[ai]) == NK_SplatNode) { spl = ai; break; }
-    if (spl >= 0) {
-      int se = nt_ref(nt, argv[spl], "expression");
-      int sen = 0;
-      int empty_lit = se >= 0 && nt_kind(nt, se) == NK_ArrayNode &&
-                      (nt_arr(nt, se, "elements", &sen), sen == 0);
-      /* ...and a local whose every write is an empty literal is the same
-         empty list, which is the shape the report is about. */
-      if (!empty_lit && se >= 0 && nt_kind(nt, se) == NK_LocalVariableReadNode) {
-        const char *sn = nt_str(nt, se, "name");
-        Scope *ssc = sn ? comp_scope_of(c, se) : NULL;
-        if (sn && ssc && local_all_writes_empty_array(c, ssc, sn)) empty_lit = 1;
-      }
-      if (!(argc == 1 && empty_lit)) {
-        unsupported_feature(c, id, "Array#product with a splatted argument list");
-        { *out = 1; return 1; }
-      }
-      /* an empty splat is no operands at all: `[1,2].product` -- each
-         element wrapped in a one-element array */
-      {
-        int tp = ++g_tmp, ti2 = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tp, tp);
-        buf_printf(b, " sp_RbVal _t%d = ", ti2); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ti2);
-        int tk = ++g_tmp;
-        buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d); _t%d++) {"
-                      " sp_PolyArray *_t%d_e = sp_PolyArray_new();"
-                      " sp_PolyArray_push(_t%d_e, sp_poly_arr_get(_t%d, _t%d));"
-                      " sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d_e)); }",
-                   tk, tk, ti2, tk, tk, tk, ti2, tk, tp, tk);
-        buf_printf(b, " _t%d; })", tp);
-        { *out = 1; return 1; }
-      }
-    }
-  }
   if (emit_array_operand_misfit(c, id, name, recv, argc, argv, b)) { *out = 1; return 1; }
-  /* product(b, c, ...) with two or more array arguments: the n-way Cartesian
-     product. The single-argument form is specialized below (per element-type
-     boxing); for 2+ arguments box the receiver and every argument into rooted
-     locals -- the GC is precise, so they must stay reachable across the
-     helper's allocations -- and hand them to sp_poly_product as one vector. */
-  /* product(b, c, ...) WITH a block: CRuby runs the block for each tuple and
-     answers the receiver. Emitting the product alone answered the tuple array
-     instead, so `arr.product(x, y) { }.equal?(arr)` was false (and the
-     inference, which already said self, disagreed with the emission). */
-  if (sp_streq(name, "product") && (argc >= 2 || (argc == 1 && rt == TY_POLY_ARRAY)) &&
-      nt_ref(nt, id, "block") >= 0) {
-    int blk = nt_ref(nt, id, "block");
-    int bbody = nt_ref(nt, blk, "body");
-    int bn = 0; if (bbody >= 0) nt_arr(nt, bbody, "body", &bn);
-    const char *fp0 = block_param_name(c, blk, 0);
-    int nn = argc + 1;
-    int *ids = (int *)malloc(sizeof(int) * nn);
-    if (!ids) { perror("malloc"); exit(1); }
-    int trecv = ++g_tmp, tprod = ++g_tmp, ti = ++g_tmp;
-    buf_puts(b, "({ ");
-    trecv = hold_operand(c, recv, TY_POLY, 1, trecv, 1, " ", b);
-    ids[0] = trecv;
-    for (int i = 0; i < argc; i++) {
-      ids[i + 1] = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = ", ids[i + 1]); emit_boxed(c, argv[i], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ids[i + 1]);
-    }
-    buf_printf(b, "sp_RbVal _tp%d[%d] = { _t%d", tprod, nn, ids[0]);
-    for (int i = 1; i < nn; i++) buf_printf(b, ", _t%d", ids[i]);
-    buf_printf(b, " }; sp_PolyArray *_t%d = sp_poly_product(_tp%d, %d); SP_GC_ROOT(_t%d);",
-               tprod, tprod, nn, tprod);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {",
-               ti, ti, tprod, ti);
-    char tsrc[64]; snprintf(tsrc, sizeof tsrc, "sp_PolyArray_get(_t%d, _t%d)", tprod, ti);
-    if (emit_tuple_block_params(c, id, blk, tsrc, b)) { }
-    else if (fp0) buf_printf(b, " lv_%s = %s;", rename_local(fp0), tsrc);
-    buf_puts(b, " {");
-    emit_iter_step_body(c, blk, b, 0);
-    buf_puts(b, " } } ");
-    /* the receiver, in the C type this call is inferred to have */
-    Repr presr = repr_of(c, id);
-    TyKind pres = presr.as_ty;
-    if (presr.kind == RK_BOXED || pres == TY_UNKNOWN) buf_printf(b, "_t%d; })", trecv);
-    else { emit_unbox_text(c, pres, ({ static char rb9[32]; snprintf(rb9, sizeof rb9, "_t%d", trecv); rb9; }), b); buf_puts(b, "; })"); }
-    free(ids);
-    { *out = 1; return 1; }
-  }
-  if (sp_streq(name, "product") && argc >= 2) {
-    int nn = argc + 1;
-    int *ids = (int *)malloc(sizeof(int) * nn);
-    if (!ids) { perror("malloc"); exit(1); }
-    buf_puts(b, "({ ");
-    ids[0] = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = ", ids[0]); emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ids[0]);
-    for (int i = 0; i < argc; i++) {
-      ids[i + 1] = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = ", ids[i + 1]); emit_boxed(c, argv[i], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ids[i + 1]);
-    }
-    buf_printf(b, "sp_RbVal _tp[%d] = { _t%d", nn, ids[0]);
-    for (int i = 1; i < nn; i++) buf_printf(b, ", _t%d", ids[i]);
-    buf_printf(b, " }; sp_poly_product(_tp, %d); })", nn);
-    free(ids);
-    { *out = 1; return 1; }
-  }
   /* values_at(i, j, ...) -> fresh same-kind array of the picked elements
      (works for typed and poly arrays alike, and range args) */
   if (sp_streq(name, "values_at") && argc >= 1) {

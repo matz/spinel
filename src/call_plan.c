@@ -1685,7 +1685,6 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
         return 0;
     }
   }
-  if (is_gated_exception_accessor(name) && cplan_exc_reopened(c, name, -1)) return 0;
   return 1;
 }
 

@@ -1,0 +1,15 @@
+[:sysname, :nodename, :release, :version, :machine]
+true
+true
+true
+true
+true
+true
+true
+Errno::EINVAL
+true
+:refused
+"integer 4294967296 too big to convert to 'int'"
+true
+true
+true

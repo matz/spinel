@@ -1,0 +1,18 @@
+Etc::Passwd
+nil
+true
+Etc::Passwd
+nil
+nil
+true
+true
+Etc::Group
+true
+Etc::Group
+nil
+"parallel passwd iteration"
+"parallel group iteration"
+nil
+:walk_again
+true
+true

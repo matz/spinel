@@ -8746,6 +8746,31 @@ static TyKind lv_prior(const LocalVar *lv, int stashed) {
    its slot, which the slot is then joined with; TY_UNKNOWN is no evidence.
    An empty collection literal, an operator write and a copy of a hash read
    a slot's prior type (lv_prior, `stashed` as there). */
+/* 1 or 2 (an_empty_container_kind) when node v reads a local of its own scope every write of which is an empty
+   container of that one kind, or such a local's read in turn (`h0 = Hash.new(0); h1 = h0`), else 0. */
+static int local_read_empty_container_kind(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || depth > 4 || nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, v, "name");
+  Scope *sc = vn ? comp_scope_of(c, v) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param || lv->is_cell) return 0;
+  int sid = (int)(sc - c->scopes);
+  if (lv->owner != sid || sc->has_env_child) return 0;
+  int kind = 0;
+  for (int wi = comp_lvw_first_sc(c, sid, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+    const char *wn = nt_str(nt, wi, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, wi) != sc) continue;
+    if (nt_kind(nt, wi) != NK_LocalVariableWriteNode) return 0;
+    int val = nt_ref(nt, wi, "value");
+    int k = an_empty_container_kind(c, val);
+    if (!k) k = local_read_empty_container_kind(c, val, depth + 1);
+    if (!k || (kind && k != kind)) return 0;
+    kind = k;
+  }
+  return kind;
+}
+
 static TyKind local_write_ty(Compiler *c, int id, int stashed) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -8796,6 +8821,14 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
         TyKind gr = lv2 ? lv_prior(lv2, stashed) : TY_UNKNOWN;
         if (gr == TY_POLY || an_empty_container_disagrees(an_empty_container_kind(c, val_id), gr))
           newt = TY_POLY;
+      }
+      /* (and so does a copy of a local only an empty container is written to, `h1 = h0` with `h0 = Hash.new(0)`,
+         into a local that holds another kind: the slot of the other kind was given the hash) */
+      else {
+        int ek = local_read_empty_container_kind(c, val_id, 0);
+        LocalVar *lv2 = ek ? scope_local(comp_scope_of(c, id), nm) : NULL;
+        TyKind gr = lv2 ? lv_prior(lv2, stashed) : TY_UNKNOWN;
+        if (ek && (gr == TY_POLY || an_empty_container_disagrees(ek, gr))) newt = TY_POLY;
       }
       /* `d = h.dup/clone`: inherit receiver's hash type from prior iteration */
       if (newt == TY_UNKNOWN) {

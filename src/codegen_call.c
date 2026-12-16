@@ -1696,15 +1696,31 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
                                         const char *pick_name, Buf *b);
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b);
+static void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 /* The nearest defining class for this handle, or the runtime's miss. */
 static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *io, Buf *b) {
-  int n = io->n, nb = io->nbuiltin_cls;
   buf_printf(b, "sp_io_pick_class(%s, (const char *const[]){", handle);
-  for (int i = 0; i < n; i++) buf_printf(b, "\"%s\", ", c->classes[io->arm[i].cls].name);
-  for (int i = 0; i < nb; i++) buf_printf(b, "\"%s\", ", io->builtin_cls[i]);
+  for (int i = 0; i < io->npick; i++) buf_printf(b, "\"%s\", ", io->arm[i].pick.name);
   buf_puts(b, "NULL}, (const int[]){");
-  for (int i = 0; i < n; i++) buf_printf(b, "%s%d", i ? ", " : "", io->arm[i].cls);
-  for (int i = 0; i < nb; i++) buf_printf(b, "%s0x7fffffff", (n + i) ? ", " : "");
+  for (int i = 0; i < io->npick; i++) {
+    const CplanIOPick *p = &io->arm[i].pick;
+    if (i) buf_puts(b, ", ");
+    for (int j = 0; j < p->nundef; j++) {
+      emit_cell_match(c, p->version, p->undef[j], b);
+      buf_puts(b, " ? SP_IO_PICK_UNDEF : ");
+    }
+    if (i < io->n) {
+      if (!p->version[0]) { buf_printf(b, "%d", io->arm[i].cls); continue; }
+      buf_puts(b, "!(");
+      emit_cell_match(c, p->version, 0, b);
+      buf_printf(b, ") ? %d : ", io->arm[i].cls);
+    }
+    if (p->removed[0]) {
+      emit_cell_match(c, p->removed, 1, b);
+      buf_puts(b, " ? SP_IO_PICK_INHERIT : ");
+    }
+    buf_puts(b, p->builtin ? "SP_IO_PICK_MISS" : "SP_IO_PICK_INHERIT");
+  }
   buf_puts(b, "})");
 }
 /* ... for the boxed handle in _t<tv> */
@@ -1713,31 +1729,18 @@ void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b) {
   snprintf(h, sizeof h, "(sp_File *)_t%d.v.p", tv);
   emit_io_pick_of(c, h, io, b);
 }
-void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b) {
-  buf_puts(b, "(0");
+/* A selected arm decides presence and visibility. Only a miss can ask
+   the builtin table, since an undef also hides the builtin. */
+void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b) {
+  if (!io->n) { buf_puts(b, fallback); return; }
+  int pt = ++g_tmp;
+  buf_printf(b, "({ int _p%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO ? ", pt, tv, tv);
+  emit_io_pick(c, tv, io, b);
+  buf_printf(b, " : SP_IO_PICK_MISS; _p%d == SP_IO_PICK_MISS ? (%s) : _p%d != SP_IO_PICK_UNDEF && (%s",
+             pt, fallback, pt, all);
   for (int i = 0; i < io->n; i++)
-    if (io->arm[i].vis == SP_VIS_PUBLIC) buf_printf(b, " || %s == %d", pick, io->arm[i].cls);
-  buf_puts(b, ")");
-}
-void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b) {
-  /* the nearest reopening by kind, then its visibility: a public IO#foo
-     does not answer for a socket whose nearer IPSocket#foo is private */
-  Buf ib; memset(&ib, 0, sizeof ib);
-  CplanIOArms io = cplan_io_arms(c, id, qm, include_all ? IO_TARGETS : IO_RESPONDS);
-  if (io.n) {
-    emit_io_pick(c, tv, &io, &ib);
-    int pt = ++g_tmp;
-    buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && "
-                  "({ int _p%d = %s; _p%d != 0x7fffffff", tv, tv, pt, ib.p, pt);
-    if (!include_all) {
-      char pn[24]; snprintf(pn, sizeof pn, "_p%d", pt);
-      buf_puts(b, " && ");
-      emit_io_pick_public(&io, pn, b);
-    }
-    buf_puts(b, "; }))");
-  }
-  free(io.arm);
-  free(ib.p);
+    if (io->arm[i].vis == SP_VIS_PUBLIC) buf_printf(b, " || _p%d == %d", pt, io->arm[i].cls);
+  buf_puts(b, "); })");
 }
 /* The message of a visibility refusal on an IO handle: CRuby names the
    handle's own class (File, TCPSocket), not the reopening's. */
@@ -1854,6 +1857,9 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   buf_printf(b, "; int _k%d = ", tv);
   emit_io_pick_of(c, h, &io, b);
   buf_puts(b, "; ");
+  if (io.has_undef)
+    buf_printf(b, "if (_k%d == SP_IO_PICK_UNDEF) sp_raise_nomethod(sp_nomethod_msg(\"%s\", "
+                  "sp_box_nullable_obj((void *)_r%d, SP_BUILTIN_IO))); ", tv, name, tv);
   for (int i = 0; i < io.n; i++) {
     int kmi = io.arm[i].fn;
     if (g_plan_check) ucall_observe(c, id, kmi, io.arm[i].cls, 1);   /* one handle kind's arm */
@@ -1903,7 +1909,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     }
     else {
       /* no kind matched: the raise does not return, the call types the arm */
-      buf_printf(b, "_k%d == 0x7fffffff ? (sp_raise_nomethod(sp_nomethod_msg(\"%s\", "
+      buf_printf(b, "_k%d == SP_IO_PICK_MISS ? (sp_raise_nomethod(sp_nomethod_msg(\"%s\", "
                     "sp_box_nullable_obj((void *)_r%d, SP_BUILTIN_IO))), %s) : %s",
                  tv, name, tv, vb.p, vb.p);
     }
@@ -17952,37 +17958,41 @@ static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b) {
   return n > 0;
 }
 int emit_vis_cell_write(Compiler *c, int id, Buf *b) { return emit_vis_cell_writes(c, id, -1, b); }
+void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr) {
+  const char *cn = step->cls >= 0 && class_ruby_name(c, step->cls)
+    ? class_ruby_name(c, step->cls)
+    : (step->cls >= 0 ? c->classes[step->cls].name : "");
+  if (!expr) emit_indent(b, indent);
+  buf_puts(b, "if (!(");
+  emit_cells_answer(c, &step->present, b);
+  buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
+  if (step->is_remove) {
+    buf_puts(b, "method '");
+    emit_c_escaped(b, step->name);
+    buf_puts(b, step->sg ? "' not defined in #<Class:" : "' not defined in ");
+    emit_c_escaped(b, cn);
+    buf_puts(b, step->sg ? ">\");" : "\");");
+  } else {
+    buf_puts(b, "undefined method '");
+    emit_c_escaped(b, step->name);
+    buf_puts(b, step->sg ? "' for class '#<Class:" : "' for class '");
+    emit_c_escaped(b, cn);
+    buf_puts(b, step->sg ? ">'\");" : "'\");");
+  }
+  buf_puts(b, expr ? " " : "\n");
+  for (int i = 0; i < 2; i++) {
+    const LocalVar *g = i ? step->retire_builtin : step->write_gvar;
+    if (!g) continue;
+    if (!expr) emit_indent(b, indent);
+    buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "gv_%s = sp_box_int(%dLL);" : "gv_%s = %dLL;",
+               g->name, i ? 1 : step->write_val);
+    buf_puts(b, expr ? " " : "\n");
+  }
+}
 static void emit_body_remove_steps_for(Compiler *c, int id, int cls, Buf *b, int indent, int expr) {
   CplanBodyRemove step;
-  for (int k = 0; cplan_body_remove_step(c, id, cls, k, &step); k++) {
-    const char *cn = step.cls >= 0 && class_ruby_name(c, step.cls)
-      ? class_ruby_name(c, step.cls)
-      : (step.cls >= 0 ? c->classes[step.cls].name : "");
-    if (!expr) emit_indent(b, indent);
-    buf_puts(b, "if (!(");
-    emit_cells_answer(c, &step.present, b);
-    buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
-    if (step.is_remove) {
-      buf_puts(b, "method '");
-      emit_c_escaped(b, step.name);
-      buf_puts(b, step.sg ? "' not defined in #<Class:" : "' not defined in ");
-      emit_c_escaped(b, cn);
-      buf_puts(b, step.sg ? ">\");" : "\");");
-    } else {
-      buf_puts(b, "undefined method '");
-      emit_c_escaped(b, step.name);
-      buf_puts(b, step.sg ? "' for class '#<Class:" : "' for class '");
-      emit_c_escaped(b, cn);
-      buf_puts(b, step.sg ? ">'\");" : "'\");");
-    }
-    buf_puts(b, expr ? " " : "\n");
-    if (step.write_gvar) {
-      if (!expr) emit_indent(b, indent);
-      buf_printf(b, repr_slot_kind(c, step.write_gvar) == RK_BOXED ? "gv_%s = sp_box_int(%dLL);" : "gv_%s = %dLL;",
-                 step.write_gvar->name, step.write_val);
-      buf_puts(b, expr ? " " : "\n");
-    }
-  }
+  for (int k = 0; cplan_body_remove_step(c, id, cls, k, &step); k++)
+    emit_remove_step(c, &step, b, indent, expr);
 }
 /* See codegen_call_arms.h. */
 int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {

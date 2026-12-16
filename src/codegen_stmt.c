@@ -17467,11 +17467,8 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
   return !defined;
 }
 
-/* `remove_method :m` in class ci's body where the record proves ci has no
-   method m of its own at that point: CRuby's NameError, "method 'm' not
-   defined in K", raised where the statement runs (each Symbol or String
-   argument; one the record cannot place raises nothing) */
-static void emit_remove_missing_raise(Compiler *c, int ci, int call, Buf *b, int indent) {
+/* Run class-body removal checks and edits in argument order. */
+static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int argc; const int *argv = nt_call_args(nt, call, &argc);
   for (int a = 0; a < argc; a++) {
@@ -17479,19 +17476,8 @@ static void emit_remove_missing_raise(Compiler *c, int ci, int call, Buf *b, int
     if (!nt_is_str_or_sym_kind(ak)) continue;
     const char *m = nt_str(nt, argv[a], ak == NK_SymbolNode ? "value" : "unescaped");
     if (!m) continue;
-    int framed = elab_plan_enter(c, call), o = ELAB_UNKNOWN;
-    LoadPoint p = elab_point_of(c, call);
-    if (p.region >= 0 && !elab_in_unplaced_block(c, call)) o = elab_own_method_at(c, ci, m, p);
-    if (framed) elab_plan_leave(c);
-    if (o != ELAB_NO) continue;
-    const char *cn = class_ruby_name(c, ci);
-    char msg[512];
-    snprintf(msg, sizeof msg, "method '%s' not defined in %s", m, cn ? cn : c->classes[ci].name);
-    emit_indent(b, indent);
-    buf_puts(b, "sp_raise_cls(\"NameError\", ");
-    emit_str_literal(b, msg);
-    buf_puts(b, ");\n");
-    return;
+    CplanBodyRemove step;
+    if (cplan_class_remove_step(c, call, ci, m, &step)) emit_remove_step(c, &step, b, indent, 0);
   }
 }
 /* Is call id a remove_method or undef_method the record holds as a version of a body (elab_body_call_version): a
@@ -17573,15 +17559,16 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         emit_stmt_or_defer(c, stmts[k], b, indent);
         continue;
       }
-      /* a remove_method of a name the class has no method of its own of
-         where it runs raises CRuby's NameError there */
-      if (cn && is_remove_method_name(cn) && ci >= 0) emit_remove_missing_raise(c, ci, stmts[k], b, indent);
       /* a remove_method or undef_method the record holds as a version of the body it runs in (a class body in a
          lambda, a block or an exit handler) writes its version's cells where it runs */
       if (body_edit_version(c, stmts[k])) {
         emit_stmt_or_defer(c, stmts[k], b, indent);
         continue;
       }
+      /* a remove_method of a name the class has no method of its own of
+         where it runs raises CRuby's NameError there */
+      if (cn && is_remove_method_name(cn) && ci >= 0)
+        emit_class_removes(c, ci, stmts[k], b, indent);
       /* a String class_eval or module_eval left in the body (one
          desugar_string_class_eval could not expand) defines its methods only
          by running: it is emitted as a statement, refused there (deferred at

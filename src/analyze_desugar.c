@@ -15901,6 +15901,7 @@ static int interp_part_of_core(TyKind t, int cn) {
 /* true and false: either class's own to_s makes the part a call, which
    picks the side by value (cplan_bool_sides). An Array, a Hash, a Range,
    MatchData and nil convert by their class's to_s too (`class Array; def to_s`). */
+/* (refuse_reopened_to_s_writers reads TrueClass and FalseClass at 3 and 4) */
 static const int interp_names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
                                     CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS, CORE_MATCHDATA,
                                     CORE_REGEXP, CORE_RATIONAL, CORE_COMPLEX };
@@ -16026,8 +16027,8 @@ int desugar_interp_reopened_to_s(Compiler *c) {
 }
 /* An argument of puts, or the receiver of a join, that is an Array whose
    elements puts writes or join converts, where an element is of a builtin
-   class whose to_s the program reopens. Refused: the conversion would not
-   call the reopening's to_s. */
+   class whose to_s the program reopens and the boxed display hook does not
+   hold. Refused: the conversion would not call the reopening's to_s. */
 void refuse_reopened_to_s_writers(Compiler *c) {
   int own[NOWN];
   if (!interp_reopened_to_s_owners(c, own)) return;
@@ -16048,6 +16049,14 @@ void refuse_reopened_to_s_writers(Compiler *c) {
       for (int d = 0; d < 8 && (ty_is_array(e) || ty_is_obj_array(e)); d++) e = ty_array_elem(e);
       if (e == t || !interp_owned_type(own, e, 0)) continue;
       const char *cn = builtin_class_of_type(e);
+      /* (not where the boxed display hook has the class's to_s: puts and
+         join write such an Array boxed, which converts each element through
+         it. A Regexp, Rational or Complex reopening is Object's guarded
+         method, which the hook does not hold) */
+      if (e == TY_BOOL ? ((!own[3] || builtin_display_has_to_s(c, "TrueClass")) &&
+                          (!own[4] || builtin_display_has_to_s(c, "FalseClass")))
+                       : builtin_display_has_to_s(c, cn))
+        continue;
       char msg[512];
       snprintf(msg, sizeof msg, "%s of an Array of %s values, where the program reopens %s#to_s, is not supported: "
                "it would not call the reopening's to_s; call to_s explicitly here (see docs/limitations.md)",

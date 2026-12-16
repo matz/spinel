@@ -134,6 +134,13 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   else if (t == TY_SYMBOL) {
     buf_puts(b, "puts(sp_sym_to_s("); emit_expr(c, arg, b); buf_puts(b, "));\n");
   }
+  else if ((t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY) && builtin_display_any(c)) {
+    /* where the program reopens a builtin's #to_s: boxed, which writes each
+       element through it (sp_poly_puts), rooted for the call */
+    int tb = ++g_tmp;
+    buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_puts(_t%d); }\n", tb, tb);
+  }
   else if (ty_is_array(t) && array_kind(t)) {
     /* puts [a,b,c] prints each element on its own line, and an empty array
        prints nothing, as CRuby's does. The array is evaluated once into a

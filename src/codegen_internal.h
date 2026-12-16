@@ -2043,6 +2043,7 @@ static inline int cg_is_captured(const char *nm) {
   return g_cap_struct && g_cap_names && nm && nameset_has(g_cap_names, nm);
 }
 int builtin_display_any(Compiler *c);
+int builtin_display_has_to_s(Compiler *c, const char *cls);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);

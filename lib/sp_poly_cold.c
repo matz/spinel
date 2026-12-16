@@ -768,6 +768,12 @@ void sp_poly_puts(sp_RbVal v)
         const char *rs = sp_poly_rangesub_display(v, 0);
         if (rs) { sp_puts_line(rs); break; }
       }
+      /* an Array of Integers or Floats where the program reopens a builtin's
+         #to_s: each element through it, as the Array of the poly arm writes
+         them */
+      if (SP_UNLIKELY(sp_builtin_display_fn != NULL) &&
+          (v.cls_id == SP_BUILTIN_INT_ARRAY || v.cls_id == SP_BUILTIN_FLT_ARRAY) && v.v.p)
+        v = sp_box_poly_array(sp_poly_to_poly_array(v));
       switch (v.cls_id) {
         /* an element that is nil (a gap a write past the end left, its nil
            bit) prints puts nil's empty line, as the typed puts does */
@@ -4420,8 +4426,9 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   /* Fast two-pass path when every element is a String handle, Integer, or nil:
      pre-sum exact output bytes and check encoding compatibility incrementally,
      then allocate once and copy/format directly without an intermediate
-     sp_String buffer or per-integer GC strings. */
-  {
+     sp_String buffer or per-integer GC strings. Not where the program
+     reopens a builtin's #to_s, which an element converts through below. */
+  if (!sp_builtin_display_fn) {
     size_t total = 0;
     int st = -1;
     int acc_non_ascii = 0;
@@ -4515,6 +4522,22 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
       }
     }
     sp_RbVal e = a->data[i];
+    /* an element of a builtin class whose #to_s the program reopens converts
+       through it, as CRuby's join calls the element's to_s (not a String,
+       whose join reads it as it is, nor an Array, which joins its elements) */
+    if (SP_UNLIKELY(sp_builtin_display_fn != NULL) &&
+        !(e.tag == SP_TAG_OBJ && (e.cls_id == SP_BUILTIN_STRBUF || sp_poly_is_array_kind(e.cls_id) ||
+                                  sp_poly_is_user_obj(e))) &&
+        !sp_rbval_is_string(e)) {
+      int found = 0;
+      const char *us = sp_strface_b_box(sp_builtin_display_fn(e, 0, &found));
+      if (found && us) {
+        size_t ul = sp_str_byte_len(us);
+        sp_join_enc_step(&st, &acc_non_ascii, us, ul, sp_str_is_binary(us), sp_str_is_ascii7(us));
+        sp_fd_append_len(s, us, (int64_t)ul);
+        continue;
+      }
+    }
     if (e.tag == SP_TAG_NIL) continue;
     if (e.tag == SP_TAG_INT) {
       char ibuf[24];
@@ -7406,6 +7429,11 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
      means Thread#join: run it to completion. Its result (the thread) is almost
      always discarded, so yield the empty string for the const char* surface. */
   if (a.cls_id == SP_BUILTIN_THREAD) { sp_Thread_join((sp_thread *)a.v.p); return sp_str_empty; }
+  /* (an Array of Integers or Floats where the program reopens a builtin's
+     #to_s: the poly arm converts each element through it) */
+  if (SP_UNLIKELY(sp_builtin_display_fn != NULL) &&
+      (a.cls_id == SP_BUILTIN_INT_ARRAY || a.cls_id == SP_BUILTIN_FLT_ARRAY) && a.v.p)
+    return sp_PolyArray_join(sp_poly_to_poly_array(a), sep);
   switch (a.cls_id) {
     case SP_BUILTIN_STR_ARRAY: return sp_StrArray_join((sp_StrArray *)a.v.p, sep);
     case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_join((sp_PolyArray *)a.v.p, sep);

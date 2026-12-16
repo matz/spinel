@@ -256,10 +256,14 @@ int emit_op_array_join(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv, argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   const char *k = arr_kind(x->rt);
+  /* an Array of Integers or Floats where the program reopens a
+     builtin's #to_s: joined boxed, which converts each element through it */
+  int disp = (x->rt == TY_INT_ARRAY || x->rt == TY_FLOAT_ARRAY) && builtin_display_any(c);
   Buf rjn; memset(&rjn, 0, sizeof rjn);
-  int cjn = argc == 1 && hold_recv_open(c, recv, x->rt, b, &rjn);
-  buf_printf(b, "sp_%sArray_join(", k);
-  if (argc == 1) buf_puts(b, rjn.p); else emit_expr(c, recv, b);
+  int cjn = argc == 1 && hold_recv_open(c, recv, disp ? TY_POLY : x->rt, b, &rjn);
+  if (disp) buf_puts(b, "sp_poly_join(");
+  else buf_printf(b, "sp_%sArray_join(", k);
+  if (argc == 1) buf_puts(b, rjn.p); else if (disp) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
   buf_puts(b, ", ");
   /* the separator must be a const char*; a poly separator (e.g. a reader
      whose ivar widened to poly, an element read out of a mixed Array) takes
@@ -2149,9 +2153,13 @@ int emit_op_array_join_str(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
   if (!k) k = "Str";
+  /* (boxed where the program reopens a builtin's #to_s, as join is) */
+  int disp = (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && builtin_display_any(c);
   Buf rb;
-  int ch = hold_recv_open(c, x->recv, rt, b, &rb);
-  buf_printf(b, "sp_%sArray_join(%s, ", k, rb.p); free(rb.p);
+  int ch = hold_recv_open(c, x->recv, disp ? TY_POLY : rt, b, &rb);
+  if (disp) buf_printf(b, "sp_poly_join(%s, ", rb.p);
+  else buf_printf(b, "sp_%sArray_join(%s, ", k, rb.p);
+  free(rb.p);
   emit_expr(c, argv[0], b); buf_puts(b, ")");
   if (ch) buf_puts(b, "; })");
   return 1;

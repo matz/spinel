@@ -29552,6 +29552,13 @@ static int builtin_display_mi(Compiler *c, int row, int inspect) {
   if (c->scopes[mi].class_id != k) return -1;
   return mi;
 }
+/* Does the boxed display hook convert a value of builtin class cls by the
+   program's own to_s (a row of builtin_display_rows the program reopens)? */
+int builtin_display_has_to_s(Compiler *c, const char *cls) {
+  for (int r = 0; cls && builtin_display_rows[r].cls; r++)
+    if (sp_streq(builtin_display_rows[r].cls, cls)) return builtin_display_mi(c, r, 0) >= 0;
+  return 0;
+}
 int builtin_display_any(Compiler *c) {
   static Compiler *at; static int ncls = -1, nsc = -1, val;
   if (at == c && ncls == c->nclasses && nsc == c->nscopes) return val;

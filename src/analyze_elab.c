@@ -333,6 +333,7 @@ struct LoadRecord {
   const LrDef **cand; int ncand, ccand, cand_bad; unsigned char collect;   /* elab_class_candidates: the writes lr_last_before passes */
   long opened;               /* LrHist.open is of this many entries (lr_open_make), -1 for none made */
   long lated;                /* LrVers.late is of this many entries (lr_late_make), -1 for none made */
+  int *late_refl, nlate_refl, clate_refl;   /* (history, node) pairs: a method list or a presence reader that may meet the history before its first version runs (lr_late_make), which a late accessor asks of (lr_hist_late_accessor) */
   struct LrSettle *set; int nset, cset;   /* the answers recorded ahead of a later region, to recompute (lr_settle_regions) */
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
   unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
@@ -11791,6 +11792,7 @@ static void lr_late_make(Compiler *c) {
   lr_vers_index(r);
   if (r->lated == r->nentries) return;
   r->lated = r->nentries;
+  r->nlate_refl = 0;
   for (int k = 0; k < r->nvers; k++) {
     LrVers *x = &r->vers[k];
     int nh = 0;
@@ -11813,12 +11815,12 @@ static void lr_late_make(Compiler *c) {
     int nn = call_node_names(c, id, nm);
     /* (a presence reader of a literal name, which the plan's presence answers by the cells as a call of the name
        does, meets the history where it runs as such a call would: lr_late_asked) */
-    int pa = 0, pac = 0;
+    int pa = 0, pac = 0, pk = -1;
     const char *pq = call_sent_name(c->nt, id, &pa);
     const int *pav = call_args(c->nt, id, &pac);
     if (pq && is_method_presence_query(pq) == 1 && !is_method_object_maker(pq) && pa < pac) {
       const char *qn = vis_arg_name(c->nt, pav[pa]);
-      if (qn) nm[nn++] = qn;
+      if (qn) pk = nn, nm[nn++] = qn;
     }
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
@@ -11843,7 +11845,18 @@ static void lr_late_make(Compiler *c) {
         }
         int before = lr_call_before(c, y, id, &win, &w);
         if (before < 0) break;
-        if (before) { y->late = x->late = 2; x->pend--; }
+        if (before) {
+          y->late = x->late = 2;
+          x->pend--;
+          if (all || k == pk) {
+            if (r->nlate_refl + 2 > r->clate_refl) {
+              r->clate_refl = r->clate_refl ? 2 * r->clate_refl : 16;
+              r->late_refl = sp_xrealloc(r->late_refl, sizeof(int) * (size_t)r->clate_refl);
+            }
+            r->late_refl[r->nlate_refl++] = h;
+            r->late_refl[r->nlate_refl++] = id;
+          }
+        }
       }
     }
   }
@@ -16825,22 +16838,49 @@ unsigned long elab_hgen(Compiler *c) { return c->lrec ? c->lrec->hgen : 0; }
    runs code of the program's (lr_run_points) and no call of the name stands outside a method body (a call in a
    method body or a kept block runs after code of the program's). Then every call that can reach cls meets it,
    whatever its window. */
+/* (the statements of region 0 from cls's creation, *e, to the attr_* call node's, *s, as elab_accessor_first asks
+   them; 0 where the record places no such span) */
+static int lr_accessor_span(Compiler *c, LoadRecord *r, int node, int cls, int *e, int *s) {
+  int body = node < c->nt->count ? c->node_cbody[node] : -1, nb = 0;
+  const LrOpen *o = body >= 0 ? elab_class_bodies(c, cls, &nb) : NULL;
+  *s = node < r->n ? r->at[node] : -1;
+  *e = -1;
+  if (*s < 0 || r->st[*s].region != 0 || body < 0 || comp_class_is_module(c, &c->classes[body]) || (body != cls && !is_descendant(c, cls, body)) || nb <= 0)
+    return 0;
+  *e = INT_MAX;   /* (the first opening of cls: the earliest statement of its headers; a builtin's instances exist from the start) */
+  for (int i = 0; !c->classes[cls].is_builtin_const && i < nb; i++) {
+    int h = o[i].node >= 0 && o[i].node < r->n ? r->at[o[i].node] : -1;
+    if (h < 0 || r->st[h].region != 0) { *e = -1; break; }
+    if (h < *e) *e = h;
+  }
+  if (c->classes[cls].is_builtin_const) *e = 0;
+  return 1;
+}
+/* Can site id, a method list or a presence reader the record finds may meet cls's accessor history before the attr_*
+   call node has run (lr_late_make), stand between cls's creation and that call (elab_accessor_first's span)? One in a
+   method body or a kept block runs after code of the program's, which elab_accessor_first rules out there; one the
+   record does not place in region 0 may. */
+static int elab_accessor_site_met(Compiler *c, int node, int cls, int id) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || node < 0 || cls < 0 || id < 0) return 1;
+  int framed = elab_plan_enter(c, node), met = 1, e, s;
+  lr_run_points(c);
+  r = c->lrec;
+  int at = id < r->n ? r->at[id] : -1;
+  if (lr_accessor_span(c, r, node, cls, &e, &s) && e >= 0) {
+    if (at >= 0 && (r->bits[id] & LR_LATE)) met = 0;
+    else if (at >= 0 && r->st[at].region == 0) met = at >= e && at < s;
+  }
+  if (framed) elab_plan_leave(c);
+  return met;
+}
 int elab_accessor_first(Compiler *c, int node, const char *name, int cls) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || node < 0 || !name || cls < 0) return 0;
-  int framed = elab_plan_enter(c, node), ok = 0;
+  int framed = elab_plan_enter(c, node), ok = 0, e, s;
   lr_run_points(c);
   r = c->lrec;
-  int s = node < r->n ? r->at[node] : -1, body = node < c->nt->count ? c->node_cbody[node] : -1, nb = 0;
-  const LrOpen *o = body >= 0 ? elab_class_bodies(c, cls, &nb) : NULL;
-  if (s >= 0 && r->st[s].region == 0 && body >= 0 && !comp_class_is_module(c, &c->classes[body]) && (body == cls || is_descendant(c, cls, body)) && nb > 0) {
-    int e = INT_MAX;   /* (the first opening of cls: the earliest statement of its headers; a builtin's instances exist from the start) */
-    for (int i = 0; !c->classes[cls].is_builtin_const && i < nb; i++) {
-      int h = o[i].node >= 0 && o[i].node < r->n ? r->at[o[i].node] : -1;
-      if (h < 0 || r->st[h].region != 0) { e = -1; break; }
-      if (h < e) e = h;
-    }
-    if (c->classes[cls].is_builtin_const) e = 0;
+  if (lr_accessor_span(c, r, node, cls, &e, &s)) {
     ok = e >= 0 && (e >= s || lr_runs_in(r, e, s) == 0);
     if (ok && e < s) {
       lr_calls_scan(c, r);
@@ -24761,18 +24801,36 @@ static int lr_hist_cond_accessor(Compiler *c, const LrHist *h) {
     if (lr_is_version(&h->v[j]) && lr_cond_accessor(c, h, &h->v[j])) return 1;
   return 0;
 }
+/* (or one a call or a presence reader may meet before its first version runs, lr_late_make: its accessor versions
+   are methods of their own, elab_replaced_attrs, whose entry tells by the cells whether one ran. Where calls alone
+   meet it, not one whose first is made before any code of the program's can meet an instance of the class,
+   elab_accessor_first: a call of the name ahead of the class's creation is another class's) */
+static int lr_hist_late_accessor(Compiler *c, const LrHist *h) {
+  LoadRecord *r = c->lrec;
+  if (h->late != 2 || h->a < 0 || h->b) return 0;
+  const LrDef *f = lr_first_version(h);
+  if (!f || (f->kind != LR_READER && f->kind != LR_WRITER) || f->body) return 0;
+  int hi = (int)(h - r->hist), node = f->node, cls = h->a;
+  if (!elab_accessor_first(c, node, h->name, cls)) return 1;
+  for (int i = 0; i + 1 < r->nlate_refl; i += 2)
+    if (r->late_refl[i] == hi && elab_accessor_site_met(c, node, cls, r->late_refl[i + 1])) return 1;
+  return 0;
+}
 /* See analyze.h. */
 int elab_method_cond_accessor(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  if (x) lr_late_make(c);
   for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
-    if (lr_hist_cond_accessor(c, &r->hist[i])) return 1;
+    if (lr_hist_cond_accessor(c, &r->hist[i]) || lr_hist_late_accessor(c, &r->hist[i])) return 1;
   return 0;
 }
 /* See analyze.h. */
 int elab_hist_cond_accessor(Compiler *c, int hist) {
   LoadRecord *r = c->lrec;
-  return r && r->recorded && hist >= 0 && hist < r->nhist && lr_hist_cond_accessor(c, &r->hist[hist]);
+  if (!r || !r->recorded || hist < 0 || hist >= r->nhist) return 0;
+  lr_late_make(c);
+  return lr_hist_cond_accessor(c, &r->hist[hist]) || lr_hist_late_accessor(c, &r->hist[hist]);
 }
 
 /* Is accessor version d one of a statement that runs only in part (LrStmt.fpartial: a body with rescue clauses, a
@@ -24804,6 +24862,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
   ElabEntry *out = NULL;
   int k = 0, cap = 0;
+  if (r && r->recorded) lr_late_make(c);
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < 0) continue;
@@ -24813,10 +24872,13 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
     /* (or one that holds an accessor under a run-time condition of a class body, whose entry tells by the cells
        whether it ran: every accessor version of it a method of its own, elab_hist_cond_accessor) */
     int cond = lr_hist_cond_accessor(c, h);
+    /* (or one a call or a presence reader may meet before its first version runs, lr_late_make: a method of its own,
+       whose entry raises there as a def's does) */
+    int late = lr_hist_late_accessor(c, h);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
       if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) ||
-          !(mixed || word || cond || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
+          !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
@@ -24912,6 +24974,14 @@ int elab_attr_replaced(Compiler *c, int cls, int sg, const char *name) {
   return 0;
 }
 
+/* See analyze.h. */
+int elab_inst_attr_late(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && cls >= 0 ? lr_hist(r, cls, 0, name, 0) : NULL;
+  if (!h) return 0;
+  lr_late_make(c);
+  return lr_hist_late_accessor(c, h);
+}
 /* See analyze.h. */
 int elab_inst_attr_replaced(Compiler *c, int cls, const char *name) {
   LoadRecord *r = c->lrec;
@@ -25728,7 +25798,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->cn_name.n; i++) free((char *)r->cn_name.key[i]);
   anh_free(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
-  anh_free(&r->cfirst); free(r->cfirst_cs);
+  anh_free(&r->cfirst); free(r->cfirst_cs); free(r->late_refl);
   free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); for (int i = 0; i < r->npar_gone; i++) free(r->par_gone[i]); free(r->par_gone); free(r->up); free(r->kd); free(r->kd_root_ids);
   free(r->plan.rend); free(r->plan.rinst); free(r->plan.ext); free(r->plan.extix); free(r->plan.rentry); free(r->plan.rmade);
   for (int i = 0; i < r->nnames; i++) free(r->names[i]);

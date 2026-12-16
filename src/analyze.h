@@ -1202,7 +1202,7 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
-int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
+int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
 /* does a body of cls define name with a def of its own on its instance
@@ -1472,6 +1472,7 @@ int elab_attr_replaced(Compiler *c, int cls, int sg, const char *name);
    class's last version of the name the registration applies is a def, an
    alias or another method, not the accessor? */
 int elab_inst_attr_replaced(Compiler *c, int cls, const char *name);
+int elab_inst_attr_late(Compiler *c, int cls, const char *name);   /* is cls's instance accessor name one a call may meet before its first version runs (lr_late_make)? Its versions are methods of their own (elab_replaced_attrs), which a subclass finds by its chain */
 /* The attr_* call that declares the accessor name (a writer's as `x=`)
    class cls's instances answer: its own, or a module's it includes or
    prepends, or a superclass's; -1 for none (a Struct's or a Data's member,

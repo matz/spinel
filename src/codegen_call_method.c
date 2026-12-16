@@ -195,6 +195,15 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
+  /* (nor for another builtin the facts list none for, NilClass's and TrueClass's own: C, by the arity the wrapper
+     records) */
+  int ba = sym && own && dn >= 0 ? (int)nt_int(c->nt, dn, "bam_arity", -1000) : -1000;
+  if (ba != -1000) {
+    for (int i = 0; i < (ba < 0 ? -ba - 1 : ba); i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
+    if (ba < 0) method_param_add_n(&v, &n, &cap, "rest", NULL, 0);
+    *out = v;
+    return n;
+  }
   if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
     for (int i = 0; i < c->scopes[mi].nparams; i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
     *out = v;
@@ -2157,6 +2166,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
                       mrk == NK_IntegerNode || mrk == NK_FloatNode ||
                       nt_is_str_or_sym_kind(mrk) ||
                       mrk == NK_ArrayNode || mrk == NK_SelfNode ||
+                      mrk == NK_NilNode || mrk == NK_TrueNode || mrk == NK_FalseNode ||
                       mrk == NK_InstanceVariableReadNode);
   if (pure) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
@@ -3470,8 +3480,23 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
    Method, even if the caller never invokes it. */
 static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
   CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
-  if (!g.n && !g.builtin) return;
+  /* a class value lacks the name where neither the Class surface nor a
+     class method of the name, of any visibility, answers for it (the
+     respond_to?(sym, true) a class value takes) */
+  int cv = g.class_value;
+  if (!g.n && !g.builtin && !cv) return;
   buf_puts(b, "if (");
+  if (cv) {
+    CplanPresList l;
+    cplan_class_value_presence_mask(c, id, sym, 7, &l);
+    buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, ")");
+    class_value_responds(c, &l, tv, b);
+    buf_puts(b, "))");
+    cplan_presence_list_free(&l);
+    if (g.n || g.builtin) buf_puts(b, " || ");
+  }
   if (g.builtin) {
     buf_printf(b, "%s(_t%d, ", g.builtin == CP_BAM_NEVER ? "sp_poly_lacks_never_made" : "sp_poly_lacks_builtin_method", tv);
     emit_str_literal(b, sym);
@@ -3487,6 +3512,23 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
   buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
   emit_str_literal(b, sym);
   buf_printf(b, ", _t%d)); ", tv);
+  /* a public_method of a class value whose class method of the name is
+     there but not public (private_class_method) is CRuby's NameError for
+     its visibility */
+  if (cv && nt_int(c->nt, id, "public_capture", 0)) {
+    CplanPresList l;
+    cplan_class_value_presence_mask(c, id, sym, 1, &l);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, ")");
+    class_value_responds(c, &l, tv, b);
+    cplan_presence_list_free(&l);
+    buf_printf(b, ")) { sp_exc_stage_name(");
+    emit_str_literal(b, sym);
+    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '#<Class:%%s>' is private\", ");
+    emit_str_literal(b, sym);
+    buf_printf(b, ", sp_class_val_display(_t%d))); } ", tv);
+  }
 }
 /* Table-driven classification for Method / UnboundMethod capture and bind_call arms. */
 typedef enum {

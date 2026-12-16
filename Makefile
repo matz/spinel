@@ -381,20 +381,27 @@ $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_p
 
 build/csrc/analyze_desugar.o build/csrc-work/analyze_desugar.o build/csrc/codegen_call.o build/csrc-work/codegen_call.o: $(wildcard src/*_method_names.inc)
 SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/compiler.o \
+               build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o \
+               build/csrc/analyze_narrow.o \
                build/csrc/analyze.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
+               build/csrc/analyze_desugar_masgn.o \
                build/csrc/analyze_cext.o build/csrc/analyze_scope.o build/csrc/analyze_pass.o build/csrc/analyze_desugar.o build/csrc/analyze_nil.o build/csrc/analyze_presence.o build/csrc/refine.o build/csrc/analyze_raise.o build/csrc/analyze_cls.o build/csrc/analyze_arm.o build/csrc/analyze_const.o build/csrc/analyze_program.o build/csrc/analyze_elab.o build/csrc/analyze_lower.o build/csrc/analyze_rbs.o build/csrc/repr.o build/csrc/holder.o build/csrc/codegen.o build/csrc/codegen_util.o build/csrc/ty_traits_check.o \
                build/csrc/codegen_fold.o build/csrc/codegen_call.o build/csrc/codegen_call_ctor.o build/csrc/codegen_call_lazy.o build/csrc/codegen_call_nil.o build/csrc/codegen_call_poly.o build/csrc/codegen_call_method.o build/csrc/codegen_call_io.o build/csrc/codegen_call_kernel.o build/csrc/codegen_call_exception.o build/csrc/codegen_call_module.o build/csrc/codegen_call_string.o build/csrc/codegen_call_class.o build/csrc/codegen_dsend.o build/csrc/codegen_call_operator.o build/csrc/codegen_call_object.o build/csrc/codegen_ops.o build/csrc/codegen_call_concurrency.o build/csrc/codegen_call_numeric.o build/csrc/codegen_call_hash.o build/csrc/codegen_call_array.o build/csrc/codegen_view.o build/csrc/builtin_ops.o build/csrc/builtin_names.o build/csrc/codegen_call_recv.o build/csrc/codegen_iter.o build/csrc/call_plan.o build/csrc/value_pos.o build/csrc/value_origin.o build/csrc/implied_calls.o build/csrc/implicit_calls.o build/csrc/codegen_poly_plan.o build/csrc/codegen_str.o \
                build/csrc/codegen_expr.o build/csrc/codegen_stmt.o build/csrc/csplit.o build/csrc/main.o
 # The decision registry (--decisions, --decisions-log; `make decisions-test`).
 SPINEL_HDRS += src/decide.h
 SPINEL_OBJ  += build/csrc/decide.o
+# Strict parameter analysis.
+SPINEL_OBJ  += build/csrc/analyze_strict.o
 # --method-table-check: the reads of the method tables made outside call_target.
 SPINEL_HDRS += src/method_table_check.h
 SPINEL_OBJ  += build/csrc/method_table_check.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o
+# FFI callback emission.
+SPINEL_OBJ  += build/csrc/codegen_call_ffi.o
 # --incremental: the hashes that name a unit and key its cached object.
 SPINEL_HDRS += src/sha256.h
 SPINEL_OBJ  += build/csrc/sha256.o
@@ -2603,6 +2610,17 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	grep -qE '^static [^(]*sp_PtrArray \* sp_build\(' "$$tmp/ftra.c" && grep -qE '^static [^(]*sp_float sp_total\(sp_PtrArray \*' "$$tmp/ftra.c" || { echo "infer-test: FAIL (float_table_row_alias_opassign: row = t[i] beside an op-assign through each's row grouped the table with its rows and boxed both)"; ok=0; }; \
 	$(SPINEL) test/int_table_row_alias_opassign.rb -c --no-line-map -o "$$tmp/itra.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_row_alias_opassign: -c)"; ok=0; }; \
 	grep -qE '^static [^(]*sp_int sp_widths\(sp_PtrArray \*' "$$tmp/itra.c" || { echo "infer-test: FAIL (int_table_row_alias_opassign: a top-level table read as the general Array decided the table's site kind and boxed it with its rows)"; ok=0; }; \
+	$(SPINEL) --dump-repr test/infer/symbol_may_nil.rb > "$$tmp/smn.repr" 2>/dev/null || { echo "infer-test: FAIL (symbol_may_nil: --dump-repr)"; ok=0; }; \
+	grep -Fqx 'ivar SymBox @s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'ivar SymBox @t: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil x: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls y: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls z: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil s: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil x: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil y: scalar ty=symbol' "$$tmp/smn.repr" || { echo "infer-test: FAIL (symbol_may_nil: Repr.may_nil missed nilable Symbol or over-marked definite Symbol)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 

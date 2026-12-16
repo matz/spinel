@@ -118,7 +118,7 @@ const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
 void arm_facts_free(Compiler *c);
 
 /* The nil fact (analyze_nil.c, #7444): whether an object-typed value, or a
-   builtin one held as a pointer (nil_fact_tracked), may be nil, decided once
+   builtin one held as a pointer or Symbol (nil_fact_tracked), may be nil, decided once
    by the analysis for every node and every slot (a local,
    a parameter, a block parameter, a global, a constant, an ivar, a method's
    value). an_phase_value_types computes it, ahead of the value-type

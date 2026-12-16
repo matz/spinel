@@ -5538,7 +5538,12 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
 SP_COLD static const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
   /* (NameError#receiver is that class; a class value's is its singleton class, not staged) */
   if (v.tag != SP_TAG_CLASS) sp_exc_stage_recv(sp_box_class(sp_poly_class_val(v)));
-  return sp_sprintf("undefined method '%s' for class '%s'", m, sp_poly_class_name(v));
+  /* (a class value's own class is its singleton class, #<Class:Foo>; a
+     module value's CRuby names Module) */
+  const char *cn = sp_poly_class_name(v);
+  if (v.tag == SP_TAG_CLASS && cn && strcmp(cn, "Class") == 0)
+    return sp_sprintf("undefined method '%s' for class '#<Class:%s>'", m, sp_class_val_display(v));
+  return sp_sprintf("undefined method '%s' for class '%s'", m, cn);
 }
 /* The NoMethodError of a call on nil, as sp_raise_nomethod(sp_nomethod_msg(m,
    nil)) raises it (the receiver staged, a Kernel private name spelled as
@@ -15584,7 +15589,12 @@ sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x);
    dispatches through the generated class machinery (installed as a hook by
    sp_tu_init when the program carries it); Regexp matches a String; a Range
    covers numerics; everything else is value equality. */
+static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e);   /* defined below */
 static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
+  /* a Proc, a Method or a curried Proc is called with the value */
+  if (pat.tag == SP_TAG_OBJ && pat.v.p &&
+      (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
+    return sp_poly_truthy(sp_poly_case_eq_callable(pat, e));
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_TIME_RANGE && pat.v.p) return sp_trange_cover_poly((sp_TimeRange *)pat.v.p, e);
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_OBJ_RANGE && pat.v.p) return !(e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover((sp_ObjRange *)pat.v.p, e);
   if (pat.tag == SP_TAG_CLASS) {
@@ -15634,6 +15644,10 @@ static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
 static sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
   sp_RbVal r;
   if (pat.tag == SP_TAG_CLASS && sp_cmeth_eqq_hook && sp_cmeth_eqq_hook(e, sp_unbox_class(pat), &r)) return r;
+  /* (and a Proc's or a Method's what the call answers) */
+  if (pat.tag == SP_TAG_OBJ && pat.v.p &&
+      (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
+    return sp_poly_case_eq_callable(pat, e);
   return sp_box_bool(sp_poly_case_eq(pat, e));
 }
 /* `pat === e` where CRuby's Regexp#=== sets $~: a `when` arm, an explicit
@@ -16873,80 +16887,8 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
    it there) and its unboxed projection fills the sp_int slot (a concrete-typed
    parameter reads that -- a pointer for a heap value, the int otherwise). The
    proc publishes its result through _sp_proc_poly_ret. #2691 */
-/* ---- Signal (#2735-#2738, #2749, #2750) --------------------------------
-   The name<->number table mirrors CRuby's Signal.list (canonical name first
-   where numbers alias, so signame answers CHLD/ABRT). Trap state lives in
-   per-signal slots; a proc handler installs a real C handler that invokes the
-   stored proc with the signal number. The EXIT pseudo-signal (0) registers an
-   atexit dispatcher so the handler runs on normal termination too. */
-/* Marker-framed names: they land in sp_StrIntHash keys (Signal.list) and
-   boxed-string slots (Signal.signame, the trap return), whose runtimes read
-   the [-1] marker byte -- a bare literal is an out-of-bounds read. */
-#define SP_SIGN(n) (&("\xff" n)[1])
-static const struct { const char *name; int no; } sp_sig_table[] = {
-  {SP_SIGN("EXIT"), 0}, {SP_SIGN("HUP"), SIGHUP}, {SP_SIGN("INT"), SIGINT}, {SP_SIGN("QUIT"), SIGQUIT},
-  {SP_SIGN("ILL"), SIGILL}, {SP_SIGN("TRAP"), SIGTRAP}, {SP_SIGN("ABRT"), SIGABRT}, {SP_SIGN("IOT"), SIGABRT},
-#ifdef SIGEMT
-  {SP_SIGN("EMT"), SIGEMT},
-#endif
-  {SP_SIGN("BUS"), SIGBUS}, {SP_SIGN("FPE"), SIGFPE}, {SP_SIGN("KILL"), SIGKILL}, {SP_SIGN("USR1"), SIGUSR1},
-  {SP_SIGN("SEGV"), SIGSEGV}, {SP_SIGN("USR2"), SIGUSR2}, {SP_SIGN("PIPE"), SIGPIPE}, {SP_SIGN("ALRM"), SIGALRM},
-  {SP_SIGN("TERM"), SIGTERM}, {SP_SIGN("CHLD"), SIGCHLD}, {SP_SIGN("CLD"), SIGCHLD}, {SP_SIGN("CONT"), SIGCONT},
-  {SP_SIGN("STOP"), SIGSTOP}, {SP_SIGN("TSTP"), SIGTSTP}, {SP_SIGN("TTIN"), SIGTTIN}, {SP_SIGN("TTOU"), SIGTTOU},
-  {SP_SIGN("URG"), SIGURG}, {SP_SIGN("XCPU"), SIGXCPU}, {SP_SIGN("XFSZ"), SIGXFSZ}, {SP_SIGN("VTALRM"), SIGVTALRM},
-  {SP_SIGN("PROF"), SIGPROF}, {SP_SIGN("WINCH"), SIGWINCH}, {SP_SIGN("IO"), SIGIO}, {SP_SIGN("SYS"), SIGSYS},
-#ifdef SIGPWR
-  {SP_SIGN("PWR"), SIGPWR},
-#endif
-#ifdef SIGSTKFLT
-  {SP_SIGN("STKFLT"), SIGSTKFLT},
-#endif
-#ifdef SIGPOLL
-  {SP_SIGN("POLL"), SIGPOLL},
-#endif
-#ifdef SIGINFO
-  {SP_SIGN("INFO"), SIGINFO},   /* BSD and macOS: the status request of the terminal (Ctrl-T) */
-#endif
-  {NULL, 0}
-};
-static sp_StrIntHash *sp_signal_list(void) {
-  sp_StrIntHash *h = sp_StrIntHash_new();
-  SP_GC_ROOT(h);
-  for (int i = 0; sp_sig_table[i].name; i++)
-    sp_StrIntHash_set(h, sp_sig_table[i].name, (sp_int)sp_sig_table[i].no);
-  return h;
-}
-#ifdef SPINEL_EXT_HOST
-const char *sp_signal_signame(sp_int no);
-#else
-const char *sp_signal_signame(sp_int no) {
-  for (int i = 0; sp_sig_table[i].name; i++)
-    if (sp_sig_table[i].no == (int)no) return sp_sig_table[i].name;
-  return NULL;   /* nil for an unknown number, as in CRuby 3.4+ */
-}
-#endif
-/* Resolve a signal designator (String/Symbol name with optional SIG prefix,
-   or Integer) to its number; CRuby's errors for the invalid forms. */
-#ifdef SPINEL_EXT_HOST
-SP_COLD int sp_signal_resolve(sp_RbVal sig);
-#else
-SP_COLD int sp_signal_resolve(sp_RbVal sig) {
-  const char *nm = NULL;
-  if (sp_rbval_is_string(sig)) nm = sp_rbval_string_bytes(sig);
-  else if (sig.tag == SP_TAG_SYM) nm = sp_sym_to_s((sp_sym)sig.v.i);
-  else if (sig.tag == SP_TAG_INT) {
-    if (sp_signal_signame(sig.v.i)) return (int)sig.v.i;
-    sp_raise_cls("ArgumentError",
-                 sp_sprintf("invalid signal number (%lld)", (long long)sig.v.i));
-  }
-  if (!nm)
-    sp_raise_cls("ArgumentError", "bad signal type");
-  if (strncmp(nm, "SIG", 3) == 0) nm += 3;
-  for (int i = 0; sp_sig_table[i].name; i++)
-    if (strcmp(sp_sig_table[i].name, nm) == 0) return sp_sig_table[i].no;
-  sp_raise_cls("ArgumentError", sp_sprintf("unsupported signal 'SIG%s'", nm));
-}
-#endif
+/* ---- Signal (#2735-#2738, #2749, #2750) ---- */
+sp_StrIntHash *sp_signal_list(void);
 void sp_sig_c_handler(int no);
 /* a delivered trap waits for one of these (lib/sp_cold.c): the compiler's safe
    points poll the flag in a program that traps */
@@ -17229,6 +17171,14 @@ static sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *arg
 }
 static sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args) {
   return sp_poly_callable_call_kw(v, n, args, 0);
+}
+/* Proc#===, Method#=== of boxed values: the call with the one argument */
+static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
+  sp_int a[16] = {0};
+  a[0] = (e.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)e.v.p : sp_poly_slot_arg(e);
+  _sp_proc_poly_args[0] = e;
+  _sp_proc_poly_ret = sp_box_nil();
+  return sp_poly_callable_call(pat, 1, a);
 }
 
 /* Enter a bound Method's trampoline with the call's keyword flag (kwpos,

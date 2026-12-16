@@ -43,7 +43,7 @@ typedef struct Repr {
   unsigned char kind;     /* ReprKind */
   unsigned may_nil:1;     /* the value can be nil in this representation:
                              an Integer or Float that holds its nil (an
-                             oint, a nil byte); a user object or a
+                             oint, a nil byte); a user object, Symbol,
                              String, Array, Hash or IO the nil fact
                              (analyze_nil.c, #7444) says may be; any other
                              pointer whose NULL is its nil */

@@ -15202,6 +15202,10 @@ TyKind infer_uncached(Compiler *c, int id) {
          answered over the concrete carry, and declining it dropped the
          write, narrowed the local, carried the concrete type again and
          widened it again, every other round to the cap. */
+      /* (an unknown local reads otherwise in the write round than out of
+         it, below, which no owner tells apart: such an answer is the
+         program's) */
+      if (lt == TY_UNKNOWN && !lv->is_param && !lv->is_block_param) IMEMO_DEP_GLOBAL();
       if (lt == TY_UNKNOWN && g_infer_write_round && !lv->is_param &&
           !lv->is_block_param && (TyKind)lv->gc_root != TY_UNKNOWN &&
           ((TyKind)lv->gc_root != TY_POLY || lv == c->an.infer_self_write))

@@ -663,7 +663,7 @@ void nt_truncate(NodeTable *nt, int count) {
   }
   /* (the dropped nodes' slots counted toward the nodes they held) */
   par_drop(nt);
-  if (count < nt->low_mark) nt->low_touched = 1;   /* (the ids from count on are made again) */
+  if (count < nt->low_mark) nt->low_edited_id = NT_LOW_REBUILD;
   if (count < nt->sof_mark) nt->sof_touched = 1;
   nt->kind_retype_ver++;
   nt->lvw_ver++;
@@ -718,18 +718,21 @@ int nt_clone_source(const NodeTable *nt, int id) {
 /* ---- filling the table (the parser's walk) ---- */
 
 NodeTable *nt_new_table(void) {
-  return sp_xcalloc(1, sizeof(NodeTable));
+  NodeTable *nt = sp_xcalloc(1, sizeof(NodeTable));
+  nt->low_edited_id = NT_LOW_UNCHANGED;
+  return nt;
 }
 
 /* An edit of the type or a string field of node id: noted when the node is
    below the mark an index was built to (low_mark). */
 static void nt_low_touch(NodeTable *nt, int id) {
-  if (id < nt->low_mark) nt->low_touched = 1;
+  if (id < nt->low_mark && nt->low_edited_id != id)
+    nt->low_edited_id = nt->low_edited_id == NT_LOW_UNCHANGED ? id : NT_LOW_REBUILD;
   nt_elab_touch(nt, id);
 }
 void nt_low_watch(NodeTable *nt) {
   nt->low_mark = nt->count;
-  nt->low_touched = 0;
+  nt->low_edited_id = NT_LOW_UNCHANGED;
 }
 static void nt_sof_touch(NodeTable *nt, int id) {
   if (id >= 0 && id < nt->sof_mark) nt->sof_touched = 1;

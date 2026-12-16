@@ -3092,6 +3092,18 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
      thrown object raised NoMethodError for a method its class has */
   else if (nm && sp_streq(nm, "value") && argc == 0 && !CF_CLOSED(f)) cf_all(f, v);
   if (cf_plain_builtin_call(f, argv, argc, blk)) {
+    /* a builtin's `name` (Module's, Method's, Thread's, Encoding's): a
+       String, a Symbol or nil, never its receiver nor a Class object. Read
+       as an unknown builtin's answer, which may be its receiver,
+       `ancestors.map { |a| proxy(a.name) }` handed proxy the Class objects
+       ancestors lists. (An OpenStruct reads it as its member.) */
+    int nrs = recv_el >= 0 ? cf_set_of(f, recv_el) : CF_ALL;
+    if (nm && sp_streq(nm, "name") && argc == 0 && nrs != CF_ALL && (nrs == CF_EMPTY || !f->pool[nrs].os)) {
+      unsigned long long bk[CLS_BK_WORDS] = { 0 };
+      cf_bk_bit(bk, CORE_STRING); cf_bk_bit(bk, CORE_SYMBOL);
+      cf_add_set(f, v, cf_bset_mask(f, 1, 0, 0, bk));
+      return;
+    }
     if (cf_scalar_answer(nm)) {
       cf_add_set(f, v, cf_bv_set(f));
       /* an OpenStruct reads such a name as its member (ostruct_member_name),
@@ -6298,11 +6310,15 @@ static void cf_collect_dyn(CF *f) {
       }
       if (lits) continue;
     }
+    /* (a respond_to? or method_defined? of a literal name asks after the
+       method and calls nothing: the name is no method to be called with
+       arguments the pass does not see) */
+    int asks = sp_streq(cn, "respond_to?") || sp_streq(cn, "method_defined?");
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       const char *s = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
       if (!s) continue;
-      cf_dyn_add(f, s);
+      if (!asks) cf_dyn_add(f, s);
       any = 1;
     }
     if (!any && !sp_streq(cn, "respond_to?") && !sp_streq(cn, "method_defined?")) {

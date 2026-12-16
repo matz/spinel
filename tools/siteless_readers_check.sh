@@ -123,6 +123,7 @@ src/analyze_pass.c:bare_call_on_class
 src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/analyze.c:pf_implied_version_wanted
+src/analyze_desugar.c:desugar_quant_callable_pattern
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 bad=0

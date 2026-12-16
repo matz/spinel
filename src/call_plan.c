@@ -13664,6 +13664,21 @@ static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
    only protects a name it supplies, including inherited core methods. */
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
   CplanCaptureGuard g = {0};
+  g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
+                  !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1);
+  /* (nor a method the program gives every class value: a top-level def, a
+     reopening of Object, Kernel, Module or Class) */
+  static const char *const roots[] = { "Class", "Module", "Object", "Kernel", "BasicObject" };
+  for (int k = 0; g.class_value && k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    int root = 0;
+    for (int i = 0; kn && i < (int)(sizeof roots / sizeof roots[0]); i++) root |= sp_streq(kn, roots[i]);
+    if (!root) continue;
+    mtab_enter(c);   /* (the plan's own read: the name on a root's chain) */
+    if (comp_method_in_chain(c, k, sym, NULL) >= 0) g.class_value = 0;
+    mtab_leave(c);
+  }
+  if (g.class_value && call_target(c, -1, -1, sym, CT_TOP, NULL) >= 0) g.class_value = 0;
   int def = c->scopes[wrapper].def_node;
   if (nt_int(c->nt, def, "bam_may_lack", 0))
     g.builtin = nt_int(c->nt, def, "bam_never_made", 0) ? CP_BAM_NEVER : CP_BAM_BUILTIN;
@@ -21364,14 +21379,14 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
   if (core < 0) return 0;
-  /* (nil's own method of the name, as cplan_nil_program_method binds it, is first in NilClass's chain: the shape's
+  /* (nil's own method of the name, as cplan_nil_lookup binds it, is first in NilClass's chain: the shape's
      answer is cached, where the nil test and the binding below walk the value and the record) */
   int nk0 = comp_core_class(c, CORE_NILCLASS);
   MethodLookup nml = { .def_class = -1 };
   if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
   if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
-  int nilcls = 0, nmi = cplan_nil_program_method(c, id, name, &nilcls);
-  if (nmi < 0 || !nilcls) return 0;
+  CplanNilLookup nl = cplan_nil_lookup(c, id, name);
+  if (nl.mi < 0 || nl.owner != CNL_NILCLASS) return 0;
   /* a method of the name on Kernel, BasicObject or at the top level, or
      a private one on Object, keeps the old path */
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
@@ -22117,11 +22132,21 @@ const LocalVar *cplan_top_def_cell(Compiler *c, int call, const char *name) {
   return cplan_vis_cell_var(c, &g);
 }
 
-int cplan_nil_program_method(Compiler *c, int call, const char *name, int *nilcls) {
-  int v, mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
-  int k = mi >= 0 ? c->scopes[mi].class_id : -1;
-  *nilcls = k >= 0 && k == comp_core_class(c, CORE_NILCLASS);
-  return k >= 0 && (*nilcls || k == comp_core_class(c, CORE_OBJECT)) ? mi : -1;
+CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name) {
+  CplanNilLookup r = { -1, CNL_NONE, -1 };
+  if (!name) return r;
+  int v = -1;
+  int mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
+  if (mi < 0) return r;
+  int k = c->scopes[mi].class_id;
+  r.mi = mi;
+  r.visibility = v;
+  if (k < 0) r.owner = CNL_TOP;
+  else if (k == comp_core_class(c, CORE_NILCLASS)) r.owner = CNL_NILCLASS;
+  else if (k == comp_core_class(c, CORE_OBJECT)) r.owner = CNL_OBJECT;
+  else if (k == comp_core_class(c, CORE_KERNEL)) r.owner = CNL_KERNEL;
+  else if (k == comp_core_class(c, CORE_BASIC_OBJECT)) r.owner = CNL_BASIC_OBJECT;
+  return r;
 }
 
 /* nil's answer to respond_to?(name) by a method of the program's: the
@@ -22162,7 +22187,9 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
 static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *name) {
   /* (a method closed to the call raises for nil, where the receiver's
      class may run its own) */
-  int nilcls = 0, pmi = cplan_nil_program_method(c, call, name, &nilcls);
+  CplanNilLookup nl = cplan_nil_lookup(c, call, name);
+  int nilcls = nl.owner == CNL_NILCLASS;
+  int pmi = (nilcls || nl.owner == CNL_OBJECT) ? nl.mi : -1;
   int nmi = cplan_nil_closed_method(c, call, name, NULL);
   if (nmi < 0) nmi = pmi;
   if (nmi < 0) return 0;
@@ -22439,9 +22466,10 @@ int cplan_nil(Compiler *c, int id) {
   /* (a builtin method NilClass has of its own answers for nil ahead of a
      top-level def or a Kernel or BasicObject method of the name: nil's
      answer, where neither NilClass nor Object has one of the program's) */
-  int pnil = 0;
-  int nil_own = builtin_answers_ahead_of("NilClass", nm, "Object") && cplan_nil_program_method(c, id, nm, &pnil) < 0;
-  if (!nil_own && cplan_root_method(c, id, core_class_name(CORE_NILCLASS), nm, NULL) >= 0)
+  CplanNilLookup nl = cplan_nil_lookup(c, id, nm);
+  int nil_own = builtin_answers_ahead_of("NilClass", nm, "Object") &&
+                !(nl.owner == CNL_NILCLASS || nl.owner == CNL_OBJECT);
+  if (!nil_own && nl.mi >= 0)
     return rr.kind == RK_PTR && cplan_nil_runs_other(c, id, rt, nm) &&
            cplan_nil_program_served(c, id)
            ? CN_PROGRAM : CN_NONE;
@@ -28887,7 +28915,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         int v = apr.vis;
         if (v == SP_VIS_PUBLIC) resolved = yes = 1;
         else if (foldable) { resolved = 1; yes = include_all; }
-        if (resolved && yes && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
+        if (resolved && yes && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
         break;
       }
     }
@@ -29056,7 +29084,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       if (rt_probe_answer(c, id, &yes)) {
         if (yes && recv >= 0 && rt_probe_unfounded(c, id, rt, qm)) yes = 0;
         if (yes && rt == TY_CLASS && recv >= 0) return rto;
-        if (recv >= 0 && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
+        if (recv >= 0 && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
         resolved = 1;
       }
     }

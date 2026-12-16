@@ -53,4 +53,5 @@ Etc.passwd do |u|
   taken = Etc.getpwent.name if names.size == 1
 end
 p names.size == n - 1
-p !names.include?(taken)
+# compare by position: macOS lists some user names more than once
+p taken == all[1] && names == [all[0]] + all[2..]

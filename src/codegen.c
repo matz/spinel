@@ -24622,7 +24622,7 @@ static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *sl
     *nullable = slot ? slot->nullable_int != 0 : nullable_int_value(c, id);
     return 1;
   }
-  if (nil_fact_tracked(t)) {
+  if (t != TY_SYMBOL && nil_fact_tracked(t)) {
     /* nil_fact_node answers 1 for may-be-nil, 0 for not nil or for a read a
        guard narrowed: the same answer codegen's own nil guards take */
     *nullable = slot ? repr_of_slot(c, slot).may_nil : nil_fact_node(c, id);
@@ -24637,7 +24637,7 @@ static int types_json_return_nullable(Compiler *c, const Scope *s, int *nullable
   TyKind t = s->ret;
   (void)c;
   if (ty_is_int_or_float(t)) { *nullable = s->ret_nullable_int != 0 || s->ret_rbs_nilable != 0; return 1; }
-  if (nil_fact_tracked(t)) { *nullable = s->ret_obj_may_nil != 0; return 1; }
+  if (t != TY_SYMBOL && nil_fact_tracked(t)) { *nullable = s->ret_obj_may_nil != 0; return 1; }
   return 0;
 }
 

@@ -77,3 +77,9 @@ p "abc".index(/b/, neg), $~
 p "abc".rindex(/b/, neg), $~
 "a" =~ /a/
 p "abc".index("b", neg), $~[0]
+
+# a pattern with to_str and a third argument is the same ArgumentError
+pat = Object.new
+def pat.to_str = "b"
+p(("abc".index(pat, 0, 1) rescue [$!.class, $!.message]))
+p(("abc".byteindex(pat, 0, 2) rescue [$!.class, $!.message]))

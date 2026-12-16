@@ -189,13 +189,11 @@ typedef struct {
   /* The part of version that a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
   unsigned rename_version;
-  /* The count an index of the nodes by name was built over (low_mark, set
-     by nt_low_watch), and whether an edit since changed the type or a
-     string field of a node below it (low_touched). An edit of the nodes
-     appended since leaves it clear, so the index extends over them instead
-     of being rebuilt (an_calls_named_first). */
+  /* The count the named-call index covers (low_mark) and the ID edited below
+     it since nt_low_watch, or NT_LOW_UNCHANGED / NT_LOW_REBUILD. Appends
+     leave the watch unchanged. */
   int low_mark;
-  unsigned char low_touched;
+  int low_edited_id;
   /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
      nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
      ArgumentsNode, DefNode, or node kind below it (sof_touched), the
@@ -834,7 +832,8 @@ int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
    Such a read is a leaf, so a whole-tree index built before it was appended
    (one that reads no local variable read) is still the index of the table. */
 int  nt_appended_only_local_reads(const NodeTable *nt, int from);
-/* Start watching the nodes below the count for edits (low_mark, low_touched). */
+enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
+/* Start watching the nodes below the count for edits (low_mark, low_edited_id). */
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
 void nt_sof_watch(NodeTable *nt);

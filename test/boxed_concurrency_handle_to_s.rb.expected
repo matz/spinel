@@ -1,0 +1,16 @@
+"#<Thread::Queue:X>"
+true
+"#<Thread::Queue:X>"
+"#<Thread::SizedQueue:X>"
+true
+"#<Thread::SizedQueue:X>"
+"#<Thread::Mutex:X>"
+true
+"#<Thread::Mutex:X>"
+"#<Thread::ConditionVariable:X>"
+true
+"#<Thread::ConditionVariable:X>"
+"#<Thread::Queue:X>"
+"#<Thread::SizedQueue:X>"
+"#<Thread::Mutex:X>"
+"#<Thread::ConditionVariable:X>"

@@ -542,6 +542,8 @@ int is_standard_output_global(const char *n); /* $stderr $stdout */
 int is_program_name_global(const char *n); /* $0 $PROGRAM_NAME */
 int is_loaded_features_global(const char *n); /* $" $LOADED_FEATURES */
 int is_load_path_global(const char *n); /* $: $-I $LOAD_PATH */
+int gvar_name_runtime_owned(const char *n); /* bare name (without '$'): runtime-owned global */
+int gvar_runtime_owned(const char *gn);     /* '$'-prefixed runtime-owned global */
 int is_range_or_time_class(const char *n); /* Range Time */
 int is_range_class_name(const char *n); /* Range */
 int is_numeric_class_name(const char *n); /* Float Integer */
@@ -913,6 +915,7 @@ enum {
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
+  LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */
   LR_STR_WALK,         /* the String walk with an index (desugar_iter_receivers) */
   LR_ENUM_NAME,        /* desugar_builtin_enum_calls: a name for a builtins/enumerable.rb definition */
   LR_INDEX_BLOCK,      /* desugar_builtin_enum_calls: Array#index with a block */

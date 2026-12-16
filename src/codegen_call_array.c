@@ -1346,10 +1346,7 @@ int recv_never_nil(Compiler *c, int recv) {
 int nil_recv_open(Compiler *c, int recv, const char *rtext, const char *ctype, const char *vt, int root, Buf *b) {
   /* the argument-order rewrite may hold the receiver in a rooted temp
      already (`_tN`): that one is the test's, and is not copied and rooted again */
-  int t = -1, held = 0, n = 0;
-  for (int i = 0; i < g_n_argov; i++)
-    if (g_argov_node[i] == recv) held = 1;
-  if (held && (sscanf(rtext, "_t%d%n", &t, &n) != 1 || rtext[n])) t = -1;
+  int t = view_rendered_temp(recv, 0, rtext, NULL);
   buf_puts(b, "({ ");
   if (t < 0) {
     t = ++g_tmp;

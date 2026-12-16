@@ -10018,19 +10018,6 @@ int arg_ran_first(int node, int from) {
   return 0;
 }
 
-/* The temp an argument that ran first reads (arg_ran_first) from the
-   `from`th override on, when `text` is its slot's rendering of it, the temp
-   unconverted; -1 otherwise. */
-static int ran_first_temp(int node, int from, const char *text, char *is_o) {
-  for (int i = g_n_argov - 1; text && i >= from; i--) {
-    if (g_argov_node[i] != node) continue;
-    if (!sp_streq(g_argov_text[i], text)) return -1;
-    if (is_o) *is_o = (char)(g_argov_flag[i] & ARGOV_OINT);
-    return g_argov.temps[i].value;
-  }
-  return -1;
-}
-
 /* See codegen_internal.h. */
 int head_held_temp(Compiler *c, int node) {
   if (node < 0 || !view_head_held(c, node)) return -1;
@@ -14670,9 +14657,9 @@ else {
          is recorded for emit_dispatch, which names it in g_pre when the
          dispatch put anything there to run ahead of it. */
       int ran_t = provided >= 0 && repr_as_ty(c, provided) == att && !att_h
-                    ? ran_first_temp(provided, argov_saved_d, ab.p, &atmp_o[k]) : -1;
+                    ? view_rendered_temp(provided, argov_saved_d, ab.p, &atmp_o[k]) : -1;
       if (ran_t < 0 && provided >= 0 && repr_as_ty(c, provided) == att && !att_h && g_n_disp_outer < MAX_ARG_OVERRIDE) {
-        ran_t = ran_first_temp(provided, 0, ab.p, &atmp_o[k]);
+        ran_t = view_rendered_temp(provided, 0, ab.p, &atmp_o[k]);
         if (ran_t >= 0) g_disp_outer_t[g_n_disp_outer++] = ran_t;
       }
       if (ran_t >= 0) atmp[k] = ran_t;

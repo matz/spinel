@@ -19936,6 +19936,41 @@ void sp_srange_step_fixnum_chk(sp_int n, int sym) {
   (void)n; (void)sym;
 #endif
 }
+/* A String Range's step with a block by a stride that is no Integer, walked
+   in place (the String Range face of a boxed receiver): the member the walk
+   starts at, NULL for none, raising where sp_srange_step_enum's walk does.
+   A String stride adds itself by `+` while the member stays within the end;
+   a Range of Symbols has no `+`, and yields an endless one's begin before
+   it raises. Any other stride is the TypeError of its conversion. */
+static int sp_srange_step_within(sp_StrRange r, const char *cur) {
+  const char *last = sp_srange_last(r);
+  return !last || (r.excl ? sp_str_cmp_bytes(cur, last) < 0 : sp_str_cmp_bytes(cur, last) <= 0);
+}
+const char *sp_srange_step_open(sp_StrRange r, sp_RbVal stride) {
+  SP_GC_ROOT_SRANGE(r); SP_GC_ROOT_RBVAL(stride);
+  const char *first = sp_srange_first(r);
+  if (sp_rbval_is_string(stride)) {
+    if (r.sym) sp_raise_cls("NoMethodError", "undefined method '+' for an instance of Symbol");
+    if (!first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    return sp_srange_step_within(r, first) ? first : NULL;
+  }
+  int odd = stride.tag == SP_TAG_NIL || stride.tag == SP_TAG_BOOL || stride.tag == SP_TAG_SYM;
+  if (r.sym && first && !sp_srange_last(r) && (odd || stride.tag == SP_TAG_FLT)) return first;
+  if (r.sym && (odd || stride.tag == SP_TAG_FLT)) sp_raise_cls("NoMethodError", "undefined method '+' for an instance of Symbol");
+  if (odd)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+                 stride.tag == SP_TAG_NIL ? "nil" : stride.tag == SP_TAG_BOOL ? (stride.v.b ? "true" : "false") : "Symbol"));
+  if (stride.tag == SP_TAG_FLT) sp_raise_cls("TypeError", "no implicit conversion of Float into String");
+  sp_poly_arg_int_chk(stride);
+  return NULL;
+}
+/* ...the member after cur, NULL past the end */
+const char *sp_srange_step_after(sp_StrRange r, sp_RbVal stride, const char *cur) {
+  if (!sp_rbval_is_string(stride)) sp_raise_cls("NoMethodError", "undefined method '+' for an instance of Symbol");
+  SP_GC_ROOT_SRANGE(r);
+  const char *nx = sp_str_concat(cur, sp_rbval_string_bytes(stride));
+  return sp_srange_step_within(r, nx) ? nx : NULL;
+}
 void sp_srange_float_step_gen(sp_Fiber *f) {
   (void)f;
   sp_raise_cls("TypeError", "no implicit conversion of Float into String");

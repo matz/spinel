@@ -8719,7 +8719,34 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     const int *sargv = args >= 0 ? nt_arr(nt, args, "arguments", &sargc) : NULL;
     /* a boxed stride (every Integer under --int-overflow=promote) is read as
        the Integer it holds, as the walk's other strides are */
-    if (sargc > 1 || (sargc == 1 && repr_as_ty(c, sargv[0]) != TY_INT && repr_as_ty(c, sargv[0]) != TY_POLY)) return 0;
+    if (sargc > 1) return 0;
+    /* a stride that is no Integer (a String's adds itself, a Float's raises) walks as the call's Enumerator
+       would (sp_srange_step_open), here where the String Range is a boxed receiver's face, whose call takes
+       no Enumerator's walk */
+    int fnode = -1; TyKind fkind = TY_UNKNOWN;
+    int faced = view_face_top(&fnode, &fkind) && fnode == recv && fkind == TY_STR_RANGE;
+    if (sargc == 1 && repr_as_ty(c, sargv[0]) != TY_INT && repr_as_ty(c, sargv[0]) != TY_POLY) {
+      if (!faced) return 0;
+      int tr = ++g_tmp, ts = ++g_tmp, tc = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "{ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d);\n", tr);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_RbVal _t%d = ", ts); emit_boxed(c, sargv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", ts);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tc, tc);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "for (_t%d = sp_srange_step_open(_t%d, _t%d); _t%d; _t%d = sp_srange_step_after(_t%d, _t%d, _t%d)) {\n",
+                 tc, tr, ts, tc, tc, tr, ts, tc);
+      char elem[32]; snprintf(elem, sizeof elem, "_t%d", tc);
+      g_srange_walk_tr = tr; g_srange_walk_recv = recv;
+      if (p0) emit_srange_member_param(c, block, p0_orig, p0, elem, b, indent + 2);
+      emit_loop_body(c, body, b, indent + 2);
+      emit_indent(b, indent + 1); buf_puts(b, "}\n");
+      emit_indent(b, indent); buf_puts(b, "}\n");
+      return 1;
+    }
     /* promote's boxed Integer receiver reaches here as the face's String
        Range arm, its block param still the sp_int the widen skipped */
     if (g_promote_mode && p0) {

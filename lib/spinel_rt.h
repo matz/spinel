@@ -15204,6 +15204,8 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
 /* A String (or Symbol) Range walks by succ only for a Fixnum step; CRuby
    adds any other Integer to the begin, which raises */
 void sp_srange_step_fixnum_chk(sp_int n, int sym);
+const char *sp_srange_step_open(sp_StrRange r, sp_RbVal stride);
+const char *sp_srange_step_after(sp_StrRange r, sp_RbVal stride, const char *cur);
 /* `v.step` with no argument and no block on a boxed receiver: a step of 1,
    always as an Enumerator. A number or an endless Range walks without end,
    a bounded Integer or Float Range over its members, a String Range by succ;

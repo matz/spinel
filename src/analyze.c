@@ -52815,6 +52815,19 @@ static void an_presence_observe(Compiler *c, int id) {
     an_presence_node(c, id, av[0], OBS_DUMP);
 }
 
+/* A boxed value of a class the facts know (`k.new` on a Class value that holds one class) is
+   collected into an Array of that class's pointers (narrow_object_arrays, an Array.new block's
+   tail): those classes keep the pointer layout */
+static void vt_drop_boxed_fact_classes(Compiler *c, int node) {
+  /* (a construction only: a boxed value of any other kind holds an instance some typed node made, which keeps its
+     own layout) */
+  if (nt_kind(c->nt, node) != NK_CallNode || !is_new_name(nt_str(c->nt, node, "name"))) return;
+  const ClsSet *fs = cls_fact_node(c, node);
+  if (!fs || fs->all) return;
+  for (int q = cls_set_next(fs, -1); q >= 0 && q < c->nclasses; q = cls_set_next(fs, q))
+    c->classes[q].is_value_type = 0;
+}
+
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and
      slot may hold nil, from the settled types, ahead of the layout choice
@@ -53074,6 +53087,9 @@ static void an_phase_value_types(Compiler *c) {
       for (int k = 0; k < n; k++) {
         TyKind et = comp_ntype(c, els[k]);
         if (ty_is_object(et)) { int q = ty_object_class(et); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
+        /* (a boxed one of a class the facts know, `k.new` on a Class value: an Array of
+           that class's pointers holds it, narrow_object_arrays) */
+        else if (et == TY_POLY && ty_k == NK_ArrayNode) vt_drop_boxed_fact_classes(c, els[k]);
       }
     }
     if (ty_k == NK_CallNode) {
@@ -53179,6 +53195,7 @@ static void an_phase_value_types(Compiler *c) {
     if (n <= 0) continue;
     TyKind lt = comp_ntype(c, st[n - 1]);
     if (ty_is_object(lt)) { int q = ty_object_class(lt); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
+    else if (lt == TY_POLY) vt_drop_boxed_fact_classes(c, st[n - 1]);
   }
   /* a class whose ivars' listing order is observed and not proven keeps the
      rank of each first assignment (ivar_order), which a by-value struct

@@ -5323,8 +5323,16 @@ static void emit_array_new_tail(Compiler *c, Repr ar, const char *k, int bbody, 
   emit_indent(g_pre, g_indent);
   if (sp_streq(k, "Poly"))
     buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tr, vb.p ? vb.p : "sp_box_nil()");
-  else if (sp_streq(k, "Ptr"))
-    buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
+  else if (sp_streq(k, "Ptr")) {
+    /* (a boxed value, `k.new` on a Class value the narrowing saw one class in, is the pointer it holds) */
+    if (!an_next && repr_of(c, tail).kind == RK_BOXED && elem_t != TY_POLY && !ty_is_untyped(elem_t)) {
+      Buf ub; memset(&ub, 0, sizeof ub);
+      emit_unbox_text(c, elem_t, vb.p ? vb.p : "sp_box_nil()", &ub);
+      buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, ub.p ? ub.p : "0");
+      free(ub.p);
+    }
+    else buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
+  }
   /* (one representation: the tail may be the handle or its bytes; a String Array holds the handle) */
   else if (tail_hdl) {
     buf_printf(g_pre, "sp_StrArray_push_e(_t%d, %s);\n", tr, vb.p ? vb.p : "(sp_String *)NULL");

@@ -247,13 +247,26 @@ void view_bind_unpark(Compiler *c, int n) {
   while (n-- > 0) view_pop(c, view_sp - 1);
 }
 
-/* Does node's latest binding, the one emit_expr writes, carry flag `bit`?
-   No binding carries none. */
-static int view_latest_has(int node, unsigned char bit) {
-  if (node < 0) return 0;
+static int view_slot_for(int node) {
+  if (node < 0) return -1;
   for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return (g_argov_flag[i] & bit) != 0;
-  return 0;
+    if (g_argov_node[i] == node) return i;
+  return -1;
+}
+
+/* The expression's own substitution wins over any binding of its
+   parenthesized value. A binding without a handle still shadows one. */
+int view_value_slot(Compiler *c, int v) {
+  if (!g_n_argov || v < 0) return -1;
+  int slot = view_slot_for(v);
+  if (slot >= 0) return slot;
+  int inner = nt_paren_single(c->nt, v);
+  return inner == v ? -1 : view_slot_for(inner);
+}
+
+static int view_latest_has(int node, unsigned char bit) {
+  int slot = view_slot_for(node);
+  return slot >= 0 && (g_argov_flag[slot] & bit) != 0;
 }
 /* See codegen_internal.h. */
 int view_ran_first(int node) { return view_latest_has(node, ARGOV_RAN); }
@@ -272,6 +285,18 @@ void view_hold_handle(int slot) {
   if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_HELD)) g_argov_flag[slot] |= ARGOV_HANDLE;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
+/* Mark only the visible binding. A writer that resolved a variable's
+   own slot directly never comes through this fallback. */
+void emit_recv_lvalue(Compiler *c, int node, Buf *b) {
+  int slot = view_value_slot(c, node);
+  if (slot >= 0) g_argov_flag[slot] |= ARGOV_STORE;
+  emit_expr(c, node, b);
+}
+int view_store_since(int first) {
+  for (int i = first; i < g_n_argov; i++)
+    if (g_argov_flag[i] & ARGOV_STORE) return 1;
+  return 0;
+}
 void view_retain(int slot) {
   if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN))
     g_argov_flag[slot] |= ARGOV_RETAINED;

@@ -1611,7 +1611,7 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
       if (nt_kind(nt, recv) == NK_LocalVariableReadNode ||
           nt_kind(nt, recv) == NK_InstanceVariableReadNode) {
         buf_puts(b, " ");
-        emit_expr(c, recv, b);
+        emit_recv_lvalue(c, recv, b);
         buf_printf(b, " = _t%d;", tr);
       }
     }
@@ -5087,7 +5087,7 @@ static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const 
     buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", ran_first_handle(recv), tn);
     return 1;
   }
-  if (lvw) { emit_expr(c, recv, b); buf_printf(b, " = _t%d; ", tn); return 0; }
+  if (lvw) { emit_recv_lvalue(c, recv, b); buf_printf(b, " = _t%d; ", tn); return 0; }
   int base = str_bang_chain_var(c, recv);
   if (base < 0 && rtext) buf_printf(b, "_t%d = sp_strface_write_through(%s, _t%d); ", tn, rtext, tn);
   if (base < 0) return 0;
@@ -5103,7 +5103,7 @@ static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const 
     free(sref.p);
     return 1;
   }
-  else if (repr_as_ty(c, base) == TY_STRING) { emit_expr(c, base, b); buf_printf(b, " = _t%d; ", tn); }
+  else if (repr_as_ty(c, base) == TY_STRING) { emit_recv_lvalue(c, base, b); buf_printf(b, " = _t%d; ", tn); }
   else if (repr_as_ty(c, base) == TY_POLY) {
     emit_recv_slot(c, base, b); buf_puts(b, " = sp_poly_str_become(");
     emit_expr(c, base, b); buf_printf(b, ", _t%d); ", tn);
@@ -5595,7 +5595,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         for (int j = nchain; j >= 0; j--) {  /* innermost link first, outer arg last */
           int arg = j > 0 ? chain[j - 1] : argv[0];
           buf_puts(b, "sp_str_check_mutable("); emit_expr(c, cur, b); buf_puts(b, "); ");
-          emit_expr(c, cur, b); buf_puts(b, " = sp_str_concat(");
+          emit_recv_lvalue(c, cur, b); buf_puts(b, " = sp_str_concat(");
           emit_expr(c, cur, b); buf_puts(b, ", ");
           { Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, cur, &rb);
             emit_str_append_arg(c, arg, rb.p, b); free(rb.p); }
@@ -9422,7 +9422,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
       int tw = ++g_tmp;
       buf_printf(b, "({ const char *_t%d = ", tw);
       emit_str_encode_bang_to(c, r, recv, argv, argc, "sp_str_encode_slot", b);
-      buf_puts(b, "; "); emit_expr(c, recv, b); buf_printf(b, " = _t%d; _t%d; })", tw, tw);
+      buf_puts(b, "; "); emit_recv_lvalue(c, recv, b); buf_printf(b, " = _t%d; _t%d; })", tw, tw);
     }
     else if (sp_streq(name, "encode!")) emit_str_encode_bang_to(c, r, recv, argv, argc, "sp_str_encode_into", b);
     else emit_str_force_encoding(c, name, r, argv, argc, b);
@@ -9454,7 +9454,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     int tv2 = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", tv2); emit_int_expr(c, argv[1], b);
     buf_puts(b, "; ");
-    if (lvw) { emit_expr(c, recv, b); buf_puts(b, " = "); }
+    if (lvw) { emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
     buf_printf(b, "sp_str_setbyte_cow(%s, ", r); emit_int_expr(c, argv[0], b);
     buf_printf(b, ", _t%d); _t%d; })", tv2, tv2);
   }
@@ -15966,7 +15966,7 @@ void emit_recv_slot(Compiler *c, int recv, Buf *b) {
     for (int k = 0; k < nm; k++) g_argov_node[masked[k]] = rv;
     return;
   }
-  emit_expr(c, recv, b);
+  emit_recv_lvalue(c, recv, b);
 }
 /* The store for poly_aset_rebound: the receiver into a temp ahead of the
    key and the value, even of a prelude the key moves ahead of the statement
@@ -16459,7 +16459,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       int var = face_str_var_recv(nt, recv);
       int nv = ((flags & PF_VAL_SELF) && has_val) ? tr : t;
       if (var) {
-        emit_expr(c, recv, &wb); buf_puts(&wb, " = ");
+        emit_recv_lvalue(c, recv, &wb); buf_puts(&wb, " = ");
         if (flags & PF_SAME_OK) buf_printf(&wb, "sp_poly_str_is_own(_t%d, _t%d) ? _t%d : ", box, nv, box);
         buf_printf(&wb, "sp_poly_str_become%s(_t%d, _t%d)", flags & PF_ENC ? "_enc" : "", box, nv);
       }
@@ -21237,7 +21237,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         TyKind srt = repr_of(c, argv[0]).as_ty;
         int wb = (nt_is_lvar_or_ivar_read_kind(rvtr_k)) &&
                  (srt == TY_STRING || srt == TY_POLY);
-        if (wb) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " = "); }
+        if (wb) { buf_puts(b, "("); emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
         buf_puts(b, "sp_poly_replace_any("); emit_expr(c, recv, b);
         buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         if (wb) buf_puts(b, ")");

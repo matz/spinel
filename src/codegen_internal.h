@@ -730,12 +730,13 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
    (view_hold_handle); ARGOV_RETAINED, an outer emitter still reads that temp
    after the inner call returns (view_retain / view_retained, e.g. a setter
    assignment returning its RHS temp), so the bound node is aliased and not
-   fresh single-use storage. */
+   fresh single-use storage. ARGOV_STORE marks a write destination. */
 #define ARGOV_OINT     1u
 #define ARGOV_RAN      2u
 #define ARGOV_HELD     4u
 #define ARGOV_HANDLE   8u
 #define ARGOV_RETAINED 16u
+#define ARGOV_STORE    32u
 /* Only an unconverted temporary can be reused as a value. A String
    may also carry the handle captured during evaluation. read_handle
    identifies the source of a direct byte read, even for a substitution
@@ -3330,6 +3331,8 @@ int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
+/* Visible binding of an expression or its parenthesized value. */
+int view_value_slot(Compiler *c, int v);
 /* The bindings of method m's own nodes, out of sight while the copy of m's
    body that `call` splices is emitted: they are an enclosing copy's. A
    yielding method is spliced at each call, and a block given to one call
@@ -3375,6 +3378,9 @@ int view_held_handle(int node);
    temp): the value is aliased rather than single-use fresh storage. */
 void view_retain(int slot);
 int view_retained(int node);
+/* A receiver used as an lvalue must not write into a trial operand. */
+void emit_recv_lvalue(Compiler *c, int node, Buf *b);
+int view_store_since(int first);
 /* A constant receiver's read effect already ran for the enclosing emission. */
 int view_const_read_done(Compiler *c, int id);
 int view_push_const_read(Compiler *c, int id);

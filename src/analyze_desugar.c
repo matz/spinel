@@ -24207,7 +24207,8 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
   return d;
 }
 
-/* The `next`s the block whose body is `id` owns: not the ones a loop or an
+/* The `next`s (and `break`s, which leave a method made of the block as a
+   lambda's do) the block whose body is `id` owns: not the ones a loop or an
    inner block, lambda or def takes. With `retype` each becomes a `return`. */
 static int owned_next_walk(NodeTable *nt, int id, int depth, int retype) {
   if (id < 0 || id >= nt->count || depth > 200) return 0;
@@ -24215,7 +24216,7 @@ static int owned_next_walk(NodeTable *nt, int id, int depth, int retype) {
   if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
   int found = 0;
-  if (k == NK_NextNode) { if (retype) nt_node_set_type(nt, id, "ReturnNode"); found = 1; }
+  if (k == NK_NextNode || k == NK_BreakNode) { if (retype) nt_node_set_type(nt, id, "ReturnNode"); found = 1; }
   for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++) found |= owned_next_walk(nt, nt_ref_at(nt, id, i), depth + 1, retype);
   for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
     int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);

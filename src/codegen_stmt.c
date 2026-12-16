@@ -4380,21 +4380,32 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
   for (int i = 0; i < n; i++) {
     const ClassInfo *k = &c->classes[ks[i]];
     if (!k->instantiated || k->is_native_class || !comp_deconstruct_callable(c, mis[i])) continue;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) _t%d = ", t, t, ks[i], t, t);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) _t%d = sp_pm_deconstructed_chk(", t, t, ks[i], t, t);
     emit_obj_deconstruct_call(c, mis[i], c->scopes[mis[i]].class_id, tv, b);
-    buf_puts(b, "; else ");
+    buf_puts(b, "); else ");
   }
   free(ks); free(mis);
   if (may_md)
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA && _t%d.v.p)"
                   " _t%d = sp_box_poly_array(sp_MatchData_captures((sp_MatchData *)_t%d.v.p));"
                   " else ", t, t, t, t, t);
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
-                " && !sp_poly_is_array_kind(_t%d.cls_id)"
-                " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
-                " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
-                " : sp_obj_to_a_fn(_t%d); _t%d; })",
-             t, t, t, t, t, t, t);
+  /* (a class's own #deconstruct answer is checked to be an Array: sp_obj_deconstruct_pm) */
+  if (comp_obj_deconstruct_pm(c)) {
+    if (!g_obj_deconstruct_pm_proto) {
+      g_obj_deconstruct_pm_proto = 1;
+      buf_puts(&g_proc_protos, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v);\n");
+    }
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && !sp_poly_is_array_kind(_t%d.cls_id))"
+                  " _t%d = sp_obj_deconstruct_pm(_t%d); _t%d; })",
+               t, t, t, t, t, t);
+  }
+  else
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
+                  " && !sp_poly_is_array_kind(_t%d.cls_id)"
+                  " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
+                  " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
+                  " : sp_obj_to_a_fn(_t%d); _t%d; })",
+               t, t, t, t, t, t, t);
 }
 
 /* Recursive match condition for a (possibly nested) array pattern over the

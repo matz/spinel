@@ -20148,6 +20148,12 @@ sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v) { v = sp_arr_res(v);
   sp_raise_cls("TypeError", "deconstruct must return Array");
   return NULL;
 }
+sp_RbVal sp_pm_deconstructed_chk(sp_RbVal v) {
+  sp_RbVal a = sp_arr_res(v);
+  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) return v;
+  sp_raise_cls("TypeError", "deconstruct must return Array");
+  return v;
+}
 sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   if (!strcmp(m, "deconstruct")) return sp_box_poly_array(sp_poly_deconstruct_call(v));

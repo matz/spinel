@@ -16695,6 +16695,21 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
     buf_puts(b, "      return sp_box_poly_array(_a);\n    }\n");
   }
   buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
+  /* ...and an array pattern's: a class's own #deconstruct must answer an
+     Array, CRuby's TypeError for anything else (pm_deconstructed) */
+  buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
+    if (dmi < 0) continue;
+    buf_printf(b, "    case %d: return sp_pm_deconstructed_chk(", i);
+    emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
+    buf_puts(b, ");\n");
+  }
+  buf_puts(b, "    default: return sp_obj_deconstruct(v);\n  }\n}\n");
+}
+/* Does the program emit sp_obj_deconstruct_pm (emit_obj_deconstruct_dispatch)? */
+int comp_obj_deconstruct_pm(Compiler *c) {
+  return obj_deconstruct_any(c);
 }
 
 /* Which cls_ids are Data classes. Data defines no #dig, and the runtime's dig

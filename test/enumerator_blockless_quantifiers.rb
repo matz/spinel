@@ -28,6 +28,12 @@ p [nil, false].each.none?
 p [1, 2].each.none?
 p [nil, 3].each.one?
 p [3, 4].each.one?
+p [3, nil].each.one?
+p [nil, false].each.one?
+p [nil, 3].each.one?(nil)
+p [1, "a", :b].each.one?(String)
+p({ a: nil, b: 3 }.each_value.one?)
+p (1..3).each.one?(2)
 p [1, "a", :b].each.any?(String)
 p [1, 2, 3].each.all?(1..3)
 p %w[ab cd].each.none?(/z/)
@@ -45,3 +51,4 @@ p Noisy.new.each_val.one?
 
 gen = Enumerator.new { |y| n = 0; loop { y << (n += 1) } }
 p gen.any?(5..)
+p Enumerator.new { |y| y << nil; y << 3 }.one?

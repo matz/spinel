@@ -44,3 +44,7 @@ p ERB::Util.url_encode("\xFF\x80") == "%FF%80"
 p ERB.new("<%%\x80").result_with_hash({}) == "<%\x80"
 p ERB.new("a\x80b<%= v %>").result_with_hash(v: 1) == "a\x80b1"
 p ERB.new("<%= v %>\x80").result_with_hash(v: 1) == "1\x80"
+p ERB.new("a\xFF<%= v %>").result_with_hash(v: "あ") == "a\xFFあ"
+p ERB.new("<%= v %>".b).result_with_hash(v: "あ").encoding == Encoding::UTF_8
+p ERB.new("<%= v %>").result_with_hash(v: "\xFF".b).encoding == Encoding::BINARY
+p ERB.new("hello".b).result_with_hash({}).encoding == Encoding::BINARY

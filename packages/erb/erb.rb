@@ -46,8 +46,8 @@ class ERB
   end
 
   def result_with_hash(vars)
-    out = +""
     s = @input
+    out = (+"").force_encoding(s.encoding)
     # Every delimiter the scan looks for (`<%`, `%>`, `-`, the newline
     # trims) is ASCII, and a UTF-8 continuation byte is never an ASCII
     # byte, so the scan runs on byte offsets: a character offset would
@@ -57,18 +57,23 @@ class ERB
     # template that is not valid in its encoding is scanned as binary,
     # so a stray continuation byte after a delimiter is text to copy,
     # as CRuby renders it, and not an offset byteindex refuses.
-    scan = s.valid_encoding? ? s : s.dup.force_encoding(Encoding::BINARY)
+    restore_enc = !s.valid_encoding?
+    scan = restore_enc ? s.dup.force_encoding(Encoding::BINARY) : s
     i = 0
     n = scan.bytesize
     while i < n
       open = scan.byteindex("<%", i)
       if open.nil?
-        out << scan.byteslice(i, n - i)
+        chunk = scan.byteslice(i, n - i)
+        chunk.force_encoding(s.encoding) if restore_enc
+        out << chunk
         break
       end
       # `<%%` is a literal `<%`
       if scan.getbyte(open + 2) == 37 # "%"
-        out << scan.byteslice(i, open - i) << "<%"
+        chunk = scan.byteslice(i, open - i)
+        chunk.force_encoding(s.encoding) if restore_enc
+        out << chunk << "<%"
         i = open + 3
         next
       end
@@ -85,6 +90,7 @@ class ERB
           text = text.byteslice(0, text.bytesize - indent.bytesize)
         end
       end
+      text.force_encoding(s.encoding) if restore_enc
       out << text
       close = scan.byteindex("%>", inner_start)
       raise SyntaxError, "#{@filename}: unterminated ERB tag" if close.nil?
@@ -125,7 +131,6 @@ class ERB
         raise NotImplementedError, "ERB tag <%#{body}%> needs eval; a compiled program renders <%= name %> from result_with_hash only"
       end
     end
-    out.force_encoding(s.encoding)
     out
   end
 

@@ -3595,11 +3595,12 @@ static int emit_step_boxed_limit(Compiler *c, int recv, const int *sv, int sc, B
 
 /* The head of a boxed numeric walk, as one line: the current value _t<tc>
    advances by the step _t<ts> through the poly numeric tower (sp_poly_add
-   keeps a Rational exact) while it stays within the limit _t<tl>. `excl`
-   and `open` are C conditions: an excluded limit is compared with <, an open
-   one (an endless Range) not at all. A zero step raises, a negative one
-   walks down; `guard` (or NULL) runs after the zero check. */
-void emit_boxed_step_head(Buf *b, int tc, int tl, int ts, const char *excl, const char *open, const char *guard) {
+   keeps a Rational exact) while it stays within the limit _t<tl>. Only a
+   nil limit is open. An excluded limit uses a strict comparison.
+   A zero step raises and a negative one walks down. The optional
+   materialization guard runs after the zero check. */
+void emit_boxed_step_head(Buf *b, int tc, int tl, int ts, const char *excl, const char *guard) {
+  char open[48]; snprintf(open, sizeof open, "_t%d.tag == SP_TAG_NIL", tl);
   int td = ++g_tmp, tf = ++g_tmp, fb = ++g_tmp, fl = ++g_tmp, fs = ++g_tmp, fn = ++g_tmp, fi = ++g_tmp;
   buf_printf(b, "if (sp_poly_cmp_ck(_t%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");", ts);
   if (guard) buf_printf(b, " %s", guard);
@@ -3610,11 +3611,11 @@ void emit_boxed_step_head(Buf *b, int tc, int tl, int ts, const char *excl, cons
      the typed Float loop does, rather than adding the step up. An open
      limit (no end) is the infinity on the step's side. An infinite Float
      limit alone leaves an Integer walk, as in CRuby. */
-  buf_printf(b, " sp_bool _t%d = _t%d.tag == SP_TAG_FLT || (!(%s) && _t%d.tag == SP_TAG_FLT && !isinf(_t%d.v.f)) || _t%d.tag == SP_TAG_FLT;"
+  buf_printf(b, " sp_bool _t%d = _t%d.tag == SP_TAG_FLT || (_t%d.tag == SP_TAG_FLT && !isinf(_t%d.v.f)) || _t%d.tag == SP_TAG_FLT;"
                 " sp_float _t%d = 0, _t%d = 0, _t%d = 0, _t%d = 0; sp_int _t%d = 0;"
                 " if (_t%d) { _t%d = sp_num_to_f(_t%d); _t%d = (%s) ? (_t%d ? INFINITY : -INFINITY) : sp_num_to_f(_t%d); _t%d = sp_num_to_f(_t%d);"
                 " _t%d = sp_float_step_size(_t%d, _t%d, _t%d, (%s) ? 1 : 0); _t%d = sp_box_float(_t%d); }",
-             tf, tc, open, tl, tl, ts,
+             tf, tc, tl, tl, ts,
              fb, fl, fs, fn, fi,
              tf, fb, tc, fl, open, td, tl, fs, ts,
              fn, fb, fl, fs, excl, tc, fb);
@@ -3647,21 +3648,17 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
   /* a step of no known kind may hold no number at all */
   if (step >= 0 && repr_as_ty(c, step) == TY_POLY && !an_rat_value(c, step))
     buf_printf(b, " sp_range_step_num_chk(_t%d);", ts);
-  if (fe) {
-    buf_printf(b, " sp_RbVal _t%d = _t%d.fe ? sp_box_float(_t%d.fend) : sp_box_int(_t%d.last);", tl, tr, tr, tr);
-    buf_printf(b, " sp_RbVal _t%d = _t%d.fe ? sp_box_float((sp_float)_t%d.first) : sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ",
-               tc, tr, tr, tr, tc);
-  } else {
-    buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.last);", tl, tr);
-    buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ", tc, tr, tc);
-  }
-  char excl[32], open[32], guard[320];
-  snprintf(excl, sizeof excl, fe ? "sp_range_excl_end(_t%d)" : "_t%d.excl", tr);
-  snprintf(open, sizeof open, "_t%d.noend", tr);
+  /* Read the written endpoint. The Integer walk also sets noend for
+     +Infinity, which is a real upper bound when stepping down. */
+  buf_printf(b, " sp_RbVal _t%d = sp_range_end_box(_t%d);", tl, tr);
+  buf_printf(b, " sp_RbVal _t%d = _t%d.tag == SP_TAG_FLT ? sp_box_float((sp_float)_t%d.first) : sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ",
+             tc, tl, tr, tr, tc);
+  char excl[40], guard[320];
+  snprintf(excl, sizeof excl, "sp_range_excl_end(_t%d)", tr);
   snprintf(guard, sizeof guard,
-           "if (_t%d.noend || sp_poly_cmp_ck(sp_poly_div(sp_poly_sub(_t%d, _t%d), _t%d), sp_box_int(1LL << 30)) >= 0)"
-           " sp_raise_cls(\"RangeError\", \"range too large to materialize\");", tr, tl, tc, ts);
-  emit_boxed_step_head(b, tc, tl, ts, excl, open, materialize ? guard : NULL);
+           "if (_t%d.tag == SP_TAG_NIL || sp_poly_cmp_ck(sp_poly_div(sp_poly_sub(_t%d, _t%d), _t%d), sp_box_int(1LL << 30)) >= 0)"
+           " sp_raise_cls(\"RangeError\", \"range too large to materialize\");", tl, tl, tc, ts);
+  emit_boxed_step_head(b, tc, tl, ts, excl, materialize ? guard : NULL);
   return tc;
 }
 
@@ -3720,7 +3717,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
              "if (_t%d.tag == SP_TAG_NIL || (sp_poly_cmp_ck(_t%d, _t%d), sp_poly_cmp_ck(sp_poly_div(sp_poly_sub(_t%d, _t%d), _t%d), sp_box_int(1LL << 30)) >= 0))"
              " sp_raise_cls(\"RangeError\", \"range too large to materialize\");", tll, tcc, tll, tll, tcc, tss);
     buf_puts(b, " ");
-    emit_boxed_step_head(b, tcc, tll, tss, "0", "0", guard);
+    emit_boxed_step_head(b, tcc, tll, tss, "0", guard);
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", trr, tcc);
     buf_printf(b, " _t%d; })", trr);
     return 1;

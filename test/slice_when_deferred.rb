@@ -31,3 +31,22 @@ calls = 0
 [1, 2, 4, 5].chunk_while { |a, b| calls += 1; b == a + 1 }.each { |r| break }
 p calls
 p [3, 1].slice_when { |a, b| b < a }.each { |r| p r }
+
+# chunk, slice_before and slice_after run their block as the walk reaches
+# each element as well: the runs closed before a raise or a break are
+# yielded, and a stored one reads what its block reads when it is walked
+[[1, 3, 2, 5, -1].chunk { |x| raise ArgumentError, "negative" if x < 0; x.odd? },
+ [1, 2, 0, 3, -1].slice_before { |x| raise ArgumentError, "negative" if x < 0; x == 0 },
+ [1, 2, 0, 3, -1].slice_after { |x| raise ArgumentError, "negative" if x < 0; x == 0 }].each do |runs|
+  runs.each { |r| p r }
+rescue ArgumentError => e
+  puts e.message
+end
+calls = 0
+[1, 2, 3, 4].chunk { |x| calls += 1; x.even? }.each { |r| break }
+p calls
+cut = 2
+runs = [1, 2, 3].chunk { |x| x >= cut }
+cut = 3
+p runs.to_a
+p [1, nil, 0, 2, 3, 0, 4].chunk { |x| x.nil? ? nil : x == 0 ? :_alone : x == 3 ? :_separator : true }.each { |k, r| p [k, r] }

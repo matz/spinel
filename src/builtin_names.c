@@ -683,10 +683,9 @@ int is_itself_name(const char *n) {
 int is_each_char_name(const char *n) {
   return sp_streq(n, "each_char");
 }
-int adjacent_run_mode(const char *n) {
-  if (!n) return 0;
-  if (sp_streq(n, "chunk_while")) return 1;
-  return sp_streq(n, "slice_when") ? 2 : 0;
+int is_run_grouping(const char *n) {
+  return n && (sp_streq(n, "chunk_while") || sp_streq(n, "slice_when") || sp_streq(n, "slice_before") ||
+         sp_streq(n, "slice_after") || sp_streq(n, "chunk"));
 }
 
 int is_tap_alias(const char *n) {

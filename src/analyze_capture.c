@@ -429,16 +429,18 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
 }
 
 
-/* The Array block that becomes part of a first-class adjacent-run Enumerator. */
+/* The Array block that becomes part of a first-class run Enumerator
+   (chunk_while, slice_when, chunk, and slice_before and slice_after with a
+   block and no pattern). */
 int an_adjacent_predicate_mode(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int mode = adjacent_run_mode(nt_str(nt, id, "name"));
-  if (!mode || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  if (!is_run_grouping(nt_str(nt, id, "name")) || nt_ref(nt, id, "arguments") >= 0 ||
+      nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
   switch (infer_type(c, recv)) {
-    case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return mode;
-    case TY_RANGE: return range_enum_redispatch(c, id) ? mode : 0;
+    case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
+    case TY_RANGE: return range_enum_redispatch(c, id);
     default: return 0;
   }
 }

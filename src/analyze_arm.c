@@ -673,7 +673,7 @@ static int record_iteration(Compiler *c, int id, int block) {
     record_binding(c, block, int_elem_binding(c, block, 2));
     return 0;
   }
-  if (sp_streq(nm, "chunk") && repr_of(c, r).elem == TY_INT) {
+  if (sp_streq(nm, "chunk") && repr_of(c, r).elem == TY_INT && !an_adjacent_predicate_mode(c, id)) {
     /* `.inspect` / first-class chunk opens this binding; `.to_a` via
        emit_chunk_family_runs uses the settled slots, so return 0. */
     record_binding(c, block, int_elem_binding(c, block, 1));

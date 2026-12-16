@@ -14,3 +14,18 @@ negative
 [3]
 [1]
 nil
+[true, [1, 3]]
+[false, [2]]
+negative
+[1, 2]
+negative
+[1, 2, 0]
+negative
+2
+[[false, [1, 2]], [true, [3]]]
+[true, [1]]
+[:_alone, [0]]
+[true, [2]]
+[:_alone, [0]]
+[true, [4]]
+nil

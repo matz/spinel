@@ -6281,13 +6281,22 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
   return w->walk_base + w->walk_buf->len;
 }
 
+/* A stored chunk_while, slice_when, slice_before, slice_after or chunk
+   Enumerator over an Array: each step runs the block on the elements it
+   reads then, as CRuby's walk does, and yields a run as soon as it closes.
+   previous is the element before (chunk_while, slice_when) or the run's key
+   (chunk); pending is a run already closed that the next step yields. */
+typedef enum { SP_RUN_CHUNK_WHILE, SP_RUN_SLICE_WHEN, SP_RUN_SLICE_BEFORE, SP_RUN_SLICE_AFTER, SP_RUN_CHUNK } sp_RunKind;
+
 typedef struct {
   sp_EnumDirect direct;
-  sp_RbVal source, previous;
+  sp_RbVal source, previous, pending;
   sp_Proc *predicate;
   sp_PolyArray *group;
   sp_int index;
-  sp_bool split_on_true, done;
+  sp_RunKind kind;
+  sp_sym separator, alone;     /* chunk's :_separator and :_alone */
+  sp_bool has_pending, done;
 } sp_AdjacentRun;
 
 static void sp_adjacent_run_scan(void *p) {
@@ -6295,6 +6304,7 @@ static void sp_adjacent_run_scan(void *p) {
   sp_mark_rbval(run->direct.last);
   sp_mark_rbval(run->source);
   sp_mark_rbval(run->previous);
+  sp_mark_rbval(run->pending);
   sp_gc_mark(run->predicate);
   if (run->group) sp_gc_mark(run->group);
 }
@@ -6307,43 +6317,121 @@ static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
   run->direct.pull = direct->pull;
   run->source = source->source;
   run->predicate = source->predicate;
-  run->split_on_true = source->split_on_true;
+  run->kind = source->kind;
+  run->separator = source->separator;
+  run->alone = source->alone;
   return &run->direct;
+}
+
+/* chunk's [key, run] pair */
+static sp_RbVal sp_chunk_run_pair(sp_RbVal key, sp_PolyArray *group) {
+  SP_GC_ROOT_RBVAL(key); SP_GC_ROOT(group);
+  sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, key);
+  sp_PolyArray_push(pair, sp_box_poly_array(group));
+  return sp_box_poly_array(pair);
+}
+
+/* The run the walk has open, answered as the step's value and closed. */
+static sp_RbVal sp_adjacent_run_close(sp_AdjacentRun *run) {
+  sp_PolyArray *closed = run->group; SP_GC_ROOT(closed);
+  run->group = NULL;
+  return run->kind == SP_RUN_CHUNK ? sp_chunk_run_pair(run->previous, closed) : sp_box_poly_array(closed);
+}
+
+static void sp_adjacent_run_open(sp_AdjacentRun *run, sp_RbVal item) {
+  SP_GC_ROOT_RBVAL(item);
+  sp_PolyArray *group = sp_PolyArray_new(); SP_GC_ROOT(group);
+  sp_PolyArray_push(group, item);
+  sp_gc_wb(run); run->group = group;
+}
+
+/* One chunk element: whether it closes the open run into *out. A nil or
+   :_separator key drops the element, :_alone puts it in a run of its own
+   (pending when a run closes before it), as the materialized chunk does. */
+static sp_bool sp_chunk_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out) {
+  SP_GC_ROOT_RBVAL(item);
+  sp_RbVal key = sp_penum_call1(run->predicate, item);
+  SP_GC_ROOT_RBVAL(key);
+  sp_bool dropped = key.tag == SP_TAG_NIL || (key.tag == SP_TAG_SYM && key.v.i == run->separator);
+  sp_bool alone = key.tag == SP_TAG_SYM && key.v.i == run->alone;
+  sp_bool closes = run->group && (dropped || alone || !sp_poly_rb_equal(run->previous, key));
+  if (closes) *out = sp_adjacent_run_close(run);
+  if (dropped) return closes;
+  if (alone) {
+    sp_PolyArray *single = sp_PolyArray_new(); SP_GC_ROOT(single);
+    sp_PolyArray_push(single, item);
+    sp_RbVal pair = sp_chunk_run_pair(key, single);
+    if (!closes) { *out = pair; return TRUE; }
+    sp_gc_wb(run); run->pending = pair; run->has_pending = TRUE;
+    return TRUE;
+  }
+  if (run->group) { sp_PolyArray_push(run->group, item); return FALSE; }
+  sp_gc_wb(run); run->previous = key;
+  sp_adjacent_run_open(run, item);
+  return closes;
+}
+
+/* One element of the other kinds: whether it closes the open run into *out. */
+static sp_bool sp_adjacent_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out) {
+  SP_GC_ROOT_RBVAL(item);
+  switch (run->kind) {
+    case SP_RUN_CHUNK:
+      return sp_chunk_run_step(run, item, out);
+    case SP_RUN_SLICE_BEFORE: {
+      sp_bool split = sp_poly_truthy(sp_penum_call1(run->predicate, item)) && run->group;
+      if (split) *out = sp_adjacent_run_close(run);
+      if (run->group) sp_PolyArray_push(run->group, item);
+      else sp_adjacent_run_open(run, item);
+      return split;
+    }
+    case SP_RUN_SLICE_AFTER:
+      if (run->group) sp_PolyArray_push(run->group, item);
+      else sp_adjacent_run_open(run, item);
+      if (!sp_poly_truthy(sp_penum_call1(run->predicate, item))) return FALSE;
+      *out = sp_adjacent_run_close(run);
+      return TRUE;
+    default: {
+      if (!run->group) {
+        sp_gc_wb(run); run->previous = item;
+        sp_adjacent_run_open(run, item);
+        return FALSE;
+      }
+      sp_bool split = sp_poly_truthy(sp_penum_call2(run->predicate, run->previous, item)) ==
+                      (run->kind == SP_RUN_SLICE_WHEN);
+      sp_gc_wb(run); run->previous = item;
+      if (split) {
+        *out = sp_adjacent_run_close(run);
+        sp_adjacent_run_open(run, item);
+      }
+      else sp_PolyArray_push(run->group, item);
+      return split;
+    }
+  }
 }
 
 static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   (void)feed;
   sp_AdjacentRun *run = (sp_AdjacentRun *)direct;
   SP_GC_ROOT(run);
-  if (run->done || (!run->group && !sp_poly_arr_len_ex(run->source))) {
-    run->done = TRUE;
-    *out = sp_box_nil();
-    return SP_ENUM_RUN_RETURN;
+  if (run->has_pending) {
+    *out = run->pending;
+    run->has_pending = FALSE; run->pending = sp_box_nil();
+    return SP_ENUM_RUN_YIELD;
   }
-  if (!run->group) {
-    sp_PolyArray *group = sp_PolyArray_new(); SP_GC_ROOT(group);
+  /* (the step allocates after it closes a run: the closed run is rooted here) */
+  sp_RbVal closed = sp_box_nil(); SP_GC_ROOT_RBVAL(closed);
+  while (!run->done && run->index < sp_poly_arr_len_ex(run->source)) {
     sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
-    sp_gc_wb(run); run->group = group; run->previous = item;
-    sp_PolyArray_push(group, item);
-  }
-  while (run->index < sp_poly_arr_len_ex(run->source)) {
-    sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
-    SP_GC_ROOT_RBVAL(item);
-    sp_bool split = sp_poly_truthy(sp_penum_call2(run->predicate, run->previous, item)) == run->split_on_true;
-    sp_gc_wb(run); run->previous = item;
-    if (split) {
-      sp_PolyArray *closed = run->group; SP_GC_ROOT(closed);
-      sp_PolyArray *group = sp_PolyArray_new();
-      sp_gc_wb(run); run->group = group;
-      sp_PolyArray_push(group, item);
-      *out = sp_box_poly_array(closed);
-      return SP_ENUM_RUN_YIELD;
-    }
-    sp_PolyArray_push(run->group, item);
+    if (sp_adjacent_run_step(run, item, &closed)) { *out = closed; return SP_ENUM_RUN_YIELD; }
   }
   run->done = TRUE;
-  *out = sp_box_poly_array(run->group);
-  return SP_ENUM_RUN_YIELD;
+  if (run->group) {
+    *out = sp_adjacent_run_close(run);
+    return SP_ENUM_RUN_YIELD;
+  }
+  *out = sp_box_nil();
+  return SP_ENUM_RUN_RETURN;
 }
 
 /* A blockless each_with_object's Enumerator over an Array: each step reads
@@ -6443,13 +6531,16 @@ sp_Enumerator *sp_enum_ewo_live(sp_RbVal src, sp_RbVal memo) {
   return e;
 }
 
-SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, sp_bool split_on_true) {
+SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth) {
   SP_GC_ROOT_RBVAL(source); SP_GC_ROOT(predicate);
-  sp_poly_iter_check(source, split_on_true ? "slice_when" : "chunk_while");
+  static const char *const kinds[] = {"chunk_while", "slice_when", "slice_before", "slice_after", "chunk"};
+  sp_RunKind kind = SP_RUN_CHUNK;
+  while (kind > SP_RUN_CHUNK_WHILE && strcmp(kinds[kind], meth) != 0) kind--;
+  sp_poly_iter_check(source, meth);
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
   *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
-                           .source = source, .predicate = predicate,
-                           .split_on_true = split_on_true};
+                           .source = source, .predicate = predicate, .kind = kind,
+                           .separator = sp_sym_intern("_separator"), .alone = sp_sym_intern("_alone")};
   sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
   e->has_src = TRUE;
   return sp_enum_as_gen(e);

@@ -3497,13 +3497,12 @@ int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
    source at consumption. Other sources use the materialized runs below.
    Direct .to_a chains have their own emitter at the terminal. */
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
-  int mode = an_adjacent_predicate_mode(c, id);
-  if (mode) {
+  if (an_adjacent_predicate_mode(c, id)) {
     if (nt_safe_nav(c->nt, id) && g_sn_skip != id) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     int proc = emit_blk_proc_tmp(c, nt_ref(c->nt, id, "block"));
-    buf_printf(b, "sp_adjacent_enumerator(_t%d, _t%d, %d)", source, proc, mode == 2);
+    buf_printf(b, "sp_adjacent_enumerator(_t%d, _t%d, \"%s\")", source, proc, nt_str(c->nt, id, "name"));
     return 1;
   }
   int materialized;

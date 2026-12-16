@@ -35,3 +35,4 @@ d = Dflt.new(Target.new)
 p d.hello(3)
 p d.method_missing
 p Renamer.new(Target.new).alias_of_third(4)
+p f.method("method_" + "missing").call(:third, 5)

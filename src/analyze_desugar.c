@@ -12982,6 +12982,17 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
     const char *v = nt_str(nt, st, "content");
     if (v && sp_streq(v, "method_missing")) ok = 0;
   }
+  /* A send or a Method by a name the program computes (`method("method_" + "missing")`) may call method_missing,
+     through an arm made after this send is lowered; one by a name it does not compute holds a literal, which is
+     ":method_missing" only where the scan above found one */
+  for (int id = comp_kind_first(c, NK_CallNode); ok && id >= 0; id = comp_kind_next(c, id)) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(is_send_family(cn) || sp_streq(cn, "method") || sp_streq(cn, "public_method") ||
+                 sp_streq(cn, "instance_method"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av || nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
+    if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
+  }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
     if (!ok) break;
     const Scope *ss = comp_scope_of(c, fs);

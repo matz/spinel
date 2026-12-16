@@ -1202,9 +1202,9 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
 
-# Avoid scanning the corpus for builds and the gate driver. Its gate-legs
-# sub-make and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full,$(MAKECMDGOALS)),)
+# The builds, gate driver and OpenSSL prefix probes need no corpus scan.
+# gate-legs and any mixed invocation with a test goal still load all tests.
+ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show,$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -4560,15 +4560,11 @@ run-test: $(SPINEL)
 	done; \
 	rm -rf "$$D"; \
 	[ $$ok -eq 1 ] && echo "run-test: pass" || exit 1
-gate-bench:
-	+@$(MAKE) --no-print-directory bench
-gate-optcarrot:
-	+@$(MAKE) --no-print-directory optcarrot
-gate-rubyboy:
-	+@$(MAKE) --no-print-directory rubyboy
+gate-bench: bench
+gate-optcarrot: optcarrot
+gate-rubyboy: rubyboy
 .PHONY: gate-compile-time
-gate-compile-time:
-	+@$(MAKE) --no-print-directory compile-time-test
+gate-compile-time: compile-time-test
 gate-rubyspec:
 	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC))
 # The method-table check (tools/method_table_check.sh): a family #10866 has

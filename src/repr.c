@@ -2227,6 +2227,34 @@ ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
   return SA_SELF_PTR;
 }
 
+ScopeParams repr_scope_params(const Compiler *c, int si) {
+  ScopeParams sp;
+  memset(&sp, 0, sizeof sp);
+  if (!c || si < 0 || si >= c->nscopes) return sp;
+  const Scope *s = &c->scopes[si];
+  int has_block_node = 0, has_destruct = 0;
+  int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1;
+  if (pn >= 0 && nt_kind(c->nt, pn) == NK_ParametersNode) {
+    const int *rq = nt_arr(c->nt, pn, "requireds", &sp.nreq);
+    nt_arr(c->nt, pn, "optionals", &sp.nopt);
+    nt_arr(c->nt, pn, "posts", &sp.npost);
+    nt_arr(c->nt, pn, "keywords", &sp.nkw);
+    sp.has_rest = nt_ref(c->nt, pn, "rest") >= 0;
+    sp.has_kwrest = nt_ref(c->nt, pn, "keyword_rest") >= 0;
+    has_block_node = nt_ref(c->nt, pn, "block") >= 0;
+    if (sp.nopt == 0 && sp.npost == 0 && sp.nkw == 0 &&
+        !sp.has_rest && !sp.has_kwrest && !has_block_node) {
+      for (int i = 0; i < sp.nreq; i++)
+        if (nt_kind(c->nt, rq[i]) != NK_RequiredParameterNode) { has_destruct = 1; break; }
+    }
+  }
+  sp.plain_positional = (unsigned)(s->def_node >= 0 && s->rest_idx < 0 && s->kwrest_idx < 0 &&
+                                   sp.nopt == 0 && sp.npost == 0 && sp.nkw == 0 &&
+                                   !sp.has_rest && !sp.has_kwrest && !has_block_node &&
+                                   !has_destruct && sp.nreq == s->nparams);
+  return sp;
+}
+
 ScopeAbi repr_scope_abi(Compiler *c, int si) {
   ScopeAbi abi;
   memset(&abi, 0, sizeof abi);
@@ -2236,6 +2264,7 @@ ScopeAbi repr_scope_abi(Compiler *c, int si) {
   abi.ret = repr_of_ret(c, s);
   abi.ret_void = !is_scalar_ret(abi.ret.as_ty);
   abi.has_blk_param = (unsigned)(s->blk_param && s->blk_param[0] && !s->yields);
+  abi.params = repr_scope_params(c, si);
   if (s->is_cmethod) {
     if (cmethod_takes_self_cls(c, s)) {
       abi.takes_self_cls = 1;

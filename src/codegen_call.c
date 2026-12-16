@@ -8321,12 +8321,8 @@ static int kwh_named_kwarg_fills(Compiler *c, Scope *m, int kwh) {
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   int n = 0;
   for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) {
-      int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
-      n = 0;
-      if (pn >= 0) nt_arr(nt, pn, "keywords", &n);
-      return n;
-    }
+    if (nt_kind(nt, els[e]) == NK_AssocSplatNode)
+      return repr_scope_params(c, m->idx).nkw;
     int key = nt_ref(nt, els[e], "key");
     const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
     for (int e2 = 0; kn && e2 < e; e2++) {
@@ -8417,11 +8413,8 @@ static int method_bm_ret_kind(Compiler *c, Scope *m, int *out_ret) {
 }
 
 static int method_def_has_keywords(Compiler *c, const Scope *m) {
-  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
-  if (pn < 0) return 0;
-  int nk = 0;
-  nt_arr(c->nt, pn, "keywords", &nk);
-  return nk > 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0;
+  ScopeParams sp = repr_scope_params(c, m->idx);
+  return sp.nkw > 0 || sp.has_kwrest;
 }
 
 /* A receiver-bound __bam_ wrapper's __bam_r slot is an sp_oint (bm_self_ctype). */

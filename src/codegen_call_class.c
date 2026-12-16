@@ -9169,17 +9169,8 @@ static int dedit_removable(Compiler *c, const Scope *s) {
 }
 /* Does method s take only plain required parameters (no optional, rest, keyword or block one, no yield)? */
 static int dedit_plain_params(Compiler *c, const Scope *s) {
-  const NodeTable *nt = c->nt;
-  if (s->def_node < 0 || s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->yields || (s->blk_param && s->blk_param[0]))
-    return 0;
-  int pn = nt_ref(nt, s->def_node, "parameters");
-  if (pn < 0) return s->nparams == 0;
-  static const char *const lists[] = { "optionals", "posts", "keywords", NULL };
-  for (int i = 0; lists[i]; i++) { int n = 0; nt_arr(nt, pn, lists[i], &n); if (n) return 0; }
-  if (nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return 0;
-  int n = 0; const int *rq = nt_arr(nt, pn, "requireds", &n);
-  for (int i = 0; i < n; i++) if (nt_kind(nt, rq[i]) != NK_RequiredParameterNode) return 0;
-  return n == s->nparams;
+  ScopeAbi abi = repr_scope_abi(c, s->idx);
+  return !s->yields && !abi.has_blk_param && abi.params.plain_positional;
 }
 /* The C type of parameter i of s, as its signature spells it */
 static void dedit_param_ctype(Compiler *c, const Scope *s, int i, Buf *b) {
@@ -10180,8 +10171,7 @@ static int dedit_trace_local(Compiler *c, int n, ANameHash *out, int depth) {
   for (int i = 0; i < s->nparams; i++) {
     if (!s->pnames[i] || !sp_streq(s->pnames[i], vn)) continue;
     /* (a positional parameter ahead of any rest: the argument at its place) */
-    int dp = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, rq = 0;
-    if (dp >= 0) nt_arr(nt, dp, "requireds", &rq);
+    int rq = repr_scope_params(c, s->idx).nreq;
     if (i >= rq || (s->rest_idx >= 0 && i >= s->rest_idx) || !dedit_trace_callers(c, s, i, 0, out, depth)) return 0;
     any = 1;
   }

@@ -20501,9 +20501,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         if (ty_k == NK_ForwardingSuperNode) {
           /* a declared keyword (`def initialize(msg:)`) goes over as a Hash
              of keywords, which the loop below would pass by position */
-          int pnd = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1;
-          int nkwd = 0;
-          if (pnd >= 0) (void)nt_arr(c->nt, pnd, "keywords", &nkwd);
+          int nkwd = repr_scope_params(c, s->idx).nkw;
           if (nt_ref(c->nt, id, "block") >= 0)
             unsupported(c, id, super_exit ? "a bare super forwarding a block parameter to SystemExit#initialize"
                                           : "a bare super forwarding a block parameter to SystemCallError#initialize");

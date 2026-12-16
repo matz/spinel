@@ -207,15 +207,31 @@ typedef enum {
   SA_SELF_PTR        /* `sp_<cn> *self` (ordinary user class pointer) */
 } ScopeSelfKind;
 
+/* Pure AST/scope parameter-shape summary (safe to query during analysis
+   as well as codegen; never touches codegen-only memos). */
+typedef struct {
+  int nreq;                  /* required leading positional parameters */
+  int nopt;                  /* optional (defaulted) positional parameters */
+  int npost;                 /* required trailing (post-rest) positional parameters */
+  int nkw;                   /* declared keyword parameters */
+  unsigned has_rest:1;       /* signature declares `*rest` (or anonymous `*`) */
+  unsigned has_kwrest:1;     /* signature declares `**kwrest` (or `**nil` / `...`) */
+  unsigned plain_positional:1; /* plain required positional params only */
+} ScopeParams;
+
 typedef struct {
   ScopeSelfKind self_kind;
   const char *self_deref;    /* "." for SA_SELF_VOBJ, "->" for other instance methods, NULL when !takes_self */
   Repr ret;                  /* Ruby result and settled C return representation */
+  ScopeParams params;        /* settled parameter-shape summary */
   unsigned takes_self:1;     /* instance method taking `self` parameter */
   unsigned takes_self_cls:1; /* class method taking `sp_Class _sp_cls` */
   unsigned has_blk_param:1;  /* escaping `&blk` passed as `sp_Proc *const` */
   unsigned ret_void:1;       /* C function returns `void` */
 } ScopeAbi;
+
+/* Pure parameter-shape summary for method scope `si` (analysis- and codegen-safe). */
+ScopeParams repr_scope_params(const Compiler *c, int si);
 
 /* Classify the C representation of `self` for instance method `mi` (or -1)
    when invoked on receiver class `cls_id`. */

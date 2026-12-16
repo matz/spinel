@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 # A large Hash or Array literal of constants whose keys and values have one
 # type each is built by a loop over static tables, not a statement per
 # element: the same contents, duplicate keys last-wins in first-insertion
@@ -72,6 +74,7 @@ SYMS = {
   :s114 => 114, :s115 => "o115", :s116 => 116, :s117 => "o117", :s118 => 118, :s119 => "o119",
   :s120 => 120, :s121 => "o121", :s122 => 122, :s123 => "o123", :s124 => 124, :s125 => "o125",
   :s126 => 126, :s127 => "o127", :s128 => 128, :s129 => "o129",
+  :min => -9223372036854775808, :bytes => "a\0b", :flag => false, :missing => nil,
 }
 FLOATS = [
   0.25, 1.25, 2.25, 3.25, 4.25, 5.25, 6.25, 7.25, 8.25, 9.25, 10.25, 11.25, 12.25,
@@ -147,6 +150,7 @@ p a.size, a[-129], a[0], a[1], a.equal?(b), a == b
 a[1] = "added"
 p b.size, b[0], a.keys.last
 p SYMS.size, SYMS[:s128], SYMS[:s129], SYMS.values.count { |v| v.is_a?(String) }
+p SYMS[:min], SYMS[:bytes].bytes, SYMS[:flag], SYMS[:missing]
 p FLOATS.size, FLOATS.sum, FLOATS[259]
 x = ints
 x << 5

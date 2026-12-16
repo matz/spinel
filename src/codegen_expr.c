@@ -5040,51 +5040,46 @@ static void emit_str_lit_late(Compiler *c, const int *els, int n, int t) {
 /* (a large literal of literals is a static table, not a push or set per element: cc's time grows with their square in one function) */
 enum { LIT_TABLE_MIN_ROWS = 64 };
 
-static const char *lit_box_arg(const char *t, const char *name, char *out, size_t cap) {
-  size_t nl = strlen(name), tl = strlen(t);
-  if (tl < nl + 1 || strncmp(t, name, nl) != 0 || t[tl - 1] != ')') return NULL;
-  size_t al = tl - nl - 1;
-  if (al >= cap) return NULL;
-  memcpy(out, t + nl, al); out[al] = 0;
-  const char *p = out;
-  if (strncmp(p, "((sp_sym)", 9) == 0) p += 9;
-  for (; *p; p++)
-    if (!strchr("0123456789abcdefABCDEFxXL.+-() ", *p)) return NULL;
-  return out;
-}
-
-/* (read from the emitted box, not the node: a leaf whose box is no constant, a Bignum or a String the program changes, keeps the statement path) */
-static int lit_leaf_row(const char *t, Buf *rows) {
-  char arg[96];
-  if (!t) return 0;
-  if (strcmp(t, "sp_box_nil()") == 0) { buf_puts(rows, "SP_LIT_NIL,"); return 1; }
-  static const struct { const char *box, *lit; } forms[] = {
-    { "sp_box_int(", "SP_LIT_INT" }, { "sp_box_float(", "SP_LIT_FLT" },
-    { "sp_box_bool(", "SP_LIT_BOOL" }, { "sp_box_sym(", "SP_LIT_SYM" },
-  };
-  for (size_t i = 0; i < sizeof forms / sizeof forms[0]; i++)
-    if (lit_box_arg(t, forms[i].box, arg, sizeof arg) && arg[0]) {
-      buf_printf(rows, "%s(%s),", forms[i].lit, arg);
+/* Only literal nodes with a static initializer may skip evaluation. The
+   destination picks the form: a boxed row, a String key's bytes, or the
+   typed element (including a String handle). Conversions, substitutions
+   and allocations stay on the ordinary store path. */
+static int lit_scalar(Compiler *c, int id, Repr slot, Buf *rows) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || arg_ran_first(id, 0)) return 0;
+  const char *form;
+  int boxed = slot.as_ty == TY_POLY;
+  switch (nt_kind(nt, id)) {
+    case NK_IntegerNode:
+      if (nt_str(nt, id, "bigval")) return 0;
+      form = "SP_LIT_INT"; break;
+    case NK_FloatNode: form = "SP_LIT_FLT"; break;
+    case NK_TrueNode: case NK_FalseNode: form = "SP_LIT_BOOL"; break;
+    case NK_SymbolNode: form = "SP_LIT_SYM"; break;
+    case NK_StringNode:
+      if (!repr_frozen_literal(c, id)) return 0;
+      form = "SP_LIT_STR"; break;
+    case NK_NilNode:
+      if (!boxed) return 0;
+      buf_puts(rows, "SP_LIT_NIL,");
       return 1;
-    }
-  static const char sb[] = "sp_box_str_new(";
-  size_t tl = strlen(t);
-  if (tl > sizeof sb && strncmp(t, sb, sizeof sb - 1) == 0 && t[tl - 1] == ')') {
-    char *in = strndup(t + sizeof sb - 1, tl - sizeof sb);
-    int id = fzl_text_id(in);
-    if (id >= 0) buf_printf(rows, "SP_LIT_STR(&_fzl_%s_o.s),", fzl_id_name(id));
-    free(in);
-    return id >= 0;
+    default: return 0;
   }
-  return 0;
+  if (!boxed && repr_as_ty(c, id) != slot.as_ty) return 0;
+  if (boxed) buf_printf(rows, "%s(", form);
+  if (nt_kind(nt, id) == NK_StringNode && (boxed || slot.handle)) {
+    if (!emit_frozen_literal_handle(c, id, rows)) return 0;
+  }
+  else emit_expr(c, id, rows);
+  buf_puts(rows, boxed ? ")," : ",");
+  return 1;
 }
 
-/* (emit_boxed, not emit_boxed_operand: a literal is no call whose handle a later operand could change) */
 static int lit_table_elem(Compiler *c, int id, Buf *rows) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ArrayNode) {
-    if (repr_as_ty(c, id) != TY_POLY_ARRAY) return 0;
+    if (arg_ran_first(id, 0) || repr_as_ty(c, id) != TY_POLY_ARRAY) return 0;
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     buf_printf(rows, "SP_LIT_ARRAY(%d),", n);
@@ -5092,15 +5087,7 @@ static int lit_table_elem(Compiler *c, int id, Buf *rows) {
       if (!lit_table_elem(c, els[e], rows)) return 0;
     return 1;
   }
-  if (!(k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode || k == NK_TrueNode ||
-        k == NK_FalseNode || k == NK_SymbolNode || k == NK_StringNode)) return 0;
-  size_t pre = g_pre ? g_pre->len : 0;
-  Buf lb; memset(&lb, 0, sizeof lb);
-  emit_boxed(c, id, &lb);
-  int ok = (g_pre ? g_pre->len : 0) == pre && lit_leaf_row(lb.p, rows);
-  if (g_pre && g_pre->len != pre) { g_pre->len = pre; if (g_pre->p) g_pre->p[pre] = 0; }
-  free(lb.p);
-  return ok;
+  return lit_scalar(c, id, repr_rendered(c, TY_POLY, 0), rows);
 }
 
 static int lit_rows_at_least(const NodeTable *nt, int id, int want) {
@@ -5136,103 +5123,45 @@ static int lit_table(Compiler *c, int id, int is_hash) {
   return lt;
 }
 
-enum { LC_NONE, LC_INT, LC_FLT, LC_SYM, LC_ADDR, LC_BOXED };
-/* (a typed literal's rows are cheap calls: the loop pays only past a few hundred) */
+/* A typed literal pays for the loop past a few hundred rows. Build the
+   columns off to the side so one nonconstant leaves the whole literal to
+   the ordinary emitter, including its evaluation order and nil stores. */
 enum { LIT_LOOP_MIN_ROWS = 256 };
 
-/* (a frozen literal's address: a static constant, the same object at every row) */
-static int lit_fzl_addr(const char *t) {
-  static const char *const forms[][2] = { { "((char *)_fzl_", ".d)" }, { "(&_fzl_", "_o.s)" } };
-  size_t tl = strlen(t);
-  for (size_t f = 0; f < sizeof forms / sizeof forms[0]; f++) {
-    size_t pl = strlen(forms[f][0]), sl = strlen(forms[f][1]);
-    if (tl <= pl + sl || strncmp(t, forms[f][0], pl) != 0 || strcmp(t + tl - sl, forms[f][1]) != 0) continue;
-    size_t i = pl;
-    while (i < tl - sl && (isalnum((unsigned char)t[i]) || t[i] == '_')) i++;
-    if (i == tl - sl) return 1;
-  }
-  return 0;
-}
-
-/* One argument of a row as a static table's row, by its emitted text (lit_leaf_row's reading) */
-static int lit_col_kind(const char *t, Buf *row) {
-  size_t tl = strlen(t);
-  if (lit_leaf_row(t, row)) return LC_BOXED;
-  if (lit_fzl_addr(t)) { buf_printf(row, "%s,", t); return LC_ADDR; }
-  const char *p = t;
-  int sym = strncmp(p, "((sp_sym)", 9) == 0;
-  if (sym) p += 9;
-  if (!*p) return LC_NONE;
-  for (const char *q = p; *q; q++)
-    if (!strchr("0123456789abcdefABCDEFxXL.+-() ", *q)) return LC_NONE;
-  int kind = sym ? LC_SYM : tl > 2 && strcmp(t + tl - 2, "LL") == 0 ? LC_INT :
-             strchr(t, '.') && !strpbrk(t, "xXfFL") ? LC_FLT : LC_NONE;
-  if (kind) buf_printf(row, "%s,", t);
-  return kind;
-}
-
-/* A typed literal's rows from `from` on, each `f(_t<t>, a[, b]);` of constant arguments, become one loop over
-   static tables (lit_table's reason); any other row leaves them as they are */
-static void lit_rows_as_loop(int t, size_t from) {
-  enum { MAX_COLS = 2 };
-  Buf rows[MAX_COLS]; memset(rows, 0, sizeof rows);
-  int kind[MAX_COLS] = { 0 }, ncol = -1, nrows = 0, ok = 1;
-  char *fn = NULL;
-  char head[32]; snprintf(head, sizeof head, "(_t%d, ", t);
-  const char *p = g_pre->p + from, *end = g_pre->p + g_pre->len;
-  while (ok && p < end) {
-    while (p < end && *p == ' ') p++;
-    const char *nm = p;
-    while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
-    size_t hl = strlen(head);
-    if (p == nm || (size_t)(end - p) < hl || strncmp(p, head, hl) != 0) { ok = 0; break; }
-    if (!fn) fn = strndup(nm, (size_t)(p - nm));
-    else if (strlen(fn) != (size_t)(p - nm) || strncmp(fn, nm, (size_t)(p - nm)) != 0) { ok = 0; break; }
-    p += hl;
-    int col = 0, depth = 0;
-    const char *a = p;
-    for (; ok && p < end; p++) {
-      if (*p == '(') depth++;
-      else if (*p == ')' && depth > 0) depth--;
-      else if ((*p == ',' && depth == 0) || *p == ')') {
-        char *arg = strndup(a, (size_t)(p - a));
-        int k = col < MAX_COLS ? lit_col_kind(arg, &rows[col]) : LC_NONE;
-        if (k == LC_NONE || (kind[col] && kind[col] != k)) ok = 0;
-        else kind[col] = k;
-        free(arg);
-        col++;
-        if (*p == ')') break;
-        a = p + 2;
-        if (a > end || p[1] != ' ') ok = 0;
-        else p++;
-      }
+static int emit_lit_loop(Compiler *c, int id, TyKind rt, int t, const int *els, int n) {
+  const NodeTable *nt = c->nt;
+  if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) < LIT_LOOP_MIN_ROWS) return 0;
+  int hash = ty_is_hash(rt), ncols = hash ? 2 : 1;
+  Repr elem = repr_rendered(c, typed_elem_kind(rt), typed_elem_is_handle(rt));
+  Repr col[2] = { hash ? repr_rendered(c, ty_hash_key(rt), 0) : elem, elem };
+  Buf rows[2] = {0};
+  int ok = 0;
+  for (int j = 0; j < n; j++) {
+    int e = els[j];
+    if (hash) {
+      if (nt_kind(nt, e) != NK_AssocNode || kwh_elem_dropped(nt, id, j)) goto done;
+      if (!lit_scalar(c, nt_ref(nt, e, "key"), col[0], &rows[0])) goto done;
+      e = nt_ref(nt, e, "value");
     }
-    if (!ok || p >= end || strncmp(p, ");\n", 3) != 0 || (ncol >= 0 && col != ncol)) { ok = 0; break; }
-    ncol = col; nrows++;
-    p += 3;
+    if (!lit_scalar(c, e, elem, &rows[ncols - 1])) goto done;
   }
-  if (ok && nrows > 0) {
-    Buf out; memset(&out, 0, sizeof out);
-    int lc = ++g_tmp;
-    for (int i = 0; i < ncol; i++) {
-      emit_indent(&out, g_indent);
-      if (kind[i] == LC_ADDR)
-        buf_printf(&out, "static __typeof__(%.*s) const", (int)strcspn(rows[i].p, ","), rows[i].p);
-      else buf_printf(&out, "static const %s", kind[i] == LC_INT ? "long long" : kind[i] == LC_FLT ? "double" :
-                                               kind[i] == LC_SYM ? "sp_sym" : "sp_RbVal");
-      buf_printf(&out, " _lc%d_%d[] = { %s };\n", lc, i, rows[i].p);
-    }
-    emit_indent(&out, g_indent);
-    buf_printf(&out, "for (sp_int _li%d = 0; _li%d < %d; _li%d++) %s(_t%d", lc, lc, nrows, lc, fn, t);
-    for (int i = 0; i < ncol; i++)
-      buf_printf(&out, ", _lc%d_%d[_li%d]", lc, i, lc);
-    buf_puts(&out, ");\n");
-    g_pre->len = from; g_pre->p[from] = 0;
-    buf_puts(g_pre, out.p);
-    free(out.p);
+  int lc = ++g_tmp;
+  for (int i = 0; i < ncols; i++) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "static %s const _lc%d_%d[] = { %s };\n", c_repr_type_name(col[i]), lc, i, rows[i].p);
   }
-  for (int i = 0; i < MAX_COLS; i++) free(rows[i].p);
-  free(fn);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _li%d = 0; _li%d < %d; _li%d++) ", lc, lc, n, lc);
+  if (hash) emit_hash_entry(g_pre, rt, "set");
+  else emit_array_entry(g_pre, array_kind(rt), "push");
+  buf_printf(g_pre, "(_t%d", t);
+  for (int i = 0; i < ncols; i++) buf_printf(g_pre, ", _lc%d_%d[_li%d]", lc, i, lc);
+  buf_puts(g_pre, ");\n");
+  ok = 1;
+done:
+  free(rows[0].p);
+  free(rows[1].p);
+  return ok;
 }
 
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
@@ -5378,7 +5307,10 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
     else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, t, k);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
-    size_t rows_from = g_pre->len;
+    if (emit_lit_loop(c, id, at, t, els, n)) {
+      buf_printf(b, "_t%d", t);
+      return 1;
+    }
     if (sp_streq(k, "Str") && str_lit_reads_late(c, els, n)) {
       emit_str_lit_late(c, els, n, t);
       buf_printf(b, "_t%d", t);
@@ -5461,7 +5393,6 @@ else {
         free(el.p);
       }
     }
-    if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) >= LIT_LOOP_MIN_ROWS) lit_rows_as_loop(t, rows_from);
     buf_printf(b, "_t%d", t);
     return 1;
   }
@@ -5496,7 +5427,10 @@ else {
     else buf_printf(g_pre, "sp_%sHash *_t%d = sp_%sHash_new();\n", hn, t, hn);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
-    size_t rows_from = g_pre->len;
+    if (emit_lit_loop(c, id, ht, t, els, n)) {
+      buf_printf(b, "_t%d", t);
+      return 1;
+    }
     int sym_poly = (repr_hash_is(hr, TY_SYMBOL, TY_POLY) || repr_hash_is(hr, TY_STRING, TY_POLY));
     int poly_poly = (repr_hash_is(hr, TY_POLY, TY_POLY));
     for (int j = 0; j < n; j++) {
@@ -5634,7 +5568,6 @@ else {
       buf_puts(g_pre, (tk >= 0 || tv >= 0) ? "); }\n" : ");\n");
       free(kb.p); free(vb.p);
     }
-    if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) >= LIT_LOOP_MIN_ROWS) lit_rows_as_loop(t, rows_from);
     buf_printf(b, "_t%d", t);
     return 1;
   }

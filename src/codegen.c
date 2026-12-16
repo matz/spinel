@@ -13185,14 +13185,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      middle, extras dropped, missing posts nil. The posts were taken from
      the end, so `proc { |a, b = 5, c| }.call(1, 2, 3, 4)` bound c = 4 and
      `.call(1, "s", :t)` into `|a = 5, b|` bound b = :t. */
-  /* A local a default binds (a block param in `x = a.map { |i| i }`) is
-     declared ahead of the optional and keyword slots that evaluate it. */
-  NameSet dlocals = {0}, dused = {0};
-  proc_collect_body_locals(c, proc_params_node(c, create), &dused, &dlocals);
-  free(dused.v);
-  for (int i = 0; i < dlocals.n; i++) {
-    LocalVar *lv = scope_local(bs, dlocals.v[i]);
-    if (nameset_has(&params, dlocals.v[i])) continue;
+  /* A default may read a destructured local before the synthetic
+     assignments at body entry. Declare it with its initial nil value
+     here. The local set already includes names bound by defaults. */
+  for (int i = 0; i < locals.n; i++) {
+    LocalVar *lv = scope_local(bs, locals.v[i]);
+    if (nameset_has(&params, locals.v[i])) continue;
     if (lv && lv->type != TY_UNKNOWN && !lv->is_cell) declare_local(c, pb, lv, proc_local_needs_volatile(c, create, lv));
   }
   if ((restn && restn[0]) || nposts > 0 || nopts > 0 || nnumbered > 0) {
@@ -13401,16 +13399,6 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   buf_printf(pb, "    for (int _sp_ac = 0; _sp_ac < argc%s && _sp_ac < 16; _sp_ac++)"
                  " _sp_proc_poly_args[_sp_ac] = sp_box_nil();\n", has_kwp ? " + _sp_haskw" : "");
   buf_puts(pb, "    _sp_proc_poly_ret = sp_box_nil();\n");
-  for (int i = 0; i < locals.n; i++) {
-    LocalVar *lv = scope_local(bs, locals.v[i]);
-    /* a celled local is a captured var (accessed via _cap), not a fn-local */
-    /* skip virtual &block slots (TY_UNKNOWN) but allow rescue-bind vars (TY_EXCEPTION) */
-    /* a reassigned PARAMETER is already bound by the arg prologue above --
-       re-declaring it is a C redefinition (#3309) */
-    if (nameset_has(&params, locals.v[i]) || nameset_has(&dlocals, locals.v[i])) continue;
-    if (lv && lv->type != TY_UNKNOWN && !lv->is_cell) declare_local(c, pb, lv, proc_local_needs_volatile(c, create, lv));
-  }
-  free(dlocals.v);
   if (pr_lambda) emit_lambda_home_enter(pb);
   /* (a `x.n += 1` still written as one is a store with no value, kept where
      nothing reads the block's answer, cow_statement_dropped) */

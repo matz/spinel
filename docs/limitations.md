@@ -560,26 +560,11 @@ lambda read out of a container or a local that may be nil. What is left:
   array holds one kind of element" below). CRuby's Array is heterogeneous and
   would accept it; the typed array is what cannot. Through a poly slot
   (`[arr.method(:push)][0].call("z")`) the adapter's thunk raises the same
-  `TypeError`. An out-of-kind INDEX still raises CRuby's `TypeError`, and a zero-argument
-  `arr.method(:[]).call()` raises `ArgumentError` rather than reading index 0.
-  A zero-argument `arr.method(:[]).to_proc.call()` raises the same
-  `ArgumentError` through the proc trampoline; the unmodeled two-argument
-  slice form (`arr.method(:[]).to_proc.call(0, 2)`) still answers `arr[0]`
-  where CRuby answers `[arr[0], arr[1]]`.
+  `TypeError`. An out-of-kind INDEX still raises CRuby's `TypeError`.
   The value refusals can mutate before they raise: `arr.method(:push).call(3,
   "z")` appends `3` and then refuses `"z"`, so a rescued
   `TypeError` leaves the array partially pushed (CRuby's untyped Array
   would have appended both).
-- Over-arity is not modeled on the static route: a bound array operator whose
-  wrapper/adapter C cast has a fixed operand count ignores operands past the
-  ones it models. `ia.method(:[]).call(0, 2, 3)` answers `ia[0]` where CRuby
-  raises `ArgumentError`, and `ia.method(:[]=).call(0, 9, 8)` sets index 0
-  where CRuby performs the slice assignment. The in-range slice forms (two
-  arguments to `[]`, three to `[]=`) are accepted and ignored the same way.
-  Through a poly slot the adapter's thunk takes each count Array's op takes
-  (`[ia.method(:push)][0].call(8, 9)` pushes both, `[ia.method(:[]=)][0]`
-  called with a start, a length and a value splices) and raises CRuby's
-  `ArgumentError` for any other.
 
 A parameter default that WRITES a local the method body READS -- the
 `def index_with(default = (no_default = true))` idiom, or
@@ -593,10 +578,6 @@ not a literal the same way, in order, since `$_` there is the method's own.
 The parameter's inferred type therefore includes Symbol (a scalar parameter
 widens to a boxed one), and a caller passing that very symbol is taken as
 omitting the argument.
-
-A typed-array adapter Method (`arr.method(:push)`) reports the CRuby arity of
-the Array op it stands in for (`-1`) except for `[]`, whose adapter Method still
-reports `1` through a poly slot where CRuby answers `-1`.
 
 #### `exception` on a class
 

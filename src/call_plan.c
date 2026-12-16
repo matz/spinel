@@ -28254,8 +28254,14 @@ static int cplan_protected_pair_open(Compiler *c, int id, int rcv) {
   if (rcv < 0 || rcv >= c->nclasses) return 0;
   char *wn = setter_name_of(attr);
   int ro = -1, wo = -1;
+  /* (a writer the class has none of, or a public one, adds no test of its
+     own: the read's is the pair's, and the missing writer raises as it is
+     reached) */
+  int wv = cplan_method_vis(c, id, rcv, wn, 0, &wo);
+  int wfree = wv == SP_VIS_PUBLIC ||
+              (call_target(c, id, rcv, wn, 0, NULL) < 0 && !call_attr_target(c, id, rcv, attr, CT_ATTR | CT_WRITER, NULL));
   int same = cplan_method_vis(c, id, rcv, attr, 0, &ro) == SP_VIS_PROTECTED &&
-             cplan_method_vis(c, id, rcv, wn, 0, &wo) == SP_VIS_PROTECTED && ro >= 0 && ro == wo;
+             ((wv == SP_VIS_PROTECTED && ro >= 0 && ro == wo) || wfree);
   free(wn);
   return same;
 }

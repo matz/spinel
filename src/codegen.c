@@ -24940,7 +24940,28 @@ static int const_in_class_header(const NodeTable *nt, const int *par, int i, int
 }
 
 static unsigned char *scan_dsl_arg_nodes(Compiler *c);
+/* Does a call of a protected method test self's class at run time (protected_self_cond: sp_class_le): a call, or
+   the read and write pair of a compound write, from a method of a proper ancestor of the method's owner? */
+static int program_tests_protected_self(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++)
+    for (int v = 0; v < c->classes[k].nvis && !any; v++) any = c->classes[k].vis_kinds[v] == SP_VIS_PROTECTED;
+  if (!any) return 0;
+  static const NodeKind kinds[] = { NK_CallNode, NK_CallOperatorWriteNode };
+  for (int q = 0; q < 2; q++) NT_FOREACH_KIND(nt, kinds[q], id) {
+    const char *nm = nt_str(nt, id, kinds[q] == NK_CallNode && nt_str(nt, id, "cow_attr") ? "cow_attr" : "name");
+    if (!nm) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      int owner = -1;
+      if (!c->classes[k].nvis || cplan_method_vis(c, id, k, nm, 0, &owner) != SP_VIS_PROTECTED) continue;
+      if (cplan_protected_self_below(c, id, owner, k)) return 1;
+    }
+  }
+  return 0;
+}
 static int program_needs_class_machinery(Compiler *c) {
+  if (program_tests_protected_self(c)) return 1;
   /* A user exception class is matched by rescue through the bank's
      sp_user_exc_parent; any other class needs it only for the
      introspection the scan below looks for (#8401) */

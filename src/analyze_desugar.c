@@ -40823,6 +40823,42 @@ static int cvce_proc_may_define(const NodeTable *nt) {
   }
   return 0;
 }
+/* The Procs `&x` may hand on, where x reads the block parameter of the method around call id
+   (`def run(bases, &block) ... base.class_eval(&block)`): the literal blocks the program's calls of the method
+   give it. 1 where one of them holds a `def`, an `alias` or an `undef` (sce_defines), or where the blocks are not
+   all such literals (a call that hands on a block of its own, `&b`, or a name a send may call); 0 where none
+   does; -1 where x is no such parameter. */
+static int cvce_param_procs_define(Compiler *c, NodeTable *nt, int id, int x) {
+  const char *xn = nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+  if (!xn) return -1;
+  const int *par = nt_parents(nt);
+  int blocks = 0, d = par ? par[id] : -1;
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_LambdaNode || class_def_opens_frame(nt, d)) return -1;
+    if (k == NK_BlockNode) blocks++;
+    d = par[d];
+  }
+  if (d < 0 || (int)nt_int(nt, x, "depth", 0) != blocks) return -1;
+  int pm = nt_ref(nt, d, "parameters"), bp = pm >= 0 ? nt_ref(nt, pm, "block") : -1;
+  const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  const char *dn = nt_str(nt, d, "name");
+  if (!bn || !dn || !sp_streq(bn, xn)) return -1;
+  /* (a name a send, a Method or an alias may call: its blocks are not all at the calls of the name) */
+  if (an_calls_named_first(c, "send") >= 0 || an_calls_named_first(c, "__send__") >= 0 ||
+      an_calls_named_first(c, "public_send") >= 0 || an_calls_named_first(c, "method") >= 0 ||
+      an_calls_named_first(c, "alias_method") >= 0)
+    return 1;
+  int nal = 0;
+  nt_nodes_of_kind(nt, NK_AliasMethodNode, &nal);
+  if (nal > 0) return 1;
+  for (int k = an_calls_named_first(c, dn); k >= 0; k = an_calls_named_next(k)) {
+    int kb = nt_ref(nt, k, "block");
+    if (kb < 0) continue;
+    if (nt_kind(nt, kb) != NK_BlockNode || sce_defines(nt, nt_ref(nt, kb, "body"))) return 1;
+  }
+  return 0;
+}
 static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt) {
   const char *nm = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
@@ -40866,8 +40902,10 @@ int desugar_class_value_class_eval(Compiler *c) {
       if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
       TyKind rt = infer_type(c, r);
       if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
-      if (proc_defs < 0) proc_defs = cvce_proc_may_define(nt);
-      if (proc_defs) continue;
+      int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
+      if (pp > 0) continue;
+      if (pp < 0 && proc_defs < 0) proc_defs = cvce_proc_may_define(nt);
+      if (pp < 0 && proc_defs) continue;
       /* (an exec form's arguments would run after the test) */
       if (rt == TY_POLY && an > 0) continue;
       changed |= cvce_block_arg(c, nt, id, to, rt);

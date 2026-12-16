@@ -3523,8 +3523,8 @@ static int is_catch_call(Compiler *c, int id) {
 }
 
 /* A node that emits a setjmp around its own subtree: a begin, an
-   `x rescue y` modifier, a `loop {}`, a `catch {}`, or a heavy
-   break-carrying call. */
+   `x rescue y` modifier, a `loop {}`, a `catch {}`, a heavy
+   break-carrying call, or an Enumerator's each, find, detect or take_while. */
 /* A `begin` with no rescue, else or ensure -- the `begin ... end while`
    do-while -- emits no handler frame (emit_begin), so no setjmp */
 static int begin_has_handler(const NodeTable *nt, int id) {
@@ -3538,7 +3538,7 @@ static int is_setjmp_construct(Compiler *c, int id) {
   return (k == NK_BeginNode && begin_has_handler(c->nt, id) && !an_begin_elides_setjmp(c, id)) ||
          (k == NK_RescueModifierNode && !an_rescue_mod_elides_setjmp(c, id)) ||
          is_stopiter_loop(c, id) || is_catch_call(c, id) || is_heavy_brk_call(c, id) ||
-         is_enum_stream_walk(c, id);
+         is_enum_stream_walk(c, id) || is_enum_pull_walk(c, id);
 }
 
 /* Does scope `si` itself emit a setjmp: one of the constructs above, or a

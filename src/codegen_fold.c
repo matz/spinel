@@ -7238,6 +7238,28 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
    collector enumerator, whose result we cannot rebuild here). The statement
    form is served by the iter emitter; immediate array chains by
    emit_with_index_expr above. Returns 1 if handled. */
+
+/* Is `id` a find, detect or take_while with a block on an Enumerator, whose
+   block emit_enum_find_expr runs under the setjmp StopIteration longjmps to?
+   The emitter asks it, and so does the volatile analysis
+   (is_setjmp_construct): a local the block writes is read after that longjmp. */
+int is_enum_pull_walk(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || !is_find_or_take_while(name)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || repr_as_ty(c, recv) != TY_ENUMERATOR) return 0;
+  /* find(ifnone) { }: the proc answers when nothing matched, exactly as the
+     array form serves it. Any other argument stays a loud reject. (#3814) */
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc > 0 && (argc != 1 || !argv || sp_streq(name, "take_while") ||
+                   repr_as_ty(c, argv[0]) != TY_PROC)) return 0;
+  /* the program's own Enumerator method of the name is the call's target */
+  const CallPlan up = cplan_user(c, id);
+  return !(up.mi >= 0 && up.via == UC_REOPEN);
+}
+
 /* enum.find/detect/take_while { |v| pred } driven lazily via #next inside a
    StopIteration setjmp frame (the Kernel#loop pattern), so an infinite
    generator enum (blockless `loop`, possibly .with_index-chained) works and
@@ -7251,7 +7273,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   /* any? / all? / none? / one? with no block: each element's truth, or a
      pattern's === of it, pulled until the answer is known */
   int quant = name && is_quantifier(name) && nt_ref(nt, id, "block") < 0;
-  if (!name || (!take && !inc && !quant && !sp_streq(name, "find") && !sp_streq(name, "detect"))) return 0;
+  if (!inc && !quant && !is_enum_pull_walk(c, id)) return 0;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   int iargc; const int *iargv = nt_call_args(nt, id, &iargc);
   /* `find(&pr)`: a Proc drives the test in place of a literal block, called
@@ -7277,11 +7299,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   /* the program's own Enumerator method of the name is the call's target */
   { const CallPlan up = cplan_user(c, id);
     if (up.mi >= 0 && up.via == UC_REOPEN) return 0; }
-  /* find(ifnone) { }: the proc answers when nothing matched, exactly as the
-     array form serves it. Any other argument stays a loud reject. (#3814) */
-  int f_ifnone = !inc && !quant && !take && iargc == 1 && iargv &&
-                 repr_as_ty(c, iargv[0]) == TY_PROC;
-  if (!inc && !quant && iargc > 0 && !f_ifnone) return 0;
+  int f_ifnone = !inc && !quant && iargc == 1;   /* the one argument is_enum_pull_walk takes */
   int noblk = inc || quant || pblk >= 0;
   const char *p0_orig = noblk ? NULL : block_param_name(c, block, 0);
   const char *p0 = p0_orig ? rename_local(p0_orig) : NULL;

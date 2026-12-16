@@ -3790,6 +3790,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b);
 int brk_wrapper_light(Compiler *c, int id);
 int brk_wrapper_surely_light(Compiler *c, int id);
 int is_enum_stream_walk(Compiler *c, int id);
+int is_enum_pull_walk(Compiler *c, int id);
 void emit_array_splice(Compiler *c, int id, int recv, TyKind rt, int start_node, int len_node, int range_node, int rhs_node, Buf *b);
 /* A held Array or String index in one dispatch arm. Close with view_unwind. */
 int bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind);

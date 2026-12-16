@@ -1,3 +1,4 @@
+# spinel: int64
 # Marshal.dump of a Time writes CRuby's _dump record (`Iu:Time`, the UTC
 # civil fields packed in 8 bytes, the years past them, and the nano_num,
 # nano_den, submicro, offset and zone instance variables), and Marshal.load

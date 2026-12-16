@@ -790,7 +790,7 @@ static void emit_capture_source(Compiler *c, int site, const char *sym, int tv, 
     emit_source_target(c, &src, cm, b);
     buf_puts(b, "; else ");
   }
-  int root = cplan_root_method(c, site, "Object", sym, NULL);
+  int root = cplan_capture_root_target(c, site, sym);
   for (int i = 0; BAM_RECV_CLS[i]; i++) {
     const char *cls = BAM_RECV_CLS[i], *own = builtin_method_owner(cls, sym);
     int target = cplan_builtin_reopen_def(c, site, cls, sym, own);

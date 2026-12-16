@@ -2354,6 +2354,9 @@ const LocalVar *cplan_top_def_cell(Compiler *c, int call, const char *name);
    then its visibility), a reopened builtin below the roots has one, none
    does, or the record cannot order a top-level def and Object's. */
 int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, int *vis);
+/* The version a boxed Method captures when no nearer receiver arm
+   answers and lookup reaches Object, including top-level definitions. */
+int cplan_capture_root_target(Compiler *c, int site, const char *name);
 /* May any version of the top-level defs named `name`, or the def an alias of that name stands for, read self? Asked
    before the lookup, so a def that stays private to a receiver costs nothing more. A top-level def's lowering takes
    main's self, so a call that runs it with another self holds or refuses where it does. */

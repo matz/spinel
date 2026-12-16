@@ -21794,6 +21794,16 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
     }
   }
 }
+
+/* See call_plan.h. */
+int cplan_capture_root_target(Compiler *c, int site, const char *name) {
+  /* The root walk establishes which table wins, without requesting a
+     version. Capture the entry that was live in that table at the site. */
+  int mi = cplan_root_method(c, site, "Object", name, NULL);
+  if (mi < 0) return -1;
+  int owner = c->scopes[mi].class_id;
+  return call_target(c, site, owner, name, CT_CAPTURE | (owner < 0 ? CT_TOP : 0), NULL);
+}
 /* See call_plan.h. */
 int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis) {
   if (!name || call < 0) return -1;

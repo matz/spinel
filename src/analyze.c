@@ -18430,6 +18430,31 @@ static int bw_getter_call(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
   return mi;
 }
 
+static const char *bw_enum_copy_call(Compiler *c, int cl, int n, int *argc, int *hb);
+/* The receiver a call of a builtin Enumerable method's copy hands on as its
+   value (`__enum_each_with_index__0(@buf) { }`, whose row answers the
+   receiver, bop_answers_recv): the receiver's node, or -1 */
+static int bw_copy_answered_recv(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
+  /* (so does a writer's call, `(ctx.k = a)`, whose value is its argument) */
+  const char *wn = nt_str(nt, v, "name");
+  size_t wl = wn ? strlen(wn) : 0;
+  if (wl > 1 && wn[wl - 1] == '=' && nt_ref(nt, v, "receiver") >= 0 &&
+      (wn[0] == '_' || (wn[0] >= 'a' && wn[0] <= 'z') || (wn[0] >= 'A' && wn[0] <= 'Z'))) {
+    int wan;
+    const int *wav = nt_call_args(nt, v, &wan);
+    return wav && wan == 1 && nt_kind(nt, wav[0]) != NK_SplatNode ? wav[0] : -1;
+  }
+  if (nt_ref(nt, v, "receiver") >= 0) return -1;
+  int an, eargc, ehb;
+  const int *av = nt_call_args(nt, v, &an);
+  const char *enm = av && an >= 1 ? bw_enum_copy_call(c, v, av[0], &eargc, &ehb) : NULL;
+  if (!enm) return -1;
+  TyKind rt = infer_type(c, av[0]);
+  return ty_is_array(rt) && bop_answers_recv(rt, enm, eargc, ehb) ? av[0] : -1;
+}
+
 /* Records the source one value position `v` of a bound value gives the
    slot `dst` (bw_dst's): what it reads by reference -- a local, or an ivar
    read directly or through an attribute reader or a getter
@@ -18438,6 +18463,9 @@ static void bw_bind_one(BwGraph *g, int dst, int v) {
   Compiler *c = g->c;
   const NodeTable *nt = c->nt;
   NodeKind vk = nt_kind(nt, v);
+  /* (a copy's call that answers its receiver binds what the receiver reads) */
+  { int rv = dst != -3 ? bw_copy_answered_recv(c, v) : -1;
+    if (rv >= 0) { bw_bind_one(g, dst, rv); return; } }
   if (dst == -3) {
     /* into a box: a read handed there goes where no edge follows */
     if (vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_CallNode) g->esc[v] = 1;
@@ -19211,7 +19239,13 @@ static int bw_value_safe(BwReads *r, int x) {
      copy serves a call with a literal block, and the arm for none answers
      an Enumerator of the receiver) */
   int dc = ek == NK_ArgumentsNode ? r->parent[e] : e;
-  if (r->g->query && dc >= 0 && nt_kind(nt, dc) == NK_CallNode && nt_int(nt, dc, "enum_dead_arm", 0)) return 1;
+  if (dc >= 0 && nt_kind(nt, dc) == NK_CallNode && nt_int(nt, dc, "enum_dead_arm", 0)) return 1;
+  /* (the value of a copy's call that answers its receiver, written where
+     the write binds the receiver's read, bw_bind_one) */
+  if (!r->modeled[x] && (ek == NK_LocalVariableWriteNode || ek == NK_InstanceVariableWriteNode)) {
+    int rv = bw_copy_answered_recv(c, x);
+    if (rv >= 0) return bw_value_safe(r, e);
+  }
   if (r->modeled[x]) {
     /* handed on by a binding the graph follows: the value of a write, which
        is the same Array and goes on, or an argument -- and a writer's

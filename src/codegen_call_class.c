@@ -5511,6 +5511,8 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   if (!vm || argc != 1 || nt_kind(nt, argv[0]) != NK_FalseNode) return 0;
   /* (a constant's, a class body's self's or a class-tag arm's class, cplan_class_receiver) */
   int ci2 = cplan_class_receiver(c, recv, ELAB_GAIN_METHODS);
+  /* (a receiverless one in a block of a class body that keeps self, an iterator's: the body's class, list_cells_shape) */
+  if (ci2 < 0 && recv < 0 && list_cells_shape(c, id) == 2) ci2 = list_recv_static_ci(c, id);
   if (ci2 >= 0) {
     ReflNames r = {0};
     refl_at(&r, id, ci2, CT_OWN);

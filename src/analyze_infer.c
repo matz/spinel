@@ -6559,12 +6559,24 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         { *out = infer_array_new_fill_at(c, id, argv[1]); return 1; }
       if (cn && sp_streq(cn, "Array")) {
         int blk = anblk;
+        /* A sole Array is copied even with a block. For a boxed source,
+           the copy and the size/block path need a common representation. */
+        if (argc == 1) {
+          TyKind at = infer_type(c, argv[0]);
+          if (array_new_copies(at)) { *out = at; return 1; }
+          if (cplan_to_ary_method(c, id, argv[0], cplan_to_ary_class_of(c, at)) >= 0)
+            { *out = TY_POLY_ARRAY; return 1; }
+          if (at == TY_POLY || is_empty_array_literal(nt, argv[0], nt->count)) { *out = TY_POLY_ARRAY; return 1; }
+          if (at == TY_UNKNOWN && g_infer_optimistic) { *out = at; return 1; }
+        }
         if (blk >= 0) {
           /* Array.new(n) { body }: element type from last expression of block body */
           int bbody = nt_ref(nt, blk, "body");
           int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
           if (bn > 0 && bb) {
             TyKind et = infer_type(c, bb[bn - 1]);
+            if (vp_first_jump(nt, bbody, VJ_NEXT) >= 0)
+              et = block_value_join_ty(c, bbody, et);
             if (et != TY_UNKNOWN) { *out = ty_array_of(et); return 1; }
             /* Element type unsettled: stay UNKNOWN rather than latch
                POLY_ARRAY. "I do not know what this holds yet" is not "it holds
@@ -6603,12 +6615,6 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
            and give it the kind its use fixes, as `[]` has. */
         /* (with a `&` value typed nil it stays the Array the arm builds) */
         if (argc == 0 && nt_ref(nt, id, "block") < 0) { *out = infer_empty_array_kind(c, id); return 1; }
-        /* Array.new(array) is a copy of the array, of its own kind (#7449).
-           An argument not typed yet may still turn out to be one. */
-        if (argc == 1 && blk < 0) {
-          TyKind at = infer_type(c, argv[0]);
-          if (array_new_copies(at) || (at == TY_UNKNOWN && g_infer_optimistic)) { *out = at; return 1; }
-        }
         { *out = TY_POLY_ARRAY; return 1; }
       }
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; } /* Array.new / Array.new(n) */

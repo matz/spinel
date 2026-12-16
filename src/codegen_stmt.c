@@ -878,6 +878,8 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
     buf_puts(b, "{ void *_po = (void *)("); emit_expr(c, arg, b);
     if (t == TY_QUEUE)
       buf_puts(b, "); sp_puts_line(_po ? sp_sprintf(\"#<%s:0x%016llx>\", sp_Queue_class_name((sp_queue *)_po), (unsigned long long)(uintptr_t)_po) : \"nil\"); }\n");
+    else if (t == TY_MUTEX && sp_feature_enabled("monitor"))   /* (a Monitor: named off its reentrant flag) */
+      buf_puts(b, "); sp_puts_line(_po ? sp_sprintf(\"#<%s:0x%016llx>\", sp_Mutex_class_name((sp_mutex *)_po), (unsigned long long)(uintptr_t)_po) : \"nil\"); }\n");
     else
       buf_printf(b, "); sp_puts_line(_po ? sp_sprintf(\"#<%s:0x%%016llx>\", (unsigned long long)(uintptr_t)_po) : \"nil\"); }\n", hn);
   }

@@ -31626,6 +31626,11 @@ void emit_handle_inspect(Compiler *c, int recv, TyKind rt, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_sprintf(\"#<%%s:0x%%016llx>\", sp_Queue_class_name(_t%d), (unsigned long long)(uintptr_t)_t%d); })", tq, tq, tq);
     return;
   }
+  /* a Monitor is a Mutex with its reentrant flag on, named off the flag */
+  if (rt == TY_MUTEX && sp_feature_enabled("monitor")) {
+    buf_puts(b, "sp_mutex_inspect("); emit_expr(c, recv, b); buf_puts(b, ")");
+    return;
+  }
   const char *hn = rt == TY_MUTEX ? "Thread::Mutex" : "Thread::ConditionVariable";
   buf_printf(b, "sp_sprintf(\"#<%s:0x%%016llx>\", (unsigned long long)(uintptr_t)(", hn);
   emit_expr(c, recv, b); buf_puts(b, "))");

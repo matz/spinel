@@ -7285,6 +7285,10 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
       !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod))
     return exact ? 0 : tmc_prog_module_in_builtin(c, self_cls, mod);
   if (cn && !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8)) cn += 8;
+  /* one type, two classes told apart by the object: a Monitor is a Mutex
+     with its reentrant flag on, a SizedQueue a Queue with a bound */
+  if (t == TY_MUTEX && sp_feature_enabled("monitor") && (sp_streq(cn, "Mutex") || sp_streq(cn, "Monitor"))) return -1;
+  if (t == TY_QUEUE && (sp_streq(cn, "SizedQueue") || (exact && sp_streq(cn, "Queue")))) return -1;
   if (sp_streq(cn, self_cls)) return 1;
   if (exact) return 0;
   if (is_object_root(cn)) return 1;

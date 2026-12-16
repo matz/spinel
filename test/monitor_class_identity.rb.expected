@@ -1,0 +1,30 @@
+Monitor
+Thread::Mutex
+true
+false
+false
+true
+true
+false
+true
+true
+false
+false
+true
+Monitor
+"Monitor"
+true
+false
+false
+[Monitor]
+true
+true
+[Monitor, true, true, true]
+[Thread::Mutex, false, false, false]
+[Integer, false, false, false]
+NilClass
+:monitor
+true
+true
+true
+:sized

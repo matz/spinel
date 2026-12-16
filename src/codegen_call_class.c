@@ -5698,7 +5698,17 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
                    builtin_class_id("Queue"), tq2);
       return 1;
     }
-    case TY_MUTEX: cn = "Thread::Mutex"; break;
+    case TY_MUTEX:
+      /* a Monitor is a Mutex with its reentrant flag on: the class is read
+         off the flag, as a boxed one's is (sp_Mutex_class_name) */
+      if (sp_feature_enabled("monitor")) {
+        buf_puts(b, "sp_mutex_class_pick("); emit_expr(c, recv, b); buf_puts(b, ", ");
+        emit_builtin_class_value(c, "NilClass", b); buf_puts(b, ", ");
+        emit_builtin_class_value(c, "Monitor", b); buf_puts(b, ", ");
+        emit_builtin_class_value(c, "Thread::Mutex", b); buf_puts(b, ")");
+        return 1;
+      }
+      cn = "Thread::Mutex"; break;
     case TY_CONDVAR: cn = "Thread::ConditionVariable"; break;
     case TY_IO: {
       /* a stat handle is a File::Stat (#2841); a path-backed handle is a

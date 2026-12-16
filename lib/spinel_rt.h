@@ -12385,6 +12385,17 @@ static sp_RbVal sp_poly_queue_set_max_splat(sp_RbVal v, sp_RbVal a) { a = sp_arr
   sp_PolyArray *xs = sp_poly_to_poly_array(a); SP_GC_ROOT(xs);
   return sp_poly_queue_set_max_n(v, xs ? xs->len : 0, xs ? xs->data : NULL);
 }
+/* A Monitor is a Mutex with its reentrant flag on, and a SizedQueue a Queue
+   with a bound: the typed queries of their class read the object. Each
+   takes its operand once, so the emitter needs no temporary for it. */
+static inline sp_Class sp_mutex_class_pick(sp_mutex *m, sp_Class nil_c, sp_Class mon, sp_Class mx) {
+  return !m ? nil_c : m->reentrant ? mon : mx;
+}
+static inline sp_bool sp_mutex_is_monitor(sp_mutex *m, int want) { return m && (m->reentrant != 0) == want; }
+static inline const char *sp_mutex_inspect(sp_mutex *m) {
+  return sp_sprintf("#<%s:0x%016llx>", sp_Mutex_class_name(m), (unsigned long long)(uintptr_t)m);
+}
+static inline sp_bool sp_queue_is_sized(sp_queue *q, int want) { return q && (want < 0 || (sp_Queue_max(q) > 0) == want); }
 /* The Mutex names no other builtin has, on a boxed receiver: lock and
    unlock answer the receiver, the predicates their truth. */
 static sp_mutex *sp_poly_as_mutex(sp_RbVal v, const char *name) {

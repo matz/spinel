@@ -714,6 +714,22 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
                    tm, sp_streq(cn, "UnboundMethod") ? "" : "!", tm);
         return 1;
       }
+      /* a Monitor and a Thread::Mutex share TY_MUTEX, a SizedQueue and a
+         Thread::Queue TY_QUEUE: the object's flag (its reentrancy, its
+         bound) tells them apart, as is_a? reads it */
+      if ((at2 == TY_MUTEX || at2 == TY_QUEUE) && at2r.kind != RK_BOXED && (rci < 0 || class_is_builtin_class_reopen(c, rci))) {
+        const char *qn = !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8) ? cn + 8 : cn;
+        if (at2 == TY_MUTEX && (sp_streq(qn, "Mutex") || (sp_streq(qn, "Monitor") && sp_feature_enabled("monitor")))) {
+          buf_puts(b, "sp_mutex_is_monitor("); emit_expr(c, argv[0], b);
+          buf_printf(b, ", %d)", sp_streq(qn, "Monitor") ? 1 : 0);
+          return 1;
+        }
+        if (at2 == TY_QUEUE && is_queue_class_name(qn)) {
+          buf_puts(b, "sp_queue_is_sized("); emit_expr(c, argv[0], b);
+          buf_printf(b, ", %d)", sp_streq(qn, "Queue") ? -1 : 1);
+          return 1;
+        }
+      }
       int yes = ty_matches_class(c, at2, cn, rci, 0);
       if (yes >= 0) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", yes);

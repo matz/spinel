@@ -481,6 +481,15 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
       else
         buf_printf(b, "; (sp_bool)((sp_Queue_max(_t%d) > 0) == %d); })", tq3, want_sized ? 1 : 0);
       return 1;
+    }
+    /* A Monitor is a Mutex with its reentrant flag on, so TY_MUTEX alone
+       cannot tell Monitor from Thread::Mutex either; neither class is the
+       other's ancestor, so each query reads the flag. */
+    if (eff_rt == TY_MUTEX && qcn && (qci < 0 || class_is_builtin_class_reopen(c, qci)) &&
+        (sp_streq(qcn, "Mutex") || (sp_streq(qcn, "Monitor") && sp_feature_enabled("monitor")))) {
+      buf_puts(b, "sp_mutex_is_monitor("); emit_expr(c, recv, b);
+      buf_printf(b, ", %d)", sp_streq(qcn, "Monitor") ? 1 : 0);
+      return 1;
     } }
   /* A chain and a product are one Enumerator object told apart by a flag
      (is_chain / is_product), as #class reads it, so is_a?(Enumerator::Chain)

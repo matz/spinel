@@ -974,7 +974,8 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
    Data, below which a program's class is an object of its own; BC_SG_BOOT
    a module CRuby 4.0 boots with its singleton class made (its module
    functions'), as Comparable and Enumerable are not; BC_OSTRUCT
-   OpenStruct, a constant only after `require "ostruct"` (builtin_row);
+   OpenStruct, a constant only after `require "ostruct"` (builtin_row), and
+   BC_MONITOR Monitor, one only where the monitor library is in;
    BC_TAGGED a class whose boxed value carries a tag of its own
    (SP_TAG_INT, SP_TAG_CLASS, SP_TAG_ENCODING ...), not SP_TAG_OBJ.
    BC_EMPTY_NEW a class whose `new` with no arguments builds a usable empty
@@ -994,7 +995,7 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
    capacity: 10)`); its subclasses' `new` runs it. */
 enum { BC_CLASS = 1, BC_MODULE = 2, BC_EXCEPTION = 4, BC_SOCKET = 8, BC_PLAIN = 16, BC_SG_BOOT = 32, BC_OSTRUCT = 64,
        BC_TAGGED = 128, BC_EMPTY_NEW = 256, BC_NEW_KEYWORDS = 512, BC_INIT_NO_KEYWORDS = 1024,
-       BC_KEYWORDS_NEW_OWN = 2048 };
+       BC_KEYWORDS_NEW_OWN = 2048, BC_MONITOR = 4096 };
 typedef struct { const char *name; int id; unsigned flags; } BuiltinClass;
 const BuiltinClass *builtin_class_at(int i);   /* the i-th row, NULL past the last */
 int is_native_class_name(const char *n);       /* any row: a class Spinel has without a library */

@@ -20,6 +20,7 @@ static const BuiltinClass *builtin_row(const char *n) {
   if (!r) return NULL;
   if ((r->flags & BC_SOCKET) && !sp_feature_required("socket")) return NULL;
   if ((r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return NULL;
+  if ((r->flags & BC_MONITOR) && !sp_feature_enabled("monitor")) return NULL;
   return r;
 }
 
@@ -30,6 +31,7 @@ static int builtin_gated_core_slot(const char *n) {
   const BuiltinClass *r = builtin_class_at(i);
   if (r && (r->flags & BC_SOCKET) && !sp_feature_required("socket")) return -1;
   if (r && (r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return -1;
+  if (r && (r->flags & BC_MONITOR) && !sp_feature_enabled("monitor")) return -1;
   return i;
 }
 

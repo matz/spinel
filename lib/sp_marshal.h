@@ -50,6 +50,9 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v);
    body of a builtin subclass instance's `C` record (#7449). */
 void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v);
 void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv);
+/* ...and its record's end after those ivars: a Time subclass instance's
+   Time ivars and its link id; nothing for any other builtin. */
+void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v);
 /* An exception's `o` record up to its own ivars: the class, `nivar` + 2, its
    message and its backtrace (an sp_Exception or a subclass laid out like one). */
 void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar);

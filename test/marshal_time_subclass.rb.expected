@@ -1,0 +1,24 @@
+"\x04\bIu:\bMyT\r \x80\x11\xC0\x00\x00\x00\x00\x06:\tzoneI\"\bUTC\x06:\x06EF"
+MyT
+1970-01-01 00:00:00 UTC
+true
+"stamp 1970"
+"\x04\b[\aIu:\bMyT\r\xD6\xE9\x1E\x80@\xE2A5\v:\t@tagI\"\x06x\x06:\x06ET:\rnano_numi\x02\x15\x03:\rnano_deni\x06:\rsubmicro\"\ax\x90:\voffseti\x02\x90~:\tzone0@\b"
+MyT
+2023-11-15 07:13:20.123456789 +0900
+"x"
+123456789
+32400
+true
+"\x04\b{\b:\x06aIu:\bMyT\x10\xB6\f\x00\xC0\x05\x00@5\a\x83{\x06:\tzoneI\"\bUTC\x06:\x06EF:\x06b[\a@\aIu:\tTime\r \x80\x11\xC0\x00\x000\x00\x06;\a@\x06:\x06c@\a"
+MyT
+-29719-04-05 22:13:20.000005 UTC
+5
+true
+Time
+123456-07-08 09:10:11 UTC
+true
+"\x04\bIu:\bMyT\r \x80\x11\x80\x00\x00\x80\x06\a:\voffseti\xFE\xA8\xB2:\tzone0"
+-19800
+ArgumentError
+"undefined class/module Zzz"

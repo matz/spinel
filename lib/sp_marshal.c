@@ -328,19 +328,25 @@ static int sp_mar_written(sp_mar_buf *b, void *ptr) {
 /* A Time, as CRuby's _dump writes it: `Iu:Time`, the record of its UTC civil
    fields (sp_time_mar_parts) with the years past them after it, and the
    instance variables beside the record (nano_num, nano_den, submicro,
-   offset, zone). The Time takes its link id after them, as CRuby's does. */
-static void sp_mar_w_time(sp_mar_buf *b, sp_RbVal v) {
-  if (sp_mar_written(b, v.v.p)) { sp_mar_seen(b, v.v.p); return; }
+   offset, zone). The Time takes its link id after them, as CRuby's does.
+   A Time subclass instance's is the same under its class's name, with its
+   own instance variables ahead of the Time's (niv of them, which the
+   caller writes between the head and the tail). */
+static void sp_mar_w_time_head(sp_mar_buf *b, sp_RbVal v, const char *cls, long niv) {
   sp_TimeMar m;
   sp_time_mar_parts(*(const sp_Time *)v.v.p, &m);
-  sp_mar_b(b, 'I'); sp_mar_b(b, 'u'); sp_mar_sym(b, "Time");
+  sp_mar_b(b, 'I'); sp_mar_b(b, 'u'); sp_mar_sym(b, cls);
   unsigned char ext[8];
   int ny = 0;
   for (uint64_t y = (uint64_t)m.yext; y; y >>= 8) ext[ny++] = (unsigned char)(y & 0xff);
   sp_mar_long(b, 8 + (ny ? 1 + ny : 0));
   sp_mar_raw(b, (const char *)m.head, 8);
   if (ny) { sp_mar_long(b, ny); sp_mar_raw(b, (const char *)ext, (size_t)ny); }
-  sp_mar_long(b, (m.has_nano ? 2 : 0) + (m.nsub ? 1 : 0) + (m.has_off ? 1 : 0) + 1);
+  sp_mar_long(b, niv + (m.has_nano ? 2 : 0) + (m.nsub ? 1 : 0) + (m.has_off ? 1 : 0) + 1);
+}
+static void sp_mar_w_time_tail(sp_mar_buf *b, sp_RbVal v) {
+  sp_TimeMar m;
+  sp_time_mar_parts(*(const sp_Time *)v.v.p, &m);
   if (m.has_nano) {
     sp_mar_sym(b, "nano_num"); sp_mar_w(b, mk_int((sp_int)m.nano_num));
     sp_mar_sym(b, "nano_den"); sp_mar_w(b, mk_int((sp_int)m.nano_den));
@@ -360,6 +366,16 @@ static void sp_mar_w_time(sp_mar_buf *b, sp_RbVal v) {
   }
 zoned:
   sp_mar_seen(b, v.v.p);
+}
+static void sp_mar_w_time(sp_mar_buf *b, sp_RbVal v) {
+  if (sp_mar_written(b, v.v.p)) { sp_mar_seen(b, v.v.p); return; }
+  sp_mar_w_time_head(b, v, "Time", 0);
+  sp_mar_w_time_tail(b, v);
+}
+/* See sp_marshal.h: a builtin subclass instance's record after its own instance variables, the Time's
+   (sp_mar_w_time_tail) for a Time subclass's, nothing for any other */
+void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) sp_mar_w_time_tail(b, v);
 }
 /* A Hash: `{` and its pairs, or, with a default value, `}`, the pairs and
    the default after them, as CRuby writes it; a default proc cannot be
@@ -491,6 +507,12 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
     if (niv) sp_mar_long(b, niv);
     return;
   }
+  /* a Time subclass instance is the `u` record of its class (sp_mar_w_time_head), its ivars ahead of the
+     Time's, which sp_mar_w_bsub_end writes after them */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) {
+    sp_mar_w_time_head(b, v, nm, niv);
+    return;
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF) {
     sp_String *h = (sp_String *)v.v.p;
     int bin = h && h->binary;
@@ -514,7 +536,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_bsub_cls_fn) {
     int k = sp_bsub_cls_fn(v);
     if (k >= 0) {
-      if (sp_mar_seen(b, v.v.p)) return;
+      /* (a Time subclass instance takes its link id after its record, sp_mar_w_time_tail) */
+      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen(b, v.v.p)) return;
       if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, k, v.v.p))
         mar_raise("TypeError", "no marshal_dump is defined for this object");
       return;
@@ -845,7 +868,22 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
 static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   sp_RbVal clssym = sp_mar_r(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
-  if (strcmp(cn, "Time")) mar_raise("ArgumentError", "unsupported user class in Marshal.load");
+  /* (another class's record is a Time subclass's: an instance of the program's class of the name, made
+     before the record is read, as CRuby finds the class first, which takes its own ivars (`@`) after it) */
+  int sub = strcmp(cn, "Time") != 0;
+  sp_RbVal uiv = mk_nil(), sv = mk_nil();
+  SP_GC_ROOT_RBVAL(uiv);
+  SP_GC_ROOT_RBVAL(sv);
+  if (sub) {
+    int ok = 0;
+    uiv = sp_marshal_v.arr_new();
+    sv = sp_marshal_v.obj_load ? sp_marshal_v.obj_load(cn, mk_nil(), uiv, &ok) : mk_nil();
+    char em[320];
+    if (!ok) { snprintf(em, sizeof em, "undefined class/module %.256s", cn); mar_raise("ArgumentError", em); }
+    /* (another class of the program's: its own _load is not run) */
+    if (sv.tag != SP_TAG_OBJ || sv.cls_id != SP_BUILTIN_TIME || !sv.v.p || !sp_bsub_cls_fn || sp_bsub_cls_fn(sv) < 0)
+      mar_raise("ArgumentError", "unsupported user class in Marshal.load");
+  }
   long n = sp_mar_rlong(r);
   if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
   if (n < 8) mar_raise("TypeError", "marshaled time format differ");
@@ -871,7 +909,8 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     sp_RbVal k = sp_mar_r(r); SP_GC_ROOT_RBVAL(k);
     sp_RbVal val = sp_mar_r(r); SP_GC_ROOT_RBVAL(val);
     const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
-    if (!strcmp(kn, "nano_num") && val.tag == SP_TAG_INT) { m.nano_num = val.v.i; m.has_nano |= 1; }
+    if (sub && kn[0] == '@') { sp_marshal_v.arr_push(uiv, k); sp_marshal_v.arr_push(uiv, val); }
+    else if (!strcmp(kn, "nano_num") && val.tag == SP_TAG_INT) { m.nano_num = val.v.i; m.has_nano |= 1; }
     else if (!strcmp(kn, "nano_den") && val.tag == SP_TAG_INT) { m.nano_den = val.v.i; m.has_nano |= 2; }
     else if (!strcmp(kn, "submicro") && val.tag == SP_TAG_OBJ && val.cls_id == SP_BUILTIN_STRBUF && val.v.p) {
       const char *sb = ((sp_String *)val.v.p)->data;
@@ -886,6 +925,14 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     }
   }
   m.has_nano = m.has_nano == 3;
+  if (sub) {
+    int ok = 0;
+    if (sp_json_len_fn(uiv) > 0) sv = sp_marshal_v.obj_load(cn, sv, uiv, &ok);
+    *(sp_Time *)sv.v.p = sp_time_mar_make(head, &m);   /* (the Time the instance starts with) */
+    int sid = sp_mar_reg(r);   /* (before r->objs is read: the registration may move it) */
+    r->objs[sid] = sv;
+    return sv;
+  }
   int id = sp_mar_reg(r);
   sp_RbVal v = sp_box_timev(sp_time_mar_make(head, &m));
   r->objs[id] = v;

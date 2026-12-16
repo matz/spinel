@@ -12973,6 +12973,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       g_needs_proc_poly_argslot = 1;
       buf_printf(pb, "    sp_Proc *lv_%s = _sp_proc_blk; _sp_proc_blk = NULL; (void)lv_%s;%c",
                  bpn, bpn, 10);
+      /* (one an inner proc captures lives in its cell, as a positional parameter does) */
+      emit_proc_param_cell(c, bs, bpn, pb);
       emit_proc_param_reassigned_root(c, create, scope_local(bs, bpn), bpn, 0, pb);
     }
   }

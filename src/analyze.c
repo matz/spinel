@@ -978,20 +978,8 @@ static const char *cr_live_read_name(Compiler *c, int node) {
 /* Does a node write a slot that outlives the method: an instance, class or
    global variable, or a constant? */
 static int cr_live_slot_write(const NodeTable *nt, int id) {
-  switch (nt_kind(nt, id)) {
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
-  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
-  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode:
-  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode:
-  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableOperatorWriteNode:
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode:
-  case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
-  case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
-    return 1;
-  default: return 0;
-  }
+  uint32_t t = nt_kind_traits(nt_kind(nt, id));
+  return (t & NTK_NONLOCAL_SLOT) != 0 && (t & NTK_ASSIGN_W) != 0;
 }
 
 /* Is the receiver at `r` a slot that outlives the method: an instance,
@@ -31697,11 +31685,10 @@ static void alloc_sites_build(Compiler *c) {
    interpolation, splat or Hash, whose keys run #hash) */
 static int alloc_pure_expr(const NodeTable *nt, int n, const char *allocated, int depth) {
   if (n < 0 || depth > 32) return 0;
-  switch (nt_kind(nt, n)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
-    case NK_StringNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-    case NK_SelfNode:
-      return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_simple_literal_kind(k) || k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SelfNode)
+    return 1;
+  switch (k) {
     case NK_LocalVariableReadNode:
       return !allocated || !sp_streq(nt_str(nt, n, "name"), allocated);
     case NK_ConstantReadNode:
@@ -46246,13 +46233,8 @@ static int const_seq_recv_stmts(const NodeTable *nt, int rc) {
   return lk == NK_ConstantReadNode || lk == NK_ConstantPathNode ? st : -1;
 }
 static int stmt_is_inert(const NodeTable *nt, int n) {
-  switch (nt_kind(nt, n)) {
-  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
-  case NK_StringNode: case NK_SymbolNode: case NK_SelfNode: case NK_LocalVariableReadNode:
-    return 1;
-  default:
-    return 0;
-  }
+  NodeKind k = nt_kind(nt, n);
+  return nt_is_simple_literal_kind(k) || k == NK_SelfNode || k == NK_LocalVariableReadNode;
 }
 int desugar_paren_operands_left(Compiler *c, LowerCtx *lc, int id) {
   const char *field = paren_operand_field(nt_kind(c->nt, id));
@@ -52731,14 +52713,8 @@ static void vt_nil_fact_classes(Compiler *c, unsigned char *fact) {
    so nothing runs between the borrow and the call either. Nothing becomes
    shared that was not; only the FFI argument stops copying. */
 static int native_str_operand_plain(Compiler *c, int a) {
-  switch (nt_kind(c->nt, a)) {
-  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
-  case NK_ConstantReadNode: case NK_SelfNode: case NK_IntegerNode: case NK_FloatNode:
-  case NK_StringNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-    return 1;
-  default:
-    return 0;
-  }
+  NodeKind k = nt_kind(c->nt, a);
+  return nt_is_read_or_lit_kind(k) && k != NK_ClassVariableReadNode && k != NK_ConstantPathNode;
 }
 
 /* Is argument a a read of a String slot held as an sp_String * handle? */

@@ -671,19 +671,12 @@ static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
 /* The writes whose value is placed where the write stands: a plain write's,
    and, with *may set, the value of `||=` and `&&=`, which may not run. */
 int elab_write_value_kind(NodeKind k, int *may) {
+  uint32_t t = nt_kind_traits(k);
   *may = 0;
-  switch (k) {
-    case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode:
-    case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode: case NK_ClassVariableWriteNode:
-      return 1;
-    case NK_ConstantOrWriteNode: case NK_ConstantPathOrWriteNode: case NK_LocalVariableOrWriteNode:
-    case NK_InstanceVariableOrWriteNode: case NK_GlobalVariableOrWriteNode: case NK_ClassVariableOrWriteNode:
-    case NK_ConstantAndWriteNode: case NK_ConstantPathAndWriteNode: case NK_LocalVariableAndWriteNode:
-    case NK_InstanceVariableAndWriteNode: case NK_GlobalVariableAndWriteNode: case NK_ClassVariableAndWriteNode:
-      *may = 1;
-      return 1;
-    default: return 0;
-  }
+  if (!(t & NTK_NAMED_SLOT)) return 0;
+  if (t & NTK_PLAIN_W) return 1;
+  if (t & NTK_LOGICAL_W) { *may = 1; return 1; }
+  return 0;
 }
 
 /* Where the load phase stands at child ch of node p, which stands at pp.
@@ -3752,33 +3745,31 @@ static void lr_const_write(Compiler *c, int node, int e, int fc, int fs, int may
     fc = owner < 0 ? -owner - 2 : owner - 2;
     fs = owner < 0 ? LR_FS_SCLASS : LR_FS_NONE;
   }
-  switch (k) {
-    case NK_ConstantWriteNode: case NK_ConstantTargetNode:
-    case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-      break;
-    case NK_ConstantPathTargetNode: target = node; break;
-    case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
-    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
-      target = nt_ref(nt, node, "target");
-      break;
-    case NK_CallNode: {
-      const char *nm = nt_str(nt, node, "name");
-      int a = nt_ref(nt, node, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-      /* a native binding's class declaration names it at Object, as its
-         class table holds it (register_ffi_decls) */
-      if ((name = lr_native_struct_name(nt, node))) {
-        lr_write(c->lrec, ELAB_CONST, lr_const_owner(LR_MAIN), name, node, 0, may);
-        return;
-      }
-      if (!nm || !is_const_set_name(nm) || an < 2 || !(name = vis_arg_name(nt, av[0]))) return;
-      int rv = nt_ref(nt, node, "receiver");
-      owner = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ?
-        (fs == LR_FS_SCLASS ? lr_sg_const_owner(fc) : lr_const_owner(lr_object_as_main(c, fc))) : lr_path_const_owner(c, node, rv);
-      lr_write(c->lrec, ELAB_CONST, owner, name, node, lr_nil_value(nt, av[1]), may);
+  uint32_t kt = nt_kind_traits(k);
+  if ((kt & NTK_CONST) && (kt & NTK_ANY_WRITE)) {
+    /* bare constant write/target */
+  } else if (k == NK_ConstantPathTargetNode) {
+    target = node;
+  } else if ((kt & NTK_CPATH) && (kt & NTK_ASSIGN_W)) {
+    target = nt_ref(nt, node, "target");
+  } else if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int a = nt_ref(nt, node, "arguments"), an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    /* a native binding's class declaration names it at Object, as its
+       class table holds it (register_ffi_decls) */
+    if ((name = lr_native_struct_name(nt, node))) {
+      lr_write(c->lrec, ELAB_CONST, lr_const_owner(LR_MAIN), name, node, 0, may);
       return;
     }
-    default: return;
+    if (!nm || !is_const_set_name(nm) || an < 2 || !(name = vis_arg_name(nt, av[0]))) return;
+    int rv = nt_ref(nt, node, "receiver");
+    owner = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ?
+      (fs == LR_FS_SCLASS ? lr_sg_const_owner(fc) : lr_const_owner(lr_object_as_main(c, fc))) : lr_path_const_owner(c, node, rv);
+    lr_write(c->lrec, ELAB_CONST, owner, name, node, lr_nil_value(nt, av[1]), may);
+    return;
+  } else {
+    return;
   }
   if (!(name = lr_const_written(nt, node))) return;
   if (target >= 0) {
@@ -5818,12 +5809,10 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       const char *hl = lr_leaf(nt, nt_ref(nt, id, "constant_path"));
       if (hl) ani_add(&x->hkey, hl, id);
     }
-    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-             k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode)
-      anh_add(&x->cw, nt_str(nt, id, "name"));
-    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
-             k == NK_ConstantPathOperatorWriteNode)
-      anh_add(&x->cw, nt_str(nt, nt_ref(nt, id, "target"), "name"));
+    else if ((nt_kind_traits(k) & NTK_CONST_SLOT) && (nt_kind_traits(k) & NTK_ANY_WRITE)) {
+      int cn = ((nt_kind_traits(k) & NTK_CPATH) && !(nt_kind_traits(k) & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+      anh_add(&x->cw, nt_str(nt, cn, "name"));
+    }
     x->copen |= lr_defines_const_missing(nt, id);
     if (k != NK_CallNode) continue;
     const char *cn = nt_str(nt, id, "name");
@@ -7212,14 +7201,8 @@ static int lr_node_dispatches(const NodeTable *nt, int n) {
    back into the program (a global's setter may: $stdout= asks the value
    respond_to?, $0= asks it to_str). */
 static int lr_variable_write(NodeKind k) {
-  switch (k) {
-    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-    case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
-    case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-    case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
-      return 1;
-    default: return 0;
-  }
+  uint32_t t = nt_kind_traits(k);
+  return (t & (NTK_IVAR | NTK_CVAR)) != 0 && (t & NTK_ANY_WRITE) != 0;
 }
 
 /* Does the tree, as it is now, write constant `name` other than by a class

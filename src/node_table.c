@@ -73,6 +73,119 @@ const char *const sp_kind_names[] = {
 #undef X
 };
 
+const uint32_t nt_nk_traits[NK__COUNT] = {
+  /* Local variables */
+  [NK_LocalVariableReadNode]          = NTK_LOCAL | NTK_READ,
+  [NK_LocalVariableWriteNode]         = NTK_LOCAL | NTK_PLAIN_W,
+  [NK_LocalVariableOrWriteNode]       = NTK_LOCAL | NTK_OR_W,
+  [NK_LocalVariableAndWriteNode]      = NTK_LOCAL | NTK_AND_W,
+  [NK_LocalVariableOperatorWriteNode] = NTK_LOCAL | NTK_OP_W,
+  [NK_LocalVariableTargetNode]        = NTK_LOCAL | NTK_TARGET,
+  /* Instance variables */
+  [NK_InstanceVariableReadNode]          = NTK_IVAR | NTK_READ,
+  [NK_InstanceVariableWriteNode]         = NTK_IVAR | NTK_PLAIN_W,
+  [NK_InstanceVariableOrWriteNode]       = NTK_IVAR | NTK_OR_W,
+  [NK_InstanceVariableAndWriteNode]      = NTK_IVAR | NTK_AND_W,
+  [NK_InstanceVariableOperatorWriteNode] = NTK_IVAR | NTK_OP_W,
+  [NK_InstanceVariableTargetNode]        = NTK_IVAR | NTK_TARGET,
+  /* Class variables */
+  [NK_ClassVariableReadNode]          = NTK_CVAR | NTK_READ,
+  [NK_ClassVariableWriteNode]         = NTK_CVAR | NTK_PLAIN_W,
+  [NK_ClassVariableOrWriteNode]       = NTK_CVAR | NTK_OR_W,
+  [NK_ClassVariableAndWriteNode]      = NTK_CVAR | NTK_AND_W,
+  [NK_ClassVariableOperatorWriteNode] = NTK_CVAR | NTK_OP_W,
+  [NK_ClassVariableTargetNode]        = NTK_CVAR | NTK_TARGET,
+  /* Global variables */
+  [NK_GlobalVariableReadNode]          = NTK_GVAR | NTK_READ,
+  [NK_GlobalVariableWriteNode]         = NTK_GVAR | NTK_PLAIN_W,
+  [NK_GlobalVariableOrWriteNode]       = NTK_GVAR | NTK_OR_W,
+  [NK_GlobalVariableAndWriteNode]      = NTK_GVAR | NTK_AND_W,
+  [NK_GlobalVariableOperatorWriteNode] = NTK_GVAR | NTK_OP_W,
+  [NK_GlobalVariableTargetNode]        = NTK_GVAR | NTK_TARGET,
+  /* Constants */
+  [NK_ConstantReadNode]          = NTK_CONST | NTK_READ,
+  [NK_ConstantWriteNode]         = NTK_CONST | NTK_PLAIN_W,
+  [NK_ConstantOrWriteNode]       = NTK_CONST | NTK_OR_W,
+  [NK_ConstantAndWriteNode]      = NTK_CONST | NTK_AND_W,
+  [NK_ConstantOperatorWriteNode] = NTK_CONST | NTK_OP_W,
+  [NK_ConstantTargetNode]        = NTK_CONST | NTK_TARGET,
+  /* Constant paths */
+  [NK_ConstantPathNode]              = NTK_CPATH | NTK_READ,
+  [NK_ConstantPathWriteNode]         = NTK_CPATH | NTK_PLAIN_W,
+  [NK_ConstantPathOrWriteNode]       = NTK_CPATH | NTK_OR_W,
+  [NK_ConstantPathAndWriteNode]      = NTK_CPATH | NTK_AND_W,
+  [NK_ConstantPathOperatorWriteNode] = NTK_CPATH | NTK_OP_W,
+  [NK_ConstantPathTargetNode]        = NTK_CPATH | NTK_TARGET,
+  /* Index / Call compound writes & targets */
+  [NK_IndexOrWriteNode]       = NTK_INDEX_W | NTK_OR_W,
+  [NK_IndexAndWriteNode]      = NTK_INDEX_W | NTK_AND_W,
+  [NK_IndexOperatorWriteNode] = NTK_INDEX_W | NTK_OP_W,
+  [NK_IndexTargetNode]        = NTK_INDEX_W | NTK_TARGET,
+  [NK_CallOrWriteNode]        = NTK_CALL_W | NTK_OR_W,
+  [NK_CallAndWriteNode]       = NTK_CALL_W | NTK_AND_W,
+  [NK_CallOperatorWriteNode]  = NTK_CALL_W | NTK_OP_W,
+  [NK_CallTargetNode]         = NTK_CALL_W | NTK_TARGET,
+  /* Multi / Match writes & targets */
+  [NK_MultiWriteNode]  = NTK_MULTI_W,
+  [NK_MatchWriteNode]  = NTK_MULTI_W,
+  [NK_MultiTargetNode] = NTK_TARGET,
+  /* Literals */
+  [NK_NilNode]               = NTK_SIMPLE_LIT,
+  [NK_TrueNode]              = NTK_SIMPLE_LIT,
+  [NK_FalseNode]             = NTK_SIMPLE_LIT,
+  [NK_IntegerNode]           = NTK_SIMPLE_LIT,
+  [NK_FloatNode]             = NTK_SIMPLE_LIT,
+  [NK_StringNode]            = NTK_SIMPLE_LIT,
+  [NK_SymbolNode]            = NTK_SIMPLE_LIT,
+  [NK_RationalNode]          = NTK_EXTRA_LIT,
+  [NK_ImaginaryNode]         = NTK_EXTRA_LIT,
+  [NK_RegularExpressionNode] = NTK_EXTRA_LIT,
+  [NK_SourceFileNode]        = NTK_EXTRA_LIT,
+  [NK_SourceLineNode]        = NTK_EXTRA_LIT,
+  [NK_SourceEncodingNode]    = NTK_EXTRA_LIT,
+  /* Calls & control flow */
+  [NK_CallNode]            = NTK_CALL,
+  [NK_SuperNode]           = NTK_CALL | NTK_SUPER,
+  [NK_ForwardingSuperNode] = NTK_CALL | NTK_SUPER,
+  [NK_YieldNode]           = NTK_CALL,
+  [NK_BreakNode]           = NTK_JUMP,
+  [NK_NextNode]            = NTK_JUMP,
+  [NK_RedoNode]            = NTK_JUMP,
+  [NK_RetryNode]           = NTK_JUMP,
+  [NK_ReturnNode]          = NTK_JUMP,
+  [NK_WhileNode]           = NTK_LOOP,
+  [NK_UntilNode]           = NTK_LOOP,
+  [NK_ForNode]             = NTK_LOOP,
+  [NK_IfNode]              = NTK_COND,
+  [NK_UnlessNode]          = NTK_COND,
+  [NK_AndNode]             = NTK_LOGICAL,
+  [NK_OrNode]              = NTK_LOGICAL,
+  /* Scopes, blocks, declarations */
+  [NK_DefNode]                 = NTK_DEF_SCOPE,
+  [NK_ClassNode]               = NTK_DEF_SCOPE,
+  [NK_ModuleNode]              = NTK_DEF_SCOPE,
+  [NK_SingletonClassNode]      = NTK_DEF_SCOPE,
+  [NK_BlockNode]               = NTK_BLOCK,
+  [NK_LambdaNode]              = NTK_BLOCK,
+  [NK_AliasMethodNode]         = NTK_MOD_STMT,
+  [NK_AliasGlobalVariableNode] = NTK_MOD_STMT,
+  [NK_UndefNode]               = NTK_MOD_STMT,
+  /* Parameters */
+  [NK_BlockParameterNode]           = NTK_PARAM,
+  [NK_ForwardingParameterNode]      = NTK_PARAM,
+  [NK_KeywordRestParameterNode]     = NTK_PARAM,
+  [NK_NoKeywordsParameterNode]      = NTK_PARAM,
+  [NK_OptionalKeywordParameterNode] = NTK_PARAM,
+  [NK_OptionalParameterNode]        = NTK_PARAM,
+  [NK_RequiredKeywordParameterNode] = NTK_PARAM,
+  [NK_RequiredParameterNode]        = NTK_PARAM,
+  [NK_RestParameterNode]            = NTK_PARAM,
+  /* Containers */
+  [NK_ArrayNode]       = NTK_CONTAINER,
+  [NK_HashNode]        = NTK_CONTAINER,
+  [NK_KeywordHashNode] = NTK_CONTAINER,
+};
+
 static int sp_kind_cmp(const void *a, const void *b) {
   return strcmp((const char *)a, *(const char *const *)b);
 }
@@ -2843,15 +2956,8 @@ int nt_block_local_node(const NodeTable *nt, int blk, const char *name) {
 /* Does a node of kind k bind a name as a parameter, or as a destructured
    target of one? (A block-local does not.) */
 static int nt_names_a_binding(NodeKind k) {
-  switch (k) {
-  case NK_RequiredParameterNode: case NK_OptionalParameterNode: case NK_RestParameterNode:
-  case NK_KeywordRestParameterNode: case NK_RequiredKeywordParameterNode:
-  case NK_OptionalKeywordParameterNode: case NK_BlockParameterNode:
-  case NK_LocalVariableTargetNode:
-    return 1;
-  default:
-    return 0;
-  }
+  return (nt_is_param_kind(k) && k != NK_ForwardingParameterNode && k != NK_NoKeywordsParameterNode) ||
+         k == NK_LocalVariableTargetNode;
 }
 
 static NtWalkAction nt_param_binds_cb(const NodeTable *nt, int id, int depth, void *ud) {

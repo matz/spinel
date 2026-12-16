@@ -899,14 +899,12 @@ int repr_write_share(const Compiler *c, int node) {
   Compiler *mc = (Compiler *)c;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-      k == NK_LocalVariableOperatorWriteNode || k == NK_InstanceVariableWriteNode ||
-      k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) {
+  uint32_t tk = nt_kind_traits(k);
+  if (nt_is_lvar_only_write_kind(k) || ((tk & NTK_IVAR) && (tk & (NTK_PLAIN_W | NTK_LOGICAL_W)))) {
     HolderRef h;
     return holder_of_node(c, node, &h) && h.r.handle;
   }
-  if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
-      k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode)
+  if ((tk & (NTK_GVAR | NTK_CVAR)) && (tk & (NTK_PLAIN_W | NTK_LOGICAL_W)))
     return repr_static_share(c, node);
   /* an attribute assignment (`obj.x = v`): its value is v, the handle an
      attr writer stored in its field, an explicit writer was handed or a

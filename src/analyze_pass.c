@@ -2108,23 +2108,12 @@ static int subtree_writes_any_local(const NodeTable *nt, int id) {
    is a read or a write of (NS_NONE for another kind). */
 enum { NS_NONE, NS_GVAR, NS_CVAR, NS_CONST, NS_IVAR };
 static int named_slot_family(NodeKind k) {
-  switch (k) {
-  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
-  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
-    return NS_IVAR;
-  case NK_GlobalVariableReadNode: case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode:
-  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableTargetNode:
-    return NS_GVAR;
-  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode:
-  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
-    return NS_CVAR;
-  case NK_ConstantReadNode: case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
-  case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathNode:
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathOperatorWriteNode: case NK_ConstantPathTargetNode:
-    return NS_CONST;
-  default: return NS_NONE;
-  }
+  uint32_t t = nt_kind_traits(k);
+  if (t & NTK_IVAR)       return NS_IVAR;
+  if (t & NTK_GVAR)       return NS_GVAR;
+  if (t & NTK_CVAR)       return NS_CVAR;
+  if (t & NTK_CONST_SLOT) return NS_CONST;
+  return NS_NONE;
 }
 /* How slot_write_walk takes a write of kind k: SW_OP an op-write, SW_TARGET
    a multiple assignment's target, SW_VALUE a write of its value node;
@@ -2132,22 +2121,12 @@ static int named_slot_family(NodeKind k) {
    named_slot_family it lists the writes of a slot (slot_write_kind). */
 enum { SW_NONE, SW_OP, SW_TARGET, SW_VALUE };
 static int slot_write_form(NodeKind k) {
-  switch (k) {
-  case NK_InstanceVariableOperatorWriteNode: case NK_GlobalVariableOperatorWriteNode:
-  case NK_ClassVariableOperatorWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantPathOperatorWriteNode: case NK_CallOperatorWriteNode:
-    return SW_OP;
-  case NK_InstanceVariableTargetNode: case NK_GlobalVariableTargetNode: case NK_ClassVariableTargetNode:
-  case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-    return SW_TARGET;
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-    return SW_VALUE;
-  default: return SW_NONE;
-  }
+  uint32_t t = nt_kind_traits(k);
+  if ((t & NTK_OP_W) && (t & (NTK_NONLOCAL_SLOT | NTK_CALL_W))) return SW_OP;
+  if (!(t & NTK_NONLOCAL_SLOT)) return SW_NONE;
+  if (t & NTK_TARGET) return SW_TARGET;
+  if (t & (NTK_PLAIN_W | NTK_LOGICAL_W)) return SW_VALUE;
+  return SW_NONE;
 }
 /* Is k a kind of write of a slot of family fam (named_slot_family), one
    slot_write_walk takes? */

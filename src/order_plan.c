@@ -70,12 +70,10 @@ static int walk_value_only(Compiler *c, int id, const OrderWalk *w) {
 static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
   const NodeTable *nt = c->nt;
   if (w->code && walk_value_only(c, id, w)) return 1;
-  switch (nt_kind(nt, id)) {
-    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-    case NK_SelfNode: case NK_IntegerNode:
-    case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-    case NK_SymbolNode:
-      return 1;
+  NodeKind nk = nt_kind(nt, id);
+  if ((nt_is_simple_literal_kind(nk) && nk != NK_StringNode) || nk == NK_SelfNode || nt_is_lvar_or_ivar_read_kind(nk))
+    return 1;
+  switch (nk) {
     /* a class variable reads its slot, as an ivar does; one no write
        declares raises NameError there, as an unset constant does below
        (cvar_read_raises) */

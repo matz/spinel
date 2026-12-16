@@ -18715,6 +18715,14 @@ static SP_NOINLINE SP_COLD void sp_kernel_array_bad(sp_RbVal x, sp_RbVal a, cons
   const char *cn = sp_poly_class_name(x);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#%s gives %s)", cn, cn, m, sp_poly_class_name(a)));
 }
+/* Kernel#Array of a boxed value, answered boxed: an Array of any element
+   kind is the same object, as CRuby's Array(arr) is; anything else is the
+   conversion sp_kernel_array makes */
+sp_RbVal sp_kernel_array_v(sp_RbVal x) {
+  x = sp_arr_res(x);
+  if (x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id)) return x;
+  return sp_box_poly_array(sp_kernel_array(x));
+}
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {

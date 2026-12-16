@@ -8534,6 +8534,7 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
+sp_RbVal sp_kernel_array_v(sp_RbVal x);   /* boxed: an Array of any kind as itself */
 /* Issues #770, #789: NULL + bounds guard. Out-of-range set no-ops. */
 SP_NOINLINE SP_COLD void sp_PolyArray_set_cold(sp_PolyArray *a, sp_int i, sp_RbVal v);
 /* An in-bounds store into a live array, the common case, inlines as the typed

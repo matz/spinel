@@ -9020,6 +9020,9 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     }
     if (at == TY_STRING) { *out = TY_STR_ARRAY; return 1; }    /* Array(str)   -> [str]   */
     if (at == TY_RANGE)  { *out = TY_INT_ARRAY; return 1; }    /* Array(range) enumerates */
+    /* a boxed value that is an Array is answered as itself, of whatever
+       kind it is, as CRuby's Array(arr) is the same object */
+    if (at == TY_POLY)   { *out = TY_POLY; return 1; }
     { *out = TY_POLY_ARRAY; return 1; }
   }
   if (is_hash_const_name(name) && argc == 1) { *out = kconv_hash_kind(c, id, argv[0]); return 1; }

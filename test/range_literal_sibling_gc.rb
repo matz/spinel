@@ -1,3 +1,4 @@
+# spinel: gc-minor
 # The range itself is fresh even when its endpoints are already live.
 def bounds(range, other)
   p range.begin, range.end, other

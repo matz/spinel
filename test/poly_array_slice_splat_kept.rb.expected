@@ -1,0 +1,14 @@
+[1, "a"]
+"a"
+3
+nil
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+[1, "a"]
+3
+1
+"x"
+"h"
+[2]
+["y"]
+"e"

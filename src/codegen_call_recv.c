@@ -1819,7 +1819,10 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_printf(b, "sp_PolyArray_get(_t%d", nil_t);
     }
     buf_puts(b, ", ");
-    if (a0 == TY_POLY) { buf_puts(b, "sp_poly_arg_int_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    /* (the kept splat call of slice: its one element, any other count the
+       arity error the splat records) */
+    if (nt_kind(nt, argv[0]) == NK_SplatNode) emit_int_expr(c, argv[0], b);
+    else if (a0 == TY_POLY) { buf_puts(b, "sp_poly_arg_int_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     else if (a0 == TY_BIGINT) emit_int_expr(c, argv[0], b);   /* a widened counter used as an index */
     else emit_expr(c, argv[0], b);
     buf_puts(b, ")");

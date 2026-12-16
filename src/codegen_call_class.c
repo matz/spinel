@@ -6859,6 +6859,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           int mcid = aci2;
           int any = 0;
           buf_puts(b, "(");
+          /* (Comparable, which has no class of its own unless the program
+             reopens it) */
+          if (bcn2 && sp_streq(bcn2, "Comparable") && !exact)
+            for (int k = 0; k < c->nclasses; k++)
+              if (comp_class_singleton_has_comparable(c, k)) {
+                char cln[24], key[64]; snprintf(cln, sizeof cln, "_cl%d", _clt);
+                buf_printf(b, "%s(%s == %d)", any ? " || " : "", class_value_key(c, -1, cln, key, sizeof key), k);
+                any = 1;
+              }
           if (mcid >= 0 && comp_class_is_module(c, &c->classes[mcid]) && !exact)
             for (int k = 0; k < c->nclasses; k++)
               if (cplan_class_singleton_has_module(c, k, mcid)) {

@@ -12533,6 +12533,12 @@ void register_extends(Compiler *c) {
       int is_body = mx[j].body > 0;
       int body = mx[j].fbody;
       int own_bi = mx[j].own_bi;
+      /* Comparable, a builtin module with no class of its own, put on the
+         singleton chain unconditionally: the class (and each subclass) is
+         then a Comparable itself, `K.is_a?(Comparable)` */
+      if (mod_id < 0 && !is_body && !mx[j].conditional && mx[j].ref >= 0 &&
+          nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref)) && is_comparable_module_name(key_name(c, mx[j].ref)))
+        c->classes[ci].cmp_extended = 1;
       int list = is_body ? mx[j].list : body;
       int set_list = list;
       if (!is_body && !list_has_stmt(c->nt, set_list, s)) {

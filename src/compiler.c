@@ -8164,6 +8164,17 @@ int comp_mixes_in(Compiler *c, int m, int k, int prepends) {
   if (work != wbuf) free(work);
   return found;
 }
+/* Is Comparable among class `ci`'s singleton ancestors: it, or a module the
+   class or a superclass extends that brings it, is on the chain? Then
+   `ci.is_a?(Comparable)` is true. */
+int comp_class_singleton_has_comparable(Compiler *c, int ci) {
+  for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    if (c->classes[k].cmp_extended) return 1;
+    for (int e = 0; e < c->classes[k].nextended_mods; e++)
+      if (comp_comparable_reaches(c, c->classes[k].extended_mods[e])) return 1;
+  }
+  return 0;
+}
 /* Does module `mod` -- or a module including it -- take part in class `ci`'s
    singleton ancestors, through an `extend` of `ci` or of a superclass? Then
    `ci.is_a?(mod)` is true. */

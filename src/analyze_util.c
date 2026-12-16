@@ -7267,6 +7267,9 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
      top-level defs; ie_class_of is -1 for any other block, and the class's chain asked above holds */
   int iec = mi >= 0 && c->scopes[mi].class_id >= 0 ? ie_class_of(c, id) : -1;
   if (iec >= 0) mi = call_target(c, id, iec, name, 0, NULL);
+  /* (and so does one written where self has no class of the program's, at the top level, whose own methods are
+     the top-level defs: the receiver class's method first) */
+  else if (mi < 0 && (iec = ie_class_of(c, id)) >= 0) mi = call_target(c, id, iec, name, 0, NULL);
   else if (mi >= 0 && c->scopes[mi].class_id >= 0 && ie_rebound_node(c, id)) mi = -1;
   if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
   return mi;

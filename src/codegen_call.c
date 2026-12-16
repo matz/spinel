@@ -27644,6 +27644,8 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     TyKind vty = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
     TyKind bnt = ie_splice_value_ty(c, body);
     if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
+    /* (the splice answers its oint where its tail does, as well: an ivar this class carries with its nil) */
+    if (!arm_o && oint_kind(vty) && bn > 0 && repr_opt_producer(c, bb[bn - 1])) arm_o = 1;
     view_pop(c, snap);
     view_pop(c, fv);
     view_unbind(g_n_argov - 1);
@@ -27695,6 +27697,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     TyKind vty = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
     TyKind bnt = ie_splice_value_ty(c, body);
     if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
+    if (!fb_o && oint_kind(vty) && bn > 0 && repr_opt_producer(c, bb[bn - 1])) fb_o = 1;
     view_pop(c, fsnap);
     view_unbind(g_n_argov - 1);
     cg_pre_leave(sv_pre);

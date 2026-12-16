@@ -1681,7 +1681,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
               snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2); snprintf(rf, sizeof rf, "_t%d", tb2);
               if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, &ab);
               else emit_str_append_arg(c, argv[j], rt, &ab);
-              buf_puts(b, " "); emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+              buf_puts(b, " "); emit_str_append_text(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
             buf_puts(b, ";");
           }
         }

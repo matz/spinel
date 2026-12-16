@@ -796,7 +796,7 @@ static int interp_frozen_id(const InterpPlan *pl) {
 
 /* Only the literal itself can bypass evaluation. A sequence ending in a
    frozen literal must still run the statements preceding it. */
-int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
+int frozen_literal_id(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(nt, v);
   NodeKind k = nt_kind(nt, v);
@@ -812,7 +812,12 @@ int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
     size_t len = !s ? 0 : k == NK_StringNode ? nt_str_len(nt, v, "content") : strlen(s);
     id = fzl_intern_raw(s ? s : "", len);
   }
-  else return 0;
+  else return -1;
+  return id;
+}
+int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
+  int id = frozen_literal_id(c, v);
+  if (id < 0) return 0;
   buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
   return 1;
 }

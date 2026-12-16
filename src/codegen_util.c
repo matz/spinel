@@ -5584,12 +5584,15 @@ int fzl_text_id(const char *t) {
 }
 /* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
    bit written in as constants (sp_String_append_lit) */
-void emit_str_append_text(Buf *b, const char *sref, const char *t) {
-  int id = fzl_text_id(t);
+void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t) {
+  /* A converted block result or a substitution need not have the
+     literal's length. Always keep the operand's actual evaluation. */
+  int id = source < 0 || arg_ran_first(source, 0) || arg_ran_first(nt_paren_single(c->nt, source), 0)
+           ? -1 : frozen_literal_id(c, source);
   if (id >= 0) buf_printf(b, "sp_String_append_lit(%s, %s, %zu, %d)", sref, t, g_fzl[id].raw_len, g_fzl[id].ascii7);
   else buf_printf(b, "sp_String_append_bin(%s, %s)", sref, t);
 }
-/* The name fzl_text_id's literal goes by after `_fzl_` */
+/* The name a pooled literal goes by after `_fzl_` */
 const char *fzl_id_name(int id) {
   return id >= 0 && id < g_fzl_n ? g_fzl[id].name : "";
 }

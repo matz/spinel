@@ -1239,6 +1239,12 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	done; \
 	printf '#!/bin/sh\necho "$$@" >> "$$0.args"\nexec cc "$$@"\n' > "$$tmp/ccwrap"; \
 	chmod +x "$$tmp/ccwrap"; \
+	printf '#!/bin/sh\necho "$$@" >> "$$0.args"\necho "#define __unix__ 1"\n' > "$$tmp/hostcc"; \
+	chmod +x "$$tmp/hostcc"; \
+	$(SPINEL) --cc="$$tmp/hostcc" "$$tmp/p.rb" --print-build >"$$tmp/probe.out" 2>&1 && \
+	  [ "$$(wc -l < "$$tmp/hostcc.args")" -eq 1 ] && \
+	  grep -Eqx -- '-E -dM -x c (/dev/null|NUL)' "$$tmp/hostcc.args" || \
+	  { echo "cli-opts-test: FAIL (--print-build should only probe hosted compiler predefines)"; cat "$$tmp/probe.out" "$$tmp/hostcc.args"; ok=0; }; \
 	for o in 0 1 2; do \
 	  : > "$$tmp/ccwrap.args"; \
 	  $(SPINEL) -O$$o --cc="$$tmp/ccwrap" "$$tmp/p.rb" -o "$$tmp/j$$o" >"$$tmp/j.out" 2>&1 || \

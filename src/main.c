@@ -1126,10 +1126,16 @@ static int define_opt(int argc, char **argv, int *i) {
   return 1;
 }
 
+static int cc_os_predefine(const char *line) {
+  return !strncmp(line, "#define __unix__ ", 17) || !strncmp(line, "#define __APPLE__ ", 18) ||
+         !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17);
+}
+
 /* Probe target pointer width, i386 flag, and RUBY_PLATFORM (matching
    lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS) before sp_parse_file runs. */
 static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
-                                         int *target_int_bits, int *target_i386, int *target_apple) {
+                                         int *target_int_bits, int *target_i386, int *target_apple,
+                                         int *cc_excludes_newlib) {
   if (target_wasi) {
     *target_int_bits = 32;
     *target_apple = 0;
@@ -1152,8 +1158,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int probed = 0;
     if (fp) {
       char line[512];
+      int hosted = 0, newlib = 0;
       while (fgets(line, sizeof line, fp)) {
         probed = 1;
+        if (!hosted && cc_os_predefine(line)) hosted = 1;
+        if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -1169,7 +1178,8 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
-      pclose(fp);
+      int status = pclose(fp);
+      *cc_excludes_newlib = status == 0 && hosted && !newlib;
     }
     if (!probed) {
 #if defined(__APPLE__)
@@ -1664,8 +1674,7 @@ static int probe_newlib(const char *cc_cmd) {
   int newlib = 0, os = 0;
   while (fgets(line, sizeof line, fp)) {
     if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
-    else if (!strncmp(line, "#define __unix__ ", 17) || !strncmp(line, "#define __APPLE__ ", 18) ||
-             !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17)) os = 1;
+    else if (cc_os_predefine(line)) os = 1;
   }
   pclose(fp);
   if (!newlib || os) return 0;
@@ -1772,7 +1781,8 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      build's remaining work read 30-40% smaller than it was. Lift the cap --
      0 means unlimited in both -- in each compiler's own spelling; an unknown
      -f flag is an error, not a warning (#4152). */
-  s_add(cmd, cc_is_clang(o->cc_cmd) ? "-ferror-limit=0 " : "-fmax-errors=0 ");
+  int cc_clang = !o->print_build && cc_is_clang(o->cc_cmd);
+  if (!o->print_build) s_add(cmd, cc_clang ? "-ferror-limit=0 " : "-fmax-errors=0 ");
   /* gcc's preprocessor keeps where each piece of a system header macro's
      expansion came from, and -E writes that down: every NULL (or stdout, or
      INT64_MAX) a line of the generated C expands gets a line marker into
@@ -1785,7 +1795,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      diagnostic adds about the macro an expression came from go with it. The
      flag is gcc's alone (clang refuses it), so it is asked for where the -f
      spellings above are. */
-  if (!cc_is_clang(o->cc_cmd)) s_add(cmd, "-ftrack-macro-expansion=0 ");
+  if (!o->print_build && !cc_clang) s_add(cmd, "-ftrack-macro-expansion=0 ");
   /* clang stops parsing at 256 nested brackets ("bracket nesting level
      exceeded maximum of 256"), a guard of its own stack against
      pathological input. The generated C nests a statement expression per
@@ -1794,7 +1804,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      `value.as_json(@options) unless @options.empty?`, a delegator's
      `target.send(method, *arguments, &block)`), each ending the build of
      its unit. Lifted, in clang's own spelling; gcc has no such limit. */
-  if (cc_is_clang(o->cc_cmd)) s_add(cmd, "-fbracket-depth=4096 ");
+  if (cc_clang) s_add(cmd, "-fbracket-depth=4096 ");
   /* With #line on, cc reports against the .rb -- but only the LINE is remapped.
      The column is the C one, and a whole Ruby line is emitted as one C line, so
      it routinely lands hundreds of columns past the end of the source line it
@@ -1817,10 +1827,9 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      so which one to pass is a question, and cc_is_clang() is where it is put
      (#4097 passed gcc's to clang and left the build broken for every clang,
      macOS CI included). */
-  if (o->debug || o->line_map) {
+  if (!o->print_build && (o->debug || o->line_map)) {
     s_add(cmd, "-fno-show-column ");
-    s_add(cmd, cc_is_clang(o->cc_cmd) ? "-fno-caret-diagnostics "
-                                      : "-fno-diagnostics-show-caret ");
+    s_add(cmd, cc_clang ? "-fno-caret-diagnostics " : "-fno-diagnostics-show-caret ");
   }
   if (fiber_frame_guard) s_add(cmd, "-Wframe-larger-than=65536 ");
   runtime_includes(cmd, bi, lib_dir, uses_cext);
@@ -2121,7 +2130,7 @@ static int paths_refer_same_file(const char *a, const char *b) {
 }
 
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
-                          const char *cc_width_flag, int target_i386, int target_apple,
+                          const char *cc_width_flag, int target_i386, int target_apple, int cc_excludes_newlib,
                           const char *basename, const char *c_path, int c_is_temp, char *csrc) {
   char lib_dir[4096];
   resolve_lib_dir(argv0, lib_dir, sizeof lib_dir);
@@ -2170,7 +2179,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
       goto fail_early;
     }
   }
-  int cc_newlib = (!o->target_wasi && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
+  int cc_newlib = (!o->target_wasi && !cc_excludes_newlib && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
   if (cc_newlib && uses_threads) {
     fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on newlib\n");
     goto fail_early;
@@ -2432,8 +2441,9 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  int target_apple = 0;
-  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386, &target_apple);
+  int target_apple = 0, cc_excludes_newlib = 0;
+  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits,
+                                                   &target_i386, &target_apple, &cc_excludes_newlib);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
   cleanup_eval_temp();
@@ -2551,6 +2561,6 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386, target_apple,
+  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386, target_apple, cc_excludes_newlib,
                         basename, c_path, c_is_temp, csrc);
 }

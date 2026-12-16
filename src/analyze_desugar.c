@@ -32765,13 +32765,14 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     }
     /* (any other boxed receiver: a class of its own definition is dispatched below) */
     if (!ok) continue;
-    /* after the fixpoint (an_phase_enum_late) only a block the program
-       wrote, or none: one given by `&` (`&blk`, or `&:m`, which the parser
-       writes as `{ |_spx| _spx.m }`) is typed by passes that do not run
-       again there, and such a call keeps its route as before */
-    {
+    /* Forwarded blocks keep their earlier route after the fixpoint. Array#group_by
+       needs its Enumerable copy even for &:m: the parser has already turned
+       that into a one-parameter block and there is no Array emitter for it. */
+    if (g_enum_late) {
       int lb = nt_ref(nt, id, "block");
-      if (g_enum_late && lb >= 0 && (nt_kind(nt, lb) != NK_BlockNode || enum_sym_proc_block(nt, lb))) continue; }
+      if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode) continue;
+      if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && sp_streq(name, "group_by"))) continue;
+    }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);
     if (copy < 0 || copy >= nt->count) continue;   /* no copy was made for this site */
     /* a call marked the builtin's (a bound Method wrapper's that stands for

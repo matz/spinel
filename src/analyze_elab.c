@@ -12979,8 +12979,19 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
 }
 /* ...and has may version v run when p does: its statement has, and v with
    it (no condition inside the statement, LR_MAY_IN)? */
+/* Is p in the body of the class or module header that is node's statement
+   (a frame around p's statement): the header has run, and made its
+   constant, before any statement of its body runs */
+static int lr_frame_holds(const LoadRecord *r, int node, LoadPoint p) {
+  const LrStmt *sv = lr_stmt_of(r, node);
+  if (!sv || sv->region < 0 || p.region != sv->region || p.seq < 0 || p.seq >= r->nst) return 0;
+  int hs = (int)(sv - r->st);
+  for (int g = r->st[p.seq].frame, hops = 0; g >= 0 && hops < 256; g = r->st[g].frame, hops++)
+    if (g == hs) return 1;
+  return 0;
+}
 static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p) {
-  return v->may != LR_MAY_IN && lr_stmt_dominates(r, v->node, p);
+  return v->may != LR_MAY_IN && (lr_stmt_dominates(r, v->node, p) || lr_frame_holds(r, v->node, p));
 }
 
 /* Does child x of node p run before its child y? Two elements of one

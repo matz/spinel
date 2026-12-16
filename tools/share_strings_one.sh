@@ -30,7 +30,6 @@ ok=0
   else
     echo "share-strings-test: FAIL $t (refused)"; cat "$tmp/out"; ok=1
   fi
-  echo $ok > "$tmp/rc"
-} > "$tmp/msg" 2>&1
-cat "$tmp/msg"
-exit "$(cat "$tmp/rc")"
+} > "$tmp/msg" 2>&1 || exit 2
+if [ -s "$tmp/msg" ]; then cat "$tmp/msg" || exit 2; fi
+exit "$ok"

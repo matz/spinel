@@ -2636,6 +2636,13 @@ int class_var_static_ci(Compiler *c, int node) {
       for (int k = comp_class_of_def(c, w); k >= 0; k = comp_class_def_next(c, k))
         if (c->classes[k].is_anon_struct) { ci = k; break; }
     }
+    /* `i = k`, another local of the scope that holds one class, holds it
+       too (a bounded chain: `a = b; b = a` names none) */
+    if (ci < 0 && vk == NK_LocalVariableReadNode && nt_str(nt, val, "name") && !sp_streq(nt_str(nt, val, "name"), vn) &&
+        comp_scope_of(c, val) == sc) {
+      static int depth;
+      if (depth < 8) { depth++; ci = class_var_static_ci(c, val); depth--; }
+    }
     if (ci < 0) return -1;                   /* a non-class write: dynamic */
     if (found >= 0 && found != ci) return -1; /* two classes: dynamic */
     found = ci;

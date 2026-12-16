@@ -2046,10 +2046,16 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
     if (dv >= 0) {
-      int sv_es = g_cg.loop.enum_item_empty_tmp;
-      g_cg.loop.enum_item_empty_tmp = 0;
-      bi_block_side(bi); emit_block_arg_coerced_lv(c, dv, ol, ot, b); bi_method_side(bi);
-      g_cg.loop.enum_item_empty_tmp = sv_es;
+      /* Statements the default emits belong to the missing argument arm. */
+      Buf pre = {0}, val = {0};
+      CgPre sv = cg_pre_enter(&pre, indent);
+      emit_block_default(c, ol, dv, ot, bi, &val);
+      cg_pre_leave(sv);
+      int wrapped = pre.len != 0;
+      if (wrapped) buf_puts(b, "({ ");
+      buf_drain_to(&pre, b);
+      buf_drain_to(&val, b);
+      if (wrapped) buf_puts(b, "; })");
     }
     else buf_puts(b, odflt);
     buf_puts(b, ")");

@@ -10106,8 +10106,15 @@ sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oin
   sp_PolyArray *p = recv.cls_id == SP_BUILTIN_POLY_ARRAY ? (sp_PolyArray *)recv.v.p : NULL;
   sp_int alen = sp_poly_arr_len(recv), s = 0, e = alen;
   if (argc >= 2 && !start.nil) { s = start.v < 0 ? start.v + alen : start.v; if (s < 0) s = 0; }
-  if (argc == 3 && !len.nil) e = len.v < 0 ? s : s + len.v;
-  else if (s > alen) e = s;
+  if (argc == 3 && !len.nil) {
+    if (len.v < 0) return recv;
+    if (len.v > INTPTR_MAX - s) sp_raise_cls("ArgumentError", "argument too big");
+    e = s + len.v;
+    if (!len.v && e > alen) {
+      sp_poly_arr_live_grow(recv, e);
+      return recv;
+    }
+  }
   if (recv.cls_id == SP_BUILTIN_POLY_ARRAY) {
     for (sp_int i = s; i < e; i++) sp_PolyArray_set(p, i, v);
     return recv;

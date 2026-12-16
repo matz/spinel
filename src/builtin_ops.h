@@ -190,6 +190,7 @@ typedef enum {
   BOPE_ARRAY_MINMAX,      /* Array#minmax without a block */
   BOPE_ARRAY_SORT,        /* Array#sort */
   BOPE_ARRAY_UNIQ,        /* Array#uniq */
+  BOPE_ARRAY_FILL, /* Array#fill with a value or a block */
   BOPE_ARRAY_NMIN,        /* Array#min(n) / #max(n) without a block */
   BOPE_ARRAY_SUM0,        /* Array#sum without a seed or a block */
   BOPE_ARRAY_COMPACT_BANG, /* Array#compact! / #flatten! with no depth */

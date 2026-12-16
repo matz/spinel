@@ -1210,12 +1210,6 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   (void)a0;
   if (recv >= 0 && ty_is_array(rt)) {
     int block = nt_ref(nt, id, "block");
-    /* Array#bsearch without a block is enum_for(:bsearch), whose size is
-       unknown until the caller supplies a predicate. */
-    if (sp_streq(name, "bsearch") && block < 0 && argc == 0) {
-      *out = TY_ENUMERATOR;
-      return 1;
-    }
     /* dig(*keys) walks a runtime key list: the depth, and so the value's
        type, is not known here. A sole splat has the kind of its elements, so
        the dig row's one-key result cannot tell it from a key: answered ahead

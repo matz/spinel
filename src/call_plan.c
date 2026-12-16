@@ -26339,22 +26339,24 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis) {
   const NodeTable *nt = c->nt;
   if (nt_ignore_visibility(nt, call) || nt_str(nt, call, "send_blind") ||
       (nt_int(nt, call, "dyn_arm", 0) && !nt_str(nt, call, "vis_enforce"))) return -1;
-  /* (a method_missing nil reaches answers the call instead: NilClass's, Object's or the top level's) */
-  if (cplan_mm_owner(c, call, comp_core_class(c, CORE_NILCLASS), 0).hook >= 0) return -1;
-  int v = SP_VIS_PUBLIC, mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
+  /* (a method_missing nil reaches answers the call instead: NilClass's, Object's, the top level's or BasicObject's) */
+  if (cplan_mm_owner(c, call, comp_core_class(c, CORE_NILCLASS), 0).kind != MM_NONE) return -1;
+  int v = SP_VIS_PUBLIC, mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v), celled = 0;
   if (mi >= 0 && c->scopes[mi].class_id < 0 && v == -1 && !builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), name, NULL)) {
     int lcell = -1;
     if (cplan_top_def_live_cell(c, call, name, &lcell)) {
       ver_vis_read_add(c, call, name, lcell, 1);
       v = SP_VIS_PRIVATE;
+      celled = 1;
     }
   }
   if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
   /* (a def under a run-time condition may not have run where the call does: where the program has a method_missing
-     the call stays the dispatcher's, as it was before nil's chain was asked, whichever way the condition falls) */
+     the call stays the dispatcher's, as it was before nil's chain was asked, whichever way the condition falls; not
+     where the history's cell tells the raise which it is, celled, and no hook nil reaches answers) */
   { int dn = c->scopes[mi].def_node;
-    if (dn >= 0 && (nt_int(c->nt, dn, "cond_lone_disp", 0) || nt_int(c->nt, dn, "cond_dispatch", 0)) &&
-        elab_method_versions(c, "method_missing")) return -1; }
+    if (dn >= 0 && !celled && (nt_int(c->nt, dn, "cond_lone_disp", 0) || nt_int(c->nt, dn, "cond_dispatch", 0)) &&
+        elab_method_versions(c, METHOD_MISSING_NAME)) return -1; }
   if (vis) *vis = v;
   return mi;
 }

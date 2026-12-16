@@ -1779,7 +1779,6 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
     else if (dv >= 0) emit_block_default(c, kl, dv, kt, bi, b);
     else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, kl, kpr, b, 1);
   }
   free(kprbuf.p);
   /* `**kw` keyword-rest: the remaining pairs of the trailing yielded kwargs
@@ -2000,7 +1999,6 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     if (!sure) buf_printf(b, " : %s)", slot_is_oint(bl) ? oint_nil(bt) : bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
     free(eb.p);
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, bl, bprbuf.p, b, 1);
   }
   free(bprbuf.p);
   /* Distribution counts: the array's length is the run time's, so the
@@ -2050,7 +2048,6 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_puts(b, ")");
     free(eb.p);
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, ol, oprbuf.p, b, 1);
   }
   free(oprbuf.p);
   /* A trailing rest parameter (`|*a|`) collects the leftover middle, past
@@ -2109,7 +2106,6 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else buf_puts(b, acc);
     buf_printf(b, " : %s); })", qo ? oint_nil(qt) : qdflt);
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, ql, qprbuf.p, b, 1);
   }
   free(qprbuf.p);
   emit_block_binds_close(c, blk, ykw, bsc, rest_tmp, rest_lv.p, b, indent, as_expr, bi);
@@ -2531,7 +2527,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       else buf_puts(b, bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
     }
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, bsc ? scope_local(bsc, bp) : NULL, bpr, b, 1);
   }
   free(bprbuf.p);
   /* Distribution counts: the yields are direct, so they resolve statically
@@ -2569,7 +2564,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       buf_puts(b, odflt);
     }
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, ol, opr, b, 1);
   }
   free(oprbuf.p);
   /* A trailing rest parameter (`|*a|`) collects the yielded arguments past the
@@ -2620,7 +2614,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       else if (idx < yc) emit_block_arg_coerced_lv(c, yargs[idx], ql, qt, b);
       else buf_puts(b, ql && oint_kind(qt) && slot_is_oint(ql) ? oint_nil(qt) : qdflt);
       buf_puts(b, as_expr ? "; " : ";\n");
-      emit_block_param_share(c, bsc, ql, qpr, b, 1);
     }
     free(qprbuf.p);
   }

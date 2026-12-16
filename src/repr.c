@@ -2047,9 +2047,8 @@ static int repr_may_hold_string(const Compiler *c, TyKind t) {
   }
 }
 
-int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv) {
-  if (!s || !lv) return 0;
-  return repr_may_hold_string(c, lv->type);
+int repr_local_may_hold_string(const Compiler *c, const LocalVar *lv) {
+  return lv && repr_may_hold_string(c, lv->type);
 }
 
 /* ---- --dump-repr (#7501) ----

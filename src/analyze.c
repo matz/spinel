@@ -45445,15 +45445,6 @@ static int scan_subject_trusted(Compiler *c, int blk, int subj, ScanNamed *nm) {
   free(used.v);
   return ok;
 }
-/* String routes the settled types show copying where CRuby hands over the
-   one object (#6765), refused rather than compiled with the change lost:
-   - `t = obj.text; t << x` on a boxed obj: the reader's dispatch answers a
-     copy of the member, and obj is read again;
-   - a `scan` block parameter that became a String handle (stored and
-     mutated), or a group's boxed one that is mutated: `scan` binds each
-     match as a plain String, and the C did not build;
-   - `kept[i] << x` with a String x, where kept stores a boxed block
-     parameter no element iterator binds (refuse_stored_block_param). */
 /* The scans with a block (`s.scan(re) { |m| ... }`) that take the run-time
    length check (scan_rtcheck): a subject the block could grow or clear
    under the scan, whose change CRuby reports as "string modified" at the

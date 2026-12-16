@@ -3179,6 +3179,26 @@ void sp_process_fd_range_box(sp_RbVal v) {
   const char *d = sp_bigint_to_s((sp_Bigint *)v.v.p);
   sp_raise_cls("RangeError", sp_sprintf("integer %s too %s to convert to 'int'", d, d[0] == '-' ? "small" : "big"));
 }
+/* An Integer past a C int as a redirect value: CRuby's RangeError within its Fixnum range (-2**62 to 2**62 - 1) and
+   ArgumentError beyond it, after the copies this spawn made for its earlier slots are released. */
+void sp_process_fd_value_check(sp_RbVal v, int *owned) {
+  const char *d = NULL;
+  if (v.tag == SP_TAG_BIGINT) d = sp_bigint_to_s((sp_Bigint *)v.v.p);
+  else if (v.tag == SP_TAG_INT && (v.v.i > 0x7fffffff || v.v.i < -0x7fffffff - 1)) d = sp_sprintf("%lld", (long long)v.v.i);
+  if (!d) return;
+  int neg = d[0] == '-';
+  const char *digits = d + neg;
+  size_t n = strlen(digits);
+  if (n > 19 || (n == 19 && strcmp(digits, neg ? "4611686018427387904" : "4611686018427387903") > 0))
+    sp_process_spawn_fail(owned, "ArgumentError", "wrong exec redirect action");
+  sp_process_spawn_fail(owned, "RangeError", sp_sprintf("integer %s too %s to convert to 'int'", d, neg ? "small" : "big"));
+}
+/* The descriptor of an IO given as a redirect: a closed IO releases the copies the spawn made for its earlier
+   slots before the raise. */
+int sp_process_io_fileno(void *f, int *owned) {
+  if (sp_File_closed_p((sp_File *)f)) sp_process_spawn_fail(owned, "IOError", "closed stream");
+  return (int)sp_File_fileno((sp_File *)f);
+}
 static void sp_process_fd_range(sp_int n) {
   if (n > 0x7fffffff)
     sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));

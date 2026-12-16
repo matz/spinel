@@ -19075,6 +19075,13 @@ static int lr_owner_last(Compiler *c, int key, int owner, const char *name, Load
     for (int i = 0; i < 2 && o == ELAB_NO; i++) {
       const LrHist *bh = lr_hist(r, key, lr_const_owner(lr_bown(anc[i])), name, 0);
       if (bh) o = lr_last_before(c, bh, NULL, p, late, 0, out);
+      /* ...or a reopening's body did (`module Kernel; class Helper`),
+         which is held under the reopening's own record. A builtin's
+         name is Object's own, found first (`class BasicObject; module
+         GC` leaves a bare GC the builtin). */
+      int ak = o == ELAB_NO && !is_builtin_class_name(name) ? comp_core_class(c, anc[i]) : -1;
+      if (ak >= 0 && (bh = lr_hist(r, key, lr_const_owner(ak), name, 0)) != NULL)
+        o = lr_last_before(c, bh, NULL, p, late, 0, out);
     }
   }
   return o;

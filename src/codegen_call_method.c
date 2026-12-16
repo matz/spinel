@@ -195,6 +195,15 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
+  /* (nor for another builtin the facts list none for, NilClass's and TrueClass's own: C, by the arity the wrapper
+     records) */
+  int ba = sym && own && dn >= 0 ? (int)nt_int(c->nt, dn, "bam_arity", -1000) : -1000;
+  if (ba != -1000) {
+    for (int i = 0; i < (ba < 0 ? -ba - 1 : ba); i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
+    if (ba < 0) method_param_add_n(&v, &n, &cap, "rest", NULL, 0);
+    *out = v;
+    return n;
+  }
   if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
     for (int i = 0; i < c->scopes[mi].nparams; i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
     *out = v;
@@ -2157,6 +2166,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
                       mrk == NK_IntegerNode || mrk == NK_FloatNode ||
                       nt_is_str_or_sym_kind(mrk) ||
                       mrk == NK_ArrayNode || mrk == NK_SelfNode ||
+                      mrk == NK_NilNode || mrk == NK_TrueNode || mrk == NK_FalseNode ||
                       mrk == NK_InstanceVariableReadNode);
   if (pure) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");

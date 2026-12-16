@@ -19,7 +19,9 @@ files: src/codegen_call_kernel.c src/codegen_call_lazy.c src/codegen_call_method
 files: src/codegen_call_numeric.c src/codegen_call_object.c
 files: src/codegen_call_operator.c src/codegen_call_poly.c src/codegen_call_recv.c src/codegen_call_refl.c
 files: src/codegen_call_string.c src/codegen_expr.c src/codegen_fold.c
+files: src/analyze_array_or_nil.c
 files: src/codegen_iter.c src/codegen_ops.c src/codegen_poly_plan.c
+files: src/analyze_unset.c
 files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.c
 
 # which classes answer a name, over every class: a poly receiver's arms

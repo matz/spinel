@@ -1,0 +1,12 @@
+:singleton
+:hidden_mark
+:root
+"method 'hidden_mark' for class '#<Class:Plain>' is private"
+:root
+"method 'hidden_mark' for class '#<Class:String>' is private"
+:instance
+:hidden_mark
+:root
+"method 'hidden_mark' for class 'Plain' is private"
+:root
+"method 'hidden_mark' for class 'Integer' is private"

@@ -1,0 +1,15 @@
+[:a]
+false
+false
+[:a]
+false
+false
+false
+[:a, :bq]
+[:pz]
+[:a, :bq, :mq]
+[:a, :bq, :mq]
+[:a, :bq, :mq]
+true
+true
+2

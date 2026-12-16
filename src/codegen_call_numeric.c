@@ -678,6 +678,15 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   const char *r = x->rtext;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
+    /* a boxed argument: its Range's bounds, at run time, as Integer#clamp reads one */
+    if (t0 == TY_POLY) {
+      Buf cb; memset(&cb, 0, sizeof cb);
+      buf_printf(&cb, "sp_poly_clamp_range_box(sp_box_float(%s), ", r); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")");
+      if (repr_of(c, x->id).kind == RK_BOXED) buf_puts(b, cb.p);
+      else emit_unbox_text(c, repr_as_ty(c, x->id), cb.p, b);
+      free(cb.p);
+      return 1;
+    }
     if (t0 == TY_FLOAT_RANGE &&
         nt_type(nt, nt_paren_single(nt, argv[0])) &&
         nt_kind(nt, nt_paren_single(nt, argv[0])) != NK_RangeNode) {
@@ -1634,9 +1643,8 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   for (int i = 0; i < ns; i++) any |= poly_kind_row(c, S[i].k, name, argc, blk) != NULL;
   if (!any) return 0;
   int tv = hoist_boxed_rooted(c, recv);
-  pa->hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &pa->hsv, &pa->hvw);
+  pa->mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
-  pa->bslot = g_n_argov;
   view_bind_temp(recv, tv);
   pa->open = 1;
   Buf ab; memset(&ab, 0, sizeof ab);
@@ -1666,10 +1674,9 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   return 1;
 }
 
-void poly_kind_arms_close(Compiler *c, PolyKindArms *pa, Buf *b) {
+void poly_kind_arms_close(PolyKindArms *pa, Buf *b) {
   if (!pa->open) return;
   if (pa->arms) buf_puts(b, ")");
-  view_unbind(pa->bslot);
-  unhoist_dispatch_args(c, pa->hn, pa->hsv, pa->hvw);
+  view_unwind(pa->mark);
   pa->open = 0;
 }

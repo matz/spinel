@@ -76,7 +76,7 @@
 enum { VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_BOXED_TEMPS = -22 };
 static struct { Compiler *c; int id; int kind; int saved; int val; NodeTypeView prior; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -211,8 +211,8 @@ void ran_first_bind_read(int v, int th) {
   g_argov.temps[slot].handle = th;
 }
 
-int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
-  int mark = view_mark();
+ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
+  ViewMark mark = view_mark();
   view_bind_temp(node, temp);
   view_push(c, node, type);
   return mark;
@@ -441,16 +441,45 @@ int view_face_top_is_retype(void) {
   return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
 
-/* The innermost type view (view_push) on `node`, if one is open. A view
+/* Like a BindingView, one view covers a whole set of nodes. Install
+   each override as its argument runs so the following arguments see it.
+   The view owns the saved types even if a refusal abandons the call. */
+struct BoxedTemps {
+  int n, cap;
+  struct { int node; NodeTypeView prior; } *items;
+};
+
+void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group) {
+  if (!*group) {
+    int tok = view_open_mark(VK_BOXED_TEMPS, node, 0, NULL);
+    view_stack[tok].c = c;
+    view_stack[tok].pre = *group = sp_xcalloc(1, sizeof **group);
+    view_nodes++;
+  }
+  BoxedTemps *v = *group;
+  SP_VEC_ENSURE(v->items, v->cap, v->n + 1, 4);
+  view_hold(view_bind_temp(node, temp));
+  v->items[v->n].node = node;
+  unsigned long e0 = comp_ty_edits;
+  v->items[v->n++].prior = exchange_type_view(c, node, (NodeTypeView){ TY_POLY, 1 });
+  comp_view_ty_edits += comp_ty_edits - e0;
+}
+
+/* The innermost type view on `node`, if one is open. A view
    overrides the node's cached type for the emission it covers, so a per-site
    answer for that node (yield_site_type) must yield to it too: a redispatched
    receiver is a yield whose site type is the block's own, not the view's. */
 int view_type_top(int node, TyKind *kind) {
-  for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].kind == VK_BOXED_TEMPS) {
+      const BoxedTemps *v = view_stack[i].pre;
+      for (int j = v->n - 1; j >= 0; j--)
+        if (v->items[j].node == node) { *kind = TY_POLY; return 1; }
+    } else if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
       *kind = (TyKind)view_stack[i].val;
       return 1;
     }
+  }
   return 0;
 }
 
@@ -541,8 +570,8 @@ const void *view_conversion(Compiler *c, int *node) {
 
 /* The fallback is a view of one call. A nested arm or a refused probe
    must restore the enclosing fallback along with its type and bindings. */
-int io_builtin_view_open(Compiler *c, int node) {
-  int mark = view_mark();
+ViewMark io_builtin_view_open(Compiler *c, int node) {
+  ViewMark mark = view_mark();
   int tok = view_open_mark(VK_IO_BUILTIN, node, c->io_builtin_node, NULL);
   view_stack[tok].c = c;
   c->io_builtin_node = node;
@@ -826,6 +855,14 @@ static void view_close(int tok) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);
     free(v);
+  } else if (view_stack[tok].kind == VK_BOXED_TEMPS) {
+    BoxedTemps *v = (BoxedTemps *)view_stack[tok].pre;
+    unsigned long e0 = comp_ty_edits;
+    for (int i = v->n - 1; i >= 0; i--)
+      exchange_type_view(view_stack[tok].c, v->items[i].node, v->items[i].prior);
+    comp_view_ty_edits += comp_ty_edits - e0;
+    free(v->items);
+    free(v);
   } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;
     exchange_type_view(view_stack[tok].c, view_stack[tok].id, view_stack[tok].prior);
@@ -860,18 +897,17 @@ int view_depth_beside(const Compiler *c, int id) {
 
 /* the stack's position and the bindings' fill, for view_unwind: every
    entry opened since, the arm context's too, and every binding */
-int view_mark(void) { return view_sp << 16 | (g_n_argov & 0xffff); }
+ViewMark view_mark(void) { return (ViewMark){ view_sp, g_n_argov }; }
 
 /* A refusal longjmps out of an emission past its view_pop. The recovery
    point saved the depth before it and puts back every view opened since,
    the latest first, so a dropped arm leaves no node seen as another kind. */
-void view_unwind(int mark) {
-  int depth = mark >> 16;
-  while (view_sp > depth) {
+void view_unwind(ViewMark mark) {
+  while (view_sp > mark.depth) {
     view_sp--;
     view_close(view_sp);
   }
-  if (g_n_argov > (mark & 0xffff)) view_unbind(mark & 0xffff);
+  if (g_n_argov > mark.bindings) view_unbind(mark.bindings);
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

@@ -1,0 +1,16 @@
+[1, 2]
+[1, 2]
+[1, 2, nil, nil, nil]
+[1, 2, nil, nil, nil]
+value
+length
+"no implicit conversion of String into Integer"
+:frozen
+[9, 9, 9]
+[1, 2]
+[1, 2, nil, nil, nil]
+"after"
+"no implicit conversion of String into Integer"
+[]
+[]
+"after"

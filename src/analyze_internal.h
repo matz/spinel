@@ -721,6 +721,7 @@ void check_rbs_obj_array_seeds(Compiler *c);
 void check_seed_contradictions(Compiler *c);
 int reassert_rbs_param_seeds(Compiler *c);
 void analyze_rbs_reset(Compiler *c);
+void analyze_strict_reset(void);
 static inline int is_empty_array_literal(const NodeTable *nt, int id, int cap) {
   if (id < 0 || id >= cap || nt_kind(nt, id) != NK_ArrayNode) return 0;
   int en = 0; nt_arr(nt, id, "elements", &en);

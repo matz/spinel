@@ -4,6 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c
+files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src/repr.c
 files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_ctor.c
@@ -56,7 +57,7 @@ src/compiler.c subclass_answers which subclasses answer the name (comp_subclass_
 src/compiler.c pc_build which classes answer the name
 
 # is a name defined (or listable) for a class, module or the program
-src/analyze.c ps_op_reopened an operator's presence
+src/analyze_strict.c ps_op_reopened an operator's presence
 src/analyze.c rd_builtin_string_method a name's presence
 src/analyze_desugar.c fwd_io_one_param_iter a name's presence in a File or IO reopening
 src/analyze_desugar.c iter_name_program_defined a name's presence in a reopened Array, Hash, Range or Enumerable

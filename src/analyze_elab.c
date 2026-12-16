@@ -2863,6 +2863,20 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
   r->ref_depth--;
   return ci;
 }
+/* The class header h makes, where every write of `name` in the program is a header of that class or module: -1 where
+   another write of the name (a value's, another class's header) is in the program */
+static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
+static int lr_one_header_class(Compiler *c, const char *name, int h) {
+  const NodeTable *nt = c->nt;
+  const LoadRecord *r = c->lrec;
+  int one = elab_header_class(c, h, NULL, NULL);
+  if (!name || one < 0 || one >= c->nclasses) return -1;
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
+    int w = r->srcw[i].node;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, w)) || elab_header_class(c, w, NULL, NULL) != one) return -1;
+  }
+  return one;
+}
 static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -2910,6 +2924,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
+  /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
+     read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`) */
+  if (o == ELAB_UNKNOWN && k == NK_ConstantReadNode && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
+      nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node)) {
+    int one = lr_one_header_class(c, nm, d->node);
+    if (one >= 0) return one;
+  }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
     int slot = builtin_core_class_slot(nm);

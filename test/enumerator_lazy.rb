@@ -19,3 +19,16 @@ p (1..10).lazy.take_while { |x| x < 5 }.to_a
 
 # first with no count still returns a single element (existing path)
 p (1..Float::INFINITY).lazy.select { |x| x > 100 }.first
+
+# a `next v` in a stage's block is that block's value for the item (a bare
+# `next` is nil), and the item goes on through the later stages
+xs = [5, 3, 8, 1]
+p xs.lazy.map { |x| next 0 if x > 5; x }.to_a
+p xs.lazy.select { |x| next true if x > 5; false }.to_a
+p xs.lazy.reject { |x| next if x > 5; true }.to_a
+p xs.lazy.filter_map { |x| next x * 10 if x > 4; nil }.to_a
+p xs.lazy.take_while { |x| next true if x < 8; false }.to_a
+p xs.lazy.drop_while { |x| next true if x < 8; false }.to_a
+p xs.lazy.flat_map { |x| next [x, x] if x > 4; [] }.to_a
+p (1..).lazy.map { |x| next x * 100 if x.even?; x }.select { |x| next false if x == 3; true }.first(3)
+p xs.each.lazy.map { |x| begin; next -x if x > 4; x; ensure; print "."; end }.to_a

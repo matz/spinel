@@ -1468,10 +1468,37 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   k->autoload = strdup(path);
 }
 
-/* autoload?(name): the path of an autoload that has not run, else NULL. */
-static const char *fx_autoload_path(const FxClass *c, sp_sym name) {
+/* The path of the autoload of c for autoload?: NULL for a constant that
+   c does not have as an autoload, and for one whose file is loading or has
+   run. A constant that is defined is not an autoload, and the search goes
+   on past it; *stop is set at an autoload that ends the search. */
+static const char *fx_autoload_entry(const FxClass *c, sp_sym name, int *stop) {
   FxConst *k = fx_const_own(c, name);
-  return k && k->autoload && !k->loading ? k->autoload : NULL;
+  if (!k || !k->autoload) return NULL;
+  *stop = 1;
+  return k->loading || fx_autoload_provided(k->autoload) ? NULL : k->autoload;
+}
+
+/* autoload?(name, inherit = true): the path of an autoload that has not
+   run, else NULL. With inherit, the search follows the constant lookup:
+   each class of the chain of superclasses, then the modules that the class
+   includes or prepends, and it ends at the first autoload. */
+static const char *fx_autoload_path(const FxClass *c, sp_sym name, int inherit) {
+  int stop = 0;
+  const char *path = fx_autoload_entry(c, name, &stop);
+  if (stop || !inherit) return path;
+  for (const FxClass *k = c; k; k = k->super) {
+    if (k != c) {
+      path = fx_autoload_entry(k, name, &stop);
+      if (stop) return path;
+    }
+    for (const FxEntry *e = k->chain; e; e = e->next) {
+      if (e->mod == k || e->bare) continue;
+      path = fx_autoload_entry(e->mod, name, &stop);
+      if (stop) return path;
+    }
+  }
+  return NULL;
 }
 
 /* Loads the file of an autoload constant k of c, and answers the constant
@@ -3779,12 +3806,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                                            argv[1].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[1])));
     const char *path = sp_poly_recv_s(argv[1], name);
     if (!path[0]) sp_raise_cls("ArgumentError", "empty feature name");
-    fx_autoload_set(k, sp_sym_intern(cn), path);
+    fx_autoload_set(kc, sp_sym_intern(cn), path);
     *out = sp_box_nil();
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "autoload?")) {
-    const char *path = fx_autoload_path(k, sp_sym_intern(fx_name_arg(argv[0])));
+  if ((argc == 1 || argc == 2) && !strcmp(name, "autoload?")) {
+    int inherit = argc == 1 || sp_poly_truthy(argv[1]);
+    const char *path = fx_autoload_path(kc, sp_sym_intern(fx_name_arg(argv[0])), inherit);
     *out = path ? fx_new_string((const uint8_t *)path, strlen(path)) : sp_box_nil();
     return 1;
   }

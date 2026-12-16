@@ -804,31 +804,14 @@ build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
 	@mkdir -p build/regexp
 	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
-# lib/spinel_rt_responds_generated.h is a plain filename here, not part of
-# the $(wildcard ...) above: on a from-clean build it does not exist yet
-# when $(RT_HDRS) is first expanded, and make caches that directory
-# listing for the rest of this invocation, so the wildcard would never
-# pick it up even after its own rule generates it later in the same run.
-# Every rule below that lists $(RT_HDRS) compiles a .c file that
-# transitively includes lib/spinel_rt.h, which #includes this header, so
-# without this every one of them races the generator under -j$(nproc) on
-# a fresh checkout (observed in CI: build/sp_poly_cold.o losing that race
-# with "fatal error: spinel_rt_responds_generated.h: No such file or
-# directory"). A plain filename here is looked up as a real prerequisite
-# with its own rule, not a wildcard scan, so it is immune to the caching
-# above and make schedules its generation before any of these rules runs.
+# A clean tree's wildcard cannot see the generated header yet.
 RT_HDRS = $(wildcard lib/*.h lib/*.inc lib/regexp/*.h lib/regexp/*.inc lib/regexp/shim/*.h lib/regexp/shim/mruby/*.h) $(PLATFORM_HDRS) lib/spinel_rt_responds_generated.h
 
-# One rule for every lib/*.c object. The per-object header lists here used to be
-# written by hand and had drifted: build/sp_array.o never named lib/sp_str.h,
-# though sp_array.h includes it, so an edit to sp_str.h left a stale sp_array.o
-# in the archive while the generated TU -- which includes the header directly --
-# picked the change up. The two halves of one program then disagreed about an
-# inline function and nothing said so. The threaded variant below already
-# depended on the whole header set; this is the same answer for this half.
-build/%.o: lib/%.c $(RT_HDRS)
+# Wait for the generated header even before depfiles exist. The depfiles
+# add it as a normal prerequisite for objects that include it.
+build/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
+	$(CC) -c $(COPT) $(SPINEL_DEPFLAGS) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
 
 
 # Bundled carried-C spin packages (Path B): compiled standalone, NOT into the
@@ -850,9 +833,9 @@ packages/$(1)/sp_$(1)_mt.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.
 endef
 $(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_OBJ_RULES,$(p))))
 
-build/sp_cold.o: lib/sp_cold.c $(RT_HDRS)
+build/sp_cold.o: lib/sp_cold.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
+	$(CC) -c $(COPT) $(SPINEL_DEPFLAGS) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
 
 SP_RT_LIB = lib/libspinel_rt.a
 
@@ -957,13 +940,15 @@ $(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
 # Specific regexp pattern rule precedes generic lib rule for GNU Make 3.81 (macOS).
+RT_DEP_DIRS := build
 define RT_VARIANT_RULES
+RT_DEP_DIRS += $(2)
 $(2)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
 	@mkdir -p $$(@D)
 	$$(CC) -c $(3) $$(SEC_FLAGS) $$(RE_CASE_FLAGS) $(4) $$(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
-$(2)/%.o: lib/%.c $$(RT_HDRS)
+$(2)/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p $$(@D)
-	$$(CC) -c $(3) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+	$$(CC) -c $(3) $$(SPINEL_DEPFLAGS) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
 $(1): $$(patsubst lib/regexp/%.c,$(2)/regexp/%.o,$$(RE_SRC)) $$(addprefix $(2)/,$$(addsuffix .o,$$(RT_MEMBERS) $(5))) $(6)
 	$$(AR_DET) ar rcs $$@ $$^
 endef
@@ -1058,6 +1043,11 @@ SP_RT_MT_TSAN_LIB = lib/libspinel_rt_mt_tsan.a
 TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
 RE_MT_TSAN_OBJ = $(patsubst lib/regexp/%.c,build/mt-tsan/regexp/%.o,$(RE_SRC))
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),, ))
+
+RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
+RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
+$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
+-include $(RT_DEPS)
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 

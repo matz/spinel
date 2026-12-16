@@ -24,6 +24,10 @@
 #define SP_TAG_OBJ 5
 /* Not 0xfd: 0xfd marks a handle payload, which sp_gc_mark follows to its owner. */
 #define SP_STATIC_GUARD 0xff
+/* The main thread and root fiber need the header's frozen bit even though
+   the last byte tells the collector to skip them. */
+typedef union { sp_gc_hdr hdr; unsigned char bytes[sizeof(sp_gc_hdr)]; } sp_static_gc_hdr;
+#define SP_STATIC_GC_HDR_INIT { .bytes = { [sizeof(sp_gc_hdr) - 1] = SP_STATIC_GUARD } }
 #define SP_TAG_SYM 6
 #define SP_TAG_CLASS 7
 #define SP_TAG_ENCODING 8

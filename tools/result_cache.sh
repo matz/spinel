@@ -207,9 +207,17 @@ fp)
   fi
   {
     echo "format $RC_FORMAT" || exit 1
+    # Batch consecutive files in order. Keep option-like names isolated.
+    set --
     for f in $files; do
+      if [ -f "$f" ] && [ "${f#-}" = "$f" ]; then
+        set -- "$@" "$f"
+        continue
+      fi
+      if [ "$#" -gt 0 ]; then rc_sha "$@" || exit 1; set --; fi
       if [ -f "$f" ]; then rc_sha "$f" || exit 1; else echo "absent $f" || exit 1; fi
     done
+    if [ "$#" -gt 0 ]; then rc_sha "$@" || exit 1; fi
     cat "$fp_dir/headers" || exit 1
     cc=${RC_CC:-cc}
     $cc --version 2>&1 || exit 1

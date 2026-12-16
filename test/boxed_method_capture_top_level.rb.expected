@@ -1,0 +1,16 @@
+:top_mark
+[:own, 1]
+42
+:top_mark
+:top_mark
+[Plain, 1]
+42
+"method 'top_mark' for class '#<Class:Plain>' is private"
+:top_mark
+[String, 1]
+42
+"method 'top_mark' for class '#<Class:String>' is private"
+:top_mark
+[7, 1]
+42
+"method 'top_mark' for class 'Integer' is private"

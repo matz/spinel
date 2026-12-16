@@ -1,0 +1,16 @@
+readpartial utf8: "hé" UTF-8
+true
+readpartial binary: "ll" ASCII-8BIT
+sysread utf8: "hé" UTF-8
+true
+sysread binary: "ll" ASCII-8BIT
+read_nonblock utf8: "hé" UTF-8
+true
+read_nonblock binary: "ll" ASCII-8BIT
+eof utf8: "" UTF-8
+nil
+eof binary: "" ASCII-8BIT
+zero: "" UTF-8
+#<Encoding:BINARY (ASCII-8BIT)>
+StringIO: "sio " UTF-8
+File: "file" UTF-8

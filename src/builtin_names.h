@@ -914,6 +914,7 @@ enum {
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
+  LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */
   LR_STR_WALK,         /* the String walk with an index (desugar_iter_receivers) */
   LR_ENUM_NAME,        /* desugar_builtin_enum_calls: a name for a builtins/enumerable.rb definition */
   LR_INDEX_BLOCK,      /* desugar_builtin_enum_calls: Array#index with a block */

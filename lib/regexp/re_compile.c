@@ -3236,6 +3236,10 @@ emit_char_folded(re_compiler *c, int ch)
   return TRUE;
 }
 
+#ifdef RE_UNICODE_CASE
+static mrb_bool emit_fold_units(re_compiler *c, const uint32_t *cps, int n);
+#endif
+
 /* Emit one codepoint as an atom: a run of RE_CHAR, one per UTF-8 byte. This is
    emit_char_bytes() for a codepoint the pattern names rather than spells, so
    the bytes come from the encoder instead of from the pattern. The run has to
@@ -3250,6 +3254,10 @@ emit_codepoint(re_compiler *c, uint32_t cp)
     emit_char(c, (uint8_t)cp);
     return;
   }
+#ifdef RE_UNICODE_CASE
+  /* (one whose full folding spells several characters, `\u00DF` for "ss") */
+  if (emit_fold_units(c, &cp, 1)) return;
+#endif
   char buf[4];
   int len = (int)mrb_utf8_to_buf(buf, (mrb_int)cp);
   /* Fold only a spelling the engine reads back as the one character it spells.
@@ -3268,6 +3276,227 @@ emit_codepoint(re_compiler *c, uint32_t cp)
     emit(c, RE_CHAR, (uint8_t)buf[i], 0);
   }
 }
+
+#ifdef RE_UNICODE_CASE
+/* /i over a run of characters the pattern spells out, where a full case
+   folding spells several characters: U+00DF folds to "ss", so /ss/i matches
+   "ß" and /ß/i matches "SS", as in CRuby. Simple folding, which the classes
+   above hold, maps one character to one and has no room for that.
+
+   The run is read ahead from the parse point, as far as characters that are
+   no metacharacter go, and folded in full into units: "Straße" is the units
+   s t r a s s e. A source whose full folding is several units (from
+   mrb_uni_case_fold_multi()) is an alternative wherever those units stand in
+   a row, so the code is a chain of blocks, one per unit, each of which either
+   matches its unit (its folded class) and goes on to the next block or
+   matches the class of the sources whose folding begins there and goes on
+   past all the units it stands for. Every jump goes forward, so the run
+   compiles to code that grows with its length rather than with the ways of
+   reading it.
+
+   A quantifier binds the last character alone, so a run followed by one
+   leaves that character out to be the next atom; a character alone is one
+   atom whatever it expands to (/ß+/ is (?:ß|ss)+). A run with nothing to
+   expand and no source to stand for it emits nothing here: the caller's
+   ordinary path is the same code it always was. Inside a look-behind, whose
+   branches take one width each, a run keeps the ordinary path too. */
+#define RE_FOLD_RUN_CHARS 16
+#define RE_FOLD_RUN_UNITS (RE_FOLD_RUN_CHARS * 3)
+#define RE_FOLD_RUN_CANDS 32
+#define RE_FOLD_RUN_SRCS 4
+
+static mrb_bool
+fold_run_plain(re_compiler *c, uint8_t b)
+{
+  switch (b) {
+  case '\\': case '[': case ']': case '(': case ')': case '{': case '}':
+  case '|': case '.': case '*': case '+': case '?': case '^': case '$':
+    return FALSE;
+  case ' ': case '\t': case '\n': case '\r': case '\f': case '\v': case '#':
+    return !(c->flags & RE_FLAG_EXTENDED);
+  default:
+    return TRUE;
+  }
+}
+
+/* Under /x, past the blanks and comments at q: they part no run, as `s s`
+   is `ss` there. */
+static const char*
+fold_run_skip_space(re_compiler *c, const char *q)
+{
+  if (!(c->flags & RE_FLAG_EXTENDED)) return q;
+  while (q < c->src_end) {
+    if (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' || *q == '\f' || *q == '\v') q++;
+    else if (*q == '#') {
+      while (q < c->src_end && *q != '\n') q++;
+    }
+    else break;
+  }
+  return q;
+}
+
+/* The full folding of cp, as codepoints into u (room for three), answering
+   how many. */
+static int
+fold_run_units(uint32_t cp, uint32_t *u)
+{
+  if (cp < 128) {
+    u[0] = (cp >= 'A' && cp <= 'Z') ? cp + 32 : cp;
+    return 1;
+  }
+  char buf[MRB_UNI_CASE_MAX_BYTES];
+  mrb_int n = mrb_uni_case_map(MRB_CASE_KIND_FOLD, cp, buf);
+  if (n <= 0) {
+    u[0] = cp;
+    return 1;
+  }
+  int k = 0;
+  for (mrb_int i = 0; i < n && k < 3; k++) {
+    int len = 0;
+    u[k] = mrb_re_decode_char(buf + i, buf + n, &len, FALSE);
+    i += len > 0 ? len : 1;
+  }
+  return k;
+}
+
+static mrb_bool
+emit_fold_units(re_compiler *c, const uint32_t *cps, int n)
+{
+  if (!(c->flags & RE_FLAG_IGNORECASE) || c->binary) return FALSE;
+  for (uint32_t i = 0; i < c->level_count; i++) {
+    if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) return FALSE;
+  }
+  uint32_t unit[RE_FOLD_RUN_UNITS + 3];
+  int first[RE_FOLD_RUN_CHARS + 1];   /* the unit each character's folding starts at */
+  int m = 0;
+  mrb_bool expands = FALSE;
+  for (int i = 0; i < n; i++) {
+    first[i] = m;
+    int k = fold_run_units(cps[i], unit + m);
+    if (k > 1) expands = TRUE;
+    m += k;
+  }
+  first[n] = m;
+
+  /* The sources whose folding stands somewhere in the units, grouped by where
+     it starts and how many units it takes. */
+  struct { uint8_t pos, len, nsrc; uint32_t src[RE_FOLD_RUN_SRCS]; } cand[RE_FOLD_RUN_CANDS];
+  int ncand = 0;
+  for (size_t e = 0;; e++) {
+    char buf[MRB_UNI_CASE_MAX_BYTES];
+    uint32_t src = 0, fu[3];
+    mrb_int len = mrb_uni_case_fold_multi(e, &src, buf);
+    if (len < 0) break;
+    if (len == 0) continue;
+    int k = 0;
+    for (mrb_int i = 0; i < len && k < 3; k++) {
+      int cl = 0;
+      fu[k] = mrb_re_decode_char(buf + i, buf + len, &cl, FALSE);
+      i += cl > 0 ? cl : 1;
+    }
+    if (k < 2) continue;
+    for (int p = 0, b = 0; p + k <= m; p++) {
+      /* (it stands for whole characters of the pattern, or for part of one
+         character's folding, as in CRuby: the "ss" that ends one character's
+         folding and begins the next one's is no place for a "ß", where the
+         "fi" inside "ﬃ" is one for a "ﬁ") */
+      while (first[b + 1] <= p) b++;
+      int j = 0, e2 = b + 1;
+      while (j < k && unit[p + j] == fu[j]) j++;
+      if (j < k) continue;
+      while (e2 < n && first[e2] < p + k) e2++;
+      if (!(p + k <= first[b + 1] || (p == first[b] && first[e2] == p + k))) continue;
+      int x = 0;
+      while (x < ncand && !(cand[x].pos == p && cand[x].len == k)) x++;
+      if (x == ncand) {
+        if (ncand == RE_FOLD_RUN_CANDS) continue;
+        cand[x].pos = (uint8_t)p;
+        cand[x].len = (uint8_t)k;
+        cand[x].nsrc = 0;
+        ncand++;
+      }
+      if (cand[x].nsrc < RE_FOLD_RUN_SRCS) cand[x].src[cand[x].nsrc++] = src;
+    }
+  }
+  if (!expands && ncand == 0) return FALSE;
+
+  /* One block per unit, in order. A jump to a block not emitted yet waits in
+     `fix` for the block to begin. */
+  uint32_t fix_pc[RE_FOLD_RUN_UNITS + RE_FOLD_RUN_CANDS];
+  int fix_to[RE_FOLD_RUN_UNITS + RE_FOLD_RUN_CANDS];
+  int nfix = 0;
+  for (int i = 0; i <= m; i++) {
+    for (int f = 0; f < nfix; f++) {
+      if (fix_to[f] == i) patch(c, fix_pc[f], (uint32_t)c->code_len);
+    }
+    if (i == m) break;
+    int alts = 1;
+    for (int x = 0; x < ncand; x++) {
+      if (cand[x].pos == i) alts++;
+    }
+    for (int x = -1, done = 0; x < ncand; x++) {
+      if (x >= 0 && cand[x].pos != i) continue;
+      done++;
+      mrb_bool forks = done < alts;
+      uint32_t split = forks ? emit(c, RE_SPLIT, 0, 0) : 0;
+      int to;
+      if (x < 0) {
+        emit_codepoint(c, unit[i]);
+        to = i + 1;
+      }
+      else {
+        uint16_t id = add_class(c);
+        for (int s = 0; s < cand[x].nsrc; s++) {
+          uint32_t alt[MRB_UNI_MAX_UNFOLD];
+          class_add_codepoint(c, &c->pat->classes[id], cand[x].src[s]);
+          int na = mrb_uni_case_unfold(cand[x].src[s], alt, MRB_UNI_MAX_UNFOLD);
+          for (int a = 0; a < na; a++) class_add_member(c, &c->pat->classes[id], alt[a], FALSE);
+        }
+        emit(c, RE_CLASS, 0, id);
+        to = i + cand[x].len;
+      }
+      if (forks || to != i + 1) {
+        fix_pc[nfix] = emit(c, RE_JMP, 0, 0);
+        fix_to[nfix++] = to;
+      }
+      if (forks) patch(c, split, (uint32_t)c->code_len);
+    }
+  }
+  return TRUE;
+}
+
+/* The run of characters the pattern spells out from the parse point, as
+   emit_fold_units() reads it. */
+static mrb_bool
+emit_fold_run(re_compiler *c)
+{
+  if (!(c->flags & RE_FLAG_IGNORECASE) || c->binary) return FALSE;
+  const char *at[RE_FOLD_RUN_CHARS + 1];
+  uint32_t cps[RE_FOLD_RUN_CHARS];
+  const char *q = c->p;
+  int n = 0;
+  for (;;) {
+    q = fold_run_skip_space(c, q);
+    if (n == RE_FOLD_RUN_CHARS || q >= c->src_end || !fold_run_plain(c, (uint8_t)*q)) break;
+    int len = 1;
+    uint32_t cp = (uint8_t)*q;
+    if (cp >= 128) {
+      cp = mrb_re_decode_char(q, c->src_end, &len, FALSE);
+      if (len <= 1) break;   /* a byte that spells no character */
+    }
+    at[n] = q;
+    cps[n++] = cp;
+    q += len;
+  }
+  if (n == 0) return FALSE;
+  at[n] = q;
+  /* (the last character is a quantifier's, and the next atom) */
+  if (n > 1 && q < c->src_end && (*q == '*' || *q == '+' || *q == '?' || *q == '{')) n--;
+  if (!emit_fold_units(c, cps, n)) return FALSE;
+  c->p = at[n];
+  return TRUE;
+}
+#endif
 
 /* Largest number a \k<n> / \k<-n> backreference may spell. The bound is far
    above RE_MAX_CAPTURES because it is not a capacity: it separates two of
@@ -4322,6 +4551,9 @@ compile_atom(re_compiler *c)
     if (ch < 0 || ch == ')' || ch == '|' || ch == '*' || ch == '+' || ch == '?') {
       return FALSE;  /* not an atom */
     }
+#ifdef RE_UNICODE_CASE
+    if (emit_fold_run(c)) break;
+#endif
     next_char(c);
     if (ch >= 128) {
       if (!emit_char_folded(c, ch)) emit_char_bytes(c, ch);

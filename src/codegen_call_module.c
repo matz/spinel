@@ -2117,6 +2117,20 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b) {
   buf_printf(b, ", %d)", is_family);
 }
 
+/* A port argument: an Integer as it is, and a String (a number, or a
+   service name such as "http" that getservbyname(3) knows) through
+   sp_sock_port_arg, as CRuby takes either wherever a port goes */
+void emit_sock_port_arg(Compiler *c, int arg, Buf *b) {
+  TyKind t = repr_as_ty(c, arg);
+  if (t != TY_STRING && t != TY_POLY) {
+    emit_int_expr(c, arg, b);
+    return;
+  }
+  buf_puts(b, "sp_sock_port_arg(");
+  emit_boxed(c, arg, b);
+  buf_puts(b, ")");
+}
+
 /* [end0, end1] of a socket pair: Socket.pair(domain, type[, protocol]), or
    UNIXSocket.pair([type[, protocol]]) with AF_UNIX and SOCK_STREAM for an
    argument it leaves out (`dom` / `type` -1). The two descriptors stay in
@@ -2218,10 +2232,11 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     }
     /* Addrinfo.tcp(host, port) / .udp(host, port) / .ip(host) / .unix(path) */
     if (tcn && sp_streq(tcn, "Addrinfo") && sp_feature_required("socket")) {
-      enum { AIOP_TCP_UDP = MOD_OP_BASE, AIOP_IP, AIOP_UNIX1, AIOP_UNIX2 };
+      enum { AIOP_TCP_UDP = MOD_OP_BASE, AIOP_IP, AIOP_UNIX1, AIOP_UNIX2, AIOP_NEW, AIOP_GAI };
       static const ModArm k_addrinfo_arms[] = {
         {"tcp", AIOP_TCP_UDP, 2, 2, "SOCK_STREAM", 0}, {"udp", AIOP_TCP_UDP, 2, 2, "SOCK_DGRAM", 0},
         {"ip", AIOP_IP, 1, 1, NULL, 0}, {"unix", AIOP_UNIX1, 1, 1, NULL, 0}, {"unix", AIOP_UNIX2, 2, 2, NULL, 0},
+        {"new", AIOP_NEW, 1, 4, NULL, 0}, {"getaddrinfo", AIOP_GAI, 2, 6, NULL, 0},
       };
       const ModArm *arm = MOD_ARM_FIND(k_addrinfo_arms, name, argc);
       if (arm) {
@@ -2248,6 +2263,41 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           if (repr_as_ty(c, argv[1]) == TY_NIL) buf_puts(b, "sp_sock_const(\"SOCK_STREAM\")");
           else emit_sock_family_arg(c, argv[1], 0, b);
           buf_printf(b, "; sp_addrinfo_new(_t%d, 0, _t%d, 1); })", tp, tt);
+          return 1;
+        }
+        case AIOP_GAI: {
+          /* Addrinfo.getaddrinfo(host, port, family, socktype, protocol,
+             flags): a nil host is the loopback without AI_PASSIVE and the
+             wildcard with it, as getaddrinfo(3) reads them */
+          int th = ++g_tmp, tp = ++g_tmp, tv[4];
+          buf_printf(b, "({ const char *_t%d = ", th);
+          emit_native_value_arg(c, "string?", argv[0], b);
+          buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", th, tp);
+          if (nt_kind(c->nt, argv[1]) == NK_NilNode) buf_puts(b, "0"); else emit_sock_port_arg(c, argv[1], b);
+          buf_puts(b, "; ");
+          for (int k = 0; k < 4; k++) {
+            tv[k] = ++g_tmp;
+            buf_printf(b, "sp_RbVal _t%d = ", tv[k]);
+            if (k + 2 < argc) emit_boxed(c, argv[k + 2], b); else buf_puts(b, "sp_box_nil()");
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv[k]);
+          }
+          buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })", th, tp, tv[0], tv[1], tv[2], tv[3]);
+          return 1;
+        }
+        case AIOP_NEW: {
+          /* Addrinfo.new(sockaddr[, family[, socktype[, protocol]]]): a
+             packed sockaddr or an address array, each argument boxed and
+             read as CRuby's addrinfo_initialize reads it (lib/sp_io.c),
+             left to right */
+          int tv[4];
+          buf_puts(b, "({ ");
+          for (int k = 0; k < 4; k++) {
+            tv[k] = ++g_tmp;
+            buf_printf(b, "sp_RbVal _t%d = ", tv[k]);
+            if (k < argc) emit_boxed(c, argv[k], b); else buf_puts(b, "sp_box_nil()");
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv[k]);
+          }
+          buf_printf(b, "sp_addrinfo_from(_t%d, _t%d, _t%d, _t%d); })", tv[0], tv[1], tv[2], tv[3]);
           return 1;
         }
         default: break;
@@ -2316,7 +2366,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     }
     /* Socket class methods (#2922) */
     if (tcn && sp_streq(tcn, "Socket") && sp_feature_required("socket")) {
-      enum { SOCKOP_CONNECT = MOD_OP_BASE, SOCKOP_PAIR, SOCKOP_PACK_IN, SOCKOP_TCP_SERVER_SOCKETS, SOCKOP_GETADDRINFO };
+      enum { SOCKOP_CONNECT = MOD_OP_BASE, SOCKOP_PAIR, SOCKOP_PACK_IN, SOCKOP_TCP_SERVER_SOCKETS, SOCKOP_GETADDRINFO,
+             SOCKOP_GETSERV };
       static const ModArm k_socket_arms[] = {
         {"gethostname", MOD_LIT0, 0, 0, "sp_sock_gethostname()", 0}, {"sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0},
         {"pack_sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0}, {"unpack_sockaddr_in", MOD_STR1, 1, 1, "sp_sock_unpack_sockaddr_in", 0},
@@ -2325,6 +2376,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         {"socketpair", SOCKOP_PAIR, 2, -1, NULL, 0}, {"sockaddr_in", SOCKOP_PACK_IN, 2, 2, NULL, 0},
         {"pack_sockaddr_in", SOCKOP_PACK_IN, 2, 2, NULL, 0}, {"tcp_server_sockets", SOCKOP_TCP_SERVER_SOCKETS, 1, 2, NULL, 0},
         {"getaddrinfo", SOCKOP_GETADDRINFO, 2, -1, NULL, 0},
+        {"gethostbyname", MOD_STR1, 1, 1, "sp_sock_gethostbyname", 0},
+        {"getservbyname", SOCKOP_GETSERV, 1, 2, NULL, 0},
       };
       const ModArm *arm = MOD_ARM_FIND(k_socket_arms, name, argc);
       if (arm) {
@@ -2355,9 +2408,10 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         case SOCKOP_PACK_IN:
           /* Socket.sockaddr_in(port, host) / pack_sockaddr_in (#4137) */
           buf_puts(b, "sp_sock_pack_sockaddr_in(");
-          emit_int_expr(c, argv[0], b);
+          emit_sock_port_arg(c, argv[0], b);
           buf_puts(b, ", ");
-          emit_str_expr(c, argv[1], b);
+          /* a nil host is the loopback, as getaddrinfo(3) takes NULL */
+          emit_native_value_arg(c, "string?", argv[1], b);
           buf_puts(b, ")");
           return 1;
         case SOCKOP_TCP_SERVER_SOCKETS:
@@ -2374,12 +2428,20 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           emit_int_expr(c, argv[argc - 1], b);
           buf_puts(b, ")");
           return 1;
-        case SOCKOP_GETADDRINFO:
-          buf_puts(b, "sp_sock_getaddrinfo(");
+        case SOCKOP_GETSERV:
+          /* Socket.getservbyname(service, protocol = "tcp") */
+          buf_puts(b, "sp_sock_getservbyname(");
           emit_str_expr(c, argv[0], b);
           buf_puts(b, ", ");
+          if (argc > 1) emit_native_value_arg(c, "string?", argv[1], b); else buf_puts(b, "NULL");
+          buf_puts(b, ")");
+          return 1;
+        case SOCKOP_GETADDRINFO:
+          buf_puts(b, "sp_sock_getaddrinfo(");
+          emit_native_value_arg(c, "string?", argv[0], b);
+          buf_puts(b, ", ");
           if (nt_kind(nt, argv[1]) == NK_NilNode) buf_puts(b, "0");
-          else emit_int_expr(c, argv[1], b);
+          else emit_sock_port_arg(c, argv[1], b);
           /* the family and socktype restrict the answer, as in CRuby */
           buf_puts(b, ", ");
           emit_getaddrinfo_hint(c, argc > 2 ? argv[2] : -1, 1, b);
@@ -2425,7 +2487,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_streq(tcn, "Process")) {
       enum { BPROCOP_KILL = MOD_OP_BASE, BPROCOP_SPAWN, BPROCOP_WAIT1, BPROCOP_WAIT2 };
       static const ModArm k_process_cmethod_arms[] = {
-        {"last_status", MOD_LIT0, 0, 0, "sp_last_process_status()", 0}, {"kill", BPROCOP_KILL, 2, -1, NULL, 0},
+        {"last_status", MOD_LIT0, 0, 0, "sp_last_process_status()", 0},
+        {"waitall", MOD_LIT0, 0, 0, "sp_process_waitall()", 0}, {"kill", BPROCOP_KILL, 2, -1, NULL, 0},
         {"spawn", BPROCOP_SPAWN, 1, -1, NULL, 0}, {"exec", BPROCOP_SPAWN, 1, -1, NULL, 1},
         {"waitpid2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0}, {"wait2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0},
         {"wait", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0}, {"waitpid", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0},

@@ -31,6 +31,9 @@
 #include <arpa/inet.h>
 #include <signal.h>
 #include <sys/un.h>   /* UNIXSocket / UNIXServer */
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <net/if.h>   /* if_indextoname: an IPv6 address's scope by name */
+#endif
 #include <stddef.h>   /* offsetof (sockaddr_un packed length) */
 #include <stdint.h>   /* SIZE_MAX */
 #include <limits.h>   /* INT_MAX */
@@ -379,6 +382,19 @@ static int sp_net_sa_ip(const struct sockaddr *sa, char *ipbuf, int cap, int *po
     if (sa->sa_family == AF_INET6) {
         const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)sa;
         if (!inet_ntop(AF_INET6, &a->sin6_addr, ipbuf, (socklen_t)cap)) { ipbuf[0] = '\0'; return -1; }
+        /* a scoped address (link-local) keeps its scope, "fe80::1%lo", as
+           getnameinfo(3) writes it for CRuby: the interface's name where
+           the system has one for the index, else the index */
+        if (a->sin6_scope_id) {
+            size_t n = strlen(ipbuf);
+#if !defined(_WIN32) && !defined(__wasi__)
+            char ifn[IF_NAMESIZE];
+            if (if_indextoname((unsigned)a->sin6_scope_id, ifn))
+                snprintf(ipbuf + n, (size_t)cap - n, "%%%s", ifn);
+            else
+#endif
+                snprintf(ipbuf + n, (size_t)cap - n, "%%%u", (unsigned)a->sin6_scope_id);
+        }
         if (port_out) *port_out = (int)ntohs(a->sin6_port);
         return AF_INET6;
     }
@@ -797,6 +813,69 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
     }
     freeaddrinfo(res);
     return n;
+}
+
+/* getaddrinfo(3) with every hint CRuby passes: family, socket type,
+   protocol and the AI_ flags (AI_PASSIVE for a wildcard, AI_NUMERICHOST
+   for an address that must not be looked up). The rows as
+   sp_net_getaddrinfo_all's; -1 with the error kept when it fails. */
+int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
+                             int flags, sp_net_addr_row *rows, int cap) {
+    if (!rows || cap <= 0) { sp_net_gai_error = 0; return -1; }
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family   = family > 0 ? family : AF_UNSPEC;
+    hints.ai_socktype = socktype > 0 ? socktype : 0;
+    hints.ai_protocol = protocol > 0 ? protocol : 0;
+    hints.ai_flags    = flags;
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    const char *h = (host && *host) ? host : NULL;
+    /* a socket type with no ports (a protocol such as ICMP, which answers
+       SOCK_RAW) refuses any service: looked up without one, the port is
+       the one given, as CRuby answers it */
+    int noserv = 0;
+    if (sp_net_resolve(h, portbuf, &hints, &res) != 0) {
+        if (sp_net_gai_error != EAI_SERVICE || sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
+        noserv = 1;
+    }
+    int n = 0;
+    for (struct addrinfo *ai = res; ai && n < cap; ai = ai->ai_next) {
+        rows[n].family   = ai->ai_family;
+        rows[n].socktype = ai->ai_socktype;
+        rows[n].protocol = ai->ai_protocol;
+        rows[n].port     = 0;
+        rows[n].ip[0]    = '\0';
+        if (sp_net_sa_ip(ai->ai_addr, rows[n].ip, (int)sizeof rows[n].ip, &rows[n].port) < 0)
+            rows[n].port = 0;
+        if (noserv) rows[n].port = port;
+        n++;
+    }
+    freeaddrinfo(res);
+    return n;
+}
+
+/* The port a service name ("http", "smtp") or a String of digits stands
+   for, as getaddrinfo(3) reads a service for the socket type (0 for any):
+   the port, or -1 with the error kept for sp_net_take_resolution_error.
+   The name is copied first: the lookup may run on another thread while
+   the caller waits, and the caller's String must not be read then. */
+int sp_net_service_port(const char *service, int socktype) {
+    char svc[256];
+    if (!service || strlen(service) >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    strcpy(svc, service);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = socktype > 0 ? socktype : 0;
+    hints.ai_flags = AI_PASSIVE;
+    if (sp_net_resolve(NULL, svc, &hints, &res) != 0) return -1;
+    int port = -1;
+    char ip[INET6_ADDRSTRLEN + 64];
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next)
+        if (sp_net_sa_ip(ai->ai_addr, ip, (int)sizeof ip, &port) >= 0) break;
+    freeaddrinfo(res);
+    return port;
 }
 
 /* ---- socket options ---- */

@@ -557,6 +557,7 @@ int sp_process_io_fileno(void *f, int *owned);   /* lib/sp_poly_cold.c: the desc
 int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
+sp_PolyArray *sp_process_waitall(void);
 sp_int sp_process_waitpid(sp_int pid);   /* Process.wait / waitpid: the pid reaped */
 sp_RbVal sp_process_wait_flags(sp_int pid, sp_int flags, int pair);   /* the waits with flags: the pid or [pid, status], nil under WNOHANG for a running child */
 
@@ -5538,7 +5539,12 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
 SP_COLD static const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
   /* (NameError#receiver is that class; a class value's is its singleton class, not staged) */
   if (v.tag != SP_TAG_CLASS) sp_exc_stage_recv(sp_box_class(sp_poly_class_val(v)));
-  return sp_sprintf("undefined method '%s' for class '%s'", m, sp_poly_class_name(v));
+  /* (a class value's own class is its singleton class, #<Class:Foo>; a
+     module value's CRuby names Module) */
+  const char *cn = sp_poly_class_name(v);
+  if (v.tag == SP_TAG_CLASS && cn && strcmp(cn, "Class") == 0)
+    return sp_sprintf("undefined method '%s' for class '#<Class:%s>'", m, sp_class_val_display(v));
+  return sp_sprintf("undefined method '%s' for class '%s'", m, cn);
 }
 /* The NoMethodError of a call on nil, as sp_raise_nomethod(sp_nomethod_msg(m,
    nil)) raises it (the receiver staged, a Kernel private name spelled as
@@ -6930,7 +6936,9 @@ static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) SP_UNUSED;
 static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(r);
   if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id))
-    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_cmperr_desc(r)));
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)",
+                                         r.tag == SP_TAG_NIL ? "nil" : r.tag == SP_TAG_BOOL ? (r.v.b ? "true" : "false")
+                                                                       : sp_poly_class_name(r)));
   sp_RbVal lo = sp_poly_range_begin_v(r), hi = sp_poly_range_end_v(r);
   if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(r))
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
@@ -9956,6 +9964,7 @@ static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);
+int sp_poly_rev_beginless(sp_RbVal *v);
 /* What a boxed receiver's element-by-element walk reads (the spliced poly
    each loop, sp_poly_enum_proc): a generator or endless Enumerator as a
    walker that runs its source one item ahead of the walk, so a block that
@@ -10137,6 +10146,30 @@ static sp_PolyPolyHash *sp_poly_as_poly_poly_hash(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return (sp_PolyPolyHash *)v.v.p;
   if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_PolyPolyHash *)0;
   return sp_PolyPolyHash_from_poly(v);
+}
+/* ...and the scalar-valued variants: the variant itself is the pointer, and
+   a box of another Hash is rebuilt, raising TypeError for an entry the
+   variant cannot hold. Cast as they were, an empty `{}` boxed as a
+   PolyPolyHash was read as a StrStrHash and its first `each` read garbage. */
+static SP_UNUSED sp_StrStrHash *sp_poly_as_str_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_STR_HASH) return (sp_StrStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrStrHash *)0;
+  return sp_StrStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_StrIntHash *sp_poly_as_str_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_INT_HASH) return (sp_StrIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrIntHash *)0;
+  return sp_StrIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_IntIntHash *sp_poly_as_int_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_INT_HASH) return (sp_IntIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_IntIntHash *)0;
+  return sp_IntIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_IntStrHash *sp_poly_as_int_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_STR_HASH) return (sp_IntStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_IntStrHash *)0;
+  return sp_IntStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
 }
 
 /* A boxed array entering a slot of a CONCRETE element kind. Exactly the defect
@@ -14345,6 +14378,22 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 /* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
+/* Addrinfo#ipv4_loopback? and the other address classes, by index (lib/sp_io.c) */
+sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which);
+/* Addrinfo#family_addrinfo and Addrinfo.getaddrinfo (lib/sp_io.c) */
+sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc);
+sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
+                                      sp_RbVal flags);
+/* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
+sp_bool sp_sock_const_defined_val(sp_RbVal name);
+/* Socket.getservbyname / Socket.gethostbyname (lib/sp_io.c) */
+sp_int sp_sock_getservbyname(const char *service, const char *proto);
+sp_PolyArray *sp_sock_gethostbyname(const char *host);
+/* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
+sp_int sp_sock_port_arg(sp_RbVal v);
+sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
+/* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
+sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
@@ -15584,7 +15633,12 @@ sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x);
    dispatches through the generated class machinery (installed as a hook by
    sp_tu_init when the program carries it); Regexp matches a String; a Range
    covers numerics; everything else is value equality. */
+static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e);   /* defined below */
 static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
+  /* a Proc, a Method or a curried Proc is called with the value */
+  if (pat.tag == SP_TAG_OBJ && pat.v.p &&
+      (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
+    return sp_poly_truthy(sp_poly_case_eq_callable(pat, e));
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_TIME_RANGE && pat.v.p) return sp_trange_cover_poly((sp_TimeRange *)pat.v.p, e);
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_OBJ_RANGE && pat.v.p) return !(e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover((sp_ObjRange *)pat.v.p, e);
   if (pat.tag == SP_TAG_CLASS) {
@@ -15634,6 +15688,10 @@ static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
 static sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
   sp_RbVal r;
   if (pat.tag == SP_TAG_CLASS && sp_cmeth_eqq_hook && sp_cmeth_eqq_hook(e, sp_unbox_class(pat), &r)) return r;
+  /* (and a Proc's or a Method's what the call answers) */
+  if (pat.tag == SP_TAG_OBJ && pat.v.p &&
+      (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
+    return sp_poly_case_eq_callable(pat, e);
   return sp_box_bool(sp_poly_case_eq(pat, e));
 }
 /* `pat === e` where CRuby's Regexp#=== sets $~: a `when` arm, an explicit
@@ -17157,6 +17215,14 @@ static sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *arg
 }
 static sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args) {
   return sp_poly_callable_call_kw(v, n, args, 0);
+}
+/* Proc#===, Method#=== of boxed values: the call with the one argument */
+static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
+  sp_int a[16] = {0};
+  a[0] = (e.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)e.v.p : sp_poly_slot_arg(e);
+  _sp_proc_poly_args[0] = e;
+  _sp_proc_poly_ret = sp_box_nil();
+  return sp_poly_callable_call(pat, 1, a);
 }
 
 /* Enter a bound Method's trampoline with the call's keyword flag (kwpos,

@@ -1,0 +1,15 @@
+2
+1
+1
+3
+0
+1..4
+[4, 3, 2, 1]
+[4, 3, 2, 1, 4, 3, 2]
+3
+"can't iterate from NilClass"
+"can't iterate from NilClass"
+1
+"can't iterate from NilClass"
+"can't iterate from NilClass"
+"can't iterate from Float"

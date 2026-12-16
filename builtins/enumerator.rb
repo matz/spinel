@@ -482,3 +482,47 @@ def __strw_chain_take_while(str, kind, k)
   end
   acc
 end
+
+# any?, all?, none? and one? with a Proc or a Method for the pattern
+# (desugar_quant_callable_pattern): `pattern === element` calls it.
+def __quantc_any(recv, pattern)
+  found = false
+  recv.each do |x|
+    if pattern === x
+      found = true
+      break
+    end
+  end
+  found
+end
+
+def __quantc_all(recv, pattern)
+  result = true
+  recv.each do |x|
+    unless pattern === x
+      result = false
+      break
+    end
+  end
+  result
+end
+
+def __quantc_none(recv, pattern)
+  result = true
+  recv.each do |x|
+    if pattern === x
+      result = false
+      break
+    end
+  end
+  result
+end
+
+def __quantc_one(recv, pattern)
+  n = 0
+  recv.each do |x|
+    n += 1 if pattern === x
+    break if n > 1
+  end
+  n == 1
+end

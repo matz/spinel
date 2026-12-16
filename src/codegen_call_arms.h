@@ -177,6 +177,9 @@ void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int 
    one of the versions' cells, or what the class answers with none of them,
    written to b. 0, writing nothing, for a call the plan does not answer so. */
 int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv, Buf *b);
+/* Emit the live version tests before the caller's final operand, whose
+   value is tail. Return how many parentheses to close after that operand. */
+int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b);
 /* The answer version cells cs give (cplan_presence_cells), the else arm's
    with none live, as one parenthesized C expression to b: 0, writing
    nothing, where a cell is no Integer slot the test can read; b NULL: only
@@ -408,12 +411,14 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */
 int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, const int *argv, char *am, size_t n);
-int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
+/* Hold arguments once for every arm. The returned view_mark covers
+   the type views and the bindings, including typed ** operands. */
+ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
 /* A boxed Integer or Float at a call no target answers: the arms that
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
-typedef struct { int open, arms, hn, bslot, *hsv, *hvw; } PolyKindArms;
+typedef struct { int open, arms; ViewMark mark; } PolyKindArms;
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b);
-void poly_kind_arms_close(Compiler *c, PolyKindArms *pa, Buf *b);
+void poly_kind_arms_close(PolyKindArms *pa, Buf *b);
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r);
 void refl_class_private_methods(Compiler *c, int ci, ReflNames *r);
 void refl_builtin_singleton_methods(const char *cls, int all, ReflNames *r);
@@ -432,7 +437,6 @@ void refl_at(ReflNames *r, int id, int cls, unsigned side);
 void refl_free(ReflNames *r);
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
-void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);
 int emit_struct_kw_hash(Compiler *c, int kwh);
 void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
@@ -544,9 +548,9 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
    (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at
    the root, "" for a superclass the rows cannot read (codegen_call_class.c) */
 const char *refl_builtin_root(Compiler *c, int ci);
-int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call_refl.c */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
-                                Buf *defs);   /* codegen_call.c */
+                                Buf *defs);   /* codegen_call_refl.c */
 int builtin_comparable_owns(const char *cls, const char *m);
 int builtin_comparable_arity(const char *m);
 int builtin_numeric_owns(const char *cls, const char *m);

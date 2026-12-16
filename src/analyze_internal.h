@@ -94,7 +94,7 @@ int scope_is_detached(const Scope *s);
 int lr_mixin_body_site(const NodeTable *nt, int node, int frame);
 int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts);
 int lr_hook_has_super(const NodeTable *nt, int hb);
-/* The definite-assignment walk (analyze.c), shared with the nil facts
+/* The definite-assignment walk (analyze_unset.c), shared with the nil facts
    (analyze_nil.c): the program's parent map, whether a read of local `nm`
    can run before any write of it (caching the parent map, statement
    positions, per-list memo and per-read answers across unchanged trees),
@@ -138,6 +138,7 @@ int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n);
 int const_path_is_private(Compiler *c, int id);
+int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
@@ -265,6 +266,8 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
 int strbuf_elem_first_iterator(const char *n);
 int elem_block_params(Compiler *c, int call, int *recv_out);
 int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo **out);
+int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out);
+void mark_array_or_nil_slots(Compiler *c);
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);
    id >= 0; id = an_calls_named_next(id)). Check each node as before. */
 int an_calls_named_first(Compiler *c, const char *name);
@@ -335,6 +338,7 @@ int struct_aset_members(Compiler *c, int id, int k, int *lo, int *hi);
 int struct_aset_may_reach(Compiler *c, int id);
 /* Whether an index argument is a Range: a slice, not one element. */
 int an_range_index(Compiler *c, int n);
+int an_in_def_self(Compiler *c, int n);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
 int scope_block_given_else_last(Compiler *c, Scope *sc);
@@ -801,11 +805,17 @@ int capture_cells_shape(const NodeTable *nt, int id);
 /* Is call id a method list on a constant whose names the version cells may answer (cplan_list_cells;
    lr_refl_take asks it): 1 for `C.singleton_methods` (or `(true)`, `(false)`), a class's class-side list;
    2 for `C.instance_methods(false)` and its public_, private_ and protected_ forms, its own instance
-   methods', on self too where self is one class a class body or a class_eval block runs on; 0 for any other */
+   methods', on self too where self is one class a class body or a class_eval block runs on, or a class method of a
+   class (list_cmethod_class); 0 for any other */
 int list_cells_shape(Compiler *c, int id);
 /* The class whose own instance methods list id names (shape 2 of list_cells_shape): the class its receiver names, or
-   for a receiverless list the class self is in a class body or a class_eval block; -1 for none */
+   for a receiverless list the class self is in a class body or a class_eval block; -1 for none (and for one in a
+   class method, list_cmethod_class) */
 int list_recv_static_ci(Compiler *c, int id);
+/* The class or module whose class method's body holds own list id (list_cells_shape 2) on self or with no
+   receiver, a `def self.m` or a def in `class << self`: self there is that class or one below it, or the module;
+   -1 for any other list */
+int list_cmethod_class(Compiler *c, int id);
 /* ...and is call id a list of a whole chain's methods, of one the plan may read the cells of (cplan_list_cells):
    `x.methods`, `x.public_methods`, `K.instance_methods` and the like with no argument or `true` (an object's list
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
@@ -1031,6 +1041,7 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
+int desugar_quant_callable_pattern(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
@@ -1106,6 +1117,7 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the 
 int lower_row_spliced(const NodeTable *nt, int family);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
+int desugar_class_eval_value_tail(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);

@@ -439,6 +439,7 @@ static const SockArm *sock_arm_find(const char *name) {
     { "recv_nonblock",          SOCK_OP_RECV_NB,    NULL,              0 },
     { "local_address",          SOCK_OP_ADDR_OBJ,   "sp_sock_address", 0 },
     { "remote_address",         SOCK_OP_ADDR_OBJ,   "sp_sock_address", 1 },
+    { "connect_address",        SOCK_OP_ADDR_OBJ,   "sp_sock_address", 2 },
     { "getsockname",            SOCK_OP_GETNAME,    "sp_sock_getname", 0 },
     { "getpeername",            SOCK_OP_GETNAME,    "sp_sock_getname", 1 },
     { "connect_nonblock",       SOCK_OP_CONNECT_NB, NULL,              0 },
@@ -1160,7 +1161,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
   Buf hb; memset(&hb, 0, sizeof hb);
   Buf *saved_pre = g_pre;
   g_pre = &hb;
-  int vmark = view_mark();
+  ViewMark vmark = view_mark();
   int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &hb), held[8], marks[8], views[8];
   /* (an argument is held as its own kind, which both arms read it as; one that may be nil as its oint is held
      boxed and read boxed) */

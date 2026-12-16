@@ -15,9 +15,10 @@
    a value no table class holds), and hands every other name to
    sp_dsend_dyn.
 
-   The table is used from DT_AUTO_NAMES names a send may reach, or where
-   SPINEL_DSEND=table is set at compile time; below that the generated C is
-   the switch it was. */
+   The table is used from DT_AUTO_NAMES names a send may reach, where the
+   sends' cases make the table's C the smaller (dt_cases_favor_table), or
+   where SPINEL_DSEND=table is set at compile time; elsewhere the generated
+   C is the switch it was. */
 
 #include <stdlib.h>
 #include "codegen_internal.h"
@@ -68,9 +69,26 @@ static int dt_env_mode(void) {
   if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = !e ? 0 : sp_streq(e, "table") ? 1 : sp_streq(e, "switch") ? 2 : 0; }
   return m;
 }
+/* Below that, the table where its C is the smaller. A name a builtin
+   answers keeps its case at every send either way; for each other name, a
+   send's switch holds about 360 bytes, the table about 840, and the table
+   some 50 KB of its own (measured with sends of 30 to 2000 such names at 1
+   to 10 sites): the table is the smaller from 3 sites on, with enough
+   names. The C compiler's memory is no larger with the table at any of
+   those points. */
+static int dt_builtin_name(Compiler *c, const char *n);
+static int dt_cases_favor_table(Compiler *c) {
+  long names = 0, cases = 0;
+  for (int i = 0; i < c->dt_names.n; i++) {
+    if (dt_builtin_name(c, c->dt_names.key[i])) continue;
+    names++;
+    cases += c->dt_name_sites ? c->dt_name_sites[i] : 0;
+  }
+  return 3 * cases - 7 * names > 420;
+}
 static int dt_wanted(Compiler *c) {
   int m = dt_env_mode();
-  return m == 1 || (m == 0 && c->dt_names.n >= DT_AUTO_NAMES);
+  return m == 1 || (m == 0 && (c->dt_names.n >= DT_AUTO_NAMES || dt_cases_favor_table(c)));
 }
 
 /* A reopening of a builtin class or module (Integer, Enumerable,
@@ -106,7 +124,6 @@ static int dt_def_ok(Compiler *c, int k, int side) {
 }
 
 /* Does a builtin answer the name, on some value or on some class value? */
-static int dt_builtin_name(Compiler *c, const char *n);
 int dsend_builtin_name(Compiler *c, const char *n) { return dt_builtin_name(c, n); }
 static int dt_builtin_name(Compiler *c, const char *n) {
   int lo = 0, hi = -1;
@@ -196,8 +213,10 @@ static DtAns dt_answer(Compiler *c, int k, const char *n, int side) {
   int fmi = row.mi;
   int amin = 0, amax = 0;
   /* (a method no reached code calls has no function: a send the analysis
-     lets reach it keeps its case, whose default raised for it) */
-  const char *fn = fmi >= 0 && iter_scope_emitted(c, fmi) ? dt_entry(c, fmi, side ? k : -1, &amin, &amax) : NULL;
+     lets reach it keeps its case, whose default raised for it; nor has a
+     class method copied away into each subclass that calls it) */
+  const char *fn = fmi >= 0 && iter_scope_emitted(c, fmi) && !comp_scope_copied_away(c, fmi)
+                       ? dt_entry(c, fmi, side ? k : -1, &amin, &amax) : NULL;
   if (!fn) { a.kind = DT_SITE; return a; }
   a.kind = DT_FN;
   a.mi = fmi;

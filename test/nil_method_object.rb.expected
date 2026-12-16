@@ -1,0 +1,29 @@
+#<Method: NilClass#to_s()>
+NilClass
+0
+:to_s
+nil
+""
+"nil"
+[]
+{}
+0
+0.0
+(0/1)
+false
+true
+false
+true
+true
+nil
+[]
+[[:req]]
+#<Method: NilClass#&(_)>
+[false, false]
+#<Method: TrueClass#to_s()>
+#<Method: TrueClass#&(_)>
+42
+""
+""
+NilClass
+NameError

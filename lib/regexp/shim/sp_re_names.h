@@ -50,6 +50,7 @@
 #define mrb_str_resize sp_re_mrb_str_resize
 #define mrb_temp_alloc sp_re_mrb_temp_alloc
 #define mrb_uni_case_fold sp_re_mrb_uni_case_fold
+#define mrb_uni_case_fold_multi sp_re_mrb_uni_case_fold_multi
 #define mrb_uni_case_fold_range sp_re_mrb_uni_case_fold_range
 #define mrb_uni_case_map sp_re_mrb_uni_case_map
 #define mrb_uni_case_unfold sp_re_mrb_uni_case_unfold

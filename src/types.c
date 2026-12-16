@@ -139,6 +139,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"rassoc", PF_ARRAY, 1, 1, 0}, {"rassoc", PF_HASH, 1, 1, 0},
   {"fetch_values", PF_ARRAY, 0, 0, -1}, {"fetch_values", PF_ARRAY, 1, -1, 0},
   {"fetch_values", PF_HASH, 0, 0, -1}, {"fetch_values", PF_HASH, 1, -1, 0},
+  /* ...and the block form, the block's value for a missing index or key */
+  {"fetch_values", PF_ARRAY, 1, -1, 1}, {"fetch_values", PF_HASH, 1, -1, 1},
   /* fetch's block form: the dispatch that serves the argument forms has no
      block to call on a miss */
   {"fetch", PF_ARRAY, 1, 2, 1}, {"fetch", PF_HASH, 1, 2, 1},

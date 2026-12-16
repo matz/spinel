@@ -1229,8 +1229,10 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
   int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
   /* (a search takes one or two arguments: a third is an ArgumentError
-     before to_str or to_int is called) */
-  if ((chars || bytes) && argc > 2) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
+     before to_str or to_int is called; the builtin path, given the
+     unconverted pattern, would answer NoMethodError) */
+  if ((chars || bytes) && argc > 2)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1..2)", argc));
   SP_GC_SAVE();   /* the roots of conv go at the return */
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal conv[4];

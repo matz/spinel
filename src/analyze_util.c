@@ -3305,6 +3305,29 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
   return av[0];
 }
 
+/* Ivar `nm` of class `cid`'s instances, for the element marking: the slot
+   of the topmost ancestor that carries it. A subclass copies its parent's
+   slot and a method the parent defines reads the parent's, so a mark made
+   through the subclass (`k2.arr << v`, a child method's `@arr << v`) sits
+   where the whole family reads it. */
+int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo **out) {
+  int iv = -1;
+  for (; nm && cid >= 0 && cid < c->nclasses; cid = c->classes[cid].parent) {
+    int k = comp_ivar_index(&c->classes[cid], nm);
+    if (k < 0) break;
+    *out = &c->classes[cid]; iv = k;
+  }
+  return iv;
+}
+
+/* The ivar an ivar read/write node names, for the element marking. */
+int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out) {
+  Scope *s = comp_scope_of(c, at);
+  int cid = s ? s->class_id : -1;
+  if (cid < 0) cid = c->toplevel_class;
+  return nullable_elem_ivar_in(c, cid, nt_str(c->nt, at, "name"), out);
+}
+
 /* The default-value node of the single `Hash.new(d)` that a local or an ivar
    receiver is bound to, or -1. The local half is hash_new_default_arg's own;
    the ivar half walks the class's writes of that name the way the codegen's

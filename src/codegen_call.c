@@ -10207,7 +10207,10 @@ static const char *g_pd_ret_ctype = NULL;
 static const char *const *g_pd_param_ctypes = NULL;
 static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                       const int *pid, const TyKind *pty, const unsigned char *pty_h, int np) {
-  if (pd_disabled() || !b->p || b->len <= from) return 0;
+  /* GCC 13 at -O2 can lose boxed parameters from index 256 on during
+     IPA-SRA. Count the helper's actual parameters, including the receiver,
+     and leave wider dispatches at the call site. */
+  if (np > 256 || pd_disabled() || !b->p || b->len <= from) return 0;
   /* a line directive written since the region began (or one the line map
      would have written, when it is off) keeps the region in place: its text
      decides with the map on, and this count decides the same with it off,

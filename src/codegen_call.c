@@ -20952,6 +20952,9 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
     int sn = nt_safe_nav(nt, id), sv_sn = g_sn_skip;
     if (sn) { g_sn_skip = id; buf_printf(&ab, "(_t%d.tag == SP_TAG_NIL ? sp_box_nil() : ", tv); }
     int vg = view_push(c, id, bt);
+    /* (read as the builtin arm of the call's own dispatch: its String is the
+       builtin's, not the class methods' handle, repr_native_call_handle) */
+    int va = view_push_arm(id, g_prbd_skip, 1);
     Buf fb; memset(&fb, 0, sizeof fb);
     if (oint_kind(bt) && nullable_int_value_for(c, id, id)) {
       emit_oint_expr(c, id, bt, &fb);
@@ -20962,6 +20965,7 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
       emit_boxed_text(c, bt, fb.p ? fb.p : "0", &ab);
     }
     free(fb.p);
+    view_pop(c, va);
     view_pop(c, vg);
     if (sn) { g_sn_skip = sv_sn; buf_puts(&ab, ")"); }
   }

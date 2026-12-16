@@ -1481,7 +1481,7 @@ static CplanIOPick io_pick(Compiler *c, int cls, const char *bn, const char *nam
       removed = 1;
       /* Version zero means either the initial builtin or a removal.
          A successful removal retires the builtin permanently. */
-      if (p.builtin) snprintf(p.removed, sizeof p.removed, "$__sp_rm_%d", vs[i].cell);
+      if (builtin_owns_instance_method(bn, name)) snprintf(p.removed, sizeof p.removed, "$__sp_rm_%d", vs[i].cell);
     } else defined = 1;
   }
   if (p.nundef || (defined && (io_super_name(bn) || removed)))
@@ -1489,9 +1489,27 @@ static CplanIOPick io_pick(Compiler *c, int cls, const char *bn, const char *nam
   return p;
 }
 
+/* A runtime name can ask about a removed builtin even if no Ruby
+   method of that name remains in the program. */
+void cplan_io_names(Compiler *c, SpNameList *names) {
+  int n;
+  const int *ks = io_family_classes(c, &n);
+  if (!n) return;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *m = &c->scopes[i];
+    if (m->name && !m->is_cmethod && !m->is_proc_form && io_family_class(c, m->class_id))
+      sp_namelist_add(names, m->name, 16);
+  }
+  for (int i = 0; i < n; i++) {
+    int ns;
+    const ElabSurface *v = elab_class_surface(c, ks[i], 0, &ns);
+    for (int j = 0; j < ns; j++) sp_namelist_add(names, v[j].name, 16);
+  }
+}
+
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
   static const char *const io_subs[] = {
-    "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
+    "IO", "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
     "UDPSocket", "UNIXSocket", "UNIXServer", "Socket"
   };
   CplanIOArms a = {0};
@@ -1505,7 +1523,7 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
   unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
   int covers_io = 0;
-  int nsubs = sp_feature_required("socket") ? (int)(sizeof io_subs / sizeof *io_subs) : 1;
+  int nsubs = sp_feature_required("socket") ? (int)(sizeof io_subs / sizeof *io_subs) : 2;
   for (int i = 0; i < count; i++) {
     int k = ks[i];
     MethodLookup ml = { .def_class = -1 };
@@ -1524,7 +1542,7 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   /* A subclass such as File or BasicSocket that defines its own public builtin
      method must win ahead of a reopened ancestor (e.g. IO#size) unless the
      subclass itself also defines, undefines, or removes the method. */
-  if (a.n) {
+  if (a.n || use != IO_TARGETS) {
     a.npick = a.n;
     for (int i = 0; i < nsubs; i++) {
       const char *bn = io_subs[i];
@@ -1532,16 +1550,17 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
       int anc = 0;
       for (const char *sup = io_super_name(bn); sup && !anc; sup = io_super_name(sup))
         anc = io_arms_have_name(c, &a, sup);
-      if (!anc) continue;
       int cls = -1;
       for (int j = 0; j < count; j++)
         if (sp_streq(c->classes[ks[j]].name, bn)) { cls = ks[j]; break; }
+      if (!anc && cls < 0) continue;
       CplanIOPick pick = io_pick(c, cls, bn, name);
-      if (pick.builtin || pick.nundef)
-        a.arm[a.npick++] = (CplanIOArm){ .cls = -1, .mi = -1, .fn = -1, .pick = pick };
+      if (!pick.nundef && !(pick.builtin && (anc || pick.removed[0]))) continue;
+      if (!a.arm) a.arm = sp_xmalloc((size_t)nsubs * sizeof *a.arm);
+      a.arm[a.npick++] = (CplanIOArm){ .cls = -1, .mi = -1, .fn = -1, .pick = pick };
     }
     for (int i = 0; i < a.npick; i++) {
-      a.has_undef |= a.arm[i].pick.nundef != 0;
+      a.has_undef |= a.arm[i].pick.nundef != 0 || a.arm[i].pick.removed[0] != 0;
       a.builtin |= a.arm[i].pick.builtin;
     }
   }

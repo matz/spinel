@@ -1662,7 +1662,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       const char *so = ret == TY_POLY ? "sp_box_oint(" : plan_slot_oint(c, id, ret) ? "(" : "sp_oint_arg(";
       CplanIOArms io = cplan_io_arms(c, id, name, IO_BOXED_CALL);
       buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO", tv, tv);
-      if (io.n) {
+      if (io.npick) {
         buf_puts(b, " && ");
         emit_io_pick(c, tv, &io, b);
         buf_puts(b, " == SP_IO_PICK_MISS");

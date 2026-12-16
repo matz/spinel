@@ -17473,7 +17473,15 @@ static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent
   int argc; const int *argv = nt_call_args(nt, call, &argc);
   for (int a = 0; a < argc; a++) {
     NodeKind ak = nt_kind(nt, argv[a]);
-    if (!nt_is_str_or_sym_kind(ak)) continue;
+    if (!nt_is_str_or_sym_kind(ak)) {
+      int t = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "{ sp_RbVal _t%d = ", t);
+      emit_boxed(c, argv[a], b);
+      buf_printf(b, "; if (_t%d.tag != SP_TAG_SYM && !sp_poly_check_str(_t%d)) "
+                    "sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); }\n", t, t, t);
+      continue;
+    }
     const char *m = nt_str(nt, argv[a], ak == NK_SymbolNode ? "value" : "unescaped");
     if (!m) continue;
     CplanBodyRemove step;
@@ -17567,8 +17575,10 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
       }
       /* a remove_method of a name the class has no method of its own of
          where it runs raises CRuby's NameError there */
-      if (cn && is_remove_method_name(cn) && ci >= 0)
+      if (cn && is_remove_method_name(cn) && ci >= 0 && elab_class_remove_builtin(c, stmts[k], ci)) {
         emit_class_removes(c, ci, stmts[k], b, indent);
+        continue;
+      }
       /* a String class_eval or module_eval left in the body (one
          desugar_string_class_eval could not expand) defines its methods only
          by running: it is emitted as a statement, refused there (deferred at

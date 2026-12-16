@@ -1597,6 +1597,7 @@ typedef struct {
   int builtin;    /* typed fallback for uncovered streams, nearer builtin owners, or File::Stat */
   int block, yields;
 } CplanIOArms;
+void cplan_io_names(Compiler *c, SpNameList *names);
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);
 /* For a call with a block, distinguish accepting the block (yield or
    &blk) from overriding a builtin, which may simply ignore it. */

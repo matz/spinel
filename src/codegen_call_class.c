@@ -556,24 +556,20 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   if (hides) snprintf(fallback, sizeof fallback, "!_h%d && sp_poly_responds_builtin(_t%d, _n%d)", tv, tv, tv);
   else snprintf(fallback, sizeof fallback, "sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
   /* Ask the same selector as a literal query when the name matches. */
-  for (int s2 = 0; s2 < c->nscopes; s2++) {
-    Scope *ms = &c->scopes[s2];
-    if (!ms->name || ms->is_cmethod || ms->is_proc_form || ms->class_id < 0) continue;
-    if (!io_family_class(c, ms->class_id)) continue;
-    int dup = 0;
-    for (int s3 = 0; s3 < s2 && !dup; s3++)
-      dup = c->scopes[s3].name && !c->scopes[s3].is_cmethod && c->scopes[s3].class_id >= 0 &&
-            io_family_class(c, c->scopes[s3].class_id) && sp_streq(c->scopes[s3].name, ms->name);
-    if (dup) continue;
-    CplanIOArms io = cplan_io_arms(c, id, ms->name, IO_RESPONDS);
-    if (!io.n) continue;
+  SpNameList names = {0};
+  cplan_io_names(c, &names);
+  for (int i = 0; i < names.n; i++) {
+    const char *name = names.v[i];
+    CplanIOArms io = cplan_io_arms(c, id, name, IO_RESPONDS);
+    if (!io.npick) continue;
     buf_printf(b, "!strcmp(_n%d, \"", tv);
-    emit_c_escaped(b, ms->name);
+    emit_c_escaped(b, name);
     buf_puts(b, "\") ? ");
     emit_io_responds(c, tv, &io, all, fallback, b);
     buf_puts(b, " : ");
     free(io.arm);
   }
+  sp_namelist_free(&names);
   buf_printf(b, "%s)", fallback);
   class_value_responds_runtime(tv, b);
   buf_puts(b, "; })");

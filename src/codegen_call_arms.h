@@ -149,6 +149,7 @@ void class_value_responds_runtime(int tv, Buf *b);
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 extern const char *const comparable_names[];
 int const_name_is_wrong(const char *s);
+void guard_io_builtin_recv(Compiler *c, int id, const char *name, int boxed, Buf *recv);
 void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
 void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);

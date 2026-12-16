@@ -8345,6 +8345,15 @@ static int lr_mix_hook_unknown(ElabRec *x, int arg) {
 static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, int sg) {
   return sg ? lr_defines(c->lrec, nm) : lr_runs(c, cls, nm, elab_point_of(c, node)) == ELAB_YES;
 }
+/* Use the registration's answer at this statement, including when a
+   later definition shadows the macro only for subsequent calls. */
+int elab_class_remove_builtin(Compiler *c, int node, int cls) {
+  int framed = elab_plan_enter(c, node);
+  int builtin = !lr_remove_shadowed(c, node, "remove_method", cls, 0);
+  if (framed) elab_plan_leave(c);
+  return builtin;
+}
+
 
 /* A call statement's definitions: attrs, aliases, visibility, mixins,
    define_method, undef_method / remove_method, on the class its receiver

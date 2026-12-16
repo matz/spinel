@@ -1717,7 +1717,7 @@ static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *
     }
     if (p->removed[0]) {
       emit_cell_match(c, p->removed, 1, b);
-      buf_puts(b, " ? SP_IO_PICK_INHERIT : ");
+      buf_puts(b, " ? SP_IO_PICK_REMOVED : ");
     }
     buf_puts(b, p->builtin ? "SP_IO_PICK_MISS" : "SP_IO_PICK_INHERIT");
   }
@@ -1729,10 +1729,36 @@ void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b) {
   snprintf(h, sizeof h, "(sp_File *)_t%d.v.p", tv);
   emit_io_pick_of(c, h, io, b);
 }
+/* A direct builtin can be reached without any Ruby dispatch arm.
+   Check the same lookup before handing the receiver to the builtin.
+   Bind the receiver only if an edit can hide the builtin. */
+void guard_io_builtin_recv(Compiler *c, int id, const char *name, int boxed, Buf *recv) {
+  CplanIOArms io = cplan_io_arms(c, id, name, boxed ? IO_BOXED_CALL : IO_TYPED_CALL);
+  if (io.has_undef) {
+    int t = ++g_tmp;
+    Buf b = {0};
+    buf_printf(&b, "({ %s _t%d = %s; if (", boxed ? "sp_RbVal" : "sp_File *", t, recv->p);
+    if (boxed) {
+      buf_printf(&b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && ", t, t);
+      emit_io_pick(c, t, &io, &b);
+    } else {
+      char h[32];
+      snprintf(h, sizeof h, "_t%d", t);
+      emit_io_pick_of(c, h, &io, &b);
+    }
+    buf_printf(&b, " == SP_IO_PICK_UNDEF) sp_raise_poly_nomethod(\"%s\", ", name);
+    if (boxed) buf_printf(&b, "_t%d", t);
+    else buf_printf(&b, "sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_IO)", t);
+    buf_printf(&b, "); _t%d; })", t);
+    free(recv->p);
+    *recv = b;
+  }
+  free(io.arm);
+}
 /* A selected arm decides presence and visibility. Only a miss can ask
    the builtin table, since an undef also hides the builtin. */
 void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b) {
-  if (!io->n) { buf_puts(b, fallback); return; }
+  if (!io->npick) { buf_puts(b, fallback); return; }
   int pt = ++g_tmp;
   buf_printf(b, "({ int _p%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO ? ", pt, tv, tv);
   emit_io_pick(c, tv, io, b);

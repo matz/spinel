@@ -26843,10 +26843,85 @@ static void cdef_free_groups(struct CondGroups *cg) {
    core mixins for refuse_cond_core_mixins, records redefined conversion hooks for refuse_conv_hook_sites, and forms
    the groups of defs of one name (cdef_form_groups), marking `cond_lone` on a lone def left to the load record,
    for desugar_conditional_defs to lower. */
+/* Does the subtree at id call `__method__` (which an alias answers with the original's name)? */
+static int cdef_calls_method_name(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "__method__")) return 1;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) if (cdef_calls_method_name(nt, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int m = 0; const int *a = nt_arr_at(nt, id, i, &m);
+    for (int j = 0; j < m; j++) if (cdef_calls_method_name(nt, a[j])) return 1;
+  }
+  return 0;
+}
+/* Does the statement list st change the default visibility (a bare `private`, `protected`, `public` or
+   `module_function`)? */
+static int cdef_body_sets_visibility(const NodeTable *nt, int st) {
+  int bn = 0; const int *b = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (nt_kind(nt, b[i]) != NK_CallNode || nt_ref(nt, b[i], "receiver") >= 0 || nt_ref(nt, b[i], "arguments") >= 0) continue;
+    const char *nm = nt_str(nt, b[i], "name");
+    if (nm && (sp_streq(nm, "private") || sp_streq(nm, "protected") || sp_streq(nm, "public") || sp_streq(nm, "module_function")))
+      return 1;
+  }
+  return 0;
+}
+/* `alias n m` under a condition the run decides, where the class body defined m above it by a plain def: the
+   def's copy named n in its place, `if c; def n ... end; end`, which the conditional defs' lowering then takes as
+   any def under a condition. An alias is the method as it is when the alias runs, which the copy is; not one
+   whose body calls super or __method__ (which an alias answers by the original's name), nor where the body
+   changes the default visibility (an alias keeps the original's). Answers whether it made one. */
+static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDef *v, int n) {
+  (void)c;
+  int made = 0;
+  for (int i = 0; i < n; i++) {
+    int a = v[i].al;
+    if (a < 0 || nt_kind(nt, a) != NK_AliasMethodNode || !v[i].here || v[i].st < 0) continue;
+    int nw, od = cdef_alias(nt, a, &nw);
+    const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *nn = nw >= 0 ? cdef_lit(nt, nw) : NULL;
+    if (!on || !nn || sp_streq(on, nn)) continue;
+    int d = -1;
+    for (int j = 0; j < i; j++) {
+      if (v[j].cm != v[i].cm || v[j].cls != v[i].cls || strcmp(v[j].path, v[i].path)) continue;
+      int jd = v[j].def >= 0 ? v[j].def : -1;
+      int ja = v[j].al;
+      int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
+      /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
+      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd);
+      else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
+      if (d == -2) break;
+    }
+    if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_calls_method_name(nt, d) ||
+        cdef_body_sets_visibility(nt, v[i].tst))
+      continue;
+    int bn = 0; const int *b = nt_arr(nt, v[i].st, "body", &bn);
+    int at = -1;
+    for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
+    if (at < 0) continue;
+    int cp = nt_clone_subtree(nt, d);
+    nt_node_set_str(nt, cp, "name", nn);
+    static const char *const pos[] = { "node_line", "node_file", "node_col" };
+    for (int k = 0; k < 3; k++) nt_node_set_int(nt, cp, pos[k], nt_int(nt, a, pos[k], 0));
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(nb, b, sizeof(int) * (size_t)bn);
+    nb[at] = cp;
+    nt_node_set_arr(nt, v[i].st, "body", nb, bn);
+    free(nb);
+    /* (the alias statement, out of the tree now, is no alias a scan of the nodes finds) */
+    nt_node_set_type(nt, a, "NilNode");
+    made = 1;
+  }
+  return made;
+}
 void analyze_cond_def_groups(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0;
+  cdef_collect(c, nt, 0, &v, &n);
+  if (cdef_cond_alias_copies(c, nt, v, n)) comp_grow_node_arrays(c);
+  cdef_free_vec(v, n);
   cdef_collect(c, nt, 1, &v, &n);
   cdef_refuse_no_use(c, nt, v, n);
   cdef_note_conv_hooks(c, nt, v, n);

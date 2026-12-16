@@ -1698,6 +1698,8 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
 int nullable_scalar_nil_only_call(Compiler *c, int id);
 int nullable_int_elem_array(Compiler *c, int node);
+/* A boxed local proven to hold only arrays or nil, safe for direct indexing. */
+int expr_is_arr_or_nil(Compiler *c, int v);
 /* an Array literal with an element and no splat: it is never empty */
 int array_literal_filled(const NodeTable *nt, int v);
 int elem_nil_reach_expr(Compiler *c, int v);

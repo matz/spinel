@@ -1,0 +1,13 @@
+{"b" => 1, "z" => 2}
+{"b" => "v1", "z" => "v2"}
+{"b" => 1, "z" => "two"}
+{"b" => 1, 99 => 2}
+{"a" => 1, "z" => 2}
+{"b" => 2}
+{"b" => 2}
+{"b" => 1, "2" => 3}
+{"a" => 1, "z" => 2}
+{"b" => 1, "z" => 2}
+{"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" => 1, "z" => 2}
+{1 => "a", "b" => 2, "z" => 2}
+{"z" => 2, "a" => 1}

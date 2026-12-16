@@ -9005,6 +9005,20 @@ static int exc_subclass_inherits_gated_acc(Compiler *c, int cid, const char *qm)
   return 0;
 }
 static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m);
+/* A visibility word in a chain ending before Object can affect an
+   inherited body even though the chain contains no def. Ask where the
+   reader runs so a later word cannot publish an earlier capture. */
+static int inherited_visibility_word(Compiler *c, int id, int cid, const char *name) {
+  int at = -1;
+  int vis = cplan_method_vis(c, id, cid, name, 0, &at);
+  if (at < 0 || at == comp_core_class(c, CORE_OBJECT)) return -1;
+  if (id < 0 || !elab_history_vis_word(c, at, 0, name)) return vis;
+  int framed = elab_plan_enter(c, id);
+  vis = elab_method_vis_at(c, cid, name, 0, elab_point_of(c, id));
+  if (framed) elab_plan_leave(c);
+  return vis;
+}
+
 /* Preserve private versus protected through lookup. Only respond_to?
    collapses both to a single include_all answer. -1 means absent. */
 static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
@@ -9058,10 +9072,8 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
        explicit superclass ends before it); not for a blank slate, which has no Object */
     if (rv < 0 && id >= 0 && !class_is_blank_slate(c, cid)) rv = cplan_top_def_vis(c, id, qm);
     if (rv >= 0) {
-      /* An implicit parent ends before Object in the class table. A
-         visibility declaration on the receiver's chain still wins. */
-      int at = -1, dv = cplan_method_vis(c, id, cid, qm, 0, &at);
-      return at >= 0 && at != comp_core_class(c, CORE_OBJECT) ? dv : rv;
+      int word = inherited_visibility_word(c, id, cid, qm);
+      return word >= 0 ? word : rv;
     }
     /* an instance method of the builtin at the root of the chain other than Object, whose names the tiers above
        answer (Exception's message, Struct's each): CRuby's rows alone, not the program's words, private where
@@ -9276,11 +9288,20 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     presence_arm(c, out, -1, &cs, -1);
   }
   else if (recv >= 0 && (ty_is_untyped(rt))) {
-    /* a boxed receiver: the classes whose cells answer */
+    /* A boxed receiver needs its own arm for a visibility-only
+       override too. The common root fallback cannot see that word. */
     out->form = PRL_BOXED;
-    for (int k = 0; k < c->nclasses; k++)
-      if (!root_guard_hides(c, k, qm) && presence_at(c, id, k, CT_REACH, qm, &pr) == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
+    for (int k = 0; k < c->nclasses; k++) {
+      if (root_guard_hides(c, k, qm)) continue;
+      PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
+      if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
+      else if (!pr.table && !pr.undef && c->classes[k].instantiated &&
+               inherited_visibility_word(c, id, k, qm) >= 0) {
+        int a = cplan_obj_responds(c, k, qm, id);
+        if (a) presence_arm(c, out, k, NULL, a == 2 || flag ? PRA_YES : PRA_NO);
+      }
+    }
   }
   else {
     /* an object, or self in an instance method: each class the slot may hold (a defined?'s, as its call asks) */

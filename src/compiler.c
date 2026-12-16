@@ -5493,6 +5493,10 @@ static void pc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
       pc.mi = -1; pc.rdcls = rdc;
     }
     if (!pc.native && pc.mi < 0 && pc.rdcls < 0) continue;
+    /* a builtin module the class includes below the definer (Enumerable,
+       Comparable) answers the name ahead of it: `Kid < Base`, Kid includes
+       Enumerable, Base defines count; the builtin dispatch answers it */
+    if (!pc.native && (comp_enum_answers_first(c, -1, k, name) || comp_comparable_answers_first(c, -1, k, name))) continue;
     SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n++] = pc;
   }

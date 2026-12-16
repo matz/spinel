@@ -7344,9 +7344,84 @@ int desugar_kernel_fn_aliases(Compiler *c) {
    the body's default for the defs after it (and its `attr_accessor :n` defines n and n=), as `tap { public }` does (a block in the body shares the body's frame; the
    record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing
    a block reads differently is rewritten, and only as a statement of the body. */
+/* st is `-> { ... }.call` or `proc { ... }.call` (lambda { }) whose body cvb_scan accepts: the block, else -1;
+   *lam is the lambda literal, or -1 for a proc. */
+static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
+  *lam = -1;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) return -1;
+  const char *cn = nt_str(nt, st, "name");
+  int r = nt_ref(nt, st, "receiver");
+  if (!cn || !sp_streq(cn, "call") || r < 0) return -1;
+  int blk = -1;
+  if (nt_kind(nt, r) == NK_LambdaNode) *lam = blk = r;
+  else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") < 0 && nt_ref(nt, r, "arguments") < 0 &&
+           nt_str(nt, r, "name") && (sp_streq(nt_str(nt, r, "name"), "proc") || sp_streq(nt_str(nt, r, "name"), "lambda")) &&
+           nt_ref(nt, r, "block") >= 0 && nt_kind(nt, nt_ref(nt, r, "block")) == NK_BlockNode)
+    blk = nt_ref(nt, r, "block");
+  if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0) return -1;
+  int word = 0;
+  if (!cvb_scan(nt, nt_ref(nt, blk, "body"), &word) || !word) return -1;
+  return blk;
+}
+/* Rewrite the called literal st (cvb_called_block answered blk) as `tap { ... }` in place. */
+static void cvb_as_tap(NodeTable *nt, int st, int lam, int blk) {
+  if (lam >= 0) nt_node_set_type(nt, lam, "BlockNode");
+  nt_node_set_str(nt, st, "name", "tap");
+  nt_node_set_ref(nt, st, "receiver", -1);
+  nt_node_set_ref(nt, st, "block", blk);
+}
+/* Does n hold a def anywhere? */
+static int cvb_has_def(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_DefNode) return 1;
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (cvb_has_def(nt, nt_ref_at(nt, n, j))) return 1;
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++)
+      if (cvb_has_def(nt, ids[q])) return 1;
+  }
+  return 0;
+}
+/* A called visibility literal inside the statement n, reached through nodes that evaluate every operand once and in
+   order (a literal, a write, a call's receiver and arguments, parentheses): the call, with its parent in *par; else -1. */
+static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
+  if (n < 0) return -1;
+  int lam;
+  if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) { *call_par = par; return n; }
+  switch (nt_kind(nt, n)) {
+    case NK_CallNode:
+      if (nt_ref(nt, n, "block") >= 0) return -1;
+      /* fallthrough */
+    case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableWriteNode: case NK_ConstantWriteNode: case NK_ParenthesesNode: case NK_StatementsNode:
+      break;
+    default:
+      return -1;
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++) {
+    int f = cvb_find_nested(nt, nt_ref_at(nt, n, j), n, call_par);
+    if (f >= 0) return f;
+  }
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++) {
+      int f = cvb_find_nested(nt, ids[q], n, call_par);
+      if (f >= 0) return f;
+    }
+  }
+  return -1;
+}
+/* A class body's `-> { public }.call` or `proc { private }.call`: the lambda runs at once, so its visibility word sets
+   the body's default for the defs after it, as `tap { public }` does (a block in the body shares the body's frame; the
+   record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing
+   a block reads differently is rewritten. As a statement of the body it becomes the tap; where its value is read
+   (`x = -> { private }.call`, `[proc { public }.call][0]`) and the body ends in the word, whose value is nil, the tap
+   runs as a statement just ahead and the call reads nil, when the statement holds no def to see the order change. */
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, grown = 0;
   int n0 = nt->count;
   for (int d = 0; d < n0; d++) {
     NodeKind dk = nt_kind(nt, d);
@@ -7354,27 +7429,38 @@ int desugar_called_visibility_block(Compiler *c) {
     int body = class_def_body(nt, d), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int i = 0; i < bn; i++) {
-      int st = bb[i];
-      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) continue;
-      const char *cn = nt_str(nt, st, "name");
-      int r = nt_ref(nt, st, "receiver");
-      if (!cn || !sp_streq(cn, "call") || r < 0) continue;
-      int lam = -1, blk = -1;
-      if (nt_kind(nt, r) == NK_LambdaNode) lam = blk = r;
-      else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") < 0 && nt_ref(nt, r, "arguments") < 0 &&
-               nt_str(nt, r, "name") && (sp_streq(nt_str(nt, r, "name"), "proc") || sp_streq(nt_str(nt, r, "name"), "lambda")) &&
-               nt_ref(nt, r, "block") >= 0 && nt_kind(nt, nt_ref(nt, r, "block")) == NK_BlockNode)
-        blk = nt_ref(nt, r, "block");
-      if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0) continue;
-      int word = 0;
-      if (!cvb_scan(nt, nt_ref(nt, blk, "body"), &word) || !word) continue;
-      if (lam >= 0) nt_node_set_type(nt, lam, "BlockNode");
-      nt_node_set_str(nt, st, "name", "tap");
-      nt_node_set_ref(nt, st, "receiver", -1);
-      nt_node_set_ref(nt, st, "block", blk);
+      int st = bb[i], lam;
+      int blk = cvb_called_block(nt, st, &lam);
+      if (blk >= 0) { cvb_as_tap(nt, st, lam, blk); changed = 1; continue; }
+      int par = -1;
+      int call = cvb_find_nested(nt, st, -1, &par);
+      if (call < 0 || cvb_has_def(nt, st)) continue;
+      blk = cvb_called_block(nt, call, &lam);
+      int sb = nt_ref(nt, blk, "body"), sn = 0;
+      const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+      int last = sn > 0 ? ss[sn - 1] : -1;
+      if (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
+          nt_ref(nt, last, "arguments") >= 0 || nt_ref(nt, last, "block") >= 0 ||
+          !visibility_of_name(nt_str(nt, last, "name")) || visibility_of_name(nt_str(nt, last, "name")) == BVIS_MODULE_FUNCTION)
+        continue;
+      int nil = fwd_new_node_like(nt, call, "NilNode");
+      if (nil < 0) continue;
+      grown = 1;
+      nt_replace_child(nt, par, call, nil);
+      cvb_as_tap(nt, call, lam, blk);
+      int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
+      if (!nb) continue;
+      memcpy(nb, bb, sizeof(int) * (size_t)i);
+      nb[i] = call;
+      memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
+      nt_node_set_arr(nt, body, "body", nb, bn + 1);
+      free(nb);
+      bb = nt_arr(nt, body, "body", &bn);
+      i++;   /* st, now one further on */
       changed = 1;
     }
   }
+  if (grown) comp_grow_node_arrays(c);
   return changed;
 }
 int desugar_enumerable_chain(Compiler *c) {

@@ -603,8 +603,9 @@ static sp_int fx_io_copy_stream(sp_RbVal src, sp_RbVal dst) {
     SP_GC_ROOT(in);
     const char *s;
     FX_UNLOCKED_ROOT(s = sp_File_read(in), SP_GC_ROOT_STR(s));
-    FX_UNLOCKED(sp_File_close(in));
+    /* data roots the bytes before the close gives up the lock */
     data = s ? sp_box_str_new(s) : sp_box_nil();
+    FX_UNLOCKED(sp_File_close(in));
   } else if (fx_is_io(src)) {
     const char *s;
     FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)src.v.p), SP_GC_ROOT_STR(s));

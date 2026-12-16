@@ -12899,23 +12899,35 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   return 1;
 }
 
-/* Is local read arg the name a method_missing is given: its first parameter, which its body never assigns? */
-static int dsend_is_mm_name_param(Compiler *c, int arg) {
+/* Is scope si a method_missing whose name is its first parameter, required (a default is a name no call hands it)
+   and never assigned in its body (a bare super hands on what it holds)? */
+static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
   const NodeTable *nt = c->nt;
-  if (arg < 0 || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(nt, arg, "name");
-  const Scope *sc = comp_scope_of(c, arg);
-  if (!vn || !sc || !sc->name || !sp_streq(sc->name, "method_missing") || sc->is_cmethod || sc->nparams < 1 ||
-      sc->rest_idx == 0 || !sc->pnames[0] || !sp_streq(sc->pnames[0], vn)) return 0;
-  int scope = c->nscope[arg];
+  if (si < 0 || si >= c->nscopes) return 0;
+  const Scope *sc = &c->scopes[si];
+  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->is_cmethod || sc->nparams < 1 || sc->def_node < 0 ||
+      !sc->pnames[0]) return 0;
+  const char *vn = sc->pnames[0];
+  int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  if (nr < 1 || !req || nt_kind(nt, req[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, req[0], "name"), vn))
+    return 0;
   for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != scope) continue;
+    if (c->nscope[id] != si) continue;
     NodeKind k = nt_kind(nt, id);
     if (!comp_is_local_write(k) || nt_is_param_kind(k)) continue;
     const char *wn = key_name(c, id);
     if (wn && sp_streq(wn, vn)) return 0;
   }
   return 1;
+}
+/* Is local read arg the name a method_missing is given (dsend_mm_scope_keeps_name)? */
+static int dsend_is_mm_name_param(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, arg, "name");
+  int si = c->nscope[arg];
+  return vn && dsend_mm_scope_keeps_name(c, si) && sp_streq(c->scopes[si].pnames[0], vn);
 }
 /* The names a method_missing's name parameter can hold (dsend_is_mm_name_param): those the program's calls of
    method_missing hand it as literals, the missing-method splits' among them. A call handing a method_missing's own
@@ -12933,10 +12945,20 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
     const char *v = nt_str(nt, sy, "value");
     if (v && sp_streq(v, "method_missing")) { ok = 0; break; }
   }
+  NT_FOREACH_KIND(nt, NK_StringNode, st) {
+    if (!ok) break;
+    const char *v = nt_str(nt, st, "content");
+    if (v && sp_streq(v, "method_missing")) ok = 0;
+  }
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
+    if (!ok) break;
+    const Scope *ss = comp_scope_of(c, fs);
+    if (ss && ss->name && sp_streq(ss->name, "method_missing") && !dsend_mm_scope_keeps_name(c, c->nscope[fs])) ok = 0;
+  }
   for (int id = an_calls_named_first(c, "method_missing"); ok && id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "method_missing")) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
-    if (an < 1 || !av) continue;
+    if (an < 1 || !av) { ok = 0; break; }
     int x = av[0];
     NodeKind xk = nt_kind(nt, x);
     if (xk == NK_SymbolNode || xk == NK_StringNode) {

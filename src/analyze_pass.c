@@ -20770,8 +20770,13 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
       /* (an operand only the run time holds, a Proc read out of an Array, `tw << [pr].last`, hands the receiver
          what it answers or is handed what the receiver answers, as well: the receiver's params take it boxed) */
-      else if (an == 1 && aav && infer_type(c, aav[0]) == TY_POLY)
+      else if (an == 1 && aav && infer_type(c, aav[0]) == TY_POLY) {
         changed |= widen_proc_params_poly(c, recv);
+        /* (and the procs the operand may hold, `e = ->(n) { n.to_s }; e = nil if c`: one of them is
+           the one composed, handed the value boxed) */
+        int lits[8], nl = proc_literals_reaching(c, aav[0], lits, 8);
+        for (int k = 0; k < nl && k < 8; k++) changed |= widen_proc_params_poly(c, lits[k]);
+      }
     }
 
     /* proc.curry: the deferred realization passes each accumulated argument

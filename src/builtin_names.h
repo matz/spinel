@@ -542,6 +542,8 @@ int is_standard_output_global(const char *n); /* $stderr $stdout */
 int is_program_name_global(const char *n); /* $0 $PROGRAM_NAME */
 int is_loaded_features_global(const char *n); /* $" $LOADED_FEATURES */
 int is_load_path_global(const char *n); /* $: $-I $LOAD_PATH */
+int gvar_name_runtime_owned(const char *n); /* bare name (without '$'): runtime-owned global */
+int gvar_runtime_owned(const char *gn);     /* '$'-prefixed runtime-owned global */
 int is_range_or_time_class(const char *n); /* Range Time */
 int is_numeric_class_name(const char *n); /* Float Integer */
 int is_queue_class_name(const char *n); /* Queue SizedQueue */

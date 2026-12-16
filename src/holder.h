@@ -32,10 +32,11 @@ typedef enum {
 } HolderKind;
 
 typedef struct {
-  unsigned char kind;      /* HolderKind */
-  unsigned char cls_slot;  /* HK_IVAR: the class-level C global
-                              (civ_<Class>_<name>), not the object's field */
-  int node;                /* the read, write or target node naming it */
+  unsigned char kind;          /* HolderKind */
+  unsigned char cls_slot;      /* HK_IVAR: the class-level C global
+                                  (civ_<Class>_<name>), not the object's field */
+  unsigned char runtime_owned; /* HK_GVAR: runtime-owned global ($_, $~, $0, $-w, $stdout, ...) */
+  int node;                    /* the read, write or target node naming it */
   const char *name;        /* its Ruby name, as the node spells it */
   int cid, idx;            /* HK_IVAR / HK_CVAR: the class and its slot
                               index, -1 when the class has no entry */

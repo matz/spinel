@@ -2235,7 +2235,7 @@ typedef enum {
                   answer has the call's type (nil_answer_text); a call whose
                   answer has not is emitted as before, untested */
   CN_PROGRAM   /* the program gives nil the method (NilClass's or Object's,
-                  cplan_nil_program_method), and the receiver's class runs
+                  cplan_nil_lookup), and the receiver's class runs
                   another or none: nil runs nil's, where its answer has the
                   call's type (cplan_nil_program_served) */
 } CplanNil;
@@ -2245,10 +2245,26 @@ int cplan_nil(Compiler *c, int id);
    whose nil slot a call tests? */
 int cplan_nil_thread_kind(TyKind t);
 int cplan_nil_answer_served(Compiler *c, int id);   /* codegen_call.c: nil's answer has the call's type */
-/* The program's method call `call` runs for a nil receiver: NilClass's,
-   else Object's (-1 for none, or one only Kernel, BasicObject or the top
-   level gives it); *nilcls whether it is NilClass's. */
-int cplan_nil_program_method(Compiler *c, int call, const char *name, int *nilcls);
+typedef enum {
+  CNL_NONE = 0,
+  CNL_NILCLASS,
+  CNL_OBJECT,
+  CNL_KERNEL,
+  CNL_BASIC_OBJECT,
+  CNL_TOP
+} CplanNilOwner;
+
+typedef struct {
+  int mi;              /* resolved Scope index on NilClass's chain, or -1 */
+  CplanNilOwner owner; /* owning class/module (or CNL_TOP for top-level def) */
+  int visibility;      /* SP_VIS_PUBLIC / SP_VIS_PRIVATE / SP_VIS_PROTECTED, or -1 if dynamic/unknown */
+} CplanNilLookup;
+
+/* Resolve the program method call `call` reaches on a nil receiver across
+   NilClass -> Object (and top-level defs) -> Kernel -> BasicObject, reporting
+   its Scope index, owner, and visibility independently of the receiver's
+   physical representation. */
+CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name);
 /* nil's answer to respond_to?(name) by the first method of the program's
    on NilClass, Object, Kernel or BasicObject (-1 for none; 0 when an undef
    hides it). include_all is 1 or 0 when known, -1 when only the run time

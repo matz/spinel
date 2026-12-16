@@ -2181,6 +2181,16 @@ int is_loaded_features_global(const char *n) {
 int is_load_path_global(const char *n) {
   return n && (sp_streq(n, "$:") || sp_streq(n, "$LOAD_PATH") || sp_streq(n, "$-I"));
 }
+int gvar_name_runtime_owned(const char *n) {
+  if (!n) return 0;
+  /* (the run time's globals are defined from the start: $_, $~, $0, $-w,
+     $stdout, $LOAD_PATH, $VERBOSE, $FILENAME and their kin) */
+  return !n[0] || (!n[1] && !isalpha((unsigned char)n[0])) || n[0] == '-' ||
+         is_runtime_gvar_name(n);
+}
+int gvar_runtime_owned(const char *gn) {
+  return gn && gn[0] == '$' && gvar_name_runtime_owned(gn + 1);
+}
 
 int is_immediate_class_name(const char *n) {
   return sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass") || sp_streq(n, "NilClass");

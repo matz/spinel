@@ -55953,7 +55953,6 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
       if (!lv->is_param && lv->type == TY_UNKNOWN) lv_set_type(lv, TY_POLY);
     }
   }
-  prepare_string_local_writes(c);
 }
 
 /* ty_unify's join of two classes of the program's own, which it asks
@@ -56029,6 +56028,58 @@ static void prepare_exc_super_args(Compiler *c) {
     }
     nt_node_set_int(nt, id, "exc_super_args", an + 1);
     free(args);
+  }
+}
+
+/* Late widenings (an_phase_reconcile_check, an_finalize_slots_pre_seal)
+   stamp direct reads/writes but leave compound expressions that consume
+   them stale. Refresh a subtree bottom-up via pure reads using a strict
+   widening allowlist so parent and child cached types agree without
+   undoing settled hash/array/scalar widenings or empty-literal alignments. */
+static void an_refresh_pre_seal_subtree(Compiler *c, int id) {
+  if (id < 0 || id >= c->nt->count) return;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE || nt_is_class_mod_def_kind(k)) return;
+  {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+      an_refresh_pre_seal_subtree(c, ch);
+  }
+  TyKind old = comp_ntype(c, id);
+  if (old == TY_POLY) return;
+  if (old != TY_UNKNOWN && k == NK_InstanceVariableReadNode) return;
+  if (old != TY_UNKNOWN && (k == NK_HashNode || k == NK_ArrayNode)) {
+    int n = 0;
+    nt_arr(nt, id, "elements", &n);
+    if (n == 0) return;
+  }
+  an_pure_read_begin();
+  TyKind t = infer_type(c, id);
+  an_pure_read_end();
+  if (t == TY_UNKNOWN || t == old) return;
+  int widen = (old == TY_UNKNOWN) ||
+              (t == TY_POLY) ||
+              ((ty_is_array(old) || ty_is_obj_array(old)) && t == TY_POLY_ARRAY) ||
+              (ty_is_hash(old) && (t == TY_POLY_POLY_HASH ||
+                (ty_is_hash(t) && ty_hash_key(old) == ty_hash_key(t) &&
+                 ty_hash_val(old) != TY_POLY && ty_hash_val(t) == TY_POLY)));
+  if (!widen) return;
+  comp_set_ntype(c, id, t);
+}
+
+static void an_refresh_pre_seal_nodes(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_YieldNode, yid) {
+    int ya = nt_ref(nt, yid, "arguments"), yan = 0;
+    const int *yav = ya >= 0 ? nt_arr(nt, ya, "arguments", &yan) : NULL;
+    for (int i = 0; i < yan; i++) an_refresh_pre_seal_subtree(c, yav[i]);
+  }
+  NT_FOREACH_KIND(nt, NK_RescueNode, rid) {
+    int nexc = 0;
+    const int *exc = nt_arr(nt, rid, "exceptions", &nexc);
+    for (int i = 0; i < nexc; i++)
+      if (nt_kind(nt, exc[i]) == NK_ConstantPathNode) an_refresh_pre_seal_subtree(c, exc[i]);
   }
 }
 
@@ -56187,10 +56238,15 @@ void analyze_program(Compiler *c) {
   /* Build the bounded argument lists of generic builtin entries before
      computing the operand and representation facts for their calls. */
   AN_PHASE("builtin_entries", an_prepare_builtin_entries(c));
+  an_finalize_slots_pre_seal(c);
+  /* Refresh yield argument and constant-path rescue operand subtrees before
+     operand_order and repr_seal so order_facts_build, codegen, and --emit-rbs
+     all read settled types through repr_as_ty. */
+  an_refresh_pre_seal_nodes(c);
   /* the operand-order record: where each operand of a list is evaluated,
      from the settled types, before the String marks read it */
   AN_PHASE("operand_order", order_facts_build(c));
-  an_finalize_slots_pre_seal(c);
+  prepare_string_local_writes(c);
   prepare_exc_super_args(c);
   /* the representation flags are final from here (repr.h) */
   repr_seal(c);

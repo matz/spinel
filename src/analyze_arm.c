@@ -383,16 +383,13 @@ static const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding 
   return NULL;
 }
 
-/* Bound parameters require a children-first refresh so a call can
-   read its argument types. Single-parameter dispatch arms type the
-   statements in order, then the optional symbol-proc pair. */
+/* Children-first refresh so compound expressions and rescue operands
+   (`infer_type` does not descend into NK_RescueNode's exceptions) see the
+   arm's bound parameter types. */
 static void measure_arm(Compiler *c, ArmFact *f, const ArmBinding *binding,
                         const int *body, int n, int extra) {
-  for (int j = 0; j < n; j++) {
-    if (binding) infer_subtree(c, body[j]);
-    else infer_type(c, body[j]);
-  }
-  if (extra >= 0) infer_type(c, extra);
+  for (int j = 0; j < n; j++) infer_subtree(c, body[j]);
+  if (extra >= 0) infer_subtree(c, extra);
   for (int i = 0; i < f->n; i++) f->types[i] = comp_ntype_settled(c, f->nodes[i]);
   if (binding) f->accumulator = n ? fold_accumulator_after_body(c, f->kind, body[n - 1]) : f->kind;
 }

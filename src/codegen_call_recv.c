@@ -7399,20 +7399,16 @@ static void emit_hash_fetch_default_tail(Compiler *c, int id, int dflt, const ch
     emit_oint_expr(c, dflt, vt, b);
   }
   else if (vt == TY_STRING) {
-    /* (one representation: the value is the handle; both arms as bytes) */
-    Buf db; memset(&db, 0, sizeof db);
-    emit_expr(c, dflt, &db);
-    const char *dt_text = db.p ? db.p : "NULL";
-    /* (a shared String local's read can allocate, sp_strbuf_read, and
-       the receiver is held unrooted when the key and the default are
-       inert: evaluated ahead of the probe, it has to allocate nothing) */
-    if ((fetch_operand_is_inert(c, dflt) && !repr_is_strbuf(repr_of(c, dflt))) || fzl_text_id(dt_text) >= 0)
-      /* a default that costs nothing up front (a local, nil, a frozen
-         literal's bytes): one probe */
-      buf_printf(b, "; sp_%sHash_fetch_or%s(_t%d, _t%d, %s)", hn, ks, th, tk, dt_text);
+    /* The one-probe form evaluates the default unconditionally. Only
+       take a literal directly when it has no surrounding effects. */
+    int direct = repr_static_string_literal(c, dflt) ||
+                 (fetch_operand_is_inert(c, dflt) && !repr_is_strbuf(repr_of(c, dflt)));
+    if (direct)
+      buf_printf(b, "; sp_%sHash_fetch_or%s(_t%d, _t%d, ", hn, ks, th, tk);
     else
-      buf_printf(b, "; sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_get%s(_t%d, _t%d) : %s", hn, ks, th, tk, hn, ks, th, tk, dt_text);
-    free(db.p);
+      buf_printf(b, "; sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk, hn, ks, th, tk);
+    emit_expr(c, dflt, b);
+    if (direct) buf_puts(b, ")");
   }
   else {
     buf_printf(b, "; sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk, hn, ks, th, tk);

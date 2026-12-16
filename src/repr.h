@@ -383,5 +383,7 @@ int repr_frozen_literal(Compiler *c, int n);
 int repr_frozen_literal_ascii(Compiler *c, int n);
 /* ...with nothing run besides it: no statements before it in parentheses */
 int repr_frozen_literal_alone(Compiler *c, int n);
+/* A literal that can supply static bytes without executing a call. */
+int repr_static_string_literal(Compiler *c, int n);
 
 #endif

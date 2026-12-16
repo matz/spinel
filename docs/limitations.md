@@ -1852,9 +1852,11 @@ A blockless `(1..10).step(2)`, `(1..10) % 2` or `1.step(5)` answers an
 included, and a step that is no number (`(1..10).step("x")`, a Range's
 `step(nil)`) answers CRuby's plain Enumerator, whose walk raises the
 `TypeError`. A step the compiler holds as a boxed value (read out of an Array
-of mixed values) is walked at the call instead: a number answers an Array of
-the values, where CRuby answers an ArithmeticSequence, and anything else
-raises the `TypeError` there, where CRuby's Enumerator raises it when walked.
+of mixed values) is decided by its value in the same way, except one that may
+be a Rational or a Complex: such a step is walked at the call instead, a
+number answering an Array of the values, where CRuby answers an
+ArithmeticSequence, and anything else raising the `TypeError` there, where
+CRuby's Enumerator raises it when walked.
 
 #### Conditional prepends on String
 

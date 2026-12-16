@@ -9715,6 +9715,12 @@ int an_step_answers_aseq(Compiler *c, int id) {
        nil step, which is no default there */
     if (i == argc - 1 && (range || argc == 2) &&
         (aseq_step_never_number(at) || (range && nt_kind(nt, argv[i]) == NK_NilNode))) continue;
+    /* a step held boxed (read out of an Array of mixed values) is either:
+       the sequence decides by its value when it is built (sp_aseq_new).
+       (One that may be a Rational or a Complex keeps the boxed walk.) */
+    if (i == argc - 1 && (range || argc == 2) && at == TY_POLY &&
+        !cls_fact_may_hold_builtin(c, argv[i], CORE_RATIONAL) &&
+        !cls_fact_may_hold_builtin(c, argv[i], CORE_COMPLEX)) continue;
     return 0;
   }
   return 1;

@@ -12084,7 +12084,8 @@ void emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb)
 static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int arity, Buf *pb) {
   LocalVar *lv = scope_local(bs, name);
   int lift = repr_local_may_hold_string(c, lv);
-  buf_printf(pb, "    sp_PolyArray *lv_%s = sp_PolyArray_new(); SP_GC_ROOT(lv_%s);\n", name, name);
+  buf_printf(pb, "    sp_PolyArray *lv_%s = sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(lv_%s);\n",
+             name, arity, name);
   /* (every argument the call passed, past the channel's slots too) */
   buf_printf(pb, "    { sp_int __k = %d + _sp_ot, __hi = _sp_ps;\n", arity);
   if (lift) {
@@ -12224,6 +12225,44 @@ static void emit_proc_scalar_param_bind(Buf *pb, TyKind pt, int k, int oint) {
   else if (nilv) buf_printf(pb, "(argc > %d) ? args[%d] : %s;\n", k, k, nilv);
   else if (pt == TY_PROC) buf_printf(pb, "(argc > %d) ? (sp_Proc *)(uintptr_t)args[%d] : NULL;\n", k, k);
   else buf_printf(pb, "args[%d];\n", k);
+}
+
+/* A nested call in an optional default owns the boxed argument channel
+   for the duration of its call. Bind the trailing required arguments to
+   their own slots before that can happen. The remaining arguments are
+   safe: supplied optionals form a prefix, and a rest is empty whenever
+   an optional is missing (sp_proc_fill). */
+static void emit_proc_posts(Compiler *c, Scope *bs, int create, int nposts, Buf *pb) {
+  for (int j = 0; j < nposts; j++) {
+    const char *pp = proc_post_name(c, create, j);
+    if (!pp) continue;
+    LocalVar *plv = scope_local(bs, pp);
+    TyKind lt = plv ? plv->type : TY_POLY; int lt_h = plv && repr_of_slot(c, plv).handle;
+    if (ty_is_untyped(lt)) {
+      emit_proc_poly_post(c, create, plv, pp, j, pb);
+      emit_proc_param_cell(c, bs, pp, pb);
+      continue;
+    }
+    buf_printf(pb, "    sp_RbVal _pv_%s = _sp_ps + %d < argc ? sp_proc_arg(_sp_ps + %d)"
+                   " : sp_box_nil(); SP_GC_ROOT_RBVAL(_pv_%s);\n", pp, j, j, pp);
+    Buf slot = {0};
+    buf_printf(&slot, "_pv_%s", pp);
+    const char *src = slot.p;
+    Buf ub = {0};
+    if (slot_is_oint(plv)) emit_unbox_nilable_repr(c, repr_rendered(c, lt, lt_h), src, &ub);
+    /* nil is the NULL handle, not an empty String (#6179) */
+    else if (lt_h) buf_printf(&ub, "sp_poly_nil_p(%s) ? NULL : sp_poly_as_strbuf(%s)", src, src);
+    else emit_unbox_text(c, lt, src, &ub);
+    buf_puts(pb, "    ");
+    emit_local_slot_ctype(c, plv, lt, proc_local_needs_volatile(c, create, plv), pb);
+    buf_printf(pb, " lv_%s = %s;", pp, ub.p ? ub.p : "0");
+    int ptr_root = proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt);
+    if (ptr_root) buf_printf(pb, " SP_GC_ROOT(lv_%s);", pp);
+    buf_printf(pb, " (void)lv_%s;\n", pp);
+    emit_proc_param_reassigned_root(c, create, plv, pp, ptr_root, pb);
+    free(slot.p); free(ub.p);
+    emit_proc_param_cell(c, bs, pp, pb);
+  }
 }
 
 /* fb names the capture struct of a proc whose maker's self is a kind of
@@ -13211,16 +13250,13 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (nopts > 0 || nposts > 0 || (restn && restn[0]))
       buf_printf(pb, "    sp_int _sp_ot, _sp_ps; sp_proc_fill(%d, %d, %d, %d, argc, &_sp_ot, &_sp_ps);\n",
                  arity, nopts, nposts, has_rest_marker);
+    emit_proc_posts(c, bs, create, nposts, pb);
     for (int j = 0; j < nopts; j++) {
       const char *on = proc_opt_name(c, create, j);
       if (!on) continue;
       char cond[96], arg[64];
-      /* (one past the 16th argument is read as any other, past the
-         channel's slots from the call's wide store) */
-      if (arity + j < 16) snprintf(cond, sizeof cond, "%d < _sp_ot && %d + %d < 16", j, arity, j);
-      else snprintf(cond, sizeof cond, "%d < _sp_ot", j);
-      if (arity + j < SP_PROC_ARG_SLOTS) snprintf(arg, sizeof arg, "_sp_proc_poly_args[%d + %d]", arity, j);
-      else proc_arg_ref(arity + j, arg, sizeof arg);
+      snprintf(cond, sizeof cond, "%d < _sp_ot", j);
+      proc_arg_ref(arity + j, arg, sizeof arg);
       { LocalVar *olv = scope_local(bs, on);
         emit_proc_param_slot(c, create, olv, pb, on, cond, arg, proc_opt_value(c, create, j), "sp_box_nil()",
                              olv ? olv->type : TY_POLY, olv && olv->nullable_int); }
@@ -13229,41 +13265,6 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (restn && restn[0]) {
       emit_proc_rest_bind(c, bs, restn, arity, pb);
       emit_proc_param_cell(c, bs, restn, pb);
-    }
-    /* A post binds as an optional does: the boxed value, unboxed into the
-       type the analysis gave the parameter. Declared boxed whatever that
-       type, a post a lowered block's yields typed a String or an Integer
-       (`rec(x, n - 1, &b)` forwarding to `{ |n = 0, t| t.size }`) was
-       read through the boxed value as that type, and the C did not
-       build. */
-    for (int j = 0; j < nposts; j++) {
-      const char *pp = proc_post_name(c, create, j);
-      if (!pp) continue;
-      LocalVar *plv = scope_local(bs, pp);
-      TyKind lt = plv ? plv->type : TY_POLY; int lt_h = plv && repr_of_slot(c, plv).handle;
-      if (ty_is_untyped(lt)) {
-        emit_proc_poly_post(c, create, plv, pp, j, pb);
-        emit_proc_param_cell(c, bs, pp, pb);
-        continue;
-      }
-      buf_printf(pb, "    sp_RbVal _pv_%s = _sp_ps + %d < argc ? sp_proc_arg(_sp_ps + %d)"
-                     " : sp_box_nil(); SP_GC_ROOT_RBVAL(_pv_%s);\n", pp, j, j, pp);
-      char src[160];
-      snprintf(src, sizeof src, "_pv_%s", pp);
-      Buf ub = {0};
-      if (slot_is_oint(plv)) emit_unbox_nilable_repr(c, repr_rendered(c, lt, lt_h), src, &ub);
-      /* nil is the NULL handle, not an empty String (#6179) */
-      else if (lt_h) buf_printf(&ub, "sp_poly_nil_p(%s) ? NULL : sp_poly_as_strbuf(%s)", src, src);
-      else emit_unbox_text(c, lt, src, &ub);
-      buf_puts(pb, "    ");
-      emit_local_slot_ctype(c, plv, lt, proc_local_needs_volatile(c, create, plv), pb);
-      buf_printf(pb, " lv_%s = %s;", pp, ub.p ? ub.p : "0");
-      int ptr_root = proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt);
-      if (ptr_root) buf_printf(pb, " SP_GC_ROOT(lv_%s);", pp);
-      buf_printf(pb, " (void)lv_%s;\n", pp);
-      emit_proc_param_reassigned_root(c, create, plv, pp, ptr_root, pb);
-      free(ub.p);
-      emit_proc_param_cell(c, bs, pp, pb);
     }
   }
   /* Keyword params (`proc { |a:, b: 5| }`): the caller's kwargs arrive as a

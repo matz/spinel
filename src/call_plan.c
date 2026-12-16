@@ -24024,6 +24024,10 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
   if (sg && cls >= 0 && c->classes[cls].is_builtin_const && nt_kind(c->nt, r) == NK_CallNode) nt_set_kernel_fn_call((NodeTable *)c->nt, r);
   return r;
 }
+/* See analyze_internal.h. */
+int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
+  return ver_no_method_raise(c, cls, sg, name, 0, 0);
+}
 /* What an open history's entry runs when no version has run yet, decided
    for every history before any entry is made (ver_named_kind):
    VK_SUPER the method super reaches; VK_IVAR an inherited reader's

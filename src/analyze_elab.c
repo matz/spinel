@@ -13527,6 +13527,8 @@ static int lr_chain_bound(Compiler *c) {
    body in a value placed at it, lr_nested_body) runs as lr_run_order
    orders it against that node, as an entry there does (lr_last_before);
    one an unplaced body recorded has not run there, as before */
+static const LrMixin *lr_forced_mix;   /* (the mixin lr_mixed_before answers lr_forced_ans for, where it stands before the point) */
+static int lr_forced_ans;
 static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late, int may) {
   const LoadRecord *r = c->lrec;
   int o = late == 1 ? (elab_point_of(c, m->node).region == 0 ? PROG_BEFORE : PROG_UNKNOWN) : elab_cmp(elab_point_of(c, m->node), p);
@@ -13538,6 +13540,8 @@ static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late,
     o = lr_run_order_on(c, par ? par : lr_par(c, 1), np, m->node, p.node);
   }
   if (!late && lr_runs_again(c, m->node, p)) return ELAB_UNKNOWN;
+  /* (a search that asks what the answer is where one mixin that may not have run has run, or has not) */
+  if (m == lr_forced_mix && o == PROG_BEFORE) return lr_forced_ans;
   return o == PROG_UNKNOWN ? ELAB_UNKNOWN : o != PROG_BEFORE ? ELAB_NO : may ? ELAB_UNKNOWN : ELAB_YES;
 }
 
@@ -22714,6 +22718,33 @@ static void lr_cmod_end_at_exit(NodeTable *nt, int stmts) {
    method does. The constants its body reads are looked up from the body
    around it, as the block's were. 1 when it did. Any other call is left
    as it is. */
+/* Where the record cannot say whether a call of `name` on class cls's singleton at p finds a method, because of one
+   extend of a program module in the class's body hdr that may not have run (`extend Concern if cond`): that module,
+   where the call finds def *d of it once the extend has run, and no method where it has not; -1 otherwise. A test of
+   `is_a?` on the module then tells the two apart as the body runs. */
+static int lr_cmod_extend_guard(Compiler *c, int cls, const char *name, int hdr, LoadPoint p, const LrDef **d) {
+  LoadRecord *r = c->lrec;
+  LrClass *k = r ? lr_class(r, cls) : NULL;
+  LrMixin *one = NULL;
+  for (int i = 0; k && i < k->nmix; i++) {
+    LrMixin *m = &k->mix[i];
+    if (m->kind != LR_EXTEND && m->kind != LR_SG_PREPEND) continue;
+    if (lr_mixed_before(c, m, p, 0, elab_mixin_may(c, m)) != ELAB_UNKNOWN) continue;
+    if (one || m->kind != LR_EXTEND || m->open != hdr || lr_mixin_class(c, m) < 0) return -1;
+    one = m;
+  }
+  if (!one) return -1;
+  int mod = lr_mixin_class(c, one);
+  const LrDef *yes = NULL, *no = NULL;
+  lr_forced_mix = one; lr_forced_ans = ELAB_YES;
+  int a = elab_method_at(c, cls, name, 1, p, &yes);
+  lr_forced_ans = ELAB_NO;
+  int b = elab_method_at(c, cls, name, 1, p, &no);
+  lr_forced_mix = NULL;
+  if (a != ELAB_YES || b != ELAB_NO || !yes) return -1;
+  *d = yes;
+  return mod;
+}
 static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   Compiler *c = w->c;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -22731,7 +22762,10 @@ static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   if (cls < 0) return 0;
   LoadPoint p = { w->region, k, -1 };
   const LrDef *d = NULL;
-  if (elab_method_at(c, cls, nm, 1, p, &d) != ELAB_YES || !d || d->kind != LR_DEF) return 0;
+  int ans = elab_method_at(c, cls, nm, 1, p, &d), guard_mod = -1;
+  if (ans == ELAB_UNKNOWN) guard_mod = lr_cmod_extend_guard(c, cls, nm, hdr, p, &d);
+  else if (ans != ELAB_YES) return 0;
+  if ((ans != ELAB_YES && guard_mod < 0) || !d || d->kind != LR_DEF) return 0;
   const char *eval_name = NULL;
   const char *name = lr_cmod_def(nt, d->node, &eval_name);
   if (!name || !eval_name) return 0;
@@ -22772,11 +22806,36 @@ static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   char *locals = ls ? sp_xstrdup(ls) : NULL;
   lr_mark_hook_cref(nt, body, u);
   nt_node_set_ref(nt, blk, "body", -1);
-  nt_node_reset_keep_loc(nt, node, "ModuleNode");
-  nt_node_set_ref(nt, node, "constant_path", cp);
-  nt_node_set_ref(nt, node, "body", body);
-  nt_node_set_str(nt, node, "name", name);
-  if (locals) { nt_node_set_str(nt, node, "locals", locals); free(locals); }
+  /* (under the extend's guard: the module where the extend ran, the NoMethodError of the call where it did not) */
+  int md = node, rs = -1, isa = -1;
+  if (guard_mod >= 0) {
+    int mref = lr_class_const_node(c, node, guard_mod);
+    rs = mref >= 0 ? cplan_no_method_raise(c, cls, 1, nm) : -1;
+    if (rs < 0) { free(locals); return 0; }
+    isa = lr_made(nt, node, "CallNode");
+    int args = lr_made(nt, node, "ArgumentsNode");
+    nt_node_set_arr(nt, args, "arguments", &mref, 1);
+    nt_node_set_str(nt, isa, "name", "is_a?");
+    nt_node_set_ref(nt, isa, "receiver", lr_made(nt, node, "SelfNode"));
+    nt_node_set_ref(nt, isa, "arguments", args);
+    nt_mark_builtin_call(nt, isa);
+    md = lr_made(nt, node, "ModuleNode");
+  }
+  nt_node_reset_keep_loc(nt, md, "ModuleNode");
+  nt_node_set_ref(nt, md, "constant_path", cp);
+  nt_node_set_ref(nt, md, "body", body);
+  nt_node_set_str(nt, md, "name", name);
+  if (locals) { nt_node_set_str(nt, md, "locals", locals); free(locals); }
+  if (guard_mod >= 0) {
+    int ms = lr_made(nt, node, "StatementsNode"), es = lr_made(nt, node, "StatementsNode"), el = lr_made(nt, node, "ElseNode");
+    nt_node_set_arr(nt, ms, "body", &md, 1);
+    nt_node_set_arr(nt, es, "body", &rs, 1);
+    nt_node_set_ref(nt, el, "statements", es);
+    nt_node_reset_keep_loc(nt, node, "IfNode");
+    nt_node_set_ref(nt, node, "predicate", isa);
+    nt_node_set_ref(nt, node, "statements", ms);
+    nt_node_set_ref(nt, node, "subsequent", el);
+  }
   return 1;
 }
 

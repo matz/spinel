@@ -6191,6 +6191,17 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   if (e->id < 0) { unsigned h = e->hash; *e = (struct NewSiteSlot){ id, ci, vi, h, name, *m }; c->new_sites->used++; }
   return vi;
 }
+
+/* Object's initialize_dup and initialize_clone delegate to initialize_copy.
+   No block is passed, including when a copy is nested in another default. */
+int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = specific ? cplan_hook_target(c, id, cls, specific, &ml) : -1;
+  if (mi < 0) mi = cplan_hook_target(c, id, cls, "initialize_copy", &ml);
+  *defcls = ml.def_class;
+  return scope_unspliced_fn(c, mi);
+}
+
 /* The exception class a Kernel#raise id builds, as its lowering names it
    (emit_call_raise_arms): the constant's class, by name; -1 for none, with
    *val set where its first argument is a value that may hold a class at

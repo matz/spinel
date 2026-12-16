@@ -30429,7 +30429,10 @@ int make_yield_proc_forms(Compiler *c) {
     int exc_text = src->class_id >= 0 && !src->is_cmethod && is_exception_message(src->name) &&
                    (class_is_exc_subclass(c, src->class_id) || class_is_exc_reopen(c, src->class_id));
     /* so do a hash key's hash and eql? and a sort's <=> (emit_obj_hashkey_dispatch, emit_obj_cmp_dispatch) */
-    int hook = src->class_id >= 0 && !src->is_cmethod && is_object_hook_name(src->name);
+    /* dup and clone also invoke the hook without splicing a block. */
+    int hook = src->class_id >= 0 && !src->is_cmethod &&
+               (is_object_hook_name(src->name) ||
+                (is_initialize_hook_name(src->name) && !is_initialize_name(src->name)));
     /* an initialize version a construction runs by a proc form of its own
        (pf_init_versions) */
     int init_version = s < n0 && init_versions[s] && pf_scope_named(c, src, src->name) != s;

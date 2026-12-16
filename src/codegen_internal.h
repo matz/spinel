@@ -2196,8 +2196,9 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
    arms share. See codegen.c. */
 int str_cmp_conv_shape(Compiler *c, int node);
 int str_cmp_bound_foreign(Compiler *c, int n);
-/* the parameters of a copy hook after the original (codegen_call_object.c) */
-int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself, const char *arg0, Buf *b);
+/* Invoke the copy hook. freeze is -1 when omitted, mode is the boxed clone mode if known at runtime. */
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const char *arg0,
+                         int freeze, const char *mode, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);

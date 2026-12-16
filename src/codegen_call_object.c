@@ -98,19 +98,6 @@ void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
 
-/* The parameters of an initialize_copy hook after the original it is handed
-   (`def initialize_copy(o, opts = nil)`): each optional one its default,
-   run with the copy as self as a dispatch arm runs it, a rest an empty
-   Array. A required one is CRuby's ArgumentError from dup itself, refused.
-   A default may read the first parameter, bound to arg0 (the original as
-   that parameter takes it) around it. Writes ", <arg>" per parameter; 0
-   when refused. */
-/* clone(freeze: true / false) hands the hook it calls, an initialize_clone,
-   that keyword (1 / 0); -1 for none (emit_call_freeze_dup_arms) */
-static int g_clone_freeze_kw = -1;
-/* ...or, in the boxed receiver's copy dispatch, the C int the run hands it
-   (sp_poly_clone_freeze: 2 for true, 3 for false, else none: the default) */
-const char *g_clone_freeze_rt = NULL;
 /* Is parameter k of m its keyword `freeze:`? */
 static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
   const NodeTable *nt = c->nt;
@@ -120,62 +107,79 @@ static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
   for (int i = 0; i < kn; i++) if (sp_streq(nt_str(nt, kws[i], "name"), "freeze")) return 1;
   return 0;
 }
-int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
-                                    const char *arg0, Buf *b) {
-  LocalVar *p0 = m->nparams >= 1 ? scope_local(m, m->pnames[0]) : NULL;
+/* The hook receives the original plus any explicit freeze: keyword.
+   A boxed clone carries the keyword at runtime (2 true, 3 false). Keep
+   the default's prelude inside the branch that needs the default. */
+static void emit_copy_hook_arg(Compiler *c, int id, Scope *m, int k, int freeze, const char *mode, Buf *b) {
+  LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+  TyKind t = p ? p->type : TY_UNKNOWN;
+  if (k == m->kwrest_idx) {
+    if (t != TY_SYM_POLY_HASH) return;
+    int th = ++g_tmp;
+    buf_printf(b, "({ sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); ", th);
+    if (freeze >= 0)
+      buf_printf(b, "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%d)); ", th, freeze);
+    else if (mode)
+      buf_printf(b, "if (%s == 2 || %s == 3) sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%s == 2)); ",
+                 mode, mode, th, mode);
+    buf_printf(b, "_t%d; })", th);
+    return;
+  }
+  int kw = (t == TY_BOOL || t == TY_POLY) && copy_hook_freeze_kw(c, m, k);
+  if (kw && freeze >= 0) {
+    buf_printf(b, t == TY_POLY ? "sp_box_bool(%d)" : "%d", freeze);
+    return;
+  }
+  if (k != m->rest_idx && (!m->pdefault || m->pdefault[k] < 0)) {
+    unsupported_feature(c, id, "an initialize_copy with a second required parameter (dup and clone "
+                               "hand it one argument: CRuby raises ArgumentError)");
+    return;
+  }
+  if (!kw || !mode) {
+    emit_arg_or_default(c, m, k, -1, b);
+    return;
+  }
+  Buf pre = {0}, val = {0};
+  CgPre sv = cg_pre_enter(&pre, 0);
+  emit_arg_or_default(c, m, k, -1, &val);
+  cg_pre_leave(sv);
+  buf_printf(b, t == TY_POLY ? "(%s == 2 ? sp_box_bool(1) : %s == 3 ? sp_box_bool(0) : ({ "
+                            : "(%s == 2 ? 1 : %s == 3 ? 0 : ({ ", mode, mode);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "%s; }))", val.p ? val.p : "0");
+  free(val.p);
+}
+
+/* Bind once in parameter order, inside the selected copy arm. A later
+   default can read or update any earlier binding. No enclosing block
+   belongs to the hook, even when the copy is itself a default. */
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const char *arg0,
+                         int freeze, const char *mode, Buf *b) {
+  const char *nb = m->blk_param && *m->blk_param ? ", NULL" : "";
+  if (m->nparams == 1) {
+    buf_printf(b, "%s(%s, %s%s); ", mc_method(c, m), self, arg0, nb);
+    return;
+  }
+  int uid = ++g_tmp, ren_base = g_nren;
+  char (*names)[64] = sp_xcalloc((size_t)m->nparams, sizeof *names);
+  buf_puts(b, "{ ");
+  CgPre pre = cg_pre_enter(b, 0);
+  ArmDflt saved = arm_dflt_proc_enter(self, m, "((sp_Proc *)NULL)");
+  emit_pd_param_bind(c, m, 0, uid, arg0, names[0], sizeof names[0]);
   for (int k = 1; k < m->nparams; k++) {
-    if (k == m->kwrest_idx) {
-      /* (a `**kw`: the keywords the copy passes, `freeze:` of a clone that has one, else none) */
-      LocalVar *kp = scope_local(m, m->pnames[k]);
-      if (!kp || kp->type != TY_SYM_POLY_HASH) continue;
-      int th = ++g_tmp;
-      buf_printf(b, ", ({ sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); ", th);
-      if (g_clone_freeze_kw >= 0)
-        buf_printf(b, "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%d)); ", th, g_clone_freeze_kw);
-      else if (g_clone_freeze_rt)
-        buf_printf(b, "if (%s == 2 || %s == 3) sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%s == 2)); ",
-                   g_clone_freeze_rt, g_clone_freeze_rt, th, g_clone_freeze_rt);
-      buf_printf(b, "_t%d; })", th);
-      continue;
-    }
-    /* (the keyword the clone passes: its value, as the parameter holds it) */
-    if (g_clone_freeze_kw >= 0 && copy_hook_freeze_kw(c, m, k)) {
-      LocalVar *fp = scope_local(m, m->pnames[k]);
-      TyKind ft = fp ? fp->type : TY_UNKNOWN;
-      if (ft == TY_BOOL) { buf_printf(b, ", %d", g_clone_freeze_kw); continue; }
-      if (ft == TY_POLY) { buf_printf(b, ", sp_box_bool(%d)", g_clone_freeze_kw); continue; }
-    }
-    int fz_rt = 0;
-    if (g_clone_freeze_kw < 0 && g_clone_freeze_rt && copy_hook_freeze_kw(c, m, k)) {
-      LocalVar *fp = scope_local(m, m->pnames[k]);
-      TyKind ft = fp ? fp->type : TY_UNKNOWN;
-      if (ft == TY_BOOL) { buf_printf(b, ", (%s == 2 ? 1 : %s == 3 ? 0 : ", g_clone_freeze_rt, g_clone_freeze_rt); fz_rt = 1; }
-      else if (ft == TY_POLY) { buf_printf(b, ", (%s == 2 ? sp_box_bool(1) : %s == 3 ? sp_box_bool(0) : ", g_clone_freeze_rt, g_clone_freeze_rt); fz_rt = 1; }
-    }
-    if (k != m->rest_idx && (!m->pdefault || m->pdefault[k] < 0)) {
-      unsupported_feature(c, id, "an initialize_copy with a second required parameter (dup and clone "
-                                 "hand it one argument: CRuby raises ArgumentError)");
-      return 0;
-    }
-    const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-    int sv_arm_depth = g_arm_depth;
-    g_arm_self = copyself; g_arm_scope = m; g_arm_depth = g_expr_depth;
-    Buf pre = {0}, val = {0};
-    CgPre sv_pre = cg_pre_enter(&pre, 0);
-    emit_arg_or_default(c, m, k, -1, &val);
-    cg_pre_leave(sv_pre);
-    g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
-    buf_puts(b, fz_rt ? "({ " : ", ({ ");
-    if (p0 && m->pnames[0]) {
-      const char *ln = rename_local(m->pnames[0]);
-      emit_slot_ctype(c, p0, b);
-      buf_printf(b, " lv_%s = %s; (void)lv_%s; ", ln, arg0, ln);
-    }
-    buf_drain_to(&pre, b);
-    buf_printf(b, "%s; })%s", val.p ? val.p : "0", fz_rt ? ")" : "");
+    Buf val = {0};
+    emit_copy_hook_arg(c, id, m, k, freeze, mode, &val);
+    if (val.p) emit_pd_param_bind(c, m, k, uid, val.p, names[k], sizeof names[k]);
     free(val.p);
   }
-  return 1;
+  emit_pd_cell_copyback(c, m, uid, names);
+  g_nren = ren_base;
+  arm_dflt_leave(saved);
+  cg_pre_leave(pre);
+  buf_printf(b, "%s(%s", mc_method(c, m), self);
+  for (int k = 0; k < m->nparams; k++) if (*names[k]) buf_printf(b, ", %s", names[k]);
+  buf_printf(b, "%s); } ", nb);
+  free(names);
 }
 
 /* a bound String#between? / #clamp cannot hand sp_str_cmp_bytes as is; a
@@ -1651,21 +1655,18 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* the class's initialize_copy hook, as for any program object; its
          super into Array is a replace, which the copy has already done */
       int defcls = -1;
-      MethodLookup icm;
-      int ic = cplan_hook_target(c, id, cid, "initialize_copy", &icm);
-      if (ic >= 0) defcls = icm.def_class;
+      int ic = cplan_copy_hook_fn(c, id, cid, NULL, &defcls);
       /* the original handed as the parameter's class, or boxed -- as its
          Array or Hash, its class read back off its scan -- to a parameter
          the program also hands other values; the parameters after it take
-         their defaults (emit_init_copy_rest_args) */
-      LocalVar *icp = ic >= 0 && c->scopes[ic].nparams >= 1 && !c->scopes[ic].yields
+         their defaults (emit_init_copy_call) */
+      LocalVar *icp = ic >= 0 && c->scopes[ic].nparams >= 1
         ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
       TyKind ictp = icp ? icp->type : TY_UNKNOWN;
       if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
         unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
                                    "is not typed as the class is not supported yet");
       else if (ic >= 0) {
-        const char *nb = c->scopes[ic].blk_param && c->scopes[ic].blk_param[0] ? ", NULL" : "";
         char copyself[64];
         snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
         Buf a0; memset(&a0, 0, sizeof a0);
@@ -1675,13 +1676,9 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_puts(&a0, ")");
         }
         else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
-        Buf rest; memset(&rest, 0, sizeof rest);
-        if (emit_init_copy_rest_args(c, id, &c->scopes[ic], copyself, a0.p, &rest)) {
-          buf_printf(b, "if (_t%d) ", d);
-          buf_puts(b, mc_method(c, &c->scopes[ic]));
-          buf_printf(b, "(%s, %s%s%s); ", copyself, a0.p, rest.p ? rest.p : "", nb);
-        }
-        free(rest.p); free(a0.p);
+        buf_printf(b, "if (_t%d) ", d);
+        emit_init_copy_call(c, id, &c->scopes[ic], copyself, a0.p, -1, NULL, b);
+        free(a0.p);
       }
       buf_printf(b, "_t%d; })", d);
       return 1;
@@ -1733,13 +1730,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         ClassInfo *dci = &c->classes[cid];
         const char *cn = dci->c_name;
         int defcls = -1;
-        MethodLookup icm;
-        /* dup calls initialize_dup and clone initialize_clone, whose Object
-           form calls initialize_copy: the program's own of the copy's name
-           first (desugar_copy_hook_supers), then its initialize_copy */
-        int ic = cplan_hook_target(c, id, dup_cls, fdm == FDM_DUP ? "initialize_dup" : "initialize_clone", &icm);
-        if (ic < 0) ic = cplan_hook_target(c, id, dup_cls, "initialize_copy", &icm);
-        if (ic >= 0) defcls = icm.def_class;
+        const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+        int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
         LocalVar *icp = (ic >= 0 && c->scopes[ic].nparams >= 1)
           ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
         TyKind ictp = icp ? icp->type : TY_UNKNOWN;
@@ -1780,9 +1772,6 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            a subclass are dup'd, so accept ty_is_object, casting the original to
            the param's class. TY_POLY -> box it. */
         if (ic >= 0 && (ty_is_object(ictp) || ictp == TY_POLY)) {
-          const char *nb = c->scopes[ic].blk_param && c->scopes[ic].blk_param[0] && !c->scopes[ic].yields ? ", NULL" : "";
-          buf_puts(b, mc_method(c, &c->scopes[ic])); buf_puts(b, "(");
-          if (defcls != cid) buf_printf(b, "(sp_%s *)", c->classes[defcls].c_name);
           char copyself[64];
           snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
           char a0[96];
@@ -1790,13 +1779,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           else if (ty_object_class(ictp) != cid)
             snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
           else snprintf(a0, sizeof a0, "_t%d", to);
-          Buf rest; memset(&rest, 0, sizeof rest);
-          int sv_fkw = g_clone_freeze_kw;
-          g_clone_freeze_kw = fdm == FDM_CLONE ? freeze_mode : -1;
-          emit_init_copy_rest_args(c, id, &c->scopes[ic], copyself, a0, &rest);
-          g_clone_freeze_kw = sv_fkw;
-          buf_printf(b, "_t%d, %s%s%s); ", td, a0, rest.p ? rest.p : "", nb);
-          free(rest.p);
+          emit_init_copy_call(c, id, &c->scopes[ic], copyself, a0, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
         }
         /* clone copies the receiver's frozen state (dup never does); an
            explicit `freeze:` overrides (#2625, #2626). A Data instance is

@@ -11680,6 +11680,54 @@ static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *n
    that hold a version (lr_late_make)? *maker: asked of a Method's maker alone (an instance side's name a maker
    captures, whose capture then takes the entry, which raises NameError where no version is live: a capture of
    the history's version made after them keeps the table's, whose owner and super_method it reports) */
+/* Is class a plain for name: a class of the program's below Object alone, no builtin's, Struct's, Data's or native
+   one, where neither Comparable nor Enumerable answers the name? Before its def a call of a name Object does not
+   answer finds none there (lr_late_asked). */
+static int lr_class_plain_for(Compiler *c, int a, const char *name) {
+  const ClassInfo *ci = &c->classes[a];
+  return !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data && class_builtin_parent(c, a) == -116 &&
+         !(core_method_vis("Comparable", name, 0, NULL) > 0 || core_method_vis("Enumerable", name, 0, NULL) > 0);
+}
+/* Is every place module mod is mixed into a plain class (lr_class_plain_for), or a module mixed in only so in turn:
+   an include or prepend the record holds, of mod's constant, in a program whose every include, prepend and extend
+   names a constant, and no extend (an object's singleton, whose class may be a builtin's) nor a send of one names
+   mod? */
+static int lr_mod_includers_plain(Compiler *c, int mod, const char *name, int depth) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (depth > 8 || mod < 0 || mod >= c->nclasses || c->classes[mod].is_builtin_const || builtin_mixin_module_id(c->classes[mod].name)) return 0;
+  const char *mn = c->classes[mod].name;
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    const char *cn = nt_str(nt, n, "name");
+    int ac = 0;
+    const int *av = cn ? call_args(nt, n, &ac) : NULL;
+    if (!cn) continue;
+    if (is_send_family(cn) && ac >= 1 && (nt_kind(nt, av[0]) != NK_SymbolNode || is_mixin_call(nt_str(nt, av[0], "value")))) return 0;
+    if (!is_mixin_call(cn)) continue;
+    for (int i = 0; i < ac; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (!nt_is_const_ref_kind(k)) return 0;
+      const char *an = nt_str(nt, av[i], "name");
+      const char *leaf = mn ? strrchr(mn, ':') : NULL;
+      leaf = leaf ? leaf + 1 : mn;
+      if (!is_include_name(cn) && !is_prepend_name(cn) && (!an || !leaf || sp_streq(an, leaf))) return 0;
+    }
+  }
+  for (int cls = 0; cls + 1 < r->ncls && cls < c->nclasses; cls++) {
+    LrClass *k = lr_class(r, cls);
+    for (int i = 0; k && i < k->nmix; i++) {
+      LrMixin *m = &k->mix[i];
+      int mm = lr_mixin_class(c, m);
+      if (mm != mod) { if (mm == LR_UNKNOWN_CLASS) return 0; continue; }
+      if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) return 0;
+      if (comp_class_is_module(c, &c->classes[cls]) ? !lr_mod_includers_plain(c, cls, name, depth + 1) : !lr_class_plain_for(c, cls, name))
+        return 0;
+    }
+  }
+  LrClass *km = lr_class(r, LR_MAIN);
+  for (int i = 0; km && i < km->nmix; i++) if (lr_mixin_class(c, &km->mix[i]) == mod) return 0;
+  return 1;
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
@@ -11722,10 +11770,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
     if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
-    const ClassInfo *ci = &c->classes[h->a];
-    int plain = !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
-                class_builtin_parent(c, h->a) == -116 &&
-                !(core_method_vis("Comparable", x->name, 0, NULL) > 0 || core_method_vis("Enumerable", x->name, 0, NULL) > 0);
+    int plain = lr_class_plain_for(c, h->a, x->name);
     if (plain) {
       if (!is_object_method_name(x->name)) return 1;
       if (!method_name_implicitly_invoked(x->name) && builtin_object_method_known(x->name) &&
@@ -11740,6 +11785,11 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
       return 0;
     }
   }
+  /* (a module's whose every includer is such a plain class: a name only a builtin's instances answer is none on
+     them before the def, as on the class's own history, lr_mod_includers_plain) */
+  if (h->a >= 0 && comp_class_is_module(c, &c->classes[h->a]) && !is_object_method_name(x->name) &&
+      builtin_instance_name_known(x->name) && lr_mod_includers_plain(c, h->a, x->name, 0))
+    return 1;
   return !(is_object_method_name(x->name) || builtin_instance_name_known(x->name));
 }
 /* May class-side list call id list the class methods of class a: is a on the chain of the class the list names,

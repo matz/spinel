@@ -54,6 +54,17 @@ static inline void emit_indent(Buf *b, int n) {
 /* The class argument of is_a?/kind_of?/instance_of?/=== may be a bare constant
    (`Integer`) or a top-level scoped constant (`::Integer`); both name the same
    class. Returns the name, or NULL for a nested path or a non-constant. */
+/* A String's grapheme_clusters or each_grapheme_cluster, which the analysis
+   renames to chars or each_char and marks (demr_rewrite_grapheme): the
+   emission is the characters' with the cluster helpers in their place. */
+extern int g_grapheme_call;
+static inline int node_is_grapheme(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  if (id == g_grapheme_call) return 1;
+  const char *wn = nt_str(nt, id, "written_name"), *nm = nt_str(nt, id, "name");
+  return wn && nm && ((sp_streq(wn, "grapheme_clusters") && sp_streq(nm, "chars")) ||
+                      (sp_streq(wn, "each_grapheme_cluster") && sp_streq(nm, "each_char")));
+}
 static inline const char *isa_const_name(const NodeTable *nt, int arg) {
   NodeKind k = nt_kind(nt, arg);
   /* ConstantReadNode (`Integer`) or ConstantPathNode (root-scoped `::Integer`
@@ -274,6 +285,8 @@ void emit_slot_expr(Compiler *c, int id, Buf *b);
 /* The value a Struct constructor or an attribute writer stores into a String
    ivar slot (codegen_stmt.c) */
 void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b);
+/* A barrier-free assignment of nil or an immortal literal. On failure, out is untouched. */
+int emit_static_slot_store(Compiler *c, Repr slot, const char *ref, int v, Buf *out);
 void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b);
 /* A read of a shared-mutable String slot `sref` at node `id` (codegen_expr.c) */
 void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b);
@@ -1093,14 +1106,24 @@ void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` *
    in module `mod` is gated by method-body `extend` link cells. */
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
 #define g_expr_depth (g_cg.fn.expr_depth)
-typedef struct { const char *self; const Scope *scope; int depth; } ArmDflt;
+typedef struct {
+  const char *self;
+  const Scope *scope;
+  int depth;
+  const char *proc_ref;  /* materialized block, including a known absent block */
+} ArmDflt;
 extern ArmDflt g_arm_dflt;
 #define g_arm_self  (g_arm_dflt.self)
 #define g_arm_scope (g_arm_dflt.scope)
 #define g_arm_depth (g_arm_dflt.depth)
 static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
   ArmDflt sv = g_arm_dflt;
-  g_arm_dflt = (ArmDflt){ self, scope, g_expr_depth };
+  g_arm_dflt = (ArmDflt){ self, scope, g_expr_depth, NULL };
+  return sv;
+}
+static inline ArmDflt arm_dflt_proc_enter(const char *self, const Scope *scope, const char *ref) {
+  ArmDflt sv = arm_dflt_enter(self, scope);
+  g_arm_dflt.proc_ref = ref;
   return sv;
 }
 static inline void arm_dflt_leave(ArmDflt sv) { g_arm_dflt = sv; }

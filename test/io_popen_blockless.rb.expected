@@ -1,0 +1,29 @@
+""
+false
+true
+3
+["a\n", "b\n", "c\n"]
+true
+"one\n"
+"two\n"
+0
+"HELLO"
+true
+"blk\n"
+"envv\n"
+w-mode
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+"invalid access mode q"
+"y\n"
+"z\n"
+true
+nil
+"dyn\n"
+IO
+true
+"abc"
+true
+"e1\ne2\n"
+""
+5

@@ -722,6 +722,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_stored_define_singleton_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_stored_define_singleton_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_stored_proc_redefines_it.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_stored_proc_redefines_it.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2313,16 +2319,10 @@ spinel: test/reject/io_gets_last_line_mixed_receiver_tilde.rb:9: IO#gets or IO#r
 == test/reject/io_gets_last_line_mixed_receiver_tilde.rb [promote] rc=1
 spinel: test/reject/io_gets_last_line_mixed_receiver_tilde.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_popen.rb [default] rc=1
-spinel: test/reject/io_popen.rb:4: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
+spinel: test/reject/io_popen.rb:5: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
 == test/reject/io_popen.rb [promote] rc=1
-spinel: test/reject/io_popen.rb:4: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
-spinel: 1 refusal, nothing written
-== test/reject/io_reopen_yielding_call.rb [default] rc=1
-spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/io_reopen_yielding_call.rb [promote] rc=1
-spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
+spinel: test/reject/io_popen.rb:5: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [default] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
@@ -2742,12 +2742,6 @@ spinel: test/reject/range_reopened_member_answer.rb:9: a method the program defi
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
 == test/reject/range_reopened_time_range.rb [promote] rc=1
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
-== test/reject/rational_array_subclass_to_r.rb [default] rc=1
-spinel: test/reject/rational_array_subclass_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
-spinel: 1 refusal, nothing written
-== test/reject/rational_array_subclass_to_r.rb [promote] rc=1
-spinel: test/reject/rational_array_subclass_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
-spinel: 1 refusal, nothing written
 == test/reject/rational_include_method.rb [default] rc=1
 spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written
@@ -2756,12 +2750,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/rational_pow_bignum.rb:7: the receiver of a Float `**` given a Rational, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
 == test/reject/rational_pow_bignum.rb [promote] rc=0
-== test/reject/rational_reopened_array_to_r.rb [default] rc=1
-spinel: test/reject/rational_reopened_array_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
-spinel: 1 refusal, nothing written
-== test/reject/rational_reopened_array_to_r.rb [promote] rc=1
-spinel: test/reject/rational_reopened_array_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
-spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [default] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written

@@ -2949,6 +2949,11 @@ int ostruct_keeps_method(const char *n);
    the analysis types it boxed and codegen serves it through the poly dispatch,
    which reads the member ahead of the other arms (analyze_infer_recv.c) */
 int ostruct_member_read(Compiler *c, int id, TyKind rt);
+/* OpenStruct#delete_field (1) or its block form's test (2) on a boxed
+   value an OpenStruct can reach (analyze_infer_recv.c) */
+int ostruct_boxed_delete_call(Compiler *c, int id);
+/* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
+int ostruct_boxed_member_write(Compiler *c, int id);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
 int an_lazy_terminal_fuses(const NodeTable *nt, int id); /* a terminal the lazy emitters fuse a chain into */
 int an_lazy_each_fuses(Compiler *c, int id);          /* an `each { }` the lazy emitters fuse a staged chain into */

@@ -1,0 +1,20 @@
+c: worker wk true 1
+c owned true
+c q [0, 1, 2]
+c h 3000
+c pipe hi
+c trap
+at_exit child
+p status 7 owned=false
+at_exit child
+p raise status 1
+c runs on
+at_exit child
+p end status 0
+c block 1 42
+at_exit child
+p block status 0
+:ok
+15003
+daemon 1 5
+at_exit parent

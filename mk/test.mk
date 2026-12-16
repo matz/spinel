@@ -12,7 +12,8 @@ endif
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
 # the rbs C parser is fetched; without it the annotations are comments.
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
-TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: needs-rbs-parser',test),$(TESTS))
+RBS_PARSER_SKIPPED := $(call rb_grep,-l '^\# spinel: needs-rbs-parser',test)
+TESTS := $(filter-out $(RBS_PARSER_SKIPPED),$(TESTS))
 endif
 # Mode-incompatible: int_overflow_raises pins raise-mode semantics; under
 # --int-overflow=promote the same code auto-promotes and output diverges.
@@ -101,7 +102,8 @@ endif
 # printed hash value, a 64-bit FFI width) says so in its first line and is
 # not run there. `make CC='cc -m32'` on a 64-bit host is such a target.
 ifeq ($(SPINEL_INT_BITS),32)
-TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',test),$(TESTS))
+INT64_SKIPPED := $(call rb_grep,-l '^\# spinel: int64',test packages/*/test)
+TESTS := $(filter-out $(INT64_SKIPPED),$(TESTS))
 endif
 # Host-incompatible: io_winsize_set sets a size on a /dev/ptmx master, which
 # Linux accepts; macOS takes a size on the pty's slave only, so TIOCSWINSZ on
@@ -117,7 +119,8 @@ endif
 # a test runs on Linux alone; master's Linux jobs and the ryzen9 lanes are
 # its check.
 ifneq ($(shell uname -s),Linux)
-TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',test),$(TESTS))
+LINUX_SKIPPED := $(call rb_grep,-l '^\# spinel: linux',test packages/*/test)
+TESTS := $(filter-out $(LINUX_SKIPPED),$(TESTS))
 endif
 # A test that opens an IPv6 socket (`# spinel: ipv6`) needs a host that has
 # IPv6. One booted with it off (ipv6.disable=1, as some containers and VMs
@@ -205,10 +208,10 @@ ifneq ($(FFI_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/ffi/test/%.rb packages/fiddle/test/%.rb,$(PKG_TESTS))
 endif
 ifeq ($(SPINEL_INT_BITS),32)   # the same first-line marker as test/*.rb
-PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',packages/*/test),$(PKG_TESTS))
+PKG_TESTS := $(filter-out $(INT64_SKIPPED),$(PKG_TESTS))
 endif
 ifneq ($(shell uname -s),Linux)   # and `# spinel: linux`, as for test/*.rb
-PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',packages/*/test),$(PKG_TESTS))
+PKG_TESTS := $(filter-out $(LINUX_SKIPPED),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)
@@ -245,6 +248,12 @@ TL_SKIP_FILE := test/int-overflow/$(TL_MODE)-skip.txt
 # design after one that begins "By design".
 SKIP_GAPS_AWK := /^\# *Gaps/ { g = 1 } /^\# *By design/ { g = 0 } !/^\#/ && NF && g
 TL_SKIP_GAPS = $(if $(INT_OV_SKIP),$(shell awk '$(SKIP_GAPS_AWK)' $(TL_SKIP_FILE)))
+# Read the skip file once for the report, and leave other goals lazy.
+ifneq ($(filter test-list,$(MAKECMDGOALS)),)
+ifneq ($(LIST),run)
+TL_SKIP_GAPS := $(TL_SKIP_GAPS)
+endif
+endif
 TL_CATS := pins skipgap skippin wrappins promoteonly int64 rbsparser linux ipv6
 TL_SET_pins = $(if $(filter-out raise,$(TL_MODE)),$(RAISE_MODE_PINS))
 TL_WHY_pins := pin	RAISE_MODE_PINS (mk/test.mk)
@@ -256,11 +265,11 @@ TL_SET_wrappins = $(if $(filter wrap,$(TL_MODE)),$(WRAP_MODE_PINS))
 TL_WHY_wrappins := pin	WRAP_MODE_PINS (mk/test.mk)
 TL_SET_promoteonly = $(if $(filter promote,$(TL_MODE)),,test/promote_%.rb)
 TL_WHY_promoteonly := pin	promote_*.rb runs under promote only
-TL_SET_int64 = $(if $(filter 32,$(SPINEL_INT_BITS)),$(call rb_grep,-l '^\# spinel: int64',test) $(call rb_grep,-l '^\# spinel: int64',packages/*/test))
+TL_SET_int64 = $(INT64_SKIPPED)
 TL_WHY_int64 := int64	\# spinel: int64
-TL_SET_rbsparser = $(if $(wildcard $(RBS_INC)/rbs/parser.h),,$(call rb_grep,-l '^\# spinel: needs-rbs-parser',test))
+TL_SET_rbsparser = $(RBS_PARSER_SKIPPED)
 TL_WHY_rbsparser := marker	\# spinel: needs-rbs-parser
-TL_SET_linux = $(if $(filter Linux,$(shell uname -s)),,$(call rb_grep,-l '^\# spinel: linux',test) $(call rb_grep,-l '^\# spinel: linux',packages/*/test))
+TL_SET_linux = $(LINUX_SKIPPED)
 TL_WHY_linux := marker	\# spinel: linux
 TL_SET_ipv6 = $(IPV6_SKIPPED)
 TL_WHY_ipv6 := marker	\# spinel: ipv6
@@ -2078,6 +2087,14 @@ threaded-render-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "threaded-render-test: pass"; else exit 1; fi
 
+# These gate drivers and sub-makes never schedule gc-minor-test themselves.
+# Leave discovery to test-run. Any unlisted goal keeps the full graph.
+ifeq ($(filter-out gate-legs test test-corpus clean-test-results test-pch \
+                   test-corpus-summary test-corpus-results pkg-ondemand-test \
+                   bench optcarrot rubyboy compile-time-test rubyspec-gate,$(MAKECMDGOALS)),)
+gc-minor-test:
+	+@$(MAKE) --no-print-directory gc-minor-test
+else
 GC_MINOR_TESTS := $(call rb_grep,-l '^\# spinel: gc-minor$$',test test/share)
 
 # Each program runs with the minor mark off and on and must answer the same;
@@ -2093,6 +2110,7 @@ GC_MINOR_RESULTS := $(patsubst test/%.rb,build/gc-minor-results/%.res,$(GC_MINOR
 gc-minor-test: $(GC_MINOR_RESULTS)
 	@ok=1; for r in $(GC_MINOR_RESULTS); do [ "$$(cat $$r)" = 1 ] || ok=0; done; \
 	if [ $$ok -eq 1 ]; then echo "gc-minor-test: pass"; else exit 1; fi
+endif
 # One program per job, in its own temp dir; its FAIL lines print in one piece
 # when it is done and its result file records 1 (pass) or 0.
 # The sharing fixtures must exercise their handle and snapshot roots here too.
@@ -2163,10 +2181,8 @@ build/gc-minor-results/never_young_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(S
 	$(SPINEL) test/gc_minor_never_young_store.rb --no-line-map -c -o "$$tmp/ny.c" >/dev/null 2>&1; \
 	sed -n '/^[^ ].* sp_Node_initialize(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.init"; \
 	sed -n '/^[^ ].* sp_grow(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.grow"; \
-	if [ ! -s "$$tmp/ny.init" ] || grep -E '= NULL;' "$$tmp/ny.init" | grep -qE 'sp_gc_wb|SP_WBO'; then \
-	  echo "gc-minor-test: FAIL (a store of nil took a barrier: nil is no object)"; ok=0; fi; \
-	if ! grep -q '_o\.s);' "$$tmp/ny.init" || grep '_o\.s);' "$$tmp/ny.init" | grep -qE 'sp_gc_wb|SP_WBO'; then \
-	  echo "gc-minor-test: FAIL (a store of a literal's handle took a barrier: it is a static object)"; ok=0; fi; \
+	if [ "$$(grep -Ec 'SP_GC_STORE_STATIC\(self->iv_(left|right|tag),' "$$tmp/ny.init")" != 3 ] || grep -qE 'sp_gc_wb|SP_WBO' "$$tmp/ny.init"; then \
+	  echo "gc-minor-test: FAIL (expected three barrier-free stores of nil or a static String)"; ok=0; fi; \
 	if [ "$$(grep -c sp_gc_wb "$$tmp/ny.grow")" != 3 ]; then \
 	  echo "gc-minor-test: FAIL (a store of a fresh object or string lost its barrier)"; ok=0; fi; \
 	rm -rf "$$tmp"; echo $$ok > $@

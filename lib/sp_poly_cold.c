@@ -8746,6 +8746,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
       (((sp_Range *)v.v.p)->nobeg || ((sp_Range *)v.v.p)->noend))
     return sp_Enumerator_new_from_rev(v);
+  /* a Float Range's walk raises when it is walked, not when it is made */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   return sp_enum_src_size(e, v);
@@ -11404,6 +11406,8 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
       !sp_srange_value(arr.v.p).last)
     return sp_srange_endless_enum(arr, 1);
   { sp_Enumerator *le = sp_range_long_enum(arr, 0); if (le) return le; }
+  /* a Float Range's walk raises when it is walked, not when it is made */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_FLOAT_RANGE && arr.v.p) return sp_frange_enum_named(arr, SPL("each"));
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
@@ -14523,7 +14527,10 @@ static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items,
   return sp_box_poly_array(r);
 }
 
+int sp_frange_enum_p(const sp_Enumerator *e);
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
+  /* a Float Range's (sp_frange_enum_named): the same walk under the name */
+  if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
   if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
   sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
   n->meth = m; n->cursor = 0; n->peeked = FALSE;
@@ -16037,6 +16044,7 @@ int sp_enum_collector_op(sp_RbVal v) {
     { "flat_map", SP_PENUM_FLAT_MAP }, { "collect_concat", SP_PENUM_FLAT_MAP },
     { "filter_map", SP_PENUM_FILTER_MAP }, { "group_by", SP_PENUM_GROUP_BY },
     { "partition", SP_PENUM_PARTITION }, { "each_with_object", SP_ENUM_EWO_OP },
+    { "bsearch_index", SP_PENUM_BSEARCH_INDEX }, { "chunk", SP_PENUM_CHUNK },
     /* the in-place ones (sp_enum_bang_new), run on the receiver itself */
     { "map!", SP_PENUM_MAP_BANG }, { "collect!", SP_PENUM_MAP_BANG }, { "sort_by!", SP_PENUM_SORT_BY_BANG },
     { "select!", SP_PENUM_SELECT_BANG }, { "filter!", SP_PENUM_FILTER_BANG }, { "reject!", SP_PENUM_REJECT_BANG },
@@ -19464,6 +19472,47 @@ void sp_endless_range_gen(sp_Fiber *f) {
                                          sp_bigint_new_int((int64_t)cap->step)));
   }
 }
+/* Enumerator#to_enum / #enum_for with no arguments: a new Enumerator whose
+   each runs the receiver's, as CRuby's does. Its walk is a run of its own
+   (sp_enum_fresh_run), so #next on one does not move the other; its size is
+   nil, as an enum_for given no size block answers; its each answers what the
+   receiver's each answers, and it inspects as built on the receiver. */
+typedef struct { sp_Enumerator *src; } sp_reenum_cap;
+static void sp_reenum_cap_scan(void *p) {
+  sp_gc_mark(p);
+  sp_reenum_cap *cap = (sp_reenum_cap *)p;
+  if (cap->src) sp_gc_mark((void *)cap->src);
+}
+static void sp_reenum_gen(sp_Fiber *f) {
+  sp_reenum_cap *cap = (sp_reenum_cap *)f->user_data;
+  sp_Enumerator *run = sp_enum_fresh_run(cap->src);
+  SP_GC_ROOT(run);
+  sp_Fiber *fib = NULL;
+  SP_GC_ROOT(fib);
+  sp_int cursor = 0;
+  sp_RbVal feed = sp_box_nil(), out = sp_box_nil();
+  SP_GC_ROOT_RBVAL(feed); SP_GC_ROOT_RBVAL(out);
+  for (;;) {
+    sp_EnumRunStep step = sp_enum_run_pull(run, &fib, &cursor, feed, &out);
+    if (step == SP_ENUM_RUN_YIELD) { feed = sp_Fiber_yield(out); continue; }
+    /* the receiver's each's answer (its source for a materialized one) */
+    if (step == SP_ENUM_RUN_RETURN) f->yielded_value = out;
+    else f->yielded_value = cap->src->has_src || cap->src->source.tag != SP_TAG_NIL ? cap->src->source : sp_box_obj(cap->src, SP_BUILTIN_ENUMERATOR);
+    return;
+  }
+}
+sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  if (!e) return e;
+  sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->src = e;
+  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, sp_box_nil());
+  SP_GC_ROOT(w);
+  w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = SPL("each");
+  w->yields_pair = e->yields_pair;
+  return w;
+}
 void sp_long_range_gen(sp_Fiber *f) {
   sp_long_range_cap *cap = (sp_long_range_cap *)f->user_data;
   for (sp_int v = cap->from;; v += cap->down ? -1 : 1) {
@@ -19682,14 +19731,58 @@ sp_Enumerator *sp_srange_each(sp_RbVal box) {
   sp_StrRange r = sp_srange_value(box.v.p);
   if (!r.last) return sp_enum_size_nil(sp_Enumerator_new_from(box));
   sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  return sp_enum_size_nil(sp_Enumerator_new_from(sp_box_str_array(a)));
+  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_from(sp_box_str_array(a)));
+  /* (its #inspect names the Range, as CRuby's does) */
+  e->source = box; sp_gc_wb((void *)e);
+  return e;
+}
+/* A String Range's blockless call that answers an Enumerator (map,
+   select, min_by, ...): one over its members, named for the call and
+   inspected with the Range, whose size is nil as the Range's own is */
+sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth) {
+  SP_GC_ROOT_RBVAL(box);
+  sp_StrRange r = sp_srange_value(box.v.p);
+  sp_Enumerator *e;
+  /* (reverse_each walks the members from the end) */
+  if (r.last && !strcmp(meth, "reverse_each")) {
+    sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
+    e = sp_enum_size_nil(sp_Enumerator_new_from_rev(sp_box_str_array(a)));
+    e->source = box; sp_gc_wb((void *)e);
+  }
+  else e = sp_srange_each(box);
+  e->meth = meth;
+  return e;
+}
+/* A Float Range cannot be walked: the Enumerator its blockless call answers
+   is made, and raises TypeError when it is walked (#next, #each, #to_a) or
+   asked its size, as CRuby's does */
+static void sp_frange_enum_gen(sp_Fiber *f) {
+  sp_FloatRange *r = (sp_FloatRange *)f->user_data;
+  sp_frange_iter_raise(*r, 0);
+}
+/* Is e a Float Range's walk (sp_frange_enum_named)? Its size raises as
+   the walk does (sp_Enumerator_size) */
+int sp_frange_enum_p(const sp_Enumerator *e) { return e && e->gen == sp_frange_enum_gen; }
+void sp_frange_enum_size_raise(sp_RbVal src) { sp_frange_iter_raise(*(sp_FloatRange *)src.v.p, 0); }
+sp_Enumerator *sp_frange_enum_named(sp_RbVal box, const char *meth) {
+  SP_GC_ROOT_RBVAL(box);
+  sp_FloatRange *cap = (sp_FloatRange *)sp_gc_alloc(sizeof *cap, NULL, NULL);
+  SP_GC_ROOT(cap);
+  *cap = *(sp_FloatRange *)box.v.p;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_frange_enum_gen, cap, sp_box_nil());
+  e->source = box; e->has_src = 1; e->meth = meth;
+  sp_gc_wb((void *)e);
+  return e;
 }
 sp_Enumerator *sp_srange_ewi(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   if (!r.last) return sp_enum_size_nil(sp_Enumerator_ewi(sp_Enumerator_new_from(box)));
   sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  return sp_enum_size_nil(sp_Enumerator_new_ewi(sp_box_str_array(a), 0));
+  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_ewi(sp_box_str_array(a), 0));
+  /* (its #inspect names the Range, as CRuby's does) */
+  e->source = box; sp_gc_wb((void *)e);
+  return e;
 }
 sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons) {
   SP_GC_ROOT_RBVAL(box);
@@ -21107,6 +21200,51 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
         sp_PolyArray_push(g, e);
       }
       return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+    }
+    case SP_PENUM_BSEARCH_INDEX: {
+      /* (as sp_enum_bsearch_each_proc walks a bsearch Enumerator, for the index) */
+      sp_int lo = 0, hi = SP_PENUM_LEN;
+      sp_bool sat = FALSE;
+      while (lo < hi) {
+        sp_int mid = lo + (hi - lo) / 2;
+        sp_RbVal r = sp_penum_call1(blk, SP_PENUM_AT(mid)); SP_GC_ROOT_RBVAL(r);
+        if (sp_enum_bsearch_narrow(&lo, &hi, mid, r, &sat)) return sp_box_int(mid);
+      }
+      return sat && lo < SP_PENUM_LEN ? sp_box_int(lo) : sp_box_nil();
+    }
+    case SP_PENUM_CHUNK: {
+      /* the runs of consecutive elements the block gives one key, as
+         [key, run] pairs: a nil or :_separator key drops the element and
+         ends the run, :_alone makes a run of the one element, and any other
+         Symbol beginning with an underscore is reserved */
+      sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+      sp_PolyArray *run = NULL; SP_GC_ROOT(run);
+      sp_RbVal run_key = sp_box_nil(); SP_GC_ROOT_RBVAL(run_key);
+      for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
+        sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
+        sp_RbVal k = sp_penum_call1(blk, e); SP_GC_ROOT_RBVAL(k);
+        int alone = 0;
+        if (k.tag == SP_TAG_SYM) {
+          const char *kn = sp_sym_to_s(k.v.i);
+          if (kn && kn[0] == '_') {
+            if (!strcmp(kn, "_separator")) { run = NULL; continue; }
+            if (strcmp(kn, "_alone")) sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
+            alone = 1;
+          }
+        }
+        if (k.tag == SP_TAG_NIL) { run = NULL; continue; }
+        if (!run || alone || !sp_poly_rb_equal(run_key, k)) {
+          run = sp_PolyArray_new();
+          sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+          sp_PolyArray_push(pair, k);
+          sp_PolyArray_push(pair, sp_box_poly_array(run));
+          sp_PolyArray_push(out, sp_box_poly_array(pair));
+          run_key = k;
+        }
+        sp_PolyArray_push(run, e);
+        if (alone) run = NULL;
+      }
+      return sp_box_obj(sp_enum_as_gen(sp_Enumerator_new_from_items(out)), SP_BUILTIN_ENUMERATOR);
     }
     case SP_PENUM_PARTITION: {
       sp_PolyArray *yes = sp_PolyArray_new(); SP_GC_ROOT(yes);

@@ -253,6 +253,11 @@ static inline void sp_gc_pop_mark(sp_gc_root_mark *mark) { if (mark->value) --*m
    The set is a plain array with a dirty bit for deduplication. Overflow is
    safe rather than fatal: a full set means the next collection marks whole-heap
    (sp_gc_rem_overflow), which is exactly what today's collector always does. */
+/* A field given nil or an immortal literal cannot acquire a young edge.
+   Keep the assignment expression (including its result) explicit so the
+   barrier pass never has to recognize a literal's C representation. */
+#define SP_GC_STORE_STATIC(slot, value) ((slot) = (value))
+
 /* Wrap the OBJECT of a reference store: runs the barrier and yields the object
    itself, so it works wherever the store appears -- a statement, or an
    assignment inside a larger expression. The statement expression evaluates the

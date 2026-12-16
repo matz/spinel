@@ -556,6 +556,13 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     ...) load nothing. The require answers false. `io/console` turns on
     `IO#winsize`, `winsize=`, `raw`, `raw!` and `noecho` (`src/global.c`),
     which an IO does not answer before the require, as in CRuby.
+  - A file of a gem of RubyGems runs (`fx_gem_lib_find` in `src/load.c`).
+    The gem directories are those of `GEM_HOME` and `GEM_PATH`. With
+    neither, the `ruby` of `PATH` tells its `Gem.path`, once. The search
+    reads `gems/NAME-VERSION/lib` of each directory, and takes the newest
+    version that has the file. The lib directory joins `$LOAD_PATH`, so
+    the other files of the gem load from it. The search reads no gemspec
+    and no Gemfile. A binary of `xpin compile` does not search.
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in

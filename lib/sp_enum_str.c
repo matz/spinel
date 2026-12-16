@@ -20,6 +20,7 @@ extern SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result);
 void sp_Enumerator_scan(void *p);
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth);
 sp_PolyArray *sp_str_chars_poly(const char *s);
+sp_PolyArray *sp_str_gclusters_poly(const char *s);
 
 /* the Enumerator of a blockless each_char, each_line,
    each_byte or each_codepoint over a shared String holds the String (its
@@ -35,6 +36,7 @@ sp_PolyArray *sp_str_chars_poly(const char *s);
 static sp_PolyArray *sp_str_each_items(const char *s, unsigned char kind) {
   SP_GC_ROOT_STR(s);
   if (kind == SP_ENUM_STR_CHAR) return sp_str_chars_poly(s);
+  if (kind == SP_ENUM_STR_GRAPHEME) return sp_str_gclusters_poly(s);
   if (kind == SP_ENUM_STR_LINE) return sp_str_lines_poly(s);
   if (kind == SP_ENUM_STR_BYTE) {
     if (!s) sp_nil_recv("bytes");
@@ -128,7 +130,8 @@ sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth) {
   if (!h) sp_nil_recv(meth);
   unsigned char kind = strcmp(meth, "each_char") == 0 ? SP_ENUM_STR_CHAR
                      : strcmp(meth, "each_line") == 0 ? SP_ENUM_STR_LINE
-                     : strcmp(meth, "each_byte") == 0 ? SP_ENUM_STR_BYTE : SP_ENUM_STR_CODEPOINT;
+                     : strcmp(meth, "each_byte") == 0 ? SP_ENUM_STR_BYTE
+                     : strcmp(meth, "each_grapheme_cluster") == 0 ? SP_ENUM_STR_GRAPHEME : SP_ENUM_STR_CODEPOINT;
   const char *s = sp_str_each_snapshot(h);
   SP_GC_ROOT_STR(s);
   /* a broken UTF-8 String's codepoints raise where they are walked, not

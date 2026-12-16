@@ -1,0 +1,42 @@
+Enumerator
+"#<Enumerator: [1, 3, 5, 7]:bsearch_index>"
+nil
+2
+2
+nil
+nil
+nil
+Enumerator
+4
+"#<Enumerator: [1, 3, 5, 7]:chunk>"
+[[false, [1, 3]], [true, [5, 7]]]
+Enumerator
+[[:big, [5, 7]]]
+[[false, [1]], [true, [5, 7]]]
+[[true, [1]], [:_alone, [3]], [true, [5, 7]]]
+[[true, 16]]
+"symbols beginning with an underscore are reserved"
+[["a", ["apple", "avocado"]], ["b", ["banana", "blueberry"]], ["c", ["cherry"]]]
+2
+"#<Enumerator: [1, 2, 3]:each_entry>"
+3
+[1, 2, 3]
+1
+[1, 2]
+[1, 2, 3]
+[2, 4, 6]
+[[1, 0], [2, 1], [3, 2]]
+[1, 4, 9]
+[1, 2, 3]
+[[1, 2], [3]]
+[1, 3]
+true
+[2, 3]
+"#<Enumerator: #<Enumerator: [1, 2, 3]:each_entry>:with_index>"
+[[1, 0], [2, 1], [3, 2]]
+1
+2
+2
+3
+StopIteration
+1

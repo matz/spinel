@@ -1409,6 +1409,56 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     nd_stamp(id, ND_SWITCH);
     return 1;
   }
+  /* delete_field on a boxed value an OpenStruct may be: the member leaves
+     when the value is one, and any other value has no such method. The
+     block form's test (__ostruct_deletable, desugar_ostruct_delete_field_block)
+     raises as delete_field does. A class of the program's own that answers
+     the name keeps the poly dispatch. */
+  int odk = recv >= 0 ? ostruct_boxed_delete_call(c, id) : 0;
+  if (odk && repr_of(c, recv).kind == RK_BOXED) {
+    int dl = odk == 1;
+    int tv = ++g_tmp, tk = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, tk); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT))"
+                  " sp_raise_nomethod(sp_nomethod_msg_args(\"delete_field\", _t%d, 1, &_t%d)); ",
+               tk, tv, tv, tv, tk);
+    if (dl) {
+      int bx = repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY;
+      buf_printf(b, "sp_RbVal _t%d = sp_OpenStruct_delete_field((sp_OpenStruct *)_t%d.v.p, sp_OpenStruct_key(_t%d)); ",
+                 tk + 1, tv, tk);
+      ++g_tmp;
+      if (bx) buf_printf(b, "_t%d; })", tk + 1);
+      else {
+        char rv[24]; snprintf(rv, sizeof rv, "_t%d", tk + 1);
+        emit_unbox_repr(c, repr_of(c, id), rv, b); buf_puts(b, "; })");
+      }
+    }
+    else buf_printf(b, "sp_OpenStruct_deletable((sp_OpenStruct *)_t%d.v.p, sp_OpenStruct_key(_t%d)); })", tv, tk);
+    return 1;
+  }
+  /* a member writer `o.k = v` on such a value (ostruct_boxed_member_write):
+     the value, as an assignment answers it */
+  if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && ostruct_boxed_member_write(c, id)) {
+    char mem[256];
+    if (setter_base_name(name, mem, sizeof mem)) {
+      int tv = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, tk); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT)"
+                    " sp_OpenStruct_set((sp_OpenStruct *)_t%d.v.p, sp_sym_intern(\"", tk, tv, tv, tv);
+      emit_c_escaped(b, mem);
+      buf_printf(b, "\"), _t%d); else sp_raise_nomethod(sp_nomethod_msg_args(\"", tk);
+      emit_c_escaped(b, name);
+      buf_printf(b, "\", _t%d, 1, &_t%d)); ", tv, tk);
+      if (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY) buf_printf(b, "_t%d; })", tk);
+      else {
+        char rv[24]; snprintf(rv, sizeof rv, "_t%d", tk);
+        emit_unbox_repr(c, repr_of(c, id), rv, b); buf_puts(b, "; })");
+      }
+      return 1;
+    }
+  }
   /* OpenStruct: a dynamic member bag (#3135). `o.k` / `o[:k]` read a boxed
      value (nil when absent), `o.k = v` / `o[:k] = v` write, plus a small
      fixed method surface. Any other bare name is a member access; the names

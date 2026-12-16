@@ -6643,12 +6643,68 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
   }
   return mc;
 }
+/* The nodes that may make an endless or beginless Range, and whether the
+   program writes an Enumerator of no fixed size: what the two questions
+   below read of the tree and the classes. Every size and count on a boxed
+   value or a Range asks them, each round; walked for each, the calls of the
+   whole program made the work the product of the two. Kept while the tree
+   (but for a node's int fields, which none of this reads) and the classes'
+   shape stand. The sides' types are the fixpoint's and are read per ask. */
+static struct {
+  const Compiler *c; const NodeTable *nt;
+  int count, ncls, arysub; unsigned version, shape; unsigned long edits;
+  int *lit, nlit, clit;      /* the Range literals with a side that is not written out */
+  int *made, nmade, cmade;   /* Range.new and a Range subclass's */
+  int inf_enum;              /* a call that may make an Enumerator whose size is Infinity */
+} orc;
+/* Is a side of a Range literal closed as it is written? */
+static int an_range_side_written(const NodeTable *nt, int side) {
+  NodeKind k = side >= 0 ? nt_kind(nt, side) : NK_NilNode;
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode;
+}
+static void an_open_range_sites(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  unsigned shape = comp_class_shape_gen();
+  unsigned long edits = nt->edits - nt->int_edits;
+  if (orc.c == c && orc.nt == nt && orc.count == nt->count && orc.version == nt->version && orc.edits == edits &&
+      orc.ncls == c->nclasses && orc.arysub == c->has_arysub && orc.shape == shape) return;
+  orc.nlit = orc.nmade = orc.inf_enum = 0;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_RangeNode, &n);
+  for (int i = 0; i < n; i++) {
+    if (an_range_side_written(nt, nt_ref(nt, ids[i], "left")) && an_range_side_written(nt, nt_ref(nt, ids[i], "right"))) continue;
+    SP_VEC_ENSURE(orc.lit, orc.clit, orc.nlit + 1, 16);
+    orc.lit[orc.nlit++] = ids[i];
+  }
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    int r = nt_ref(nt, id, "receiver");
+    const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    if (!cn) continue;
+    int rng = sp_streq(cn, "Range");
+    for (int k = 0; !rng && c->has_arysub && k < c->nclasses; k++)
+      rng = comp_ary_is_range(c, k) && c->classes[k].name && sp_streq(c->classes[k].name, cn);
+    if (rng) {
+      SP_VEC_ENSURE(orc.made, orc.cmade, orc.nmade + 1, 16);
+      orc.made[orc.nmade++] = id;
+    }
+    else if (!orc.inf_enum && sp_streq(cn, "Enumerator")) {
+      int ac = 0; (void)nt_call_args(nt, id, &ac);
+      orc.inf_enum = ac >= 1;
+    }
+  }
+  static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for" };
+  for (size_t i = 0; !orc.inf_enum && i < sizeof makers / sizeof makers[0]; i++)
+    orc.inf_enum = an_calls_named_first(c, makers[i]) >= 0;
+  orc.c = c; orc.nt = nt; orc.count = nt->count; orc.version = nt->version; orc.edits = edits;
+  orc.ncls = c->nclasses; orc.arysub = c->has_arysub; orc.shape = shape;
+}
 /* May the program make an Integer Range that is endless or beginless at
    run time, whose size and count are Infinity: a Range literal with an
    absent side, or a side whose value may be nil (a boxed one, nil) or a
    Float that is not written out (Float::INFINITY, a computed one), or a
    Range.new (of a Range subclass too) given such ends. Read from the
-   stored types, which the fixpoint grows; nothing is memoized. */
+   stored types, which the fixpoint grows; only the nodes to ask are kept
+   (orc). */
 static int an_range_side_may_open(Compiler *c, int side, int is_end) {
   if (side < 0) return 1;
   NodeKind k = nt_kind(c->nt, side);
@@ -6666,23 +6722,11 @@ int an_range_lit_may_open(Compiler *c, int rn) {
          an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1);
 }
 int an_program_makes_open_range(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int n = 0;
-  const int *ids = nt_nodes_of_kind(nt, NK_RangeNode, &n);
-  for (int i = 0; i < n; i++)
-    if (an_range_lit_may_open(c, ids[i])) return 1;
-  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  for (int i = 0; i < n; i++) {
-    const char *nm = nt_str(nt, ids[i], "name");
-    if (!nm || !sp_streq(nm, "new")) continue;
-    int r = nt_ref(nt, ids[i], "receiver");
-    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
-    const char *cn = nt_str(nt, r, "name");
-    int rng = cn && sp_streq(cn, "Range");
-    for (int k = 0; !rng && cn && k < c->nclasses; k++)
-      rng = c->classes[k].name && sp_streq(c->classes[k].name, cn) && comp_ary_is_range(c, k);
-    if (!rng) continue;
-    int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
+  an_open_range_sites(c);
+  for (int i = 0; i < orc.nlit; i++)
+    if (an_range_lit_may_open(c, orc.lit[i])) return 1;
+  for (int i = 0; i < orc.nmade; i++) {
+    int ac = 0; const int *av = nt_call_args(c->nt, orc.made[i], &ac);
     if (ac < 2 || an_range_side_may_open(c, av[0], 0) || an_range_side_may_open(c, av[1], 1)) return 1;
   }
   return 0;
@@ -6697,23 +6741,8 @@ int an_poly_size_may_be_inf(Compiler *c, int recv) {
          (cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) && an_program_makes_infinite_enum(c));
 }
 int an_program_makes_infinite_enum(Compiler *c) {
-  if (an_program_makes_open_range(c)) return 1;
-  const NodeTable *nt = c->nt;
-  int n = 0;
-  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  for (int i = 0; i < n; i++) {
-    const char *nm = nt_str(nt, ids[i], "name");
-    if (!nm) continue;
-    if (sp_streq(nm, "loop") || sp_streq(nm, "cycle") || sp_streq(nm, "produce") ||
-        sp_streq(nm, "to_enum") || sp_streq(nm, "enum_for")) return 1;
-    if (sp_streq(nm, "new")) {
-      int r = nt_ref(nt, ids[i], "receiver");
-      const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
-      int ac = 0; (void)nt_call_args(nt, ids[i], &ac);
-      if (cn && sp_streq(cn, "Enumerator") && ac >= 1) return 1;
-    }
-  }
-  return 0;
+  an_open_range_sites(c);
+  return orc.inf_enum || an_program_makes_open_range(c);
 }
 enum {
   ACM_NO_SPLAT    = 1u << 0,
@@ -6841,6 +6870,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         /* Process */
         { CORE_PROCESS, "__sp_fork_pid", 0, 0, 0, TY_INT },
         { CORE_PROCESS, "__sp_fork_result", 2, 2, 0, TY_POLY },
+        { CORE_PROCESS, "__sp_popen_attach", 2, 2, 0, TY_IO },
+        { CORE_PROCESS, "__sp_popen_duplex", 0, 0, 0, TY_POLY_ARRAY },
         { CORE_PROCESS, "times", 0, 0, 0, TY_TMS },
         CM0(CORE_PROCESS, "pid", TY_INT), CM0(CORE_PROCESS, "ppid", TY_INT), CM0(CORE_PROCESS, "uid", TY_INT),
         CM0(CORE_PROCESS, "gid", TY_INT), CM0(CORE_PROCESS, "euid", TY_INT), CM0(CORE_PROCESS, "egid", TY_INT),
@@ -12271,6 +12302,14 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     an_record_poly_builtin(c, id, name);
     return TY_POLY;
   }
+  /* delete_field on such a value: the member's value, which can be any
+     (ostruct_boxed_delete_call) */
+  if (!bonly && !an_builtin_only && recv >= 0) {
+    int odk = ostruct_boxed_delete_call(c, id);
+    if (odk) return odk == 1 ? TY_POLY : TY_BOOL;
+  }
+  /* a member writer on it: the value written, boxed */
+  if (!bonly && !an_builtin_only && recv >= 0 && ostruct_boxed_member_write(c, id)) return TY_POLY;
 
   /* The universal predicates and conversions the poly runtime answers as a RAW
      C scalar. The emitters have always known this; the TYPE did not say it, so
@@ -14803,6 +14842,26 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   if (nt_int(nt, id, "mm_if", 0) && (ty_is_unknown_or_void(joined))) return TY_POLY;
   return joined;
 }
+/* The one valued write of local nm, when it is a statement ahead of the read id's own in a statement list both are in */
+static int lr_sole_prior_write(Compiler *c, int id, Scope *s, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int si = s ? (int)(s - c->scopes) : -1;
+  if (si < 0 || !nm) return -1;
+  int w = comp_lvw_first_valued(c, si, nm);
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_lvw_next_valued(c, w, si, nm) >= 0) return -1;
+  const int *par = comp_parent_map(c);
+  int wp = par[w];
+  if (wp < 0 || nt_kind(nt, wp) != NK_StatementsNode) return -1;
+  int a = id;
+  while (a >= 0 && par[a] != wp) a = par[a];
+  if (a < 0 || a == w) return -1;
+  int n = 0; const int *body = nt_arr(nt, wp, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (body[i] == w) return w;
+    if (body[i] == a) return -1;
+  }
+  return -1;
+}
 TyKind infer_uncached(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, id);
@@ -15124,6 +15183,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           !lv->is_block_param && (TyKind)lv->gc_root != TY_UNKNOWN &&
           ((TyKind)lv->gc_root != TY_POLY || lv == c->an.infer_self_write))
         return (TyKind)lv->gc_root;
+      /* (not left UNKNOWN where no carry answers: a hold a desugar writes just ahead of its one read, `(__ugrp = y; __ugrp.m)`, read so took the call for no method's, and the round after for every method_missing's, two rounds to the period) */
+      if (lt == TY_UNKNOWN && g_infer_write_round && !lv->is_param && !lv->is_block_param) {
+        int w = lr_sole_prior_write(c, id, s, nm);
+        if (w >= 0) return infer_type(c, nt_ref(nt, w, "value"));
+      }
       return lt;
     }
     return TY_UNKNOWN;

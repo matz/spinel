@@ -1389,6 +1389,11 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     int is_line = sbi == SBI_LINE;
     int is_byte = sbi == SBI_BYTE;
     int is_cp = sbi == SBI_CODEPOINT;
+    /* grapheme_clusters and each_grapheme_cluster walk clusters, in their
+       own name */
+    int graph = sbi == SBI_CHAR && node_is_grapheme(nt, id);
+    const char *nm_ech = graph ? nt_str(nt, id, "written_name") : name;
+    if (!nm_ech) nm_ech = name;
     Scope *cs_ech = p0 ? comp_scope_of(c, id) : NULL;
     LocalVar *clv_ech = (p0 && cs_ech) ? scope_local(cs_ech, p0n) : NULL;
     int p0_box_poly_ech = clv_ech && clv_ech->type == TY_POLY;
@@ -1414,7 +1419,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       emit_str_form_handle(c, recv, &hb_ech);
       th_ech = ++g_tmp;
       buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p ? hb_ech.p : "NULL", th_ech);
-      if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, name);
+      if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, nm_ech);
       if (!is_byte && !is_cp) buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
     }
     free(hb_ech.p);
@@ -1470,12 +1475,14 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       buf_printf(b, "for (size_t _t%d = 0; _t%d < _t%d; ) { ", ti, ti, tn);
       if (p0) {
         char step[96];
-        snprintf(step, sizeof step, "sp_str_char_step(_t%d, _t%d, &_t%d)", ts, tn, ti);
+        snprintf(step, sizeof step, "%s(_t%d, _t%d, &_t%d)",
+                 graph ? "sp_str_gcluster_step" : "sp_str_char_step", ts, tn, ti);
         if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_str_new(%s); ", p0, step);
         else if (p0_handle_ech) buf_printf(b, "lv_%s = sp_String_new_shared(%s); ", p0, step);
         else buf_printf(b, "lv_%s = %s; ", p0, step);
       }
-      else buf_printf(b, "_t%d += sp_str_char_width(_t%d, _t%d, _t%d); ", ti, ts, tn, ti);
+      else buf_printf(b, "_t%d += %s(_t%d, _t%d, _t%d); ", ti,
+                      graph ? "sp_str_gcluster_width" : "sp_str_char_width", ts, tn, ti);
     }
     emit_iter_loop_stmts(c, body, b, 0);
     if (p0 && tsv_ech > 0) buf_printf(b, " lv_%s = _t%d;", p0, tsv_ech);

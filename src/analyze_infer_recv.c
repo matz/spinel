@@ -1938,6 +1938,43 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
   return cls_fact_may_ostruct(c, recv);
 }
 
+/* See compiler.h. delete_field (1) or the block form's test
+   __ostruct_deletable (2) on a boxed value an OpenStruct can reach, with one
+   plain argument and no block, when no class of the program answers
+   delete_field: the member leaves when the value is an OpenStruct, and any
+   other value raises NoMethodError (emit_call_openstruct_arms). */
+int ostruct_boxed_delete_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int k = name && sp_streq(name, "delete_field") ? 1 : name && sp_streq(name, "__ostruct_deletable") ? 2 : 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (!k || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_call_has_block_arg(nt, id)) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
+  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  return cls_fact_may_ostruct(c, recv) ? k : 0;
+}
+
+/* See compiler.h. A member writer `o.k = v` on a boxed value an OpenStruct
+   can reach, when no class of the program answers the writer: the member
+   takes the value when the value is an OpenStruct, and any other value
+   raises NoMethodError (emit_call_openstruct_arms). */
+int ostruct_boxed_member_write(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || recv < 0 || !name_is_plain_setter(name) || nt_safe_nav(nt, id) ||
+      nt_ref(nt, id, "block") >= 0 || nt_call_has_block_arg(nt, id)) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
+  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, name)) return 0;
+  return cls_fact_may_ostruct(c, recv);
+}
+
 /* The rules for a call on a boxed receiver (rt), which infer_call_inner
    asks in their order: the first that knows the call puts its type in
    *out and answers 1; 0 leaves the call to the rules after them. */

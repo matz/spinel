@@ -132,6 +132,7 @@
   X(METHOD, "Method", 0, BC_CLASS) \
   X(NOMEMORYERROR, "NoMemoryError", 0, BC_EXCEPTION) \
   X(OBJECTSPACE, "ObjectSpace", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
+  X(MONITOR, "Monitor", 0, BC_CLASS | BC_MONITOR) \
   X(OPENSTRUCT, "OpenStruct", 0, BC_CLASS | BC_OSTRUCT) \
   X(PROCESS, "Process", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(RANDOM, "Random", 0, BC_CLASS) \

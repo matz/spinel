@@ -1523,8 +1523,9 @@ void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const cha
    set by the ivar's value form around the slot's store (emit_ivar_orw_value, the shared-handle forms); NULL for any other slot. */
 /* Evaluate a String or boxed RHS before testing whether the object accepts
    the store. The caller has already selected the assigning branch. */
-static void emit_conditional_slot_store(const char *ref, const char *value, const char *frozen, Buf *b) {
-  if (frozen) {
+static void emit_conditional_slot_store(const char *ref, const char *value, int fixed, const char *frozen, Buf *b) {
+  if (fixed) buf_printf(b, "%s%s;", frozen ? frozen : "", value);
+  else if (frozen) {
     int t = ++g_tmp;
     buf_printf(b, "__typeof__(%s) _t%d = %s; %s%s = _t%d;", ref, t, value, frozen, ref, t);
   }
@@ -1534,14 +1535,16 @@ static void emit_conditional_slot_store(const char *ref, const char *value, cons
 void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const char *frozen, Buf *b) {
   Buf vpre = {0}, vval = {0};
   Buf *saved_pre = g_pre; g_pre = &vpre;
-  if (strbuf_slot_text(c, v, &vval)) { }
+  int fixed = 0;
+  if (emit_static_slot_store(c, repr_storage(c, TY_STRING), ref, v, &vval)) fixed = 1;
+  else if (strbuf_slot_text(c, v, &vval)) { }
   else if (emit_strbuf_write_handle(c, v, &vval)) { }
   /* Preserve the handle carried by a boxed String. */
   else emit_str_form_handle(c, v, &vval);
   g_pre = saved_pre;
   buf_printf(b, "if (%s%s) { ", is_or ? "!" : "", ref);
   buf_drain_to(&vpre, b);
-  emit_conditional_slot_store(ref, vval.p, frozen, b);
+  emit_conditional_slot_store(ref, vval.p, fixed, frozen, b);
   buf_puts(b, " }");
   free(vval.p);
 }
@@ -1628,9 +1631,11 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
     buf_puts(b, "; })");
     return;
   }
+  int fixed = 0;
   if (t == TY_POLY) {
     Buf *saved_pre = g_pre; g_pre = &vpre;
-    emit_boxed(c, v, &vval);
+    fixed = emit_static_slot_store(c, slot, ref, v, &vval);
+    if (!fixed) emit_boxed(c, v, &vval);
     g_pre = saved_pre;
     snprintf(condb, sizeof condb, "%ssp_poly_truthy(%s)", is_or ? "!" : "", ref);
     cond = condb;
@@ -1702,7 +1707,7 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
   else {
     buf_printf(b, "({ if (%s) { ", cond);
     if (vpre.p) buf_puts(b, vpre.p);
-    if (t == TY_POLY) emit_conditional_slot_store(ref, vval.p, g_orw_store_guard, b);
+    if (t == TY_POLY) emit_conditional_slot_store(ref, vval.p, fixed, g_orw_store_guard, b);
     else {
       if (g_orw_store_guard) buf_puts(b, g_orw_store_guard);
       buf_printf(b, "%s = %s;", ref, vval.p ? vval.p : "");
@@ -2789,13 +2794,10 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         buf_puts(b, "({ ");
         if (fz_cid >= 0) emit_frozen_obj_guard(c, fz_cid, g_self ? g_self : "self", b);
         emit_stmt_inner(c, v, b, 0);
-        buf_printf(b, "%s = ", ref2e);
-        switch (ivt2) {
-        case TY_RANGE: buf_puts(b, "(sp_Range){0}"); break;
-        case TY_POLY: buf_puts(b, "sp_box_nil()"); break;
-        case TY_INT: case TY_FLOAT: emit_ivar_nil_store(c, id, ivt2, b); break;
-        case TY_STRING: buf_puts(b, "NULL"); break;
-        default: buf_puts(b, default_value_from_compiler(c, ivt2)); break;
+        if (!emit_static_slot_store(c, repr_rendered(c, ivt2, ivt2_h), ref2e, ncb, b)) {
+          buf_printf(b, "%s = ", ref2e);
+          if (oint_kind(ivt2)) emit_ivar_nil_store(c, id, ivt2, b);
+          else buf_puts(b, default_value_from_compiler(c, ivt2));
         }
         char mk2[300];
         const char *m2 = ivar_write_mark(c, id, mk2, sizeof mk2);
@@ -2805,6 +2807,10 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     }
     buf_puts(b, "({ ");
     if (fz_cid >= 0) emit_frozen_obj_guard(c, fz_cid, g_self ? g_self : "self", b);
+    if (!cls_slot && emit_static_slot_store(c, repr_rendered(c, ivt2, ivt2_h), ref2e, v, b)) {
+      emit_ivar_write_result(c, id, v, ivt2, ref2e, b);
+      return 1;
+    }
     buf_printf(b, "%s = ", ref2e);
     Repr rp = repr_of(c, v);
     int wcid2, wiv2, wk2 = ivar_node_slot(c, id, &wcid2, &wiv2);
@@ -7635,6 +7641,12 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         if (yr.kind == RK_BOXED || yt == TY_UNKNOWN) {
           Scope *_ys = comp_scope_of(c, id);
           int _last = _ys ? scope_body_last(c, (int)(_ys - c->scopes)) : -1;
+          /* (a def with a rescue of its own: the tail is its begin's last statement) */
+          if (_last < 0 && _ys && _ys->body >= 0 && nt_kind(nt, _ys->body) == NK_BeginNode) {
+            int _bs = nt_ref(nt, _ys->body, "statements");
+            int _bn = 0; const int *_bb = _bs >= 0 ? nt_arr(nt, _bs, "body", &_bn) : NULL;
+            _last = _bn > 0 ? _bb[_bn - 1] : -1;
+          }
           if (_last >= 0 && _last != id) {
             /* the tail may be an `if block_given?` whose block arm ends here */
             int _tl = -1;

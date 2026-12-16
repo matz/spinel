@@ -3210,6 +3210,21 @@ sp_PolyArray *sp_str_chars_poly(const char *s) {SP_GC_ROOT_STR(s);
   return a;
 }
 
+sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  if (!s) sp_nil_recv("grapheme_clusters");
+  int bin = sp_str_is_binary(s);
+  size_t bl = sp_str_byte_len(s);
+  for (size_t at = 0; at < bl; ) {
+    size_t n = sp_str_gcluster_width(s, bl, at);
+    sp_String *g = bin ? sp_String_from_cbinstr(s + at, n) : sp_String_new_inline_len(s + at, n);
+    sp_PolyArray_push(a, sp_box_obj(g, SP_BUILTIN_STRBUF));
+    at += n;
+  }
+  return a;
+}
+
 /* ---- Native backtrace formatting (spinel --debug) ----
    Moved from spinel_rt.h. The capture itself (backtrace() at raise time)
    stays in the header next to sp_raise_cls; only the cold symbol->Ruby-frame
@@ -5482,7 +5497,7 @@ static void sp_io_codepoint_gen(sp_Fiber *f);
 static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
-  return m && (strcmp(m, "each") == 0 || strcmp(m, "each_with_index") == 0 ||
+  return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
                strncmp(m, "cycle(", 6) == 0 || strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
@@ -6890,16 +6905,16 @@ static void sp_sig_thread_body(sp_Fiber *f) {
     sp_sig_thread_dispatch();
   }
 }
+static int sp_sig_thread_started;
 static void sp_sig_thread_start(void) {
-  static int started = 0;
-  if (started) return;
+  if (sp_sig_thread_started) return;
   int pf[2];
   if (sp_io_make_pipe(pf) != 0) return;
   for (int e = 0; e < 2; e++) { int fl = fcntl(pf[e], F_GETFL, 0); if (fl >= 0) fcntl(pf[e], F_SETFL, fl | O_NONBLOCK); }
   sp_sig_wake[0] = pf[0];
   SP_ATOMIC_STORE(&sp_sig_wake[1], pf[1], __ATOMIC_RELEASE);   /* the handler writes it from here on */
   { extern int sp_sched_single_worker(void); SP_ATOMIC_STORE(&sp_sig_flag_main_too, sp_sched_single_worker(), __ATOMIC_RELAXED); }
-  started = 1;
+  sp_sig_thread_started = 1;
   sp_Thread_spawn_internal(sp_Fiber_new(sp_sig_thread_body));
   /* a delivery recorded before the pipe, whose proc has not run yet */
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) { char b = 0; ssize_t w = write(pf[1], &b, 1); (void)w; }
@@ -6912,6 +6927,24 @@ static void sp_sig_thread_start(void) {
 static int sp_sig_trapped;
 void sp_sig_threads_began(void) {
   if (sp_sig_trapped) sp_sig_thread_start();
+}
+/* The child of a fork made after the trap thread started: that thread is
+   the parent's and gone with the rest, so a signal is again flagged for the
+   main thread's safe points and waits, as before the first thread, and the
+   child's first thread starts a trap thread of its own (lib/sp_sched.c,
+   sp_sched_fork). */
+void sp_sig_fork_child_threads(void) {
+  if (!sp_sig_thread_started) return;
+  int rfd = sp_sig_wake[0], wfd = sp_sig_wake[1];
+  SP_ATOMIC_STORE(&sp_sig_wake[1], -1, __ATOMIC_RELEASE);
+  sp_sig_wake[0] = -1;
+  if (rfd >= 0) close(rfd);
+  if (wfd >= 0) close(wfd);
+  sp_sig_thread_started = 0;
+  sp_sig_trap_thread = NULL;
+  SP_ATOMIC_STORE(&sp_sig_flag_main_too, 0, __ATOMIC_RELAXED);
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 }
 #endif
 void sp_sig_exit_dispatch(void) {
@@ -7099,7 +7132,7 @@ sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
 /* These searches can stop at their first hit, so CRuby gives their
    Enumerator no size; neither gsub's nor gsub!'s Enumerator has one. */
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e) {
-  return e->meth && (strcmp(e->meth, "bsearch") == 0 ||
+  return e->meth && (strcmp(e->meth, "bsearch") == 0 || strcmp(e->meth, "bsearch_index") == 0 ||
                      strcmp(e->meth, "index") == 0 || strcmp(e->meth, "rindex") == 0 ||
                      strcmp(e->meth, "find_index") == 0 || strcmp(e->meth, "find") == 0 ||
                      strcmp(e->meth, "detect") == 0 || strcmp(e->meth, "take_while") == 0 ||
@@ -7116,6 +7149,12 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
+  /* a Float Range's walk (sp_frange_enum_named): its size walks it */
+  {
+    extern int sp_frange_enum_p(const sp_Enumerator *e);    /* lib/sp_poly_cold.c */
+    extern void sp_frange_enum_size_raise(sp_RbVal src);
+    if (sp_frange_enum_p(e)) sp_frange_enum_size_raise(e->source);
+  }
   /* over a String handle, the String's count now */
   if (SP_UNLIKELY(e->live)) return sp_enum_live_size(e);
   if (e->items) return sp_box_int(e->items->len);
@@ -9787,6 +9826,7 @@ void sp_addrinfo_scan(void *p) {
   sp_Addrinfo *a = (sp_Addrinfo *)p;
   if (a->ip) sp_mark_string((void *)a->ip);
   if (a->afname) sp_mark_string((void *)a->afname);
+  if (a->canon) sp_mark_string((void *)a->canon);
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
@@ -9804,7 +9844,7 @@ const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix) {SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = (sp_Addrinfo *)sp_gc_alloc(sizeof(sp_Addrinfo), NULL, sp_addrinfo_scan);
-  a->ip = NULL; a->afname = NULL;
+  a->ip = NULL; a->afname = NULL; a->canon = NULL;
   SP_GC_ROOT(a);
   /* each sprintf can collect and promote the rooted object, so each store
      takes the barrier after the allocation it stores: one barrier after
@@ -9851,9 +9891,13 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   }
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
+  /* the host name it was resolved from follows in parentheses, as CRuby's */
+  const char *cn = a->canon ? sp_sprintf(" (%s)", a->canon) : "";
+  /* port 0 shows the address alone, an IPv6 one without brackets */
+  if (a->port == 0) return sp_sprintf("#<Addrinfo: %s%s%s>", a->ip, st, cn);
   if (strcmp(a->afname, "AF_INET6") == 0)
-    return sp_sprintf("#<Addrinfo: [%s]:%lld%s>", a->ip, (long long)a->port, st);
-  return sp_sprintf("#<Addrinfo: %s:%lld%s>", a->ip, (long long)a->port, st);
+    return sp_sprintf("#<Addrinfo: [%s]:%lld%s%s>", a->ip, (long long)a->port, st, cn);
+  return sp_sprintf("#<Addrinfo: %s:%lld%s%s>", a->ip, (long long)a->port, st, cn);
 }
 const char *sp_brat_to_s(sp_BigRational *r) {SP_GC_ROOT(r);
   /* Each text is a fresh string-heap string that nothing but its local refers

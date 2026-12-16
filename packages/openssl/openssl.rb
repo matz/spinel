@@ -653,7 +653,19 @@ module OpenSSL
           return :wait_writable unless exception
           raise SSLErrorWaitWritable, "write would block"
         else
-          raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
+          # the handle goes as accept_nonblock's does: a shutdown of the
+          # unfinished connection at sysclose left its error in the thread's
+          # queue, which the next read of another socket took for its own
+          reason = Native.last_error
+          err = @alpn_error
+          @alpn_error = nil
+          clear_alpn_token
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
+          end
+          raise err, cause: err.cause if err
+          raise SSLError, "SSL_connect returned an error: #{reason}"
         end
       end
 

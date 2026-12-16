@@ -16,4 +16,5 @@ child1 values [10, 20, 30]
 parent: child1 exited
 parent looper alive: true
 parent waiter got: done
-from a thread: fork from a thread other than the main thread
+child of a thread: main true
+from a thread: forked

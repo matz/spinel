@@ -3550,23 +3550,21 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             else buf_printf(b, "; %s_t%d->iv_%s; })", _amsp, _atmp, iv_c(_abase));
             return 1;
           }
-          /* a String slot that is a handle takes the handle the
-             value is or a fresh one (emit_strbuf_ivar_store), and the
-             assignment's value is that handle where the caller takes one; a
-             String read of it would be a copy of the one object */
-          if (argc >= 1 && _aiv_h && repr_of(c, argv[0]).kind != RK_BOXED) {
-            TyKind _avt = repr_as_ty(c, id);
-            buf_printf(b, "_t%d->iv_%s = ", _atmp, iv_c(_abase));
-            emit_strbuf_ivar_store(c, argv[0], b);
-            {
-              char _asr[300]; snprintf(_asr, sizeof _asr, "_t%d->iv_%s", _atmp, iv_c(_abase));
-              buf_printf(b, "; %s", _amsp);
-              /* (one representation: an assignment whose value is boxed,
-                 a writer a subclass overrides, boxes the handle) */
-              if (_avt == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", _asr);
-              else emit_strbuf_node_read(c, id, _asr, b);
-              buf_puts(b, "; })");
+          /* A direct store answers the slot after its assigned mark. A
+             String read must keep the original handle for a boxed result. */
+          char _asr[300]; snprintf(_asr, sizeof _asr, "_t%d->iv_%s", _atmp, iv_c(_abase));
+          int direct = argc >= 1 && (_aiv_h || _aivt == TY_POLY) &&
+                       emit_static_slot_store(c, _ah.r, _asr, argv[0], b);
+          if (direct || (argc >= 1 && _aiv_h && repr_of(c, argv[0]).kind != RK_BOXED)) {
+            if (!direct) {
+              buf_printf(b, "%s = ", _asr);
+              emit_strbuf_ivar_store(c, argv[0], b);
             }
+            buf_printf(b, "; %s", _amsp);
+            if (!_aiv_h) buf_puts(b, _asr);
+            else if (repr_as_ty(c, id) == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", _asr);
+            else emit_strbuf_node_read(c, id, _asr, b);
+            buf_puts(b, "; })");
             return 1;
           }
           /* a value of another C type than the slot (an Integer into a slot
@@ -3581,7 +3579,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             emit_attr_writer_converted(c, argv[0], _aivt, _aiv_h, _atmp, _abase, _am, b);
             return 1;
           }
-          buf_printf(b, "_t%d->iv_%s = ", _atmp, iv_c(_abase));
+          buf_printf(b, "%s = ", _asr);
           if (argc >= 1) {
             if (_aivt == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_one_arg(c, argv[0], 1, b);
             /* an empty `[]` / `{}` or a bare Array.new / Hash.new is built
@@ -5698,7 +5696,17 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
                    builtin_class_id("Queue"), tq2);
       return 1;
     }
-    case TY_MUTEX: cn = "Thread::Mutex"; break;
+    case TY_MUTEX:
+      /* a Monitor is a Mutex with its reentrant flag on: the class is read
+         off the flag, as a boxed one's is (sp_Mutex_class_name) */
+      if (sp_feature_enabled("monitor")) {
+        buf_puts(b, "sp_mutex_class_pick("); emit_expr(c, recv, b); buf_puts(b, ", ");
+        emit_builtin_class_value(c, "NilClass", b); buf_puts(b, ", ");
+        emit_builtin_class_value(c, "Monitor", b); buf_puts(b, ", ");
+        emit_builtin_class_value(c, "Thread::Mutex", b); buf_puts(b, ")");
+        return 1;
+      }
+      cn = "Thread::Mutex"; break;
     case TY_CONDVAR: cn = "Thread::ConditionVariable"; break;
     case TY_IO: {
       /* a stat handle is a File::Stat (#2841); a path-backed handle is a

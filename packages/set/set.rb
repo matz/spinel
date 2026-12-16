@@ -531,8 +531,10 @@ class Set
   # than letting the #each/#include? call fail as NoMethodError, matching CRuby.
   def self.check_enum(x)
     # a Range reaching this poly slot answers respond_to?(:each) with false,
-    # though its members are exactly what every caller here iterates (#3619)
-    raise ArgumentError, "value must be enumerable" unless x.respond_to?(:each) || x.is_a?(Range)
+    # though its members are exactly what every caller here iterates (#3619).
+    # An Enumerable passes whether or not it has an #each, as CRuby asks for
+    # #each_entry: one with none raises NoMethodError for #each when walked.
+    raise ArgumentError, "value must be enumerable" unless x.respond_to?(:each) || x.is_a?(Range) || x.is_a?(Enumerable)
     x
   end
 
@@ -684,21 +686,26 @@ class Set
   end
 
   # Where either side compares by identity, CRuby walks the smaller Set and
-  # asks the other, and walks any other operand and asks this Set. Only a
-  # real Set (Set === other) is asked how it compares: a Set-like object
-  # may answer is_a?(Set) with true and have no compare_by_identity?, as
-  # ruby/spec's SetSpecs::SetLike does, and CRuby tests the class.
+  # asks the other. Only a real Set (Set === other) is asked how it
+  # compares: a Set-like object may answer is_a?(Set) with true and have no
+  # compare_by_identity?, as ruby/spec's SetSpecs::SetLike does, and CRuby
+  # tests the class. Any other operand must be an Enumerable, whose members
+  # (a Hash's [key, value] pairs) CRuby tests against this Set
+  # (`any?(self)`), and anything else is an ArgumentError.
   def disjoint?(other)
-    if @ident || (Set === other && other.compare_by_identity?)
-      Set.check_enum(other)
-      if Set === other && size < other.size
+    if Set === other
+      unless @ident || other.compare_by_identity?
         @data.each { |x| return false if other.include?(x) }
-      else
-        other.each { |x| return false if include?(x) }
+        return true
       end
-      return true
+      if size < other.size
+        @data.each { |x| return false if other.include?(x) }
+        return true
+      end
+    else
+      raise ArgumentError, "value must be enumerable" unless other.is_a?(Enumerable) || other.is_a?(Range)
     end
-    @data.each { |x| return false if other.include?(x) }
+    other.each { |x| return false if include?(x) }
     true
   end
 

@@ -20,6 +20,7 @@ static const BuiltinClass *builtin_row(const char *n) {
   if (!r) return NULL;
   if ((r->flags & BC_SOCKET) && !sp_feature_required("socket")) return NULL;
   if ((r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return NULL;
+  if ((r->flags & BC_MONITOR) && !sp_feature_enabled("monitor")) return NULL;
   return r;
 }
 
@@ -30,6 +31,7 @@ static int builtin_gated_core_slot(const char *n) {
   const BuiltinClass *r = builtin_class_at(i);
   if (r && (r->flags & BC_SOCKET) && !sp_feature_required("socket")) return -1;
   if (r && (r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return -1;
+  if (r && (r->flags & BC_MONITOR) && !sp_feature_enabled("monitor")) return -1;
   return i;
 }
 
@@ -5421,6 +5423,15 @@ static TyKind yvt_literal_block_value(Compiler *c, int blk) {
   if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
   return bt;
 }
+/* yield_value_type's first-site rule, for a site that hands the method a
+   real proc (a forwarded block, a Proc value): the body spliced there yields
+   through the proc ABI and reads the method's one yield type, so its value
+   joins whatever the first site decided. A literal block's site is spliced
+   with its own block and keeps the first-site rule. */
+static void yvt_first_join(TyKind *result, int *fixed, TyKind t) {
+  if (!*fixed) { *result = t; *fixed = 1; return; }
+  if (t != TY_UNKNOWN) *result = ty_unify(*result, t);
+}
 TyKind yield_value_type(Compiler *c, int mi) {
   for (int i = 0; i < c->an.yvt_depth; i++)
     if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
@@ -5461,6 +5472,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
   prog_sort(c, site, nsite, y->ids);
   /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
   int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
+  int fixed = 0;   /* (first: a site has decided; only the proc sites after it still join) */
   for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
     /* A `callee(...)` forward carries its block implicitly inside the `...`
@@ -5480,7 +5492,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
          enclosing method's own block forwarded on. */
       if (!call_forwards_own_block(c, cid)) {
         TyKind pt = yvt_proc_arg_value(c, blk);
-        if (first) { result = pt; break; }
+        if (first) { yvt_first_join(&result, &fixed, pt); continue; }
         result = ty_unify(result, pt);
         continue;
       }
@@ -5489,16 +5501,19 @@ TyKind yield_value_type(Compiler *c, int mi) {
       /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
          `&__bam_b` is the block the Method's call is given: no site of its
          own types it either) */
-      if (ft == TY_UNKNOWN && emi >= 0 &&
-          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym"))))
-        pf_fwd = 1;
+      int pf_here = ft == TY_UNKNOWN && emi >= 0 &&
+          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
+      if (pf_here) pf_fwd = 1;
       if (first) {
-        if (ft != TY_UNKNOWN) { result = ft; break; }
+        /* (a proc form's block is any caller's: boxed) */
+        if (pf_here) ft = TY_POLY;
+        if (ft != TY_UNKNOWN) yvt_first_join(&result, &fixed, ft);
         continue;
       }
       result = ty_unify(result, ft);
       continue;
     }
+    if (fixed) continue;
     /* a block that leaves only by `break`, `redo` or `retry` (no `next`
        hands it a value: block_leaving_jump) hands the yield no value: it
        types nothing, and the next site's block does (a `return` is typed as
@@ -5511,7 +5526,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
-    if (first) { result = bt; break; }
+    if (first) { result = bt; fixed = 1; continue; }
     result = ty_unify(result, bt);
   }
   /* A proc form forwarding its block (`def self.f(a, &) = g(a, &)` called
@@ -8516,6 +8531,31 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
   if (node_is_computed_name(nt, node))
     return VO_STOP_1;
   return VO_CONT;
+}
+
+/* See analyze.h */
+int an_missing_name_param(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || arg >= nt->count || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, arg, "name");
+  Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
+  if (!sc || !sc->name || !sp_streq(sc->name, "method_missing") || sc->def_node < 0 || sc->is_cmethod) return 0;
+  int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
+  if (nreq < 1 || !req) return 0;
+  const char *p0 = nt_str(nt, req[0], "name");
+  if (!p0 || !sp_streq(p0, vn)) return 0;
+  /* no write of it, and no parameter of a block in the method takes its name */
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
+  }
+  for (int id = sc->def_node; id < nt->count; id++) {
+    if (id == req[0] || !nt_is_param_kind(nt_kind(nt, id))) continue;
+    const char *n2 = nt_str(nt, id, "name");
+    if (n2 && sp_streq(n2, vn) && comp_scope_of(c, id) == sc) return 0;
+  }
+  return 1;
 }
 
 int an_send_name_is_computed(Compiler *c, int arg) {

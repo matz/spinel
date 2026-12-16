@@ -2,6 +2,10 @@
    lowering, split out of codegen_call.c. Pure code movement, no logic change. */
 
 #include "codegen_internal.h"
+
+/* The call a boxed receiver's each_grapheme_cluster arm emits under the
+   name each_char (node_is_grapheme) */
+int g_grapheme_call = -1;
 #include "codegen_call_arms.h"
 #include "codegen_poly.h"
 #include "repr.h"
@@ -3678,7 +3682,10 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
          String then, so the arm takes the same spelling for its emission */
       int graph = (psi & PSI_GRAPHEME) != 0;
       char *sv_nm = graph ? nt_node_swap_str((NodeTable *)nt, id, "name", "each_char") : NULL;
+      int sv_graph = g_grapheme_call;
+      if (graph) g_grapheme_call = id;
       emit_stmt(c, id, &ab, indent + 2);
+      g_grapheme_call = sv_graph;
       if (graph) nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
       view_pop(c, v);
       view_pop(c, gw);
@@ -7578,6 +7585,9 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         TyKind i1t = i1lv->type != TY_UNKNOWN ? i1lv->type : TY_POLY;
         emit_indent(b, indent + 1);
         if (i1t == TY_POLY) buf_printf(b, "lv_%s = sp_box_int(_t%d);\n", rename_local(i1_orig), ti);
+        /* (a slot that may hold nil, which the block's other caller can
+           leave there, takes the index as its Integer) */
+        else if (slot_is_oint(i1lv)) buf_printf(b, "lv_%s = sp_oint_of(_t%d);\n", rename_local(i1_orig), ti);
         else buf_printf(b, "lv_%s = _t%d;\n", rename_local(i1_orig), ti);
       }
       for (int pj = 2; pj < npp_poly; pj++) {
@@ -8156,6 +8166,7 @@ static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, con
   view_pop(c, gw);
   view_unbind(slot);
   if (!ab.p || gap || strstr(ab.p, "sp_raise_nomethod(")) { free(rb.p); free(ab.p); return -1; }
+  if (node_is_grapheme(c->nt, id) && nt_str(c->nt, id, "written_name")) name = nt_str(c->nt, id, "written_name");
   emit_indent(b, indent); buf_puts(b, "{\n");
   emit_indent(b, indent + 1);
   buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);

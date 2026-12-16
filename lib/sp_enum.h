@@ -257,7 +257,7 @@ static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {
   return (sp_EnumStr *)e;
 }
 
-enum { SP_ENUM_STR_CHAR, SP_ENUM_STR_LINE, SP_ENUM_STR_BYTE, SP_ENUM_STR_CODEPOINT };
+enum { SP_ENUM_STR_CHAR, SP_ENUM_STR_LINE, SP_ENUM_STR_BYTE, SP_ENUM_STR_CODEPOINT, SP_ENUM_STR_GRAPHEME };
 enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
 /* The items of an Enumerator over a String handle, or of one built on such
    an Enumerator, laid out again from the String as it is now

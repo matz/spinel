@@ -1,0 +1,27 @@
+["é", "x"]
+true
+["🇯🇵", "🇺🇸", "🇫"]
+true
+["👨‍👩‍👧", " ", "👍🏽", "!"]
+true
+["각", "ᄀ각"]
+true
+["a", "\r\n", "b", "\n", "\r", "c"]
+true
+["क्षि", " ", "x"]
+true
+["؀١", " ", "กำ"]
+true
+["p", "l", "a", "i", "n", " ", "a", "s", "c", "i", "i"]
+true
+[]
+true
+["a", "\xFF", "é", "\xFF", "́"]
+true
+["g̈", "o"]
+#<Enumerator: "g̈o":each_grapheme_cluster>
+"g̈o"
+["e", "\xCC", "\x81"]
+["x́", "y"]
+"x́" "y" 
+[2, 1]

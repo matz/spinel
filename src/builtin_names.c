@@ -375,7 +375,7 @@ static void bn_trait_init(void) {
     "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
-    "select",
+    "select", "trap",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");
   BN_ADD(BN_KERNEL_FN_USES_SELF, "binding", "puts", "print", "printf", "gets", "readline", "readlines");
   BN_ADD(BN_NUMERIC_OWNS,
@@ -2739,6 +2739,96 @@ int is_object_method_name(const char *nm) {
   return BN_TEST(t, BN_OBJECT_METHOD_NAME) || BN_TEST(t, BN_KERNEL_PRIVATE);
 }
 
+/* The private methods of builtin_private_method, by the class or module that defines them, read from
+   CRuby 4.0.10 (`K.instance_method(m)`'s owner, arity, parameters and #inspect): a class not listed for
+   a name has it from its superclass, and in the end from BasicObject (initialize) or Kernel. */
+static const BuiltinPrivMethod sp_builtin_priv_tbl[] = {
+  {"BasicObject", "initialize", 0, "", NULL},
+  {"Kernel", "initialize_copy", 1, "req", NULL},
+  {"Kernel", "initialize_dup", 1, "req", NULL},
+  {"Kernel", "initialize_clone", -1, "rest", NULL},
+  {"Kernel", "respond_to_missing?", 2, "req req", NULL},
+  {"Array", "initialize", -1, "rest", NULL},
+  {"Array", "initialize_copy", 1, "req", NULL},
+  {"Hash", "initialize", -1, "opt:ifnone key:capacity block:block", "<internal:hash>:37"},
+  {"Hash", "initialize_copy", 1, "req", NULL},
+  {"String", "initialize", -1, "rest", NULL},
+  {"String", "initialize_copy", 1, "req", NULL},
+  {"Range", "initialize", -1, "rest", NULL},
+  {"Range", "initialize_copy", 1, "req", NULL},
+  {"Regexp", "initialize", -1, "rest", NULL},
+  {"Regexp", "initialize_copy", 1, "req", NULL},
+  {"Time", "initialize", -1,
+   "opt:year opt:mon opt:mday opt:hour opt:min opt:sec opt:zone key:in key:precision", "<internal:timev>:440"},
+  {"Time", "initialize_copy", 1, "req", NULL},
+  {"Struct", "initialize", -1, "rest", NULL},
+  {"Struct", "initialize_copy", 1, "req", NULL},
+  {"Data", "initialize", -1, "rest", NULL},
+  {"Data", "initialize_copy", 1, "req", NULL},
+  {"Set", "initialize", -1, "rest", NULL},
+  {"Set", "initialize_copy", 1, "req", NULL},
+  {"MatchData", "initialize_copy", 1, "req", NULL},
+  {"IO", "initialize", -1, "rest", NULL},
+  {"IO", "initialize_copy", 1, "req", NULL},
+  {"File", "initialize", -1, "rest", NULL},
+  {"Dir", "initialize", -2, "req:name key:encoding", "<internal:dir>:211"},
+  {"Module", "initialize", 0, "", NULL},
+  {"Module", "initialize_clone", -1, "rest", NULL},
+  {"Class", "initialize", -1, "rest", NULL},
+  {"Thread", "initialize", -1, "rest", NULL},
+  {"Thread::Mutex", "initialize", 0, "", "<internal:thread_sync>:76"},
+  {"Enumerator", "initialize", -1, "rest", NULL},
+  {"Enumerator", "initialize_copy", 1, "req", NULL},
+  {"Random::Base", "initialize", -1, "rest", NULL},
+  {"Random", "initialize_copy", 1, "req", NULL},
+  {"Exception", "initialize", -1, "rest", NULL},
+  {"Exception", "respond_to_missing?", 2, "req req", NULL},
+  {"FrozenError", "initialize", -1, "rest", NULL},
+  {"Interrupt", "initialize", -1, "rest", NULL},
+  {"KeyError", "initialize", -1, "rest", NULL},
+  {"NameError", "initialize", -1, "rest", NULL},
+  {"NoMatchingPatternKeyError", "initialize", -1, "rest", NULL},
+  {"NoMethodError", "initialize", -1, "rest", NULL},
+  {"SignalException", "initialize", -1, "rest", NULL},
+  {"SyntaxError", "initialize", -1, "rest", NULL},
+  {"SystemCallError", "initialize", -1, "rest", NULL},
+  {"SystemExit", "initialize", -1, "rest", NULL},
+  {"UncaughtThrowError", "initialize", -1, "rest", NULL},
+  {NULL, NULL, 0, NULL, NULL}
+};
+static const BuiltinPrivMethod *builtin_priv_row(const char *owner, const char *m) {
+  for (int i = 0; sp_builtin_priv_tbl[i].owner; i++)
+    if (sp_streq(sp_builtin_priv_tbl[i].owner, owner) && sp_streq(sp_builtin_priv_tbl[i].m, m))
+      return &sp_builtin_priv_tbl[i];
+  return NULL;
+}
+/* The superclass whose private methods a builtin class has where it lists none of its own: File's
+   IO, Mutex's and Random's own rows, an exception's Exception (or the one of its ancestors with a row) */
+static const char *builtin_priv_parent(const char *cls) {
+  static const char *const up[][2] = {
+    {"File", "IO"}, {"Mutex", "Thread::Mutex"}, {"Random", "Random::Base"},
+    {"Interrupt", "SignalException"}, {"NoMethodError", "NameError"},
+    {"NoMatchingPatternKeyError", "NoMatchingPatternError"}, {"NoMatchingPatternError", "StandardError"},
+    {"FrozenError", "RuntimeError"}, {"KeyError", "IndexError"}, {"UncaughtThrowError", "ArgumentError"},
+    {"SyntaxError", "ScriptError"}, {"SystemCallError", "StandardError"},
+    {NULL, NULL}};
+  for (int i = 0; up[i][0]; i++)
+    if (sp_streq(up[i][0], cls)) return up[i][1];
+  if (!strncmp(cls, "Errno::", 7)) return "SystemCallError";
+  if (!sp_streq(cls, "Exception") && is_builtin_exception_name(cls)) return "Exception";
+  return NULL;
+}
+const BuiltinPrivMethod *builtin_private_method(const char *cls, const char *m) {
+  if (!cls || !m) return NULL;
+  if (!sp_streq(m, "initialize") && !sp_streq(m, "initialize_copy") && !sp_streq(m, "initialize_dup") &&
+      !sp_streq(m, "initialize_clone") && !sp_streq(m, "respond_to_missing?")) return NULL;
+  for (const char *k = cls; k; k = builtin_priv_parent(k)) {
+    const BuiltinPrivMethod *r = builtin_priv_row(k, m);
+    if (r) return r;
+  }
+  return builtin_priv_row(sp_streq(m, "initialize") ? "BasicObject" : "Kernel", m);
+}
+
 /* The builtin class or module that defines instance method m of cls (one
    of the classes the arity facts list their own methods for), as
    Method#owner names it: cls for one of its own (CRuby's
@@ -3392,6 +3482,14 @@ int builtin_owns_instance_method(const char *cls, const char *m) {
   if (!t || !m || !(t->flags & must)) return 0;
   const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
   return s && s->has && (!must || (s->flags & must));
+}
+/* Does builtin class or module cls own public instance method m itself, in a library the program has? */
+int builtin_owns_public_instance_method(const char *cls, const char *m) {
+  const BuiltinMethodTable *t = bmt_find(cls);
+  unsigned must = bmt_loaded();
+  if (!t || !m || !(t->flags & must)) return 0;
+  const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
+  return s && s->has && (s->flags & must) && (s->flags & BMT_PUBLIC);
 }
 /* does the builtin class with run-time id `id` (-105 for Hash), or a builtin class above it and below Object,
    answer m? A program's class under it (`class MyH < Hash`) answers m by that method before a top-level def */
@@ -4741,6 +4839,14 @@ int boxed_stat_reader(const char *name) {
   return sp_streq(name, "mtime") || sp_streq(name, "atime") || sp_streq(name, "ftype");
 }
 
+/* File::Stat shares the TY_IO carrier with streams, but does not
+   inherit their methods. Include readers with dedicated boxed arms. */
+int builtin_stat_method_known(const char *m) {
+  return boxed_stat_name(m) || boxed_stat_reader(m) || boxed_stat_pred(m) >= 0 ||
+         sp_streq(m, "size") || sp_streq(m, "zero?") ||
+         sp_streq(m, "ctime") || sp_streq(m, "birthtime");
+}
+
 /* The lowerings onto a library's method (builtin_names.h, LowerRow): one
    row per shape, in the order each family's desugar asked its names. */
 static const char *const lr_walk_sources[] = { "each", "cycle", "new", NULL };
@@ -4750,8 +4856,10 @@ static const LowerRow lower_rows[] = {
     "__sp_system_spawn", "builtins/system_spawn" },
   { LR_SYSTEM_OPTIONS, "system", LR_RECV_CONST, "Kernel", NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
     "__sp_system_spawn", "builtins/system_spawn" },
-  /* IO.popen(cmd) { |io| ... }: read through a pipe, the child reaped */
-  { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+  /* IO.popen(cmd) { |io| ... } / IO.popen(cmd): the command on a pipe, the
+     child reaped by the close (the blockless form's target is __sp_popen_io,
+     in the same library) */
+  { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, 0, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,

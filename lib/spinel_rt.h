@@ -2479,6 +2479,11 @@ static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
     if (had) return r;
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
   }
+  /* (a builtin's value no conversion of the program's answered for:
+     desugar_kernel_conv_builtin_owned called any ahead of the call) */
+  if (SP_UNLIKELY(sp_poly_no_rational(v)))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational",
+                                         v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
   return sp_poly_kernel_rational_arg(v);
 }
 /* Unbox a boxed Complex (a real number becomes re+0i). Used to keep a Complex
@@ -6632,12 +6637,14 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
   return sp_oint_nil();
 }
 static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b) { return sp_poly_spaceship_body(a, b); }
-/* `a <=> b` read as a value: a program's <=> answering a Bignum, a Float or
-   a Rational is that value, which the sp_oint answer above cannot carry */
+/* `a <=> b` read as a value: a program's <=> (or the one #coerce reaches)
+   answers whatever it returns, as a call of it does in CRuby (`:cmp`, a
+   String, a Bignum, a Float or a Rational), which the sp_oint answer above
+   cannot carry */
 static SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
   if (sp_poly_user_cmp("<=>", a, b, &u) || sp_poly_coerce_binop("<=>", a, b, &u))
-    return u.tag == SP_TAG_BIGINT || u.tag == SP_TAG_FLT || sp_poly_is_rational(u) || sp_poly_is_brat(u) ? u : sp_box_oint(sp_spaceship_answer(u));
+    return u;
   /* neither answered: the rest, without asking #coerce a second time */
   return sp_box_oint(sp_poly_spaceship_rest(a, b));
 }
@@ -12378,6 +12385,17 @@ static sp_RbVal sp_poly_queue_set_max_splat(sp_RbVal v, sp_RbVal a) { a = sp_arr
   sp_PolyArray *xs = sp_poly_to_poly_array(a); SP_GC_ROOT(xs);
   return sp_poly_queue_set_max_n(v, xs ? xs->len : 0, xs ? xs->data : NULL);
 }
+/* A Monitor is a Mutex with its reentrant flag on, and a SizedQueue a Queue
+   with a bound: the typed queries of their class read the object. Each
+   takes its operand once, so the emitter needs no temporary for it. */
+static inline sp_Class sp_mutex_class_pick(sp_mutex *m, sp_Class nil_c, sp_Class mon, sp_Class mx) {
+  return !m ? nil_c : m->reentrant ? mon : mx;
+}
+static inline sp_bool sp_mutex_is_monitor(sp_mutex *m, int want) { return m && (m->reentrant != 0) == want; }
+static inline const char *sp_mutex_inspect(sp_mutex *m) {
+  return sp_sprintf("#<%s:0x%016llx>", sp_Mutex_class_name(m), (unsigned long long)(uintptr_t)m);
+}
+static inline sp_bool sp_queue_is_sized(sp_queue *q, int want) { return q && (want < 0 || (sp_Queue_max(q) > 0) == want); }
 /* The Mutex names no other builtin has, on a boxed receiver: lock and
    unlock answer the receiver, the predicates their truth. */
 static sp_mutex *sp_poly_as_mutex(sp_RbVal v, const char *name) {
@@ -14415,6 +14433,8 @@ sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+/* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
+sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
@@ -15773,6 +15793,8 @@ sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e);
    members are materialized as ever; an endless one's (last NULL) stream by
    succ, as sp_Enumerator_new_from builds them. */
 sp_Enumerator *sp_srange_each(sp_RbVal box);
+sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth);
+sp_Enumerator *sp_frange_enum_named(sp_RbVal box, const char *meth);
 sp_Enumerator *sp_srange_ewi(sp_RbVal box);
 sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons);
 /* A string's characters as a fresh poly array of one-char Strings, built
@@ -15781,6 +15803,7 @@ sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons);
    allocate and then copy. */
 /* sp_str_chars_poly: moved to lib/sp_cold.c */
 sp_PolyArray *sp_str_chars_poly(const char *s);
+sp_PolyArray *sp_str_gclusters_poly(const char *s);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 /* A blockless String iterator reads the handle as it walks. */
 sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth);
@@ -15894,6 +15917,7 @@ sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item);
    so a method that walks it one item at a time leaves e's #next position
    where it was, as CRuby's internal iteration does. */
 sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e);
+sp_Enumerator *sp_enum_reenum(sp_Enumerator *e);   /* Enumerator#to_enum with no arguments */
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
    the same source with a fiber and cursor of its own (the source's #next
    position is neither read nor moved), which pulls an item only when the
@@ -16736,7 +16760,11 @@ enum {
      and answered */
   SP_PENUM_MAP_BANG, SP_PENUM_SORT_BY_BANG,
   /* find_all: select's walk, whose Hash answer stays the pair array */
-  SP_PENUM_FIND_ALL
+  SP_PENUM_FIND_ALL,
+  /* a blockless bsearch_index's and chunk's Enumerator, run with the block
+     its each is given: the index the search ends at, and an Enumerator of
+     the [key, run] pairs */
+  SP_PENUM_BSEARCH_INDEX, SP_PENUM_CHUNK
 };
 /* Call `blk` with one element. Both channels are filled, as every other
    proc-driving site does: a poly parameter reads the boxed side-channel, a

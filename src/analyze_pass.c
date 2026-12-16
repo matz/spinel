@@ -10564,7 +10564,13 @@ static int cla_layout_arg(Compiler *c, int call, int si, Scope *sc, const int *a
    walk reaches (`next`, the call to read next, or -1 at the end), so each call
    is first asked when it was before. An inference that records what it reads
    walks the calls itself. */
-typedef struct { int si, next, n, cap; int *call; } ClpEntry;
+/* A call the list cannot hold (its receiver's type is not known yet, or,
+   past such a call, its entries read a type) is kept in order as ~call and
+   asked afresh at each read, as the walk past the list asks every call: the
+   list stopped at the first such call before, and every read of the
+   parameter walked the rest of the name's calls again. `loose` is set once
+   the list has passed one. */
+typedef struct { int si, next, n, cap, loose; int *call; } ClpEntry;
 static ClpEntry *clp_tab; static int clp_cap, clp_n;
 static const NodeTable *clp_nt; static unsigned clp_ver, clp_gen, clp_drops; static int clp_count, clp_nscopes;
 static unsigned clp_epoch;   /* bumped by each reset: a walk's entry is gone past one */
@@ -10609,7 +10615,7 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
     h = (h + 1) & (unsigned)(clp_cap - 1);
   }
   ClpEntry *e = &clp_tab[h];
-  e->si = si; e->n = 0; e->cap = 4;
+  e->si = si; e->n = 0; e->cap = 4; e->loose = 0;
   e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
   e->next = an_calls_named_first(c, clp_call_name(sc));
   clp_n++;
@@ -10622,13 +10628,17 @@ static int clp_extend(Compiler *c, int si, unsigned ep) {
   ClpEntry *e = clp_find(si);
   int call = e->next;
   int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
-  if (nt_ < 0 && cplan_targets_unsettled()) return 0;
+  int unsettled = nt_ < 0 && cplan_targets_unsettled();
+  int typed = !unsettled && cplan_entries_typed(c, call);
   for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
   if (clp_epoch != ep || !clp_holds(c)) return 0;
   e = clp_find(si);   /* (an ask may have grown the table) */
   if (e->next != call) return 1;   /* (a walk the asks made read it) */
   e->next = an_calls_named_next(call);
-  if (!hit) return 1;
+  int live = unsettled || (e->loose && typed);
+  if (unsettled) e->loose = 1;
+  if (!hit && !live) return 1;
+  if (live) call = ~call;
   if (e->n == e->cap) {
     e->cap *= 2;
     e->call = sp_xrealloc(e->call, sizeof(int) * (size_t)e->cap);
@@ -10815,12 +10825,25 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
           e = clp_find(si);
         }
         if (resume != -2 || q == e->n) break;
-        int call = e->call[q];
-        if (cplan_entries_typed(c, call)) out->typed = 1;
-        int an = 0;
-        const int *av = nt_call_args(nt, call, &an);
-        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
-        if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);
+        int call = e->call[q], hit = 1;
+        if (call < 0) {   /* (asked afresh, as the walk past the list asks each call) */
+          call = ~call;
+          hit = 0;
+          if (cplan_entries_typed(c, call)) {
+            int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
+            out->typed = 1;
+            for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
+          } else {
+            hit = cplan_targets_has(c, call, si);
+            if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
+          }
+        } else if (cplan_entries_typed(c, call)) out->typed = 1;
+        if (hit > 0) {
+          int an = 0;
+          const int *av = nt_call_args(nt, call, &an);
+          int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+          if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);
+        }
         if (clp_epoch != ep || !clp_holds(c)) resume = an_calls_named_next(call);
         else e = clp_find(si);   /* (the walk may have grown the table) */
       }
@@ -16955,7 +16978,9 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       const char *an_nm = nt_str(nt, anode, "name");
       Scope *as = comp_scope_of(c, anode);
       LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
-      if (al && al->type == TY_UNKNOWN && (al->is_block_param || !al->is_param)) { at = TY_POLY; boxed_unknown = 1; }
+      /* (not from a method no call reaches: it is not emitted, and its
+         locals are untyped only because its parameters were never bound) */
+      if (al && al->type == TY_UNKNOWN && (al->is_block_param || !al->is_param) && as->reachable) { at = TY_POLY; boxed_unknown = 1; }
     }
     /* Post-convergence backstop only: an empty array-literal arg fills a
        parameter that no other call site typed, as an (empty) poly array so
@@ -28337,6 +28362,11 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     }
     else {
       TyKind rt0 = infer_type(c, recv);
+      /* An IO arm calls the proc form. Its yielded arguments arrive in
+         the boxed slots, even for one method (an optional parameter can
+         take self at one call and an Integer at another). */
+      if (rt0 == TY_IO && cplan_io_block(c, id, name).yields)
+        return changed | block_params_box(c, block) | 2;
       if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
         mi = cplan_user_fresh(c, id).mi;
         /* a Random, Float or Symbol method that hands its block a container is
@@ -28772,13 +28802,12 @@ static TyKind scan_block_param_type(Compiler *c, int id) {
    reopening of tap, then or yield_self (`class Symbol; def then =
    yield(5)`)? The method's yield, if any, types the block parameter;
    typing it as the receiver as well never settled. (Object's and the
-   other roots' are cplan_root_reopen_call's.) An IO receiver runs only an
-   IO reopen's method that does not yield (reopen_override_block_ok). */
+   other roots' are cplan_root_reopen_call's.) */
 static int reopen_tap_plan(Compiler *c, int id, const CallPlan *p) {
   if (p->mi < 0 || p->via != UC_REOPEN || cplan_root_reopen_owner(c, p)) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && comp_ntype(c, recv) == TY_IO)
-    return !c->scopes[p->mi].yields && c->scopes[p->mi].class_id == comp_core_class(c, CORE_IO);
+    return cplan_io_block(c, id, nt_str(c->nt, id, "name")).overrides;
   return 1;
 }
 static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
@@ -31308,7 +31337,55 @@ static ANameHash g_cr_hook;
 static char **g_cr_hook_key;
 static int **g_cr_hook_sc, *g_cr_hook_sn, g_cr_hook_cap;
 /* See analyze_internal.h. */
+/* The classes whose instances a method_missing of the program's answers
+   for, made on the first ask of a reach pass; g_cr_mm_wide where a
+   method_missing is not a class's own instance method (a module's, a
+   class's own, a builtin's, the top level's, one made by a name), when any
+   receiver may reach one. */
+static int *g_cr_mm_cls, g_cr_mm_n, g_cr_mm_wide, g_cr_mm_made;
+static void cr_mm_classes(Compiler *c) {
+  if (g_cr_mm_made) return;
+  g_cr_mm_made = 1;
+  g_cr_mm_wide = an_prog_names_method("method_missing") || an_prog_meta_by_value();
+  for (int s = an_scopes_named_first(c, "method_missing"); s >= 0 && !g_cr_mm_wide; s = an_scopes_named_next(c, "method_missing", s)) {
+    const Scope *sc = &c->scopes[s];
+    int k = sc->class_id;
+    if (k < 0 || k >= c->nclasses || sc->is_cmethod || comp_class_is_module(c, &c->classes[k]) ||
+        (c->classes[k].name && is_builtin_reopen(c->classes[k].name))) g_cr_mm_wide = 1;
+  }
+  for (int k = 0; k < c->nclasses && !g_cr_mm_wide; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], "method_missing")) g_cr_mm_wide = 1;
+  if (g_cr_mm_wide) return;
+  g_cr_mm_cls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  for (int k = 0; k < c->nclasses; k++)
+    if (!comp_class_is_module(c, &c->classes[k]) && comp_method_in_chain(c, k, "method_missing", NULL) >= 0) g_cr_mm_cls[g_cr_mm_n++] = k;
+}
+/* Can the call `id` reach no method_missing of the program's, whatever its
+   receiver holds at run time: a receiver whose class facts leave out every
+   class one answers for, or the self of an instance method of a class that
+   is none of them and above none? Such a call hands a forwarding
+   method_missing no name (compute_reachable's "\x08<mark>"). Asked only
+   where the program has a forwarding arm, on the settled types. */
+static int cr_call_reaches_no_mm(Compiler *c, const NodeTable *nt, int id, const Scope *sc, int instance_self) {
+  if (!g_cr_typed || !g_dsend_fwd_arms || nt_safe_nav(nt, id)) return 0;
+  cr_mm_classes(c);
+  if (g_cr_mm_wide) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+    if (r >= 0 && nt_int(nt, r, "ie_rself", 0)) return 0;
+    if (!instance_self || !sc || sc->class_id < 0 || sc->class_id >= c->nclasses || sc->is_cmethod ||
+        cplan_root_scope(c, sc->idx) || comp_class_is_module(c, &c->classes[sc->class_id])) return 0;
+    for (int i = 0; i < g_cr_mm_n; i++)
+      if (g_cr_mm_cls[i] == sc->class_id || is_descendant(c, g_cr_mm_cls[i], sc->class_id)) return 0;
+    return 1;
+  }
+  for (int i = 0; i < g_cr_mm_n; i++)
+    if (!cls_fact_excludes(c, r, g_cr_mm_cls[i])) return 0;
+  return 1;
+}
 void cr_hook_memo_reset(void) {
+  free(g_cr_mm_cls); g_cr_mm_cls = NULL; g_cr_mm_n = g_cr_mm_wide = g_cr_mm_made = 0;
   for (int i = 0; i < g_cr_hook.n; i++) { free(g_cr_hook_key[i]); free(g_cr_hook_sc[i]); }
   anh_free(&g_cr_hook); memset(&g_cr_hook, 0, sizeof g_cr_hook);
   free(g_cr_hook_key); free(g_cr_hook_sc); free(g_cr_hook_sn);
@@ -31553,8 +31630,31 @@ int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm) {
    CR_KIDS to walk its children, CR_SKIP to walk none, or the one child to
    walk alone (a defined? guard's live side). */
 enum { CR_KIDS = -1, CR_SKIP = -2 };
+static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
+                                 char ***out, int *n, int *cap, int instance_self);
+/* The arm of a forwarding method_missing's send (dyn_fwd,
+   desugar_dynamic_send), and the method_missing call a later pass made of
+   one: what it calls is reached once its name is handed to that
+   method_missing, "\x06<name>\x1f<mark>" (compute_reachable). */
 static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
                            char ***out, int *n, int *cap, int instance_self) {
+  const char *fn = id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "dyn_fwd", 0) ? nt_str(nt, id, "dyn_name") : NULL;
+  if (id >= 0 && !fn && nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "dyn_fwd", 0)) fn = nt_str(nt, id, "written_name");
+  if (!fn || strlen(fn) > 200) return cr_collect_node_marks(c, nt, id, out, n, cap, instance_self);
+  char **tmp = NULL; int tn = 0, tcap = 0;
+  int r = cr_collect_node_marks(c, nt, id, &tmp, &tn, &tcap, instance_self);
+  for (int i = 0; i < tn; i++) {
+    size_t len = strlen(fn) + strlen(tmp[i]) + 3;
+    char *m = sp_xmalloc(len);
+    snprintf(m, len, "\x06%s\x1f%s", fn, tmp[i]);
+    cr_add_name(out, n, cap, m);
+    free(m); free(tmp[i]);
+  }
+  free(tmp);
+  return r;
+}
+static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
+                                 char ***out, int *n, int *cap, int instance_self) {
   if (id < 0) return CR_SKIP;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) return CR_SKIP;
@@ -31708,6 +31808,31 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     snprintf(arm_name, sizeof arm_name, inst_arm ? "\x03%s" : "\x02%s", nm);
     names[0] = arm_name;
   }
+  /* The names a method_missing is handed by a call written out, beside the
+     calls that find no method: a literal's ("\x07<name>"), or any name
+     ("\x07") where the call computes it or reads it from a value */
+  if (k0 == NK_CallNode && nm && is_method_missing_method(nm)) {
+    int man = 0;
+    const int *mav = nt_call_args(nt, id, &man);
+    int a0 = man > 0 ? mav[0] : -1, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
+    char adm[300];
+    if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) ;
+    else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value")) {
+      snprintf(adm, sizeof adm, "\x07%s", nt_str(nt, a0, "value"));
+      cr_add_name(out, n, cap, adm);
+    }
+    else if (how == 3 || !an_missing_name_param(c, a0)) cr_add_name(out, n, cap, "\x07");
+  }
+  if (nt_kind(nt, id) == NK_SuperNode && sc && sc->name && is_method_missing_method(sc->name)) {
+    int man = 0;
+    const int *mav = nt_call_args(nt, id, &man);
+    if (man < 1 || (nt_kind(nt, mav[0]) != NK_SymbolNode && !an_missing_name_param(c, mav[0]))) cr_add_name(out, n, cap, "\x07");
+    else if (nt_kind(nt, mav[0]) == NK_SymbolNode && nt_str(nt, mav[0], "value")) {
+      char adm[300];
+      snprintf(adm, sizeof adm, "\x07%s", nt_str(nt, mav[0], "value"));
+      cr_add_name(out, n, cap, adm);
+    }
+  }
   /* `K.new(...).m`: Class#new answers an instance of K (initialize cannot
      change that), so the call reaches an instance method and never a class
      method of the same name. Marking it by bare name kept every `def self.m`
@@ -31836,7 +31961,15 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     if (evn && is_method_missing_method(evn)) names[1] = evn;
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
-  for (int j = 0; j < 3; j++) cr_add_name(out, n, cap, names[j]);
+  /* (a call that can reach no method_missing arrives at none by its name) */
+  if (k0 == NK_CallNode && names[0] && (unsigned char)names[0][0] != 1 && strlen(names[0]) < 290 &&
+      cr_call_reaches_no_mm(c, nt, id, sc, instance_self)) {
+    char quiet[300];
+    snprintf(quiet, sizeof quiet, "\x08%s", names[0]);
+    cr_add_name(out, n, cap, quiet);
+  }
+  else cr_add_name(out, n, cap, names[0]);
+  for (int j = 1; j < 3; j++) cr_add_name(out, n, cap, names[j]);
   /* A call site bound to a type clone (`ts_site`) runs that copy under its
      clone name (`name#ts<k>`), so mark the copy by scope: a dynamic-send arm
      (`dyn_arm`) skips `cr_count_name` and earlier reachability passes run

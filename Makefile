@@ -39,8 +39,6 @@ include common.mk
 PRISM_VERSION ?= 1.9.0
 ifneq ($(wildcard vendor/prism/include/prism.h),)
   PRISM_DIR ?= vendor/prism
-else
-  PRISM_DIR ?= $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
 endif
 
 PRISM_INC    = $(PRISM_DIR)/include
@@ -313,6 +311,11 @@ dist: deps
 	tar -C build/dist -cJf build/dist/$(DIST_NAME).tar.xz $(DIST_NAME)
 	@rm -rf build/dist/$(DIST_NAME)
 	@ls -l build/dist/$(DIST_NAME).tar.xz
+
+# Run Ruby after exporting the library search paths it may need.
+ifeq ($(origin PRISM_DIR),undefined)
+  PRISM_DIR := $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
+endif
 
 # If PRISM_DIR ended up empty (no vendor/prism, no gem), halt with a clear
 # message before trying to build anything that needs it.
@@ -1199,9 +1202,9 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
 
-# Avoid scanning the corpus for builds and the gate driver. Its gate-legs
-# sub-make and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full,$(MAKECMDGOALS)),)
+# The builds, gate driver and OpenSSL prefix probes need no corpus scan.
+# gate-legs and any mixed invocation with a test goal still load all tests.
+ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show,$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -2290,6 +2293,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, or a hidden method the program did not write; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \
 	  $(SPINEL) test/$$t.rb --emit-types -o "$$tmp/wwn.json" >/dev/null 2>&1 && ! grep -q 'widened to untyped' "$$tmp/wwn.json" || { echo "infer-test: FAIL (--emit-types named a slot the C does not hold; $$t)"; ok=0; }; \
 	done; \
+	$(SPINEL) test/warn_widen_unreached_method_local.rb --warn-widen -c -o "$$tmp/wur.c" 2> "$$tmp/wur.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_unreached_method_local)"; cat "$$tmp/wur.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/wur.err" || ! grep -q 'sp_int sp_sq(sp_int lv_x)' "$$tmp/wur.c"; then echo "infer-test: FAIL (a call in a method no call reaches does not widen the method it names, and --warn-widen names no slot of a method the C does not hold)"; cat "$$tmp/wur.err"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 3)"; else exit 1; fi
 infer-test-3: $(SPINEL) $(SP_RT_LIB)
@@ -3773,7 +3778,10 @@ RECONCILE_WIDENING_LIMIT ?= 2.5
 # the method-backstops phase's work, where the bindings ask the literals the
 # rows may be. Kept only until the next binding that set a parameter's type,
 # their walks were asked again after each: 2.96x at 2x the methods; 2.00x
-# kept while what the walk reads stands (container_kept).
+# kept while what the walk reads stands (container_kept). Each method's
+# `x.size` on a boxed value also asks whether the program makes an endless
+# Range or an Enumerator of no fixed size: 3.82x where each ask walked every
+# call of the program for the nodes that may (an_open_range_sites).
 CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
 # N exclusive-arm `unless defined?(C_i)` guards
 # (test/scale/engine_absent_guards.sh), compiled to C at N=100 and N=200:
@@ -4554,15 +4562,11 @@ run-test: $(SPINEL)
 	done; \
 	rm -rf "$$D"; \
 	[ $$ok -eq 1 ] && echo "run-test: pass" || exit 1
-gate-bench:
-	+@$(MAKE) --no-print-directory bench
-gate-optcarrot:
-	+@$(MAKE) --no-print-directory optcarrot
-gate-rubyboy:
-	+@$(MAKE) --no-print-directory rubyboy
+gate-bench: bench
+gate-optcarrot: optcarrot
+gate-rubyboy: rubyboy
 .PHONY: gate-compile-time
-gate-compile-time:
-	+@$(MAKE) --no-print-directory compile-time-test
+gate-compile-time: compile-time-test
 gate-rubyspec:
 	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC))
 # The method-table check (tools/method_table_check.sh): a family #10866 has

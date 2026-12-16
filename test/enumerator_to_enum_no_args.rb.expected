@@ -1,0 +1,16 @@
+[1, 2]
+nil
+Enumerator
+"#<Enumerator: #<Enumerator: [1, 2]:each>:each>"
+1
+2
+[2, 4]
+[[3, 0]]
+[5, 0]
+[6, 1]
+[1, 2]
+[1, 2]
+:done
+[[1, 1], [2, 2]]
+["a", "b"]
+true

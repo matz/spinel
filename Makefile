@@ -3776,7 +3776,10 @@ RECONCILE_WIDENING_LIMIT ?= 2.5
 # the method-backstops phase's work, where the bindings ask the literals the
 # rows may be. Kept only until the next binding that set a parameter's type,
 # their walks were asked again after each: 2.96x at 2x the methods; 2.00x
-# kept while what the walk reads stands (container_kept).
+# kept while what the walk reads stands (container_kept). Each method's
+# `x.size` on a boxed value also asks whether the program makes an endless
+# Range or an Enumerator of no fixed size: 3.82x where each ask walked every
+# call of the program for the nodes that may (an_open_range_sites).
 CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
 # N exclusive-arm `unless defined?(C_i)` guards
 # (test/scale/engine_absent_guards.sh), compiled to C at N=100 and N=200:

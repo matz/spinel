@@ -6600,17 +6600,20 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
   if ((sp_aseq_real_p(q->beg) || ((form & SP_ASEQ_RANGE) && q->beg.tag == SP_TAG_NIL)) &&
       (sp_aseq_real_p(q->end) || q->end.tag == SP_TAG_NIL) && !sp_aseq_real_p(q->step)) {
     q->direct.pull = sp_aseq_pull_bad_step;
-    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
-    SP_GC_ROOT(e);
-    e->has_src = TRUE;
-    e->source = recv;
     const char *args = SPL(""); SP_GC_ROOT_STR(args);
     sp_RbVal pos[2] = { a0, a1 };
     int npos = form & SP_ASEQ_NPOS;
     for (int i = 0; i < npos; i++)
       args = sp_sprintf("%s%s%s", args, i ? ", " : "", sp_poly_inspect(pos[i]));
-    const char *m = (form & SP_ASEQ_PCT) ? "%" : "step";
-    e->meth = npos ? sp_sprintf("%s(%s)", m, args) : m;
+    /* Finish the label before allocating its owner. Formatting can
+       collect and promote an Enumerator allocated before it. */
+    const char *m = (form & SP_ASEQ_PCT) ? SPL("%") : SPL("step");
+    if (npos) m = sp_sprintf("%s(%s)", m, args);
+    SP_GC_ROOT_STR(m);
+    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
+    e->has_src = TRUE;
+    e->source = recv;
+    e->meth = m;
     return e;
   }
   /* the walk is over numbers: the callers hand it nothing else (a number or

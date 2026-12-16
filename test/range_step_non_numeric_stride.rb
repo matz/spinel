@@ -1,3 +1,4 @@
+# spinel: gc-minor
 # A step that is no number answers a plain Enumerator, as CRuby's does: its
 # size is nil, and the TypeError comes when it is walked, not at the call
 e = (1..10).step("x")

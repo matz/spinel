@@ -22112,6 +22112,22 @@ int g_kernel_send_default = -1;
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
 static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm);
+/* Does the program define `name` for some object other than main: an_user_defines_method, less main's singleton
+   methods (`def self.format` at the top level), which no other receiver reaches */
+static int user_defines_beside_main(Compiler *c, const char *name) {
+  if (!an_user_defines_method(c, name)) return 0;
+  if (comp_name_answered(c, name, 0)) return 1;
+  int n = 0, other = 0, main = 0;
+  int *top = comp_class_scopes(c, -1, &n);
+  for (int i = 0; i < n && !other; i++) {
+    const Scope *ts = &c->scopes[top[i]];
+    if (!ts->name || !sp_streq(ts->name, name)) continue;
+    if (ts->is_cmethod && ts->class_id < 0) main = 1;
+    else other = 1;
+  }
+  free(top);
+  return other || !main;
+}
 static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -22138,7 +22154,7 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
      arm, none of the classes it takes: the arms took those that define it), no root answers it and every class has
      Kernel) */
   if (rt == TY_POLY)
-    return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !an_user_defines_method(c, name)) &&
+    return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !user_defines_beside_main(c, name)) &&
            !recv_may_lack_kernel(c, recv, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
   /* (a class or module of the program's named by its constant, `K.send(:format, ...)`: its class side, a singleton
      def, an extended module's or an ancestor's, has no method of the name nor an undef of it (class_side_undef), and Class's chain, or

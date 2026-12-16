@@ -213,6 +213,7 @@ sp_RbVal sp_aseq_begin(sp_Enumerator *e);
 sp_RbVal sp_aseq_end(sp_Enumerator *e);
 sp_RbVal sp_aseq_step(sp_Enumerator *e);
 sp_bool sp_aseq_exclude_end(sp_Enumerator *e);
+sp_RbVal sp_aseq_receiver(sp_Enumerator *e);
 sp_RbVal sp_aseq_first(sp_Enumerator *e);
 sp_RbVal sp_aseq_last(sp_Enumerator *e);
 sp_PolyArray *sp_aseq_last_n(sp_Enumerator *e, sp_RbVal n);

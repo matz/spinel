@@ -8481,6 +8481,12 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
                    tbs, tres, tbf, tv, tsat, tlo, te, te, tlo);
         emit_indent(b, indent + 1);
         buf_printf(b, "else if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
+        /* an arithmetic sequence's each_with_index answers what the step
+           call with a block does, its receiver */
+        if (ewi_walk) {
+          emit_indent(b, indent + 1);
+          buf_printf(b, "else if (_t%d->is_aseq) _t%d = sp_aseq_receiver(_t%d);\n", te, tres, te);
+        }
       }
       if (coll) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
       emit_indent(b, indent);

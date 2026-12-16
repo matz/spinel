@@ -90,3 +90,23 @@ y = x[0]
 p y.begin, y.end, y.exclude_end?, y.last, y.last(2), y.size, y.to_a
 p y == 1.step(3), y.hash == 1.step(3).hash, y.inspect, y.is_a?(Enumerator::ArithmeticSequence)
 p y.map { |q| q * 2 }, y.first(2), x[2].begin, x[2].to_a, x[3].exclude_end?, x[3].last
+
+# what a walk answers: each answers the sequence, each_with_index and
+# with_index what the step call with a block answers, its receiver
+e = 1.step(10, 3)
+p e.each { |x| x }.equal?(e), e.each_with_index { |x, i| x }, e.with_index(1) { |x, i| x }
+r = (1..10).step(3)
+p r.each { |x| x }, r.each_with_index { |x, i| x }, r.with_index { |x, i| x }
+p 10.step(1, -3).each_with_index { |x, i| x }
+f = 1.0.step(2.0, 0.5)
+p f.each { |x| x }.equal?(f), f.each_with_index { |x, i| x }, ((1..10) % 3).with_index { |x, i| x }
+w = r.with_index(5)
+p w.each { |x, i| x }, r.each_with_index.each { |x, i| x }
+p r.each_with_index { |x, i| break x * 10 if x > 3 }
+e = 1.step(2)
+2.times { e.next }
+begin
+  e.next
+rescue StopIteration => ex
+  p ex.result.equal?(e)
+end

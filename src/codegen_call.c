@@ -2210,8 +2210,6 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
                                Buf *pre, Buf *cb);
 void emit_kwh_sym_hash(Compiler *c, const PolyKw *kw, Scope *skip_kw, Buf *out);
 void emit_kwh_pos_hash(Compiler *c, const PolyKw *kw, int boxed, Buf *out);
-static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
-                              const char *selfp, Buf *pa);
 static void emit_poly_kw_arm_checks(Compiler *c, Scope *m, Scope *ms, const PolyKw *kw,
                                     int pos_argc, int gathered, Buf *b);
 int hoist_block_proc(Compiler *c, int cblk) {
@@ -9211,7 +9209,39 @@ static void emit_poly_kw_handle(const PolyKw *kw, int e, const char *tn, Buf *pa
   else buf_printf(pa, "sp_strface_h_bytes(%s)", tn);
 }
 
-static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
+/* Effects of evaluating an arm argument after its input was held.
+   A rest or rebuilt Hash must survive even a callee's first allocation.
+   Other allocations compete with the other arguments of the C call. */
+typedef enum { AA_MISSING, AA_HELD, AA_ALLOC, AA_ROOT } ArmArgEffect;
+
+static ArmArgEffect arm_conversion_effect(Compiler *c, TyKind at, int at_h, TyKind pt, int pt_h) {
+  if (pt == TY_POLY && at != TY_POLY)
+    return repr_box_allocates(c, repr_rendered(c, at, at_h)) ? AA_ALLOC : AA_HELD;
+  /* Unboxing can rebuild a typed container. A String handle may have
+     to be materialized from bytes. */
+  if (at == TY_POLY && !ty_is_untyped(pt)) return AA_ALLOC;
+  if (pt_h && at == TY_STRING && !at_h) return AA_ALLOC;
+  if (pt == TY_BIGINT && at != TY_BIGINT && ty_is_numeric(at)) return AA_ALLOC;
+  return AA_HELD;
+}
+
+/* A default can be a plain read whose conversion for the parameter
+   builds a container, a boxed cell or a String handle. Both dispatch
+   paths ask in the receiver context used to emit the default. */
+int poly_arm_default_allocates(Compiler *c, Scope *m, int a) {
+  if (a == m->rest_idx || a == m->kwrest_idx) return 1;
+  int dv = m->pdefault ? m->pdefault[a] : -1;
+  if (dv < 0) return 0;
+  if (subtree_may_allocate(c, dv)) return 1;
+  LocalVar *p = m->pnames && m->pnames[a] ? scope_local(m, m->pnames[a]) : NULL;
+  Repr dst = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
+  TyKind pt = dst.as_ty == TY_UNKNOWN ? TY_POLY : dst.as_ty;
+  if (arg_read_converts_h(c, pt, dst.handle, dv)) return 1;
+  Repr src = repr_of(c, dv);
+  return arm_conversion_effect(c, src.as_ty, src.handle, pt, dst.handle) == AA_ALLOC;
+}
+
+static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
                               const char *selfp, Buf *pa) {
   const NodeTable *nt = c->nt;
   const char *pnm = ms->pnames ? ms->pnames[a] : NULL;
@@ -9225,16 +9255,16 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
       buf_printf(pa, "({ sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, th);
       emit_kwh_sym_fill(c, th, kw, ms, 1, pa);
       buf_printf(pa, " _t%d; })", th);
-      return 1;
+      return AA_ROOT;
     }
     if (krp && krp->type == TY_POLY) buf_puts(pa, "sp_box_obj(");
     emit_kwh_sym_hash(c, kw, ms, pa);
     if (krp && krp->type == TY_POLY) buf_puts(pa, ", SP_BUILTIN_SYM_POLY_HASH)");
-    return 1;
+    return AA_ROOT;
   }
   /* a declared keyword param binds by NAME from the split-off keyword
      hash; unmatched keywords fall back to the param default (#3268) */
-  if (!pnm || !callee_param_is_declared_kwarg(c, ms, pnm)) return 0;
+  if (!pnm || !callee_param_is_declared_kwarg(c, ms, pnm)) return AA_MISSING;
   /* the default runs on the receiver, so its bare calls are the callee
      class's methods, not the caller's */
   CgSelfBind sv_sb = selfp ? cg_self_bind(selfp, g_self_deref, ms->class_id)
@@ -9247,14 +9277,18 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
     const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
     if (kn && sp_streq(kn, pnm)) e_found = e;
   }
-  if (kw && kw->kwall >= 0)
+  ArmArgEffect effect;
+  if (kw && kw->kwall >= 0) {
+    effect = AA_ALLOC;
     emit_ds_param_extract(c, ms, a, kw->kwall, kw->kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, pa);
+  }
   else if (e_found >= 0) {
     LocalVar *kpv = scope_local(ms, pnm);
     Repr kpr = kpv ? repr_of_slot(c, kpv) : (Repr){ .as_ty = TY_UNKNOWN };
     TyKind kpt = kpr.as_ty;
     int kpt_h = kpr.handle;
     TyKind at = kw->kwty[e_found];
+    effect = arm_conversion_effect(c, at, 0, kpt, kpt_h);
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[e_found]);
     if (kpt == TY_POLY && at != TY_POLY) emit_boxed_text(c, at, tn, pa);
     /* a boxed value may be nil, which an Integer or Float keyword takes as
@@ -9273,9 +9307,9 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
       emit_poly_kw_handle(kw, e_found, tn, pa);
     else { emit_obj_upcast_prefix(c, kpt, at, pa); buf_puts(pa, tn); }
   }
-  else emit_arg_or_default(c, ms, a, -1, pa);
+  else effect = AA_MISSING;  /* Use the same default path as a positional. */
   cg_self_unbind(sv_sb);
-  return 1;
+  return effect;
 }
 
 /* The checks of an arm's keywords that only the run time can make, on the
@@ -11999,18 +12033,18 @@ static int poly_name_takes_handle(Compiler *c, const char *name) {
    callee's appends land in the caller's String; anything else wraps a fresh
    handle. Read at the arm, the slot is the one the temp was read from as
    long as no argument can write it in between. */
-static int emit_poly_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) {
+static ArmArgEffect emit_poly_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) {
   TyKind at = A->atmp_ty[k];
-  if (!ty_is_string(at)) return 0;
+  if (!ty_is_string(at)) return AA_MISSING;
   /* the handle taken where the argument ran, beside one that runs */
   if (A->htmp && A->htmp[k]) {
     buf_printf(pa, "_t%d", A->htmp[k]);
-    return 1;
+    return AA_HELD;
   }
   /* a temp that holds the handle is the String the argument read, before
      anything the arm runs (a default that assigns the variable, `b =
      drop!`) can change the slot */
-  if (A->atmp_h && A->atmp_h[k]) { buf_printf(pa, "_t%d", A->atmp[k]); return 1; }
+  if (A->atmp_h && A->atmp_h[k]) { buf_printf(pa, "_t%d", A->atmp[k]); return AA_HELD; }
   int an = A->argv[k];
   NodeKind ak = nt_kind(c->nt, an);
   Buf sref; memset(&sref, 0, sizeof sref);
@@ -12019,10 +12053,10 @@ static int emit_poly_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) 
       strbuf_slot_text(c, an, &sref)) {
     buf_puts(pa, sref.p);
     free(sref.p);
-    return 1;
+    return AA_HELD;
   }
   buf_printf(pa, "sp_String_new_shared(_t%d)", A->atmp[k]);
-  return 1;
+  return AA_ALLOC;
 }
 
 /* Positional `k` into a boxed rest gather: a String variable that is the
@@ -12053,7 +12087,7 @@ static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf
    from the split-off hash (emit_poly_kw_param), an argument's temp, the
    keyword hash as one more positional, the rest, the gather, or the
    default. `ct` is the gather's temp. */
-static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *L,
+static ArmArgEffect emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *L,
                                 const PolyArgs *A, int ct, const char *selfd, int read_root, Buf *pa) {
   const char *pnm = ms->pnames ? ms->pnames[a] : NULL;
   LocalVar *pv = pnm ? scope_local(ms, pnm) : NULL;
@@ -12064,36 +12098,42 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
   int pt_h = pslot.handle;
   if (pt == TY_UNKNOWN) pt = TY_POLY;
   switch (L->from[a]) {
-  case ARG_BY_NAME:
-    if (emit_poly_kw_param(c, ms, a, A->kw, selfd, pa)) return;
+  case ARG_BY_NAME: {
+    ArmArgEffect effect = emit_poly_kw_param(c, ms, a, A->kw, selfd, pa);
+    if (effect != AA_MISSING) return effect;
     break;
+  }
   case ARG_NODE:
     /* the argument past the positionals is the keyword hash, where it binds
        as a rest's last post (rest_bind_argc) */
     if (L->arg[a] < A->pos_argc) {
-      if (pt_h && emit_poly_shared_arg(c, A, L->arg[a], pa)) return;
+      int k = L->arg[a];
+      TyKind at = A->atmp_ty[k];
+      int at_h = A->atmp_h && A->atmp_h[k];
+      if (pt_h) {
+        ArmArgEffect effect = emit_poly_shared_arg(c, A, k, pa);
+        if (effect != AA_MISSING) return effect;
+      }
       /* an argument held as its bytes beside the handle it ran as (htmp: a
          sequence in parentheses ending in a shared String variable) goes
          over as that handle, boxed, nil as nil: the bytes boxed were a
          copy, and the arm's changes stayed in it */
-      if (pt == TY_POLY && A->htmp && A->htmp[L->arg[a]] && A->atmp_ty[L->arg[a]] == TY_STRING &&
-          !(A->atmp_h && A->atmp_h[L->arg[a]])) {
-        buf_printf(pa, "sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)", A->htmp[L->arg[a]]);
-        return;
+      if (pt == TY_POLY && A->htmp && A->htmp[k] && at == TY_STRING && !at_h) {
+        buf_printf(pa, "sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)", A->htmp[k]);
+        return AA_HELD;
       }
       /* the general Array the arm rebuilds (emit_poly_temp_as) is a copy */
-      if (pt == TY_POLY_ARRAY && ty_is_prim_array(A->atmp_ty[L->arg[a]]))
-        refuse_copied_array_arg(c, ms, a, A->argv[L->arg[a]], A->atmp_ty[L->arg[a]]);
-      emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[L->arg[a]], A->atmp_ty[L->arg[a]],
-                        A->atmp_h && A->atmp_h[L->arg[a]], read_root, pa);
-      return;
+      if (pt == TY_POLY_ARRAY && ty_is_prim_array(at))
+        refuse_copied_array_arg(c, ms, a, A->argv[k], at);
+      emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[k], at, at_h, read_root, pa);
+      return arm_conversion_effect(c, at, at_h, pt, pt_h);
     }
     /* fall through */
   case ARG_KWH:
     if (A->kw->kwall_any && (pt == TY_STR_INT_HASH || pt == TY_STR_STR_HASH || pt == TY_STR_POLY_HASH)) {
       /* a String-keyed braceless hash into a concrete Hash parameter */
       buf_printf(pa, "sp_%sHash_from_poly_hash(_t%d)", ty_hash_cname(pt), A->kw->kwall);
-      return;
+      return AA_ROOT;
     }
     if (!A->kw->kwall_any && pt == TY_POLY_POLY_HASH) {
       /* a Symbol-keyed braceless hash into a parameter another call gave a
@@ -12101,10 +12141,10 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
       buf_puts(pa, "sp_PolyPolyHash_from_poly(");
       emit_kwh_pos_hash(c, A->kw, 1, pa);
       buf_puts(pa, ")");
-      return;
+      return AA_ROOT;
     }
     emit_kwh_pos_hash(c, A->kw, pt == TY_POLY, pa);
-    return;
+    return A->kw->kwall_any ? AA_HELD : AA_ALLOC;
   case ARG_REST:
     if (pt == TY_POLY) {
       /* (a rest parameter inference left unknown is spelled sp_RbVal as well, and takes the array boxed) */
@@ -12114,14 +12154,14 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
       free(rb.p);
     }
     else emit_poly_arm_rest(c, ms, a, L, A, pa);
-    return;
+    return AA_ROOT;
   case ARG_ELEM:
   case ARG_GATHERED: {
     CgSelfBind sv_sb = selfd ? cg_self_bind(selfd, g_self_deref, ms->class_id)
                              : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
     emit_gathered_param(c, ms, a, ct, pa);
     cg_self_unbind(sv_sb);
-    return;
+    return a == ms->rest_idx ? AA_ROOT : AA_ALLOC;
   }
   case ARG_DEFAULT:
     break;
@@ -12129,7 +12169,9 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
   CgSelfBind sv_sb = selfd ? cg_self_bind(selfd, g_self_deref, ms->class_id)
                            : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
   emit_arg_or_default(c, ms, a, -1, pa);
+  ArmArgEffect effect = poly_arm_default_allocates(c, ms, a) ? AA_ALLOC : AA_HELD;
   cg_self_unbind(sv_sb);
+  return effect;
 }
 
 /* The last handle read needs no root before a callee roots its parameters
@@ -12155,32 +12197,10 @@ static int poly_arm_last_read(Compiler *c, Scope *ms, const ArgLayout *L, const 
   return last;
 }
 
-static int poly_arm_default_allocates(Compiler *c, Scope *ms, int a,
-                                      const ArgLayout *L, const PolyArgs *A) {
-  if (!ms->pdefault || ms->pdefault[a] < 0) return 0;
-  ArgFrom from = L->from[a];
-  if (from == ARG_BY_NAME) {
-    const char *pn = ms->pnames ? ms->pnames[a] : NULL;
-    if (A->kw && A->kw->kwall < 0 && pn && kwh_lookup(c->nt, A->kw->kwh, pn) >= 0) return 0;
-  }
-  else if (from != ARG_DEFAULT && from != ARG_ELEM && from != ARG_GATHERED) return 0;
-  return subtree_may_allocate(c, ms->pdefault[a]);
-}
-
-/* Does an argument's text build a fresh object (a `_new(` call)? The bytes box
-   (sp_box_str_new) is the String's face, not a construction. */
-static int arm_text_constructs(const char *t) {
-  for (const char *q = strstr(t, "_new("); q; q = strstr(q + 1, "_new(")) {
-    if (q - t >= 10 && !strncmp(q - 10, "sp_box_str", 10)) continue;
-    return 1;
-  }
-  return 0;
-}
-
 /* Both kinds of binding below hold an argument already converted for
    the callee. Keep its slot layout, including the nil bit of a numeric
    parameter. A parameter with no settled slot stays boxed. */
-static TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre) {
+TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre) {
   if (param && param->type != TY_UNKNOWN) {
     emit_slot_ctype(c, param, pre);
     return param->type;
@@ -12210,46 +12230,26 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
   int pd_arm = default_refs_earlier_param(c, ms);
   int last_read = pd_arm ? -1 : poly_arm_last_read(c, ms, L, A);
   int pd_uid = pd_arm ? ++g_tmp : 0, ren_base = g_nren;
-  /* Two arguments that each build a fresh object in a statement expression
-     (a rest's slice, a **kwrest's hash) root it only to the end of that
-     expression, and C runs a call's arguments in no set order: the second
-     one's allocation collected the first. Each such argument binds to a
-     rooted local ahead of the call instead, as a default reading an earlier
-     parameter already has them do. A boxed value's conversion to the
-     parameter's kind (sp_poly_as_str_poly_hash) may build a new object that
-     nothing roots, and counts as one of them. So does an argument that is
-     the new object itself, such as a default the arm fills in (`out = []`):
-     beside another argument that allocates it is bound the same way
-     (run[a]), where `m(e, a = [], b = [])` handed the callee an Array the
-     second default's allocation had already freed. */
-  Buf *pav = NULL; int nfresh = 0, nrun = 0;
-  char *run = NULL;
+  /* Render each argument once. Dependent defaults need the bindings
+     of earlier parameters while rendering. Other arms can count the
+     allocating arguments before deciding which results to hold. */
+  typedef struct { Buf text; ArmArgEffect effect; } ArmArg;
+  ArmArg *args = NULL;
+  int allocating = 0;
   if (!pd_arm && ms->nparams > 1) {
-    pav = sp_xcalloc((size_t)ms->nparams, sizeof *pav);
-    run = sp_xcalloc((size_t)ms->nparams, 1);
-    for (int a = 0; pav && a < ms->nparams; a++) {
-      emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &pav[a]);
-      if (pav[a].p && (strstr(pav[a].p, "SP_GC_ROOT(") || strstr(pav[a].p, "sp_poly_as_"))) nfresh++;
-      else if (pav[a].p && (arm_text_constructs(pav[a].p) || strstr(pav[a].p, "sp_String_new_shared(") || poly_arm_default_allocates(c, ms, a, L, A))) {
-        nrun++;
-        if (run) run[a] = 1;
-      }
+    args = sp_xcalloc((size_t)ms->nparams, sizeof *args);
+    for (int a = 0; a < ms->nparams; a++) {
+      args[a].effect = emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &args[a].text);
+      if (args[a].effect != AA_HELD) allocating++;
     }
   }
   for (int a = 0; a < ms->nparams; a++) {
     buf_puts(cb, a ? ", " : lead);
-    Buf pa; memset(&pa, 0, sizeof pa);
-    if (pav) pa = pav[a];
-    else emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &pa);
-    /* A rest's slice is bound so as well when it is the only one: the
-       callee need not root it before it allocates (a method capturing its
-       rest allocates the cell first), as emit_rest_held holds it. A Hash a
-       converter rebuilt (sp_StrIntHash_from_poly_hash) is always bound:
-       nothing roots it once the converter returns. */
-    if (!pd_arm && pa.p && (strstr(pa.p, "_from_poly_hash(") ||
-                            ((strstr(pa.p, "SP_GC_ROOT(") || strstr(pa.p, "sp_poly_as_")) &&
-                             (nfresh > 1 || nrun || a == ms->rest_idx)) ||
-                            (run && run[a] && nfresh + nrun > 1))) {
+    Buf pa = {0};
+    ArmArgEffect effect;
+    if (args) { pa = args[a].text; effect = args[a].effect; }
+    else effect = emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &pa);
+    if (!pd_arm && (effect == AA_ROOT || (effect == AA_ALLOC && allocating > 1))) {
       const char *pnm = ms->pnames ? ms->pnames[a] : NULL;
       LocalVar *pv = pnm ? scope_local(ms, pnm) : NULL;
       int tf = ++g_tmp;
@@ -12278,8 +12278,7 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
     else buf_puts(cb, pa.p ? pa.p : "");
     free(pa.p);
   }
-  free(pav);
-  free(run);
+  free(args);
   g_nren = ren_base;
   g_pre = sv_pre;
 }

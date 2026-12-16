@@ -664,6 +664,39 @@ int desugar_kw_init_hash_new(Compiler *c) {
       changed = 1;
       continue;
     }
+    /* a value that may be a Hash or another (a boxed one): a Hash is the keywords, any other value the
+       ArgumentError of a positional, as CRuby's Struct#initialize tells them at run time --
+       `K.new(**(__kwh = v; ::Hash === __kwh ? __kwh : raise(ArgumentError, "...")))` */
+    if (ak != NK_HashNode && ak != NK_KeywordHashNode && ak != NK_SplatNode && ak != NK_BlockArgumentNode &&
+        infer_type(c, av[0]) == TY_POLY) {
+      int argsn = nt_ref(nt, id, "arguments"), v = av[0], base = nt->count;
+      char tn[64]; snprintf(tn, sizeof tn, "__kwh_%s", comp_node_tag(c, id));
+      int wr = ast_lvar_write(nt, tn, v);
+      int hc = ast_const_read(nt, "Hash");
+      int ra = ast_lvar_read(nt, tn);
+      int pred = ast_call_args(nt, hc, "===", &ra, 1);
+      int ea[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, "wrong number of arguments (given 1, expected 0)") };
+      int rz = ast_call_args(nt, -1, "raise", ea, 2);
+      int keep = ast_lvar_read(nt, tn);
+      int ifn = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+      if (ifn < 0 || els < 0 || pred < 0 || rz < 0) continue;
+      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &rz, 1));
+      nt_node_set_ref(nt, ifn, "predicate", pred);
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &keep, 1));
+      nt_node_set_ref(nt, ifn, "subsequent", els);
+      int seq[2] = { wr, ifn };
+      int par = ast_paren(nt, ast_stmts(nt, seq, 2));
+      int as = nt_new_node(nt, "AssocSplatNode"), kh = nt_new_node(nt, "KeywordHashNode");
+      if (as < 0 || kh < 0 || par < 0) continue;
+      nt_replace_child(nt, argsn, v, kh);
+      nt_node_set_ref(nt, as, "value", par);
+      nt_node_set_arr(nt, kh, "elements", &as, 1);
+      comp_stamp_scope_from(c, base, id);
+      Scope *sc = comp_scope_of(c, id);
+      if (sc) scope_local_intern(sc, tn);
+      changed = 1;
+      continue;
+    }
     if (ak != NK_HashNode) continue;
     int h = av[0], en = 0;
     const int *el = nt_arr(nt, h, "elements", &en);

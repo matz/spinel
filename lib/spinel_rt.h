@@ -14660,6 +14660,8 @@ sp_Enumerator *sp_enum_chain_new(sp_RbVal arr);
    sources in order; the chain holds every source's items, each read as
    #to_a reads it, and reports as Enumerator::Chain. */
 sp_Enumerator *sp_enum_chain_of(sp_RbVal sources);
+sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);
+extern int sp_chain_own_size;
 /* What a block of map and its kin binds from one step of an Enumerator,
    given as the item its materialized form holds: `pair` is the Enumerator's
    yields_pair, which says which items pack the values of a step that

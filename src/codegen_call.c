@@ -7552,7 +7552,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   }
   /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
   if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    if (nt_int(nt, id, "chain_live", 0)) buf_puts(b, "sp_enum_chain_live(");
+    else buf_puts(b, "sp_enum_chain_of(");
+    emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
   /* __aseq_step(recv, limit, step): a blockless step's Enumerator::ArithmeticSequence

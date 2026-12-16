@@ -5494,18 +5494,26 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
   return r;
 }
 /* See call_plan.h. */
-int cplan_capture_builtin_public(Compiler *c, int site, const char *cls, const char *sym) {
-  /* A visibility word in a reopening can publish an inherited method
-     without defining a new body on the receiver's class. */
-  int k = comp_builtin_class_named(c, cls);
-  if (k >= 0 && elab_history_vis_word(c, k, 0, sym)) {
-    int framed = elab_plan_enter(c, site);
-    int vis = elab_method_vis_at(c, k, sym, 0, elab_point_of(c, site));
-    if (framed) elab_plan_leave(c);
-    if (vis >= 0) return vis == SP_VIS_PUBLIC;
+int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym) {
+  /* Walk in Ruby lookup order. A word can change the visibility of an
+     inherited body, but a word behind the selected owner cannot. */
+  const char *own = builtin_method_owner(cls, sym);
+  int framed = elab_plan_enter(c, site);
+  int mi = bam_reopen_walk(c, site, cls, sym, own);
+  int owner = mi >= 0 ? c->scopes[mi].class_id : -1;
+  int vis = -1;
+  for (int i = 0; ; i++) {
+    const char *a = builtin_ancestor_at(cls, i);
+    if (!a) break;
+    int k = comp_builtin_class_named(c, a);
+    if (k >= 0 && (k == owner || elab_history_vis_word(c, k, 0, sym))) {
+      vis = elab_method_vis_at(c, k, sym, 0, elab_point_of(c, site));
+      if (vis >= 0 || k == owner) break;
+    }
+    if (own && sp_streq(a, own)) break;
   }
-  int mi = cplan_builtin_reopen_def(c, site, cls, sym, NULL);
-  return mi >= 0 && cplan_reopen_def_public(c, site, mi, sym);
+  if (framed) elab_plan_leave(c);
+  return vis;
 }
 /* See call_plan.h. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym) {
@@ -8997,48 +9005,50 @@ static int exc_subclass_inherits_gated_acc(Compiler *c, int cid, const char *qm)
   return 0;
 }
 static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m);
-int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
-  if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, cid, qm)) return 0;
-  if (is_initialize_copy_name(qm)) return 1;
+/* Preserve private versus protected through lookup. Only respond_to?
+   collapses both to a single include_all answer. -1 means absent. */
+static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
+  if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, cid, qm)) return -1;
+  if (is_initialize_copy_name(qm)) return SP_VIS_PRIVATE;
   /* BasicObject#initialize is private too, unless the class made it public:
      a `public :initialize` counts whether or not the chain defines it */
   if (is_initialize_name(qm)) {
     int at = -1, vis = cplan_method_vis(c, -1, cid, qm, 0, &at);
-    if (at >= 0) return vis == SP_VIS_PUBLIC ? 2 : 1;
-    return call_target(c, -1, cid, qm, CT_METHODS, NULL) >= 0 && vis == SP_VIS_PUBLIC ? 2 : 1;
+    if (at >= 0) return vis;
+    return call_target(c, -1, cid, qm, CT_METHODS, NULL) >= 0 ? vis : SP_VIS_PRIVATE;
   }
-  for (int u = 0; respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return 2;
+  for (int u = 0; respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return SP_VIS_PUBLIC;
   CplanPresence pr;
   /* (where the record proves none of the program's live at the call, the builtin tiers below answer) */
   PresenceKind pk = presence_at(c, id, cid, CT_REACH, qm, &pr);
-  if (pr.undef) return 0;
+  if (pr.undef) return -1;
   /* a singleton alias names a class method, not one of the instance's */
-  if (pr.sg_only) return 0;
+  if (pr.sg_only) return -1;
   /* an alias that captured an Object / Kernel method answers as that one */
   { int bi = 0; const char *bn = comp_resolve_alias_ex(c, cid, qm, NULL, &bi);
-    if (bi == 3 && !sp_streq(bn, qm)) return 2; }
+    if (bi == 3 && !sp_streq(bn, qm)) return SP_VIS_PUBLIC; }
   int found = pk != PR_ABSENT && pr.table;
   /* (Object's own entry, reached through the chain, is a guard class's method: no program object's) */
   if (found && root_guard_hides(c, cid, qm)) found = 0;
   /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449) */
-  if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) return 2;
+  if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) return SP_VIS_PUBLIC;
   /* Both a native class and its subclasses answer the public bindings.
      A source visibility declaration applies just as it does to a def. */
   int nk = comp_native_binding_class(c, cid, qm);
   if (!found && nk >= 0 && comp_native_method_find(c, nk, qm, 0, 0) >= 0)
-    return pr.vis == SP_VIS_PUBLIC ? 2 : 1;
+    return pr.vis;
   /* the names the class answers without a method-table entry: an
      Enumerable includer's, a Comparable's, a Struct's or a Data's
      core names (#2663) */
-  if (!found && pr.implied) return 2;
+  if (!found && pr.implied) return SP_VIS_PUBLIC;
   /* ...and an includer's Enumerable or Comparable names whether or not it
      has the `each` or `<=>` they would call: the module's methods are in
      the class's ancestry all the same (a call of one raises for the
      missing each or <=>) */
-  if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) return 2;
+  if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) return SP_VIS_PUBLIC;
   /* a class-gated accessor of the builtin exception the class descends from (K-055) */
   /* (a `private :key` the class declares on it is the class's own visibility word) */
-  if (!found && exc_subclass_inherits_gated_acc(c, cid, qm)) return pr.vis == SP_VIS_PUBLIC ? 2 : 1;
+  if (!found && exc_subclass_inherits_gated_acc(c, cid, qm)) return pr.vis;
   /* a method of a program's Object, Kernel or BasicObject reopening that
      the chain does not reach (the class table keeps them apart): the
      root's, by its visibility there */
@@ -9046,30 +9056,35 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
     int rv = root_reopen_method_vis(c, id, cid, qm, NULL);
     /* ...or by the top level's def, Object's method from where the call runs (the chain of a class with no
        explicit superclass ends before it); not for a blank slate, which has no Object */
-    if (rv < 0 && id >= 0 && !class_is_blank_slate(c, cid)) {
-      rv = cplan_top_def_vis(c, id, qm);
-      /* (a visibility word the class's chain holds for the name, `private :tk`, is the class's answer) */
-      int at = -1, dv = cplan_method_vis(c, -1, cid, qm, 0, &at);
-      if (rv >= 0 && at >= 0 && at != comp_core_class(c, CORE_OBJECT)) rv = dv;
+    if (rv < 0 && id >= 0 && !class_is_blank_slate(c, cid)) rv = cplan_top_def_vis(c, id, qm);
+    if (rv >= 0) {
+      /* An implicit parent ends before Object in the class table. A
+         visibility declaration on the receiver's chain still wins. */
+      int at = -1, dv = cplan_method_vis(c, id, cid, qm, 0, &at);
+      return at >= 0 && at != comp_core_class(c, CORE_OBJECT) ? dv : rv;
     }
-    if (rv >= 0) return rv == SP_VIS_PUBLIC ? 2 : 1;
     /* an instance method of the builtin at the root of the chain other than Object, whose names the tiers above
        answer (Exception's message, Struct's each): CRuby's rows alone, not the program's words, private where
        the row or the class's visibility word makes it so */
     const char *root = refl_builtin_root(c, cid);
     if (root && *root && builtin_core_class_slot(root) != CORE_OBJECT) {
       int bv = core_vis_of_bit(core_method_vis(root, qm, 1, NULL));
-      if (bv >= 0) return bv == SP_VIS_PUBLIC && pr.vis == SP_VIS_PUBLIC ? 2 : 1;
+      if (bv >= 0) return bv == SP_VIS_PUBLIC ? pr.vis : bv;
     }
   }
   /* BasicObject#method_missing (on every object, blank slates too) and Object's
      private methods (exit, puts, raise) answer to include_all; one a root
      reopening redefines is left as the chain reads it */
   if (!found) return (is_method_missing_method(qm) || (object_private_method_name(qm) && !class_is_blank_slate(c, cid))) &&
-                     !root_reopen_defines(c, id, qm) ? 1 : 0;
+                     !root_reopen_defines(c, id, qm) ? SP_VIS_PRIVATE : -1;
   /* (a class body's word after the def: the visibility the record has where the reader runs) */
   int wv = cplan_body_word_vis(c, id, cid, qm);
-  return (wv >= 0 ? wv : pr.vis) == SP_VIS_PUBLIC ? 2 : 1;
+  return wv >= 0 ? wv : pr.vis;
+}
+
+int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
+  int vis = obj_response_vis(c, cid, qm, id);
+  return vis < 0 ? 0 : vis == SP_VIS_PUBLIC ? 2 : 1;
 }
 
 /* Whether a slot typed as class cid may hold an instance of class k: cid's
@@ -13672,9 +13687,10 @@ static void capture_root_visibility(Compiler *c, int id, const char *sym, CplanC
   g->closed_root = vis;
   int cap = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (cplan_obj_responds(c, k, sym, id) != 2) continue;
-    SP_VEC_ENSURE(g->public_cls, cap, g->npublic + 1, 4);
-    g->public_cls[g->npublic++] = k;
+    int v = obj_response_vis(c, k, sym, id);
+    if (v < 0 || v == vis) continue;
+    SP_VEC_ENSURE(g->overrides, cap, g->noverrides + 1, 4);
+    g->overrides[g->noverrides++] = (CplanCaptureVis){k, v};
   }
 }
 /* The wrapper's binder facts say when it is safe to prove absence.

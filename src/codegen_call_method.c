@@ -3520,23 +3520,25 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
 
   const char *kind = g.closed_root == SP_VIS_PROTECTED ? "protected" : "private";
   if (g.closed_root) {
-    /* The inherited method is closed. Keep a nearer public implementation
-       on the receiver, including a program reopening of a builtin class. */
-    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
-    emit_str_literal(b, sym);
-    buf_puts(b, ")");
-    for (int i = 0; i < g.npublic; i++)
-      buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, g.public_cls[i]);
-    free(g.public_cls);
+    /* Select the visibility once, for both admission and the diagnostic. */
+    int v = ++g_tmp;
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) { int _t%d = ", tv, v);
+    for (int i = 0; i < g.noverrides; i++)
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? %d : ", tv, tv, g.overrides[i].cls, g.overrides[i].vis);
+    free(g.overrides);
     for (int i = 0; BAM_RECV_CLS[i]; i++) {
-      if (!cplan_capture_builtin_public(c, id, BAM_RECV_CLS[i], sym)) continue;
-      buf_puts(b, " || ("); buf_printf(b, BAM_RECV_TST[i], tv, tv); buf_puts(b, ")");
+      int vis = cplan_capture_builtin_vis(c, id, BAM_RECV_CLS[i], sym);
+      if (vis < 0) continue;
+      buf_puts(b, "("); buf_printf(b, BAM_RECV_TST[i], tv, tv); buf_printf(b, ") ? %d : ", vis);
     }
-    buf_printf(b, ")) { sp_exc_stage_recv(sp_box_class(sp_poly_class_val(_t%d))); sp_exc_stage_name(", tv);
+    buf_printf(b, "sp_poly_responds_builtin(_t%d, ", tv);
     emit_str_literal(b, sym);
-    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '%%s' is %s\", ", kind);
+    buf_printf(b, ") ? %d : %d; if (_t%d != %d) { sp_exc_stage_recv(sp_box_class(sp_poly_class_val(_t%d))); sp_exc_stage_name(",
+               SP_VIS_PUBLIC, g.closed_root, v, SP_VIS_PUBLIC, tv);
     emit_str_literal(b, sym);
-    buf_printf(b, ", sp_poly_class_name(_t%d))); } ", tv);
+    buf_puts(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '%s' is %s\", ");
+    emit_str_literal(b, sym);
+    buf_printf(b, ", sp_poly_class_name(_t%d), _t%d == %d ? \"protected\" : \"private\")); } } ", tv, v, SP_VIS_PROTECTED);
   }
   /* a public_method of a class value whose class method of the name is
      there but not public (private_class_method) is CRuby's NameError for

@@ -53358,6 +53358,23 @@ static int bce_reopening(NodeTable *nt, int at, int recv, int is_mod, int body) 
   nt_node_set_ref(nt, rn, "body", body);
   return rn;
 }
+/* ...or, in a reopening that stands where the call does, an `if` or `unless` whose branches hold such definitions
+   alone, which the class body runs as the block does (`if ARGV.empty? then def bar = :b end`) */
+static int bce_definition_in_place(const NodeTable *nt, int st) {
+  if (bce_definition(nt, st)) return 1;
+  NodeKind k = nt_kind(nt, st);
+  if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) return 0;
+  int parts[2] = { nt_ref(nt, st, "statements"),
+                   k == NK_IfNode ? nt_ref(nt, st, "subsequent") : k == NK_UnlessNode ? nt_ref(nt, st, "else_clause") : -1 };
+  for (int p = 0; p < 2; p++) {
+    int b = parts[p];
+    if (b < 0) continue;
+    if (nt_kind(nt, b) != NK_StatementsNode) { if (!bce_definition_in_place(nt, b)) return 0; continue; }
+    int n = 0; const int *bs = nt_arr(nt, b, "body", &n);
+    for (int i = 0; i < n; i++) if (!bce_definition_in_place(nt, bs[i])) return 0;
+  }
+  return 1;
+}
 /* top-level statement st as a reopening, else st */
 static int bce_rewrite_stmt(NodeTable *nt, int st) {
   if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st)) return st;
@@ -53370,7 +53387,7 @@ static int bce_rewrite_stmt(NodeTable *nt, int st) {
     int body = nt_ref(nt, blk, "body"), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     if (!bn) return st;
-    for (int i = 0; i < bn; i++) if (!bce_definition(nt, bb[i])) return st;
+    for (int i = 0; i < bn; i++) if (!bce_definition_in_place(nt, bb[i])) return st;
     int rn = bce_reopening(nt, st, recv, is_mod, body);
     return rn >= 0 ? rn : st;
   }
@@ -53457,9 +53474,69 @@ static int bce_in_method_body(Compiler *c, int st) {
   }
   return 0;
 }
+/* Is s a statement that only wraps defs, running them at once as they stand: `begin def a = 1 end` with no rescue,
+   else or ensure, or `(def a = 1)`, nested too? */
+static int bce_wrapped_defs(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  int body;
+  if (k == NK_BeginNode) {
+    if (nt_ref(nt, s, "rescue_clause") >= 0 || nt_ref(nt, s, "else_clause") >= 0 || nt_ref(nt, s, "ensure_clause") >= 0)
+      return 0;
+    body = nt_ref(nt, s, "statements");
+  }
+  else if (k == NK_ParenthesesNode) body = nt_ref(nt, s, "body");
+  else return 0;
+  if (body < 0) return 0;
+  if (nt_kind(nt, body) != NK_StatementsNode) return nt_kind(nt, body) == NK_DefNode || bce_wrapped_defs(nt, body);
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, st[i]) != NK_DefNode && !bce_wrapped_defs(nt, st[i])) return 0;
+  return n > 0;
+}
+/* ...its defs, in order, pushed on *out */
+static void bce_push_wrapped_defs(const NodeTable *nt, int s, int **out, int *n, int *cap) {
+  if (nt_kind(nt, s) == NK_DefNode) {
+    if (*n >= *cap) { *cap = *cap ? *cap * 2 : 8; *out = sp_xrealloc(*out, sizeof(int) * (size_t)*cap); }
+    (*out)[(*n)++] = s;
+    return;
+  }
+  int body = nt_kind(nt, s) == NK_BeginNode ? nt_ref(nt, s, "statements") : nt_ref(nt, s, "body");
+  if (nt_kind(nt, body) != NK_StatementsNode) { bce_push_wrapped_defs(nt, body, out, n, cap); return; }
+  int m = 0; const int *st = nt_arr(nt, body, "body", &m);
+  for (int i = 0; i < m; i++) bce_push_wrapped_defs(nt, st[i], out, n, cap);
+}
+/* A class_eval block's statement that wraps defs alone (`begin def bar = :b end`, `(def bar = :b)`) is those defs,
+   statements of the block, which the reopening of its class reads as it reads a def written there: the wrapper runs
+   them where it stands, and its value is the last one's, as the def's is */
+static int bce_unwrap_defs(Compiler *c, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int blk = class_eval_block(nt, calls[q]);
+    int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1, bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    int any = 0;
+    for (int i = 0; i < bn && !any; i++) any = bce_wrapped_defs(nt, bb[i]);
+    if (!any) continue;
+    int *nb = NULL, nn = 0, cap = 0;
+    for (int i = 0; i < bn; i++) {
+      if (bce_wrapped_defs(nt, bb[i])) bce_push_wrapped_defs(nt, bb[i], &nb, &nn, &cap);
+      else {
+        if (nn >= cap) { cap = cap ? cap * 2 : 8; nb = sp_xrealloc(nb, sizeof(int) * (size_t)cap); }
+        nb[nn++] = bb[i];
+      }
+    }
+    nt_node_set_arr(nt, body, "body", nb, nn);
+    free(nb);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
+  changed |= bce_unwrap_defs(c, n0);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_ProgramNode) continue;
     int stmts = nt_ref(nt, id, "statements"), bn = 0;

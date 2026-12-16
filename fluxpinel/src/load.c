@@ -1135,21 +1135,6 @@ static const char *fx_gem_lib_find(const char *name) {
 #endif
 }
 
-/* Whether require "name" finds a library to load, as fx_require_lib looks
-   for one, without loading it: a file of $LOAD_PATH, a lib of Fluxpinel, a
-   package of spinel, a feature of the runtime or a gem of RubyGems. */
-static int fx_lib_exists(const char *name) {
-  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
-                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", "set", NULL };
-  if (fx_load_path_find(name)) return 1;
-  if (fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name))) return 1;
-  size_t nl = strlen(name), first = strcspn(name, "/");
-  if (first > nl) first = nl;
-  if (fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)first, name, name))) return 1;
-  return fx_lib_in(name, builtin) || fx_gem_lib_find(name) != NULL;
-}
-
 /* The classes of mod_name::names[i] that the runtime has (lib/sp_exc.c), set
    as constants of the module of the package, which a program reads
    (`rescue JSON::ParserError`). The module of the program is left alone. */
@@ -1177,7 +1162,67 @@ static void fx_pkg_exc_consts(const char *mod_name, const char *const *names) {
    - Any other name is a LoadError. (spinel refuses it at compile time.)
    A require of set answers false, as Set is loaded before the program in
    CRuby. */
+/* The gems of CRuby 4.0: its default gems and its bundled gems, by gem name (io-console, not io/console;
+   there is no gem of set, which is core). Kernel#gem answers by these names, as RubyGems does, and a gem is
+   activated once: the first gem or require of one that gem names is true, a later gem of it false. CRuby has
+   activated error_highlight, did_you_mean and syntax_suggest before the program. */
+static const char *const fx_gem_names[] = {
+  "abbrev", "base64", "benchmark", "bigdecimal", "bundler", "csv", "date", "debug", "delegate", "did_you_mean",
+  "digest", "drb", "english", "erb", "error_highlight", "etc", "fcntl", "fiddle", "fileutils", "find", "forwardable",
+  "getoptlong", "io-console", "io-nonblock", "io-wait", "ipaddr", "irb", "json", "logger", "matrix", "minitest",
+  "mutex_m", "net-ftp", "net-http", "net-imap", "net-pop", "net-protocol", "net-smtp", "nkf", "observer",
+  "open-uri", "open3", "openssl", "optparse", "ostruct", "power_assert", "pp", "prettyprint", "prime", "prism",
+  "pstore", "psych", "racc", "rake", "rbs", "rdoc", "readline", "reline", "repl_type_completor", "resolv",
+  "resolv-replace", "rexml", "rinda", "rss", "ruby2_keywords", "rubygems-update", "securerandom", "shellwords",
+  "singleton", "stringio", "strscan", "syntax_suggest", "syslog", "tempfile", "test-unit", "time", "timeout",
+  "tmpdir", "tsort", "typeprof", "un", "uri", "weakref", "yaml", "zlib", NULL };
+static char **fx_gem_active;
+static int fx_gem_active_n, fx_gem_active_init;
+static int fx_gem_known(const char *name) {
+  for (int i = 0; fx_gem_names[i]; i++)
+    if (!strcmp(fx_gem_names[i], name)) return 1;
+  return 0;
+}
+/* Activates the gem of the name: 1 when it was not active, 0 when it was */
+static int fx_gem_activate(const char *name) {
+  if (!fx_gem_active_init) {
+    static const char *const boot[] = { "error_highlight", "did_you_mean", "syntax_suggest" };
+    fx_gem_active_init = 1;
+    for (int i = 0; i < 3; i++) {
+      fx_gem_active = realloc(fx_gem_active, sizeof(char *) * (size_t)(fx_gem_active_n + 1));
+      fx_gem_active[fx_gem_active_n++] = strdup(boot[i]);
+    }
+  }
+  for (int i = 0; i < fx_gem_active_n; i++)
+    if (!strcmp(fx_gem_active[i], name)) return 0;
+  fx_gem_active = realloc(fx_gem_active, sizeof(char *) * (size_t)(fx_gem_active_n + 1));
+  fx_gem_active[fx_gem_active_n++] = strdup(name);
+  return 1;
+}
+/* A require of a feature of a default gem activates that gem: the feature with its slashes as hyphens
+   (io/console is io-console), or its first segment (json/add/core is json) */
+static void fx_gem_of_feature(const char *feature) {
+  size_t n = strlen(feature);
+  if (n > 3 && !strcmp(feature + n - 3, ".rb")) n -= 3;
+  char *buf = strndup(feature, n);
+  for (char *q = buf; *q; q++) if (*q == '/') *q = '-';
+  if (fx_gem_known(buf)) fx_gem_activate(buf);
+  else {
+    size_t first = strcspn(feature, "/");
+    if (first > n) first = n;
+    buf[first] = 0;
+    if (fx_gem_known(buf)) fx_gem_activate(buf);
+  }
+  free(buf);
+}
+static sp_RbVal fx_require_lib_run(const char *name);
 static sp_RbVal fx_require_lib(const char *name) {
+  sp_RbVal r = fx_require_lib_run(name);
+  fx_gem_of_feature(name);
+  return r;
+}
+
+static sp_RbVal fx_require_lib_run(const char *name) {
   static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };

@@ -17273,6 +17273,27 @@ static int lr_settled(Compiler *c, int node, LoadPoint p) {
   return s && s->region >= 0 && !s->may && !s->partial && elab_cmp(elab_point_of(c, node), p) == PROG_BEFORE;
 }
 
+/* lr_settled, where a statement's partial run comes only from the
+   iterators' blocks around the class or module bodies that hold it: each
+   body runs its statements whole (fmay, fpartial), and each block runs
+   for sure, and reaches the body's statement for sure, by its row's count
+   (blk without skip or unsure) */
+static int lr_settled_whole(Compiler *c, int node, LoadPoint p) {
+  const LoadRecord *r = c->lrec;
+  const LrStmt *s = node >= 0 ? lr_stmt_of(r, node) : NULL;
+  if (!s || s->region < 0 || s->may || elab_cmp(elab_point_of(c, node), p) != PROG_BEFORE) return 0;
+  for (int d = 0; s->partial; d++) {
+    if (d > 32 || s->fmay || s->fpartial || s->frame < 0) return 0;
+    s = &r->st[s->frame];
+    if (s->may || (s->partial && !(s->blk && !s->skip && !s->unsure))) return 0;
+    if (!s->fpartial) break;
+    /* (a block's partial: the frame around the block's call counts on) */
+    if (!s->blk) return 0;
+    if (s->frame < 0) break;
+  }
+  return 1;
+}
+
 /* Is class k Object, Kernel or BasicObject, whose program methods and
    mixins no Class emitter lists among a class's inherited ones? */
 static int lr_core_owner(Compiler *c, int k) {
@@ -17562,7 +17583,7 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
       /* (an extend or a singleton prepend gives the class object's methods, not the constants its ancestry holds:
          `Model.extend Finder` is a mixin of Model that stays out of the lookup of Finder's const_get) */
       if (elab_mix_on_singleton(kc->mix[j].kind)) continue;
-      if (!lr_settled(c, kc->mix[j].node, from)) return 0;
+      if (!lr_settled(c, kc->mix[j].node, from) && !lr_settled_whole(c, kc->mix[j].node, from)) return 0;
       int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
       if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
       for (int k = 0; k < n && !have; k++) have = seen[k] == m;

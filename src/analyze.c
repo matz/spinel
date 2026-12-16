@@ -9120,6 +9120,26 @@ static int bam_class_new(Compiler *c, int id, int recv, const char *sym) {
   return 1;
 }
 
+/* Pin the body call (and its block lane's, bcall) of a boxed receiver's Method wrapper, made at site for sym, to the
+   def each class of the program meets at the capture where that def is a version of the name (a later def or a
+   prepend gives the class another): the Method keeps the body it was taken from, as one of a single class's does */
+static void bam_pin_class_arms(Compiler *c, int site, const char *sym, int call, int bcall) {
+  int na = 0;
+  CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
+  for (int i = 0; i < na; i++) {
+    int mi = arms[i].mi, ci = mi >= 0 ? c->scopes[mi].class_id : -1;
+    if (arms[i].kind != CP_CARM_METHOD || ci < 0 || comp_class_is_module(c, &c->classes[ci]) ||
+        c->scopes[mi].is_cmethod || call_target(c, -1, arms[i].cls, sym, 0, NULL) == mi) continue;
+    int dup = 0;
+    for (int j = 0; j < i && !dup; j++) dup = arms[j].kind == CP_CARM_METHOD && arms[j].mi == mi;
+    if (dup) continue;
+    cplan_ver_pin(c, call, mi);
+    nt_node_set_int((NodeTable *)c->nt, call, "bam_cls_pins", 1);   /* (its pins are per class: ct_pin_for_cls) */
+    if (bcall >= 0) { cplan_ver_pin(c, bcall, mi); nt_node_set_int((NodeTable *)c->nt, bcall, "bam_cls_pins", 1); }
+  }
+  free(arms);
+}
+
 /* The receiver of a bound Method wrapper's body: `__bam_r`, or a boxed one's `__bam_r[0]` */
 static int bam_recv_read(NodeTable *nt, int poly_self) {
   int r = ast_lvar_read(nt, "__bam_r");
@@ -10127,6 +10147,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
       nt_mark_builtin_call(nt, call);
       if (bcall >= 0) nt_mark_builtin_call(nt, bcall);
     }
+    /* ...and so does a boxed receiver of a class of the program: each class's arm runs the def its capture meets
+       (cplan_capture_class_arms), not the version a later def or prepend gives the name */
+    if (poly_self && brt == -1 && !accessor) bam_pin_class_arms(c, id, sym, call, bcall);
     comp_grow_node_arrays(c);
     walk_scope(c, body, ws_idx, -1);
     /* the builtin takes the rest by its run-time length, as any

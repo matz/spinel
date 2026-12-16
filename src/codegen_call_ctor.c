@@ -5609,146 +5609,203 @@ static int dproc_self_is_ident(const char *e) {
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
   return 1;
 }
-/* A local statically holding one class constant dispatches like the
-   constant itself (`k = Klass; k.new(...)`), boxed to match the poly type
-   of a class-variable construction (#2653). */
-static int emit_static_local_new_call(Compiler *c, int id, int ci, int recv, int argc, const int *argv, Buf *b) {
-  const NodeTable *nt = c->nt;
-  CtorPlan cp = cplan_ctor(c, id, ci, 0);
-  if (cp.kind == CK_NONE) return 0;
-  char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
-  if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
-  if (cp.is_struct) return 0;
-  if (!cp.is_module && !cp.is_exc)
-    emit_new_arity_check(c, id, ci, argc, argv, g_pre);
+/* Keep construction and boxing separate. Both a constant receiver and
+   a local holding that class use the same allocation/default decision. */
+static void emit_object_constructor(Compiler *c, int id, int ci, CtorPlan cp, const char *rcls,
+                                    int argc, const int *argv, Buf *b) {
   if (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)) {
-    buf_printf(b, cp.is_value ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
-    emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-    if (cp.is_value) buf_puts(b, ")");
-    else { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
+    emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(c->nt, id, "arguments"), id, rcls, b);
+    return;
+  }
+  buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
+  emit_ctor_new_args(c, id, ci, cp.initm, rcls, b);
+  buf_puts(b, ")");
+}
+
+/* The class-valued local has a boxed result (#2653). */
+static void emit_local_constructor(Compiler *c, int id, int ci, CtorPlan cp, const char *rcls,
+                                   int argc, const int *argv, Buf *b) {
+  if (!cp.is_module && !cp.is_exc) emit_new_arity_check(c, id, ci, argc, argv, g_pre);
+  if (cp.is_value) buf_printf(b, "sp_box_vobj_%s(", c->classes[ci].c_name);
+  else buf_puts(b, "sp_box_obj(");
+  emit_object_constructor(c, id, ci, cp, rcls, argc, argv, b);
+  if (!cp.is_value) { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); }
+  buf_puts(b, ")");
+}
+
+static int emit_native_sub_constructor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
+  /* a subclass of a native class with no initialize of the program's
+     (#9269): allocated, then set up by the in-place twin of the native
+     constructor the arguments select */
+  int t = ++g_tmp;
+  char tn[32]; snprintf(tn, sizeof tn, "_t%d", t);
+  Buf ib = {0};
+  const char *sv = g_native_into;
+  g_native_into = tn;
+  int ok = emit_native_ctor(c, id, c->classes[ci].nsub_root - 1, argc, argv, &ib);
+  g_native_into = sv;
+  if (ok) {
+    const char *cn = c->classes[ci].c_name;
+    buf_printf(b, "({ sp_%s *%s = sp_%s_new(); SP_GC_ROOT(%s); %s; %s; })", cn, tn, cn, tn, ib.p, tn);
+  }
+  free(ib.p);
+  return ok;
+}
+
+static void emit_exception_sub_constructor(Compiler *c, int id, int ci, CtorPlan cp, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* a yielding initialize takes this site's block the way any class's does */
+  if (cp.initm >= 0 && c->scopes[cp.initm].yields && nt_ref(nt, id, "block") >= 0 &&
+      (emit_ctor_yield_inline(c, id, ci, NULL, b) || emit_ctor_new_with_proc(c, id, ci, NULL, b))) return;
+  if (cp.initm >= 0 && (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)))
+    emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, NULL, b);
+  else if (cp.initm >= 0) {
+    buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
+    emit_ctor_bound_args(c, id, cp.initm, "", b);
+    buf_puts(b, ")");
+  }
+  else emit_exc_new_no_init(c, id, ci, argc, argv, b);
+}
+
+/* The dispatch plan decides which initializer or singleton method is
+   reached. A record emitter can decline the call. Preserve its answer. */
+static int emit_planned_constructor(Compiler *c, int id, int ci, CtorPlan cp, int recv, int argc,
+                                    const int *argv, Buf *b) {
+  char rcb[256];
+  const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
+  if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
+  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode && !cp.is_struct) {
+    emit_local_constructor(c, id, ci, cp, rcls, argc, argv, b);
     return 1;
   }
-  if (cp.is_value) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
-  else buf_printf(b, "sp_box_obj(sp_%s_new(", c->classes[ci].c_name);
-  emit_ctor_new_args(c, id, ci, cp.initm, rcls, b);
-  if (cp.is_value) buf_puts(b, "))");
-  else { buf_puts(b, "), "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
-  return 1;
-}
-static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
-  if (!(recv >= 0 && (is_hash_constructor(name)))) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  int bcv_kept = nt_int(nt, id, "bcv_kept", 0);
-  /* a local statically holding one class constant dispatches like the
-     constant itself (k = Klass; k.new(...)) */
-  if (!bcv_kept && rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
-      emit_static_local_new_call(c, id, class_var_static_ci(c, recv), recv, argc, argv, b)) {
-    *out = 1; return 1;
+  if (cp.is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
+  switch (cp.kind) {
+  case CK_RECORD: return emit_struct_new_call(c, id, ci, argc, argv, b);
+  case CK_EXC:
+    emit_exception_sub_constructor(c, id, ci, cp, argc, argv, b);
+    return 1;
+  case CK_USER_NEW:
+    /* user-defined def self.new takes precedence over the constructor:
+       the receiving class rides in when the body reads it (#4217) */
+    buf_puts(b, mc_method(c, &c->scopes[cp.user_new]));
+    buf_puts(b, "(");
+    { const char *ld = emit_cmethod_self_cls_arg(c, cp.user_new, ci, rcls, b);
+      emit_ctor_bound_args(c, id, cp.user_new, ld, b); }
+    buf_puts(b, ")");
+    return 1;
+  case CK_NATIVE_SUB:
+    if (emit_native_sub_constructor(c, id, ci, argc, argv, b)) return 1;
+    /* fall through when no native overload matches */
+  case CK_OBJECT:
+    if (emit_ctor_yield_inline(c, id, ci, rcls, b) || emit_ctor_new_with_proc(c, id, ci, rcls, b)) return 1;
+    emit_new_arity_check(c, id, ci, argc, argv, g_pre);
+    emit_object_constructor(c, id, ci, cp, rcls, argc, argv, b);
+    return 1;
+  case CK_MODULE:
+    /* A module has no `new`: `M.new(v)` is CRuby's NoMethodError, once
+       the arguments have run in source order. */
+    emit_args_run(c, argv, argc);
+    buf_puts(b, "(");
+    buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
+               class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
+    emit_raise_placeholder(c, id, b);
+    return 1;
+  default: return 0;
   }
-  if (nt_is_const_ref_kind(rk) ||
-      (!bcv_kept && rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||
-      (rk == NK_CallNode && class_def_is_record_call(nt, recv))) {
-    int ci = rk == NK_LocalVariableReadNode ? class_var_static_ci(c, recv)
-           : rk == NK_CallNode ? anon_struct_ci_for_value(c, recv)
-                                                    : const_node_class_index(c, recv);
-    char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
-    /* a reopened builtin (`class String; def ...`) with no user-defined
-       self.new keeps its builtin constructor: fall past the user-ctor logic
-       to the builtin cn handler below (#3109). The error a dispatcher's
-       no-method arm builds (builtin_new) names ::NoMethodError / ::NameError
-       where a nested definition shadows the name: that path is the builtin's too. */
-    const char *bcn_new = const_recv_builtin_name(c, recv);
-    int allow_reopen = rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || bcn_new != NULL;
-    CtorPlan cp = cplan_ctor(c, id, ci, allow_reopen);
-    if (cp.kind != CK_NONE && cp.kind != CK_REOPEN_BUILTIN) {
-      /* native (C-backed) class: the declared constructor (see emit_native_ctor) */
-      if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
-      if (cp.is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
-      switch (cp.kind) {
-      case CK_RECORD:
-        *out = emit_struct_new_call(c, id, ci, argc, argv, b);
-        return 1;
-      case CK_EXC:
-        /* a yielding initialize takes this site's block the way any class's does */
-        if (cp.initm >= 0 && c->scopes[cp.initm].yields && nt_ref(nt, id, "block") >= 0 &&
-            (emit_ctor_yield_inline(c, id, ci, NULL, b) || emit_ctor_new_with_proc(c, id, ci, NULL, b))) { *out = 1; return 1; }
-        if (cp.initm >= 0 && (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)))
-          emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, NULL, b);
-        else if (cp.initm >= 0) {
-          buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
-          emit_ctor_bound_args(c, id, cp.initm, "", b);
-          buf_puts(b, ")");
-        }
-        else emit_exc_new_no_init(c, id, ci, argc, argv, b);
-        *out = 1;
-        return 1;
-      case CK_USER_NEW:
-        /* user-defined def self.new takes precedence over the constructor:
-           the receiving class rides in when the body reads it (#4217) */
-        buf_puts(b, mc_method(c, &c->scopes[cp.user_new]));
-        buf_puts(b, "(");
-        { const char *ld = emit_cmethod_self_cls_arg(c, cp.user_new, ci, rcls, b);
-          emit_ctor_bound_args(c, id, cp.user_new, ld, b); }
-        buf_puts(b, ")");
-        *out = 1;
-        return 1;
-      case CK_NATIVE_SUB: {
-        /* a subclass of a native class with no initialize of the program's
-           (#9269): allocated, then set up by the in-place twin of the native
-           constructor the arguments select */
-        int t = ++g_tmp;
-        char tn[32]; snprintf(tn, sizeof tn, "_t%d", t);
-        Buf ib = {0};
-        const char *sv = g_native_into;
-        g_native_into = tn;
-        int ok = emit_native_ctor(c, id, c->classes[ci].nsub_root - 1, argc, argv, &ib);
-        g_native_into = sv;
-        if (ok) {
-          const char *cn = c->classes[ci].c_name;
-          buf_printf(b, "({ sp_%s *%s = sp_%s_new(); SP_GC_ROOT(%s); %s; %s; })", cn, tn, cn, tn, ib.p, tn);
-          free(ib.p);
-          *out = 1;
-          return 1;
-        }
-        free(ib.p);
-      }
-      /* fall through to ordinary construction if no native overload matched */
-      case CK_OBJECT:
-        /* yielding initialize: inline its body at the call site (the block
-           feeds the yields; the emitted constructor only allocates) */
-        if (emit_ctor_yield_inline(c, id, ci, rcls, b) || emit_ctor_new_with_proc(c, id, ci, rcls, b)) { *out = 1; return 1; }
-        /* Extra/missing positional args to a fixed-arity initialize raise
-           ArgumentError at the .new site, as in MRI; the check emits the raise
-           into the prelude and the (dead) construction below keeps the type. */
-        emit_new_arity_check(c, id, ci, argc, argv, g_pre);
-        /* a default reading the instance runs on the allocated object, and a
-           version the constructor does not run on it too */
-        if (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)) {
-          emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-          *out = 1;
-          return 1;
-        }
-        buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
-        emit_ctor_new_args(c, id, ci, cp.initm, rcls, b);
-        buf_puts(b, ")");
-        *out = 1;
-        return 1;
-      case CK_MODULE:
-        /* A module has no `new`: `M.new(v)` is CRuby's NoMethodError, once
-           the arguments have run in source order. */
-        emit_args_run(c, argv, argc);
-        buf_puts(b, "(");
-        buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
-                   class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
-        emit_raise_placeholder(c, id, b);
-        *out = 1;
-        return 1;
-      default: break;
-      }
+}
+
+static void emit_random_constructor(Compiler *c, int argc, const int *argv, Buf *b) {
+  if (argc >= 1) {
+    Repr a0r = repr_of(c, argv[0]);
+    TyKind a0t = a0r.as_ty;
+    /* A Bignum seed (Random.new(2**70)) folds to its low 64 bits --
+       the PRNG state only holds 64 bits of seed anyway. */
+    int is_big = a0r.big;
+    /* A Float seed truncates to an integer (CRuby's Float#to_i); a plain
+       (sp_int) cast is UB when out of range (Random.new(1e300)), giving
+       a non-reproducible seed. sp_Random_new_float truncates in range and
+       folds the float's bits otherwise -- always deterministic. */
+    if (a0t == TY_FLOAT) {
+      buf_puts(b, "sp_Random_new_float("); emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
-    /* a builtin exception by its whole path (Errno::ENOENT) or builtin alias */
-    const char *cn = superclass_builtin_exc_name(c, nt, recv);
-    if (!cn) cn = const_recv_builtin_name(c, recv); if (!cn) cn = nt_str(nt, recv, "name");
+    else {
+      buf_puts(b, "sp_Random_new(");
+      if (is_big) { buf_puts(b, "sp_bigint_to_int("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else emit_seed_expr(c, argv[0], b);
+      buf_puts(b, ")");
+    }
+  }
+  else {
+    /* no seed: auto-seed uniquely (time alone repeats within a second) */
+    buf_puts(b, "sp_Random_new_auto()");
+  }
+}
+
+/* A missing constant raises before any argument runs. A known class
+   or module without new raises only after evaluating its arguments. */
+static void emit_missing_constructor(Compiler *c, int id, int recv, const char *cn, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  TyKind nret = repr_as_ty(c, id);
+  const char *ndflt = (is_scalar_ret(nret) && nret != TY_UNKNOWN)
+                      ? default_value_from_compiler(c, nret) : "sp_box_nil()";
+  /* the placeholder of a pointer object is typed: a bare NULL is void *,
+     and a field read on it (`Holder::Pt.new(1).x`) names no member of it */
+  char ndptr[160];
+  if (ty_is_object(nret) && !comp_ty_value_obj(c, nret) && ty_object_class(nret) < c->nclasses) {
+    snprintf(ndptr, sizeof ndptr, "((%s *)NULL)", class_ctype(c, ty_object_class(nret)));
+    ndflt = ndptr;
+  }
+  int module = cn && is_builtin_module_name(cn);
+  if (cn && (module || builtin_class_id(cn) != 0)) {
+    if (argc) emit_args_run(c, argv, argc);
+    buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for %s %s\"), %s)",
+               module ? "module" : "class", cn, ndflt);
+  }
+  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0)) {
+    /* As for a missing rescue operand, name the first unresolved part,
+       even when the leaf is also a top-level class (#10577). */
+    buf_puts(b, "((void)(");
+    emit_const_lookup_failure(c, recv, b);
+    buf_printf(b, "), %s)", ndflt);
+  }
+  else buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)", cn, ndflt);
+}
+
+static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
+  if (recv < 0 || !is_hash_constructor(name)) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  int ci;
+  if (rk == NK_LocalVariableReadNode) {
+    if (nt_int(nt, id, "bcv_kept", 0)) return 0;
+    ci = class_var_static_ci(c, recv);
+    if (ci < 0) return 0;
+  }
+  else if (nt_is_const_ref_kind(rk)) {
+    /* Resolve the parent before looking up a constructor by the leaf.
+       Missing::Target is not the top-level Target, even for builtins. */
+    int par = rk == NK_ConstantPathNode ? nt_ref(nt, recv, "parent") : -1;
+    if (par >= 0 && const_read_raises(c, par)) {
+      emit_missing_constructor(c, id, par, NULL, 0, NULL, b);
+      *out = 1;
+      return 1;
+    }
+    ci = const_node_class_index(c, recv);
+  }
+  else if (rk == NK_CallNode && class_def_is_record_call(nt, recv)) ci = anon_struct_ci_for_value(c, recv);
+  else return 0;
+
+  const char *builtin = const_recv_builtin_name(c, recv);
+  int allow_reopen = rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || builtin != NULL;
+  CtorPlan cp = cplan_ctor(c, id, ci, allow_reopen);
+  if (cp.kind != CK_NONE && cp.kind != CK_REOPEN_BUILTIN) {
+    *out = emit_planned_constructor(c, id, ci, cp, recv, argc, argv, b);
+    return 1;
+  }
+  /* Reopened builtins without their own new keep the builtin constructor.
+     A builtin exception can also be named by a path or a superclass. */
+  const char *cn = superclass_builtin_exc_name(c, nt, recv);
+  if (!cn) cn = builtin ? builtin : nt_str(nt, recv, "name");
+  if (cn) {
     if (cn && is_exc_name(cn)) {
       /* a reopening's own initialize runs on the runtime's exception, but
          not for the error a dispatcher's no-method arm builds (builtin_new) */
@@ -6035,31 +6092,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       return 1;
     }
     if (cn && sp_streq(cn, "Random")) {
-      if (argc >= 1) {
-        Repr a0r = repr_of(c, argv[0]);
-        TyKind a0t = a0r.as_ty;
-        /* A Bignum seed (Random.new(2**70)) folds to its low 64 bits --
-           the PRNG state only holds 64 bits of seed anyway. */
-        int is_big = a0r.big;
-        /* A Float seed truncates to an integer (CRuby's Float#to_i); a plain
-           (sp_int) cast is UB when out of range (Random.new(1e300)), giving
-           a non-reproducible seed. sp_Random_new_float truncates in range and
-           folds the float's bits otherwise -- always deterministic. */
-        if (a0t == TY_FLOAT) {
-          buf_puts(b, "sp_Random_new_float("); emit_expr(c, argv[0], b); buf_puts(b, ")");
-        }
-        else {
-          buf_puts(b, "sp_Random_new(");
-          if (is_big) { buf_puts(b, "sp_bigint_to_int("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-          else emit_seed_expr(c, argv[0], b);
-          buf_puts(b, ")");
-        }
-      }
-      else {
-        /* no seed: auto-seed uniquely (time alone repeats within a second) */
-        buf_puts(b, "sp_Random_new_auto()");
-      }
-      { *out = 1; return 1; }
+      emit_random_constructor(c, argc, argv, b);
+      *out = 1;
+      return 1;
     }
     /* Hash.new / Hash.new(default) whose variant was pinned on the node
        (argument position pins PolyPoly): construct that variant directly.
@@ -6224,55 +6259,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       *out = 1;
       return 1;
     }
-    /* `.new` on a constant Spinel could not resolve -- not a user class, not a
-       builtin/stdlib class handled above (Mutex, Thread, etc. return earlier).
-       It is either a genuine undefined constant or a real stdlib class Spinel
-       doesn't implement (Pathname, OpenStruct, IPAddr, ...). Either way the
-       object can't work, so raise NameError rather than silently degrade to an
-       inert 0 whose methods then return nil (a program that used it would
-       diverge from CRuby with no signal). Mirrors the value-position read of an
-       unresolved constant. The raise expression is int-typed, so an ivar slot
-       assigned from it still compiles. */
-    if (cn) {
-      TyKind nret = repr_as_ty(c, id);
-      const char *ndflt = (is_scalar_ret(nret) && nret != TY_UNKNOWN)
-                          ? default_value_from_compiler(c, nret) : "sp_box_nil()";
-      /* the placeholder of a pointer object is typed: a bare NULL is void *,
-         and a field read on it (`Holder::Pt.new(1).x`) names no member of it */
-      char ndptr[160];
-      if (ty_is_object(nret) && !comp_ty_value_obj(c, nret) && ty_object_class(nret) < c->nclasses) {
-        snprintf(ndptr, sizeof ndptr, "((%s *)NULL)", class_ctype(c, ty_object_class(nret)));
-        ndflt = ndptr;
-      }
-      /* A constant that IS a known builtin class (a socket class Spinel
-         recognizes but whose constructor it has not implemented) exists --
-         the METHOD is what is missing, so say so. Only a genuinely undefined
-         constant keeps the NameError. */
-      if (builtin_class_id(cn) != 0 || is_builtin_module_name(cn))
-        buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for %s %s\"), %s)",
-                   is_builtin_module_name(cn) ? "module" : "class", cn, ndflt);
-      else {
-        /* a path whose parent holds no such member is named as written
-           (Holder::Target, though a top-level Target exists, #10577; and
-           Other::Top2, though M holds a Top2) */
-        char wn[512] = "";
-        if ((comp_class_c_name_exists(c, cn) || holder_const(c, -1, cn, NULL)) && const_node_class_index(c, recv) < 0)
-          const_path_written(nt, recv, wn, sizeof wn);
-        /* a scoped path is read first: the read raises with the parent's
-           name (AS::Missing, and AS::Nope for AS::Nope::Deep), as the path
-           does outside a `new` */
-        int par = nt_kind(nt, recv) == NK_ConstantPathNode ? nt_ref(nt, recv, "parent") : -1;
-        if (!wn[0] && par >= 0) {
-          buf_puts(b, "((void)(");
-          emit_expr_for_effect(c, recv, b);
-          buf_puts(b, "), ");
-        }
-        else buf_puts(b, "(");
-        buf_printf(b, "sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
-                   wn[0] ? wn : cn, ndflt);
-      }
-      { *out = 1; return 1; }
-    }
+    emit_missing_constructor(c, id, recv, cn, argc, argv, b);
+    *out = 1;
+    return 1;
   }
   return 0;
 }

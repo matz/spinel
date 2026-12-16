@@ -43069,14 +43069,18 @@ static void ctor_graph_edges(Compiler *c, int *cnt, int *adj, int *fill) {
    so that ends it; a cycle of other yielding methods alone is not this
    pass's. Tarjan's algorithm, iterative, over the calls and the supers:
    linear in the program. */
+static void set_ctor_cycles(Compiler *c, const int *mark, int n);
 static void mark_ctor_cycles(Compiler *c) {
   int n = c->nscopes;
-  for (int s = 0; s < n; s++) c->scopes[s].ctor_cycle = 0;
+  /* (the marks are built aside and set at the end: the graph's edges are
+     read through inference, whose answers read the marks, and an answer
+     made under marks cleared midway was kept past the pass) */
+  int *mark_of = sp_xcalloc((size_t)n + 1, sizeof(int));
   int *start = sp_xcalloc((size_t)n + 1, sizeof(int));
   /* the edges, counted per initialize, then filled in */
   ctor_graph_edges(c, start, NULL, NULL);
   for (int s = 0; s < n; s++) start[s + 1] += start[s];
-  if (start[n] == 0) { free(start); return; }
+  if (start[n] == 0) { set_ctor_cycles(c, mark_of, n); free(mark_of); free(start); return; }
   int *adj = sp_xmalloc(sizeof(int) * (size_t)start[n]);
   int *fill = sp_xmalloc(sizeof(int) * (size_t)n);
   memcpy(fill, start, sizeof(int) * (size_t)n);
@@ -43118,11 +43122,22 @@ static void mark_ctor_cycles(Compiler *c) {
       do {
         w = stack[--sp];
         on[w] = 0;
-        if (mark) c->scopes[w].ctor_cycle = ncomp;
+        if (mark) mark_of[w] = ncomp;
       } while (w != v);
     }
   }
+  set_ctor_cycles(c, mark_of, n);
+  free(mark_of);
   free(start); free(adj); free(fill); free(index); free(low); free(edge); free(stack); free(path); free(on);
+}
+/* A scope whose mark moves is touched: kept answers read the marks (a
+   yield's sites, yvt_reaches). */
+static void set_ctor_cycles(Compiler *c, const int *mark, int n) {
+  for (int s = 0; s < n; s++) {
+    if (c->scopes[s].ctor_cycle == mark[s]) continue;
+    c->scopes[s].ctor_cycle = mark[s];
+    comp_touch_scope(s);
+  }
 }
 
 static int super_zsuper_args(Compiler *c, int at, Scope *s, const int *par, int strict);

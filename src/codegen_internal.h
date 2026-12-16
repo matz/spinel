@@ -3360,6 +3360,9 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
 int view_bind_temp(int node, int t);
 /* A materialized receiver. Close both binding and type with view_unwind. */
 int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
+/* One group per call. Start with NULL and unwind to the call's view_mark. */
+typedef struct BoxedTemps BoxedTemps;
+void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);

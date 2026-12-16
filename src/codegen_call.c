@@ -20921,6 +20921,7 @@ int hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
       if (v >= 0) { hds[nhn] = 0; hn[nhn++] = v; }
     }
   }
+  BoxedTemps *held = NULL;
   for (int a = 0; a < nhn; a++) {
     const char *aty = nt_type(nt, hn[a]);
     NodeKind ak = nt_kind(nt, hn[a]);
@@ -20977,8 +20978,7 @@ int hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
       continue;
     argov_reserve();
     int ht = hoist_boxed_rooted(c, hn[a]);
-    view_hold(view_bind_temp(hn[a], ht));
-    view_push(c, hn[a], TY_POLY);
+    view_hold_boxed_temp(c, hn[a], ht, &held);
   }
   free(hn); free(hds);
   return mark;

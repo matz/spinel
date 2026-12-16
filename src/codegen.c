@@ -19244,6 +19244,11 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     g_yield_proc_ref_fallback2 = sv_yield.proc_ref_fallback; g_yield_slot_ty_fallback2 = sv_yield.slot_ty_fallback; g_yield_slot_handle_fallback2 = sv_yield.slot_handle_fallback;
     g_yield_proc_ref_fallback = sv_yield.proc_ref; g_yield_slot_ty_fallback = sv_yield.slot_ty; g_yield_slot_handle_fallback = sv_yield.slot_handle;
     g_yield_proc_ref = NULL;
+    /* ...and the block's yields bind the lowered context of the method it is written in, as an inlined call's
+       literal block does: the fallback held the one a level further out (a proc form's own, whose yields call
+       its proc), and the block's `yield` called that proc in place of the block one level out */
+    g_yield_lowered_fallback = g_current_scope_is_lowered;
+    g_yield_lowered_blk_fallback = g_lowered_blk_name;
   }
 
   if (as_expr) buf_puts(b, "({\n");

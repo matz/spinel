@@ -140,6 +140,122 @@ static void emit_combinator_enum_label(const char *name, int argc, int tn, Buf *
   else buf_printf(b, "SPL(\"%s\")", name);
 }
 
+/* The element bsearch / bsearch_index hands its block, into the parameter
+   `bp` (renamed): a slot that holds its nil (RK_OPT, a number array
+   whose elements can be nil) takes the element with it, where a plain read
+   wrote an sp_int into the sp_oint (#9204). */
+static void emit_bsearch_param(Compiler *c, int block, const char *bp, const char *k, TyKind rt,
+                               int trecv, int tmid) {
+  Scope *bsc = comp_scope_of(c, block);
+  LocalVar *lv = bsc ? scope_local(bsc, block_param_name(c, block, 0)) : NULL;
+  Repr slot = repr_of_slot(c, lv);
+  TyKind et = ty_array_elem(rt);
+  emit_indent(g_pre, g_indent + 1);
+  if (slot.kind == RK_OPT) {
+    if (rt == TY_POLY_ARRAY)
+      buf_printf(g_pre, "lv_%s = %s(sp_PolyArray_get(_t%d, _t%d));\n", bp, oint_unbox(slot.as_ty), trecv, tmid);
+    else if (oint_kind(et))
+      buf_printf(g_pre, "lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", bp, k, trecv, tmid);
+    else buf_printf(g_pre, "lv_%s = %s(sp_%sArray_get(_t%d, _t%d));\n", bp, oint_of(slot.as_ty), k, trecv, tmid);
+    return;
+  }
+  if (et == TY_STRING) {
+    int dh = slot.handle;
+    buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp, str_handle_face_open(dh), trecv, tmid, str_handle_face_close(dh));
+  }
+  else buf_printf(g_pre, "lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, tmid);
+}
+
+/* Both searches choose an index. Read the element only after the last
+   probe: the block can replace an earlier candidate while searching left. */
+int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
+  int id = x->id, recv = x->recv;
+  TyKind rt = x->rt;
+  if (x->op->block == BF_NONE) {
+    buf_puts(b, "sp_poly_bsearch_enum(");
+    emit_boxed(c, recv, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  const char *k = arr_kind(rt);
+  if (!k) return 0;
+  const NodeTable *nt = c->nt;
+  int block = nt_ref(nt, id, "block");
+  int body = nt_ref(nt, block, "body"), bn = 0;
+  const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (!bn) return 0;
+
+  const char *bp = block_param_name(c, block, 0);
+  if (bp) bp = rename_local(bp);
+  int trecv = ++g_tmp, lo = ++g_tmp, hi = ++g_tmp, mid = ++g_tmp, sat = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
+  buf_printf(g_pre, " _t%d = %s; ", trecv, rb.p ? rb.p : "NULL"); free(rb.p);
+  emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_int _t%d = 0, _t%d = sp_%sArray_length(_t%d); sp_bool _t%d = FALSE;\n",
+             lo, hi, k, trecv, sat);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "while (_t%d < _t%d) {\n", lo, hi);
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "sp_int _t%d = _t%d + (_t%d - _t%d) / 2;\n", mid, lo, hi, lo);
+  if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid);
+
+  /* A next can supply a different kind than the tail. Keep such answers
+     and nullable numbers boxed for the Enumerator's Ruby comparison rules. */
+  Repr tail = repr_of(c, bb[bn - 1]);
+  int scalar = tail.kind == RK_SCALAR &&
+               (tail.as_ty == TY_INT || tail.as_ty == TY_BOOL || tail.as_ty == TY_FLOAT);
+  int boxed = !scalar || iter_step_needs_frame(c, block);
+  IterStep st;
+  emit_iter_step_open(c, block, boxed, g_indent + 1, &st);
+  Buf cb = {0};
+  int sv = g_indent++;
+  TyKind t = emit_iter_step_tail(c, &st, &cb);
+  g_indent = sv;
+  emit_indent(g_pre, g_indent + 1);
+  if (t == TY_BOOL) {
+    buf_printf(g_pre, "if (%s) { _t%d = TRUE; _t%d = _t%d; }\n",
+               cb.p, sat, hi, mid);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "else _t%d = _t%d + 1;\n", lo, mid);
+  }
+  else if (t == TY_INT || t == TY_FLOAT) {
+    int cmp = ++g_tmp;
+    buf_printf(g_pre, "%s _t%d = %s;\n", t == TY_INT ? "sp_int" : "sp_float", cmp, cb.p);
+    if (t == TY_FLOAT) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (isnan(_t%d)) sp_raise_cls(\"ArgumentError\", SPL(\"comparison of Float with 0 failed\"));\n", cmp);
+    }
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d == 0) { _t%d = _t%d; _t%d = TRUE; break; }\n", cmp, lo, mid, sat);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d < 0) _t%d = _t%d; else _t%d = _t%d + 1;\n", cmp, hi, mid, lo, mid);
+  }
+  else {
+    buf_printf(g_pre, "if (sp_enum_bsearch_narrow(&_t%d, &_t%d, _t%d, %s, &_t%d))"
+                      " { _t%d = _t%d; _t%d = TRUE; break; }\n", lo, hi, mid, cb.p, sat, lo, mid, sat);
+  }
+  free(cb.p);
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+
+  TyKind et = bop_native_result(x->op, rt);
+  int result = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  if (oint_kind(et)) buf_puts(g_pre, oint_ctype(et));
+  else emit_ctype(c, et, g_pre);
+  buf_printf(g_pre, " _t%d = _t%d ? ", result, sat);
+  if (x->op->result == TY_INT) buf_printf(g_pre, "sp_oint_of(_t%d)", lo);
+  else if (oint_kind(et)) buf_printf(g_pre, "sp_%sArray_oget(_t%d, _t%d)", k, trecv, lo);
+  else buf_printf(g_pre, "sp_%sArray_get(_t%d, _t%d)", k, trecv, lo);
+  buf_printf(g_pre, " : %s;", oint_kind(et) ? oint_nil(et) : et == TY_POLY ? "sp_box_nil()" : "NULL");
+  if (needs_root(et)) { buf_puts(g_pre, " "); emit_gc_root_tmp(c, et, result, g_pre); }
+  buf_puts(g_pre, "\n");
+  if (oint_kind(et)) oint_open(c, id, et, b);
+  buf_printf(b, "_t%d", result);
+  if (oint_kind(et)) oint_close(c, id, b);
+  return 1;
+}
+
 /* shift(n) / pop(n): the removed subarray, via the slice! splice (pop takes
    the tail, shift the head; n clamps to the length). A frozen receiver
    raises before the count converts or is found negative, as in CRuby. */

@@ -611,6 +611,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_HASH_DROP] = emit_op_hash_drop,
   [BOPE_HASH_ASSOC] = emit_op_hash_assoc,
   [BOPE_HASH_COMPACT] = emit_op_hash_compact,
+  [BOPE_ARRAY_BSEARCH] = emit_op_array_bsearch,
   [BOPE_ARRAY_SHIFT_N] = emit_op_array_shift_n,
   [BOPE_ARRAY_CYCLE_N] = emit_op_array_cycle_n,
   [BOPE_ARRAY_LAST] = emit_op_array_last,

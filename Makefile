@@ -392,6 +392,8 @@ SPINEL_OBJ  += build/csrc/decide.o
 # --method-table-check: the reads of the method tables made outside call_target.
 SPINEL_HDRS += src/method_table_check.h
 SPINEL_OBJ  += build/csrc/method_table_check.o
+# Lowering of respond_to? calls and probes.
+SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o

@@ -4509,6 +4509,16 @@ int struct_member_idx_float(Compiler *c, ClassInfo *sc, int keynode) {
 int an_range_index(Compiler *c, int n) {
   return n >= 0 && (nt_kind(c->nt, nt_paren_single(c->nt, n)) == NK_RangeNode || infer_type(c, n) == TY_RANGE);
 }
+/* Is node n in a `def self.m` written in its class: a class method whose
+   self is that class (or a subclass), not a module method an `extend`
+   copied in, which a macro may run from a class body. */
+int an_in_def_self(Compiler *c, int n) {
+  Scope *ss = comp_scope_of(c, n);
+  if (!ss || !ss->is_cmethod || ss->class_id < 0 || ss->def_node < 0) return 0;
+  int r = nt_ref(c->nt, ss->def_node, "receiver");
+  return r >= 0 && nt_kind(c->nt, r) == NK_SelfNode;
+}
+
 int scope_body_last(Compiler *c, int mi) {
   int body = c->scopes[mi].body;
   if (body < 0 || nt_kind(c->nt, body) != NK_StatementsNode) return -1;

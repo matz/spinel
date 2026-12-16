@@ -23310,14 +23310,23 @@ static int ie_subtree_uses_local(const NodeTable *nt, int root, const char *name
   }
   return 0;
 }
-static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int depth) {
+/* A bare call in a spliced body on a value of builtin class rcls that names a top-level def (a private method of
+   Object) the class does not answer itself: it stays bare, which calls that def, as the receiver's lookup reaches
+   it through Object. */
+static int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rcls) {
+  if (!rcls) return 0;
+  int top_mi = call_target(c, call, -1, nm, CT_TOP, NULL);
+  if (top_mi < 0 || (c->scopes[top_mi].is_cmethod && c->scopes[top_mi].class_id < 0)) return 0;
+  return !builtin_method_known(rcls, nm) && cplan_builtin_reopen_def(c, call, rcls, nm, NULL) < 0;
+}
+static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return;
   NodeKind k = nt_kind(nt, root);
   if (nt_is_class_mod_def_kind(k)) return;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
-    if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm)) {
+    if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm) && !ie_bare_top_def(c, root, nm, rcls)) {
       int rd = nt_new_node(nt, "LocalVariableReadNode");
       if (rd < 0) return;
       nt_node_set_str(nt, rd, "name", tmp);
@@ -23337,7 +23346,7 @@ static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int dept
       c->nscope[rd] = c->nscope[root];
       nt_set_ref_at(nt, root, i, rd);
     }
-    else ie_subtree_retarget(c, ch, tmp, depth + 1);
+    else ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
   }
   for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
     int an = 0; nt_arr_at(nt, root, i, &an);
@@ -23351,7 +23360,7 @@ static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int dept
         c->nscope[rd] = c->nscope[root];
         nt_set_arr_elem_at(nt, root, i, j, rd);
       }
-      else ie_subtree_retarget(c, ch, tmp, depth + 1);
+      else ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
     }
   }
 }
@@ -23858,11 +23867,13 @@ int desugar_instance_eval_builtin(Compiler *c) {
       changed |= ie_subtree_self_calls(c, body, NULL, 0);
       continue;
     }
+    const char *ie_rcls = NULL;
     {
       const char *rcls = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                        : rt == TY_RANGE ? "Range" : rt == TY_TIME ? "Time"
                        : rt == TY_REGEX ? "Regexp" : rt == TY_COMPLEX ? "Complex"
                        : rt == TY_RATIONAL ? "Rational" : builtin_class_of_type(rt);
+      ie_rcls = rcls;
       changed |= ie_subtree_self_calls(c, body, rcls, 0);
       if (ie_subtree_has_self_kernel_call(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
           ie_subtree_has_self_kernel_call(c, body, rcls, 0))
@@ -23967,9 +23978,9 @@ int desugar_instance_eval_builtin(Compiler *c) {
          would strand every user at UNKNOWN forever (#2723) */
       lv->rbs_seeded = 1;
     }
-    ie_subtree_retarget(c, body, tmp, 0);
+    ie_subtree_retarget(c, body, tmp, ie_rcls, 0);
     for (int k = 0; k < np; k++)
-      if (pdef[k]) ie_subtree_retarget(c, pvals[k], tmp, 0);
+      if (pdef[k]) ie_subtree_retarget(c, pvals[k], tmp, ie_rcls, 0);
 
     int base = nt->count;
     int items[16 + 66]; int ni = 0;

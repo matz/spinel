@@ -363,8 +363,9 @@ static void fx_builtin_consts(void) {
     { "FNM_DOTMATCH", SP_FNM_DOTMATCH }, { "FNM_CASEFOLD", SP_FNM_CASEFOLD },
     { "FNM_EXTGLOB", SP_FNM_EXTGLOB }, { "FNM_SYSCASE", 0 }, { "FNM_SHORTNAME", 0 },
   };
+  FxClass *fconst = fx_builtin("File::Constants");
   for (size_t i = 0; i < sizeof file_ints / sizeof file_ints[0]; i++)
-    fx_const_set(file, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
+    fx_const_set(fconst, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
 
   /* the encoding bits that Regexp#options reports; re.c sets the others */
   FxClass *re = fx_builtin("Regexp");

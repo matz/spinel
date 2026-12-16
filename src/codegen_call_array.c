@@ -2763,8 +2763,8 @@ int aset_range_held(Compiler *c, TyKind rt, const int *argv) {
    read bytes, and the Array element arm still checks its Integer.
    String#slice! defers its Integer conversion until after frozen? and
    passes the original box instead. */
-int bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind) {
-  int mark = view_mark();
+ViewMark bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind) {
+  ViewMark mark = view_mark();
   Buf read = {0};
   if (kind == TY_INT) buf_printf(&read, "sp_poly_arg_int_chk(_t%d)", temp);
   else if (kind == TY_STRING) buf_printf(&read, "sp_rbval_string_bytes(_t%d)", temp);
@@ -2795,8 +2795,8 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
     int tv = ++g_tmp;
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ti, tv); emit_boxed(c, argv[1], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) { (void)", tv, ti, ti, ti);
-    int vv = view_bind_typed_temp(c, argv[1], tv, TY_POLY);
-    int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
+    ViewMark vv = view_bind_typed_temp(c, argv[1], tv, TY_POLY);
+    ViewMark v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
     emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
     view_unwind(v);
     buf_puts(b, "; }\nelse { (void)");
@@ -2817,7 +2817,7 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
   }
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? ", ti, ti, ti, ti);
   /* (both arms answer the bytes: the splice the String it stored, the store its argument) */
-  int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
+  ViewMark v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
   emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
   view_unwind(v);
   buf_puts(b, " : ");
@@ -2845,7 +2845,7 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
   buf_printf(b, "sp_RbVal _t%d = ", ti); emit_expr(c, argv[0], b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? ", ti, ti, ti, ti);
   Buf ab; memset(&ab, 0, sizeof ab);
-  int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
+  ViewMark v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
   emit_call_array_arms(c, id, &ab, c->nt, "slice!", recv, 1, argv, rt);
   view_unwind(v);
   emit_boxed_text(c, rt, ab.p ? ab.p : "NULL", b);
@@ -2874,9 +2874,8 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
    it is. A conversion that runs code is hoisted, so the receiver and the
    earlier operands are held before it, and a literal's ends are held for
    the arms that read them; under `&.` it waits for the nil
-   guard's re-entry. Answers the view mark to unwind to, or -1 for no such
-   call. */
-int frange_index_view(Compiler *c, int id) {
+   guard's re-entry. On success save the mark to unwind to. */
+int frange_index_view(Compiler *c, int id, ViewMark *save) {
   enum { FRV_STR = 1, FRV_ARY = 2, FRV_VALS = 4 };
   static const ArrArm k_frv_arms[] = {
     { "[]",        FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
@@ -2889,20 +2888,20 @@ int frange_index_view(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
-  if (recv < 0 || !nm || sn_guard_pending(c, id)) return -1;
+  if (recv < 0 || !nm || sn_guard_pending(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   int str = ty_is_string(rt);
-  if (!str && !ty_is_array(rt)) return -1;
+  if (!str && !ty_is_array(rt)) return 0;
   const ArrArm *arm = ARR_ARM_FIND(k_frv_arms, nm, 0);
-  if (!arm || !(arm->op & (str ? FRV_STR : FRV_ARY))) return -1;
+  if (!arm || !(arm->op & (str ? FRV_STR : FRV_ARY))) return 0;
   int vals = (arm->op & FRV_VALS) != 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int n = vals ? argc : argc >= 1 ? 1 : 0, any = 0;
   for (int i = 0; i < n; i++) any |= repr_as_ty(c, argv[i]) == TY_FLOAT_RANGE;
-  if (!any) return -1;
+  if (!any) return 0;
   int ci = comp_core_class(c, str ? CORE_STRING : CORE_ARRAY);
-  if (ci >= 0 && call_target(c, id, ci, nm, 0, NULL) >= 0) return -1;
-  int mark = view_mark();
+  if (ci >= 0 && call_target(c, id, ci, nm, 0, NULL) >= 0) return 0;
+  ViewMark mark = view_mark();
   int held = subtree_is_pure_read(c, recv), done = 0;
   for (int i = 0; i < n; i++) {
     if (repr_as_ty(c, argv[i]) != TY_FLOAT_RANGE) continue;
@@ -2933,11 +2932,12 @@ int frange_index_view(Compiler *c, int id) {
       buf_printf(g_pre, "sp_Range _t%d = sp_frange_ix(%s);\n", t, at);
       view_bind_temp(argv[i], t);
     }
-    else { free(ab.p); view_unwind(mark); return -1; }
+    else { free(ab.p); view_unwind(mark); return 0; }
     free(ab.p);
     view_push(c, argv[i], TY_RANGE);
   }
-  return mark;
+  *save = mark;
+  return 1;
 }
 
 /* Keep the original operands until the store checks frozen and converts the

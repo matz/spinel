@@ -4556,7 +4556,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
   if ((mi < 0 || plan.dispatch != CP_SWITCH) && !run) return emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL);
   if (mi < 0 || plan.dispatch != CP_SWITCH) {
     size_t at = b->len;
-    int mark = view_mark();
+    ViewMark mark = view_mark();
     buf_puts(b, "({ ");
     if (recv >= 0) {
       int rr = hold_operand(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1, " ", b);
@@ -4576,7 +4576,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
   }
   const char *captured_name = string_guard >= 0 ? bam_builtin_sym(c, wrapper, NULL) : NULL;
   size_t start = b->len;
-  int mark = view_mark();
+  ViewMark mark = view_mark();
   int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], n = cplan_method_arms(c, mi, id, to, tests);
   int tr = ++g_tmp, boxed_receiver = -1, held = -1;
   buf_puts(b, "({ ");

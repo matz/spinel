@@ -3224,6 +3224,7 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair);
    view_push answers a token for the matching view_pop; a recovery point
    saves view_mark() and view_unwind()s back to it after a refusal.
    view_depth() counts the views of nodes open. */
+typedef struct { int depth, bindings; } ViewMark;
 int view_push(Compiler *c, int id, TyKind t);
 /* A block binding, or -1 if the settled binding already applies. */
 int view_push_binding(Compiler *c, int block, const ArmBinding *binding, const int *bb, int bn);
@@ -3232,7 +3233,7 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *binding, const i
 int view_push_conversion(Compiler *c, int node, const void *plan);
 const void *view_conversion(Compiler *c, int *node);
 /* A mark for view_unwind, including the fallback's later argument bindings. */
-int io_builtin_view_open(Compiler *c, int node);
+ViewMark io_builtin_view_open(Compiler *c, int node);
 /* The effective method for this call emission; the node keeps its own name. */
 int view_push_target(Compiler *c, int node, const char *name);
 const char *view_call_name(Compiler *c, int node);
@@ -3262,7 +3263,7 @@ int view_depth(void);
 int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
-int view_mark(void);
+ViewMark view_mark(void);
 /* The arm context a poly dispatch's builtin arm re-enters the call under,
    pushed and popped like a view (view_push_arm / view_pop) and put back by
    view_unwind: the node whose dispatch declines its own re-entry (the
@@ -3359,7 +3360,10 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
    temp (sp_strbuf_read, sp_unbox_class). */
 int view_bind_temp(int node, int t);
 /* A materialized receiver. Close both binding and type with view_unwind. */
-int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
+ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
+/* One group per call. Start with NULL and unwind to the call's view_mark. */
+typedef struct BoxedTemps BoxedTemps;
+void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
@@ -3462,7 +3466,7 @@ int view_nil_cold(const Compiler *c, int id);
 /* Override a node's nil-narrowed type on the view stack without mutating
    c->nilnarrow[]. Popped with view_pop. */
 int view_push_nilnarrow(Compiler *c, int id, TyKind t);
-void view_unwind(int mark);   /* back to a view_mark(): views, arm contexts and bindings */
+void view_unwind(ViewMark mark);   /* back to a view_mark(): views, arm contexts and bindings */
 int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b);
 /* CRuby's NameError for `sym`, a literal name that is no instance variable
    name (ivar_name_ok): `sp_raise_cls(...)`, a statement-free expression */
@@ -3802,11 +3806,11 @@ int is_enum_stream_walk(Compiler *c, int id);
 int is_enum_pull_walk(Compiler *c, int id);
 void emit_array_splice(Compiler *c, int id, int recv, TyKind rt, int start_node, int len_node, int range_node, int rhs_node, Buf *b);
 /* A held Array or String index in one dispatch arm. Close with view_unwind. */
-int bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind);
+ViewMark bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind);
 int aset_range_held(Compiler *c, TyKind rt, const int *argv);
 int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int statement, Buf *b);
 void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b);
-int frange_index_view(Compiler *c, int id);
+int frange_index_view(Compiler *c, int id, ViewMark *save);
 int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty);
 TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty, int mi, int ta, Buf *b, Buf *out);
 void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out);
@@ -3989,7 +3993,7 @@ void defer_mark(Compiler *c, DeferMark *m, Buf *b);
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz);
 void defer_done(Compiler *c, DeferMark *m);
 /* an arm emitted under a silent probe (codegen_call.c) */
-typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves, views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
+typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
 void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre);
 void arm_probe_dropped(ArmProbe *p);
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok);

@@ -1780,7 +1780,7 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
    slot or does not emit. */
 static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int want_o, const char *typed_fallback) {
   if (g_n_argov + 1 > MAX_ARG_OVERRIDE) return NULL;
-  int mark = io_builtin_view_open(c, id);
+  ViewMark mark = io_builtin_view_open(c, id);
   TyKind bt = an_read_builtin_arm(c, id, 0);
   Repr cr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
@@ -1870,7 +1870,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_File *_t%d = %s; SP_GC_ROOT(_t%d);\n", trv, rb.p ? rb.p : "NULL", trv);
   free(rb.p);
-  int args_mark = hoist_dispatch_args(c, args, 0);
+  ViewMark args_mark = hoist_dispatch_args(c, args, 0);
   /* one sp_Proc temp for the call's block, passed as the last argument to
      each IO reopen method with a `&b` parameter (emit_trailing_blk_arg) */
   int bt = io.block ? poly_call_blk_proc(c, id, -1) : -1;
@@ -2508,7 +2508,8 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
                            ClsValueProbe *pr, Buf *out, char **pre) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
-  int mark = view_mark(), gap = 0;
+  ViewMark mark = view_mark();
+  int gap = 0;
   view_push_builtin_probe(id, &gap);
   view_push_typed_face(c, recv, TY_CLASS, 0);
   int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : -1;
@@ -9586,7 +9587,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, TyKind bt, int slot_o,
                             int omit_block, int gathered, int tv, int root_mi, Buf *nb, char **arm_pre, int *box_o, Repr *result) {
   const NodeTable *nt = c->nt;
-  int mark = view_mark();
+  ViewMark mark = view_mark();
   view_bind_temp(recv, tv);
   /* a splat into Object's own method (poly_default_obj_spreads) spreads the
      list the dispatch already flattened into its temp, a boxed Array: its
@@ -19991,9 +19992,9 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
    of its node as poly. A dispatch shared across many classes also holds
    plain reads and literals so the same function can serve every site
    (pd_hoist, #12511). */
-int hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
+ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
   const NodeTable *nt = c->nt;
-  int mark = view_mark();
+  ViewMark mark = view_mark();
   int hargc = 0;
   const int *hav = argsN >= 0 ? nt_arr(nt, argsN, "arguments", &hargc) : NULL;
   /* the keywords' values too, and a computed key, in source order: each arm
@@ -20030,6 +20031,7 @@ int hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
       if (v >= 0) { hds[nhn] = 0; hn[nhn++] = v; }
     }
   }
+  BoxedTemps *held = NULL;
   for (int a = 0; a < nhn; a++) {
     const char *aty = nt_type(nt, hn[a]);
     NodeKind ak = nt_kind(nt, hn[a]);
@@ -20086,8 +20088,7 @@ int hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
       continue;
     argov_reserve();
     int ht = hoist_boxed_rooted(c, hn[a]);
-    view_hold(view_bind_temp(hn[a], ht));
-    view_push(c, hn[a], TY_POLY);
+    view_hold_boxed_temp(c, hn[a], ht, &held);
   }
   free(hn); free(hds);
   return mark;
@@ -21644,7 +21645,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           int targ0 = g_tmp;
           /* (the number of classes past which the arms are shared: a few
              keep their arguments where they stand) */
-          int args_mark = hoist_dispatch_args(c, argsN, nc >= 64);
+          ViewMark args_mark = hoist_dispatch_args(c, argsN, nc >= 64);
           /* (a call the desugar sent to method_missing raises with the arguments written after the name, read
              from their hoisted temps, as BasicObject's hook's error has them) */
           { const char *wn = cls_value_raise_name(nt, id, nm);
@@ -21856,7 +21857,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
            value takes what the call compiles to without them */
         { Buf sg; memset(&sg, 0, sizeof sg);
           int tv = -1;
-          int args_mark = -1;
+          ViewMark args_mark;
           char kt[64];
           if (nc == 0 && cls_sg_args_ok(nt, nm, argc, argv) && cls_value_sg_accessor_any(c, nm)) {
             tv = hoist_boxed_rooted(c, recv);
@@ -21876,7 +21877,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             view_unwind(args_mark);
             return 1;
           }
-          if (args_mark >= 0) view_unwind(args_mark);
+          if (tv >= 0) view_unwind(args_mark);
           free(sg.p); }
       }
       /* no class method takes a Class value: the builtin answer for its class */
@@ -25058,7 +25059,7 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   Buf hp = {0}, ip = {0};
   CgPre sv_pre = cg_pre_enter(&hp, 0);
   int tv = hoist_boxed_rooted(c, recv);
-  int args_mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
+  ViewMark args_mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
   view_bind_temp(recv, tv);
   Buf ab; memset(&ab, 0, sizeof ab);
@@ -25331,8 +25332,8 @@ void emit_call(Compiler *c, int id, Buf *b) {
     for (int i = 0; i < ran && c->has_arysub; i++) rsub |= comp_ty_is_rangesub(c, repr_as_ty(c, rav[i]));
     if ((rk == TY_TIME_RANGE || rk == TY_OBJ_RANGE) && nm && !rsub && emit_builtin_op(c, id, rv, rk, nm, b)) return;
   }
-  int fm = frange_index_view(c, id);
-  if (fm >= 0) {
+  ViewMark fm;
+  if (frange_index_view(c, id, &fm)) {
     emit_call(c, id, b);
     view_unwind(fm);
     return;
@@ -28649,7 +28650,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   }
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
-  int args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
+  ViewMark args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
   g_pre = sv_pre;
   buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);
@@ -28694,7 +28695,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tu);
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
-  int args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
+  ViewMark args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
   g_pre = sv_pre;
   buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);

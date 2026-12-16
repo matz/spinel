@@ -2745,11 +2745,13 @@ void dsend_share(Compiler *c, Buf *b, size_t start, int t) {
   snprintf(ret, sizeof ret, "_r%d", t);
   switch_share(c, b, start, head, ret, "sp_dsend_");
 }
-/* A block that captures nothing, written at many sites (the same block
+/* A block written at many sites (the same block
    literal in a method inlined at each arm of a switch, say), gets a
    function per site, each the same text but for its own id and the temps'
-   numbers. The first is kept; a later one reading the same is not written,
-   and its site makes the proc from the first. So the sites themselves read
+   numbers, its parameter tables and capture struct with it. The first is
+   kept; a later one reading the same, struct and all, is not written,
+   and its site makes the proc from the first (filling a struct of its own
+   where it captures). So the sites themselves read
    the same, and a switch around them can be shared. */
 typedef struct { unsigned long long h; size_t meta_at, meta_n, body_at, body_n; const char *pid; } ProcSame;
 static ProcSame *g_ps;
@@ -2789,7 +2791,7 @@ const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char
   }
   free(key);
   if (same) {
-    /* (its parameter tables, written ahead, go blank: nothing names them) */
+    /* (its parameter tables and capture struct, written ahead, go blank: nothing names them) */
     if (meta_n) memset(procs->p + meta_at, ' ', meta_n);
     return same;
   }

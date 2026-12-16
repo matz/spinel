@@ -47,3 +47,21 @@ begin
 rescue ArgumentError => e
   puts e.message
 end
+
+# a default argument's lambda that captures self, expanded at each call
+class Marker
+  def initialize(t) = @t = t
+  def mark = @t
+  def fmt(s, gen = lambda { |n| mark * n }) = gen.call(s)
+
+  def run(k)
+    acc = []
+    [1, 2].each { |i| acc << fmt(i + k) }
+    acc << fmt(k)
+    acc << fmt(k, lambda { |n| "+" * n })
+    acc
+  end
+end
+
+p Marker.new("-").run(1)
+p Marker.new("=").run(2)

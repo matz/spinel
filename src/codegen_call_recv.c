@@ -4205,7 +4205,9 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
                       " if (_ix < 0 || _ix >= _len) { ",
                    an, tr, ti, ti, ti);
         Buf bind; memset(&bind, 0, sizeof bind);
-        if (fp0r) buf_printf(&bind, "lv_%s = _t%d; ", fp0r, ti);
+        /* (a boxed slot, where the block is shared with a Hash's arm of a
+           receiver of more than one type) */
+        if (fp0r) buf_printf(&bind, block_param_is_boxed(c, fblk, id, fp0) ? "lv_%s = sp_box_int(_t%d); " : "lv_%s = _t%d; ", fp0r, ti);
         if (fvarg) {
           buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
                         " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
@@ -21398,6 +21400,21 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
        served by the per-class dispatch, whose String arm comes back here. */
     TyKind pty = repr_of(c, argv[0]).as_ty;
     NodeKind pnk = nt_kind(nt, argv[0]);
+    /* a String pattern with a Hash replacement: the match is looked up in
+       the Hash, on the receiver's bytes (a receiver that is no String
+       raises NoMethodError in sp_poly_recv_s) */
+    if (pty == TY_STRING && repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
+      int boxed = repr_of(c, id).as_ty == TY_POLY;
+      if (boxed) buf_puts(b, "sp_box_str_new(");
+      buf_puts(b, "sp_poly_pat_gsub_v(");
+      emit_boxed(c, argv[0], b);
+      buf_puts(b, ", sp_poly_recv_s(");
+      emit_expr(c, recv, b);
+      buf_printf(b, ", \"%s\"), ", name); emit_boxed(c, argv[1], b);
+      buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
+      if (boxed) buf_puts(b, ")");
+      return 1;
+    }
     if ((pnk == NK_InterpolatedRegularExpressionNode) || pty == TY_REGEX ||
         (pty == TY_POLY && (!repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING) ||
                             repr_of(c, argv[1]).kind != RK_BOXED))) {

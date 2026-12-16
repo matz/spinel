@@ -10027,6 +10027,12 @@ void proc_collect_used(Compiler *c, int id, NameSet *out) {
   { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) proc_collect_used(c, _ch, out); }
 }
 
+/* Prism stores locals and parameter declarations on the block itself.
+   A proc, lambda or Proc.new call only wraps that lexical scope. */
+static int proc_literal_node(const NodeTable *nt, int create) {
+  return nt_is_block_kind(nt_kind(nt, create)) ? create : nt_ref(nt, create, "block");
+}
+
 /* The ParametersNode of a proc-creating node. A `->{}` LambdaNode carries it
    directly (`parameters`); a `proc {}` / `lambda {}` / block-escape pass-through
    nests it one level deeper (block/BlockNode -> BlockParametersNode -> ParametersNode). */
@@ -10034,14 +10040,8 @@ void proc_collect_used(Compiler *c, int id, NameSet *out) {
    answers the inner ParametersNode, which a numbered-param block does not
    have. */
 int proc_numbered_params_node(Compiler *c, int create) {
-  NodeKind k = nt_kind(c->nt, create);
-  int bp;
-  if (k == NK_LambdaNode) bp = nt_ref(c->nt, create, "parameters");
-  else if (k == NK_BlockNode) bp = nt_ref(c->nt, create, "parameters");
-  else {
-    int block = nt_ref(c->nt, create, "block");
-    bp = block >= 0 ? nt_ref(c->nt, block, "parameters") : -1;
-  }
+  int block = proc_literal_node(c->nt, create);
+  int bp = block >= 0 ? nt_ref(c->nt, block, "parameters") : -1;
   if (bp < 0) return -1;
   NodeKind bk = nt_kind(c->nt, bp);
   return (bk == NK_NumberedParametersNode) ? bp : -1;
@@ -11491,8 +11491,9 @@ static int proc_param_sym(Compiler *c, int p, const char *anon) {
    in the node's `locals`, params included, so params are asked separately. A
    name the block only READS from the enclosing scope is not there. */
 static int proc_owns_local(Compiler *c, int create, const char *nm) {
-  return nt_scope_has_local(c->nt, create, nm) &&
-         !subtree_has_param_named_pub(c, nt_ref(c->nt, create, "parameters"), nm);
+  int block = proc_literal_node(c->nt, create);
+  return nt_scope_has_local(c->nt, block, nm) &&
+         !subtree_has_param_named_pub(c, nt_ref(c->nt, block, "parameters"), nm);
 }
 
 /* 1 when `nm` is declared by a block nested in the proc body -- one of its
@@ -12306,7 +12307,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int is_lambda_node = ck == NK_LambdaNode;
   int is_block_node = ck == NK_BlockNode;
   if (!is_lambda_node && !is_block_node && nt_ref(nt, create, "block") < 0) { unsupported(c, create, "proc literal without a block"); return; }
-  nd_stamp((is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), ND_BLOCK_PROC);
+  nd_stamp(proc_literal_node(nt, create), ND_BLOCK_PROC);
 
   Scope *bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
   int body = proc_body_node(c, create);
@@ -13152,11 +13153,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      the CALLER (the capture path this local no longer takes) there was
      nothing here to assign to (#4087). */
   int nbl = 0;
-  const char *const *blocs = nt_scope_locals(nt, create, &nbl);
+  int owner = proc_literal_node(nt, create);
+  const char *const *blocs = nt_scope_locals(nt, owner, &nbl);
   for (int li = 0; li < nbl; li++) {
     const char *nbuf = blocs[li];
     LocalVar *lv = scope_local(bs, nbuf);
-    if (lv && lv->is_cell && !subtree_has_param_named_pub(c, nt_ref(nt, create, "parameters"), nbuf)) {
+    if (lv && lv->is_cell && !subtree_has_param_named_pub(c, nt_ref(nt, owner, "parameters"), nbuf)) {
       /* Allocate here, not just declare: the block-local reset that would
          otherwise fill it runs only where emit_stmts sees this body as a
          BlockNode, and a proc reached through the poly enumerator never

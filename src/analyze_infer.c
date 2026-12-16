@@ -5735,6 +5735,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       { "listen",                1, 1, APR_NO_SPLAT, TY_INT        },
       { "local_address",         0, 0, APR_NO_SPLAT, TY_ADDRINFO   },
       { "remote_address",        0, 0, APR_NO_SPLAT, TY_ADDRINFO   },
+      { "connect_address",       0, 0, APR_NO_SPLAT, TY_ADDRINFO   },
       { "getsockname",           0, 0, APR_NO_SPLAT, TY_STRING     },
       { "getpeername",           0, 0, APR_NO_SPLAT, TY_STRING     },
       { "do_not_reverse_lookup", 0, 0, 0,            TY_BOOL       },
@@ -6973,8 +6974,10 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         sp_streq(key_name(c, recv), "Addrinfo") && sp_feature_required("socket")) {
       if (((sp_streq(name, "tcp") || sp_streq(name, "udp")) && argc == 2) ||
           (sp_streq(name, "ip") && argc == 1) ||
-          (sp_streq(name, "unix") && (argc == 1 || argc == 2)))
+          (sp_streq(name, "unix") && (argc == 1 || argc == 2)) ||
+          (sp_streq(name, "new") && argc >= 1 && argc <= 4))
         { *out = TY_ADDRINFO; return 1; }
+      if (sp_streq(name, "getaddrinfo") && argc >= 2 && argc <= 6) { *out = TY_POLY_ARRAY; return 1; }
     }
     /* BasicSocket.do_not_reverse_lookup, on any socket class; the writer
        answers its argument */
@@ -7000,6 +7003,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "pair",               2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "socketpair",         2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "gethostbyname",      1, 1,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
         { CORE_SOCKET, "tcp_server_sockets", 1, 2,          ACM_NO_BLOCK, TY_POLY_ARRAY },
         { CORE_SOCKET, "sockaddr_in",        2, 2,          0,            TY_STRING     },
         { CORE_SOCKET, "pack_sockaddr_in",   2, 2,          0,            TY_STRING     },
@@ -7205,7 +7210,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
       /* the reverse-lookup flag; its writer answers its argument */
       if (sp_streq(name, "do_not_reverse_lookup") && argc == 0) { *out = TY_BOOL; return 1; }
       if (sp_streq(name, "do_not_reverse_lookup=") && argc == 1) { *out = infer_type(c, argv[0]); return 1; }
-      if ((sp_streq(name, "local_address") || sp_streq(name, "remote_address")) && argc == 0)
+      if ((sp_streq(name, "local_address") || sp_streq(name, "remote_address") ||
+           sp_streq(name, "connect_address")) && argc == 0)
         { *out = TY_ADDRINFO; return 1; }
       if ((sp_streq(name, "getsockname") || sp_streq(name, "getpeername")) && argc == 0)
         { *out = TY_STRING; return 1; }

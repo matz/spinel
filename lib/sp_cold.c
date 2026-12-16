@@ -9897,6 +9897,7 @@ sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int i
   s = sp_sprintf("%s", is_unix ? "AF_UNIX" : v6 ? "AF_INET6" : "AF_INET");
   sp_gc_wb((void *)a); a->afname = sp_str_retained(s);
   a->afamily = is_unix ? AF_UNIX : v6 ? AF_INET6 : AF_INET;
+  a->pfamily = a->afamily;
   a->port = port;
   a->socktype = stype;
   a->protocol = 0;
@@ -9911,6 +9912,7 @@ sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
   const char *s = sp_sprintf("%s", "AF_UNSPEC");
   sp_gc_wb((void *)a); a->afname = sp_str_retained(s);
   a->afamily = AF_UNSPEC;
+  a->pfamily = AF_UNSPEC;
   return a;
 }
 const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);

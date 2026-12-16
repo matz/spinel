@@ -439,6 +439,7 @@ static const SockArm *sock_arm_find(const char *name) {
     { "recv_nonblock",          SOCK_OP_RECV_NB,    NULL,              0 },
     { "local_address",          SOCK_OP_ADDR_OBJ,   "sp_sock_address", 0 },
     { "remote_address",         SOCK_OP_ADDR_OBJ,   "sp_sock_address", 1 },
+    { "connect_address",        SOCK_OP_ADDR_OBJ,   "sp_sock_address", 2 },
     { "getsockname",            SOCK_OP_GETNAME,    "sp_sock_getname", 0 },
     { "getpeername",            SOCK_OP_GETNAME,    "sp_sock_getname", 1 },
     { "connect_nonblock",       SOCK_OP_CONNECT_NB, NULL,              0 },

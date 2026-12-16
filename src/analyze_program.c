@@ -154,6 +154,12 @@ int prog_load_deferred(const Compiler *c, int f) {
   int r = f > 0 && f < nt->nfile_roots ? nt_root(nt, f) : -1;
   return r >= 0 && nt_int(nt, r, "load_deferred", 0);
 }
+/* Is file f a boot library's, which the compiler loads ahead of the entry's
+   first statement (its LoadNode carries `boot`)? */
+int prog_file_boots(const Compiler *c, int f) {
+  int ld = prog_load_by(c, f);
+  return ld >= 0 && nt_int(c->nt, ld, "boot", 0);
+}
 /* File f's stamp, from the LoadNode that runs it and the file that holds
    that LoadNode (state: 0 unknown, 1 being decided, 2 not deferred, 3
    deferred). A file in a cycle of requires, or run by no require, has no

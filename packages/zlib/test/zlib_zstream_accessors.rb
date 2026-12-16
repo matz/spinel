@@ -164,3 +164,19 @@ i.inflate(z)
 i.avail_out = 2
 i << "abcdef"
 p st.(i)
+
+# ---- input past the end of a stream that set_dictionary finished
+dict = "hello world dictionary"
+d = Zlib::Deflate.new
+d.set_dictionary(dict)
+z = d.deflate("hello world " * 20, Zlib::FINISH)
+[->(i) { i.inflate("") + i.finish }, ->(i) { i << "x"; i.finish }].each do |rest|
+  i = Zlib::Inflate.new
+  begin
+    i.inflate(z + "tail")
+  rescue Zlib::NeedDict
+    i.set_dictionary(dict)
+  end
+  out = rest.call(i)
+  p [out.bytesize, out.byteslice(out.bytesize - 6, 6)]
+end

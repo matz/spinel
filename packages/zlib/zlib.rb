@@ -364,7 +364,10 @@ module Zlib
 
     # After a NeedDict: the dictionary the stream was written with, checked
     # against the id its header names, becomes the window the blocks reach
-    # back into, and the input held since goes on being read.
+    # back into, and the input held since goes on being read. Input past
+    # the end of the stream goes through to the output buffer, as after a
+    # read (CRuby keeps it on some paths and drops it on others; it is
+    # never lost here).
     def set_dictionary(dict)
       ready
       d = dict.to_s.b
@@ -376,6 +379,7 @@ module Zlib
       @stage = :blocks
       blocks
       trailer if @stage == :trailer
+      pass_rest if @stage == :ended
       dict
     end
 

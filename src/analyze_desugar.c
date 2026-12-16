@@ -12910,6 +12910,95 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   return 1;
 }
 
+/* Is scope si a method_missing whose name is its first parameter, required (a default is a name no call hands it)
+   and never assigned in its body (a bare super hands on what it holds)? */
+static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
+  const NodeTable *nt = c->nt;
+  if (si < 0 || si >= c->nscopes) return 0;
+  const Scope *sc = &c->scopes[si];
+  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->is_cmethod || sc->nparams < 1 || sc->def_node < 0 ||
+      !sc->pnames[0]) return 0;
+  const char *vn = sc->pnames[0];
+  int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  if (nr < 1 || !req || nt_kind(nt, req[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, req[0], "name"), vn))
+    return 0;
+  for (int id = 0; id < nt->count; id++) {
+    if (c->nscope[id] != si) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (!comp_is_local_write(k) || nt_is_param_kind(k)) continue;
+    const char *wn = key_name(c, id);
+    if (wn && sp_streq(wn, vn)) return 0;
+  }
+  return 1;
+}
+/* Is local read arg the name a method_missing is given (dsend_mm_scope_keeps_name)? */
+static int dsend_is_mm_name_param(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, arg, "name");
+  int si = c->nscope[arg];
+  return vn && dsend_mm_scope_keeps_name(c, si) && sp_streq(c->scopes[si].pnames[0], vn);
+}
+/* The names a method_missing's name parameter can hold (dsend_is_mm_name_param): those the program's calls of
+   method_missing hand it as literals, the missing-method splits' among them. A call handing a method_missing's own
+   name on (a forwarding send's arm, an explicit call or super with it) adds none past these. Any other name, or a
+   :method_missing a send or a Method may call by, answers 0, and the send keeps the program's literals.
+   (not every literal: a method_missing forwarding by public_send to a receiver of no known class took an arm per
+   name the program spells, each binding untyped arguments to every method of that name) */
+static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
+  const NodeTable *nt = c->nt;
+  *names = NULL; *n = 0;
+  if (!dsend_is_mm_name_param(c, arg)) return 0;
+  int ok = 1, cap = 0;
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  NT_FOREACH_KIND(nt, NK_SymbolNode, sy) {
+    const char *v = nt_str(nt, sy, "value");
+    if (v && sp_streq(v, "method_missing")) { ok = 0; break; }
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, st) {
+    if (!ok) break;
+    const char *v = nt_str(nt, st, "content");
+    if (v && sp_streq(v, "method_missing")) ok = 0;
+  }
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
+    if (!ok) break;
+    const Scope *ss = comp_scope_of(c, fs);
+    if (ss && ss->name && sp_streq(ss->name, "method_missing") && !dsend_mm_scope_keeps_name(c, c->nscope[fs])) ok = 0;
+  }
+  for (int id = an_calls_named_first(c, "method_missing"); ok && id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "method_missing")) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av) { ok = 0; break; }
+    int x = av[0];
+    NodeKind xk = nt_kind(nt, x);
+    if (xk == NK_SymbolNode || xk == NK_StringNode) {
+      const char *v = xk == NK_SymbolNode ? nt_str(nt, x, "value") : nt_str(nt, x, "content");
+      if (v && *v && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+      continue;
+    }
+    if (nt_int(nt, id, "dsend_mm", 0) && xk == NK_CallNode) x = nt_ref(nt, x, "receiver");
+    if (!dsend_is_mm_name_param(c, dsend_name_local(c, x))) ok = 0;
+  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, su) {
+    if (!ok) break;
+    const Scope *ss = comp_scope_of(c, su);
+    if (!ss || !ss->name || !sp_streq(ss->name, "method_missing")) continue;
+    int an = 0; const int *av = nt_call_args(nt, su, &an);
+    if (an < 1 || !av) continue;
+    NodeKind xk = nt_kind(nt, av[0]);
+    if (xk == NK_SymbolNode) { const char *v = nt_str(nt, av[0], "value"); if (v && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v); }
+    else if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
+  }
+  anh_free(&seen);
+  if (!ok || *n == 0) {
+    for (int k = 0; k < *n; k++) free((*names)[k]);
+    free(*names); *names = NULL; *n = 0;
+    return 0;
+  }
+  return 1;
+}
+
 /* Is node n in a `def self.m` written in its class: a class method whose
    self is that class (or a subclass), not a module method an `extend`
    copied in, which a macro may run from a class body. */
@@ -13960,7 +14049,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         if (anh_has(&c->dsn.lits, cand[k])) lits[nlit++] = cand[k];
       use = lits; nuse = nlit;
       /* a local that only ever holds literal names holds one of those */
-      if (dsend_local_names(c, dsend_name_local(c, argv[0]), &own, &nown)) {
+      if (dsend_local_names(c, dsend_name_local(c, argv[0]), &own, &nown) ||
+          dsend_mm_param_names(c, dsend_name_local(c, argv[0]), &own, &nown)) {
         /* none of them takes this many arguments: no arm would be left, so
            keep the literals' arms (and their NoMethodError) as before */
         int fits = splat_src >= 0;

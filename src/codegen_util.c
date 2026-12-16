@@ -5953,6 +5953,22 @@ int hash_bigint_key(Compiler *c, int key, TyKind kt) {
    (a Range, a Time, a Complex, a Rational...) are asked of their traits
    row: none is a String, a Symbol or an Integer, and Complex(1, 0).eql?(1)
    is false. */
+/* a builtin value kept by its own handle (an exception, a Proc, a Time, a
+   Thread...): never a key of a String, Symbol or Integer table */
+static int hash_key_foreign_builtin(TyKind t) {
+  switch (t) {
+  case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+  case TY_TIME: case TY_COMPLEX: case TY_RATIONAL: case TY_MATCHDATA: case TY_EXCEPTION:
+  case TY_PROC: case TY_CURRY: case TY_FIBER: case TY_THREAD: case TY_QUEUE: case TY_MUTEX:
+  case TY_CONDVAR: case TY_RANDOM: case TY_DIR: case TY_ADDRINFO: case TY_SOCKOPT: case TY_TMS:
+  case TY_PROCESS_STATUS: case TY_OPENSTRUCT: case TY_METHOD: case TY_IO: case TY_ARGF:
+  case TY_ENUMERATOR: case TY_CLASS:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 int hash_key_misses(Compiler *c, int key, TyKind kt) {
   TyKind actual = repr_as_ty(c, key);
   if (actual == TY_UNKNOWN) actual = store_value_kind(c, key);
@@ -5964,7 +5980,7 @@ int hash_key_misses(Compiler *c, int key, TyKind kt) {
          actual == TY_BIGINT || actual == TY_FLOAT || actual == TY_SYMBOL ||
          actual == TY_STRING || actual == TY_REGEX ||
          ty_is_struct_valued(actual) || ty_is_array(actual) || ty_is_hash(actual) ||
-         ty_is_object(actual);
+         ty_is_object(actual) || hash_key_foreign_builtin(actual);
 }
 
 /* a key the table's own key kind cannot carry to a block's parameter */

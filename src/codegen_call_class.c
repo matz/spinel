@@ -7578,6 +7578,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   int body = recv < 0 ? emit_self_class_body(c, id) : -1;
   if (body >= 0) {
     int smi = cplan_method_target(c, id, body, name, CT_CMETHOD, NULL);
+    /* (a `class << self` accessor's own version is its slot, which the plan reads where the accessor is in
+       effect: a def of the name before it is a version a call ahead of the accessor runs instead) */
+    if (smi >= 0 && c->scopes[smi].attr_version && c->classes[body].name &&
+        emit_sg_accessor(c, id, body, c->classes[body].name, name, argc, argv, b))
+      return 1;
     if (smi < 0 && argc == 0 && comp_class_anonymous(c, body) && is_name_reader(name)) {
       buf_printf(b, "%s((sp_Class){%d})",
                  comp_class_reader_fn(c, name, 0), body);

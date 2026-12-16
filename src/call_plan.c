@@ -7830,7 +7830,10 @@ int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own
 }
 /* See call_plan.h. */
 int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
-  if (ci < 0 || ci >= c->nclasses || !name || !class_chain_has_cm_rm_undef(c, ci)) return 0;
+  if (ci < 0 || ci >= c->nclasses || !name) return 0;
+  /* (a class method def of the name, which the accessor replaces where its `class << self` runs, is the one a
+     call before it meets: the record tells which, as it does after a remove or undef) */
+  if (!class_chain_has_cm_rm_undef(c, ci) && call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0) return 0;
   int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
   int gone = 0;
   if (id < 0) {

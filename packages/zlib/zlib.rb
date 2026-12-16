@@ -166,8 +166,9 @@ module Zlib
           mode.to_i
         elsif mode.respond_to?(:to_int)
           i = mode.to_int
-          unless i.is_a?(Integer)
-            raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{i.class})"
+          unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
+            got = Kernel.instance_method(:class).bind_call(i)
+            raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{got})"
           end
           i
         else
@@ -452,7 +453,7 @@ module Zlib
     def read(str)
       @buf << str
       return if @stage == :ended
-      ob_grow if !@ob_live && !str.empty?   # a run starts with a buffer
+      ob_grow if (!@ob_live || @ob_avail == 0) && !str.empty?   # a run starts with room
       @total_in += str.bytesize
       header if @stage == :header
       blocks if @stage == :blocks
@@ -1435,14 +1436,20 @@ module Zlib
     # (CRuby drops it, and its member has a hole or no header.)
     # With sync on, the IO is flushed after the write it took; a flush that
     # failed is owed (@flush_owed) and done first next time, the bytes not
-    # sent again.
-    def __write_out
+    # sent again. `pay` false leaves an owed flush to the caller's own.
+    def __write_out(pay = true)
       Native.deflater_detach(@z)
       unless @unsent.empty?
         @io.write(@unsent)
         @unsent = String.new
         @flush_owed ||= @sync && @io.respond_to?(:flush)   # an owed flush stays owed
       end
+      __pay_flush if pay
+    end
+
+    # An owed IO flush, done before a write takes its input: one that fails
+    # again leaves the input untaken, so a retry does not add it twice.
+    def __pay_flush
       return unless @flush_owed
       @io.flush
       @flush_owed = false
@@ -1452,6 +1459,7 @@ module Zlib
     def write(str)
       __open_check
       s = str.to_s
+      __pay_flush
       @unsent << __header
       __run(@unsent, s, @sync ? Zlib::SYNC_FLUSH : Zlib::NO_FLUSH) if !s.empty? || @sync
       @crc = Zlib.crc32(s, @crc)
@@ -1472,8 +1480,11 @@ module Zlib
       mode = Zlib.__flush_mode(mode, Zlib::SYNC_FLUSH)
       @unsent << __header
       __run(@unsent, String.new, mode) unless mode == Zlib::NO_FLUSH
-      __write_out
-      @io.flush if @io.respond_to?(:flush)
+      __write_out(@sync)   # sync off: the flush below is the owed one too
+      if @io.respond_to?(:flush)
+        @io.flush
+        @flush_owed = false
+      end
       self
     end
 

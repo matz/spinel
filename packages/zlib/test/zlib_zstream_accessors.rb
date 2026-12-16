@@ -180,3 +180,14 @@ z = d.deflate("hello world " * 20, Zlib::FINISH)
   out = rest.call(i)
   p [out.bytesize, out.byteslice(out.bytesize - 6, 6)]
 end
+
+# a buffer set to no room grows before a run, as CRuby's does
+z = Zlib.deflate("abc")
+[0, 1].each do |n|
+  i = Zlib::Inflate.new
+  i.avail_out = n
+  i << z.byteslice(0, 2)
+  r = [n, i.avail_out]
+  i << z.byteslice(2, z.bytesize - 2)
+  p r + [i.avail_out, i.flush_next_out]
+end

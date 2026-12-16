@@ -92,3 +92,5 @@ Zlib::Inflate avail_out=: Zlib::Error: stream is not ready
 [36, 3000, 0, 0]
 [244, "d tail"]
 [245, " tailx"]
+[0, 2048, 2045, "abc"]
+[1, 1, 2046, "abc"]

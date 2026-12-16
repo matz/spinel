@@ -11717,66 +11717,25 @@ static void sv_block_local(NodeTable *nt, const int *parent, int id, const char 
   }
 }
 
-/* The name Proc#parameters reports for parameter p, as proc_param_sym
-   picks it: the name the program wrote (nt_wname), `anon` for one with
-   none, CRuby's text for an anonymous one the desugar named, and nothing
-   for a nameless slot or for a parameter the desugar made that is none */
-static void proc_param_sym_intern(Compiler *c, int p, const char *anon) {
-  const char *w;
-  switch (desugared_param_name(c->nt, p, &w)) {
-  case DPN_NONE: case DPN_NAMELESS: return;
-  case DPN_WRITTEN: comp_sym_intern(c, w); return;
-  default:
-    if (nt_str(c->nt, p, "name")) comp_sym_intern(c, nt_wname(c->nt, p));
-    else if (anon) comp_sym_intern(c, anon);
-  }
+/* Intern the same kinds and names emission will publish before the
+   codegen prologue sizes the symbol table. */
+static void intern_proc_parameter(void *data, const char *kind, const char *name) {
+  Compiler *c = data;
+  comp_sym_intern(c, kind);
+  if (name) comp_sym_intern(c, name);
 }
 
-/* Proc#parameters reports param kinds (:req/:opt/:rest/:keyreq/:key/
-   :keyrest/:block) and names as symbols; the ones proc literal id reports
-   are interned before the codegen prologue sizes the table. Anonymous
-   rest/kwrest/block use the CRuby placeholder names (:*, :**, :&); numbered
-   params report :_1.._9. A desugar that makes a lambda later
-   (desugar_symbol_var_block_arg) interns its own. */
 static void proc_param_syms_intern(Compiler *c, int id) {
   comp_sym_intern(c, "req");
   comp_sym_intern(c, "opt");
   int pn = a_proc_params_node(c, id);
-  if (pn < 0) {
+  if (pn >= 0) an_each_parameter(c->nt, pn, 0, intern_proc_parameter, c);
+  else {
     for (int k = 1; k <= 9; k++) {
       char nbuf[4];
       snprintf(nbuf, sizeof nbuf, "_%d", k);
       comp_sym_intern(c, nbuf);
     }
-    return;
-  }
-  /* the names the program wrote (nt_wname), not the slots' */
-  static const char *const lists[] = { "requireds", "optionals", "posts" };
-  for (int q = 0; q < 3; q++) {
-    int ln = 0; const int *lv = nt_arr(c->nt, pn, lists[q], &ln);
-    for (int k = 0; k < ln; k++) proc_param_sym_intern(c, lv[k], NULL);
-  }
-  int rest = nt_ref(c->nt, pn, "rest");
-  if (rest >= 0) {
-    comp_sym_intern(c, "rest");
-    proc_param_sym_intern(c, rest, "*");
-  }
-  int kn = 0; const int *kws = nt_arr(c->nt, pn, "keywords", &kn);
-  for (int k = 0; k < kn; k++) {
-    NodeKind kk = nt_kind(c->nt, kws[k]);
-    comp_sym_intern(c,
-                    (kk == NK_OptionalKeywordParameterNode) ? "key" : "keyreq");
-    proc_param_sym_intern(c, kws[k], NULL);
-  }
-  int kwrest = nt_ref(c->nt, pn, "keyword_rest");
-  if (kwrest >= 0) {
-    comp_sym_intern(c, "keyrest");
-    proc_param_sym_intern(c, kwrest, "**");
-  }
-  int bpar = nt_ref(c->nt, pn, "block");
-  if (bpar >= 0) {
-    comp_sym_intern(c, "block");
-    proc_param_sym_intern(c, bpar, "&");
   }
 }
 

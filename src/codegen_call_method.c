@@ -56,66 +56,25 @@ static void method_param_add_n(MethodParam **v, int *n, int *cap, const char *ki
   }
   (*v)[(*n)++] = (MethodParam){ kind, name, len };
 }
-/* Add the entry of parameter node p: the name the program wrote for it
-   (desugared_param_name, nt_wname), none for a destructuring
-   group's, no entry for a parameter the desugar made that is none */
-static void method_param_add(Compiler *c, MethodParam **v, int *n, int *cap, const char *kind, int p) {
-  const char *w = NULL, *slot = nt_str(c->nt, p, "name");
-  switch (slot ? desugared_param_name(c->nt, p, &w) : DPN_NAMELESS) {
-  case DPN_NONE: return;
-  case DPN_NAMELESS: method_param_add_n(v, n, cap, kind, NULL, 0); return;
-  case DPN_WRITTEN: method_param_add_n(v, n, cap, kind, w, strlen(w)); return;
-  default: { const char *wr = nt_wname(c->nt, p); method_param_add_n(v, n, cap, kind, wr, strlen(wr)); return; }
-  }
+typedef struct { MethodParam *entries; int n, cap; } MethodParams;
+static void method_param_add(void *data, const char *kind, const char *name) {
+  MethodParams *m = data;
+  method_param_add_n(&m->entries, &m->n, &m->cap, kind, name, name ? strlen(name) : 0);
 }
 
-/* The #parameters entries of the parameters node pn4 (-1: none), in CRuby's
-   order: req, opt, rest, post-req, keyreq, key, keyrest (nokey for
-   `**nil`), block, each by the name the program wrote (method_param_add);
-   a destructuring group has none, and neither has a C extension's method.
-   Returns the count; *out is malloc'd. */
 static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   const NodeTable *nt = c->nt;
-  MethodParam *v = NULL;
-  int n = 0, cap = 0;
+  MethodParams m = {0};
   *out = NULL;
   if (pn4 < 0) return 0;
   int ca = nt_int(nt, pn4, "cext_arity", -99);
   if (ca != -99) {
     int count = ca < 0 ? 1 : ca;
-    for (int i = 0; i < count; i++) method_param_add_n(&v, &n, &cap, ca < 0 ? "rest" : "req", NULL, 0);
-    *out = v;
-    return n;
+    for (int i = 0; i < count; i++) method_param_add(&m, ca < 0 ? "rest" : "req", NULL);
   }
-  /* (the keywords twice: the required ones first, as CRuby lists them) */
-  static const struct { const char *arr; const char *kind; NodeKind only; } PKINDS[] = {
-    { "requireds", "req", NK_NONE }, { "optionals", "opt", NK_NONE },
-    { "rest", NULL, NK_NONE },   /* placeholder: rest emitted in this slot */
-    { "posts", "req", NK_NONE }, { "keywords", "keyreq", NK_RequiredKeywordParameterNode },
-    { "keywords", "key", NK_OptionalKeywordParameterNode },
-  };
-  for (size_t pk = 0; pk < sizeof PKINDS / sizeof PKINDS[0]; pk++) {
-    if (!PKINDS[pk].kind) {   /* the rest param, in CRuby's slot */
-      int rest4 = nt_ref(nt, pn4, "rest");
-      if (rest4 >= 0 && nt_str(nt, rest4, "name")) method_param_add(c, &v, &n, &cap, "rest", rest4);
-      continue;
-    }
-    int an4 = 0; const int *av4 = nt_arr(nt, pn4, PKINDS[pk].arr, &an4);
-    for (int e4 = 0; e4 < an4; e4++) {
-      const char *pnm4 = nt_str(nt, av4[e4], "name");
-      /* a destructuring group (`def d((x, y), z)`) has no name of its own */
-      if (!pnm4 && nt_kind(nt, av4[e4]) != NK_MultiTargetNode) continue;
-      if (PKINDS[pk].only != NK_NONE && nt_kind(nt, av4[e4]) != PKINDS[pk].only) continue;
-      method_param_add(c, &v, &n, &cap, PKINDS[pk].kind, av4[e4]);
-    }
-  }
-  int kwr4 = nt_ref(nt, pn4, "keyword_rest");
-  if (kwr4 >= 0 && nt_kind(nt, kwr4) == NK_NoKeywordsParameterNode) method_param_add_n(&v, &n, &cap, "nokey", NULL, 0);
-  else if (kwr4 >= 0 && nt_str(nt, kwr4, "name")) method_param_add(c, &v, &n, &cap, "keyrest", kwr4);
-  int blk4 = nt_ref(nt, pn4, "block");
-  if (blk4 >= 0 && nt_str(nt, blk4, "name")) method_param_add(c, &v, &n, &cap, "block", blk4);
-  *out = v;
-  return n;
+  else an_each_parameter(nt, pn4, 1, method_param_add, &m);
+  *out = m.entries;
+  return m.n;
 }
 
 /* The parameters node of method mi: its def's, or a define_method's

@@ -13648,11 +13648,27 @@ static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
   const char *root = cu_class_root(c, k);
   return !root || core_method_vis(root, sym, 1, NULL) != 0;
 }
+/* A private method at the root is present, but public_method may take
+   only a public override. Class values use their class-side presence list. */
+static void capture_root_visibility(Compiler *c, int id, const char *sym, CplanCaptureGuard *g) {
+  if (!nt_int(c->nt, id, "public_capture", 0)) return;
+  int vis = root_reopen_method_vis(c, id, -1, sym, "Class");
+  if (vis < 0) vis = cplan_top_def_vis(c, id, sym);
+  if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) return;
+  g->closed_root = vis;
+  int cap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (cplan_obj_responds(c, k, sym, id) != 2) continue;
+    SP_VEC_ENSURE(g->public_cls, cap, g->npublic + 1, 4);
+    g->public_cls[g->npublic++] = k;
+  }
+}
 /* The wrapper's binder facts say when it is safe to prove absence.
    Use the same site-sensitive targets as Method reflection. A mixin
    only protects a name it supplies, including inherited core methods. */
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
   CplanCaptureGuard g = {0};
+  capture_root_visibility(c, id, sym, &g);
   g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
                   !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1);
   /* (nor a method the program gives every class value: a top-level def, a
@@ -16097,11 +16113,10 @@ CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name,
     f.mi = tm;
     f.vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
   }
-  /* A receiverless call in instance_eval can reach a private method. */
-  int recv = nt_ref(c->nt, id, "receiver");
-  int ie_self = nt_kind(c->nt, recv) == NK_SelfNode && nt_int(c->nt, recv, "ie_self", 0);
+  /* A Method wrapper and send reach a private fallback just as they
+     reach a private class method. public_method checks at capture. */
   Scope *s = &c->scopes[f.mi];
-  if (!ie_self && f.vis != SP_VIS_PUBLIC) f.kind = CF_VISIBILITY;
+  if (f.vis != SP_VIS_PUBLIC && cplan_call_enforces_vis(c, id)) f.kind = CF_VISIBILITY;
   else if (s->yields || (s->blk_param && s->blk_param[0]) ||
            (s->rest_idx >= 0 && !rest_packable_arm(c, s))) f.kind = CF_UNSUPPORTED;
   else if (s->class_id < 0 && cplan_top_name_reads_class_self(c, name)) f.kind = CF_TOP_SELF;

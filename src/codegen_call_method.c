@@ -3478,8 +3478,7 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
 }
 /* The receiver is already held. A miss raises before allocating the
    Method, even if the caller never invokes it. */
-static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
-  CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
+static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const char *sym, int tv, Buf *b) {
   /* a class value lacks the name where neither the Class surface nor a
      class method of the name, of any visibility, answers for it (the
      respond_to?(sym, true) a class value takes) */
@@ -3512,10 +3511,38 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
   buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
   emit_str_literal(b, sym);
   buf_printf(b, ", _t%d)); ", tv);
+}
+
+static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
+  CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
+  emit_capture_miss(c, id, g, sym, tv, b);
+  if (!nt_int(c->nt, id, "public_capture", 0)) return;
+
+  const char *kind = g.closed_root == SP_VIS_PROTECTED ? "protected" : "private";
+  if (g.closed_root) {
+    /* The inherited method is closed. Keep a nearer public implementation
+       on the receiver, including a program reopening of a builtin class. */
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, ")");
+    for (int i = 0; i < g.npublic; i++)
+      buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, g.public_cls[i]);
+    free(g.public_cls);
+    for (int i = 0; BAM_RECV_CLS[i]; i++) {
+      int def = cplan_builtin_reopen_def(c, id, BAM_RECV_CLS[i], sym, NULL);
+      if (def < 0 || !cplan_reopen_def_public(c, id, def, sym)) continue;
+      buf_puts(b, " || ("); buf_printf(b, BAM_RECV_TST[i], tv, tv); buf_puts(b, ")");
+    }
+    buf_printf(b, ")) { sp_exc_stage_recv(sp_box_class(sp_poly_class_val(_t%d))); sp_exc_stage_name(", tv);
+    emit_str_literal(b, sym);
+    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '%%s' is %s\", ", kind);
+    emit_str_literal(b, sym);
+    buf_printf(b, ", sp_poly_class_name(_t%d))); } ", tv);
+  }
   /* a public_method of a class value whose class method of the name is
      there but not public (private_class_method) is CRuby's NameError for
      its visibility */
-  if (cv && nt_int(c->nt, id, "public_capture", 0)) {
+  if (g.class_value || g.closed_root) {
     CplanPresList l;
     cplan_class_value_presence_mask(c, id, sym, 1, &l);
     buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
@@ -3525,7 +3552,7 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
     cplan_presence_list_free(&l);
     buf_printf(b, ")) { sp_exc_stage_name(");
     emit_str_literal(b, sym);
-    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '#<Class:%%s>' is private\", ");
+    buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '#<Class:%%s>' is %s\", ", kind);
     emit_str_literal(b, sym);
     buf_printf(b, ", sp_class_val_display(_t%d))); } ", tv);
   }

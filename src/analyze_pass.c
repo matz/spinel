@@ -27104,10 +27104,10 @@ static int const_recv_cmethod_mi(Compiler *c, int call, int recv, const char *na
    (cplan_forwarded_yield_target), and through a call ymi hands its own `&blk` on
    to -- with the arguments it passes: visit(c, site, argv, argc, ctx) for
    each. Answers the OR of what visit answers. */
-int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
+static int method_obj_body_sites(Compiler *c, int ymi, int call, int depth,
                                 int (*visit)(Compiler *, int, const int *, int, void *), void *ctx) {
   const NodeTable *nt = c->nt;
-  int y = depth > 4 ? -1 : cplan_forwarded_yield_target(c, ymi);
+  int y = cplan_forwarded_yield_target(c, ymi);
   if (y < 0) return 0;
   int changed = 0;
   const int *sites = NULL;
@@ -27132,9 +27132,27 @@ int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
     if (r < 0 || nt_kind(nt, r) == NK_SelfNode) t = comp_self_call_mi(c, u, un);
     else if (ty_is_object(infer_type(c, r))) t = call_target(c, u, ty_object_class(infer_type(c, r)), un, 0, NULL);
     else t = const_recv_cmethod_mi(c, u, r, un);
-    if (t >= 0 && t != y) changed |= method_obj_block_sites_each(c, t, u, depth + 1, visit, ctx);
+    if (t != y) changed |= method_obj_block_sites_each(c, t, u, depth + 1, visit, ctx);
   }
   return changed;
+}
+
+/* Direct, forwarded and unnamed Method blocks all see the same sites.
+   Dispatch selects the handle's nearest method at run time. Each Ruby
+   body supplies yield sites, even when the callable is a proc. */
+int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
+                                int (*visit)(Compiler *, int, const int *, int, void *), void *ctx) {
+  if (depth > 4) return 0;
+  int recv = nt_ref(c->nt, call, "receiver");
+  if (recv >= 0 && infer_type(c, recv) == TY_IO) {
+    CplanIOArms io = cplan_io_arms(c, call, nt_str(c->nt, call, "name"), IO_TARGETS);
+    int changed = 0;
+    for (int i = 0; i < io.n; i++)
+      changed |= method_obj_body_sites(c, io.arm[i].mi, call, depth, visit, ctx);
+    free(io.arm);
+    if (io.block) return changed;
+  }
+  return method_obj_body_sites(c, ymi, call, depth, visit, ctx);
 }
 
 static int bind_method_obj_site(Compiler *c, int site, const int *argv, int argc, void *ctx) {
@@ -28208,18 +28226,20 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       int tmi = method_obj_target_mi(c, bmns[j]);
       if (tmi >= 0 && !method_call_param_shift(c, bmns[j], tmi)) bmns[ntgt++] = tmi;
     }
-    int ymi = -1;
+    int ymi = -1, io_block = 0;
     if (ntgt > 0) {
+      TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
       if (recv < 0) ymi = comp_self_call_mi(c, id, name);
-      else if (infer_type(c, recv) == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
+      else if (rt == TY_IO) io_block = cplan_io_block(c, id, name).takes;
+      else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
       else if (sp_streq(name, "new") && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
         int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
         if (cid >= 0) ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
       }
-      else if (ty_is_object(infer_type(c, recv))) ymi = call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL);
+      else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
-    if (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0) {
+    if (io_block || (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0)) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
       free(bmns);
       return changed | 2;

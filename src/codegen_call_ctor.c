@@ -5091,6 +5091,159 @@ static int dproc_self_is_ident(const char *e) {
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
   return 1;
 }
+
+/* A bare function declares only its parameters. Let the existing block
+   value emitter route next to the returned slot when needed. */
+static void emit_hash_default_body(Compiler *c, int hblk, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  int hbody = nt_ref(nt, hblk, "body");
+  int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
+  /* a `next <v>` answers the missing key: the body writes a slot the
+     function returns, where a bare `continue` had no loop to leave */
+  if (bn > 0 && vp_first_jump(c->nt, hbody, VJ_NEXT) >= 0) {
+    int vtmp = ++g_tmp;
+    char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
+    emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", dst, dst);
+    emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
+    emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
+    return;
+  }
+  if (!bn) { buf_puts(pb, "  return sp_box_nil();\n"); return; }
+  for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
+  int last = bb[bn - 1];
+  Buf vexpr = {0}, vpre = {0};
+  Buf *svp = g_pre; g_pre = &vpre;
+  if (repr_of(c, last).kind == RK_BOXED) emit_expr(c, last, &vexpr);
+  else emit_boxed(c, last, &vexpr);
+  g_pre = svp;
+  buf_drain_to(&vpre, pb);
+  emit_indent(pb, 1);
+  buf_printf(pb, "return %s;\n", vexpr.p ? vexpr.p : "sp_box_nil()");
+  free(vexpr.p);
+}
+
+static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+  const char *hp = block_param_name(c, hblk, 0);
+  const char *kp = block_param_name(c, hblk, 1);
+  const char *dn = uid_new();
+  /* Built into a buffer of its own and appended once complete, as a
+     proc literal's function is: a nested default block's function
+     written straight into g_procs landed in the middle of this one. */
+  Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  Buf *pb = &dproc_buf;
+  /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
+     in a Hash subclass's) has its self in a temporary of the caller's
+     function (`_t3`): the call passes that pointer, and the body reads
+     it as `self`, as for a method's own. */
+  /* (the method's own self, or the temporary of an inlined initialize
+     for a block that initialize, or one above it, writes: a caller's
+     block that the initialize forwards (`super(&b)`) reads the self of
+     the code that wrote it, even a method of the same class, not the
+     temporary) */
+  Scope *dps = comp_scope_of(c, hblk);
+  int dp_reopen_ok = g_emitting_class_id >= 0 &&
+                     (!class_is_builtin_reopen(c, g_emitting_class_id) ||
+                      (c->classes[g_emitting_class_id].name &&
+                       (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
+                        sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
+  int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
+                 dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
+                 (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
+                 (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
+  char *dp_self_at = dp_self ? sp_xstrdup(g_self) : NULL;
+  /* (the struct is named by the class's C name: a long name is hashed) */
+  const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
+  /* A value-typed class's method holds self by value: the hash takes a
+     heap copy (its box's), which the function reads back by value, as
+     the method's own `self` */
+  const char *dp_val = !dp_self && g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
+                       comp_ty_value_obj(c, ty_object(g_emitting_class_id)) ? c->classes[g_emitting_class_id].c_name : NULL;
+  buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
+  if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
+  else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
+  else buf_puts(pb, "  (void)_dproc_self;\n");
+  if (hp) {
+    /* a caller's block an inlined method forwards (`Hash.new(&b)`) had
+       its parameters typed as that method's yield binds them: boxed */
+    LocalVar *hlv = dps ? scope_local(dps, hp) : NULL;
+    if (hlv && hlv->type == TY_POLY)
+      buf_printf(pb, "  sp_RbVal lv_%s = sp_box_obj(_self_h, SP_BUILTIN_POLY_POLY_HASH); (void)lv_%s;\n", rename_local(hp), rename_local(hp));
+    else buf_printf(pb, "  sp_PolyPolyHash *lv_%s = _self_h; (void)lv_%s;\n", rename_local(hp), rename_local(hp));
+  }
+  if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
+  if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
+  const char *sv_self = g_self;
+  if (dp_self) g_self = "self";
+  CgPre sv_pre = cg_pre_enter(pb, 1);
+  /* This is a separate C function returning sp_RbVal. A deferred exit
+     through ensure must use its own return slot and unwind stack, even
+     for a forwarded block or a call through a constant alias. */
+  CgFnState saved = g_cg.fn;
+  CgLoopState loop = g_cg.loop;
+  CgEnsureStacks outer;
+  if (g_ensure_depth || g_rescue_save_depth) outer = g_eh;
+  g_cg.loop = (CgLoopState){ .brk_skip_id = -1, .brk_call = -1 };
+  g_fn_pr_label = g_method_pr_label = NULL;
+  g_fn_pr_var = g_method_pr_var = NULL;
+  g_ensure_depth = g_exc_frame_depth = g_rescue_save_depth = 0;
+  g_ret_type = g_fn_ret_type = TY_POLY;
+  g_ret_handle = g_ret_oint = g_c_ret_void = 0;
+  g_result_var = NULL;
+  g_result_poly = 0;
+  ahead_body_enter(c);
+  emit_hash_default_body(c, hblk, pb);
+  ahead_body_leave(c);
+  g_cg.fn = saved;
+  g_cg.loop = loop;
+  if (g_ensure_depth || g_rescue_save_depth) g_eh = outer;
+  cg_pre_leave(sv_pre); g_self = sv_self;
+  buf_puts(pb, "}\n");
+  buf_drain_to(&dproc_buf, &g_procs);
+  if (dp_val) {
+    /* (the copy is rooted across the hash's own allocation, which runs
+       before the constructor stores it) */
+    int tv = ++g_tmp;
+    buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(self).v.p; SP_GC_ROOT(_t%d); "
+                  "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, tv, dn, tv);
+  }
+  else if (dp_self && sp_streq(dp_self_at, "self")) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
+  else if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)(%s))", dn, dp_self_at);
+  else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
+  free(dp_self_at);
+}
+
+static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") < 0) {
+    /* The node, its write slot, or a local introduced for a receiver
+       such as Hash.new(0).tap may carry the specialized representation. */
+    TyKind ht = repr_as_ty(c, id);
+    if (!ty_is_hash(ht)) ht = write_slot_ty(c, id);
+    if (!ty_is_hash(ht)) ht = hash_new_local_write_ty(c, id);
+    if (!ty_is_hash(ht)) return 0;
+    const char *hcn = ty_hash_cname(ht);
+    if (argc == 0 || nt_kind(nt, argv[0]) == NK_NilNode) buf_printf(b, "sp_%sHash_new()", hcn);
+    else emit_hash_new_with_default(c, ht, argv[0], b);
+    return 1;
+  }
+  if (emit_hash_new_block_arg(c, id, argc, b)) return 1;
+  if (hash_new_block_is_proc(c, id)) {
+    /* A block that needs a frame of its own is a real proc, as analysis
+       decided (hash_new_block_is_proc), with its captures in cells; the
+       hash's default calls it through sp_dyn_hash_dproc, the trampoline a
+       Hash constructed through a Class value already uses, and marks it
+       through dproc_self. */
+    int tp = ++g_tmp;
+    buf_printf(b, "({ sp_Proc *_t%d = ", tp);
+    emit_proc_literal(c, id, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
+  }
+  else emit_hash_default_function(c, id, b);
+  return 1;
+}
+
 /* A local statically holding one class constant dispatches like the
    constant itself (`k = Klass; k.new(...)`), boxed to match the poly type
    of a class-variable construction (#2653). */
@@ -5663,144 +5816,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       { *out = 1; return 1; }
     }
-    /* Hash.new / Hash.new(default) whose variant was pinned on the node
-       (argument position pins PolyPoly): construct that variant directly.
-       `Hash.new(0).tap { }` is lowered to a local's write of the receiver,
-       which holds the variant: the constructor takes it from there
-       (hash_new_local_write_ty). */
-    if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") < 0 &&
-        (ty_is_hash(repr_as_ty(c, id)) ||
-         ty_is_hash(write_slot_ty(c, id)) || ty_is_hash(hash_new_local_write_ty(c, id)))) {
-      TyKind ht = ty_is_hash(repr_as_ty(c, id)) ? repr_as_ty(c, id)
-                : ty_is_hash(write_slot_ty(c, id)) ? write_slot_ty(c, id) : hash_new_local_write_ty(c, id);
-      const char *hcn = ty_hash_cname(ht);
-      if (argc == 0 || nt_kind(nt, argv[0]) == NK_NilNode) buf_printf(b, "sp_%sHash_new()", hcn);
-      else emit_hash_new_with_default(c, ht, argv[0], b);
-      { *out = 1; return 1; }
-    }
-    /* Hash.new { |hash, key| default } -> a PolyPolyHash with a default-proc
-       function computing the missing-key value. PolyPoly boxes each key by
-       value, so a symbol key round-trips as a symbol (inspect renders `a:`),
-       a string as a string, etc. -- faithful for the dynamically-keyed hash a
-       default block implies. */
-    if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0) {
-      if (emit_hash_new_block_arg(c, id, argc, b)) { *out = 1; return 1; }
-      if (hash_new_block_is_proc(c, id)) {
-        /* A block that needs a frame of its own is a real proc, as analysis
-           decided (hash_new_block_is_proc), with its captures in cells; the
-           hash's default calls it through sp_dyn_hash_dproc, the trampoline a
-           Hash constructed through a Class value already uses, and marks it
-           through dproc_self. */
-        int tp = ++g_tmp;
-        buf_printf(b, "({ sp_Proc *_t%d = ", tp);
-        emit_proc_literal(c, id, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
-        { *out = 1; return 1; }
-      }
-      int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-      int hbody = nt_ref(nt, hblk, "body");
-      const char *hp = block_param_name(c, hblk, 0);
-      const char *kp = block_param_name(c, hblk, 1);
-      const char *dn = uid_new();
-      /* Built into a buffer of its own and appended once complete, as a
-         proc literal's function is: a nested default block's function
-         written straight into g_procs landed in the middle of this one. */
-      Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
-      Buf *pb = &dproc_buf;
-      /* If the default block runs inside an instance/class method, thread
-         that receiver in as `self` so the block can call instance methods
-         or read ivars (the enclosing self is named `self` with `->`
-         deref). Value-typed / top-level enclosers carry no usable pointer
-         self, so pass NULL there. (#1379) */
-      /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
-         in a Hash subclass's) has its self in a temporary of the caller's
-         function (`_t3`): the call passes that pointer, and the body reads
-         it as `self`, as for a method's own. */
-      /* (the method's own self, or the temporary of an inlined initialize
-         for a block that initialize, or one above it, writes: a caller's
-         block that the initialize forwards (`super(&b)`) reads the self of
-         the code that wrote it, even a method of the same class, not the
-         temporary) */
-      Scope *dps = comp_scope_of(c, hblk);
-      int dp_reopen_ok = g_emitting_class_id >= 0 &&
-                         (!class_is_builtin_reopen(c, g_emitting_class_id) ||
-                          (c->classes[g_emitting_class_id].name &&
-                           (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
-                            sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
-      int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
-                     dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
-                     (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
-                     (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
-      char *dp_self_at = dp_self ? sp_xstrdup(g_self) : NULL;
-      /* (the struct is named by the class's C name: a long name is hashed) */
-      const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
-      /* A value-typed class's method holds self by value: the hash takes a
-         heap copy (its box's), which the function reads back by value, as
-         the method's own `self` */
-      const char *dp_val = !dp_self && g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
-                           comp_ty_value_obj(c, ty_object(g_emitting_class_id)) ? c->classes[g_emitting_class_id].c_name : NULL;
-      buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
-      if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
-      else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
-      else buf_puts(pb, "  (void)_dproc_self;\n");
-      if (hp) {
-        /* a caller's block an inlined method forwards (`Hash.new(&b)`) had
-           its parameters typed as that method's yield binds them: boxed */
-        Scope *hs = comp_scope_of(c, hblk);
-        LocalVar *hlv = hs ? scope_local(hs, hp) : NULL;
-        if (hlv && hlv->type == TY_POLY)
-          buf_printf(pb, "  sp_RbVal lv_%s = sp_box_obj(_self_h, SP_BUILTIN_POLY_POLY_HASH); (void)lv_%s;\n", rename_local(hp), rename_local(hp));
-        else buf_printf(pb, "  sp_PolyPolyHash *lv_%s = _self_h; (void)lv_%s;\n", rename_local(hp), rename_local(hp));
-      }
-      if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
-      if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
-      const char *sv_self = g_self;
-      if (dp_self) g_self = "self";
-      CgPre sv_pre = cg_pre_enter(pb, 1);
-      ahead_body_enter(c);
-      int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
-      /* a `next <v>` answers the missing key: the body writes a slot the
-         function returns, where a bare `continue` had no loop to leave */
-      if (bn > 0 && vp_first_jump(c->nt, hbody, VJ_NEXT) >= 0) {
-        int vtmp = ++g_tmp;
-        char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
-        emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
-        emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
-        emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
-        bn = 0;
-      }
-      else if (bn == 0) { emit_indent(pb, 1); buf_puts(pb, "return sp_box_nil();\n"); }
-      for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
-      if (bn > 0) {
-        int last = bb[bn - 1];
-        Buf vexpr = {0}, vpre = {0};
-        Buf *svp = g_pre; g_pre = &vpre;
-        if (repr_of(c, last).kind == RK_BOXED) emit_expr(c, last, &vexpr);
-        else emit_boxed(c, last, &vexpr);
-        g_pre = svp;
-        buf_drain_to(&vpre, pb);
-        emit_indent(pb, 1);
-        buf_printf(pb, "return %s;\n", vexpr.p ? vexpr.p : "sp_box_nil()");
-        free(vexpr.p);
-      }
-      ahead_body_leave(c);
-      cg_pre_leave(sv_pre); g_self = sv_self;
-      buf_puts(pb, "}\n");
-      if (dp_val) {
-        buf_drain_to(&dproc_buf, &g_procs);
-        /* (the copy is rooted across the hash's own allocation, which runs
-           before the constructor stores it) */
-        int tv = ++g_tmp;
-        buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(self).v.p; SP_GC_ROOT(_t%d); "
-                      "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, tv, dn, tv);
-        *out = 1; return 1;
-      }
-      buf_drain_to(&dproc_buf, &g_procs);
-      if (dp_self && sp_streq(dp_self_at, "self")) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
-      else if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)(%s))", dn, dp_self_at);
-      else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
-      free(dp_self_at);
-      { *out = 1; return 1; }
+    if (cn && sp_streq(cn, "Hash") && emit_hash_new(c, id, argc, argv, b)) {
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "Regexp") && argc >= 1) { emit_regexp_new(c, argc, argv, b); *out = 1; return 1; }
     /* A `&` value typed nil passes no block: Array.new(2, &(log; nil)) is

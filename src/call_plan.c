@@ -9005,6 +9005,15 @@ static int exc_subclass_inherits_gated_acc(Compiler *c, int cid, const char *qm)
   return 0;
 }
 static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m);
+/* A method supplied by a root reopening or a top-level def lives
+   beyond the implicit end of a user class's method table. Builtin
+   methods without a program definition use their own presence rules. */
+static int inherited_root_vis(Compiler *c, int id, int cid, const char *name) {
+  int vis = root_reopen_method_vis(c, id, cid, name, NULL);
+  if (vis < 0 && id >= 0 && !class_is_blank_slate(c, cid)) vis = cplan_top_def_vis(c, id, name);
+  return vis;
+}
+
 /* A visibility word in a chain ending before Object can affect an
    inherited body even though the chain contains no def. Ask where the
    reader runs so a later word cannot publish an earlier capture. */
@@ -9067,10 +9076,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
      the chain does not reach (the class table keeps them apart): the
      root's, by its visibility there */
   if (!found) {
-    int rv = root_reopen_method_vis(c, id, cid, qm, NULL);
-    /* ...or by the top level's def, Object's method from where the call runs (the chain of a class with no
-       explicit superclass ends before it); not for a blank slate, which has no Object */
-    if (rv < 0 && id >= 0 && !class_is_blank_slate(c, cid)) rv = cplan_top_def_vis(c, id, qm);
+    int rv = inherited_root_vis(c, id, cid, qm);
     if (rv >= 0) {
       int word = inherited_visibility_word(c, id, cid, qm);
       return word >= 0 ? word : rv;
@@ -9296,10 +9302,10 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
       PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
       if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
-      else if (!pr.table && !pr.undef && c->classes[k].instantiated &&
-               inherited_visibility_word(c, id, k, qm) >= 0) {
-        int a = cplan_obj_responds(c, k, qm, id);
-        if (a) presence_arm(c, out, k, NULL, a == 2 || flag ? PRA_YES : PRA_NO);
+      else if (!pr.table && !pr.undef && !pr.implied && c->classes[k].instantiated) {
+        int word = inherited_visibility_word(c, id, k, qm);
+        if (word >= 0 && inherited_root_vis(c, id, k, qm) >= 0)
+          presence_arm(c, out, k, NULL, word == SP_VIS_PUBLIC || flag ? PRA_YES : PRA_NO);
       }
     }
   }

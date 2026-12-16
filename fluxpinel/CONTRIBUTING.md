@@ -41,13 +41,20 @@ Most failures have one of these causes:
 - **The build stops.** A function of the runtime has a new name or new
   parameters. Change the calls in `src/`.
 - **`park_audit` names a call.** A function of the runtime now waits. Put
-  the call inside `FX_UNLOCKED`.
+  the call inside `FX_UNLOCKED`. For a call whose result is a value of the
+  heap, use `FX_UNLOCKED_ROOT` (`docs/development.md` gives the forms).
 - **`make regress` names a test.** A test of spinel asks for a behavior
   that the interpreter does not have. Fix the interpreter, or run
   `make agree` to take the test off the list.
 - **`census` names a new shadow.** The builtin table of spinel has a new
   row for a method that the interpreter writes by hand. Add a line to
   `tools/shadowed_known.txt`.
+
+A failure can have no line in the table: a test of `test/m3` that differs
+from CRuby is one. No list takes such a test off. Open an issue of
+[matz/spinel](https://github.com/matz/spinel) with the name of the test,
+the output of the check and the commit of spinel. The maintainer of
+Fluxpinel corrects it.
 
 A fix of the interpreter is the better result. When the fix is not small,
 take the test off the list and go on. Name each test that left the list in

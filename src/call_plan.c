@@ -7405,6 +7405,22 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   int nc = ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl);
   int kernel_callback = kernel_string_implies(c, id, rcls, name, flags);
   int late = (cl == 2 || body || kernel_callback) && !ct_capture_keeps_table(c, id, rcls, sg, name, flags, 1);
+  /* A boxed class may have just one singleton def and still inherit a
+     root method when captured. Only the forwarding wrapper (bam_sym)
+     has a root arm to fall through to. */
+  if (sg && (flags & CT_CAPTURE) && rcls >= 0 && mi >= 0 && id >= 0 && is_method_obj_call(c, id)) {
+    int ac;
+    const int *av = nt_call_args(c->nt, id, &ac);
+    if (ac == 1 && bam_wrapper_symbol(c->nt, av[0]) && sp_streq(nt_str(c->nt, av[0], "bam_sym"), name)) {
+      int absent;
+      const LrDef *v = ct_met_version(c, id, rcls, name, 1, &absent);
+      if (v && v->scope > 0 && !c->scopes[v->scope].is_cmethod &&
+          v->scope == cplan_root_method(c, id, "Class", name, NULL)) {
+        ml->kind = ML_OBJECT;
+        return -1;
+      }
+    }
+  }
   /* one def on rcls's whole chain, which no call runs ahead of: the
      table's (a name with versions on other chains only) */
   if (nc == 1 && first_def && !late && (sg || !elab_method_vis_gated(c, name))) {
@@ -7648,21 +7664,33 @@ static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *n
     if (!m->name || (m->hash == h && m->id == id && m->cls == cls && m->flags == flags && (m->name == name || sp_streq(m->name, name)))) return m;
   }
 }
+/* A boxed forwarding body chooses its receiver arm at invocation.
+   Resolve that arm's version where the Method was made. */
+static int boxed_forward_site(Compiler *c, int id, const char *name) {
+  if (id < 0 || !nt_ignore_visibility(c->nt, id)) return -1;
+  const Scope *s = comp_scope_of(c, id);
+  int dn = s ? s->def_node : -1;
+  int site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+  if (site < 0 || !bam_poly_wrapper(c, (int)(s - c->scopes))) return -1;
+  const char *sym = nt_str(c->nt, dn, "bam_sym");
+  return sym && name && sp_streq(sym, name) ? site : -1;
+}
+/* See call_plan.h. */
+int cplan_boxed_capture_inherits(Compiler *c, int call, int k, const char *name) {
+  int site = boxed_forward_site(c, call, name);
+  if (site < 0) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  call_target(c, site, k, name, CT_CMETHOD | CT_CAPTURE, &ml);
+  return ml.kind == ML_OBJECT;
+}
 /* ...asked in the record's frame for the call plan (elab_plan_enter): the
    version is decided from the facts the record had for the call when the
    plan first asked, not from a map rebuilt per ask */
 static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml) {
-  /* A boxed forwarding body chooses its receiver arm at invocation.
-     Resolve that arm's version where the Method was made. */
-  if (id >= 0 && nt_ignore_visibility(c->nt, id)) {
-    const Scope *s = comp_scope_of(c, id);
-    int dn = s ? s->def_node : -1;
-    int site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
-    if (site >= 0 && bam_poly_wrapper(c, (int)(s - c->scopes)) &&
-        sp_streq(nt_str(c->nt, dn, "bam_sym"), name)) {
-      id = site;
-      flags |= CT_CAPTURE;
-    }
+  int site = boxed_forward_site(c, id, name);
+  if (site >= 0) {
+    id = site;
+    flags |= CT_CAPTURE;
   }
   int memo = !ml->survey && c->ver_built && !elab_check_on(c);
   unsigned h = memo ? ver_memo_hash(id, cls, name, flags) : 0;

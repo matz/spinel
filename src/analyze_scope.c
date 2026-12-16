@@ -16494,6 +16494,7 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi) {
   if (k < 0 || k >= c->nclasses || kmi < 0 || kmi >= c->nscopes) return 0;
   Scope *ks = &c->scopes[kmi];
+  if (cplan_boxed_capture_inherits(c, call, k, comp_scope_user_name(ks))) return 1;
   int own_module_cmethod = ks->is_cmethod && ks->class_id == k && !ks->origin_module_ci &&
                            !strstr(c->classes[k].name, "__reopen") && comp_class_is_module(c, &c->classes[k]);
   return own_module_cmethod && (!comp_class_may_be_value(c, k) || !cplan_target_reachable(c, call, kmi));

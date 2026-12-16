@@ -482,7 +482,8 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip);
    proves runs before every version (and the builtin an entry's else arm
    pins); ML_OBJECT, a call on main's ask (CT_TOP) that meets a version of
    Object's (ct_top_chain): no method of its own, as the call's ask on
-   Object binds it, with self as receiver; ML_TABLE, the record gave no
+   Object binds it, with self as receiver; also a class capture that meets
+   the inherited root before a singleton def. ML_TABLE, the record gave no
    proof and the answer is the table's
    last definition, for the reason in why. n: how many versions the call's
    window reaches (elab_method_span), 0 when no window was asked, -1 when
@@ -1435,6 +1436,9 @@ int cplan_entries_typed(Compiler *c, int id);
    class reaching it by that name can be a value (comp_class_may_be_value):
    no box ever holds that class object. */
 int cplan_target_reachable(Compiler *c, int call, int mi);
+/* Does this boxed forwarding call on class k bind the inherited root
+   at capture, leaving the singleton arm out of the dispatch? */
+int cplan_boxed_capture_inherits(Compiler *c, int call, int k, const char *name);
 /* Is user method mi, a target cplan_targets lists for boxed call `call`,
    one its dispatch arms: does a class the receiver's class fact keeps reach
    it (comp_poly_candidates_at)? */

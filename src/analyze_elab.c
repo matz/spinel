@@ -2870,6 +2870,32 @@ static int lr_one_header_class(Compiler *c, const char *name, int h) {
   }
   return one;
 }
+/* Does every write of `name` in the program, a header or a value's, name the class alias write d names
+   (lr_class_of): that class in *cls, with its core class in *core (a core class the table holds no class of
+   answers LR_UNKNOWN_CLASS and its slot)? Not where the name is one the top level answers without a write (a
+   builtin's) */
+static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int *cls, int *core) {
+  const NodeTable *nt = c->nt;
+  const LoadRecord *r = c->lrec;
+  int dcore = -1, one = name && !is_toplevel_const_name(name) ? lr_class_of(c, d, &dcore) : LR_UNKNOWN_CLASS;
+  if (!((one >= 0 && one < c->nclasses) || (one == LR_UNKNOWN_CLASS && dcore >= 0))) return 0;
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
+    int w = r->srcw[i].node, wcore = -1, wc;
+    NodeKind wk = nt_kind(nt, w);
+    if (nt_is_class_or_mod_kind(wk)) wc = elab_header_class(c, w, NULL, NULL);
+    else if (wk == NK_ConstantWriteNode) {
+      LrDef tw;
+      memset(&tw, 0, sizeof tw);
+      tw.node = w;
+      wc = lr_class_of(c, &tw, &wcore);
+    }
+    else return 0;
+    if (wc != one || wcore != dcore) return 0;
+  }
+  *cls = one;
+  if (core) *core = dcore;
+  return 1;
+}
 static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -2923,6 +2949,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
       nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node)) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
+  }
+  /* (...and so where it is an alias's write, `Base = BasicObject if c`, and every write of the name in the program
+     names that one class: lr_one_alias_class) */
+  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
+      nt_kind(nt, d->node) == NK_ConstantWriteNode && elab_point_may(c, d->node)) {
+    int one;
+    if (lr_one_alias_class(c, nm, d, &one, core)) return one;
   }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {

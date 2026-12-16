@@ -366,23 +366,12 @@ extern void  __tsan_switch_to_fiber(void *fiber, unsigned flags);
 #define SP_TSAN_SWITCH(to)         ((void)0)
 #endif
 
-/* The root fiber is a static, not a GC allocation -- but `Fiber.current`
-   hands it to user code, where a rooted local makes the collector mark
-   it. Lay a 0xfd skip byte directly before it so sp_gc_mark's tag-byte
-   protocol bails out instead of treating .bss as a GC header. The guard
-   array is exactly one alignment unit, so its last byte always directly
-   precedes `root` (no compiler padding can slip in between). */
-/* In the threaded build the root fiber is per-worker (SP_TLS): each OS worker's
-   native scheduler stack is its own root coroutine, so the green thread running
-   on a worker transfers back to *that* worker's root. The 0xfd guard byte still
-   directly precedes `root` in each thread's TLS block, so sp_gc_mark's tag-byte
-   protocol skips it there too. sp_fiber_current cannot be statically initialized
-   to &sp_fiber_root once the root is thread-local (that address is not a
-   constant), so each worker sets it via sp_fiber_worker_init before running any
-   fiber; the single-threaded build keeps the constant static init unchanged
-   (byte-identical). */
-static SP_TLS struct { char guard[_Alignof(sp_Fiber)]; sp_Fiber root; } sp_fiber_root_box
-    = { .guard = { [_Alignof(sp_Fiber) - 1] = (char)SP_STATIC_GUARD }, .root = {0} };
+/* Fiber.current can be frozen even on the root fiber. Each worker has
+   its own root on its native stack and sets sp_fiber_current at startup
+   since a TLS address is not a constant initializer. */
+typedef struct { sp_static_gc_hdr guard; sp_Fiber root; } sp_root_fiber_box;
+_Static_assert(offsetof(sp_root_fiber_box, root) == sizeof(sp_gc_hdr), "padding before the root fiber");
+static SP_TLS sp_root_fiber_box sp_fiber_root_box = { .guard = SP_STATIC_GC_HDR_INIT };
 #define sp_fiber_root (sp_fiber_root_box.root)
 #ifdef SP_THREADS
 SP_TLS sp_Fiber *sp_fiber_current = NULL;              /* set by sp_fiber_worker_init */

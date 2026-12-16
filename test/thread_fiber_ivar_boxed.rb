@@ -20,3 +20,17 @@ GC.start
 p marked(f), f.resume, f.instance_variables
 g = [Fiber.new { 2 }, 1][0]
 p marked(g), g.instance_variable_defined?(:@mark)
+
+# The main thread and the root fiber are static. Both still carry a frozen bit.
+root = [Fiber.current, 1][0]
+mark(root, :root)
+p marked([Fiber.current, 1][0]), marked(t)
+def check_freeze(x)
+  p x.frozen?
+  x.freeze
+  p x.frozen?
+end
+check_freeze(t)
+check_freeze(root)
+GC.start
+p t.frozen?, root.frozen?

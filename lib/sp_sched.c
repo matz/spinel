@@ -1172,16 +1172,11 @@ static void sp_stw_collect_impl(int force) {
 }
 
 /* ---- scheduler state (single OS worker, so plain globals) ---- */
-/* The main thread is a STATIC, not a GC allocation -- but `Thread.current`
-   hands it to user code and to the runtime's own thread ops, and both the mark
-   and the write barrier decide what a pointer is from the byte in FRONT of it.
-   Without a guard that read is one byte before a global (ASAN reports it), and
-   the barrier goes further: it fabricates a header there and writes a dirty bit
-   into whatever .bss happens to precede this one. Lay the same 0xfd skip byte
-   the root fiber uses, exactly one alignment unit wide so no padding can slip
-   in between. */
-static struct { char guard[_Alignof(sp_thread)]; sp_thread t; } g_main_thread_box
-    = { .guard = { [_Alignof(sp_thread) - 1] = (char)SP_STATIC_GUARD }, .t = {0} };
+/* Thread.current can be frozen. Keep the static tag next to the thread
+   so marking and the write barrier still skip it. */
+typedef struct { sp_static_gc_hdr guard; sp_thread t; } sp_main_thread_box;
+_Static_assert(offsetof(sp_main_thread_box, t) == sizeof(sp_gc_hdr), "padding before the main thread");
+static sp_main_thread_box g_main_thread_box = { .guard = SP_STATIC_GC_HDR_INIT };
 #define g_main_thread (g_main_thread_box.t)   /* the main thread: runs on root, fiber == NULL */
 static SP_TLS sp_thread *g_current = NULL;   /* per-worker: the green thread this worker runs now */
 /* Run queues (design 3.1). A worker requeues a thread it just ran onto its OWN

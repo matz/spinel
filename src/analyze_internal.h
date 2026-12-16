@@ -1136,7 +1136,7 @@ enum {
   LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_PAREN_DEF_BODY, LW_MARK_MATCH_RANGES,
   LW_MARK_RANGE_LOCALS, LW_DUPLICATE_UNDERSCORE_PARAMS, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES, LW_ALIAS_METHOD_SELF,
   LW_ALIAS_METHOD_VALUES, LW_BODY_INHERITED_ALIAS, LW_REASSIGNED_BLOCK_PARAMS, LW_BODY_SINGLETON_CLASS_META, LW_CLASS_BODY_VALUES,
-  LW_ITSELF_RECEIVER, LW_TAP_VALUE_WRITE, LW_BODY_SELF_IVAR_ACCESS, LW_CONST_IVAR_CALL, LW_BLK_PARAM_WRITES, LW_REST_PARAM_WRITES, LW_YIELD_IN_CLOSURE,
+  LW_BODY_SELF_IVAR_ACCESS, LW_CONST_IVAR_CALL, LW_BLK_PARAM_WRITES, LW_REST_PARAM_WRITES, LW_YIELD_IN_CLOSURE,
   LW_SAFE_NAV_ATTR_WRITE, LW_CONST_ATTR_OP_ASSIGN, LW_STORED_ENUM_EACH,
   LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG,
   LW_DEFINE_METHOD_CAPTURES, LW_DEFINE_METHOD_KEYWORDS, LW_NAME_ANON_BLOCK_KWREST,
@@ -1277,8 +1277,7 @@ LowerFn desugar_socket_open_at, desugar_socket_open_left;
 LowerFn desugar_system_options_at, desugar_system_options_left;
 LowerFn desugar_backtrace_locations_at, desugar_backtrace_locations_left;
 LowerFn desugar_io_popen_block_at, desugar_io_popen_block_left;
-LowerGate desugar_itself_receiver_gate, desugar_builtin_kwsplat_gate;
-LowerFn desugar_itself_receiver_at, desugar_itself_receiver_left;
+LowerGate desugar_builtin_kwsplat_gate;
 LowerGate desugar_const_set_write_gate;
 LowerFn desugar_body_send_decl_at, desugar_body_send_decl_left;
 LowerFn desugar_body_mixin_each_at, desugar_body_mixin_each_left;
@@ -1337,7 +1336,6 @@ LowerFn desugar_encoding_queries_at, desugar_encoding_queries_left;
 LowerFn desugar_alias_method_string_names_at, desugar_alias_method_string_names_left;
 LowerFn desugar_alias_method_self_at, desugar_alias_method_self_left;
 LowerFn desugar_reassigned_block_params_at, desugar_reassigned_block_params_left;
-LowerFn desugar_tap_value_write_at;                                          /* analyze.c */
 LowerFn desugar_blk_param_writes_at, desugar_blk_param_writes_left;         /* analyze_desugar.c */
 LowerFn desugar_rest_param_writes_at, desugar_rest_param_writes_left;
 LowerFn desugar_yield_in_closure_at, desugar_yield_in_closure_left;

@@ -3327,7 +3327,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     }
     else if (emit_array_op_assign_value(c, gref, lv->type, op, v, b)) { }
     else if (emit_poly_op_assign_value(c, gref, lv->type, op, v, b)) { }
-    else if (emit_scalar_op_assign_value(c, gref, lv->type, op, v, gvar_is_oint(c, lv), id, b)) { }
+    else if (emit_scalar_op_assign_value(c, gref, lv->type, op, v, gh.r.kind == RK_OPT, id, b)) { }
     else {
       buf_printf(b, "(gv_%s %s= ", rn, op ? op : "+");
       emit_coerce_slot(c, v, lv, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ")");
@@ -3380,7 +3380,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     }
     /* the write's value: an oint global's oint where the write can be nil,
        its value otherwise */
-    else buf_printf(b, gvar_is_oint(c, lv) && !repr_opt_producer(c, id) ? "gv_%s.v; })" : "gv_%s; })", rn);
+    else buf_printf(b, gh.r.kind == RK_OPT && !repr_opt_producer(c, id) ? "gv_%s.v; })" : "gv_%s; })", rn);
     return 1;
   }
   if (ty_k == NK_ConstantWriteNode) {
@@ -3425,7 +3425,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     int is_or = nt_kind(nt, id) == NK_GlobalVariableOrWriteNode;
     char gnt[300];
-    int optional = gvar_is_oint(c, lv);
+    int optional = gh.r.kind == RK_OPT;
     if (optional) snprintf(gnt, sizeof gnt, "%s.nil", gref);
     emit_slot_orw_value(c, gh.r, gref, nt_ref(nt, id, "value"), is_or,
                         optional ? gnt : NULL, -1, -1, NULL, NULL, b);
@@ -3570,7 +3570,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       }
       /* an oint global read as a plain scalar is its value */
       int want = g_oint_read; g_oint_read = 0;
-      buf_printf(b, gvar_is_oint(c, gv) && !want ? "gv_%s.v" : "gv_%s", rn);
+      buf_printf(b, gh.r.kind == RK_OPT && !want ? "gv_%s.v" : "gv_%s", rn);
       return 1;
     }
     unsupported(c, id, "global variable read");

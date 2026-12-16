@@ -919,7 +919,7 @@ static int nil_target_runs_in_call(Compiler *c, int id) {
    none), the views popped innermost first. */
 static void nil_target_release(Compiler *c, int mark, int held) {
   if (held >= 0)
-    for (int tok = (view_mark() >> 16) - 1; tok >= held; tok--) view_pop(c, tok);
+    for (int tok = view_mark().depth - 1; tok >= held; tok--) view_pop(c, tok);
   view_unbind(mark);
 }
 

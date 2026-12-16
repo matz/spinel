@@ -6976,7 +6976,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           free(rb9.p);
           TyKind argt9[4] = { TY_UNKNOWN, TY_UNKNOWN, TY_UNKNOWN, TY_UNKNOWN };
           for (int i = 0; i < argc && i < 4; i++) argt9[i] = repr_as_ty(c, argv[i]);
-          int args_mark = hoist_dispatch_args(c, argsN9, 0);
+          ViewMark args_mark = hoist_dispatch_args(c, argsN9, 0);
           g_pre = sv_pre9;
           buf_drain_to(&hp9, b);
           /* a call that can answer nil holds an Integer or Float with its

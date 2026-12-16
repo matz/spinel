@@ -8255,7 +8255,7 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   }
   free(mb.p);
   buf_puts(b, "(");
-  int mark = view_bind_typed_temp(c, arg, t, pt);
+  ViewMark mark = view_bind_typed_temp(c, arg, t, pt);
   view_bind_temp(cond, tm);
   buf_printf(b, so ? "_t%d ? (!_o%d.nil && " : "_t%d ? (", tm, t);
   emit_cond(c, call, b);
@@ -24600,8 +24600,8 @@ static int recv_rereadable(Compiler *c, int recv) {
 static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent);
 static int emit_array_mutate_stmt_dispatch(Compiler *c, int id, Buf *b, int indent) {
   size_t pre0 = g_pre ? g_pre->len : 0;
-  int fm = frange_index_view(c, id);
-  if (fm >= 0) {
+  ViewMark fm;
+  if (frange_index_view(c, id, &fm)) {
     int rv = emit_array_mutate_stmt_dispatch(c, id, b, indent);
     view_unwind(fm);
     if (!rv && g_pre && g_pre->len > pre0) { g_pre->len = pre0; g_pre->p[pre0] = 0; }

@@ -410,10 +410,10 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
 int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, const int *argv, char *am, size_t n);
 /* Hold arguments once for every arm. The returned view_mark covers
    the type views and the bindings, including typed ** operands. */
-int hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
+ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
 /* A boxed Integer or Float at a call no target answers: the arms that
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
-typedef struct { int open, arms, mark; } PolyKindArms;
+typedef struct { int open, arms; ViewMark mark; } PolyKindArms;
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b);
 void poly_kind_arms_close(PolyKindArms *pa, Buf *b);
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r);

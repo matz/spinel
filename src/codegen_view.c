@@ -211,8 +211,8 @@ void ran_first_bind_read(int v, int th) {
   g_argov.temps[slot].handle = th;
 }
 
-int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
-  int mark = view_mark();
+ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
+  ViewMark mark = view_mark();
   view_bind_temp(node, temp);
   view_push(c, node, type);
   return mark;
@@ -570,8 +570,8 @@ const void *view_conversion(Compiler *c, int *node) {
 
 /* The fallback is a view of one call. A nested arm or a refused probe
    must restore the enclosing fallback along with its type and bindings. */
-int io_builtin_view_open(Compiler *c, int node) {
-  int mark = view_mark();
+ViewMark io_builtin_view_open(Compiler *c, int node) {
+  ViewMark mark = view_mark();
   int tok = view_open_mark(VK_IO_BUILTIN, node, c->io_builtin_node, NULL);
   view_stack[tok].c = c;
   c->io_builtin_node = node;
@@ -897,18 +897,17 @@ int view_depth_beside(const Compiler *c, int id) {
 
 /* the stack's position and the bindings' fill, for view_unwind: every
    entry opened since, the arm context's too, and every binding */
-int view_mark(void) { return view_sp << 16 | (g_n_argov & 0xffff); }
+ViewMark view_mark(void) { return (ViewMark){ view_sp, g_n_argov }; }
 
 /* A refusal longjmps out of an emission past its view_pop. The recovery
    point saved the depth before it and puts back every view opened since,
    the latest first, so a dropped arm leaves no node seen as another kind. */
-void view_unwind(int mark) {
-  int depth = mark >> 16;
-  while (view_sp > depth) {
+void view_unwind(ViewMark mark) {
+  while (view_sp > mark.depth) {
     view_sp--;
     view_close(view_sp);
   }
-  if (g_n_argov > (mark & 0xffff)) view_unbind(mark & 0xffff);
+  if (g_n_argov > mark.bindings) view_unbind(mark.bindings);
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

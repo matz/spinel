@@ -7871,9 +7871,24 @@ static void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v) {
   if (i < 0) i += a->len + 1;
   if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)(-(a->len + 1))));
   sp_gc_wb((void *)a);
-  if (i == 0 && a->head > 0) {
-    a->data--; a->cap++; a->head--; a->len++;
+  if (i == 0) {
+    if (a->head > 0) {
+      a->data--; a->cap++; a->head--; a->len++;
+      a->data[0] = v;
+      return;
+    }
+    /* no room in front: grow if over half full, then centre the elements so
+       the next unshifts take the room they leave, as the typed arrays do
+       (amortized O(1) instead of a memmove of every element each time) */
+    if (a->len >= SP_ARY_MAX_SIZE) sp_ary_size_too_big();
+    if (a->len > a->cap / 2 || a->len + 1 > a->cap) sp_PolyArray_ensure_cap(a, sp_array_grown_cap(a->cap));
+    sp_int pad = (a->cap - a->len + 1) / 2;
+    if (pad > INT32_MAX) pad = INT32_MAX;
+    if (a->len > 0) memmove(a->data + pad, a->data, (size_t)a->len * sizeof(sp_RbVal));
+    sp_int shift = pad - 1;
+    a->data += shift; a->cap -= shift; a->head = (int32_t)shift;
     a->data[0] = v;
+    a->len++;
     return;
   }
   if (i >= a->len) {

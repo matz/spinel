@@ -8027,8 +8027,8 @@ static int method_write_target(Compiler *c, int w) {
    Each of its writes must make one, by a `method(:sym)` node with a
    target: one with none raises NameError at the bind, where CRuby may
    find the method (a module function's instance copy, a name
-   respond_to_missing? answers), a boxed receiver's wrapper (bam_poly_wrapper)
-   names no method until its receiver's class is known, and of a builtin's
+   respond_to_missing? answers). A boxed receiver stamps its selected target
+   at capture (emit_capture_source). Of a fixed builtin's
    wrapper (bam_sym) only an accessor's (bam_accessor) and a method_missing
    Method's (cplan_missing_guard: none) have a known position: whether
    CRuby writes a builtin in C or in Ruby no fact tells. */
@@ -8043,8 +8043,8 @@ int method_recv_stamped(Compiler *c, int recv) {
     if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
     int mi = method_write_target(c, w);
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (dn < 0 || bam_poly_wrapper(c, mi) ||
-        (nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
+    if (dn < 0 || (!bam_poly_wrapper(c, mi) &&
+         nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
     n++;
   }
   return n > 0;

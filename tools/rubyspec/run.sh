@@ -133,12 +133,19 @@ classify_one() {
     esac
     printf '%s\tREJECT\t%s\n' "$bn" "${reason:-unknown}" > "$row"; return
   fi
-  local rc last
+  local rc last sample=""
   # run output goes to a file, NOT a shell variable: an example that prints
   # unboundedly (1.upto(Infinity)) would otherwise balloon the worker
   local run_out="$TDIR/out-$bn"
   "$TO" 10 "$bin" > "$run_out" 2>&1; rc=$?
-  last=$(tail -c 4096 "$run_out" | tail -1)
+  # Most examples print just the report. A NUL or 128 bytes makes read
+  # succeed, so only use the sample when we reached EOF first.
+  if ! LC_ALL=C IFS= read -r -d '' -n 128 sample < "$run_out" &&
+      [[ $sample == 'MSPEC-DONE '*$'\n' && ${sample%$'\n'} != *$'\n'* ]]; then
+    last=${sample%$'\n'}
+  else
+    last=$(tail -c 4096 "$run_out" | tail -1)
+  fi
   rm -f "$bin" "$run_out"
   if [ $rc -ne 0 ] || [[ $last != *MSPEC-DONE* ]]; then
     # the last line is what the program died with (an uncaught exception's

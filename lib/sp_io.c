@@ -2381,12 +2381,18 @@ sp_bool sp_io_is_a(sp_File *f, const char *cls) {SP_GC_ROOT(f);
   return 0;
 }
 int sp_io_pick_class(sp_File *f, const char *const *names, const int *idx) {SP_GC_ROOT(f);
-  if (!f) return 0x7fffffff;
-  if (f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) return 0x7fffffff;
+  if (!f) return SP_IO_PICK_MISS;
+  if (f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) return SP_IO_PICK_MISS;
+  /* Removing a builtin reveals any ancestor but cannot fall back
+     to the very builtin that was removed. */
+  int fallback = SP_IO_PICK_MISS;
   for (const char *k = sp_io_kind_name(f); k; k = sp_io_super_of(k))
-    for (int i = 0; names[i]; i++)
-      if (strcmp(k, names[i]) == 0) return idx[i];
-  return 0x7fffffff;
+    for (int i = 0; names[i]; i++) {
+      if (strcmp(k, names[i]) != 0) continue;
+      if (idx[i] == SP_IO_PICK_REMOVED) fallback = SP_IO_PICK_UNDEF;
+      else if (idx[i] != SP_IO_PICK_INHERIT) return idx[i];
+    }
+  return fallback;
 }
 sp_bool sp_io_instance_of(sp_File *f, const char *cls) {SP_GC_ROOT(f);
   if (cls && f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))

@@ -2081,6 +2081,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     Buf rb = {0};
     emit_expr(c, recv, &rb);
     io_hold_effectful_recv(c, name, recv, argc, &rb);
+    if (!argc && sp_streq(name, "size")) guard_io_builtin_recv(c, id, name, 0, &rb);
     r = rb.p ? rb.p : "NULL";
     /* f.chown(uid, gid): fchown(2) of the descriptor; a nil id leaves it
        unchanged and the instance form evaluates to 0, not the path count (#3104) */

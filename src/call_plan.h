@@ -1583,17 +1583,24 @@ int cplan_exc_object_method(Compiler *c, int call, const char *name);
 /* The runtime picks the nearest defining IO, File or socket class. Keep
    non-public arms in the pick even for respond_to?. Caller frees arm. */
 typedef enum { IO_TARGETS, IO_RESPONDS, IO_TYPED_CALL, IO_BOXED_CALL } CplanIOUse;
+/* At each class, an active undef hides even a builtin. Removing the
+   class's own method instead lets the lookup continue up the chain. */
+typedef struct {
+  const char *name;
+  char removed[32], version[32];
+  int builtin, nundef, undef[VER_MAX_ARMS];
+} CplanIOPick;
 /* mi is the Ruby method. fn is its callable scope, or -1 until a
    yielding method has a live proc form. */
-typedef struct { int cls, mi, vis, fn; } CplanIOArm;
+typedef struct { int cls, mi, vis, fn; CplanIOPick pick; } CplanIOArm;
 typedef struct {
   CplanIOArm *arm;
-  int n;
-  const char *builtin_cls[10]; /* nearer IO-family builtin owners ahead of ancestor reopenings */
-  int nbuiltin_cls;
+  int n, npick;   /* n Ruby arms, followed by npick - n builtin or undef slots */
+  int has_undef;
   int builtin;    /* typed fallback for uncovered streams, nearer builtin owners, or File::Stat */
   int block, yields;
 } CplanIOArms;
+void cplan_io_names(Compiler *c, SpNameList *names);
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);
 /* For a call with a block, distinguish accepting the block (yield or
    &blk) from overriding a builtin, which may simply ignore it. */
@@ -3006,7 +3013,10 @@ typedef struct {
   CplanCells present;
   const LocalVar *write_gvar;
   int write_val;
+  const LocalVar *retire_builtin;
 } CplanBodyRemove;
+/* A class-body name needing a presence check or a runtime edit. */
+int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out);
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap);
 int cplan_body_remove_step(Compiler *c, int id, int cls, int k, CplanBodyRemove *out);
 int cplan_env_per_class_ok(Compiler *c, int id);

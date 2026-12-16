@@ -149,9 +149,9 @@ void class_value_responds_runtime(int tv, Buf *b);
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 extern const char *const comparable_names[];
 int const_name_is_wrong(const char *s);
+void guard_io_builtin_recv(Compiler *c, int id, const char *name, int boxed, Buf *recv);
 void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
-void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b);
-void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b);
+void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
 /* The key the switch of call id's named dispatch of `name` reads off the
    boxed value in _t<tv>, in the plan's key form (PolyPlan.flags, PPF_KEY_*):
@@ -227,6 +227,7 @@ int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
 /* Emit runtime presence check (raising NameError when absent) and version-cell
    write for a versioned method-body remove_method, undef_method, or `undef`.
    Returns 1 if handled, 0 otherwise. */
+void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr);
 int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
 extern const char *const respond_universal[];
 extern const char *const respond_universal_all[]; /* public and private */

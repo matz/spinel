@@ -1464,16 +1464,54 @@ static int io_arms_have_name(Compiler *c, const CplanIOArms *a, const char *cls_
   return 0;
 }
 
-static int io_sub_removed_at(Compiler *c, int id, int cls, const char *name) {
-  int framed = elab_plan_enter(c, id), r = -1;
-  LoadPoint p = elab_point_of(c, id);
-  if (p.region >= 0 && cplan_runs_once(c, id))
-    r = elab_own_removed_at(c, cls, name, p) == 1 ? 1 : 0;
-  if (framed) elab_plan_leave(c);
-  return r;
+static void ver_cell_name(int cell, char out[32]);
+/* A File or socket definition can replace an inherited method while
+   the same call site is running. An undef hides both the builtin and
+   the inherited method until a new definition replaces it. Use the
+   history, since the final method table has forgotten earlier edits. */
+static CplanIOPick io_pick(Compiler *c, int cls, const char *bn, const char *name) {
+  CplanIOPick p = { .name = bn, .builtin = builtin_owns_public_instance_method(bn, name) };
+  if (cls < 0) return p;
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  int defined = 0, removed = 0;
+  for (int i = 0; i < n; i++) {
+    if (vs[i].v->kind == LR_UNDEF) p.undef[p.nundef++] = vs[i].n;
+    else if (vs[i].v->kind == LR_REMOVE) {
+      removed = 1;
+      /* Version zero means either the initial builtin or a removal.
+         A successful removal retires the builtin permanently. */
+      if (builtin_owns_instance_method(bn, name)) snprintf(p.removed, sizeof p.removed, "$__sp_rm_%d", vs[i].cell);
+    } else defined = 1;
+  }
+  if (p.nundef || (defined && (io_super_name(bn) || removed)))
+    ver_cell_name(vs[0].cell, p.version);
+  return p;
+}
+
+/* A runtime name can ask about a removed builtin even if no Ruby
+   method of that name remains in the program. */
+void cplan_io_names(Compiler *c, SpNameList *names) {
+  int n;
+  const int *ks = io_family_classes(c, &n);
+  if (!n) return;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *m = &c->scopes[i];
+    if (m->name && !m->is_cmethod && !m->is_proc_form && io_family_class(c, m->class_id))
+      sp_namelist_add(names, m->name, 16);
+  }
+  for (int i = 0; i < n; i++) {
+    int ns;
+    const ElabSurface *v = elab_class_surface(c, ks[i], 0, &ns);
+    for (int j = 0; j < ns; j++) sp_namelist_add(names, v[j].name, 16);
+  }
 }
 
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
+  static const char *const io_subs[] = {
+    "IO", "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
+    "UDPSocket", "UNIXSocket", "UNIXServer", "Socket"
+  };
   CplanIOArms a = {0};
   int count;
   const int *ks = io_family_classes(c, &count);
@@ -1485,15 +1523,18 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
   unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
   int covers_io = 0;
+  int nsubs = sp_feature_required("socket") ? (int)(sizeof io_subs / sizeof *io_subs) : 2;
   for (int i = 0; i < count; i++) {
     int k = ks[i];
     MethodLookup ml = { .def_class = -1 };
     int mi = call_target(c, id, k, name, flags, &ml);
     if (mi < 0 || ml.def_class != k) continue;
-    if (!a.arm) a.arm = sp_xmalloc((size_t)count * sizeof *a.arm);
+    if (!a.arm) a.arm = sp_xmalloc((size_t)(count + nsubs) * sizeof *a.arm);
     const Scope *m = &c->scopes[mi];
     int fn = scope_unspliced_fn(c, mi);
-    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use), fn };
+    CplanIOPick pick = io_pick(c, k, c->classes[k].name, name);
+    if (!pick.version[0]) pick.builtin = 0;
+    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use), fn, pick };
     if (sp_streq(c->classes[k].name, "IO")) covers_io = 1;
     if (m->yields) a.yields = 1;
     if (m->yields || (m->blk_param && *m->blk_param)) a.block = 1;
@@ -1501,38 +1542,32 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   /* A subclass such as File or BasicSocket that defines its own public builtin
      method must win ahead of a reopened ancestor (e.g. IO#size) unless the
      subclass itself also defines, undefines, or removes the method. */
-  if (a.n) {
-    static const char *const io_subs[] = {
-      "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
-      "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", NULL
-    };
-    int has_sock = sp_feature_required("socket");
-    for (int i = 0; io_subs[i]; i++) {
+  if (a.n || use != IO_TARGETS) {
+    a.npick = a.n;
+    for (int i = 0; i < nsubs; i++) {
       const char *bn = io_subs[i];
-      if (i > 0 && !has_sock) break;
       if (io_arms_have_name(c, &a, bn)) continue;
-      if (!builtin_owns_public_instance_method(bn, name)) continue;
-      int gone = 0;
-      for (int j = 0; j < count; j++) {
-        if (!sp_streq(c->classes[ks[j]].name, bn)) continue;
-        int u = id >= 0 ? cplan_undef_at(c, id, ks[j], name) : -1;
-        int r = id >= 0 ? io_sub_removed_at(c, id, ks[j], name) : -1;
-        if (u > 0 || (u < 0 && name_list_has(c->classes[ks[j]].undefs, c->classes[ks[j]].nundefs, name)) ||
-            r > 0 || (r < 0 && name_list_has(c->classes[ks[j]].removes, c->classes[ks[j]].nremoves, name)))
-          gone = 1;
-        break;
-      }
-      if (gone) continue;
       int anc = 0;
       for (const char *sup = io_super_name(bn); sup && !anc; sup = io_super_name(sup))
         anc = io_arms_have_name(c, &a, sup);
-      if (anc) a.builtin_cls[a.nbuiltin_cls++] = bn;
+      int cls = -1;
+      for (int j = 0; j < count; j++)
+        if (sp_streq(c->classes[ks[j]].name, bn)) { cls = ks[j]; break; }
+      if (!anc && cls < 0) continue;
+      CplanIOPick pick = io_pick(c, cls, bn, name);
+      if (!pick.nundef && !(pick.builtin && (anc || pick.removed[0]))) continue;
+      if (!a.arm) a.arm = sp_xmalloc((size_t)nsubs * sizeof *a.arm);
+      a.arm[a.npick++] = (CplanIOArm){ .cls = -1, .mi = -1, .fn = -1, .pick = pick };
+    }
+    for (int i = 0; i < a.npick; i++) {
+      a.has_undef |= a.arm[i].pick.nundef != 0 || a.arm[i].pick.removed[0] != 0;
+      a.builtin |= a.arm[i].pick.builtin;
     }
   }
   /* TY_IO includes non-stream handles such as File::Stat, and subclasses
      such as File can own a nearer builtin method ahead of an IO reopening. */
   if (a.n && (use == IO_TYPED_CALL || use == IO_TARGETS))
-    a.builtin = (!covers_io && builtin_io_method_known(name)) || a.nbuiltin_cls > 0 || builtin_stat_method_known(name);
+    a.builtin |= (!covers_io && builtin_io_method_known(name)) || builtin_stat_method_known(name);
   return a;
 }
 
@@ -4142,17 +4177,20 @@ static int ver_kernel_row_behind(Compiler *c, int cls, const char *name) {
 static void cplan_kernel_cell_name(int cls, char out[32]) {
   snprintf(out, 32, "$__spinel_kern_%d", cls);
 }
+static LocalVar *ver_integer_cell(Compiler *c, const char *nm) {
+  LocalVar *g = comp_gvar_intern(c, nm + 1);
+  lv_set_type(g, g_promote_mode ? TY_POLY : TY_INT);   /* (as the version cells' Integer is, --int-overflow=promote) */
+  g->gvar_seeded = 2;
+  g->ver_cell = 1;
+  return g;
+}
 /* class cls's Kernel cell, registered as the version cells are: an Integer global the call plan made (ver_cell, which
    cplan_cell_dropped asks), 0 until an include that brings Kernel into cls runs and writes it (cplan_vis_cell_after),
    read by the entries' arms and the guards (VK_CELL, ver_kernel_guard) */
 static LocalVar *ver_kern_cell(Compiler *c, int cls) {
   char nm[32];
   cplan_kernel_cell_name(cls, nm);
-  LocalVar *g = comp_gvar_intern(c, nm + 1);
-  lv_set_type(g, g_promote_mode ? TY_POLY : TY_INT);   /* (as the version cells' Integer is, --int-overflow=promote) */
-  g->gvar_seeded = 2;
-  g->ver_cell = 1;
-  return g;
+  return ver_integer_cell(c, nm);
 }
 /* a growing list of class ids */
 typedef struct { int *v, n, cap; } VerIds;
@@ -26905,14 +26943,7 @@ int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
   if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) return 0;
   return elab_body_call_targets(c, id, tgts, cap, &sg);
 }
-/* See call_plan.h. */
-int cplan_body_remove_step(Compiler *c, int id, int cls_override, int k, CplanBodyRemove *out) {
-  int cls = -1, sg = 0, rm = 0;
-  if (!ver_is_body_remove_node(c, id, &cls, &sg, &rm)) return 0;
-  if (cls_override >= 0) cls = cls_override;
-  char b[ELAB_FORM_NAME_CAP];
-  const char *nm = elab_call_form_name(c->nt, id, k, b, sizeof b, NULL);
-  if (!nm) return 0;
+static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, const char *nm, CplanBodyRemove *out) {
   memset(out, 0, sizeof *out);
   out->name = nm;
   out->cls = cls;
@@ -26945,8 +26976,64 @@ int cplan_body_remove_step(Compiler *c, int id, int cls_override, int k, CplanBo
     const LocalVar *g = comp_gvar(c, cname + 1);
     if (g && !cplan_cell_dropped(c, g)) out->write_gvar = g, out->write_val = wval;
   }
+  /* A Ruby version (including undef) takes precedence. Version zero
+     falls back to the original builtin until a removal succeeds. */
+  if (rm && !sg && io_family_class(c, cls)) {
+    CplanIOPick p = io_pick(c, cls, c->classes[cls].name, nm);
+    if (p.removed[0] && out->present.n < VER_MAX_ARMS) {
+      int j = out->present.n++;
+      memcpy(out->present.cell[j], p.removed, sizeof p.removed);
+      out->present.val[j] = 1;
+      out->present.els = 1;
+      out->retire_builtin = comp_gvar(c, p.removed + 1);
+    }
+  }
   return 1;
 }
+/* See call_plan.h. */
+int cplan_body_remove_step(Compiler *c, int id, int cls_override, int k, CplanBodyRemove *out) {
+  int cls = -1, sg = 0, rm = 0;
+  if (!ver_is_body_remove_node(c, id, &cls, &sg, &rm)) return 0;
+  if (cls_override >= 0) cls = cls_override;
+  char b[ELAB_FORM_NAME_CAP];
+  const char *nm = elab_call_form_name(c->nt, id, k, b, sizeof b, NULL);
+  if (!nm) return 0;
+  return versioned_remove_step(c, id, cls, sg, rm, nm, out);
+}
+/* A class-body removal runs one name at a time. A NameError on one
+   name leaves previous edits in force and subsequent slots untouched. */
+int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out) {
+  if (io_family_class(c, cls)) return versioned_remove_step(c, id, cls, 0, 1, name, out);
+  int framed = elab_plan_enter(c, id), own = ELAB_UNKNOWN;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region >= 0 && !elab_in_unplaced_block(c, id)) own = elab_own_method_at(c, cls, name, p);
+  if (framed) elab_plan_leave(c);
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
+  return own == ELAB_NO;
+}
+/* The removal statement itself reads the cell to reject a repeat,
+   even when no later call dispatches on the method. */
+static void ver_io_edit_cells(Compiler *c, int keep) {
+  int n;
+  const int *ks = io_family_classes(c, &n);
+  for (int i = 0; i < n; i++) {
+    const ClassInfo *k = &c->classes[ks[i]];
+    int ns;
+    const ElabSurface *v = elab_class_surface(c, ks[i], 0, &ns);
+    for (int j = 0; j < ns; j++) {
+      CplanIOPick p = io_pick(c, ks[i], k->name, v[j].name);
+      if (p.version[0]) {
+        if (keep) ver_cell_keep(c, p.version);
+        else ver_need_history_guard(c, ks[i], 0, v[j].name);
+      }
+      if (p.removed[0]) {
+        if (keep) ver_cell_keep(c, p.removed);
+        else ver_integer_cell(c, p.removed);
+      }
+    }
+  }
+}
+
 void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
   free(c->ver_cell_dropped);
@@ -26954,6 +27041,7 @@ void ver_cells_settle(Compiler *c) {
   c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
+  if (any) ver_io_edit_cells(c, 1);
   /* (a Method's maker copies the tests of the entry it captures into its
      own arity and parameters, cplan_method_arms: where the program makes
      one, an entry's reads count as the C's though no call reaches it) */
@@ -27114,6 +27202,17 @@ int cplan_cell_write_dropped(Compiler *c, int id) {
   return nt_kind(nt, id) == NK_GlobalVariableWriteNode && nt_int(nt, id, "ver_cell", 0) &&
          cplan_cell_dropped(c, comp_gvar(c, nt_str(nt, id, "name") + 1));
 }
+/* These removals check and write one name at a time, like edits
+   in method bodies. An eager version write would precede the check. */
+static int ver_io_class_remove(Compiler *c, const int *par, const ElabVersion *v) {
+  int node = v->v->node;
+  if (v->v->kind != LR_REMOVE || node < 0 || nt_ref(c->nt, node, "receiver") >= 0) return 0;
+  int list = par[node];
+  if (list < 0 || nt_kind(c->nt, list) != NK_StatementsNode) return 0;
+  int h = par[list];
+  if (h >= 0 && nt_kind(c->nt, h) == NK_BeginNode) h = par[h];
+  return h >= 0 && io_family_class(c, elab_header_class(c, h, NULL, NULL));
+}
 /* ...the write of version v's cell at its statement, and with rt that of
    its visibility cell (with pass 0 only their places taken: written
    before), into *w; *nh past the cells written. After the statement, but
@@ -27122,7 +27221,7 @@ int cplan_cell_write_dropped(Compiler *c, int id) {
 static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCellsAt *cells, const ElabVersion *v, int rt, int pass, VerWrite **wp, int *nwp, int *nh) {
   /* (a body remove_method / undef_method / undef checks presence and writes
      its cell in order at emission time, emit_body_remove_undef) */
-  if (v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) {
+  if ((v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) || ver_io_class_remove(c, par, v)) {
     if (v->cell >= *nh) *nh = v->cell + 1;
     return;
   }
@@ -27157,6 +27256,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
 }
 static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
+  ver_io_edit_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);

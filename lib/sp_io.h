@@ -403,8 +403,11 @@ sp_oint sp_sock_connect_nb(sp_File *f, const char *host, sp_int port, sp_bool ex
 sp_oint sp_sock_connect_nb_sa(sp_File *f, const char *sa, sp_int salen,
                                  sp_bool exc);
 sp_bool sp_io_is_a(sp_File *f, const char *cls);
+/* A removed entry passes lookup on. An undef stops it, including
+   builtin fallback. Other keys name the selected class. */
+enum { SP_IO_PICK_REMOVED = -2, SP_IO_PICK_INHERIT = -1, SP_IO_PICK_UNDEF = 0x7ffffffe, SP_IO_PICK_MISS = 0x7fffffff };
 /* Of the reopened IO classes names[] (NULL-ended), the one nearest the
-   handle's kind up its class chain: its idx[] entry, or 0x7fffffff. */
+   handle's kind up its class chain: its idx[] entry, or SP_IO_PICK_MISS. */
 int sp_io_pick_class(sp_File *f, const char *const *names, const int *idx);
 sp_bool sp_io_instance_of(sp_File *f, const char *cls);
 sp_File *sp_sock_udp_new(sp_int family);

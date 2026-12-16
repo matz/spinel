@@ -27,8 +27,9 @@ src/codegen_call.c:class_value_responds
 src/call_plan.c:private_answer_overridden
 src/call_plan.c:reopen_own_live
 src/call_plan.c:rt_probe_unfounded
-src/codegen_call.c:emit_io_pick_public
-src/codegen_call.c:emit_io_reopen_responds
+src/codegen_call.c:emit_io_pick_of
+src/codegen_call.c:emit_io_responds
+src/codegen_call_class.c:emit_literal_builtin_responds
 src/codegen_call.c:emit_class_value_responds_helper
 src/codegen_call_class.c:emit_refl_method_defined
 src/analyze_desugar.c:desugar_respond_to_probe

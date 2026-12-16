@@ -2012,6 +2012,13 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_printf(b, "sp_int _t%d, _t%d; sp_proc_fill(%d, %d, %d, %d, _t%d ? _t%d->len : 0, &_t%d, &_t%d);%s",
                t_ot, t_ps, P, O, Q, R, t, t, t_ot, t_ps, as_expr ? " " : "\n");
   }
+  /* A default can mutate the Array a lone value supplied through to_ary.
+     Keep the post parameters' values as they were at the yield. */
+  if (at == TY_POLY_ARRAY && O && Q) {
+    if (!as_expr) emit_indent(b, indent);
+    buf_printf(b, "if (_t%d < %d && _t%d) _t%d = sp_PolyArray_dup(_t%d);%s",
+               t_ot, O, t, t, t, as_expr ? " " : "\n");
+  }
   /* Optional block params (`|a, b=10|`): bind from the args left over after
      the requireds (pre AND post) are satisfied, else the declared default. */
   Buf oprbuf; memset(&oprbuf, 0, sizeof oprbuf);

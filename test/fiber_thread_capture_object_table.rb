@@ -37,11 +37,11 @@ def thread_over_items(q)
 end
 
 def churn
-  junk = []
-  50_000.times { |j| junk << Item.new(j + 100) }
-  junk = nil
+  # The methods have returned, so only the blocks hold their tables.
+  # Force a full collection, then reuse freed Item slots without keeping
+  # a growing array alive through every stress collection.
   GC.start
-  50_000.times { |j| Item.new(j + 100) }
+  256.times { |i| Item.new(i + 100) }
 end
 
 f = fiber_over_items

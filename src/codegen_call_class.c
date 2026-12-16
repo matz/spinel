@@ -6087,7 +6087,7 @@ static int cm_place(const NodeTable *nt, int root, int id, int in) {
     int r = nt_ref(nt, root, "receiver");
     if (nm && (((sp_streq(nm, "lambda") || sp_streq(nm, "proc")) && r < 0) ||
                (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
-                sp_streq(nt_str(nt, r, "name"), "Proc"))))
+                nt_name_is(nt, r, SYM_PROC))))
       lit = nt_ref(nt, root, "block");
   }
   int nr = nt_num_refs(nt, root);
@@ -7674,7 +7674,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      for user-object receivers .class now yields TY_CLASS, so wrap with sp_class_to_s. */
   if (recv >= 0 && argc == 0 && is_name_reader(name) &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class")) {
+      nt_name_is(nt, recv, SYM_CLASS)) {
     Repr class_recv = repr_of(c, recv);
     if (class_recv.as_ty == TY_CLASS) {
       /* A class method `name` / `to_s` / `inspect` of the program's own:
@@ -7728,7 +7728,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* obj.class.cmeth(...) -> dispatch class method on obj's runtime class
      Emits a cls_id switch: each case calls the right class method. */
   if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class")) {
+      nt_name_is(nt, recv, SYM_CLASS)) {
     int robj = nt_ref(nt, recv, "receiver");
     TyKind rrt = robj >= 0 ? repr_as_ty(c, robj) : TY_UNKNOWN;
     if (ty_is_object(rrt)) {
@@ -10157,7 +10157,7 @@ static int dedit_trace_local(Compiler *c, int n, ANameHash *out, int depth) {
     if (bp >= 0 && nt_kind(nt, bp) == NK_DefNode) continue;
     if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode || bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode ||
         bl < 0 || nt_kind(nt, bl) != NK_BlockNode || call < 0 || nt_kind(nt, call) != NK_CallNode ||
-        nt_ref(nt, call, "block") != bl || !sp_streq(nt_str(nt, call, "name"), "each"))
+        nt_ref(nt, call, "block") != bl || !nt_name_is(nt, call, SYM_EACH))
       return 0;
     int rn = 0; nt_arr(nt, pn, "requireds", &rn);
     int on = 0; nt_arr(nt, pn, "optionals", &on);
@@ -10204,7 +10204,7 @@ static int dedit_trace_leaf(const VpLeaf *leaf, void *ud) {
   }
   else if (k == NK_LocalVariableReadNode) { if (!dedit_trace_local(c, n, w->out, w->depth)) w->ok = 0; }
   else if (k == NK_CallNode && nt_ref(nt, n, "receiver") >= 0 && nt_ref(nt, n, "arguments") < 0 && nt_ref(nt, n, "block") < 0 &&
-           (sp_streq(nt_str(nt, n, "name"), "to_s") || sp_streq(nt_str(nt, n, "name"), "to_sym"))) {
+           (nt_name_is(nt, n, SYM_TO_S) || nt_name_is(nt, n, SYM_TO_SYM))) {
     if (!dedit_trace(c, nt_ref(nt, n, "receiver"), w->out, w->depth + 1)) w->ok = 0;
   }
   else w->ok = 0;

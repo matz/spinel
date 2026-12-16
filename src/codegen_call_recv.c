@@ -16797,7 +16797,7 @@ int face_args_misfit(Compiler *c, int id, unsigned kind) {
   if (!nt_call_args_plain(nt, id)) return 0;
   unsigned fl = ty_poly_face_owner_flags(nt_str(nt, id, "name"), argc, nt_ref(nt, id, "block") >= 0, 1, kind);
   if (!(fl & PF_ARGS_OWN)) return 0;
-  if (kind == PF_ARRAY && sp_streq(nt_str(nt, id, "name"), "concat")) return 0;
+  if (kind == PF_ARRAY && nt_name_is(nt, id, SYM_CONCAT)) return 0;
   for (int i = 0; i < argc; i++)
     if (face_arg_misfit(c, kind, argv[i])) return 1;
   return 0;

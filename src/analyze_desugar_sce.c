@@ -165,13 +165,13 @@ static long long sce_base_line(const NodeTable *nt, int site) {
   if (an < 3 || !av) return line;
   int a = av[2];
   long long k = 0;
-  if (nt_kind(nt, a) == NK_CallNode && nt_str(nt, a, "name") &&
-      (sp_streq(nt_str(nt, a, "name"), "+") || sp_streq(nt_str(nt, a, "name"), "-"))) {
+  if (nt_kind(nt, a) == NK_CallNode &&
+      (nt_name_is(nt, a, SYM_PLUS) || nt_name_is(nt, a, SYM_MINUS))) {
     int aa = nt_ref(nt, a, "arguments"); int kn = 0;
     const int *kv = aa >= 0 ? nt_arr(nt, aa, "arguments", &kn) : NULL;
     if (kn != 1 || !kv || nt_kind(nt, kv[0]) != NK_IntegerNode) return line;
     k = nt_int(nt, kv[0], "value", 0);
-    if (sp_streq(nt_str(nt, a, "name"), "-")) k = -k;
+    if (nt_name_is(nt, a, SYM_MINUS)) k = -k;
     a = nt_ref(nt, a, "receiver");
   }
   if (a < 0 || nt_kind(nt, a) != NK_SourceLineNode) return line;
@@ -643,7 +643,7 @@ static int sce_consts_slot(SceConsts *x, const char *name) {
    sce_fold_symbol_map folds)? Answers the parameter's name, the
    interpolation node and whether the block uses tr, where asked. */
 static int sce_map_shape(const NodeTable *nt, int v, const char **pv_out, int *ex_out, int *tr_out) {
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "map") ||
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_MAP) ||
       nt_ref(nt, v, "arguments") >= 0) return 0;
   int blk = nt_ref(nt, v, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
@@ -827,9 +827,9 @@ static int core_method_redefined(const NodeTable *nt, const char *cls, const cha
 static int sce_fold_symbol_map(NodeTable *nt, SceConsts *x, int body, int i, int st) {
   if (nt_kind(nt, st) != NK_ConstantWriteNode) return 0;
   int v = nt_ref(nt, st, "value");
-  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "freeze") &&
+  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_FREEZE) &&
       nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0) v = nt_ref(nt, v, "receiver");
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "map") ||
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_MAP) ||
       nt_ref(nt, v, "arguments") >= 0) return 0;
   int r = nt_ref(nt, v, "receiver"), ex = -1, tr_used = 0;
   const char *pv = NULL;
@@ -1369,7 +1369,7 @@ static void dmu_name_vars(const NodeTable *nt, int node, const char *const *name
     for (int i = 0; vn && i < nn; i++) if (sp_streq(vn, names[i])) nameof[i] = 1;
     return;
   }
-  if (k == NK_CallNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), "const_set")) {
+  if (k == NK_CallNode && nt_name_is(nt, node, SYM_CONST_SET)) {
     int args = nt_ref(nt, node, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (an == 2) dmu_name_vars(nt, av[0], names, nn, nameof, 1);
@@ -1423,7 +1423,7 @@ static int dmu_const_set_names(Compiler *c, int node, const char *const *names, 
     for (int i = 0; i < nn; i++) own[i] = live[i] && !dmu_params_name(nt, pr, names[i]);
     lv = own;
   }
-  if (k == NK_CallNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), "const_set")) {
+  if (k == NK_CallNode && nt_name_is(nt, node, SYM_CONST_SET)) {
     int an; const int *av = nt_call_args(nt, node, &an);
     if (an == 2 && nt_ref(nt, node, "block") < 0) {
       int a0 = av[0];
@@ -1928,7 +1928,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   /* a literal Array whose block is one define_method stays where it was */
   { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
     if (!hash && !windex && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
-        nt_str(nt, ss[0], "name") && sp_streq(nt_str(nt, ss[0], "name"), "define_method")) return 0; }
+        nt_name_is(nt, ss[0], SYM_DEFINE_METHOD)) return 0; }
   if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
   /* a loop of the compile-time run's shape that sets a constant is the
      run's, taken or refused there */
@@ -2075,7 +2075,7 @@ static int sce_defines_in(const NodeTable *nt, int s, const char *name) {
     if (nn && sp_streq(nn, name)) return 1;
   }
   if (sk == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
-      (is_define_method_name(nt_str(nt, s, "name")) || sp_streq(nt_str(nt, s, "name"), "alias_method"))) {
+      (is_define_method_name(nt_str(nt, s, "name")) || nt_name_is(nt, s, SYM_ALIAS_METHOD))) {
     int an = 0; const int *av = nt_call_args(nt, s, &an);
     const char *mn = an >= 1 ? sce_lit_name(nt, av[0]) : NULL;
     if (mn && sp_streq(mn, name)) return 1;
@@ -2128,7 +2128,7 @@ static int attr_each_expand(NodeTable *nt, SceConsts *x, int body, int i, int st
   if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
     int mc = nt_ref(nt, blk, "expression"), man = 0;
     const int *mav = mc >= 0 && nt_kind(nt, mc) == NK_CallNode ? nt_call_args(nt, mc, &man) : NULL;
-    if (!mav || !sp_streq(nt_str(nt, mc, "name"), "method") || nt_ref(nt, mc, "receiver") >= 0 ||
+    if (!mav || !nt_name_is(nt, mc, SYM_METHOD) || nt_ref(nt, mc, "receiver") >= 0 ||
         nt_ref(nt, mc, "block") >= 0 || man != 1 || nt_kind(nt, mav[0]) != NK_SymbolNode ||
         !attr_family(nt_str(nt, mav[0], "value"))) return 0;
     const char *an = nt_str(nt, mav[0], "value");
@@ -2615,7 +2615,7 @@ static int guarded_include_defines_deep(const NodeTable *nt, int node, int depth
   if (node < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, node);
   if (depth && (nt_is_class_or_mod_kind(k))) return 0;
-  if (k == NK_DefNode) return nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), "include?");
+  if (k == NK_DefNode) return nt_name_is(nt, node, SYM_INCLUDE_P);
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
     if (nm && (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) {

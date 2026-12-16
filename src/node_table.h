@@ -688,6 +688,17 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
 #define NT_PMF_STALE_KWH        0x04u
 #define NT_PMF_STALE_ISTR       0x08u
 
+#include "well_known_syms.inc"
+
+enum {
+  SP_WK_SYM_NONE = 0,
+#define X(id, str) id,
+  SP_WELL_KNOWN_SYMS(X)
+#undef X
+  SYM__COUNT
+};
+_Static_assert(SYM__COUNT <= 256, "well-known symbols fit in NtSymTable.seen_wk[4]");
+
 NodeTable *nt_new_table(void);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
@@ -701,6 +712,9 @@ static inline SpSymId nt_name_sym(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return SP_SYM_NONE;
   return nt->nodes[id].name_sym;
+}
+static inline int nt_name_is(const NodeTable *nt, int id, SpSymId sym) {
+  return sym != SP_SYM_NONE && nt_name_sym(nt, id) == sym;
 }
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
 void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags);

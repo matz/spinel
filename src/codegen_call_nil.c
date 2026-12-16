@@ -166,7 +166,7 @@ static int ivar_call_just_tested(Compiler *c, int id, const char *ivn) {
   int l = nt_paren_single(nt, nt_ref(nt, p, "left"));
   if (pk == NK_AndNode)
     return nt_kind(nt, l) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, l, "name"), ivn);
-  if (nt_kind(nt, l) != NK_CallNode || !sp_streq(nt_str(nt, l, "name"), "nil?")) return 0;
+  if (nt_kind(nt, l) != NK_CallNode || !nt_name_is(nt, l, SYM_NIL_P)) return 0;
   int lr = nt_ref(nt, l, "receiver");
   return lr >= 0 && nt_kind(nt, lr) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, lr, "name"), ivn);
 }

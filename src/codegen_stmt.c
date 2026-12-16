@@ -531,7 +531,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
   if (t == TY_UNKNOWN && nt_type(c->nt, arg) &&
       (nt_kind(c->nt, arg) == NK_HashNode ||
        (nt_kind(c->nt, arg) == NK_CallNode &&
-        nt_str(c->nt, arg, "name") && sp_streq(nt_str(c->nt, arg, "name"), "new")))) {
+        nt_name_is(c->nt, arg, SYM_NEW)))) {
     Buf hb; memset(&hb, 0, sizeof hb);
     emit_boxed(c, arg, &hb);
     if (hb.p && strstr(hb.p, "sp_PolyPolyHash_new")) {
@@ -546,11 +546,11 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
      an empty `[]` literal (deferred for push-narrowing), so as a direct p
      argument it never narrows -- print the empty array explicitly. */
   if (t == TY_UNKNOWN && nt_kind(c->nt, arg) == NK_CallNode &&
-      nt_str(c->nt, arg, "name") && sp_streq(nt_str(c->nt, arg, "name"), "new") &&
+      nt_name_is(c->nt, arg, SYM_NEW) &&
       nt_ref(c->nt, arg, "block") < 0 &&
       ({ int _r = nt_ref(c->nt, arg, "receiver");
          _r >= 0 && nt_kind(c->nt, _r) == NK_ConstantReadNode &&
-         nt_str(c->nt, _r, "name") && sp_streq(nt_str(c->nt, _r, "name"), "Array"); }) &&
+         nt_name_is(c->nt, _r, SYM_ARRAY); }) &&
       ({ int _a = nt_ref(c->nt, arg, "arguments"); int _n = 0;
          if (_a >= 0) nt_arr(c->nt, _a, "arguments", &_n);
          _n == 0; })) {
@@ -566,7 +566,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
      which case `x.class` is a genuine String and `p` quotes it (#2975): the
      reader as the plan answers the call, as its inference asks it. */
   if (t == TY_STRING && nt_kind(c->nt, arg) == NK_CallNode &&
-      nt_str(c->nt, arg, "name") && sp_streq(nt_str(c->nt, arg, "name"), "class") &&
+      nt_name_is(c->nt, arg, SYM_CLASS) &&
       nt_ref(c->nt, arg, "receiver") >= 0 &&
       !({ int _prc = nt_ref(c->nt, arg, "receiver"); TyKind _prt = repr_of(c, _prc).as_ty;
           ty_is_object(_prt) && ty_object_class(_prt) >= 0 &&
@@ -2158,9 +2158,8 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
      default kind and wrote an sp_IntArray into a poly-array slot (#3608). */
   int empty_array_frozen = 0;
   if (!is_empty_array && vk == NK_CallNode &&
-      nt_str(c->nt, v, "name") &&
-      (sp_streq(nt_str(c->nt, v, "name"), "dup") || sp_streq(nt_str(c->nt, v, "name"), "clone") ||
-       sp_streq(nt_str(c->nt, v, "name"), "freeze")) &&
+      (nt_name_is(c->nt, v, SYM_DUP) || nt_name_is(c->nt, v, SYM_CLONE) ||
+       nt_name_is(c->nt, v, SYM_FREEZE)) &&
       nt_ref(c->nt, v, "block") < 0) {
     int dr = nt_ref(c->nt, v, "receiver");
     NodeKind drk = nt_kind(c->nt, dr);
@@ -2169,7 +2168,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
       is_empty_array = 1;
       /* `[].freeze` is the frozen-empty-array idiom: build it at the target's
          type like dup/clone, and keep the flag the call is there for (#3828) */
-      empty_array_frozen = sp_streq(nt_str(c->nt, v, "name"), "freeze");
+      empty_array_frozen = nt_name_is(c->nt, v, SYM_FREEZE);
     }
   }
   /* a bare `Array.new` (no size/block) is an empty array of the target's type */
@@ -12285,7 +12284,7 @@ static int hv_index(HvCtx *x, int off, int w) {
   const NodeTable *nt = x->c->nt;
   off = nt_paren_single(nt, off);
   if (w == 1 && hv_param(x, off)) return 1;
-  if (nt_kind(nt, off) != NK_CallNode || !nt_str(nt, off, "name") || !sp_streq(nt_str(nt, off, "name"), "*") ||
+  if (nt_kind(nt, off) != NK_CallNode || !nt_name_is(nt, off, SYM_MUL) ||
       nt_ref(nt, off, "block") >= 0 || repr_of(x->c, off).as_ty != TY_INT)
     return 0;
   int recv = nt_ref(nt, off, "receiver");
@@ -18508,7 +18507,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       sp_streq(nt_str(nt, value, "name"), "pipe")) {
     int vrecv = nt_ref(nt, value, "receiver");
     if (vrecv >= 0 && nt_kind(nt, vrecv) == NK_ConstantReadNode &&
-        nt_str(nt, vrecv, "name") && sp_streq(nt_str(nt, vrecv, "name"), "IO") &&
+        nt_name_is(nt, vrecv, SYM_IO) &&
         nt_kind(nt, lefts[0]) == NK_LocalVariableTargetNode &&
         nt_kind(nt, lefts[1]) == NK_LocalVariableTargetNode) {
       const char *rn0 = nt_str(nt, lefts[0], "name");
@@ -21007,7 +21006,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
   if (vk == NK_CallNode && ty_is_array(lv->type) && is_new_name(nt_str(nt, v, "name")) &&
       nt_ref(nt, v, "block") < 0 && nt_ref(nt, v, "arguments") < 0) {
     int ar = nt_ref(nt, v, "receiver");
-    if (ar >= 0 && nt_kind(nt, ar) == NK_ConstantReadNode && nt_str(nt, ar, "name") && sp_streq(nt_str(nt, ar, "name"), "Array")) v_empty_arr = 1;
+    if (ar >= 0 && nt_kind(nt, ar) == NK_ConstantReadNode && nt_name_is(nt, ar, SYM_ARRAY)) v_empty_arr = 1;
   }
   /* `$g = Hash.new` (no args/block): an empty hash whose typed slot needs a
      fresh `sp_XHash_new()`, not the boxed sp_RbVal emit_expr would produce for
@@ -21973,10 +21972,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         r2 = (pn2 == 1 && pd) ? pd[0] : -1;
       }
       if (r2 >= 0 && nt_kind(nt, r2) == NK_CallNode &&
-          nt_str(nt, r2, "name") && sp_streq(nt_str(nt, r2, "name"), "<<")) {
+          nt_name_is(nt, r2, SYM_LSHIFT)) {
         int r3 = nt_ref(nt, r2, "receiver");
         while (r3 >= 0 && nt_kind(nt, r3) == NK_CallNode &&
-               nt_str(nt, r3, "name") && sp_streq(nt_str(nt, r3, "name"), "<<"))
+               nt_name_is(nt, r3, SYM_LSHIFT))
           r3 = nt_ref(nt, r3, "receiver");
         if (r3 >= 0 && nt_kind(nt, r3) == NK_LocalVariableReadNode &&
             nt_str(nt, r3, "name") && sp_streq(nt_str(nt, r3, "name"), g_yielder_name)) {
@@ -22089,7 +22088,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         int ebody = nt_ref(nt, eblk, "body");
         int ebn = 0; const int *ebb = ebody >= 0 ? nt_arr(nt, ebody, "body", &ebn) : NULL;
         if (ebn == 1 && nt_kind(nt, ebb[0]) == NK_CallNode &&
-            nt_str(nt, ebb[0], "name") && sp_streq(nt_str(nt, ebb[0], "name"), "define_method"))
+            nt_name_is(nt, ebb[0], SYM_DEFINE_METHOD))
           return;
       }
     }
@@ -24464,7 +24463,7 @@ static int ivar_set_only_by_ctor_scan(Compiler *c, const char *iv) {
   for (int q = 0; q < 5; q++)
     NT_FOREACH_KIND(nt, WK[q], w) all += sp_streq(nt_str(nt, w, "name"), iv);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    if (!sp_streq(nt_str(nt, d, "name"), "initialize") || nt_ref(nt, d, "receiver") >= 0) continue;
+    if (!nt_name_is(nt, d, SYM_INITIALIZE) || nt_ref(nt, d, "receiver") >= 0) continue;
     ctor += ivar_direct_writes(nt, nt_ref(nt, d, "parameters"), iv, 1) +
             ivar_direct_writes(nt, nt_ref(nt, d, "body"), iv, 1);
   }

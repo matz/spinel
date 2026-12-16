@@ -929,7 +929,7 @@ static int an_program_reads_yielder_yield(Compiler *c) {
   const int *par = NULL;
   for (int id = 0; id < nt->count && !memo; id++) {
     int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-    if (r < 0 || !sp_streq(nt_str(nt, id, "name"), "yield")) continue;
+    if (r < 0 || !nt_name_is(nt, id, SYM_YIELD)) continue;
     /* (a Yielder is a value: `Fiber.yield v` names a class, and its value
        is what the fiber's next resume hands in, no Enumerator's block) */
     if (nt_is_const_ref_kind(nt_kind(nt, r))) continue;
@@ -993,7 +993,7 @@ int an_blockless_chunk_raises(Compiler *c, int id) {
    not: it yields the items, whatever made them. */
 int an_each_collector_arm(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "each")) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_EACH)) return 0;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0) return 0;
   /* (an Enumerator's each reads through its enum_each_wrap hop) */

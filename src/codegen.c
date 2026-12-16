@@ -1741,7 +1741,7 @@ void emit_int_index_late(Compiler *c, int node, int tk, char *redo, size_t n, Bu
     buf_printf(b, "sp_int _t%d = ", tk); emit_int_expr(c, node, b);
     return;
   }
-  const char *op = sp_streq(nt_str(c->nt, node, "name"), "+") ? "add" : "sub";
+  const char *op = nt_name_is(c->nt, node, SYM_PLUS) ? "add" : "sub";
   Buf ix; memset(&ix, 0, sizeof ix);
   emit_int_expr(c, node, &ix);
   const char *t = ix.p ? ix.p : "";
@@ -3026,8 +3026,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      in a module body, read through `@h.dup`): the String-keyed default
      the call answers raised on the copy's first Symbol key */
   if (nt_kind(c->nt, node) == NK_CallNode && nt_ref(c->nt, node, "arguments") < 0 &&
-      nt_ref(c->nt, node, "block") < 0 && nt_str(c->nt, node, "name") &&
-      sp_streq(nt_str(c->nt, node, "name"), "freeze")) {
+      nt_ref(c->nt, node, "block") < 0 && nt_name_is(c->nt, node, SYM_FREEZE)) {
     int hl = nt_ref(c->nt, node, "receiver"), _ne = -1;
     if (hl >= 0 && nt_kind(c->nt, hl) == NK_HashNode) nt_arr(c->nt, hl, "elements", &_ne);
     if (_ne == 0 && !(c->hash_want && hl < c->node_cap && ty_is_hash(c->hash_want[hl]))) {
@@ -3042,7 +3041,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      box an empty PolyPolyHash carrying the default (it used to fall to the
      constant path and raise "uninitialized constant Hash"). */
   if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode &&
-      nt_str(c->nt, node, "name") && sp_streq(nt_str(c->nt, node, "name"), "new") &&
+      nt_name_is(c->nt, node, SYM_NEW) &&
       nt_ref(c->nt, node, "block") < 0) {
     int hrecv = nt_ref(c->nt, node, "receiver");
     NodeKind hk = nt_kind(c->nt, hrecv);
@@ -10492,8 +10491,7 @@ static int stmt_is_yielder_push(Compiler *c, int id, const char *yname) {
       rcv = (pn == 1 && pd) ? pd[0] : -1;
       continue;
     }
-    if (nt_kind(nt, rcv) == NK_CallNode && nt_str(nt, rcv, "name") &&
-        sp_streq(nt_str(nt, rcv, "name"), "<<")) {
+    if (nt_kind(nt, rcv) == NK_CallNode && nt_name_is(nt, rcv, SYM_LSHIFT)) {
       rcv = nt_ref(nt, rcv, "receiver");
       continue;
     }

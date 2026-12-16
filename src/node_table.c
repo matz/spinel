@@ -105,6 +105,10 @@ struct NtSymTable {
   unsigned *hash;
   SpSymId *slots;
   int n, cap, hcap;
+  /* Bit `id` (for 1 <= id < SYM__COUNT) is set once the program actually
+     interns that pre-seeded well-known symbol, so nt_sym_lookup stays
+     faithful to whether the string appeared in the program. */
+  uint64_t seen_wk[4];
   struct NtArenaChunk *chunks;
 };
 
@@ -138,6 +142,12 @@ static void nt_sym_sync(NodeTable *nt, struct NtSymTable *t) {
   nt->sym_count = t->n;
 }
 
+static const struct { const char *str; size_t len; } sp_wk_syms[] = {
+#define X(id, s) { s, sizeof(s) - 1 },
+  SP_WELL_KNOWN_SYMS(X)
+#undef X
+};
+
 static struct NtSymTable *nt_sym_init(NodeTable *nt) {
   struct NtSymTable *t = sp_xcalloc(1, sizeof *t);
   t->cap = 512;
@@ -146,7 +156,22 @@ static struct NtSymTable *nt_sym_init(NodeTable *nt) {
   t->len = sp_xcalloc((size_t)t->cap, sizeof *t->len);
   t->hash = sp_xcalloc((size_t)t->cap, sizeof *t->hash);
   t->slots = sp_xcalloc((size_t)t->hcap, sizeof *t->slots);
-  t->n = 0; /* ids are 1..t->n; index 0 is reserved for SP_SYM_NONE */
+  unsigned mask = (unsigned)(t->hcap - 1);
+  /* Pre-seed well-known symbols at fixed ids 1..SYM__COUNT-1 (seen_wk stays 0
+     until nt_sym_intern sees each symbol). */
+  for (int i = 0; i < (int)(sizeof sp_wk_syms / sizeof sp_wk_syms[0]); i++) {
+    int nid = i + 1;
+    const char *s = sp_wk_syms[i].str;
+    size_t len = sp_wk_syms[i].len;
+    unsigned h = sp_strnhash(s, (unsigned)len);
+    unsigned idx = h & mask;
+    while (t->slots[idx]) idx = (idx + 1) & mask;
+    t->cstr[nid] = (char *)s;
+    t->len[nid] = len;
+    t->hash[nid] = h;
+    t->slots[idx] = (SpSymId)nid;
+  }
+  t->n = SYM__COUNT - 1;
   nt->syms = t;
   nt_sym_sync(nt, t);
   return t;
@@ -174,8 +199,10 @@ SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len) {
   unsigned idx = h & mask;
   while (t->slots[idx]) {
     SpSymId id = t->slots[idx];
-    if (t->hash[id] == h && t->len[id] == len && (len == 0 || memcmp(t->cstr[id], s, len) == 0))
+    if (t->hash[id] == h && t->len[id] == len && (len == 0 || memcmp(t->cstr[id], s, len) == 0)) {
+      if (id < SYM__COUNT) t->seen_wk[id >> 6] |= UINT64_C(1) << (id & 63);
       return id;
+    }
     idx = (idx + 1) & mask;
   }
   int nid = t->n + 1;
@@ -196,7 +223,7 @@ SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len) {
   return (SpSymId)nid;
 }
 
-SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len) {
+static SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len) {
   if (!nt || !nt->syms || !s) return SP_SYM_NONE;
   const struct NtSymTable *t = nt->syms;
   unsigned h = sp_strnhash(s, (unsigned)len);
@@ -211,9 +238,16 @@ SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len) {
   return SP_SYM_NONE;
 }
 
+SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len) {
+  SpSymId id = nt_sym_find_raw(nt, s, len);
+  if (id != SP_SYM_NONE && id < SYM__COUNT &&
+      !(nt->syms->seen_wk[id >> 6] & (UINT64_C(1) << (id & 63))))
+    return SP_SYM_NONE;
+  return id;
+}
+
 static int nt_sym_has_ptr(const NodeTable *nt, const char *s, size_t len) {
-  if (!nt || !nt->syms || !s) return 0;
-  SpSymId id = nt_sym_lookup(nt, s, len);
+  SpSymId id = nt_sym_find_raw(nt, s, len);
   return id != SP_SYM_NONE && nt->sym_cstr[id] == s;
 }
 

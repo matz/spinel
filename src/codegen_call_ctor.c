@@ -6269,7 +6269,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
   /* Hash[] with no arguments constructs an empty hash. */
   if (recv >= 0 && sp_streq(name, "[]") && argc == 0 &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash")) {
+      nt_name_is(nt, recv, SYM_HASH_CLS)) {
     buf_puts(b, "sp_StrPolyHash_new()");
     return 1;
   }
@@ -6305,7 +6305,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
      else nil. Result is array-or-nil -> poly (#2325). */
   if (recv >= 0 && sp_streq(name, "try_convert") && argc == 1 &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Array")) {
+      nt_name_is(nt, recv, SYM_ARRAY)) {
     TyKind at = repr_as_ty(c, argv[0]);
     if (ty_is_array(at)) { emit_boxed(c, argv[0], b); return 1; }
     if (try_convert_arysub(c, argv[0], 0, b)) return 1;
@@ -6316,7 +6316,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
   /* Integer.try_convert(x): x if it is an Integer, else nil (#2585). */
   if (recv >= 0 && sp_streq(name, "try_convert") && argc == 1 &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Integer")) {
+      nt_name_is(nt, recv, SYM_INTEGER)) {
     TyKind at = repr_as_ty(c, argv[0]);
     if (at == TY_INT || at == TY_BIGINT) { emit_boxed(c, argv[0], b); return 1; }
     if (emit_try_convert_boxed(c, "Integer", argv[0], b)) return 1;
@@ -6349,9 +6349,8 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
      (sp_poly_check_str): its String answer, or nil. IO's calls no #to_io. */
   if (recv >= 0 && argc == 1 && sp_streq(name, "try_convert") &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") &&
-      (sp_streq(nt_str(nt, recv, "name"), "String") || sp_streq(nt_str(nt, recv, "name"), "IO"))) {
-    int want_str = sp_streq(nt_str(nt, recv, "name"), "String");
+      (nt_name_is(nt, recv, SYM_STRING) || nt_name_is(nt, recv, SYM_IO))) {
+    int want_str = nt_name_is(nt, recv, SYM_STRING);
     TyKind at = repr_as_ty(c, argv[0]);
     int ok = want_str ? (ty_is_string(at)) : (at == TY_IO);
     if (ok) { emit_boxed(c, argv[0], b); return 1; }

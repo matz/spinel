@@ -25987,6 +25987,12 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
   if (kn == 0 && pon == 0 && nt_ref(nt, pn, "keyword_rest") < 0 && nt_ref(nt, pn, "block") < 0 &&
       (rest < 0 || nt_kind(nt, rest) != NK_RestParameterNode)) return 0;
   if (single && id != bv[i]) return 0;
+  /* a block the walk spliced in (a class-body macro's define_method) may
+     read a local of the body, which the captures row, left to the end of
+     the walk (lower_later), turns into the body's global: turned now,
+     before the block becomes a def, which reads no local of the body */
+  if (lc->span_now && lc->owner >= 0)
+    desugar_define_method_captures_at(c, lc, lc->owner);
   int def = fwd_new_node_like(nt, id, "DefNode");
   int dself = single ? fwd_new_node_like(nt, id, "SelfNode") : -1;
   if (def < 0 || (single && dself < 0)) return 0;

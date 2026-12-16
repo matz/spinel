@@ -1,0 +1,7 @@
+["@foo", []]
+["@bar", [1]]
+["kw_baz", {k: 1}]
+"QUX"
+"QUX!"
+["self.quux", 2]
+7

@@ -2344,9 +2344,8 @@ static int ffi_arg_allocates(Compiler *c, int node) {
 /* Is argument ai of FFI function fi's call a String made where it stands
    (a shared handle's copy, a call's answer)? Nothing holds it but the C
    call's argument list. */
-/* (one-String mode: a variable's String goes to a :str argument as a copy
-   of its bytes where Ruby code can run during the call, as the argument's
-   emission below has it: the copy is made where it stands) */
+/* Copy a :str argument at its evaluation point when Ruby code can
+   run during the native call. */
 static int ffi_str_arg_copied(Compiler *c, int node) {
   return repr_as_ty(c, node) != TY_POLY && !c->ffi_str_raw[node] && strbuf_slot_has(c, node);
 }
@@ -3107,11 +3106,8 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                  bytes; nil is FFI's NULL, anything else a TypeError (#5679) */
               buf_puts(&call_buf, "sp_poly_arg_str_or_null("); emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, ")");
             }
-            /* (one-String mode: a variable's String is its handle, and C is
-               handed its live buffer only where no Ruby code can run during
-               the call (mark_native_str_operands, ffi_str_raw); a
-               callback or a trap could grow the String and free the buffer,
-               so elsewhere C reads a copy, as the default mode's read is) */
+            /* mark_native_str_operands permits a live buffer only when
+               no callback or trap can grow the String during the call. */
             else if (!c->ffi_str_raw[argv[ai]] && strbuf_slot_has(c, argv[ai])) {
               buf_puts(&call_buf, "sp_str_dup("); emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, ")");
             }

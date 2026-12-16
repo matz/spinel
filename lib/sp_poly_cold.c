@@ -3179,6 +3179,26 @@ void sp_process_fd_range_box(sp_RbVal v) {
   const char *d = sp_bigint_to_s((sp_Bigint *)v.v.p);
   sp_raise_cls("RangeError", sp_sprintf("integer %s too %s to convert to 'int'", d, d[0] == '-' ? "small" : "big"));
 }
+/* An Integer past a C int as a redirect value: CRuby's RangeError within its Fixnum range (-2**62 to 2**62 - 1) and
+   ArgumentError beyond it, after the copies this spawn made for its earlier slots are released. */
+void sp_process_fd_value_check(sp_RbVal v, int *owned) {
+  const char *d = NULL;
+  if (v.tag == SP_TAG_BIGINT) d = sp_bigint_to_s((sp_Bigint *)v.v.p);
+  else if (v.tag == SP_TAG_INT && (v.v.i > 0x7fffffff || v.v.i < -0x7fffffff - 1)) d = sp_sprintf("%lld", (long long)v.v.i);
+  if (!d) return;
+  int neg = d[0] == '-';
+  const char *digits = d + neg;
+  size_t n = strlen(digits);
+  if (n > 19 || (n == 19 && strcmp(digits, neg ? "4611686018427387904" : "4611686018427387903") > 0))
+    sp_process_spawn_fail(owned, "ArgumentError", "wrong exec redirect action");
+  sp_process_spawn_fail(owned, "RangeError", sp_sprintf("integer %s too %s to convert to 'int'", d, neg ? "small" : "big"));
+}
+/* The descriptor of an IO given as a redirect: a closed IO releases the copies the spawn made for its earlier
+   slots before the raise. */
+int sp_process_io_fileno(void *f, int *owned) {
+  if (sp_File_closed_p((sp_File *)f)) sp_process_spawn_fail(owned, "IOError", "closed stream");
+  return (int)sp_File_fileno((sp_File *)f);
+}
 static void sp_process_fd_range(sp_int n) {
   if (n > 0x7fffffff)
     sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
@@ -6580,17 +6600,20 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
   if ((sp_aseq_real_p(q->beg) || ((form & SP_ASEQ_RANGE) && q->beg.tag == SP_TAG_NIL)) &&
       (sp_aseq_real_p(q->end) || q->end.tag == SP_TAG_NIL) && !sp_aseq_real_p(q->step)) {
     q->direct.pull = sp_aseq_pull_bad_step;
-    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
-    SP_GC_ROOT(e);
-    e->has_src = TRUE;
-    e->source = recv;
     const char *args = SPL(""); SP_GC_ROOT_STR(args);
     sp_RbVal pos[2] = { a0, a1 };
     int npos = form & SP_ASEQ_NPOS;
     for (int i = 0; i < npos; i++)
       args = sp_sprintf("%s%s%s", args, i ? ", " : "", sp_poly_inspect(pos[i]));
-    const char *m = (form & SP_ASEQ_PCT) ? "%" : "step";
-    e->meth = npos ? sp_sprintf("%s(%s)", m, args) : m;
+    /* Finish the label before allocating its owner. Formatting can
+       collect and promote an Enumerator allocated before it. */
+    const char *m = (form & SP_ASEQ_PCT) ? SPL("%") : SPL("step");
+    if (npos) m = sp_sprintf("%s(%s)", m, args);
+    SP_GC_ROOT_STR(m);
+    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
+    e->has_src = TRUE;
+    e->source = recv;
+    e->meth = m;
     return e;
   }
   /* the walk is over numbers: the callers hand it nothing else (a number or
@@ -17431,6 +17454,16 @@ sp_RbVal sp_poly_arr_last_n_big(sp_RbVal v, sp_Bigint *n) {
   return sp_poly_arr_last_n(v, sp_bigint_arg_int_chk(n));
 }
 
+sp_RbVal sp_poly_size_v(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return sp_range_count_v(*(sp_Range *)v.v.p, 1);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_Enumerator_size_p(v.v.p);
+  sp_bool none = FALSE; sp_int n = sp_poly_size_n(v, &none);
+  return none ? sp_box_nil() : sp_box_int(n);
+}
+sp_RbVal sp_poly_count_v(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return sp_range_count_v(*(sp_Range *)v.v.p, 0);
+  return sp_box_int(sp_poly_count(v));
+}
 sp_int sp_poly_count(sp_RbVal v) {
   if (sp_poly_io_lines_p(v)) return sp_io_lines_count((sp_File *)v.v.p, 0, sp_box_nil());
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_count(v);

@@ -586,6 +586,7 @@ int is_include_name(const char *n);
 int is_prepend_name(const char *n);
 int is_load_name(const char *n);
 int is_require_name(const char *n); /* require, require_relative */
+int builtin_private_object_method(const char *n);
 int is_require_relative_name(const char *n);
 int is_extend_name(const char *n);
 int is_stdlib_const_name(const char *n);       /* a standard library's top-level constant */

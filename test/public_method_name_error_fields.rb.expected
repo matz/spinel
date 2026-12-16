@@ -1,0 +1,19 @@
+[NameError, "method 'hid' for class 'K' is private", :hid, K]
+[NameError, "undefined method 'zz' for class 'K'", :zz, K]
+[NameError, "method 'pcm' for class '#<Class:K>' is private", :pcm, #<Class:K>]
+[NameError, "undefined method 'nope' for class '#<Class:K>'", :nope, #<Class:K>]
+[NameError, "method 'puts' for class 'NilClass' is private", :puts, NilClass]
+[NameError, "undefined method 'nope' for class 'NilClass'", :nope, NilClass]
+[NameError, "method 'initialize' for class 'Symbol' is private", :initialize, Symbol]
+[NameError, "method 'format' for class 'Float' is private", :format, Float]
+[NameError, "method 'initialize' for class 'Hash' is private", :initialize, Hash]
+[NameError, "method 'initialize' for class 'String' is private", :initialize, String]
+[NameError, "method 'puts' for class 'String' is private", :puts, String]
+[NameError, "undefined method 'nope' for class 'String'", :nope, String]
+hi
+nil
+[NameError, "method 'initialize' for class 'A2' is private", :initialize, A2]
+[NameError, "method 'initialize' for class 'B2' is private", :initialize, B2]
+[NameError, "method 'respond_to_missing?' for class 'B2' is private", :respond_to_missing?, B2]
+[NameError, "method 'initialize_copy' for class 'A2' is private", :initialize_copy, A2]
+-1

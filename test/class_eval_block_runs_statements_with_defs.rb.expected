@@ -1,0 +1,17 @@
+in K K
+1
+"hi 3"
+"bye"
+5
+false
+before
+running in K2
+after
+module Greet
+7
+[:a, :b, 1, 2]
+"mixed K2"
+"top"
+"from_eval top"
+"bye"
+true

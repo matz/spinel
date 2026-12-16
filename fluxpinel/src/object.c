@@ -572,11 +572,11 @@ static FxClass *fx_builtin(const char *name) {
      and Errno, whose classes (Errno::ENOENT) the runtime names: an id of
      its own below the table too */
   if (!id && (!strcmp(name, "Process") || !strcmp(name, "GC") || !strcmp(name, "Errno") || !strcmp(name, "Marshal") ||
-              !strcmp(name, "Fcntl"))) {
+              !strcmp(name, "Fcntl") || !strcmp(name, "File::Constants"))) {
     FxClass *c = fx_class_alloc(FX_EXC_CLS_BASE - L.nbuiltins, fx_name_dup(name), 1, NULL, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
     if (name[0] == 'P') fx_process_consts(c);
-    if (name[0] == 'F') fx_fcntl_consts(c);
+    if (!strcmp(name, "Fcntl")) fx_fcntl_consts(c);
     if (name[0] == 'M') {
       fx_const_set(c, sp_sym_intern("MAJOR_VERSION"), sp_box_int(4));
       fx_const_set(c, sp_sym_intern("MINOR_VERSION"), sp_box_int(8));
@@ -605,6 +605,8 @@ static FxClass *fx_builtin(const char *name) {
   fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
   if (super) c->super = fx_builtin(super);
   if (mixin) fx_include_module(c, fx_builtin(mixin));
+  /* IO includes File::Constants, which comes before Enumerable */
+  if (!strcmp(name, "IO")) fx_include_module(c, fx_builtin("File::Constants"));
   return c;
 }
 

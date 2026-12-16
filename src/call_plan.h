@@ -1389,6 +1389,18 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
    per call. */
 typedef struct { int call, n, tg[CPT_MAX]; } CplanValueArms;
 int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms);
+/* The methods a reader may ask cplan_value_may_reach about, past a name's
+   every method: open[k] (nclasses) set for each class k whose methods it
+   keeps for any call (a module's, a builtin's, a class past the facts or
+   related to one they do not bound), and, for call, the classes related to
+   one its receiver or self may be marked in rel (bit 1, listed in list,
+   *nlist of them; the caller clears them) with the call's arms in arms. A
+   method of the name whose class is neither open nor marked, and that is no
+   arm, is one cplan_value_may_reach answers 0 for. 0 (nothing marked) where
+   the call cannot be narrowed so: every method is to be asked. rel and list
+   hold nclasses. */
+void cplan_value_reach_open(Compiler *c, unsigned char *open);
+int cplan_value_reach_classes(Compiler *c, int call, unsigned char *rel, int *list, int *nlist, CplanValueArms *arms);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose

@@ -317,9 +317,8 @@ int ty_is_hash(TyKind t) {
   return 0;
 }
 TyKind ty_hash_of(TyKind key, TyKind val) {
-  /* Under the one-String mode a String handle keys and fills the same Hash
-     kinds as the bytes: the typed containers hold the handle
-     (string-one-repr-design.md). */
+  /* Select the Hash by Ruby type. The runtime keeps frozen String
+     keys as bytes and stores String values as handles. */
   for (unsigned i = 0; i < sizeof hash_tbl / sizeof hash_tbl[0]; i++)
     if (hash_tbl[i].key == key && hash_tbl[i].val == val) return hash_tbl[i].kind;
   return TY_UNKNOWN;

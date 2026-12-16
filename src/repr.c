@@ -1143,6 +1143,12 @@ int repr_native_call_handle(Compiler *c, int v) {
      CPT_MAX. This says nothing about what an unknown arm does with arguments. */
   return t == TY_STRING && !builtin_arm;
 }
+/* A direct call or a builtin row can supply the native input for
+   boxing. A polymorphic join chooses its own result representation. */
+int repr_direct_box_handle(Compiler *c, int v) {
+  return repr_native_call_handle(c, v) &&
+         (cplan_user(c, v).dispatch <= CP_DIRECT || cplan_builtin_handle_row(c, v));
+}
 int repr_call_returns_handle(Compiler *c, int v) {
   return repr_native_call_handle(c, nt_paren_single(c->nt, v));
 }
@@ -1601,6 +1607,14 @@ int repr_frozen_literal_alone(Compiler *c, int n) {
   /* (a freeze of one is one when its receiver is) */
   return nt_kind(nt, n) != NK_CallNode || repr_frozen_literal_alone(c, nt_ref(nt, n, "receiver"));
 }
+/* A call such as freeze can return a frozen literal while still
+   requiring dispatch. Only the literal nodes themselves qualify here. */
+int repr_static_string_literal(Compiler *c, int n) {
+  n = nt_paren_single(c->nt, n);
+  NodeKind k = nt_kind(c->nt, n);
+  if (k == NK_SourceFileNode) return nt_int(c->nt, n, "fzl", 0) != 0;
+  return (k == NK_StringNode || k == NK_InterpolatedStringNode) && repr_frozen_literal(c, n);
+}
 /* See repr.h. Every box can, unless its form proves an immediate: an
    Integer, a Float (each with its nil or not), true, false, a Symbol, nil
    and a void value's nil; or a Class, boxed by its id or by its name
@@ -2033,9 +2047,8 @@ static int repr_may_hold_string(const Compiler *c, TyKind t) {
   }
 }
 
-int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv) {
-  if (!s || !lv) return 0;
-  return repr_may_hold_string(c, lv->type);
+int repr_local_may_hold_string(const Compiler *c, const LocalVar *lv) {
+  return lv && repr_may_hold_string(c, lv->type);
 }
 
 /* ---- --dump-repr (#7501) ----

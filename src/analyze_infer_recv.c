@@ -222,6 +222,19 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
     }
   }
+  /* a Range the run time shapes (a parameter, a method's answer, an
+     element, a literal with a computed end) may be endless or beginless,
+     whose size and count are Infinity, where the program makes one: the
+     answer is boxed (sp_range_count_v) */
+  if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      is_size_or_count(name) && an_program_makes_open_range(c)) {
+    int rnB = range_lit_node(c, recv);
+    /* (a literal with a side left out or written nil has its own rules above) */
+    int lB = rnB >= 0 ? nt_ref(nt, rnB, "left") : -1, hB = rnB >= 0 ? nt_ref(nt, rnB, "right") : -1;
+    if (rnB < 0 ||
+        (lB >= 0 && hB >= 0 && nt_kind(nt, lB) != NK_NilNode && nt_kind(nt, hB) != NK_NilNode &&
+         an_range_lit_may_open(c, rnB))) { *out = TY_POLY; return 1; }
+  }
   /* min(n) / max(n) on an Integer Range answer an Array of its ints, however
      the Range is bounded (#3665) */
   if (rt == TY_RANGE && recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 &&
@@ -734,7 +747,6 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     if (an < 1) return 1;
     fv = infer_type(c, av[0]);
   }
-    /* (one-String mode: the String Array holds the handle) */
   return fe == TY_POLY || fv == TY_UNKNOWN || fv == TY_POLY || fv == TY_VOID || fv == fe;
 }
 

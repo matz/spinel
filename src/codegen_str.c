@@ -19,26 +19,6 @@ int emit_str_handle_direct(Compiler *c, int v, Buf *b) {
   return emit_frozen_literal_handle(c, v, b);
 }
 
-/* Each helper answers 1 with the handle
-   rendered, or 0 with nothing emitted: a value that ran ahead of the
-   binding (the handle it took there); a route over a handle; a variable's
-   slot. */
-static int str_handle_ran_first(Compiler *c, int v, Buf *b) {
-  int ran = arg_ran_first(v, 0), late = ran && repr_var_read_kind(nt_kind(c->nt, v));
-  if (ran_first_handle(v) < 0 || (!late && !(ran))) return 0;
-  buf_printf(b, "_t%d", ran_first_handle(v));
-  return 1;
-}
-static int str_handle_slot(Compiler *c, int v, Buf *b) {
-  /* (one-String mode: a variable read that ran first holds the handle, or
-     a view of it, in its temp: the String the variable had) */
-  if (arg_ran_first(v, 0) && repr_var_read_kind(nt_kind(c->nt, v)))
-    for (int i = g_n_argov - 1; i >= 0; i--)
-      if (g_argov_node[i] == v) { emit_argov_handle(i, b); return 1; }
-  if ((arg_ran_first(v, 0) && repr_var_read_kind(nt_kind(c->nt, v))) || !strbuf_slot_text(c, v, b)) return 0;
-  return 1;
-}
-
 /* A boxed value carries the String object. For a byte producer, take
    the existing payload owner or materialize the new String it answers. */
 static void str_handle_value(Compiler *c, int v, Buf *b) {
@@ -113,16 +93,16 @@ void str_new_handle_close(Buf *b) {
    the operand. */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   int fv = nt_paren_single(c->nt, v), fd = -1;
-  int rv = arg_ran_first(v, 0) ? v : (fv >= 0 && arg_ran_first(fv, 0) ? fv : -1);
-  int ran = rv >= 0;
-  int ran_h = ran && ran_first_temp_of(rv) >= 0 && ran_first_temp_of(rv) == ran_first_handle(rv);
-  int direct = !ran && repr_native_call_handle(c, fv) &&
-               (cplan_user(c, fv).dispatch <= CP_DIRECT || cplan_builtin_handle_row(c, fv));
+  int slot = view_value_slot(c, v);
+  int ran = slot >= 0;
+  int ran_h = ran && g_argov.temps[slot].value >= 0 &&
+              g_argov.temps[slot].value == g_argov.temps[slot].handle;
+  int direct = !ran && repr_direct_box_handle(c, fv);
   /* (an and/or whose value is a handle is read as one where its view asks for it: emitted plain, it is its bytes) */
   int lv = !ran && !direct ? logic_value_handle_node(c, v) : -1;
   if (direct) fd = view_push_native_handle(fv);
   else if (lv >= 0) fd = view_push_native_handle(lv);
-  int is_h = ran_h || fd >= 0 || view_held_handle(fv >= 0 ? fv : v);
+  int is_h = ran_h || fd >= 0 || (ran && (g_argov_flag[slot] & ARGOV_HANDLE));
   int temp = operand_may_allocate(c, v) ? ++g_tmp : 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
   Buf eb; memset(&eb, 0, sizeof eb);
@@ -137,16 +117,27 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   /* A value of another settled kind that ran ahead of the binding (an Array
      a dispatch arm hands a String parameter) holds no String: its temp is
      no handle. Converted, it raises the TypeError a read in place raises. */
-  if (arg_ran_first(v, 0) && repr_of(c, v).kind != RK_BOXED) {
+  int slot = view_value_slot(c, v);
+  if (slot >= 0 && repr_of(c, v).kind != RK_BOXED) {
     TyKind t = repr_as_ty(c, v);
     if (t != TY_NIL && !ty_is_string(t) && conv_wrong_cls_name(t)) { str_handle_value(c, v, b); return; }
   }
-  if (!arg_ran_first(v, 0) && repr_native_call_handle(c, v)) {
+  if (slot < 0 && repr_native_call_handle(c, v)) {
     emit_native_string_handle(c, v, b);
     return;
   }
-  if (emit_strbuf_local_write_handle(c, v, b) || str_handle_ran_first(c, v, b)) return;
-  if (repr_of(c, v).kind != RK_BOXED && str_handle_slot(c, v, b)) return;
+  if (slot >= 0 && g_argov.temps[slot].handle >= 0) {
+    buf_printf(b, "_t%d", g_argov.temps[slot].handle);
+    return;
+  }
+  if (emit_strbuf_local_write_handle(c, v, b)) return;
+  if (repr_of(c, v).kind != RK_BOXED) {
+    if (slot >= 0 && repr_var_read_kind(nt_kind(c->nt, g_argov_node[slot]))) {
+      emit_argov_handle(slot, b);
+      return;
+    }
+    if (slot < 0 && strbuf_slot_text(c, v, b)) return;
+  }
   str_handle_value(c, v, b);
 }
 

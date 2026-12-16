@@ -811,7 +811,7 @@ int  g_indent = 0;
    them. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
-  (void)ud;
+  Compiler *c = ud;
   if (!nt_type(nt, id)) return NT_WALK_SKIP;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_CallNode || k == NK_ArrayNode ||
@@ -821,6 +821,12 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
       k == NK_LambdaNode || k == NK_SuperNode ||
       k == NK_ForwardingSuperNode || k == NK_YieldNode)
     return NT_WALK_STOP;
+  /* A heap Range allocates even when both ends are bare reads. For a
+     by-value Range, keep walking its ends for allocations of their own. */
+  if (k == NK_RangeNode) {
+    Repr r = repr_of(c, id);
+    if (r.kind == RK_PTR || r.kind == RK_BOXED) return NT_WALK_STOP;
+  }
   /* Prism reads the match globals as plain globals as often as not. */
   if (k == NK_GlobalVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");

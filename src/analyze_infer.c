@@ -5137,7 +5137,7 @@ int an_bi_generic_splat(Compiler *c, int id) {
      that gives a builtin class or module a method of its own (String,
      Comparable, Kernel ...): CRuby's builtin then answers through that
      method (an Integer's own `<=>`), which the entry's arms do not call */
-  if (an_prog_names_method(name) || an_prog_extends_builtin(c)) return 0;
+  if (an_prog_meta_names_method(name) || an_prog_extends_builtin(c)) return 0;
   int lo, hi;
   return builtin_recv_arity_span(name, &lo, &hi);
 }
@@ -5193,8 +5193,12 @@ const AnPolyRule *an_poly_rule_find(Compiler *c, const AnPolyRule *rules, const 
    served by re-entering the emission, whose answer is a raw `const char *`
    for half these names and a boxed value for the other half (#4816). */
 static void an_record_poly_builtin(Compiler *c, int id, const char *name) {
-  if (an_builtin_only || an_pure_reads || !c->poly_builtin_ty || id >= c->node_cap ||
-      c->poly_builtin_ty[id] != TY_UNKNOWN) return;
+  if (an_builtin_only || an_pure_reads || !c->poly_builtin_ty || id >= c->node_cap) return;
+  /* ...except a size or count recorded an Integer before the fixpoint saw
+     the program make an endless Range: widened to the boxed answer then */
+  if (c->poly_builtin_ty[id] != TY_UNKNOWN &&
+      !(c->poly_builtin_ty[id] == TY_INT && is_size_or_count(name) &&
+        an_poly_size_may_be_inf(c, nt_ref(c->nt, id, "receiver")))) return;
   if (!poly_container_read_p(name) && !poly_string_read_p(name)) return;
   comp_set_poly_builtin_ty(c, id, an_builtin_answer(c, id));
 }
@@ -6002,6 +6006,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          string's (or the hash's) own result, and raises NoMethodError for
          anything else, so the type is the string form's (#4195). delete's
          single-set form has its own rules. */
+      /* a Range's count may be Infinity, as its size (above) */
+      if (argc == 0 && recv >= 0 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "count") &&
+          cls_fact_may_hold_builtin(c, recv, CORE_RANGE) && an_program_makes_open_range(c))
+        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       if (argc >= 1 && nt_ref(nt, id, "block") < 0) {
         if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
         if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))
@@ -6037,6 +6045,12 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          `poly.size` would box a count the whole program reads as a number. */
       if (sp_streq(name, "to_i") || is_len_alias(name)) {
         TyKind ur = an_user_read_ty(c, id, name, argc);
+        /* a Range's or an Enumerator's size may be Infinity (an endless
+           Range's), which the Integer cannot hold: boxed where the receiver
+           may be one and the program makes one */
+        if (sp_streq(name, "size") && argc == 0 && recv >= 0 && nt_ref(nt, id, "block") < 0 &&
+            an_poly_size_may_be_inf(c, recv))
+          { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
         if (sp_streq(name, "to_i") || ur == TY_UNKNOWN || ur == TY_INT || ur == TY_VOID)
           { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
@@ -6627,6 +6641,78 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
     }
   }
   return mc;
+}
+/* May the program make an Integer Range that is endless or beginless at
+   run time, whose size and count are Infinity: a Range literal with an
+   absent side, or a side whose value may be nil (a boxed one, nil) or a
+   Float that is not written out (Float::INFINITY, a computed one), or a
+   Range.new (of a Range subclass too) given such ends. Read from the
+   stored types, which the fixpoint grows; nothing is memoized. */
+static int an_range_side_may_open(Compiler *c, int side, int is_end) {
+  if (side < 0) return 1;
+  NodeKind k = nt_kind(c->nt, side);
+  if (k == NK_NilNode) return 1;
+  if (k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode) return 0;
+  if (is_end && infer_endpoint_is_infinite(c, side)) return 1;
+  TyKind t = comp_ntype(c, side);
+  if (t == TY_POLY || t == TY_NIL) return 1;
+  /* an Integer that may be nil (the sentinel's slot) */
+  if (t == TY_INT && repr_has_opt(c, side)) return 1;
+  return is_end && t == TY_FLOAT;
+}
+int an_range_lit_may_open(Compiler *c, int rn) {
+  return an_range_side_may_open(c, nt_ref(c->nt, rn, "left"), 0) ||
+         an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1);
+}
+int an_program_makes_open_range(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_RangeNode, &n);
+  for (int i = 0; i < n; i++)
+    if (an_range_lit_may_open(c, ids[i])) return 1;
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *nm = nt_str(nt, ids[i], "name");
+    if (!nm || !sp_streq(nm, "new")) continue;
+    int r = nt_ref(nt, ids[i], "receiver");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    const char *cn = nt_str(nt, r, "name");
+    int rng = cn && sp_streq(cn, "Range");
+    for (int k = 0; !rng && cn && k < c->nclasses; k++)
+      rng = c->classes[k].name && sp_streq(c->classes[k].name, cn) && comp_ary_is_range(c, k);
+    if (!rng) continue;
+    int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
+    if (ac < 2 || an_range_side_may_open(c, av[0], 0) || an_range_side_may_open(c, av[1], 1)) return 1;
+  }
+  return 0;
+}
+/* ...or an Enumerator whose size may be Infinity: one over such a Range,
+   or one that loop, cycle, Enumerator.produce, to_enum / enum_for (a size
+   block) or Enumerator.new(size) makes */
+int an_program_makes_infinite_enum(Compiler *c);
+/* May a boxed receiver's size or count be Infinity */
+int an_poly_size_may_be_inf(Compiler *c, int recv) {
+  return (cls_fact_may_hold_builtin(c, recv, CORE_RANGE) && an_program_makes_open_range(c)) ||
+         (cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) && an_program_makes_infinite_enum(c));
+}
+int an_program_makes_infinite_enum(Compiler *c) {
+  if (an_program_makes_open_range(c)) return 1;
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *nm = nt_str(nt, ids[i], "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "loop") || sp_streq(nm, "cycle") || sp_streq(nm, "produce") ||
+        sp_streq(nm, "to_enum") || sp_streq(nm, "enum_for")) return 1;
+    if (sp_streq(nm, "new")) {
+      int r = nt_ref(nt, ids[i], "receiver");
+      const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+      int ac = 0; (void)nt_call_args(nt, ids[i], &ac);
+      if (cn && sp_streq(cn, "Enumerator") && ac >= 1) return 1;
+    }
+  }
+  return 0;
 }
 enum {
   ACM_NO_SPLAT    = 1u << 0,
@@ -12205,6 +12291,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     /* (a class method of the name on a Class value the box holds is the
        dispatch's to answer beside the String's: an Array answer meets it in
        the boxed Array, as on infer_poly_call's path) */
+    /* (a Range's count may be Infinity: see the poly count rule) */
+    if (argc == 0 && sp_streq(name, "count") && cls_fact_may_hold_builtin(c, recv, CORE_RANGE) &&
+        an_program_makes_open_range(c)) return TY_POLY;
     for (int q = 0; AN_POLY_RAW[q].n; q++)
       if (AN_POLY_RAW[q].ac == argc && sp_streq(name, AN_POLY_RAW[q].n)) {
         TyKind t = AN_POLY_RAW[q].t;
@@ -15439,7 +15528,6 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     /* symbol keys -> SymPolyHash (boxed values), regardless of value type */
     if (kt == TY_SYMBOL) return TY_SYM_POLY_HASH;
-    /* (one-String mode: a handle keys the String-keyed Hash, ty_hash_of) */
     TyKind hv = ty_hash_of(kt, vt);
     /* No scalar (key,val) variant: the value is poly-stored (a nested hash/
        array/object, or a mix). The key type still selects the hash variant --

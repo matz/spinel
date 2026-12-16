@@ -279,10 +279,13 @@ struct LoadRecord {
   const char **hc_names; int nhc_names, chc_names; unsigned char hc_targets;
   /* ...and the defs lr_body_defines is asking (dask, ndask), each with its
      key, the guess an ask of it while it is asked answers (g), the lowest
-     def on the stack its answer rests on such a guess of (low), and the
-     most the defs of its cycle above it answered (mx); while any is asked
-     the memo answers stored are journaled too */
-  struct LrDask { int def, low; const char *key; unsigned char g, mx, ahead; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
+     def on the stack its answer rests on such a guess of (low), the most
+     the defs of its cycle above it answered (mx), whether its guess was
+     read (read), and whether that guess is only its asker's, not yet known
+     to be one its own cycle comes to (lent); while any is asked the memo
+     answers stored are journaled too */
+  struct LrDask { int def, low; const char *key; unsigned char g, mx, ahead, read, lent; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
+  unsigned ask_no;   /* ...and the number of the outermost ask under way (lr_ask_begin) */
   struct { int a, b; const char *name; } *anon_jr; int nanon_jr, canon_jr;
   const char *watch; char *watch_key[2];   /* ...the name a def-watching ask looks for (lr_between_redefines: lr_node_defines counts a def of it as one that defines) and its two memo keys (lr_body_defines: plain, direct), so the answers it keeps are its own */
   unsigned char watch_sg;   /* ...and whether a def of it on a receiver (`def Base.sfx`) counts too (elab_stmt_may_redefine) */
@@ -1726,8 +1729,11 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    of the same name (lr_vers_index); open: the history's end-of-load version
    may be a later one than the last the load phase surely applies
    (elab_history_open); late: lr_late_make's late bit of the history, 1
-   no, 2 yes, 3 not asked */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late; } LrHist;
+   no, 2 yes, 3 not asked;
+   low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
+   come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
+   an answer taken back leaves */
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late, low; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst;
@@ -6695,6 +6701,17 @@ static int lr_dask_read_end(LoadRecord *r, int s, int nd0) {
   if (s && (!l || s < l)) r->dask_read = s;
   return read;
 }
+/* Is nothing asked yet? Then an outermost ask begins, and what the last one
+   found of the defs (LrHist.low) is not read: the record may have changed */
+static void lr_ask_begin(LoadRecord *r) {
+  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) r->ask_no++;
+}
+/* Does an answer now asked for rest on no lent guess (LrDask.lent)? Then
+   each guess around it is at or under the least its own cycle can hold */
+static int lr_none_lent(const LoadRecord *r) {
+  for (int i = 0; i < r->ndask; i++) if (r->dask[i].lent) return 0;
+  return 1;
+}
 static int lr_anon_defines(Compiler *c, int direct, int depth) {
   LoadRecord *r = c->lrec;
   int d = direct == LR_DEFINES_TREE ? 2 : direct != 0;
@@ -6702,6 +6719,7 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
   if (r->anon_busy) return r->anon_guess;   /* (the cycle: see above) */
   if (r->anon_at[d] && !r->watch) return r->anon_at[d] - 1;
   if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
+  lr_ask_begin(r);
   int jr0 = r->nanon_jr, o = 0;
   for (int guess = 0;; guess = o) {
     r->anon_busy = 1;
@@ -6839,6 +6857,7 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   static const NodeKind kinds[] = { NK_BlockNode, NK_LambdaNode, NK_BlockArgumentNode, NK_CallNode };
+  lr_ask_begin(r);
   int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->sc_busy = 1;
@@ -6952,6 +6971,7 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
   if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
   if (!r->hc_targets) lr_held_targets(c);
   if (r->hc_targets == 2) return LR_OPAQUE_DEFINES;
+  lr_ask_begin(r);
   int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->hc_busy = 1;
@@ -7964,14 +7984,25 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
 
    A def asked again while it is asked (a cycle: a method that calls a
    method of its own name, or one of another that calls it) answers a
-   guess, one for the defs the cycle runs through, nothing first. The def
-   the cycle comes back to first (the lowest on the stack the answers rest
-   on, its root) checks it: when no def of the cycle answered more than
-   the guess, the guess holds of them all, at or above the least answer
-   the cycle can hold, and their answers are kept; else they are asked
-   again with the most they answered, every memo answer stored on the way
-   taken back (lr_journal_drop). A def of the cycle over its root leaves
-   the check to the root. */
+   guess. The def the cycle comes back to first (the lowest on the stack
+   the answers rest on, its root) checks it, from nothing first: when no
+   def of the cycle answered more than the guess, the guess holds of them
+   all, at or above the least answer the cycle can hold, and their answers
+   are kept; else they are asked again with the most they answered, every
+   memo answer stored on the way taken back (lr_journal_drop).
+   A def of the cycle over its root leaves that check to the root, but an
+   answer that rests on both guesses is too low where its own is under the
+   root's. It runs the root, so it does as much as the root at least: it
+   starts at its asker's guess (lent), whatever their keys, and is asked
+   again where its guess was read and is under the root's still. Which def
+   is a root is known only once it answered: one that turns out to be its
+   own gives the lent guess back and is asked from nothing, or what
+   surrounds it would raise its answer. A guess a root raised while none
+   around it was lent is the least its answer can be: the def starts there
+   when the same outermost ask comes to it again (LrHist.low), or a chain
+   of methods that each call themselves would be asked three times over at
+   each of them. LR_OPAQUE_DEFINES is kept so too: the depth an ask stands
+   at may have made that one, which can only refuse. */
 static int lr_body_defines(Compiler *c, int def, int direct, int depth) {
   LoadRecord *r = c->lrec;
   return lr_body_defines_as(c, def, direct, depth, direct == LR_DEFINES_TREE ? "tree" : r->watch ? r->watch_key[direct != 0] : direct ? "direct" : "");
@@ -7987,23 +8018,49 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
       if (r->dask[k].def == def && r->dask[k].key == key) {
         if (k < r->dask[r->ndask - 1].low) r->dask[r->ndask - 1].low = k;
         lr_dask_read(r, k);
+        r->dask[k].read = 1;
         return r->dask[k].g;
       }
     return h->v[h->n - 1].vis;
   }
   if (depth > LR_DEFINES_DEPTH || r->ndask >= (int)(sizeof r->dask / sizeof *r->dask)) return LR_OPAQUE_DEFINES;
+  lr_ask_begin(r);
+  int least = h && h->low_ask == r->ask_no ? h->low : 0;
   int jr0 = r->nanon_jr, me = r->ndask++, o = 0, none = (int)(sizeof r->dask / sizeof *r->dask);
   r->dask[me].def = def; r->dask[me].key = key; r->dask[me].ahead = 0;
-  r->dask[me].g = (me && r->dask[me - 1].key == key) ? r->dask[me - 1].g : 0;
+  r->dask[me].g = (unsigned char)(me ? lr_most(least, r->dask[me - 1].g) : least);
+  r->dask[me].lent = r->dask[me].g > least;
   for (;;) {
-    r->dask[me].low = none; r->dask[me].mx = 0;
+    r->dask[me].low = none; r->dask[me].mx = 0; r->dask[me].read = 0;
     lr_version(r, LR_KEY_DEFINES, def, key, (LrDef){ def, LR_OPAQUE, r->dask[me].g, 0, 0, NULL });   /* while it is asked */
     o = lr_node_defines(c, nt_ref(c->nt, def, "parameters"), direct, depth);
     if (o != LR_OPAQUE_DEFINES) o = lr_most(o, lr_node_defines(c, nt_ref(c->nt, def, "body"), direct, depth));
     int most = lr_most(o, r->dask[me].mx);
-    if (r->dask[me].low != me || most <= r->dask[me].g) break;
+    if (!r->dask[me].read) break;   /* (no answer rests on its guess) */
+    if (r->dask[me].low < me) {
+      most = r->dask[r->dask[me].low].g;
+      if (most == LR_OPAQUE_DEFINES && r->dask[me].g < most) {
+        /* (it runs a root that defines, so it does: no need to ask again,
+           which in a chain of such defs would ask each twice as often as
+           the one above it. Only what rests on its guess is taken back) */
+        lr_journal_drop(r, jr0);
+        o = most;
+        lr_version(r, LR_KEY_DEFINES, def, key, (LrDef){ def, LR_OPAQUE, (unsigned char)o, 0, 0, NULL });
+        break;
+      }
+    }
+    else if (r->dask[me].lent) {   /* (its own root: the guess it was lent may be more than its cycle comes to) */
+      lr_journal_drop(r, jr0);
+      r->dask[me].g = (unsigned char)least; r->dask[me].lent = 0;
+      continue;
+    }
+    if (most <= r->dask[me].g) break;
     lr_journal_drop(r, jr0);
-    r->dask[me].g = (unsigned char)most;
+    r->dask[me].g = (unsigned char)most; r->dask[me].lent = 0;
+    if (lr_none_lent(r)) {
+      LrHist *lh = lr_hist(r, LR_KEY_DEFINES, def, key, 0);
+      lh->low = (unsigned char)most; lh->low_ask = r->ask_no;
+    }
   }
   r->ndask--;
   if (r->dask[me].ahead && !r->recorded) {

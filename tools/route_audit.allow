@@ -12,6 +12,7 @@ files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src
 files: src/analyze_narrow_int.c
 files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_ctor.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
+files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
 files: src/codegen_call_kernel.c src/codegen_call_lazy.c src/codegen_call_method.c src/codegen_call_module.c src/codegen_call_nil.c
 files: src/codegen_call_numeric.c src/codegen_call_object.c

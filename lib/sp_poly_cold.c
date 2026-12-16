@@ -942,6 +942,11 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
         case SP_BUILTIN_RANDOM: if (v.v.p) return sp_Random_inspect((sp_Random *)v.v.p); return SPL("#<Object>");
         case SP_BUILTIN_ARGF: return SPL("ARGF");
         case SP_BUILTIN_ENV: return SPL("ENV");
+        /* the concurrency handles: Object#to_s, which is their inspect,
+           #<Thread::Queue:0x...>; a boxed one answered "" */
+        case SP_BUILTIN_MUTEX: case SP_BUILTIN_QUEUE: case SP_BUILTIN_CONDVAR:
+          if (v.v.p) return sp_poly_inspect(v);
+          return sp_str_empty;
         default:
           if ((v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT) && v.v.p) {
             /* a class with a user #to_s renders through the generated

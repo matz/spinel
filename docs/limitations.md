@@ -267,9 +267,8 @@ every user class, the program's literals, and the methods of the builtin classes
 boxed value can be: Integer, Float, String, Symbol, Array, Hash, Range and nil
 always, and Time, File, Regexp, MatchData, Thread, Fiber and Random when some
 expression of the program has that type (the classes `builtin_class_of_type`
-names; a Proc, Rational, Complex, Exception, Queue, true or false in a boxed slot
-gets no arms of its own, so a builtin method of those raises `NoMethodError`
-there). The builtin arms come after the program's, so a send that
+names, and a Proc, Rational, Complex, Exception, Queue, true or false the
+boxed slot may hold). The builtin arms come after the program's, so a send that
 would exceed 1024 arms with them keeps the program's arms alone. The program's
 own names are all arms however many there are, but each arm costs C code at the
 send: on a boxed receiver one send over 4000 names takes about 500 MB and 20

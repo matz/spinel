@@ -13137,6 +13137,35 @@ static VoAction dsend_recv_unsettled_node(VoWalk *w, int n, int depth, void *ud)
   }
 }
 
+/* Is receiver n a parameter of a method (one no statement of it rebinds)
+   that a call of the method hands an argument not typed yet: an object of
+   another class it may be, which the parameter's type, asked ahead of the
+   fixpoint, does not name (`call(g, name)` with g an `id(G.new)` whose
+   answer the fixpoint has not reached, beside a `call(O.new, ...)`)? */
+static int dsend_param_arg_untyped(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, n, "name");
+  Scope *sc = vn ? comp_scope_of(c, n) : NULL;
+  if (!sc || !sc->name || sc->def_node < 0 || sc->is_cmethod) return 0;
+  int pi = -1;
+  for (int k = 0; k < sc->nparams; k++)
+    if (sc->pnames[k] && sp_streq(sc->pnames[k], vn)) { pi = k; break; }
+  if (pi < 0 || (sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 0;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
+  }
+  for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (pi >= an || nt_argv_has(nt, av, an, NT_ARG_SPLAT)) continue;
+    if (infer_type(c, av[pi]) == TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
+
 static int dsend_recv_unsettled(Compiler *c, int n) {
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
@@ -13620,6 +13649,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          a String reaches y, and an object of the program once o does), and a
          send lowered on the early type had no arm of the later one's. */
       if (g_infer_optimistic && rt != TY_POLY && !ty_is_object(rt) && recv_from_block_call(nt, recv)) continue;
+      /* Nor one of a program's class a parameter has so far, where a call hands it an argument not typed yet: lowered
+         now, its arms were that class's names alone, and the other class's method raised NoMethodError */
+      if (g_infer_optimistic && ty_is_object(rt) && dsend_param_arg_untyped(c, recv)) continue;
       no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
       if (ty_is_object(rt)) {
         obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own);

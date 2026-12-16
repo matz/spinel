@@ -9226,6 +9226,33 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
   out->els = 0;
   return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
 }
+/* The implicit conversions' names, whose cells a bridge row reads (cplan_conv_live_cells) */
+static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_proc", "to_regexp", "to_r", "to_c", NULL };
+static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion *vs, int *nv) {
+  *nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
+  if (*nv < 1 || *nv > VER_MAX_ARMS) return 0;
+  for (int j = 0; j < *nv; j++)
+    if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out) {
+  if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = 0;
+  if (!conv_versions_gone(c, ci, name, vs, &nv)) return 0;
+  memset(out, 0, sizeof *out);
+  out->mask = 7;
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->kind == LR_REMOVE) continue;
+    ver_cell_name(vs[i].cell, out->cell[out->n]);
+    out->vis[out->n][0] = 0;
+    out->ans[out->n] = vs[i].v->kind != LR_UNDEF;
+    out->val[out->n++] = vs[i].n;
+  }
+  out->els = 0;
+  return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
+}
 /* Do the cells hold values the run-time test compares (an Integer global: an sp_int, or an sp_RbVal under
    --int-overflow=promote, compared as the entry's arms compare it)? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
@@ -26633,6 +26660,14 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
         ver_absent_note(c, k, 0, op, mi, ar, 1, 0, VF_NONE);
     }
   }
+  /* (an implicit conversion's method an undef or remove takes away: its versions' cells, which the bridge row
+     tests, cplan_conv_live_cells) */
+  for (int k = 0; k < c->nclasses; k++)
+    for (int n = 0; conv_hook_names[n]; n++) {
+      ElabVersion cv[VER_MAX_ARMS];
+      int nv = 0;
+      if (conv_versions_gone(c, k, conv_hook_names[n], cv, &nv)) ver_need_chain_guard(c, k, conv_hook_names[n]);
+    }
   mtab_leave(c);
 }
 
@@ -27372,6 +27407,18 @@ void ver_cells_settle(Compiler *c) {
       ver_cell_keep(c, cname);
     }
   }
+  /* (the cells an implicit conversion's bridge row reads, cplan_conv_live_cells) */
+  for (int k = 0; any && k < c->nclasses; k++)
+    for (int n = 0; conv_hook_names[n]; n++) {
+      ElabVersion vs[VER_MAX_ARMS];
+      int nv = 0;
+      if (!conv_versions_gone(c, k, conv_hook_names[n], vs, &nv)) continue;
+      for (int j = 0; j < nv; j++) {
+        char cname[32];
+        ver_cell_name(vs[j].cell, cname);
+        ver_cell_keep(c, cname);
+      }
+    }
   /* (cells read and written by versioned body remove_method / undef_method / undef) */
   if (any) {
     int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);

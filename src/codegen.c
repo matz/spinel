@@ -17270,6 +17270,14 @@ static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
   if (repr_self_boxed(c, tmi)) snprintf(out, n, "sp_box_obj(p, cls_id)");
   else snprintf(out, n, "%s(sp_%s *)p", comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name);
 }
+/* ...an undef or remove of the method where the run is: the class has none there */
+static void emit_kconv_row_live(Compiler *c, int i, int w, Buf *b) {
+  CplanCells cells;
+  if (!cplan_conv_live_cells(c, i, kconv_name(w), &cells)) return;
+  buf_puts(b, "if (!");
+  emit_cells_answer(c, &cells, b);
+  buf_puts(b, ") return 0; ");
+}
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanConvReader reader;
   CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, &reader);
@@ -17282,7 +17290,9 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
     snprintf(objp, sizeof objp, "((sp_%s *)p)->", c->classes[field.cid].c_name);
     snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(field.name + 1));
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-    buf_printf(b, "      case %d: if (out) *out = ", w);
+    buf_printf(b, "      case %d: ", w);
+    emit_kconv_row_live(c, i, w, b);
+    buf_puts(b, "if (out) *out = ");
     if (oint_kind(t) && field.r.kind == RK_OPT) {
       char bit[400]; ivar_nilbit_test(c, field.cid, field.idx, objp, bit, sizeof bit);
       buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
@@ -17296,7 +17306,9 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   char self_arg[160];
   kconv_self(c, tmi, callee, self_arg, sizeof self_arg);
   bridge_call_text(c, tmi, self_arg, &call);
-  buf_printf(b, "      case %d: if (out) *out = ", w);
+  buf_printf(b, "      case %d: ", w);
+  emit_kconv_row_live(c, i, w, b);
+  buf_puts(b, "if (out) *out = ");
   emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
   buf_puts(b, "; return 1;\n");
   free(call.p);

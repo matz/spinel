@@ -32878,6 +32878,9 @@ int desugar_builtin_scalar_defs(Compiler *c) {
     if (id >= nt->count) break;
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (id >= site_lo && (nt_int(nt, id, "bx_copy", -1) >= 0 || nt_int(nt, id, "bx_in_copy", -1) < 0)) continue;
+    /* (a forwarder's call of the builtin's method an alias captured, prim_alias_rewrite_stmt: no copy of the
+       program's method of the name) */
+    if (nt_int(nt, id, "prim_alias_call", 0)) continue;
     const char *cn0 = nt_str(nt, id, "name");
     int bx = -1, gd = -1;
     for (int k = 0; k < SP_BX_N && gd < 0; k++) {
@@ -37327,15 +37330,38 @@ static int alias_fwd_builtin(const char *cls) {
     if (sp_streq(cls, names[i])) return 1;
   return 0;
 }
-static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int s, int n0, int *repl) {
+static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   int ar = 0;
-  if (!builtin_method_arity(cls, od, &ar) || ar > 8 || alias_class_defines(nt, cls, od, n0)) return 0;
+  if (!builtin_method_arity(cls, od, &ar) || ar > 8) return 0;
+  /* (a def of the old name after the alias, `alias orig_abs abs; def abs`, leaves the alias the builtin's, as
+     alias_rewrite_stmt's forwarder does: its call is the builtin's alone. One before it is the alias's own.) */
+  if (alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
+  int redef = alias_class_defines(nt, cls, od, n0);
+  /* (...where every call of the alias's name hands positionals alone, the builtin's count where it is fixed, which
+     the forwarder takes: a keyword (`unpack1(f, offset: 1)`), a splat or a block the builtin's call takes is left to it, and a
+     method its display reads (inspect, to_s) to the alias as it is) */
+  if (redef) {
+    if (is_inspect_name(od) || sp_streq(od, "to_s")) return 0;
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if ((ar >= 0 && an != ar) || nt_ref(nt, id, "block") >= 0 ||
+          nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+    }
+  }
   char odc[256]; snprintf(odc, sizeof odc, "%s", od);
   int fd = alias_builtin_forwarder(nt, s, nw, odc, ar, n0);
   nt_node_set_str(nt, fd, "alias_of_builtin", odc);
+  if (redef) {
+    /* (its call is the builtin's: the copy of an own reopen's method of the name, desugar_builtin_scalar_calls,
+       is not it) */
+    int fb = nt_ref(nt, fd, "body"), fbn = 0;
+    const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
+    if (fbn == 1) nt_node_set_int(nt, fbb[0], "prim_alias_call", 1);
+  }
   *repl = fd;
   return 1;
 }
@@ -37424,7 +37450,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;
-  int did = prim ? prim_alias_rewrite_stmt(nt, cls, id, nt->count, &repl)
+  int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
                  : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);

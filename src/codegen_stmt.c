@@ -15771,9 +15771,12 @@ static void emit_writer_arm_lifted(Compiler *c, TyKind at, TyKind t, const char 
    *def_class the class that defines it. 1 when an attr writer answers at k
    (the arm is the field write, whatever def an ancestor has), 0 when the
    def does, -1 when k has no writer of the name. */
+/* (asked for the call the dispatch stands for, where its arms know it:
+   the writer of its time, `attr_accessor :x` ahead of a later `def x=`) */
+static int g_bw_site = -1;
 static int boxed_writer_of(Compiler *c, int k, const char *base, int *mi, int *def_class) {
   MethodLookup wml = { .def_class = -1 };
-  int kmi = call_target(c, -1, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
+  int kmi = call_target(c, g_bw_site, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
   int attr = wml.kind == ML_ATTR;
   if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) {
     attr = comp_writer_in_chain(c, k, base, &wmdc);
@@ -15887,6 +15890,16 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     if (at == TY_POLY || at == TY_UNKNOWN) buf_puts(b, src);
     else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
     buf_puts(b, "); break;");
+  }
+  int sv_site = g_bw_site;
+  g_bw_site = -1;
+  {
+    const int *par = vnode >= 0 ? comp_parent_map(c) : NULL;
+    int p = par ? par[vnode] : -1;
+    if (p >= 0 && nt_kind(c->nt, p) == NK_ArgumentsNode) p = par[p];
+    if (p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_str(c->nt, p, "name") &&
+        sp_streq(nt_str(c->nt, p, "name"), nm))
+      g_bw_site = p;
   }
   for (int k = 0; k < c->nclasses; k++) {
     /* a native class's own binding of the writer (a StringScanner's `pos=`
@@ -16052,6 +16065,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
     buf_puts(b, "); break;");
   }
+  g_bw_site = sv_site;
 }
 
 /* The statement that brings a synthesized singleton subclass into being --

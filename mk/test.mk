@@ -3680,6 +3680,8 @@ $(TEST_RESULT_DIR):
 # raise leaves the test to fall back to whatever it can open.
 # Most outputs already match byte for byte with no stderr. Normalize CRLF
 # only on the slow path, which also needs the normalized files for diffs.
+# Elapsed seconds only order the next run. On Linux, shells without SECONDS
+# can read the uptime directly. Keep both readings on the same clock.
 define RUN_ONE_TEST
 @ulimit -n 4096 2>/dev/null || true; \
 tmpdir=$$(mktemp -d /tmp/spinel-test.XXXXXX); \
@@ -3698,7 +3700,9 @@ if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
 for suffix in diff cached plan err; do \
   if [ -e "$@.$$suffix" ] || [ -L "$@.$$suffix" ]; then rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; break; fi; \
 done; \
-if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then t0=$$SECONDS; else t0=$$(date +%s); fi; \
+if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then clock=bash; t0=$$SECONDS; \
+elif [ "$(TEST_HOST_OS)" = Linux ] && read -r t0 idle 2>/dev/null < /proc/uptime; then clock=uptime; \
+else clock=date; t0=$$(date +%s); fi; \
 noexp=""; \
 case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
   noexp="$<: no $<.expected"; \
@@ -3827,8 +3831,14 @@ else \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \
 if [ $$hit = 0 ]; then \
-  if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then t1=$$SECONDS; else t1=$$(date +%s); fi; \
-  { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$((t1 - t0)) > $(TEST_TIME_DIR)/$(notdir $@); \
+  case $$clock in \
+    bash) t1=$$SECONDS;; \
+    uptime) read -r t1 idle 2>/dev/null < /proc/uptime || t1=;; \
+    date) t1=$$(date +%s);; \
+  esac; \
+  if [ -n "$$t0" ] && [ -n "$$t1" ]; then \
+    { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$(($${t1%%.*} - $${t0%%.*})) > $(TEST_TIME_DIR)/$(notdir $@); \
+  fi; \
 fi; \
 rm -f "$$cfile" "$$cfile.o"; \
 rm -rf "$$tmpdir"

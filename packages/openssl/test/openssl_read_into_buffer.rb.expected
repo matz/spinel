@@ -1,0 +1,13 @@
+:wait_readable
+"old"
+"on"
+true
+"e\n"
+"two"
+true
+" three"
+true
+nil
+" three"
+nil
+" three"

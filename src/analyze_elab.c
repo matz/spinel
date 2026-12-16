@@ -2949,11 +2949,41 @@ static int lr_scg_const_arg(Compiler *c, int node, int *core) {
     return lr_class_of(c, d, core);
   return LR_UNKNOWN_CLASS;
 }
+/* The class or module plain constant read node names where every write of its name in the program is a header of that
+   one class or module, which a read finds or raises NameError for: -1 for any other */
+static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
+static int lr_may_header_ref(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_ConstantReadNode) return -1;
+  const char *nm = lr_written_name(nt, node);
+  const LoadRecord *r = c->lrec;
+  int one = -1, any = 0;
+  if (!nm) return -1;
+  /* (the lookup's own answer: a header of the name that may have run where the read is) */
+  const LrDef *d = NULL;
+  int at = lr_anchor(c, node);
+  if (lr_root_read(nt, node) || lr_const_at(c, at, nm, elab_point_of(c, at), &d, LR_KEY_CONST) != ELAB_UNKNOWN || !d ||
+      d->node < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, d->node)))
+    return -1;
+  for (int i = lr_srcw_next(r, nt, nm, -1, 0); i >= 0; i = lr_srcw_next(r, nt, nm, i, 0)) {
+    int w = r->srcw[i].node, k = nt_is_class_or_mod_kind(nt_kind(nt, w)) ? elab_header_class(c, w, NULL, NULL) : -1;
+    if (k < 0 || (one >= 0 && k != one)) return -1;
+    one = k;
+    any = 1;
+  }
+  return any && one >= 0 && one < c->nclasses && elab_header_class(c, d->node, NULL, NULL) == one ? one : -1;
+}
 /* lr_class_ref_at for a mixin argument: the plain reference, or the scg
    const_get marker a spliced hook leaves (lr_scg_const_arg) when that is
    unknown. Leaves LR_LATER and the other special codes untouched. */
 static int lr_mix_arg_ref(Compiler *c, int node, int *core) {
   int m = lr_class_ref_at(c, node, core);
+  if (m == LR_UNKNOWN_CLASS) {
+    /* (a constant every write of which is a header of one class or module, which may not have run: the mixin's read
+       raises NameError where none has, and is that module where one has, `if c then module L .. end end; include L`) */
+    int one = lr_may_header_ref(c, node);
+    if (one >= 0) return one;
+  }
   if (m != LR_UNKNOWN_CLASS) return m;
   int s = lr_scg_const_arg(c, node, core);
   return s >= 0 ? s : m;

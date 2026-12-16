@@ -19504,6 +19504,18 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
         buf_puts(b, "sp_raise_cls(\"TypeError\", \"wrong argument type Class (expected Module)\");\n");
         return 1;
       }
+      /* (a module a header may not have made yet, `if c then module L .. end end; include L`: the mixin's read of it
+         raises NameError where none has run) */
+      if (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) {
+        int an = nt_ref(nt, id, "arguments"), ac = 0;
+        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+        for (int q = 0; q < ac; q++)
+          if (nt_kind(nt, av[q]) == NK_ConstantReadNode && an_const_read_effect(c, av[q]).class_presence) {
+            emit_indent(b, indent);
+            emit_expr_for_effect(c, av[q], b);
+            buf_puts(b, ";\n");
+          }
+      }
       /* a form with main's `protected` among its operands (`private(protected(public(:m)))`, marked by the
          load record) never finishes: its operands run in order, and the word's raise leaves it */
       if (nt_int(nt, id, "form_raises", 0)) {

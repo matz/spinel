@@ -17301,6 +17301,12 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
     buf_puts(b, "; return 1;\n");
     return;
   }
+  /* (the chain entry where an instance may meet more than one version of the method: the one live where the run is) */
+  {
+    int e = cplan_hook_entry(c, i, kconv_name(w), 0);
+    if (e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i && !repr_self_boxed(c, e))
+      tmi = e, callee = i;
+  }
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
   Buf call; memset(&call, 0, sizeof call);
   char self_arg[160];

@@ -26666,7 +26666,20 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
     for (int n = 0; conv_hook_names[n]; n++) {
       ElabVersion cv[VER_MAX_ARMS];
       int nv = 0;
-      if (conv_versions_gone(c, k, conv_hook_names[n], cv, &nv)) ver_need_chain_guard(c, k, conv_hook_names[n]);
+      const char *cn = conv_hook_names[n];
+      if (conv_versions_gone(c, k, cn, cv, &nv)) ver_need_chain_guard(c, k, cn);
+      /* (and where an instance may meet more than one version, a redefinition or an ancestor's a remove reveals:
+         the chain entry the row calls, as an operator hook's, cplan_hook_entry) */
+      if (nv < 2 || nv > VER_MAX_ARMS || comp_class_is_module(c, &c->classes[k])) continue;
+      unsigned fl = CT_METHODS | CT_SHARED;
+      MethodLookup ml = { .def_class = -1 };
+      int mi = ct_lookup(c, -1, k, cn, &fl, &ml);
+      for (int i = nv - 1; i >= 0 && mi < 0; i--)
+        if (cv[i].v->kind != LR_UNDEF && cv[i].v->kind != LR_REMOVE) mi = ct_def_version(c, k, cn, 0, cv[i].v, NULL);
+      if (mi < 0 || c->scopes[mi].mixin_guarded || !ct_versioned(c, mi, cn)) continue;
+      ver_need_chain_guard(c, k, cn);
+      VerNeed w = { VER_ENTRY_CHAIN, k, 0, mi, 0, cn, 0, VF_NONE };
+      if (!ver_need_has(c, o, w)) ver_need_add(o, w);
     }
   mtab_leave(c);
 }

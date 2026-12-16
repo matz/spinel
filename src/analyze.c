@@ -2410,15 +2410,21 @@ void compute_reachable(Compiler *c, int typed) {
     c->uses_rat_conv = has_krat && (has_to_r || an_prog_names_method("to_r") || an_prog_names_method("to_int"));
     /* Kernel#Complex converts a lone program object through its #to_c (row 9) */
     c->uses_c_conv = has_kcpx && has_to_c;
-    if (has_kint) { MARK_NAME("to_int"); MARK_NAME("to_str"); MARK_NAME("to_i"); }
-    if (has_dkey) MARK_NAME("to_str");
-    if (has_kcap) MARK_NAME("to_int");
-    if (has_kflt || has_unum) MARK_NAME("to_f");
-    if (c->uses_kw_to_hash) MARK_NAME("to_hash");
-    if (c->uses_blk_conv) MARK_NAME("to_proc");
-    if (c->uses_re_conv) MARK_NAME("to_regexp");
-    if (c->uses_rat_conv) { MARK_NAME("to_r"); MARK_NAME("to_int"); }
-    if (c->uses_c_conv) MARK_NAME("to_c");
+    /* (and the chain entry a class's row calls where an instance may meet more than one version of the method,
+       cplan_hook_entry: no call names it) */
+    #define MARK_CONV(NM) do { MARK_NAME(NM); \
+      for (int _k = 0; _k < c->nclasses; _k++) { int _e = cplan_hook_entry(c, _k, (NM), 0); \
+        if (_e >= 0 && !c->scopes[_e].replaced && !c->scopes[_e].reachable) cr_live_reach(&lv, _e); } } while (0)
+    if (has_kint) { MARK_CONV("to_int"); MARK_CONV("to_str"); MARK_CONV("to_i"); }
+    if (has_dkey) MARK_CONV("to_str");
+    if (has_kcap) MARK_CONV("to_int");
+    if (has_kflt || has_unum) MARK_CONV("to_f");
+    if (c->uses_kw_to_hash) MARK_CONV("to_hash");
+    if (c->uses_blk_conv) MARK_CONV("to_proc");
+    if (c->uses_re_conv) MARK_CONV("to_regexp");
+    if (c->uses_rat_conv) { MARK_CONV("to_r"); MARK_CONV("to_int"); }
+    if (c->uses_c_conv) MARK_CONV("to_c");
+    #undef MARK_CONV
     if (has_kint || has_kcap || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
         c->uses_rat_conv || c->uses_c_conv)
       while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }

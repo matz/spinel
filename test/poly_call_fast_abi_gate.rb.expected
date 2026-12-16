@@ -72,7 +72,7 @@ rest_post_toproc: no raise
 rest_kwrest_toproc: no raise
 iarr_get_over: ArgumentError
 iarr_get_slice: [2, 3]
-iarr_set_over: 9 [9, 2, 3]
+iarr_set_over: 8 [8]
 iarr_poly_push_multi: no raise
 [1, 2, 8, 9]
 default_body_local_call: 6

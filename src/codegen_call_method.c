@@ -2510,7 +2510,11 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        zero as the operand (`arr.method(:[]).call()` answered `arr[0]`). */
     int binop = tm && bam_binop_wrapper(c, tm->idx);
     if (binop && argc < 1) {
-      emit_wrong_count(c, id, "1", 1, 0, NULL, b);
+      /* (an Array's or a String's [] takes one or two) */
+      LocalVar *rlv0 = scope_local(tm, tm->pnames[0]);
+      int slice0 = sp_streq(bam_builtin_sym(c, target, ""), "[]") && rlv0 &&
+                   (ty_is_array(rlv0->type) || ty_is_string(rlv0->type));
+      emit_wrong_count(c, id, slice0 ? "1..2" : "1", 1, 0, NULL, b);
       return 1;
     }
     /* More arguments than the wrapper's operands went to its C function as
@@ -2718,6 +2722,27 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         emit_arity_raise(b, given, adapter_argc, adapter_argc + 1, NULL);
         buf_puts(b, "; ");
       }
+    }
+    /* A count past the adapter's fixed one (`[]` given a start and a
+       length, `[]=` a start, a length and a value), or an index that is no
+       Integer (a Range), is no call of the adapter's C function, which
+       took its first operands and dropped the rest (`s.call(0, 2, 9)` set
+       index 0 to 2): the boxed arguments go to the adapter's thunk, which
+       answers each count Array's op takes and raises ArgumentError for any
+       other, as through a poly slot */
+    if (!tm && adapter_argc >= 0 && !adapter_push && splat_at2 < 0 && argc <= 16 &&
+        (argc > adapter_argc || repr_as_ty(c, argv[0]) != TY_INT)) {
+      if (!g_needs_proc_poly_argslot) {
+        g_needs_proc_poly_argslot = 1;
+        buf_puts(&g_proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
+      }
+      for (int k = 0; k < argc; k++) {
+        buf_printf(b, "_sp_proc_poly_args[%d] = ", k);
+        emit_boxed(c, argv[k], b);
+        buf_puts(b, "; ");
+      }
+      buf_printf(b, "sp_bm_call_boxed(_t%d, %d); })", tr, argc);
+      return 1;
     }
     atmp = eargc ? (int *)sp_xcalloc((size_t)eargc, sizeof(int)) : NULL;
     /* the same argument, kept in its own C type, so the decline path can box

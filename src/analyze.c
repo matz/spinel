@@ -6891,6 +6891,9 @@ static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba);
    (enum_chain_node) and a call made after it (late: an arm of a rest's
    splat, desugar_builtin_splat_forward) take it from here; a late one's
    new nodes join the call's scope, which interns the block's parameter.
+   late 2 is a late call whose `&b` may be nil, as the load's may (a
+   super into Hash's method from a subclass, which hands on its own
+   block): a key the mapping leaves out then stays.
    1 when the call took the mapping. */
 int lower_transform_keys_mapping(Compiler *c, int id, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -6952,7 +6955,7 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
         mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
       }
       int fetch = ast_call(nt, mnode, "fetch", fargs);
-      int vblk = !late && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(c, nt, id, origblk) : -1;
+      int vblk = late != 1 && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(c, nt, id, origblk) : -1;
       if (vblk >= 0) origblk = vblk;
       if (origblk >= 0) nt_node_set_ref(nt, fetch, "block", origblk);
       int blkbody = ast_stmts(nt, &fetch, 1);
@@ -43212,6 +43215,11 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
     arysub_set_call(c, n, kfn ? -1 : self, mn, args, blk);
     nt_mark_builtin_call((NodeTable *)c->nt, n);
     if (kfn) nt_node_set_int((NodeTable *)c->nt, n, "kernel_recv", 1);
+    /* (transform_keys's mapping is a block, as the load lowered a call the
+       program wrote with one: this call is made after that) */
+    if ((sp_streq(mn, "transform_keys") || sp_streq(mn, "transform_keys!")) && lower_transform_keys_mapping(c, n, 2) &&
+        sp_streq(mn, "transform_keys!"))
+      transform_bang_splice(c, n, 1);
   }
   /* Hash#initialize keeps the entries the subclass's initialize wrote ahead
      of its super (hashie's Mash: `deep_update(source_hash); super(default)`)

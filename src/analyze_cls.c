@@ -147,6 +147,7 @@ typedef struct CF {
   int cur_site;               /* the call cf_call_known is binding, -1 outside */
   int **ysite; int *nysite, *cysite;    /* per scope while its yval_used is unset: the calls that bound a block to it */
   int rvis;                   /* (directed) every value the runtime may see: what it may hand a callback */
+  int nerr_name;              /* what a NameError may be made with as its name (cf_nerr_names) */
   int **lv_el; int *nlv;                /* per scope, per local index */
   int *ret_el, *yval_el, *self_el, **yarg_el;
   int *ret_n, **ret_pos;                /* per scope: the arity every return of it has, 0 if none, -1 if they differ (cf_ret_arity); the values at each position */
@@ -3092,9 +3093,10 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
      thrown object raised NoMethodError for a method its class has */
   else if (nm && sp_streq(nm, "value") && argc == 0 && !CF_CLOSED(f)) cf_all(f, v);
   if (cf_plain_builtin_call(f, argv, argc, blk)) {
-    /* a builtin's `name` (Module's, Method's, Thread's, Encoding's): a
-       String, a Symbol or nil, never its receiver nor a Class object. Read
-       as an unknown builtin's answer, which may be its receiver,
+    /* a builtin's `name` is never its receiver: Module's, Method's,
+       Thread's and Encoding's answer a String, a Symbol or nil, and a
+       NameError's the name it was made with (nerr_name). Read as an
+       unknown builtin's answer, which may be its receiver,
        `ancestors.map { |a| proxy(a.name) }` handed proxy the Class objects
        ancestors lists. (An OpenStruct reads it as its member.) */
     int nrs = recv_el >= 0 ? cf_set_of(f, recv_el) : CF_ALL;
@@ -3102,6 +3104,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       unsigned long long bk[CLS_BK_WORDS] = { 0 };
       cf_bk_bit(bk, CORE_STRING); cf_bk_bit(bk, CORE_SYMBOL);
       cf_add_set(f, v, cf_bset_mask(f, 1, 0, 0, bk));
+      cf_flow(f, f->nerr_name, v);
       return;
     }
     if (cf_scalar_answer(nm)) {
@@ -4847,6 +4850,93 @@ static void cf_byname_values(CF *f, const char *nm, int v, int readers, int blk)
     if (f->c->classes[k].is_native_class) continue;
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(f->c, k, nm));
     cf_flow(f, cf_entry(f, f->fam[k], ivn), v);
+  }
+}
+/* May a constant naming the class or value at node r be NameError or
+   NoMethodError? Not one naming a class of the program's that is neither, nor
+   a builtin class or module but these two whose name the program writes no
+   constant of (`module N; String = NameError; end` makes N::String one); any
+   other may (`Base = NameError`, `Made = Class.new(NameError)`) */
+static int cf_nameerror_class(Compiler *c, int k);
+static int cf_const_may_be_nerr(CF *f, int r, int any_const_set) {
+  Compiler *c = f->c;
+  const char *cn = key_name(c, r);
+  if (!cn) return 1;
+  if (sp_streq(cn, "NameError") || sp_streq(cn, "NoMethodError")) return 1;
+  int k = const_node_class_index(c, r);
+  if (k >= 0) return cf_nameerror_class(c, k);
+  if (any_const_set || f->dyn_all || cf_entry_has(f, CF_K_CONSTW, cf_const_key(cn))) return 1;
+  return !is_builtin_class_name(cn) && !is_builtin_module_name(cn);
+}
+/* Is class k of the program a NameError (NoMethodError's too), or one whose
+   superclass may be (a constant the walk cannot name, a value)? */
+static int cf_nameerror_class(Compiler *c, int k) {
+  for (int guard = 0; k >= 0 && guard < 256; guard++) {
+    int sc = class_def_super(c->nt, c->classes[k].def_node);
+    if (sc < 0) return 0;
+    if (!nt_is_const_ref_kind(nt_kind(c->nt, sc))) {
+      /* (a Struct.new's or a Data.define's class is neither; any other value may be) */
+      int sr = nt_kind(c->nt, sc) == NK_CallNode ? nt_ref(c->nt, sc, "receiver") : -1;
+      const char *rn = sr >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, sr)) ? key_name(c, sr) : NULL;
+      return !(rn && (sp_streq(rn, "Struct") || sp_streq(rn, "Data")));
+    }
+    const char *sn = key_name(c, sc);
+    if (!sn || sp_streq(sn, "NameError") || sp_streq(sn, "NoMethodError")) return 1;
+    int next = c->classes[k].parent;
+    if (next < 0) next = const_node_class_index(c, sc);
+    if (next < 0) return !is_builtin_class_name(sn);
+    if (next == k) break;
+    k = next;
+  }
+  return 0;
+}
+/* What a NameError's `name` may answer beside a String or a Symbol: the name
+   a construction of one hands it, NameError.new(msg, name) (NoMethodError's
+   too, and `exception`, also through a send of the literal name). Every such
+   call whose receiver may be one of them hands its name argument here; a
+   splat, a send or a Method of a name the walk cannot read, or a program's
+   subclass of either (whose initialize may hand anything on), any value */
+static void cf_nerr_names(CF *f) {
+  const NodeTable *nt = f->nt;
+  Compiler *c = f->c;
+  for (int k = 0; k < c->nclasses; k++)
+    if (!f->mod[k] && cf_nameerror_class(c, k)) { cf_all(f, f->nerr_name); return; }
+  /* (a const_set may give a builtin's name to NameError: such a name is no
+     builtin's then) */
+  int any_const_set = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (sp_streq(nt_str(nt, id, "name"), "const_set")) { any_const_set = 1; break; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int ctor = sp_streq(nm, "new") || sp_streq(nm, "exception");
+    int sends = is_send_family(nm), meth = sp_streq(nm, "method") || sp_streq(nm, "public_method");
+    if (!ctor && !sends && !meth) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0) continue;   /* (a class method's own new: a program class's, none of them a NameError) */
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) && !cf_const_may_be_nerr(f, r, any_const_set)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    int at = 1;
+    if (sends || meth) {
+      /* (the name a send or a Method calls, past the names of sends it
+         sends (`public_send(:send, :new, ..)`): a literal one only new or
+         exception counts, whose message and name arguments follow it) */
+      int j = 0;
+      const char *sn = NULL;
+      for (; j < an; j++) {
+        NodeKind kj = nt_kind(nt, av[j]);
+        sn = kj == NK_SymbolNode ? nt_str(nt, av[j], "value") : kj == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+        if (!sn || !is_send_family(sn) || (meth && j == 0)) break;
+      }
+      if (!sn) { if (j < an) { cf_all(f, f->nerr_name); return; } continue; }
+      if (!sp_streq(sn, "new") && !sp_streq(sn, "exception")) continue;
+      if (meth) { cf_all(f, f->nerr_name); return; }   /* (a Method of new: called with what the walk does not follow) */
+      at = j + 2;   /* (the message first, then the name) */
+    }
+    for (int i = 0; i < an; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode) { cf_all(f, f->nerr_name); return; }
+      if (i == at && k != NK_KeywordHashNode && k != NK_BlockArgumentNode) cf_flow(f, av[i], f->nerr_name);
+    }
   }
 }
 static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *argv, int argc, int blk) {
@@ -7195,6 +7285,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     cf_add_set(&f, f.dynarg, cf_bk_any(&f));   /* (the runtime may call a Proc or a Method with any builtin value) */
   }
   if (CF_CLOSED(&f)) f.rvis = cf_new_el(&f);   /* every value the runtime may see */
+  f.nerr_name = cf_new_el(&f);
   if (directed) {
     f.rt_obj = cf_new_obj(&f);
     f.rtc = f.obj_cont[f.rt_obj];
@@ -7222,6 +7313,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     if (used) f.yval_used[mi] = 1;
   }
   cf_collect_dyn(&f);
+  cf_nerr_names(&f);   /* (after the constants the program writes, CF_K_CONSTW) */
   cf_collect_exec(&f);
   cf_collect_blk_local(&f);
   /* a block parameter stored, passed or returned as a value is called where

@@ -16,7 +16,7 @@ files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
 files: src/codegen_call_kernel.c src/codegen_call_lazy.c src/codegen_call_method.c src/codegen_call_module.c src/codegen_call_nil.c
 files: src/codegen_call_numeric.c src/codegen_call_object.c
-files: src/codegen_call_operator.c src/codegen_call_poly.c src/codegen_call_recv.c
+files: src/codegen_call_operator.c src/codegen_call_poly.c src/codegen_call_recv.c src/codegen_call_refl.c
 files: src/codegen_call_string.c src/codegen_expr.c src/codegen_fold.c
 files: src/codegen_iter.c src/codegen_ops.c src/codegen_poly_plan.c
 files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.c
@@ -199,7 +199,7 @@ src/analyze_util.c method_obj_lookup a Method object's method
 src/analyze_util.c ext_method_exported the method a class answers for an exported name (--ext-class)
 src/analyze_util.c ext_fwd_callee the method a class answers for the name a forwarder calls, or its initialize for `new` (--ext-class)
 src/codegen_call.c class_responds_to a Symbol argument's method (respond_to?)
-src/codegen_call.c method_hidden_from_reflection a reflected method's name
+src/codegen_call_refl.c method_hidden_from_reflection a reflected method's name
 src/codegen_call.c obj_responds_answer a Symbol argument's method (respond_to?)
 src/codegen_call.c respond_to_static_answer =qm a Symbol argument's method (respond_to?)
 src/codegen_call.c rt_probe_unfounded a Symbol argument's method (respond_to?)

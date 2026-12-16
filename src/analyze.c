@@ -11881,7 +11881,52 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int npar = is_toproc ? 1 : sym_block_values(c, id);
     if (npar < 1) npar = 1;
     char pn[8][64];
-    if (is_toproc) {
+    /* (the walk of an Enumerator's items through its to_a hop: a step's values, as the hop's view hands them to a
+       rest parameter (enum_hop_yield_view's "args"), the first the receiver and the others the arguments,
+       `{ |*r| r[0].public_send(s, *r.drop(1)) }`, as the Symbol's proc takes several yielded values) */
+    int recv0 = nt_ref(nt, id, "receiver");
+    const char *cn0 = nt_str(nt, id, "name");
+    int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
+                   sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
+                   !enum_pair_source_call(nt, recv0);
+    if (hop_rest) {
+      npar = 0;
+      snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));
+      int rp = nt_new_node(nt, "RestParameterNode");
+      nt_node_set_str(nt, rp, "name", pn[0]);
+      int params = nt_new_node(nt, "ParametersNode");
+      nt_node_set_ref(nt, params, "rest", rp);
+      int bparams = nt_new_node(nt, "BlockParametersNode");
+      nt_node_set_ref(nt, bparams, "parameters", params);
+      int zero = nt_new_int(nt, 0), one = nt_new_int(nt, 1);
+      int first = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, first, "name", "[]");
+      nt_node_set_ref(nt, first, "receiver", ast_lvar_read(nt, pn[0]));
+      nt_node_set_ref(nt, first, "arguments", ast_args(nt, &zero, 1));
+      int drop = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, drop, "name", "drop");
+      nt_node_set_ref(nt, drop, "receiver", ast_lvar_read(nt, pn[0]));
+      nt_node_set_ref(nt, drop, "arguments", ast_args(nt, &one, 1));
+      int splat = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, splat, "expression", drop);
+      int sa[2] = { sym, splat };
+      int call = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, call, "name", "public_send");
+      nt_node_set_ref(nt, call, "receiver", first);
+      nt_node_set_ref(nt, call, "arguments", ast_args(nt, sa, 2));
+      int blkbody = ast_stmts(nt, &call, 1);
+      int blk2 = nt_new_node(nt, "BlockNode");
+      nt_node_set_ref(nt, blk2, "parameters", bparams);
+      nt_node_set_ref(nt, blk2, "body", blkbody);
+      nt_node_set_ref(nt, id, "block", blk2);
+      comp_grow_node_arrays(c);
+      for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      Scope *sc3 = comp_scope_of(c, id);
+      LocalVar *rlv = sc3 ? scope_local_intern(sc3, pn[0]) : NULL;
+      if (rlv) rlv->is_block_param = 1;
+      enum_hop_yield_view(c, id, recv0);
+    }
+    else if (is_toproc) {
       /* sym.to_proc -> lambda { |x, *r| x.public_send(sym, *r) } */
       sym_proc_lambda(c, id, "public_send", sym);
       snprintf(pn[0], sizeof pn[0], "__svp_a_%s", comp_node_tag(c, id));

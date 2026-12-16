@@ -1664,6 +1664,7 @@ int lines_sep_ty(Compiler *c, int a);
 /* `recv` is a blockless call making an Enumerator that yields two values per
    element: each_with_index, with_index, each_with_object, with_object. */
 int enum_pair_source_call(const NodeTable *nt, int recv);
+int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step's several values spread into */
 
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */

@@ -17741,6 +17741,7 @@ static int fwd_with_index_call(const NodeTable *nt, int id) {
   return nm && ((sp_streq(nm, "with_index") && n <= 1) || (sp_streq(nm, "with_object") && n == 1));
 }
 
+int enum_pair_spread_iter_name(const char *name) { return enum_pair_spread_iter(name); }
 int enum_pair_source_call(const NodeTable *nt, int recv) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0) return 0;
   const char *rn = nt_str(nt, recv, "name");
@@ -20780,6 +20781,13 @@ int desugar_value_callable_forwards(Compiler *c) {
        receiver). The forward hands on what was yielded, as many as there
        were: `{ |*r| yield *r }`. */
     int rest_fwd = anon && hash_two_value_iter(name) && (ty_is_array(rt) || rt == TY_POLY) && !wrap_pair;
+    /* (and the walk of an Enumerator's items through its to_a hop: a step that yields several values, an
+       each_with_index's element and index, goes on as they were yielded, which the hop's view hands the rest
+       parameter (enum_hop_yield_view's "args"); a lone parameter took the packed step as one value) */
+    int hop_rest = !rest_fwd && !wrap_pair && !anon && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
+                   nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_hop") &&
+                   sp_streq(nt_str(nt, recv, "name"), "to_a") && !enum_pair_source_call(nt, recv);
+    if (hop_rest) rest_fwd = 1;
     if (rest_fwd) arity = 0;
     int reqs[4], reads[4];
     char pn[64];
@@ -20883,6 +20891,8 @@ int desugar_value_callable_forwards(Compiler *c) {
       lv->is_block_param = 1;
       lv_set_type(lv, TY_POLY_ARRAY);
     }
+    /* (the hop's view of the steps, for the new block: its rest parameter takes a step's values) */
+    if (hop_rest) enum_hop_yield_view(c, id, recv);
     if (anon) fwd_drop_spent_anon_block_param(c, id, n0);
     /* the method's own block may be absent where it is called: a String
        builtin then answers its blockless form (split's Array, an

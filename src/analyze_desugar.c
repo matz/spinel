@@ -15358,6 +15358,14 @@ static int ene_poly_classes(Compiler *c, int id, const int *cand, int ncand, int
   }
   return nq;
 }
+/* Whether another CallNode shares block node blk (such as dynamic-send or
+   splat-dispatch arms). */
+static int call_block_shared(const NodeTable *nt, int id, int blk) {
+  NT_FOREACH_KIND(nt, NK_CallNode, o) {
+    if (o != id && nt_ref(nt, o, "block") == blk) return 1;
+  }
+  return 0;
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -15532,7 +15540,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       }
       else {
         int stmts = ast_stmts(nt, body, nb);
-        if (blk >= 0) nt_subtree_blank(nt, blk);
+        if (blk >= 0 && !call_block_shared(nt, id, blk)) nt_subtree_blank(nt, blk);
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
         nt_node_set_ref(nt, id, "body", stmts);
       }
@@ -29928,7 +29936,7 @@ int desugar_boxed_lazy_ignored_block(Compiler *c) {
     (void)nt_call_args(nt, id, &an);
     if (recv < 0 || blk < 0 || an != 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     if (infer_type(c, recv) != TY_POLY || !call_ignored_block_drops(c, id)) continue;
-    nt_subtree_blank(nt, blk);
+    if (!call_block_shared(nt, id, blk)) nt_subtree_blank(nt, blk);
     nt_node_set_ref(nt, id, "block", -1);
     changed = 1;
   }
@@ -34669,12 +34677,7 @@ static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
    own first (dsend_arm_block); 1 when it did, and the rewrite waits for the
    next round, which sees the copy. */
 static int bs_unshare_arm_block(Compiler *c, NodeTable *nt, int id, int blk) {
-  if (!nt_int(nt, id, "dyn_arm", 0)) return 0;
-  int shared = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, o) {
-    if (o != id && nt_ref(nt, o, "block") == blk) { shared = 1; break; }
-  }
-  if (!shared) return 0;
+  if (!nt_int(nt, id, "dyn_arm", 0) || !call_block_shared(nt, id, blk)) return 0;
   int base = nt->count;
   int cp = dsend_arm_block(c, nt, blk, comp_scope_of(c, id));
   if (cp == blk) return 0;

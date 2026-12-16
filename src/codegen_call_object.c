@@ -930,6 +930,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       /* the arguments are the caller's: they run first, reading its ivars,
          into temps the binds read (as the object splice does); the block's
          defaults and body run under the receiver */
+      CgSelfState ie_outer = g_cg.self;   /* (the self a lazy chain built outside the block reads: ie_self_outside) */
       int sv_nil_ie = g_ie_nil_ivars; g_ie_nil_ivars = 0;
       if (nexec) emit_args_off_self(c, niav, niac, g_pre);
       g_ie_nil_ivars = id + 1;
@@ -971,6 +972,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       TyKind nbt = nbn > 0 ? nbtr.as_ty : TY_NIL;
       char selfb[32]; snprintf(selfb, sizeof selfb, "_t%d", tself);
       CgSelfBind sv_sb = cg_self_bind(selfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
+      /* (a lazy chain held in a local built outside the block, forced in
+         it, reads the self it was built under, as in the object splice) */
+      int nie_frame = ie_nframes < 32 ? ie_nframes++ : -1;
+      if (nie_frame >= 0) { ie_frames[nie_frame].outer = ie_outer; ie_frames[nie_frame].blk = nblk; ie_frames[nie_frame].own = comp_scope_of(c, id)->idx; ie_frames[nie_frame].sc = -1; }
       CgYieldState sv_nyield = g_cg.yield;
       if (nblk_fwd) {
         bi_block_side(&nbi);
@@ -986,6 +991,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         g_ie_nil_ivars = sv_nil_ie;
+        if (nie_frame >= 0) ie_nframes = nie_frame;
         buf_puts(b, "sp_box_nil()"); return 1;
       }
       int nscalar = is_scalar_ret(nbt) && !ty_is_nil_void_or_unknown(nbt);
@@ -1039,6 +1045,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "%s", vb.p && !nbox ? vb.p : "sp_box_nil()"); free(vb.p);
       }
       g_ie_nil_ivars = sv_nil_ie;
+      if (nie_frame >= 0) ie_nframes = nie_frame;
       return 1;
     }
     /* Non-object receiver (e.g. TY_CLASS) forwarding &block when caller passed

@@ -4300,6 +4300,71 @@ static int lr_list_class_value_shape(const NodeTable *nt, int n) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   return nm && is_instance_method_list(nm) && rk != NK_SelfNode && !nt_is_const_ref_kind(rk);
 }
+/* (the frame node x's code belongs to: the nearest def, class, module or `class << x` body, or class builder's
+   block, around it; -1 at the top) */
+static int lr_builder_frame(const NodeTable *nt, const int *par, int x) {
+  for (int p = par[x], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return p;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode && nt_ref(nt, par[p], "block") == p) {
+      int r = nt_ref(nt, par[p], "receiver");
+      if (is_class_builder(r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL, nt_str(nt, par[p], "name")))
+        return p;
+    }
+  }
+  return -1;
+}
+/* Is call n, a list of its own instance methods (`(false)`) with no receiver or on self, in a class builder's
+   block (`Struct.new(:a) do`, `Class.new do`, `Data.define`), with no def or other frame between? Its self is the
+   class the builder makes, whose own methods are the ones that block and a class body reopening the constant the
+   builder's value is written to define: those names alone read the table there (lr_refl_add), not every name of
+   the record. */
+static int lr_builder_list(Compiler *c, int n) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  int ac = 0, recv = nt_ref(nt, n, "receiver");
+  const int *av = call_args(nt, n, &ac);
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || !is_instance_method_list(nm) || ac != 1 || nt_kind(nt, av[0]) != NK_FalseNode || nt_ref(nt, n, "block") >= 0 ||
+      (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode))
+    return 0;
+  const int *par = comp_parent_map(c);
+  int blk = par ? lr_builder_frame(nt, par, n) : -1;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int w = par[par[blk]];
+  const char *cn = w >= 0 && nt_kind(nt, w) == NK_ConstantWriteNode ? nt_str(nt, w, "name") : NULL;
+  for (int x = 0; x < nt->count; x++) {
+    NodeKind k = nt_kind(nt, x);
+    if (k != NK_DefNode && k != NK_CallNode && k != NK_AliasMethodNode) continue;
+    int f = lr_builder_frame(nt, par, x), cp = f >= 0 && nt_kind(nt, f) == NK_ClassNode ? nt_ref(nt, f, "constant_path") : -1;
+    if (f != blk && !(cn && cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), cn))) continue;
+    if (k == NK_DefNode) {
+      if (nt_ref(nt, x, "receiver") < 0 && nt_str(nt, x, "name")) lr_refl_add(r, nt_str(nt, x, "name"), LR_REFL_TABLE, 1, 0);
+      continue;
+    }
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, x, "new_name");
+      const char *an = nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL;
+      if (an) lr_refl_add(r, an, LR_REFL_TABLE, 1, 0);
+      continue;
+    }
+    const char *xn = nt_ref(nt, x, "receiver") < 0 ? nt_str(nt, x, "name") : NULL;
+    int xc = 0;
+    const int *xv = xn && (is_attr_name(xn) || is_define_method_name(xn) || is_alias_method_name(xn)) ? call_args(nt, x, &xc) : NULL;
+    for (int i = 0; xv && i < xc; i++) {
+      const char *an = vis_arg_name(nt, xv[i]);
+      if (!an) continue;
+      if (!is_attr_name(xn) || is_attr_decl_reader(xn)) lr_refl_add(r, an, LR_REFL_TABLE, 1, 0);
+      if (is_attr_name(xn) && is_attr_decl_writer(xn)) {
+        char wn[256];
+        snprintf(wn, sizeof wn, "%s=", an);
+        lr_refl_add(r, wn, LR_REFL_TABLE, 1, 0);
+      }
+      if (!is_attr_name(xn)) break;   /* (define_method and alias_method: the first name) */
+    }
+  }
+  return 1;
+}
 static void lr_refl_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -4326,6 +4391,7 @@ static void lr_refl_take(Compiler *c) {
       r->refl_sg_any = 1;
       continue;
     }
+    if (sp_streq(rn, nt_str(nt, n, "name")) && lr_builder_list(c, n)) continue;
     if ((pq = is_method_presence_query(rn)))
       lr_refl_add(r, pq == 1 && a < ac ? vis_arg_name(nt, av[a]) : NULL,
                   respond_to_cells_shape(nt, n) ? LR_REFL_CELL : capture_cells_shape(nt, n) ? LR_REFL_CAPT :

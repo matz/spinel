@@ -13867,13 +13867,24 @@ static int rescue_is_catchall_name(const char *n) {
    runtime, a library's (`SocketError`, a package's exception), or a name no
    program constant holds. A path is looked up by its last name, as the
    constant read finds it. */
+static int const_path_has_dynamic_parent(const NodeTable *nt, int op) {
+  for (int p = op; p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode; p = nt_ref(nt, p, "parent")) {
+    int par = nt_ref(nt, p, "parent");
+    if (par >= 0 && !nt_is_const_ref_kind(nt_kind(nt, par))) return 1;
+  }
+  return 0;
+}
+
 static int rescue_operand_is_class_name(Compiler *c, int op) {
   NodeKind k = nt_kind(c->nt, op);
   if (!nt_is_const_ref_kind(k)) return 0;
   /* (a path to a builtin's constant that holds a value, Float::INFINITY or
-     IO::SEEK_SET: that value, the clause's TypeError) */
+     IO::SEEK_SET, or a path off a runtime expression like $g::X or k::X:
+     evaluate the operand at runtime so non-class parents/values raise
+     TypeError) */
   if (k == NK_ConstantPathNode && const_node_class_index(c, op) < 0) {
-    TyKind t = infer_type(c, op);
+    if (const_path_has_dynamic_parent(c->nt, op)) return 0;
+    TyKind t = repr_as_ty(c, op);
     if (t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL || t == TY_BOOL || t == TY_NIL ||
         t == TY_BIGINT || t == TY_RANGE || ty_is_array(t) || ty_is_hash(t))
       return 0;

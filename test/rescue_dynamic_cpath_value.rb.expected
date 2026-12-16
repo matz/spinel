@@ -1,0 +1,13 @@
+[:gvar_hetero, TypeError]
+[:gvar_homo, TypeError]
+[:arm_hetero, [:type_error, :type_error]]
+[:arm_homo, [:type_error, :type_error]]
+[:builtin_const, TypeError]
+matched_dyn_class
+[:yield_gvar, 1]
+[:yield_gvar, nil]
+[:yield_paren, 1]
+[:yield_paren, nil]
+[:yield_plus, 2]
+[:yield_mut, 1]
+[:yield_mut_plus, 2]

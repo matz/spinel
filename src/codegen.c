@@ -23120,7 +23120,7 @@ static const char *rbs_class_name(Compiler *c, int ci);
 static int rbs_program_makes(Compiler *c, TyKind t, const char *a, const char *b) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
     const char *nm = nt_str(c->nt, id, "name");
-    if ((sp_streq(nm, a) || sp_streq(nm, b)) && comp_ntype(c, id) == t) return 1;
+    if ((sp_streq(nm, a) || sp_streq(nm, b)) && repr_as_ty(c, id) == t) return 1;
   }
   return 0;
 }
@@ -23216,7 +23216,7 @@ static void rbs_block_params_into(Compiler *c, Buf *b, Scope *s) {
         NodeKind ak = nt_kind(nt, yav[i]);
         if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode ||
             ak == NK_ForwardingArgumentsNode) { arity = -2; break; }
-        TyKind t = infer_type(c, yav[i]);
+        TyKind t = repr_as_ty(c, yav[i]);
         if (t == TY_VOID) t = TY_NIL;
         pt[i] = arity < 0 ? t : ty_unify(pt[i], t);
       }

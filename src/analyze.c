@@ -15120,7 +15120,10 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* Blockless Enumerable terminals a materialized enumerator does not lower
          natively (unlike to_a/next/peek/size/first/take/with_index) also delegate
          through the element array: `enum.count` -> `enum.to_a.count`. */
-      int enum_terminal = blk < 0 && demr_is_enum_terminal_name(nm);
+      /* (not one an Enumerator does not have: Array's join, index and
+         reverse raise NoMethodError on it, as in CRuby) */
+      int enum_terminal = blk < 0 && demr_is_enum_terminal_name(nm) &&
+                          !(sp_streq(nm, "join") || sp_streq(nm, "index") || sp_streq(nm, "reverse"));
       if (blk < 0) {
         /* bare `first` returns the single first element, which the materialized
            enumerator does not lower natively (only the counted first(n) does),

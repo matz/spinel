@@ -44357,12 +44357,12 @@ static void rewrite_array_subclass_calls(Compiler *c) {
       opnd = nt_ref(nt, id, "receiver");
     if (opnd >= 0 && nt_kind(nt, opnd) != NK_ArrayNode)
       nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", 1);
-    /* ... and the argument of `Array.new(x)`, which copies an Array x (3:
+    /* ... and the argument of `Array.new(x)`, which copies an Array x even with a block (3:
        an Array subclass instance only; a Hash or String one is a size).
        Only self, a plain read or a call with no block: the view of a value an
        inlined block, a yield, a begin or a case answers declares its
        temporary as the Array and stores the subclass pointer in it */
-    if (k == NK_CallNode && nt_ref(nt, id, "block") < 0) {
+    if (k == NK_CallNode && is_new_name(nt_str(nt, id, "name"))) {
       int r = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0;
       const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
       NodeKind ak = argc == 1 ? nt_kind(nt, av[0]) : NK_SplatNode;

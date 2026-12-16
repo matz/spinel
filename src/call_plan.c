@@ -3976,6 +3976,20 @@ static int kernel_string_implies(Compiler *c, int id, int cls, const char *name,
 
 /* See call_plan.h. */
 IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *count) {
+  /* A single argument to Array.new is first offered to to_ary. The
+     conversion needs the same version discovery and load-order query
+     as destructuring. Builtin aliases are known at this layer. */
+  if (nt_kind(c->nt, id) == NK_CallNode && is_new_name(nt_str(c->nt, id, "name")) &&
+      is_array_class_name(const_recv_builtin_name(c, nt_ref(c->nt, id, "receiver")))) {
+    int argc = 0;
+    const int *argv = nt_call_args(c->nt, id, &argc);
+    if (argc == 1) {
+      IcCall *out = cap ? buf : sp_xmalloc(sizeof *out);
+      out[0] = (IcCall){ .name = "to_ary", .operand = argv[0], .side = NTS_INST };
+      *count = 1;
+      return out;
+    }
+  }
   NtImplied rb[16], *rows = rb;
   int nr = nt_implied_calls(c->nt, id, rb, 16), n = 0;
   if (nr > 16) {

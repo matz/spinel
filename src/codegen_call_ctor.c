@@ -4592,12 +4592,23 @@ static void emit_array_new_blk_effect(Compiler *c, int id) {
   free(eb.p);
 }
 
+static int array_new_may_copy(Compiler *c, int id, int arg) {
+  Repr r = repr_of(c, arg);
+  return r.kind == RK_BOXED || cplan_to_ary_method(c, id, arg, cplan_to_ary_class_of(c, r.as_ty)) >= 0;
+}
+
+static int array_new_source(Compiler *c, int id, int arg, int effect) {
+  int tv = hold_operand_pre(c, arg, TY_POLY, 1, ++g_tmp, 1);
+  if (effect >= 0) emit_array_new_blk_effect(c, effect);
+  return emit_boxed_to_ary(c, id, arg, tv, g_pre, g_indent);
+}
+
 /* Array.new(x) of an Array x is a copy of it (#7449): of a typed one by its
    kind's copy constructor, and of a boxed x decided at run time -- a copy
    when it is an Array, else x nils, as Array.new(n) builds. 0 for any other
    x, which the size arm takes. nb_id >= 0 is a call whose nil-typed `&`
    operand runs code: it runs after x and ahead of the copy. */
-static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
+static int emit_array_new_from_value(Compiler *c, int id, int arg, int nb_id, Buf *b) {
   /* an empty literal has no element kind to say it is an Array: its copy
      is an empty Array, as Array.new with no argument builds */
   if (is_empty_array_lit(c->nt, arg)) {
@@ -4626,10 +4637,8 @@ static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
-  if (ar.kind != RK_BOXED) return 0;
-  int tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
-  tv = hold_operand_pre(c, arg, TY_POLY, 0, tv, 1);
-  if (nb_id >= 0) emit_array_new_blk_effect(c, nb_id);
+  if (!array_new_may_copy(c, id, arg)) return 0;
+  int tv = array_new_source(c, id, arg, nb_id), tr = ++g_tmp, ti = ++g_tmp;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
   emit_indent(g_pre, g_indent);
@@ -4637,8 +4646,8 @@ static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
              tv, tv, tr, tv);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "else { sp_int _t%d = sp_ary_new_size_chk(sp_poly_arg_int_chk(_t%d));"
-                    " _t%d = sp_PolyArray_new(); for (sp_int _i = 0; _i < _t%d; _i++) sp_PolyArray_push(_t%d, sp_box_nil()); }\n",
-             ti, tv, tr, ti, tr);
+                    " _t%d = sp_PolyArray_new_cap(_t%d); for (sp_int _i = 0; _i < _t%d; _i++) sp_PolyArray_push(_t%d, sp_box_nil()); }\n",
+             ti, tv, tr, ti, ti, tr);
   emit_rooted_pre_result(b, tr);
   return 1;
 }
@@ -5000,6 +5009,281 @@ static TyKind array_new_next_slot(Compiler *c, const char *k, TyKind at, TyKind 
   if (ty_gc_rootable(c, et)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_h(c, et, eh, tmp, g_pre); buf_puts(g_pre, "\n"); }
   if (out_h) *out_h = eh;
   return et;
+}
+
+/* A size with a second argument or a nil block operand converts only
+   after that operand ran, even when a block supersedes the fill. */
+static void emit_array_new_count(Compiler *c, int size, int ignored, int effect, int tn) {
+  if (size < 0) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = 0;\n", tn);
+    return;
+  }
+  int ts = -1, form = 0;
+  if (ignored >= 0 || effect >= 0) {
+    form = array_new_size_hold(c, size, ignored, 1, tn, &ts);
+    if (ignored >= 0) emit_args_run(c, &ignored, 1);
+    if (effect >= 0) emit_array_new_blk_effect(c, effect);
+  }
+  else {
+    Buf nb = {0};
+    emit_int_expr(c, size, &nb);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0");
+    free(nb.p);
+  }
+  if (form) array_new_size_convert(c, size, form, ts, tn);
+  else emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_ary_new_size_chk(_t%d);\n", tn);
+}
+
+static const char *array_new_kind(Repr ar) {
+  if (ar.elem == TY_POLY) return "Poly";
+  return ty_is_ptr_array(ar.as_ty) ? "Ptr" : array_kind(ar.as_ty);
+}
+
+static void emit_array_new_tail(Compiler *c, Repr ar, const char *k, int bbody, int bn, int tail,
+                                int tr, int ti, int fresh, int an_next, int tail_o, const char *sfx) {
+  TyKind at = ar.as_ty;
+  /* a `next v` in the block is that element's value: the body runs in
+     a do/while(0) that `next` leaves after storing v in the slot the
+     push reads, as the yielding iterators route it */
+  /* (a narrowed pointer array holds unboxed element pointers: its slot
+     is a `void *`, which every element pointer and a nil converts to) */
+  CgLoopState sv_loop = g_cg.loop;
+  char anbuf[32]; int anv = 0;
+  if (an_next) {
+    anv = ++g_tmp;
+    snprintf(anbuf, sizeof anbuf, "_t%d", anv);
+    int eth = 0;
+    TyKind et = array_new_next_slot(c, k, at, ar.elem, tail_o, anv, &eth);
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n");
+    g_indent++;
+    sv_loop = cg_loop_enter();
+    g_ie_next_var = anbuf; g_ie_res_poly = et == TY_POLY;
+    g_ie_next_ty = et;
+    g_ie_next_handle = eth;
+    g_ie_next_oint = tail_o && oint_kind(et);   /* the slot is the oint: `next` stores that form */
+  }
+  TyKind elem_t = ty_array_elem(at);
+  Buf vb; memset(&vb, 0, sizeof vb);
+  /* the statements before the tail run for their effect alone */
+  emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent);
+  /* (one representation: a String Array holds the String the tail
+     answers, its handle, where its bytes became a new one) */
+  int tail_hdl = typed_elem_is_handle(at) && !tail_o && !sfx[0];
+  if (sp_streq(k, "Poly")) emit_boxed(c, tail, &vb);
+  else if (tail_o) emit_oint_expr(c, tail, elem_t, &vb);
+  else if (tail_hdl) emit_strbuf_handle_of(c, tail, &vb);
+  else emit_expr(c, tail, &vb);
+  if (an_next) {
+    /* the tail lands in the slot too; the push below reads the slot */
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = %s;\n", anv, vb.p ? vb.p : "0");
+    free(vb.p);
+    memset(&vb, 0, sizeof vb);
+    buf_printf(&vb, "_t%d", anv);
+    g_indent--;
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "} while (0);\n");
+    cg_loop_leave(sv_loop);
+  }
+  emit_indent(g_pre, g_indent);
+  if (sp_streq(k, "Poly"))
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tr, vb.p ? vb.p : "sp_box_nil()");
+  else if (sp_streq(k, "Ptr"))
+    buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
+  /* (one representation: the tail may be the handle or its bytes; a String Array holds the handle) */
+  else if (tail_hdl) {
+    buf_printf(g_pre, "sp_StrArray_push_e(_t%d, %s);\n", tr, vb.p ? vb.p : "(sp_String *)NULL");
+  }
+  else if (fresh) buf_printf(g_pre, "sp_%sArray_store_fresh(_t%d, _t%d, %s);\n", k, tr, ti, vb.p ? vb.p : "");
+  else { buf_printf(g_pre, "sp_%sArray_push%s(_t%d, %s);\n", k, tail_o ? "_nilable" : sfx, tr, vb.p ? vb.p : ""); }
+  free(vb.p);
+}
+
+static void emit_array_new_block(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  Repr ar = repr_of(c, id);
+  const char *k = array_new_kind(ar);
+  if (!k) k = "Poly";
+  int tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
+  int bbody = nt_ref(nt, blk, "body");
+  int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
+  const char *ip = block_param_name(c, blk, 0);
+  const char *irn = ip ? rename_local(ip) : NULL;
+  /* A boxed argument may be either a source to copy or a size. Both
+     answers use the Poly representation chosen during inference. */
+  int copy = argc == 1 && ar.elem == TY_POLY && array_new_may_copy(c, id, argv[0]);
+  if (copy) {
+    int t = array_new_source(c, id, argv[0], -1);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) "
+                      "_t%d = sp_PolyArray_dup(sp_poly_to_poly_array(_t%d)); else {\n", t, t, tr, t);
+    g_indent++;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = sp_ary_new_size_chk(sp_poly_arg_int_chk(_t%d));\n", tn, t);
+  }
+  else emit_array_new_count(c, argc ? argv[0] : -1, argc > 1 ? argv[1] : -1, -1, tn);
+  int tail = bn && bb ? bb[bn - 1] : -1;
+  int an_next = tail >= 0 && vp_first_jump(nt, bbody, VJ_NEXT) >= 0;
+  const char *sfx = tail >= 0 ? nil_store_sfx(c, k, tail) : "";
+  int numeric = is_numeric_literal_tag(k);
+  int tail_o = numeric && (*sfx || (an_next && block_jump_may_be_nil(c, bbody, VJ_NEXT)));
+  /* Keep the bounded fresh stores for non-nil numeric slots. A break
+     must leave the entire walk, so it uses the single loop. */
+  int fresh = numeric && tail >= 0 && !tail_o && vp_first_jump(nt, bbody, VJ_BREAK) < 0;
+  emit_indent(g_pre, g_indent);
+  int trun = fresh ? ++g_tmp : -1, tend = fresh ? ++g_tmp : -1;
+  if (copy) buf_printf(g_pre, "_t%d = sp_PolyArray_new();\n", tr);
+  else {
+    if (fresh) buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_fresh(_t%d < SP_FRESH_CAP ? _t%d : SP_FRESH_CAP);\n", k, tr, k, tn, tn);
+    else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, tr, k);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
+  }
+  emit_indent(g_pre, g_indent);
+  if (fresh) array_new_fresh_runs(k, tr, tn, ti, trun, tend);
+  else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
+  g_indent++;
+  if (irn) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int lv_%s = _t%d;\n", irn, ti); }
+  if (tail >= 0) emit_array_new_tail(c, ar, k, bbody, bn, tail, tr, ti, fresh, an_next, tail_o, sfx);
+  else { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_nil());\n", tr); }
+  g_indent--;
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (fresh || copy) { g_indent--; emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
+  emit_rooted_pre_result(b, tr);
+}
+
+static int emit_array_new_fill(Compiler *c, int id, const int *argv, int an_eff, Buf *b) {
+  const NodeTable *nt = c->nt;
+  Repr ar = repr_of(c, id);
+  TyKind at = ar.as_ty;
+  const char *k = array_new_kind(ar);
+  if (!k) return 0;
+  int tn = ++g_tmp, tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
+  int ts = -1, size_form = array_new_size_hold(c, argv[0], argv[1], an_eff, tn, &ts);
+  /* a fill stored as the shared handle is boxed as
+     its handle, one object in every slot, as a literal's element is */
+  int fh = array_fill_boxes_handle(c, id, argv[1]);
+  /* an Integer or Float fill value that can be nil is held as its oint */
+  int fo = is_numeric_literal_tag(k) && *nil_store_sfx(c, k, argv[1]);
+  int fill_str_h = !fh && !fo && ar.elem == TY_STRING && sp_streq(k, "Str");
+  Buf vb; memset(&vb, 0, sizeof vb);
+  if (fh) emit_boxed(c, argv[1], &vb);
+  else if (fo) emit_oint_expr(c, argv[1], ty_array_elem(at), &vb);
+  else if (fill_str_h) emit_strbuf_handle_of(c, argv[1], &vb);
+  else vb = expr_buf(c, argv[1]);
+  emit_indent(g_pre, g_indent);
+  if (ar.elem == TY_POLY) {
+    buf_printf(g_pre, "sp_RbVal _t%d = ", tv);
+    Repr fvtr = repr_of(c, argv[1]);
+    TyKind fvt = fvtr.as_ty;
+    NodeKind fvk = nt_kind(nt, argv[1]);
+    int fv_en = 0;
+    if (fvk == NK_ArrayNode || fvk == NK_HashNode)
+      nt_arr(nt, argv[1], "elements", &fv_en);
+    /* an empty container literal types UNKNOWN: box the container
+       itself (ONE object, aliased into every slot like CRuby) */
+    if (fvt == TY_UNKNOWN && fvk == NK_ArrayNode && fv_en == 0)
+      buf_puts(g_pre, "sp_box_poly_array(sp_PolyArray_new())");
+    else if (fvt == TY_UNKNOWN && fvk == NK_HashNode && fv_en == 0)
+      buf_puts(g_pre, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
+    else if (fvtr.kind != RK_BOXED && !fh) emit_boxed_text(c, fvt, vb.p ? vb.p : "sp_box_nil()", g_pre);
+    else buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");
+  }
+  /* a nil fills the new array with nils (sp_IntArray_new_nil) */
+  else if (fo) {
+    buf_printf(g_pre, "%s _t%d = ", oint_ctype(ty_array_elem(at)), tv);
+    buf_puts(g_pre, vb.p ? vb.p : oint_nil(ty_array_elem(at)));
+  }
+  /* (one representation: a String Array is filled with the one
+     String's handle, the same object in every slot, as CRuby's is) */
+  else if (fill_str_h) {
+    buf_printf(g_pre, "sp_String *_t%d = %s", tv, vb.p ? vb.p : "NULL");
+  }
+  else {
+    emit_ctype(c, ar.elem, g_pre);
+    buf_printf(g_pre, " _t%d = ", tv); buf_puts(g_pre, vb.p ? vb.p : "");
+  }
+  int str_fill_h = ar.elem == TY_STRING && typed_elem_is_handle(at);
+  buf_puts(g_pre, ";\n");
+  emit_indent(g_pre, g_indent);
+  /* (a size converted after the fill runs #to_int, which can drop the
+     fill's other holder and collect: the fill is rooted across it) */
+  int fill_ref = !fo && !is_numeric_literal_tag(k) &&
+                 (fh || ar.elem == TY_POLY || str_fill_h || ty_gc_rootable(c, ar.elem));
+  /* (and across a `&` operand typed nil, which runs after it) */
+  if (array_fill_held_only_here(c, argv[1], fh, k) || ((size_form || an_eff) && fill_ref)) { emit_gc_root_tmp_h(c, fh || ar.elem == TY_POLY ? TY_POLY : ar.elem, !(fh || ar.elem == TY_POLY) && str_fill_h, tv, g_pre); buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent); }
+  if (an_eff) { emit_array_new_blk_effect(c, id); emit_indent(g_pre, g_indent); }
+  /* the size is checked after the fill ran, as CRuby evaluates both
+     arguments before Array.new looks at them (CodeRabbit on #10019) */
+  if (size_form) array_new_size_convert(c, argv[0], size_form, ts, tn);
+  buf_printf(g_pre, "sp_ary_new_size_chk(_t%d);\n", tn);
+  emit_indent(g_pre, g_indent);
+  if (fo) {
+    buf_printf(g_pre, "sp_%sArray *_t%d = _t%d.nil ? sp_%sArray_new_nil(_t%d) : sp_%sArray_new_fill(_t%d, _t%d.v);\n",
+               k, tr, tv, k, tn, k, tn, tv);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
+  }
+  else if (is_numeric_literal_tag(k)) {
+    buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_fill(_t%d, _t%d);\n", k, tr, k, tn, tv);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
+  }
+  else {
+    buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, tr, k);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_%sArray_push%s(_t%d, _t%d);\n",
+               ti, ti, tn, ti, k, str_fill_h ? typed_elem_store_sfx(at) : "", tr, tv);
+  }
+  free(vb.p);
+  emit_rooted_pre_result(b, tr);
+  return 1;
+}
+
+static int emit_array_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* A `&` value typed nil passes no block: Array.new(2, &(log; nil)) is
+     Array.new(2), where the block's arm below, with no body to run,
+     filled nothing and the operand never ran. The blockless arms run it
+     after the arguments, as CRuby evaluates it ahead of the call. */
+  int an_nilblk = block_arg_typed_nil(c, id);
+  int an_eff = an_nilblk && array_new_blk_effect_runs(c, id);
+  int anblk = an_nilblk ? -1 : nt_ref(nt, id, "block");
+  /* Array.new's `&b` checked where the call runs (emit_call_non_proc_block)
+     is nil when it gets here: a Proc or a Method value became a block of
+     its own (desugar_value_callable_forwards), and the check raised
+     TypeError for a value with no to_proc. Nil passes no block, so
+     Array.new(2, &b) is Array.new(2), where the block's arm below, with
+     no body to run, filled nothing. */
+  const char *ancn;
+  if (anblk >= 0 && nt_kind(nt, anblk) == NK_BlockArgumentNode &&
+      nt_ref(nt, anblk, "expression") >= 0 && cplan_block_arg(c, id, &ancn) == CB_CHECK)
+    anblk = -1;
+  if (argc == 0 && anblk < 0) {
+    if (an_eff) emit_array_new_blk_effect(c, id);
+    buf_puts(b, "sp_PolyArray_new()");
+    return 1;
+  }
+  if (argc == 1 && (anblk < 0 || array_new_copies(repr_as_ty(c, argv[0])) || is_empty_array_lit(nt, argv[0])) &&
+      emit_array_new_from_value(c, id, argv[0], an_eff ? id : -1, b)) return 1;
+  if (anblk >= 0) {
+    emit_array_new_block(c, id, argc, argv, b);
+    return 1;
+  }
+  if (argc == 2) return emit_array_new_fill(c, id, argv, an_eff, b);
+  if (argc != 1) return 0;
+  int tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
+  emit_array_new_count(c, argv[0], -1, an_eff ? id : -1, tn);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new_cap(_t%d);\n", tr, tn);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, sp_box_nil());\n",
+             ti, ti, tn, ti, tr);
+  emit_rooted_pre_result(b, tr);
+  return 1;
 }
 
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out);
@@ -5803,286 +6087,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Regexp") && argc >= 1) { emit_regexp_new(c, argc, argv, b); *out = 1; return 1; }
-    /* A `&` value typed nil passes no block: Array.new(2, &(log; nil)) is
-       Array.new(2), where the block's arm below, with no body to run,
-       filled nothing and the operand never ran. The blockless arms run it
-       after the arguments, as CRuby evaluates it ahead of the call. */
-    int an_nilblk = cn && sp_streq(cn, "Array") && block_arg_typed_nil(c, id);
-    int an_eff = an_nilblk && array_new_blk_effect_runs(c, id);
-    int anblk = an_nilblk ? -1 : nt_ref(nt, id, "block");
-    /* Array.new's `&b` checked where the call runs (emit_call_non_proc_block)
-       is nil when it gets here: a Proc or a Method value became a block of
-       its own (desugar_value_callable_forwards), and the check raised
-       TypeError for a value with no to_proc. Nil passes no block, so
-       Array.new(2, &b) is Array.new(2), where the block's arm below, with
-       no body to run, filled nothing. */
-    const char *ancn;
-    if (cn && sp_streq(cn, "Array") && anblk >= 0 && nt_kind(nt, anblk) == NK_BlockArgumentNode &&
-        nt_ref(nt, anblk, "expression") >= 0 && cplan_block_arg(c, id, &ancn) == CB_CHECK)
-      anblk = -1;
-    if (cn && sp_streq(cn, "Array") && argc == 0 && anblk < 0) {
-      if (an_eff) emit_array_new_blk_effect(c, id);
-      buf_puts(b, "sp_PolyArray_new()"); { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Array") && argc == 1 && anblk < 0 &&
-        emit_array_new_from_value(c, argv[0], an_eff ? id : -1, b)) { *out = 1; return 1; }
-    if (cn && sp_streq(cn, "Array") && argc == 1 && anblk < 0) {
-      /* Array.new(n) -> PolyArray of n nils */
-      int tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
-      if (an_eff) {
-        /* the size held, the `&` operand run, then the size converted */
-        int ts = -1, size_form = array_new_size_hold(c, argv[0], -1, 1, tn, &ts);
-        emit_array_new_blk_effect(c, id);
-        if (size_form) array_new_size_convert(c, argv[0], size_form, ts, tn);
-        else emit_indent(g_pre, g_indent);
-      }
-      else {
-        Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, argv[0], &nb);  /* poly size -> int (spinel-dev#24) */
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_int _t%d = ", tn); buf_puts(g_pre, nb.p ? nb.p : "0"); buf_puts(g_pre, ";\n");
-        free(nb.p);
-        emit_indent(g_pre, g_indent);
-      }
-      buf_printf(g_pre, "sp_ary_new_size_chk(_t%d);\n", tn);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new();\n", tr);
-      emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, sp_box_nil());\n",
-                 ti, ti, tn, ti, tr);
-      emit_rooted_pre_result(b, tr); { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Array") && anblk >= 0) {
-      /* Array.new(n) { |i| body } / Array.new(0) { body } */
-      int blk = nt_ref(nt, id, "block");
-      Repr ar = repr_of(c, id);
-      TyKind at = ar.as_ty;
-      /* A narrowed pointer array (an int-array table, an object array) is an
-         sp_PtrArray of unboxed element pointers. Without this arm the slot
-         was declared sp_PtrArray * and handed an sp_PolyArray * -- so the
-         narrowing that makes the nested int table cheap could not be used at
-         all, and every read of it stayed boxed. */
-      const char *k = (ar.elem == TY_POLY) ? "Poly"
-                    : ty_is_ptr_array(at)   ? "Ptr" : array_kind(at);
-      if (!k) k = "Poly";
-      int tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
-      int bbody = nt_ref(nt, blk, "body");
-      int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-      const char *ip = block_param_name(c, blk, 0);
-      const char *irn = ip ? rename_local(ip) : NULL;
-      Buf nb; memset(&nb, 0, sizeof nb);
-      if (argc >= 1) emit_int_expr(c, argv[0], &nb);  /* poly size -> int (spinel-dev#24) */
-      emit_indent(g_pre, g_indent);
-      if (argc >= 1) { buf_printf(g_pre, "sp_int _t%d = ", tn); buf_puts(g_pre, nb.p ? nb.p : "0"); buf_puts(g_pre, ";\n"); }
-      else { buf_printf(g_pre, "sp_int _t%d = 0;\n", tn); }
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_ary_new_size_chk(_t%d);\n", tn);
-      free(nb.p);
-      /* an Integer or Float result whose values each go in through the
-         plain store of its kind (not one that can be nil) is made at its
-         full length and each value stored into its slot, as a while loop's
-         `r[i] = v` stores, where a push wrote the length per element and
-         grew the buffer from 16 (sp_<k>Array_new_fresh, _store_fresh); an
-         object or boxed result, whose store keeps the write barrier, gains
-         nothing by it and appends as before.
-         The slots are made a run of up to SP_FRESH_CAP at a time
-         (_fresh_to), an outer loop around the walk: a block that throws or
-         raises early pays for one run, not for n slots it never fills. A
-         `break` of the block is no C break (it would leave the inner loop
-         only), so a block with one appends as before */
-      int fresh = bn > 0 && bb && is_numeric_literal_tag(k) && !*nil_store_sfx(c, k, bb[bn - 1]) &&
-                  !(vp_first_jump(nt, bbody, VJ_NEXT) >= 0 && block_jump_may_be_nil(c, bbody, VJ_NEXT)) &&
-                  vp_first_jump(c->nt, bbody, VJ_BREAK) < 0;
-      emit_indent(g_pre, g_indent);
-      int trun = fresh ? ++g_tmp : -1, tend = fresh ? ++g_tmp : -1;
-      if (fresh) buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_fresh(_t%d < SP_FRESH_CAP ? _t%d : SP_FRESH_CAP);\n", k, tr, k, tn, tn);
-      else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, tr, k);
-      emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
-      emit_indent(g_pre, g_indent);
-      if (fresh) array_new_fresh_runs(k, tr, tn, ti, trun, tend);
-      else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
-      g_indent++;
-      if (irn) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int lv_%s = _t%d;\n", irn, ti); }
-      /* a `next v` in the block is that element's value: the body runs in
-         a do/while(0) that `next` leaves after storing v in the slot the
-         push reads, as the yielding iterators route it */
-      /* (a narrowed pointer array holds unboxed element pointers: its slot
-         is a `void *`, which every element pointer and a nil converts to) */
-      int an_next = bn > 0 && bb && vp_first_jump(nt, bbody, VJ_NEXT) >= 0;
-      CgLoopState sv_loop = g_cg.loop;
-      char anbuf[32]; int anv = 0;
-      /* an Integer or Float tail that can be nil is pushed with its nil: the
-         slot (and the `next` slot) is its oint */
-      int tail_o = bn > 0 && bb && (sp_streq(k, "Int") || sp_streq(k, "Float")) &&
-                   (nil_store_sfx(c, k, bb[bn - 1])[0] || (an_next && block_jump_may_be_nil(c, bbody, VJ_NEXT)));
-      if (an_next) {
-        anv = ++g_tmp;
-        snprintf(anbuf, sizeof anbuf, "_t%d", anv);
-        int eth = 0;
-        TyKind et = array_new_next_slot(c, k, at, ar.elem, tail_o, anv, &eth);
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n");
-        g_indent++;
-        sv_loop = cg_loop_enter();
-        g_ie_next_var = anbuf; g_ie_res_poly = et == TY_POLY;
-        g_ie_next_ty = et;
-        g_ie_next_handle = eth;
-        g_ie_next_oint = tail_o && oint_kind(et);   /* the slot is the oint: `next` stores that form */
-      }
-      if (bn > 0 && bb) {
-        TyKind elem_t = ty_array_elem(at);
-        Buf vb; memset(&vb, 0, sizeof vb);
-        /* the statements before the tail run for their effect alone */
-        emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent);
-        /* (one representation: a String Array holds the String the tail
-           answers, its handle, where its bytes became a new one) */
-        int tail_hdl = typed_elem_is_handle(at) && !tail_o && !nil_store_sfx(c, k, bb[bn - 1])[0];
-        if (tail_o) emit_oint_expr(c, bb[bn - 1], elem_t, &vb);
-        else if (tail_hdl) emit_strbuf_handle_of(c, bb[bn - 1], &vb);
-        else emit_expr(c, bb[bn - 1], &vb);
-        if (an_next) {
-          /* the tail lands in the slot too; the push below reads the slot */
-          Buf tb; memset(&tb, 0, sizeof tb);
-          Repr vt0r = repr_of(c, bb[bn - 1]);
-          TyKind vt0 = vt0r.as_ty;
-          if (g_ie_res_poly && vt0r.kind != RK_BOXED) emit_boxed_text(c, vt0 == TY_UNKNOWN ? TY_NIL : vt0, vb.p ? vb.p : "sp_box_nil()", &tb);
-          else buf_puts(&tb, vb.p ? vb.p : "0");
-          emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = %s;\n", anv, tb.p ? tb.p : "0");
-          free(tb.p); free(vb.p);
-          memset(&vb, 0, sizeof vb);
-          buf_printf(&vb, "_t%d", anv);
-          g_indent--;
-          emit_indent(g_pre, g_indent); buf_puts(g_pre, "} while (0);\n");
-          cg_loop_leave(sv_loop);
-        }
-        emit_indent(g_pre, g_indent);
-        if (sp_streq(k, "Poly")) {
-          buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", tr);
-          Repr vr = repr_of(c, bb[bn - 1]);
-          TyKind vt = vr.as_ty;
-          if (an_next) buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");   /* the next slot is boxed already */
-          else if (vt == TY_UNKNOWN) {
-            /* comp_ntype may return UNKNOWN for e.g. empty [] literals.
-               emit_boxed handles those correctly (no extra g_pre side effects
-               for side-effect-free expressions like empty array literals). */
-            Buf bx; memset(&bx, 0, sizeof bx);
-            emit_boxed(c, bb[bn - 1], &bx);
-            buf_puts(g_pre, bx.p ? bx.p : "sp_box_nil()");
-            free(bx.p);
-          }
-          else if (vr.kind != RK_BOXED) emit_boxed_text(c, vt, vb.p ? vb.p : "sp_box_nil()", g_pre);
-          else buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");
-          buf_puts(g_pre, ");\n");
-        }
-        else if (sp_streq(k, "Ptr"))
-          buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
-        /* (one representation: the tail may be the handle or its bytes; a String Array holds the handle) */
-        else if (tail_hdl) {
-          buf_printf(g_pre, "sp_StrArray_push_e(_t%d, %s);\n", tr, vb.p ? vb.p : "(sp_String *)NULL");
-        }
-        else if (fresh) buf_printf(g_pre, "sp_%sArray_store_fresh(_t%d, _t%d, %s);\n", k, tr, ti, vb.p ? vb.p : "");
-        else { buf_printf(g_pre, "sp_%sArray_push%s(_t%d, %s);\n", k, tail_o ? "_nilable" : nil_store_sfx(c, k, bb[bn - 1]), tr, vb.p ? vb.p : ""); }
-        free(vb.p);
-      }
-      g_indent--;
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      if (fresh) { g_indent--; emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-      emit_rooted_pre_result(b, tr);
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "Array") && argc == 2) {
-      /* Array.new(n, v) -> n copies of v; a narrowed pointer array (an
-         object array, a table of rows) holds v's unboxed pointer n times */
-      Repr ar = repr_of(c, id);
-      TyKind at = ar.as_ty;
-      const char *k = (ar.elem == TY_POLY) ? "Poly"
-                    : ty_is_ptr_array(at) ? "Ptr" : array_kind(at);
-      if (k) {
-        int tn = ++g_tmp, tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
-        /* The size goes into an `sp_int` temp; coerce a poly size expression
-           (e.g. `nrows * ncols` where a factor widened to poly -> sp_poly_mul,
-           which returns sp_RbVal) through sp_poly_to_i. spinel-dev#24. */
-        /* (the size is held before the fill emits what it puts ahead of
-           itself, an Array or Hash literal's elements: CRuby evaluates the
-           size first; array_new_size_hold) */
-        int ts = -1, size_form = array_new_size_hold(c, argv[0], argv[1], an_eff, tn, &ts);
-        /* a fill stored as the shared handle is boxed as
-           its handle, one object in every slot, as a literal's element is */
-        int fh = array_fill_boxes_handle(c, id, argv[1]);
-        /* an Integer or Float fill value that can be nil is held as its oint */
-        int fo = is_numeric_literal_tag(k) && *nil_store_sfx(c, k, argv[1]);
-        int fill_str_h = !fh && !fo && ar.elem == TY_STRING && sp_streq(k, "Str");
-        Buf vb; memset(&vb, 0, sizeof vb);
-        if (fh) emit_boxed(c, argv[1], &vb);
-        else if (fo) emit_oint_expr(c, argv[1], ty_array_elem(at), &vb);
-        else if (fill_str_h) emit_strbuf_handle_of(c, argv[1], &vb);
-        else vb = expr_buf(c, argv[1]);
-        emit_indent(g_pre, g_indent);
-        if (ar.elem == TY_POLY) {
-          buf_printf(g_pre, "sp_RbVal _t%d = ", tv);
-          Repr fvtr = repr_of(c, argv[1]);
-          TyKind fvt = fvtr.as_ty;
-          NodeKind fvk = nt_kind(nt, argv[1]);
-          int fv_en = 0;
-          if (fvk == NK_ArrayNode || fvk == NK_HashNode)
-            nt_arr(nt, argv[1], "elements", &fv_en);
-          /* an empty container literal types UNKNOWN: box the container
-             itself (ONE object, aliased into every slot like CRuby) */
-          if (fvt == TY_UNKNOWN && fvk == NK_ArrayNode && fv_en == 0)
-            buf_puts(g_pre, "sp_box_poly_array(sp_PolyArray_new())");
-          else if (fvt == TY_UNKNOWN && fvk == NK_HashNode && fv_en == 0)
-            buf_puts(g_pre, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
-          else if (fvtr.kind != RK_BOXED && !fh) emit_boxed_text(c, fvt, vb.p ? vb.p : "sp_box_nil()", g_pre);
-          else buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");
-        }
-        /* a nil fills the new array with nils (sp_IntArray_new_nil) */
-        else if (fo) {
-          buf_printf(g_pre, "%s _t%d = ", oint_ctype(ty_array_elem(at)), tv);
-          buf_puts(g_pre, vb.p ? vb.p : oint_nil(ty_array_elem(at)));
-        }
-        /* (one representation: a String Array is filled with the one
-           String's handle, the same object in every slot, as CRuby's is) */
-        else if (fill_str_h) {
-          buf_printf(g_pre, "sp_String *_t%d = %s", tv, vb.p ? vb.p : "NULL");
-        }
-        else {
-          emit_ctype(c, ar.elem, g_pre);
-          buf_printf(g_pre, " _t%d = ", tv); buf_puts(g_pre, vb.p ? vb.p : "");
-        }
-        int str_fill_h = ar.elem == TY_STRING && typed_elem_is_handle(at);
-        buf_puts(g_pre, ";\n");
-        emit_indent(g_pre, g_indent);
-        /* (a size converted after the fill runs #to_int, which can drop the
-           fill's other holder and collect: the fill is rooted across it) */
-        int fill_ref = !fo && !is_numeric_literal_tag(k) &&
-                       (fh || ar.elem == TY_POLY || str_fill_h || ty_gc_rootable(c, ar.elem));
-        /* (and across a `&` operand typed nil, which runs after it) */
-        if (array_fill_held_only_here(c, argv[1], fh, k) || ((size_form || an_eff) && fill_ref)) { emit_gc_root_tmp_h(c, fh || ar.elem == TY_POLY ? TY_POLY : ar.elem, !(fh || ar.elem == TY_POLY) && str_fill_h, tv, g_pre); buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent); }
-        if (an_eff) { emit_array_new_blk_effect(c, id); emit_indent(g_pre, g_indent); }
-        /* the size is checked after the fill ran, as CRuby evaluates both
-           arguments before Array.new looks at them (CodeRabbit on #10019) */
-        if (size_form) array_new_size_convert(c, argv[0], size_form, ts, tn);
-        buf_printf(g_pre, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");\n", tn);
-        emit_indent(g_pre, g_indent);
-        if (fo) {
-          buf_printf(g_pre, "sp_%sArray *_t%d = _t%d.nil ? sp_%sArray_new_nil(_t%d) : sp_%sArray_new_fill(_t%d, _t%d.v);\n",
-                     k, tr, tv, k, tn, k, tn, tv);
-          emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
-        }
-        else if (is_numeric_literal_tag(k)) {
-          buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_fill(_t%d, _t%d);\n", k, tr, k, tn, tv);
-          emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
-        }
-        else {
-          buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, tr, k);
-          emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_%sArray_push%s(_t%d, _t%d);\n",
-                     ti, ti, tn, ti, k, str_fill_h ? typed_elem_store_sfx(at) : "", tr, tv);
-        }
-        free(vb.p);
-        emit_rooted_pre_result(b, tr);
-        { *out = 1; return 1; }
-      }
+    if (cn && sp_streq(cn, "Array") && emit_array_new(c, id, argc, argv, b)) {
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "Time")) {
       if (argc == 0) { buf_puts(b, "sp_time_now()"); { *out = 1; return 1; } }

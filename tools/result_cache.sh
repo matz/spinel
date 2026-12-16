@@ -35,6 +35,7 @@
 #       network, or the GC's own counters (see NC_WORDS).
 #   get KEY            print a stored result and exit 0, or exit 1
 #   put KEY            store stdin as KEY's result (temp file, then rename)
+#   put-pass KEY       store the corpus PASS line without a pipe or cat
 #   prune [DAYS]       drop entries not used for DAYS days (default 14)
 #
 # Only passes are ever stored; the callers never `put` anything else.
@@ -246,10 +247,10 @@ lookup)
     *) exit 1;;
   esac
   ;;
-put)
+put|put-pass)
   [ -d "$RC_DIR" ] || mkdir -p "$RC_DIR"
   tmp="$RC_DIR/.tmp.$$.$2"
-  cat > "$tmp" && mv -f "$tmp" "$RC_DIR/$2"
+  if [ "$1" = put-pass ]; then printf 'PASS\n'; else cat; fi > "$tmp" && mv -f "$tmp" "$RC_DIR/$2"
   ;;
 claim)
   [ -d "$RC_DIR" ] || mkdir -p "$RC_DIR"
@@ -271,6 +272,6 @@ prune)
   exit 0
   ;;
 *)
-  echo "usage: $0 fp|key|lookup|nocache|get|put|prune ..." >&2; exit 2
+  echo "usage: $0 fp|key|lookup|nocache|get|put|put-pass|prune ..." >&2; exit 2
   ;;
 esac

@@ -13716,14 +13716,14 @@ static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
   const char *root = cu_class_root(c, k);
   return !root || core_method_vis(root, sym, 1, NULL) != 0;
 }
-/* A private method at the root is present, but public_method may take
-   only a public override. Class values use their class-side presence list. */
+/* A nearer visibility declaration can open or close an inherited
+   method without supplying a new body. Keep public roots too. */
 static void capture_root_visibility(Compiler *c, int id, const char *sym, CplanCaptureGuard *g) {
   if (!nt_int(c->nt, id, "public_capture", 0)) return;
   int vis = root_reopen_method_vis(c, id, -1, sym, "Class");
   if (vis < 0) vis = cplan_top_def_vis(c, id, sym);
-  if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) return;
-  g->closed_root = vis;
+  if (vis < 0) return;
+  g->root_vis = vis;
   int cap = 0;
   for (int k = 0; k < c->nclasses; k++) {
     int v = obj_response_vis(c, k, sym, id);
@@ -13736,7 +13736,7 @@ static void capture_root_visibility(Compiler *c, int id, const char *sym, CplanC
    Use the same site-sensitive targets as Method reflection. A mixin
    only protects a name it supplies, including inherited core methods. */
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
-  CplanCaptureGuard g = {0};
+  CplanCaptureGuard g = { .root_vis = -1 };
   capture_root_visibility(c, id, sym, &g);
   g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
                   !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1);

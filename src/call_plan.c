@@ -13150,6 +13150,12 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
     return -1;
   if (name) *name = sym;
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
+  /* (a constant that may not be set yet, `KC = Class.new if c`: its read raises NameError where it is not, and is the
+     class its flag stands for where it is) */
+  if (ci < 0 && cr) {
+    ConstReadEffect ce = an_const_read_effect(c, recv);
+    if (ce.class_presence && !ce.presence) ci = ce.class_presence - 1;
+  }
   return ci >= 0 && ci < c->nclasses ? ci : -1;
 }
 /* Is method mi a method of its class's singleton, as a Method of it names

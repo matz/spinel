@@ -8772,7 +8772,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
           emit_expr(c, provided, &ub);
           /* a seeded parameter is asserted where the dynamic value becomes a
              static type -- the same place an ivar seed is (#3412) */
-          emit_boxed_param_arg(c, p, pt, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", out);
+          emit_boxed_param_arg(c, p, pr, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", out);
           free(ub.p);
         }
         /* A string param whose argument is context-typed TY_STRING but whose

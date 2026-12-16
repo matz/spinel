@@ -4449,19 +4449,21 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
 }
 
 static PmCheck pm_check_of(const PmCx *px, int pat);
-static PmCheck pm_check_tmp_new(Compiler *c, PmCx *px, int pat, int save_array);
+typedef enum { PM_SAVE_PIN, PM_SAVE_SHAPE, PM_SAVE_QUALIFIED, PM_SAVE_FIND } PmSave;
+static PmCheck pm_check_tmp_new(Compiler *c, PmCx *px, int pat, PmSave save);
 static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b);
 
 /* Evaluate a boxed subject once. The qualifier tests the original value
    before either protocol runs. Retain the answer for binding and for the
    failed match's diagnostic walk, which must not call user code again. */
 static void emit_pm_shape(Compiler *c, PmCx *px, int pat, const char *src, int check_const, int may_md, Buf *b) {
-  PmCheck saved = px->replay ? pm_check_of(px, pat) : pm_check_tmp_new(c, px, pat, 1);
+  int k = check_const ? nt_ref(c->nt, pat, "constant") : -1;
+  PmCheck saved = px->replay ? pm_check_of(px, pat) :
+                  pm_check_tmp_new(c, px, pat, k >= 0 ? PM_SAVE_QUALIFIED : PM_SAVE_SHAPE);
   if (px->replay && saved.array) { buf_printf(b, "_t%d", saved.array); return; }
   /* The qualifier itself may remove the last other reference to the
      subject. Keep it in the same root as the protocol's answer. */
   int t = saved.array ? saved.array : ++g_tmp;
-  int k = check_const ? nt_ref(c->nt, pat, "constant") : -1;
   char v[24]; snprintf(v, sizeof v, "_t%d", t);
   buf_printf(b, "({ %s%s = %s; ", saved.array ? "" : "sp_RbVal ", v, src);
   Buf cond = {0};
@@ -4689,16 +4691,20 @@ static PmCheck pm_check_of(const PmCx *px, int pat) {
 /* Statement temps in which pattern pat leaves its answer for binding and diagnostics:
    ahead of the case statement whose buffer the check is written for (PmCx.decl), else in the statement's
    sink; 0 outside a statement, recorded too so that no earlier emission's temp is read */
-static PmCheck pm_check_tmp_new(Compiler *c, PmCx *px, int pat, int save_array) {
-  int ki = 0, find = nt_kind(c->nt, pat) == NK_FindPatternNode;
+static PmCheck pm_check_tmp_new(Compiler *c, PmCx *px, int pat, PmSave save) {
+  int ki = 0, find = save == PM_SAVE_FIND;
   PmCheck check = { .pat = pat };
   Buf *ks = pm_stmt_sink(&ki);
   if (ks && ks == px->stmt) { ks = px->decl; ki = px->indent; }
   if (ks) {
-    check.answer = ++g_tmp;
-    emit_indent(ks, ki);
-    buf_printf(ks, "%s _t%d = %d; (void)_t%d;\n", find ? "sp_int" : "int", check.answer, find ? -1 : 0, check.answer);
-    if (save_array) {
+    /* A deconstructed value alone says nothing about a qualifier.
+       Only a test this check emitted can leave a false answer. */
+    if (save != PM_SAVE_SHAPE) {
+      check.answer = ++g_tmp;
+      emit_indent(ks, ki);
+      buf_printf(ks, "%s _t%d = %d; (void)_t%d;\n", find ? "sp_int" : "int", check.answer, find ? -1 : 0, check.answer);
+    }
+    if (save != PM_SAVE_PIN) {
       check.array = ++g_tmp;
       if (find) {
         int n = 0;
@@ -4728,7 +4734,7 @@ static void emit_pm_find_cond_poly(Compiler *c, PmCx *px, int pat, const char *a
   /* the message walk reads the window the match found; one the match kept none of is scanned again, its pins
      with it */
   int replay = px->replay;
-  PmCheck saved = replay ? pm_check_of(px, pat) : pm_check_tmp_new(c, px, pat, 1);
+  PmCheck saved = replay ? pm_check_of(px, pat) : pm_check_tmp_new(c, px, pat, PM_SAVE_FIND);
   if (replay && saved.answer) { buf_printf(b, "(_t%d >= 0)", saved.answer); return; }
   int ta = saved.array ? saved.array : ++g_tmp, tp = ++g_tmp;
   px->replay = 0;
@@ -5637,7 +5643,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
        message walk reads (pm_check_of) instead of calling it again */
     int code = pm_pin_runs_code(c, ex), tr = code ? pm_check_of(px, pat).answer : 0;
     if (tr && px->replay) { buf_printf(b, "_t%d", tr); return 1; }
-    tr = code && !px->replay ? pm_check_tmp_new(c, px, pat, 0).answer : 0;
+    tr = code && !px->replay ? pm_check_tmp_new(c, px, pat, PM_SAVE_PIN).answer : 0;
     if (tr) buf_printf(b, "(_t%d = ", tr);
     emit_pm_pin_check(c, px, ex, t, pt, b);
     if (tr) buf_puts(b, ")");
@@ -5693,7 +5699,9 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
           snprintf(arr, sizeof arr, "sp_box_poly_array(_t%d)", t);
         else emit_boxed_text(c, pt, arr, &boxed);
       }
-      emit_pm_array_cond(c, px, pat, boxed.p ? boxed.p : arr, pt == TY_POLY, pt != TY_POLY_ARRAY, b);
+      /* A mixed Array is itself the subject. Only an arm's projection
+         (e.g. Struct members) has already qualified the original value. */
+      emit_pm_array_cond(c, px, pat, boxed.p ? boxed.p : arr, subj != PM_SUBJ_FRESH, pt != TY_POLY_ARRAY, b);
       free(boxed.p);
       return 1;
     }
@@ -7972,7 +7980,7 @@ static void emit_case_subject_arg(Compiler *c, int site, Scope *method, TyKind p
   else if (pt == TY_POLY) {
     const char *box = boxed_subj ? boxed_subj : subj;
     if (slot_is_oint(wp)) buf_printf(b, "%s(%s)", oint_unbox(wpr.as_ty), box);
-    else emit_boxed_param_arg(c, wp, wpr.as_ty, wp->name, box, b);
+    else emit_boxed_param_arg(c, wp, wpr, wp->name, box, b);
   }
   else if (wpr.as_ty == TY_POLY_ARRAY && ty_is_array(pt) && pt != TY_POLY_ARRAY) {
     /* If widening failed, apply the written call's mutation check to
@@ -8053,7 +8061,8 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
   Repr wpr = repr_of_slot(c, wp);
   /* A seeded scalar parameter converts a dynamic argument just as a
      written call does. The element's box need not be the slot's type. */
-  if (pt == TY_POLY && wp->rbs_seeded && (oint_kind(wpr.as_ty) || wpr.as_ty == TY_BOOL || wpr.as_ty == TY_SYMBOL)) return 1;
+  if (pt == TY_POLY && wp->rbs_seeded &&
+      (oint_kind(wpr.as_ty) || wpr.as_ty == TY_BOOL || wpr.as_ty == TY_SYMBOL || ty_is_string(wpr.as_ty))) return 1;
   if (pt == TY_POLY && !ty_is_untyped(ety) && !when_eqq_param_ok(c, wp, ety, TY_UNKNOWN)) return 0;
   return wpr.kind == RK_BOXED || wpr.kind == RK_NONE || (pt != TY_POLY && wpr.as_ty == pt) ||
          (wpr.as_ty == TY_POLY_ARRAY && (ty_is_array(pt) || pt == TY_POLY));

@@ -1,0 +1,26 @@
+"1.5\n2.5\n"
+"hello\nworld\n"
+3
+6
+nil
+nil
+3
+[nil, 3]
+3.0
+"early"
+3
+:out
+3
+2
+"ab"
+nil
+"OK"
+"undefined method 'size' for nil"
+"undefined method 'hi' for nil"
+"hi"
+closed
+nil
+nil
+true
+"undefined method 'size' for nil"
+2

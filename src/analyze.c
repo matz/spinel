@@ -35102,6 +35102,11 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       int ft = call_block_tail(c, v);
       if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
     }
+    /* and File.open's (file_open_answer_block) */
+    if (file_open_answer_block(c, v) >= 0) {
+      int ft = call_block_tail(c, v);
+      if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
+    }
     /* so is then's, and instance_exec's and instance_eval's, which the
        block's ivar read or write of the receiver's nil-able slot answers */
     if (cn && (is_then_alias(cn) || is_instance_eval_family(cn))) {

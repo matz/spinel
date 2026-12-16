@@ -300,6 +300,12 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
       return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
     }
+    /* so does File.open { } (file_open_answer_block) */
+    if (file_open_answer_block(c, node) == blk && blk >= 0) {
+      int bb = nt_ref(nt, blk, "body");
+      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
+      return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
+    }
     /* `a[i] = v` on an Integer / Float array answers v as it was stored:
        with its nil (a nil, a boxed value, an oint) -- emit_array_call's
        store; so does `h[k] = v` on an Integer-valued typed Hash, which

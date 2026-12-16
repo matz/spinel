@@ -900,6 +900,9 @@ static int nf_call(NF *f, int v) {
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
       return nf_or(nf_list(f, nt_ref(nt, blk, "body")), nf_next_nil(f, nt_ref(nt, blk, "body"), 0));
   }
+  /* File.open's block form answers its block's last statement too
+     (file_open_answer_block: no `next` or `break`) */
+  if (blk >= 0 && file_open_answer_block(c, v) == blk) return nf_list(f, nt_ref(nt, blk, "body"));
   int pan = nf_bop_argc(nt, av, an);
   NfArgCtx actx = { c, av, pan };
   TyKind res_t = comp_ntype_settled(c, v);
@@ -1211,6 +1214,11 @@ static VoAction nf_elem_node_body(VoWalk *w, int v, int depth, NfElemCtx *ctx) {
         return (mb >= 0 && nf_elem_body(w, f, mb, depth)) ? VO_STOP_1 : VO_STOP_0;
       }
     }
+    /* `then` and File.open with a literal block answer the block's value
+       (nf_call): their elements are its last value's, and a `next`'s
+       (file_open_answer_block takes no block with one) */
+    if (blk >= 0 && pmi < 0 && ((r >= 0 && is_then_alias(nm)) || file_open_answer_block(f->c, v) == blk))
+      return (vo_walk_node(w, body, depth + 1) || nf_next_elem_walk(w, ctx, body, 0, depth)) ? VO_STOP_1 : VO_STOP_0;
     TyKind rt = r >= 0 ? comp_ntype(f->c, r) : TY_UNKNOWN;
     if (r < 0) return VO_STOP_0;
     int pan = nf_bop_argc(nt, av, an);

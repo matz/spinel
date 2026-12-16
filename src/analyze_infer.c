@@ -1581,13 +1581,14 @@ int loop_answers_nil(Compiler *c, int v) {
 
 /* Does the try e of a rescue modifier, typed nil, answer that nil on some
    path rather than only diverge? A value position of it -- through an if's,
-   unless's or case's arms and a plain begin, so `(x if c)` and
-   `(c ? x : y)` are asked arm by arm -- that is nil by absence (a missing
+   unless's or case's arms and a begin's body, rescues and else (never
+   its ensure), so `(x if c)` and `(c ? x : y)` are asked arm by arm -- that is nil by absence (a missing
    else, `()`), a literal nil, a while or until with no `break v`
    (loop_answers_nil), a yield (or a `blk.call`) whose block answers nil, a
    read of an ivar nothing sets (ivar_never_set_in), or a call that reaches
    a method of the program's (call_reaches_program_method: one answering
-   such a read, or a literal nil). Any other nil-typed position is taken as
+   such a read, or a literal nil), or a `then` or File.open that answers
+   its block's nil (file_open_answer_block). Any other nil-typed position is taken as
    one that diverges (a raise the folder has turned into a call); a walk
    that gives up answers yes, the boxed join. */
 typedef struct { Compiler *c; int hit; } RmodNilWalk;
@@ -1599,12 +1600,15 @@ static int rmod_nil_leaf(const VpLeaf *l, void *ud) {
   else if (l->kind == VPK_EXPR)
     w->hit = is_yield_or_blk_param_call(w->c, n) || nt_kind(nt, n) == NK_NilNode || loop_answers_nil(w->c, n) ||
              nt_kind(nt, n) == NK_InstanceVariableReadNode ||
-             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n));
+             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n)) ||
+             file_open_answer_block(w->c, n) >= 0 ||
+             (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && is_then_alias(nt_str(nt, n, "name")) &&
+              nt_ref(nt, n, "block") >= 0 && nt_kind(nt, nt_ref(nt, n, "block")) == NK_BlockNode);
   return w->hit;
 }
 int rescue_try_answers_nil(Compiler *c, int e) {
   RmodNilWalk w = { c, 0 };
-  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_BEGIN_PLAIN, rmod_nil_leaf, &w);
+  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_BEGIN, rmod_nil_leaf, &w);
   return w.hit;
 }
 
@@ -6950,6 +6954,19 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       Scope *bs = bp0 ? comp_scope_of(c, blk) : NULL;
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
       if (blv && !an_pure_reads) lv_set_type(blv, TY_IO);
+      /* File.open's block form answers the block's value (file_open_answer_block):
+         its last statement's type, as Mutex#synchronize's. File.new ignores a
+         block and answers the file; a block with a `next` or `break`, or an empty
+         one (which the predicate does not take), keeps the boxed answer. */
+      if (file_open_answer_block(c, id) == blk) {
+        int fbd = nt_ref(nt, blk, "body"), fbn = 0;
+        const int *fbb = fbd >= 0 ? nt_arr(nt, fbd, "body", &fbn) : NULL;
+        if (fbn == 0) { *out = TY_POLY; return 1; }
+        /* (an answer not settled yet stays unknown while the fixpoint is
+           optimistic; one that never settles takes the boxed answer) */
+        TyKind fv = infer_type(c, fbb[fbn - 1]);
+        if (!ty_is_unknown_or_void(fv) || (g_infer_optimistic && fv != TY_VOID)) { *out = fv; return 1; }
+      }
       *out = TY_POLY; return 1;
     }
     if (rk == NK_ConstantReadNode && key_name(c, recv) &&
@@ -13903,7 +13920,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            emitted the String into an sp_int. Poly boxes each site's. */
         const char *wn = nt_str(nt, w, "name");
         if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
-        if (wn && sp_streq(wn, "synchronize") && nt_ref(nt, w, "receiver") >= 0)
+        if (wn && ((sp_streq(wn, "synchronize") && nt_ref(nt, w, "receiver") >= 0) || file_open_answer_block(c, w) >= 0))
           { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
         break;
       }
@@ -15876,6 +15893,12 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
       int sbd = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode ? nt_ref(nt, sblk, "body") : -1, sbn = 0;
       const int *sbb = sbd >= 0 ? nt_arr(nt, sbd, "body", &sbn) : NULL;
       if (sbn > 0 && ty_degraded(comp_ntype_settled(c, sbb[sbn - 1]))) return sbb[sbn - 1];
+    }
+    /* so does File.open's (file_open_answer_block) */
+    if (file_open_answer_block(c, id) >= 0) {
+      int fbd = nt_ref(nt, nt_ref(nt, id, "block"), "body"), fbn = 0;
+      const int *fbb = fbd >= 0 ? nt_arr(nt, fbd, "body", &fbn) : NULL;
+      if (fbn > 0 && ty_degraded(comp_ntype_settled(c, fbb[fbn - 1]))) return fbb[fbn - 1];
     }
     if (name && (recv < 0 || !ty_degraded(comp_ntype_settled(c, recv)))) {
       int cid = -1, want_cm = 0;

@@ -1387,7 +1387,9 @@ void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason
 
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node) {
   int held = 0;
-  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
+  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) {
+    lv->range_held = 1; held = 1; comp_touch_scope(lv->owner);
+  }
   /* Integer walks with different endpoint types share TY_RANGE. A new
      endpoint possibility changes the readers even if the slot type stays. */
   if (t == TY_RANGE && !lv->range_float_end && range_may_end_float(c, node)) {
@@ -1455,8 +1457,11 @@ int range_may_end_float(Compiler *c, int node) {
 static int local_slot_range_held(Compiler *c, Scope *s, const char *nm) {
   LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
   if (!lv) return 0;
+  /* (the marks are their scopes' slots: noted for infer_type's memo) */
+  if (imemo_dep_on) imemo_dep_scope(lv->owner);
   if (lv->range_held) return 1;
   LocalVar *src = range_param_source(c, s, lv);
+  if (src && imemo_dep_on) imemo_dep_scope(src->owner);
   return src && src->range_held;
 }
 
@@ -1536,6 +1541,7 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
       return VO_STOP_1;
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) mi = call_target(c, node, ty_object_class(comp_ntype(c, recv)), nm, 0, NULL);
+    if (mi >= 0 && mi < c->nscopes && imemo_dep_on) imemo_dep_scope(mi);   /* (its ret_range) */
     return (mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range) ? VO_STOP_1 : VO_STOP_0;
   }
   default:

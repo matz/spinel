@@ -71,6 +71,12 @@ typedef struct {
   int *touch_count, *lv_touch_count;
   int *touch_log;
   unsigned long global_moves, slot_global_moves;
+  unsigned long owner_moves;   /* every move of an owner's version, by any setter */
+  /* comp_global_ver as of its last move that was no transient one: the
+     moves infer_type makes for a probe that takes a call's block off and
+     puts it back (transient set) leave it */
+  unsigned long global_real_ver;
+  int transient;
   unsigned table_gen;
   unsigned vis_gen;          /* bumped when a visibility or an undef table changes */
   unsigned instantiated_gen; /* bumped whenever a class's instantiated flag may have moved */
@@ -88,19 +94,23 @@ static inline unsigned long comp_settled_ty_edits(void) { return comp_ty_edits -
 #define comp_lv_touch_count    (g_cver.lv_touch_count)
 #define comp_touch_log         (g_cver.touch_log)
 #define comp_global_moves      (g_cver.global_moves)
+#define comp_owner_moves       (g_cver.owner_moves)
 #define comp_slot_global_moves (g_cver.slot_global_moves)
 #define comp_table_gen         (g_cver.table_gen)
 #define comp_vis_gen           (g_cver.vis_gen)
 #define comp_instantiated_gen  (g_cver.instantiated_gen)
 static inline void comp_touch_note(int key) { if (comp_touch_log) comp_touch_log[comp_ty_edits & (COMP_TOUCH_LOG_CAP - 1)] = key; }
-static inline void comp_touch_global_r(int why) { (void)why; comp_global_moves++; comp_global_ver = ++comp_ty_edits; comp_touch_note(-1); }
+static inline void comp_touch_global_r(int why) {
+  (void)why; comp_global_moves++; comp_owner_moves++; comp_global_ver = ++comp_ty_edits; comp_touch_note(-1);
+  if (!g_cver.transient) g_cver.global_real_ver = comp_global_ver;
+}
 static inline void comp_touch_global(void) { comp_touch_global_r(0); }
 static inline void comp_touch_scope(int idx) {
-  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
+  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
   else comp_touch_global();
 }
 static inline void comp_touch_class(int idx) {
-  if (idx >= 0 && idx < comp_class_ver_cap) { comp_class_ver[idx] = ++comp_ty_edits; comp_touch_note(-(idx + 2)); }
+  if (idx >= 0 && idx < comp_class_ver_cap) { comp_owner_moves++; comp_class_ver[idx] = ++comp_ty_edits; comp_touch_note(-(idx + 2)); }
   else comp_touch_global();
 }
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
@@ -108,6 +118,16 @@ extern int imemo_dep_on;   /* an inference that records what it reads is open */
 void imemo_dep_scope(int idx);
 void imemo_dep_class(int idx);
 void imemo_dep_global(void);
+/* A record of the owners a whole step reads (a pass's work on one scope),
+   opened and closed around it like an inference's own: the owners its
+   inferences and lookups note join it. close answers their count, -1 for
+   the program (more than fit, or a reader of every owner). */
+int imemo_step_open(int scope);
+int imemo_step_close(int rec, int *dep);
+/* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
+int imemo_owners_stand(const int *dep, int n, unsigned long at);
+/* the node table's edits less those of the probes that put the tree back as it was */
+unsigned long an_nt_net_edits(const NodeTable *nt);
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)

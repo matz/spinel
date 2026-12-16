@@ -268,6 +268,33 @@ static int imemo_deps_hold(int id) {
     if (imemo_owner_ver(d->dep[i]) > d->at) return 0;
   return 1;
 }
+int imemo_owners_stand(const int *dep, int n, unsigned long at) {
+  if (n < 0) return comp_ty_edits <= at;
+  if (g_cver.global_real_ver > at) return 0;
+  for (int i = 0; i < n; i++)
+    if (imemo_owner_ver(dep[i]) > at) return 0;
+  return 1;
+}
+int imemo_step_open(int scope) {
+  if (g_imemo_rec_n >= IMEMO_REC_MAX) return -1;
+  int i = g_imemo_rec_n++;
+  g_imemo_rec[i].n = 0;
+  imemo_dep_on = 1;
+  imemo_rec_add(&g_imemo_rec[i], scope);
+  return i;
+}
+int imemo_step_close(int rec, int *dep) {
+  if (rec < 0) return -1;
+  ImemoRec r = g_imemo_rec[rec];
+  g_imemo_rec_n = rec;
+  imemo_dep_on = g_imemo_rec_n > 0;
+  if (g_imemo_rec_n > 0) {
+    ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+    if (r.n < 0) up->n = -1; else for (int i = 0; i < r.n; i++) imemo_rec_add(up, r.dep[i]);
+  }
+  for (int i = 0; i < (r.n > 0 ? r.n : 0); i++) dep[i] = r.dep[i];
+  return r.n;
+}
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;
@@ -532,6 +559,34 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
   }
   return 1;
 }
+/* The node edits of the probes that took a call's block off and put it back
+   with nothing else edited between: the tree after one is the tree before
+   it. Counted so that a step whose answers stand on the tree (the edits less
+   these) is not taken for one over a changed tree. */
+static unsigned long g_nt_transient_edits, g_nt_real_seen = ULONG_MAX;
+static int g_nt_probe_depth;
+unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
+/* The call's answer with its block taken off, as a builtin that leaves the
+   block unused answers it: the block is put back after. The tree is then
+   the tree before, and its edits count as a probe's (g_nt_transient_edits)
+   when nothing else was edited between: the probes inside put theirs back
+   and count already. */
+static TyKind infer_call_without_block(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  unsigned long e0 = nt->edits;
+  unsigned v0 = nt->version;
+  g_nt_probe_depth++;
+  nt_node_set_ref(nt, id, "block", -1);
+  unsigned long r1 = nt->edits, n1 = an_nt_net_edits(nt);
+  TyKind t = infer_call(c, id);
+  unsigned long n2 = an_nt_net_edits(nt), r2 = nt->edits;
+  unsigned v2 = nt->version;
+  nt_node_set_ref(nt, id, "block", blk);
+  g_nt_probe_depth--;
+  if (n2 == n1 && v2 == v0 && nt->version == v0) g_nt_transient_edits += (r1 - e0) + (nt->edits - r2);
+  return t;
+}
 static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
@@ -542,11 +597,7 @@ static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
      call's without it, which the rows know */
   TyKind t;
   if (omit_block || an_block_unused_by_builtin(c, id)) {
-    NodeTable *nt = (NodeTable *)c->nt;
-    int blk = nt_ref(nt, id, "block");
-    nt_node_set_ref(nt, id, "block", -1);
-    t = infer_call(c, id);
-    nt_node_set_ref(nt, id, "block", blk);
+    t = infer_call_without_block(c, id);
   } else t = infer_call(c, id);
   an_builtin_only = was;
   an_bo_recv = was_recv;
@@ -4141,12 +4192,7 @@ TyKind infer_call(Compiler *c, int id) {
   /* (a boxed receiver's reader that leaves its `&b` unused answers the blockless call, as it is emitted) */
   { int r = nt_ref(c->nt, id, "receiver");
     if (r >= 0 && nt_ref(c->nt, id, "block") >= 0 && comp_ntype(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {
-      NodeTable *wnt = (NodeTable *)c->nt;
-      int blk = nt_ref(wnt, id, "block");
-      nt_node_set_ref(wnt, id, "block", -1);
-      TyKind t = infer_call(c, id);
-      nt_node_set_ref(wnt, id, "block", blk);
-      return t;
+      return infer_call_without_block(c, id);
     } }
   /* a receiver that folded to a constant after the early rewrite of a
      singleton alias of a builtin's class method (`k = Integer; k.root(25)`) */
@@ -16383,7 +16429,16 @@ TyKind infer_type(Compiler *c, int id) {
   /* a change of the node table is a change of every owner */
   static unsigned long nt_seen;
   unsigned long nt_now = c->nt->edits + c->nt->version;
-  if (nt_now != nt_seen) { nt_seen = nt_now; comp_touch_global_r(2); }
+  if (nt_now != nt_seen) {
+    nt_seen = nt_now;
+    /* (a node a probe has taken apart, or the tree it put back as it was:
+       every owner moves as for any edit, but the move is a transient one) */
+    unsigned long net = c->nt->edits - g_nt_transient_edits + c->nt->version;
+    g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
+    if (!g_cver.transient) g_nt_real_seen = net;
+    comp_touch_global_r(2);
+    g_cver.transient = 0;
+  }
   unsigned long edits = infer_memo_edits(c);
   if (edits != g_imemo_edits) {
     g_imemo_edits = edits;

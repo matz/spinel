@@ -2519,9 +2519,26 @@ int desugar_socket_constants(Compiler *c) {
     nt_node_set_ref(nt, id, "parent", root);
     changed = 1;
   }
-  /* and `Socket::Constants` as a call's receiver (`Socket::Constants.const_defined?(:X)`) is Socket */
+  /* and `Socket::Constants.const_defined?(:X)` is Socket's, a query whose answer is the same for both
+     (not .name or .inspect, which differ), unless the program binds a constant Socket or Constants by any
+     write, which may make the path another module */
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *wn = NULL;
+    if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+        k == NK_ConstantOperatorWriteNode)
+      wn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode) {
+      int t = nt_ref(nt, id, "target");
+      wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
+    }
+    if (wn && (sp_streq(wn, "Socket") || sp_streq(wn, "Constants"))) return changed;
+  }
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *cname = nt_str(nt, id, "name");
+    if (!cname || !sp_streq(cname, "const_defined?")) continue;
     int mid = nt_ref(nt, id, "receiver");
     if (mid < 0 || nt_kind(nt, mid) != NK_ConstantPathNode || !sp_streq(nt_str(nt, mid, "name"), "Constants")) continue;
     int root = nt_ref(nt, mid, "parent");

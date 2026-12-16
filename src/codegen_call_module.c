@@ -2262,21 +2262,21 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         }
         case AIOP_GAI: {
           /* Addrinfo.getaddrinfo(host, port, family, socktype, protocol,
-             flags): a nil host is the loopback; the flags are not passed */
-          int th = ++g_tmp, tp = ++g_tmp, tv[3];
+             flags): a nil host is the loopback without AI_PASSIVE and the
+             wildcard with it, as getaddrinfo(3) reads them */
+          int th = ++g_tmp, tp = ++g_tmp, tv[4];
           buf_printf(b, "({ const char *_t%d = ", th);
           emit_native_value_arg(c, "string?", argv[0], b);
           buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", th, tp);
           if (nt_kind(c->nt, argv[1]) == NK_NilNode) buf_puts(b, "0"); else emit_sock_port_arg(c, argv[1], b);
           buf_puts(b, "; ");
-          for (int k = 0; k < 3; k++) {
+          for (int k = 0; k < 4; k++) {
             tv[k] = ++g_tmp;
             buf_printf(b, "sp_RbVal _t%d = ", tv[k]);
             if (k + 2 < argc) emit_boxed(c, argv[k + 2], b); else buf_puts(b, "sp_box_nil()");
             buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv[k]);
           }
-          if (argc > 5) { emit_expr_for_effect(c, argv[5], b); buf_puts(b, "; "); }
-          buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, _t%d, _t%d, _t%d, _t%d); })", th, tp, tv[0], tv[1], tv[2]);
+          buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })", th, tp, tv[0], tv[1], tv[2], tv[3]);
           return 1;
         }
         case AIOP_NEW: {

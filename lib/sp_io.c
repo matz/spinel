@@ -28,6 +28,9 @@
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
 #if !defined(_WIN32) && !defined(__wasi__)
+#include <netinet/udp.h>   /* UDP_CORK */
+#endif
+#if !defined(_WIN32) && !defined(__wasi__)
 #include <net/if.h>   /* the IFF_ flags and IFNAMSIZ of Socket's constants */
 #endif
 #ifdef __APPLE__
@@ -3432,7 +3435,20 @@ sp_bool sp_sock_const_defined(const char *n) {
   size_t len = sep ? (size_t)(sep - seg) : strlen(seg);
   if (len == 0 || (sep && sep[2] == '\0')) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
   if (sp_sock_bad_segment(seg, len)) sp_raise_cls("NameError", sp_sprintf("wrong constant name %.*s", (int)len, seg));
+  /* a path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
+     names the table's constant, as CRuby resolves the path */
+  if (len == 6 && strncmp(seg, "Socket", 6) == 0 && sep && sep[2]) return sp_sock_const_defined(sep + 2);
   return sp_sock_const(s) >= 0;
+}
+
+/* Socket.const_defined?(name, inherit) of a run-time name: a String or a
+   Symbol, else TypeError as CRuby raises */
+sp_bool sp_sock_const_defined_val(sp_RbVal name) {
+  if (sp_rbval_is_string(name)) return sp_sock_const_defined(sp_rbval_string_bytes(name));
+  if (name.tag == SP_TAG_SYM && sp_sym_name_fn) return sp_sock_const_defined(sp_sym_name_fn((sp_sym)name.v.i));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+                                       name.tag == SP_TAG_NIL ? "nil" : "that value"));
+  return 0;
 }
 
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the
@@ -3813,18 +3829,38 @@ sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which) {
 
 /* A port argument: an Integer, a String of digits, or a service name the
    system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
-   it does not know raises Socket::ResolutionError. */
-sp_int sp_sock_port_arg(sp_RbVal v) {
+   it does not know raises Socket::ResolutionError. _st looks the name up
+   for a socket type, so a service the type has no port for raises too. */
+sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
+  SP_GC_ROOT_RBVAL(v);   /* the String's bytes are read through the lookup and its message */
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_NIL) return 0;
   if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into Integer");
   const char *s = sp_rbval_string_bytes(v);
-  int port = sp_net_service_port(s, 0);
+  int port = sp_net_service_port(s, (int)socktype);
   if (port < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
     sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: unknown service %s", s));
   }
   return port;
+}
+sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
+
+/* An AF_UNIX Addrinfo of the path's bytes, NULs and all (an abstract name
+   is "\0name"), longer than sun_path refused as CRuby refuses it */
+static sp_Addrinfo *sp_addrinfo_unix_bytes(const char *p, size_t n, sp_int stype) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  size_t max = sizeof(((struct sockaddr_un *)0)->sun_path);
+  if (n > max)
+    sp_raise_cls("ArgumentError", sp_sprintf("too long unix socket path (%zu bytes given but %zu bytes max)", n, max));
+  char *path = (char *)sp_str_from_bytes(p, n);
+  sp_str_mark_binary(path);   /* BINARY, as CRuby's unix_path is */
+  SP_GC_ROOT_STR(path);
+  sp_Addrinfo *a = sp_addrinfo_new(path, 0, stype, 1);
+  /* (sp_addrinfo_new copies its argument as a C string: the bytes after a
+     NUL go in through this one) */
+  sp_gc_wb((void *)a); a->ip = sp_str_retained(path);
+  return a;
 }
 
 /* Addrinfo#family_addrinfo: an Addrinfo of the receiver's family, socket
@@ -3846,9 +3882,7 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
     if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
     if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
     const struct sp_String_s *ps = x.v.p;
-    const char *path = sp_str_from_bytes(ps->data, (size_t)ps->len);
-    SP_GC_ROOT_STR(path);
-    sp_Addrinfo *r = sp_addrinfo_new(path, 0, a->socktype, 1);
+    sp_Addrinfo *r = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, a->socktype);
     r->pfamily = a->pfamily;
     r->protocol = a->protocol;
     return r;
@@ -3856,9 +3890,11 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
   if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 2)", argc));
   if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
   const char *host = sp_rbval_string_bytes(x);
-  sp_int port = sp_sock_port_arg(y);
+  /* the service for the receiver's socket type, the address for its
+     protocol family (PF_UNSPEC, a packed receiver's, takes either) */
+  sp_int port = sp_sock_port_arg_st(y, a->socktype);
   sp_net_addr_row row;
-  int n = sp_net_getaddrinfo_all(host, (int)port, (int)a->afamily, (int)a->socktype, &row, 1);
+  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)a->pfamily, (int)a->socktype, (int)a->protocol, 0, &row, 1);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host));
   const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
@@ -3870,22 +3906,23 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
 }
 
 /* Addrinfo.getaddrinfo(host, port, family, socktype, protocol, flags): an
-   Addrinfo for each address getaddrinfo(3) answers, restricted by family,
-   socket type and protocol as CRuby's are; nil leaves each open. */
-sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
+   Addrinfo for each address getaddrinfo(3) answers, with each hint passed
+   to it as CRuby passes them; nil leaves each open. */
+sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
+                                      sp_RbVal flags) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   SP_GC_ROOT_STR(host);
   sp_int fam = family.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(family, 1);
   sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
   sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
+  sp_int fl = flags.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(flags, 0);
   sp_net_addr_row rows[64];
-  int n = sp_net_getaddrinfo_all(host, (int)port, (int)fam, (int)st, rows, 64);
+  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
   for (int i = 0; i < n; i++) {
-    if (pr && rows[i].protocol != pr) continue;
     const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ip);
     sp_Addrinfo *a = sp_addrinfo_new(ip, (sp_int)rows[i].port, (sp_int)rows[i].socktype, 0);
@@ -3897,12 +3934,14 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
 }
 
 /* Socket.getservbyname(service, protocol = "tcp"): the port the service
-   has for the protocol; SocketError for one the system does not know */
+   has for the protocol (tcp or udp; any other is refused); SocketError for
+   one the system does not know */
 sp_int sp_sock_getservbyname(const char *service, const char *proto) {
-  int st = !proto || strcmp(proto, "tcp") == 0 ? SOCK_STREAM : strcmp(proto, "udp") == 0 ? SOCK_DGRAM : 0;
-  int port = sp_net_service_port(service, st);
-  if (port < 0)
-    sp_raise_cls("SocketError", sp_sprintf("no such service %s/%s", service, proto ? proto : "tcp"));
+  SP_GC_ROOT_STR(service); SP_GC_ROOT_STR(proto);
+  const char *pn = proto ? proto : "tcp";
+  int st = strcmp(pn, "tcp") == 0 ? SOCK_STREAM : strcmp(pn, "udp") == 0 ? SOCK_DGRAM : -1;
+  int port = st < 0 ? -1 : sp_net_service_port(service, st);
+  if (port < 0) sp_raise_cls("SocketError", sp_sprintf("no such service %s/%s", service, pn));
   return port;
 }
 
@@ -3958,7 +3997,6 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
   extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
-  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
   SP_GC_ROOT_RBVAL(sa);
   sp_int pf = family.tag == SP_TAG_NIL ? -1 : sp_sock_addrinfo_hint(family, 1);
   sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
@@ -3976,9 +4014,7 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
       int n = sp_net_unpack_sockaddr_un(str->data, (int)str->len, buf, (int)sizeof buf);
       if (n == -2) sp_raise_cls("ArgumentError", "too long AF_UNIX path");
       if (n < 0) sp_raise_cls("ArgumentError", "unknown address family in sockaddr");
-      const char *path = sp_str_from_bytes(buf, (size_t)n);
-      SP_GC_ROOT_STR(path);
-      a = sp_addrinfo_new(path, 0, st, 1);
+      a = sp_addrinfo_unix_bytes(buf, (size_t)n, st);
     }
     a->pfamily = pf < 0 ? AF_UNSPEC : pf;
   } else {
@@ -3991,9 +4027,8 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
       sp_RbVal p = len > 1 ? sp_poly_index_poly(sa, sp_box_int(1)) : sp_box_nil();
       if (!sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
       const struct sp_String_s *ps = p.v.p;
-      const char *path = sp_str_from_bytes(ps->data, (size_t)ps->len);
-      SP_GC_ROOT_STR(path);
-      a = sp_addrinfo_new(path, 0, st, 1);
+      /* an array names a stream socket unless told otherwise, as CRuby's */
+      a = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, stype.tag == SP_TAG_NIL ? SOCK_STREAM : st);
     } else {
       if (len != 4) sp_raise_cls("ArgumentError", sp_sprintf("invalid address representation: %lld elements", (long long)len));
       sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
@@ -4002,12 +4037,12 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
       if (!sp_rbval_is_string(iv)) sp_raise_cls("TypeError", "no implicit conversion into String");
       sp_int port = sp_addrinfo_arg_int(pv, 0);
       const char *ipraw = sp_rbval_string_bytes(iv);
-      /* a numeric address, of the family the array names */
-      unsigned char abuf[sizeof(struct in6_addr)];
-      if (inet_pton(AF_INET, ipraw, abuf) != 1 && inet_pton(AF_INET6, ipraw, abuf) != 1)
-        sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
+      /* a numeric address (AI_NUMERICHOST: never looked up, a scope such as
+         "fe80::1%1" kept), of the protocol family given, else the one the
+         array names, with the socket type and protocol, as CRuby resolves it */
+      sp_int rf = pf > 0 ? pf : afam;
       sp_net_addr_row row;
-      int n = sp_net_getaddrinfo_all(ipraw, (int)port, (int)afam, (int)st, &row, 1);
+      int n = sp_net_getaddrinfo_hints(ipraw, (int)port, (int)rf, (int)st, (int)pr, AI_NUMERICHOST, &row, 1);
       if (n <= 0) {
         sp_sock_raise_if_unresolved("getaddrinfo");
         sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", ipraw));
@@ -4022,7 +4057,8 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
         sp_gc_wb((void *)a); a->canon = sp_str_retained(h);
       }
     }
-    a->pfamily = pf < 0 ? afam : pf;
+    /* PF_UNSPEC, given or not, is the array's own family */
+    a->pfamily = pf > 0 ? pf : afam;
   }
   a->protocol = pr;
   return a;
@@ -4177,31 +4213,40 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
                  sp_sprintf("undefined method '%s' for an instance of %s",
                             peer == 2 ? "connect_address" : peer ? "remote_address" : "local_address",
                             sp_io_kind_name(f)));
+  extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
+  extern int sp_net_getsockopt_int(int fd, int level, int optname);
   const char *k = sp_io_kind_name(f);
   int conn = peer == 2;
   if (conn) peer = 0;
-  int is_unix = (strcmp(k, "UNIXSocket") == 0 || strcmp(k, "UNIXServer") == 0);
   /* The address goes to sp_addrinfo_new as a String: it roots its argument
      across its allocation, and a root on this stack buffer had the
      collector read the byte before the array for a tag. */
   char buf[256];
   buf[0] = '\0';
   int fd = sp_io_fd_use(f);
+  /* the family and the type are the socket's own, which a Socket.new
+     handle's class does not say: a bound Socket.new(:UNIX, ...) is a UNIX
+     endpoint, a Socket.new(:INET, :DGRAM) a datagram one */
+  struct sockaddr_storage own;
+  memset(&own, 0, sizeof own);
+  int fam = sp_net_sock_name(fd, 0, &own, (int)sizeof own) > 0 ? ((struct sockaddr *)&own)->sa_family : AF_UNSPEC;
+  int is_unix = fam == AF_UNSPEC ? (strcmp(k, "UNIXSocket") == 0 || strcmp(k, "UNIXServer") == 0) : fam == AF_UNIX;
+  int so_type = sp_net_getsockopt_int(fd, SOL_SOCKET, SO_TYPE);
   if (is_unix) {
     sp_net_unix_path(fd, (int)peer, buf, (int)sizeof buf);
     sp_io_fd_unuse(f);
     if (conn && !buf[0]) sp_raise_cls("SocketError", "unbound Unix socket");
-    return sp_addrinfo_new(sp_str_dup_external(buf), 0, SOCK_STREAM, 1);
+    return sp_addrinfo_new(sp_str_dup_external(buf), 0, so_type > 0 ? so_type : SOCK_STREAM, 1);
   }
   int port = sp_net_sock_ip(fd, (int)peer, buf, (int)sizeof buf);
   sp_io_fd_unuse(f);
   if (port < 0) { buf[0] = '\0'; port = 0; }
   if (conn) {
-    if (port == 0) sp_raise_cls("SocketError", "unbound IPv4 socket");
+    if (port == 0) sp_raise_cls("SocketError", fam == AF_INET6 ? "unbound IPv6 socket" : "unbound IPv4 socket");
     if (strcmp(buf, "0.0.0.0") == 0) strcpy(buf, "127.0.0.1");
     else if (strcmp(buf, "::") == 0) strcpy(buf, "::1");
   }
-  int stype = (strcmp(k, "UDPSocket") == 0) ? SOCK_DGRAM : SOCK_STREAM;
+  int stype = so_type > 0 ? so_type : (strcmp(k, "UDPSocket") == 0) ? SOCK_DGRAM : SOCK_STREAM;
   return sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, stype, 0);
 }
 

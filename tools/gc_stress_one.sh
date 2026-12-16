@@ -7,7 +7,8 @@
 # of its own, and what it prints is written at once, so parallel runs do
 # not interleave. Prints FAIL lines and exits 1 on a failure.
 spinel=$1; tmo=$2; src=$3
-bn=$(basename "$src" .rb)
+bn=${src##*/}
+bn=${bn%.rb}
 fl=
 case $bn in promote_*) fl=--int-overflow=promote;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-gcstress1.XXXXXX") || exit 2

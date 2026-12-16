@@ -1173,7 +1173,7 @@ decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	grep -q "#$${n}a$$" "$$tmp/long.keys" && grep -q "#$${n}b$$" "$$tmp/long.keys" || \
 	  { echo "decisions-test: FAIL (two methods whose names differ after 700 characters do not each have a key)"; ok=0; }; \
 	for f in $(DECISION_TESTS); do \
-	  t=$$tmp/$$(basename $$f .rb); \
+	  t=$${f##*/}; t=$$tmp/$${t%.rb}; \
 	  $(SPINEL) $$f -c -o "$$t.c" >/dev/null 2>&1 && cp "$$t.c" "$$t.plain" && \
 	  $(SPINEL) --decisions-log="$$t.log" $$f -c -o "$$t.c" >/dev/null 2>&1 && cp "$$t.c" "$$t.logged" && \
 	  $(SPINEL) --decisions="$$t.log" --decisions-log="$$t.log2" $$f -c -o "$$t.c" >/dev/null 2>&1 || \
@@ -1200,7 +1200,7 @@ decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	    { echo "decisions-test: FAIL ($$k is not lowercase words joined by hyphens: a log that opens with it would not be replaced)"; ok=0; }; \
 	  hit=0; \
 	  for f in $(DECISION_TESTS); do \
-	    t=$$tmp/$$(basename $$f .rb); \
+	    t=$${f##*/}; t=$$tmp/$${t%.rb}; \
 	    grep -q "^$$k@" "$$t.log" || continue; \
 	    grep -v "^$$k@" "$$t.log" > "$$t.allow"; \
 	    $(SPINEL) --decisions="$$t.allow" $$f -c -o "$$t.c" >/dev/null 2>&1 && ! cmp -s "$$t.plain" "$$t.c" && hit=1; \
@@ -2126,7 +2126,7 @@ build/gc-minor-results/%.res: test/%.rb FORCE | $(SPINEL) $(SP_RT_LIB) $(SP_RT_M
 	@[ -d "$(@D)" ] || mkdir -p "$(@D)" || exit 1; \
 	tmp=$$(mktemp -d /tmp/spinel-gcminor.XXXXXX) || exit 1; ok=1; src=$<; \
 	{ \
-	  bn=$$(basename "$$src" .rb); \
+	  bn=$${src##*/}; bn=$${bn%.rb}; \
 	  $(SPINEL) "$$src" -o "$$tmp/$$bn" >"$$tmp/cc.out" 2>&1; rc=$$?; \
 	  if [ $$rc -ne 0 ]; then \
 	    echo "gc-minor-test: FAIL ($$bn: compile, exit $$rc)"; tail -5 "$$tmp/cc.out"; ok=0; \
@@ -3950,7 +3950,7 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
 	@rm -rf build/bench-results; mkdir -p build/bench-results
 	@ls benchmark/*.rb | xargs -P $(BENCH_PJOBS) -n 1 sh -c '\
-	  f="$$1"; bn=$$(basename "$$f" .rb); d=build/bench-results; res="$$d/$$bn.res"; \
+	  f="$$1"; bn=$${f##*/}; bn=$${bn%.rb}; d=build/bench-results; res="$$d/$$bn.res"; \
 	  c="$$d/$$bn.c"; o="$$d/$$bn.o"; bin="$$d/$$bn.bin"; exp="$$d/$$bn.exp"; act="$$d/$$bn.act"; \
 	  mtdef=""; rtlib="$(SP_RT_LIB)"; natobjs="$(BUNDLED_NATIVE_OBJS)"; mtld=""; \
 	  if $(TIMEOUT10) $(SPINEL) "$$f" -c --no-line-map -o "$$c" 2>/dev/null; then \
@@ -3978,7 +3978,7 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	@pass=0; fail=0; err=0; skip=0; \
 	for r in build/bench-results/*.res; do \
 	  [ -e "$$r" ] || continue; \
-	  bn=$$(basename "$$r" .res); s=$$(head -1 "$$r"); \
+	  bn=$${r##*/}; bn=$${bn%.res}; s=$$(head -1 "$$r"); \
 	  case "$$s" in \
 	    PASS) pass=$$((pass+1));; \
 	    SKIP) echo "SKIP: $$bn (ruby timeout)"; skip=$$((skip+1));; \

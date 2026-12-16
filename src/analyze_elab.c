@@ -23951,9 +23951,10 @@ int elab_source_values_const(Compiler *c, const char *name) {
 }
 
 /* May the program write a constant, one already held included, under a
-   name its source does not spell: by a non-literal const_set or an eval of
-   a String (also through a send), or by a send of a computed name carrying
-   enough arguments (or a splat/`...`) to reach const_set/autoload? Literal
+   name its source does not spell: by a non-literal const_set or a
+   class_eval or module_eval of a String (also through a send), or by a
+   send of a computed name carrying enough arguments (or a splat/`...`) to
+   reach const_set/autoload? Literal
    const_set/autoload names are accounted for per name instead (in
    elab_source_writes_const and lr_final_index). With `unheld`, also where it
    defines one only while the name holds nothing: by a non-literal autoload,
@@ -23986,7 +23987,10 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
       hit = splat || an - u >= 2;
     } else if (is_const_set_name(m) || (unheld && is_autoload_name(m))) {
       hit = lr_call_const_name(nt, v[i], unheld) == NULL;
-    } else if (is_code_eval_name(m)) {
+    } else if (is_code_eval_name(m) && !sp_streq(m, "eval") && !sp_streq(m, "instance_eval")) {
+      /* (a class_eval or module_eval of a text the walk grafts; an eval or
+         instance_eval of a String is refused where a call may run it, and
+         raises with the refusals deferred, so it never writes a constant) */
       int splat = 0;
       for (int j = 0; !splat && j < u; j++) {
         NodeKind k = nt_kind(nt, av[j]);

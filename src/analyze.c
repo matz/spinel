@@ -41427,10 +41427,9 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
   if (m < s->nmv) {
     if (s->mv[m].depth <= depth) return;
     s->mv[m].depth = depth;
-  } else if (s->nmv == PSB_PARAMS) {
-    if (!s->spec) s->dyn = 1;
-    return;
-  } else s->mv[s->nmv++] = (PsbSymMut){ recv_kind, vn, key, by_class, spec, depth };
+  } else if (s->nmv < PSB_PARAMS) s->mv[s->nmv++] = (PsbSymMut){ recv_kind, vn, key, by_class, spec, depth };
+  /* (a full table is followed unrecorded, as before there was one: stopping there loses
+     the Symbols the rest of the walk would find) */
   psb_mutation_calls(c);
   int lo = 0, hi = g_pmu_n;
   while (lo < hi) {

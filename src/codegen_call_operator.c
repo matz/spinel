@@ -2088,7 +2088,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* a fresh unfrozen empty: the shared frozen "" would make a later
          mutation of the cleared receiver raise */
       buf_puts(b, "({ sp_str_check_mutable("); emit_expr(c, recv, b);
-      buf_puts(b, "); "); emit_expr(c, recv, b); buf_puts(b, " = sp_str_from_bytes(\"\", 0); ");
+      buf_puts(b, "); "); emit_recv_lvalue(c, recv, b); buf_puts(b, " = sp_str_from_bytes(\"\", 0); ");
       emit_expr(c, recv, b); buf_puts(b, "; })");
       return 1;
     }

@@ -2637,8 +2637,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         bxtmp[k] = ++g_tmp;
         emit_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
         emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
-        /* (one-String mode: a String goes to the cast as its handle, which
-           every String parameter is) */
+        /* The proc argument channel carries a String's handle. */
         int hdl = (ty_is_string(pk));
         buf_printf(b, "sp_int _t%d = (sp_int)(uintptr_t)(%s_t%d%s)", atmp[k], hdl ? "sp_strface_h_bytes(" : "", bxtmp[k], hdl ? ")" : "");
       }
@@ -3104,6 +3103,14 @@ static void emit_guarded_public_capture(Compiler *c, int id, const char *sym, in
    (CallPlan.closed). A visibility only the run decides is not asked here. */
 static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sym, int tv, Buf *b) {
   if (!sym || !nt_int(c->nt, id, "public_capture", 0)) return;
+  /* (a method Ruby makes private wherever it is defined, whatever the value: its class's) */
+  if (builtin_private_object_method(sym)) {
+    buf_printf(b, "{ sp_exc_stage_recv(sp_box_class(sp_poly_class_val(_t%d))); sp_exc_stage_name(", tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '%s' is private\", ");
+    emit_str_literal(b, sym);
+    buf_printf(b, ", sp_poly_class_name(_t%d))); } ", tv);
+  }
   int n = 0, open = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, id, sym, &n);
   for (int i = 0; i < n; i++) {
@@ -3113,7 +3120,7 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
     if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) continue;
     if (!open) buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (_t%d.cls_id) {", tv, tv);
     open = 1;
-    buf_printf(b, " case %d: sp_exc_stage_name(", k);
+    buf_printf(b, " case %d: sp_exc_stage_recv(sp_box_class((sp_Class){%d})); sp_exc_stage_name(", k, k);
     emit_str_literal(b, sym);
     buf_puts(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '\" \"");
     emit_c_escaped(b, sym);
@@ -3836,8 +3843,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           }
           else if (oi == 1) {
             buf_printf(&g_proc_protos, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v);\n", bk);
-            /* (one-String mode: the element comes and returns as its handle,
-               matching SP_BM_RET_STRBUF) */
+            /* Preserve the element handle across the callback. */
             if (ki == 1)
               buf_printf(&g_procs, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v) {\n"
                                    "  sp_%sArray_set_e((sp_%sArray *)a, i, (sp_String *)(uintptr_t)v);\n"
@@ -3897,7 +3903,21 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
             shown = rn ? rn : c->classes[vk].name;
             sing = vk != k;
           }
-          buf_puts(b, "(sp_int)(sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '");
+          /* (NameError#receiver: the receiver's class, CRuby's; a singleton class or a true/false receiver stages none) */
+          int rk = ty_is_object(nrt) ? ty_object_class(nrt) : builtin_class_id(shown);
+          buf_puts(b, "(sp_int)(");
+          if (!sing && nrt != TY_BOOL && (ty_is_object(nrt) || rk)) buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){%d})), ", rk);
+          /* (a builtin's private method, every object's: public_method finds it and refuses it, as CRuby does) */
+          if (!sing && nt_int(nt, id, "public_capture", 0) && builtin_private_object_method(sym)) {
+            buf_puts(b, "sp_exc_stage_name(");
+            emit_str_literal(b, sym);
+            buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '%%s' is private\", ", sym);
+            if (nrt == TY_BOOL) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ") ? \"TrueClass\" : \"FalseClass\""); }
+            else buf_printf(b, "\"%s\"", shown);
+            buf_puts(b, ")), 0)");
+            goto bam_raise_done;
+          }
+          buf_puts(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '");
           buf_puts(b, sym);
           /* (an object's singleton class is named by the object, as CRuby names it: ClassInfo.is_singleton_of) */
           buf_puts(b, sing ? "' for class '#<Class:#<%s:0x%016llx>>'\", " : "' for class '%s'\", ");
@@ -3905,6 +3925,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           else buf_printf(b, "\"%s\"", shown);
           if (sing) { buf_puts(b, ", (unsigned long long)(uintptr_t)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
           buf_puts(b, ")), 0)");
+        bam_raise_done:;
         }
         else buf_puts(b, "(sp_int)0");  /* builtin/Kernel method: no callable address */
       }
@@ -4069,6 +4090,8 @@ static void emit_capture_absent_raise(Compiler *c, const char *mn, const CallPla
     buf_puts(b, "})));");
     return;
   }
+  if (!module && plan->owner_ci >= 0 && plan->owner_ci < c->nclasses)
+    buf_printf(b, plan->absent == CP_ABSENT_SG ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", plan->owner_ci);
   buf_puts(b, "sp_raise_cls(\"NameError\", (&(\"\\xff\" \"undefined method '\" \"");
   emit_c_escaped(b, mn ? mn : "");
   buf_printf(b, "\" \"' for class '%s%s%s'\")[1]));", open, cn ? cn : c->classes[plan->owner_ci].name, close);
@@ -4079,6 +4102,9 @@ static void emit_capture_absent_raise(Compiler *c, const char *mn, const CallPla
    for NameError#name as emit_guarded_public_capture stages it */
 static void emit_capture_closed_raise(Compiler *c, const char *mn, const CallPlan *plan, Buf *b) {
   int sg = c->scopes[plan->mi].is_cmethod;
+  /* (and NameError#receiver, the class, CRuby's, a class method's its singleton class) */
+  if (plan->closed_cls >= 0 && plan->closed_cls < c->nclasses)
+    buf_printf(b, sg ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", plan->closed_cls);
   buf_puts(b, "sp_exc_stage_name(");
   emit_str_literal(b, mn ? mn : "");
   buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '%s%%s%s' is %s\", \"", sg ? "#<Class:" : "",

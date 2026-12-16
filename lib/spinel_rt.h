@@ -552,6 +552,8 @@ void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv
 int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char *const *argv);   /* lib/sp_process.c: prog NULL unless system([program, argv0], ...); env nil for none */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */
+int sp_process_io_fileno(void *f, int *owned);   /* lib/sp_poly_cold.c: the descriptor of an IO redirect; a closed IO releases the spawn's copies before it raises */
 int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
@@ -2911,10 +2913,7 @@ static inline sp_String *sp_poly_as_strbuf(sp_RbVal v) {
   if (sp_poly_nil_p(v)) return NULL;
   return sp_String_new((&("\xff")[1]));
 }
-/* --share-strings: element i of a String Array boxed as a handle of its
-   own, for a row a builtin builds out of a new Array whose Strings the rule
-   shares (zip): a change through the row reaches the String; nil past the
-   end, as a zip row is padded */
+/* Box the element itself. A padded zip row gets nil beyond the end. */
 static inline sp_RbVal sp_StrArray_box_handle(sp_StrArray *a, sp_int i) {
   sp_strelem s = sp_StrArray_get_e(a, i);
   return s ? sp_box_nullable_obj(s, SP_BUILTIN_STRBUF) : sp_box_nil();
@@ -3011,14 +3010,7 @@ static inline sp_int sp_identity_object_id(const void *p) {
   return sizeof(sp_int) < 8 ? (sp_int)(u >> 1) : (sp_int)u;
 }
 sp_int sp_poly_object_id(sp_RbVal v);
-/* --share-strings: a String Array moved into a boxed Array with each
-   element as the handle a change through another name reaches. A
-   handle's own bytes box that handle (sp_poly_literal_identity), a frozen
-   String stays its plain box (no change reaches it), and any other String
-   becomes a new handle, a box of its text being one `<<` would replace
-   rather than change. sp_StrArray_to_poly_fmt boxed every element as its
-   text, so a String read out of the boxed Array and kept under another
-   name did not see a change made through the first. */
+/* Box each element handle so aliases see changes through either Array. */
 static inline sp_PolyArray *sp_StrArray_to_poly_handles(sp_StrArray *a) {
   SP_GC_ROOT(a);
   sp_PolyArray *r = sp_PolyArray_new();
@@ -3029,9 +3021,7 @@ static inline sp_PolyArray *sp_StrArray_to_poly_handles(sp_StrArray *a) {
   }
   return r;
 }
-/* --share-strings: a box's to_s as a box. A String's to_s is the String
-   itself: its own box (the shared handle's, where it has one); anything
-   else answers its to_s String (sp_poly_to_s), boxed. */
+/* Box the result of to_s, preserving identity for a core String receiver. */
 static inline sp_RbVal sp_poly_to_s_box(sp_RbVal v);
 /* to_s of an instance of a String subclass is a new String of its bytes,
    not the instance, as CRuby's String#to_s: a later dup or class then
@@ -3046,8 +3036,7 @@ static inline sp_String *sp_poly_to_s_strbuf(sp_RbVal v) {
   if (sp_poly_is_str_subclass(v)) return sp_String_new_fresh(sp_String_cstr((sp_String *)v.v.p));
   return (sp_String *)v.v.p;
 }
-/* --share-strings: to_s of a shared String handle that may be nil (NULL)
-   as a box: the handle's own box, or nil's "" */
+/* A nullable String answers its own box for to_s, or the empty String for nil. */
 static inline sp_RbVal sp_strbuf_to_s_box(sp_String *h) {
   return h ? sp_box_nullable_obj(h, SP_BUILTIN_STRBUF) : sp_box_str_new(sp_str_frozen_empty);
 }
@@ -3551,7 +3540,6 @@ static inline sp_RbVal sp_kernel_string(sp_RbVal v) {
   return sp_kernel_string_to_s_result(v, sp_poly_to_s_box(v));
 }
 static SP_INLINE const char *sp_poly_check_str(sp_RbVal v) {
-  /* a shared String (--share-strings) is a String: its bytes as they are now */
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
     return sp_strface_b_box(sp_poly_check_str_obj(v));
@@ -5253,6 +5241,12 @@ static sp_int sp_poly_range_count_ck(sp_Range r, const char *m) {
    none (an Enumerator without one, a String Range) */
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none);
 static sp_oint sp_poly_size(sp_RbVal v) { sp_bool none = FALSE; sp_int n = sp_poly_size_n(v, &none); return none ? sp_oint_nil() : sp_oint_of(n); }
+/* ...boxed, where it may be Infinity: an endless Integer Range's, or an
+   Enumerator's own size (nil, an Integer, Infinity or a Bignum) */
+sp_RbVal sp_poly_size_v(sp_RbVal v);
+/* #count boxed the same way: a beginless or endless Integer Range counts
+   Infinity */
+sp_RbVal sp_poly_count_v(sp_RbVal v);
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none);
 sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict);
 /* Hash#< (rel 0), #<= (1), #> (2), #>= (3) on a boxed Hash: the subset and
@@ -5537,6 +5531,8 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */
 SP_COLD static const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
+  /* (NameError#receiver is that class; a class value's is its singleton class, not staged) */
+  if (v.tag != SP_TAG_CLASS) sp_exc_stage_recv(sp_box_class(sp_poly_class_val(v)));
   return sp_sprintf("undefined method '%s' for class '%s'", m, sp_poly_class_name(v));
 }
 /* The NoMethodError of a call on nil, as sp_raise_nomethod(sp_nomethod_msg(m,
@@ -9821,6 +9817,12 @@ static sp_RbVal sp_poly_str_become_ex(sp_RbVal v, const char *s, int enc) {
   return sp_box_nil();
 }
 static sp_RbVal sp_poly_str_become(sp_RbVal v, const char *s) { return sp_poly_str_become_ex(v, s, 0); }
+/* The frozen test a bang makes before it reads its arguments (strip!,
+   chomp!, gsub!, ...: CRuby's FrozenError ahead of the TypeError of an
+   argument that is no String) */
+static inline void sp_poly_str_modify_chk(sp_RbVal v) {
+  if (sp_rbval_is_string(v) && sp_String_is_immutable((sp_String *)v.v.p)) sp_raise_frozen_str(((sp_String *)v.v.p)->data);
+}
 static sp_RbVal sp_poly_str_become_enc(sp_RbVal v, const char *s) { return sp_poly_str_become_ex(v, s, 1); }
 /* A supplied output String keeps its identity. Reading to the end uses the
    stream's encoding. A zero-length sysread keeps the buffer's contents. */
@@ -13733,10 +13735,8 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v);
    value raises that class with the message, an exception object raises
    exc.exception(msg). A nil message falls back to the class name. */
 SP_NORETURN SP_COLD void sp_raise_poly_msg(sp_RbVal v, sp_RbVal m);
-/* --share-strings: `raise k, m` with k a class known only at run time and m
-   the box of a shared String's handle: the exception keeps the handle, as a
-   typed raise does (sp_exc_attach_msg); anything else raises as
-   sp_raise_poly_msg does. */
+/* A dynamic exception class keeps a boxed String message by its handle,
+   just as a typed raise does. */
 SP_NORETURN SP_COLD void sp_raise_poly_msg_h(sp_RbVal v, sp_RbVal m);
 /* A raise with an explicit `cause:` stages the cause here, once its
    operands have run: the argument list of the call below is evaluated
@@ -14646,8 +14646,7 @@ sp_bool sp_dir_empty(const char *path);
 /* Dir.home(user): the named user's home from the passwd db (#2830). */
 const char *sp_dir_home_user(const char *user);
 /* Dir.glob([pat, ...]): each pattern globbed in order, results concatenated
-   (#2828). A pattern is a String's box or, under --share-strings, a
-   handle's. */
+   (#2828). Each pattern is a boxed String. */
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);   /* defined below */
 sp_StrArray *sp_dir_glob_multi(sp_RbVal pats);
 /* Dir.glob([pat, ...], File::FNM_DOTMATCH): each pattern globbed in order,
@@ -15774,9 +15773,7 @@ sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons);
 /* sp_str_chars_poly: moved to lib/sp_cold.c */
 sp_PolyArray *sp_str_chars_poly(const char *s);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
-/* --share-strings: a blockless each_char / each_line / each_byte /
-   each_codepoint over a shared String's handle, read as it is walked
-   (lib/sp_cold.c) */
+/* A blockless String iterator reads the handle as it walks. */
 sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth);
 sp_Enumerator *sp_enum_str_codepoints(const char *s, sp_RbVal src, const char *meth);
 sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
@@ -15802,10 +15799,7 @@ sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp
    another receiver; a stat rides in the same boxed handle and raises
    NoMethodError. */
 sp_File *sp_poly_each_io(sp_RbVal v, const char *meth);
-/* A blockless each_char / each_line / each_byte / each_codepoint on a boxed
-   receiver: CRuby's Enumerator, as on a typed String. A box of a shared
-   String's handle (--share-strings) gives the Enumerator over that handle,
-   read as it is walked; a plain String's is made from its bytes. */
+/* A boxed String supplies the same live handle to its Enumerator. */
 sp_Enumerator *sp_poly_str_each_enum(sp_RbVal v, const char *meth);
 
 sp_Enumerator *sp_io_codepoint_enumerator(sp_File *io);

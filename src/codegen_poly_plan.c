@@ -4101,13 +4101,16 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
              atmp_ty[0] == TY_POLY_ARRAY) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_SEEK_READ, -1, TY_UNKNOWN, PC_SAME);
       int ta = atmp[0];
-      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_f%d = (sp_File *)_t%d.v.p; const char *_s%d; "
-                    "if (_t%d->len > 1) sp_raise_cls(\"NotImplementedError\", \"IO#read with a buffer, through a splat\"); "
-                    "if (_t%d->len == 0 || _t%d->data[0].tag == SP_TAG_NIL) _s%d = sp_File_read(_f%d); "
-                    "else _s%d = sp_File_read_n(_f%d, sp_poly_arg_i(_t%d->data[0])); ",
-                 tr, tv, tr, ta, ta, ta, tr, tr, tr, tr, ta);
-      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nullable_str_new(_s%d); } break;", tr, tr);
-      else buf_printf(b, "_t%d = _s%d; } break;", tr, tr);
+      /* (length, buffer): CRuby's count check, the length converted as an
+         Integer, a buffer read into (sp_io_read_buffer) */
+      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_f%d = (sp_File *)_t%d.v.p; "
+                    "if (_t%d->len > 2) sp_raise_arity(_t%d->len, 0, 2, NULL); "
+                    "int _r%d = _t%d->len == 0 || _t%d->data[0].tag == SP_TAG_NIL; "
+                    "sp_String *_s%d = sp_io_read_buffer(_f%d, _r%d ? 0 : sp_poly_arg_int_chk(_t%d->data[0]), "
+                    "_t%d->len == 2 ? _t%d->data[1] : sp_box_nil(), 1, _r%d, 0); ",
+                 tr, tv, ta, ta, tr, ta, ta, tr, tr, tr, ta, ta, ta, tr);
+      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_strface_box_h(_s%d); } break;", tr, tr);
+      else buf_printf(b, "_t%d = sp_String_cstr_nil(_s%d); } break;", tr, tr);
     }
     break;
   }

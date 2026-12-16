@@ -1779,7 +1779,6 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
     else if (dv >= 0) emit_block_default(c, kl, dv, kt, bi, b);
     else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, kl, kpr, b, 1);
   }
   free(kprbuf.p);
   /* `**kw` keyword-rest: the remaining pairs of the trailing yielded kwargs
@@ -2000,7 +1999,6 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     if (!sure) buf_printf(b, " : %s)", slot_is_oint(bl) ? oint_nil(bt) : bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
     free(eb.p);
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, bl, bprbuf.p, b, 1);
   }
   free(bprbuf.p);
   /* Distribution counts: the array's length is the run time's, so the
@@ -2050,7 +2048,6 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_puts(b, ")");
     free(eb.p);
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, ol, oprbuf.p, b, 1);
   }
   free(oprbuf.p);
   /* A trailing rest parameter (`|*a|`) collects the leftover middle, past
@@ -2109,7 +2106,6 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else buf_puts(b, acc);
     buf_printf(b, " : %s); })", qo ? oint_nil(qt) : qdflt);
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, ql, qprbuf.p, b, 1);
   }
   free(qprbuf.p);
   emit_block_binds_close(c, blk, ykw, bsc, rest_tmp, rest_lv.p, b, indent, as_expr, bi);
@@ -2531,7 +2527,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       else buf_puts(b, bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
     }
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, bsc ? scope_local(bsc, bp) : NULL, bpr, b, 1);
   }
   free(bprbuf.p);
   /* Distribution counts: the yields are direct, so they resolve statically
@@ -2569,7 +2564,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       buf_puts(b, odflt);
     }
     buf_puts(b, as_expr ? "; " : ";\n");
-    emit_block_param_share(c, bsc, ol, opr, b, 1);
   }
   free(oprbuf.p);
   /* A trailing rest parameter (`|*a|`) collects the yielded arguments past the
@@ -2620,7 +2614,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       else if (idx < yc) emit_block_arg_coerced_lv(c, yargs[idx], ql, qt, b);
       else buf_puts(b, ql && oint_kind(qt) && slot_is_oint(ql) ? oint_nil(qt) : qdflt);
       buf_puts(b, as_expr ? "; " : ";\n");
-      emit_block_param_share(c, bsc, ql, qpr, b, 1);
     }
     free(qprbuf.p);
   }
@@ -3309,10 +3302,12 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     int bn2 = 0; const int *bd2 = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn2) : NULL;
     int tail_ret = bn2 > 0 &&
                    nt_kind(nt, bd2[bn2 - 1]) == NK_ReturnNode;
+    /* (a `break` leaves the call the yield is in, as a return leaves the method) */
+    int tail_brk = bn2 > 0 && nt_kind(nt, bd2[bn2 - 1]) == NK_BreakNode;
     /* (not after a `next` carrier: the splice already ends in it, the value
        of the block's `next`s, and a filler after it answered the slot's nil
        for `{ next v if c; raise "x" }` where `next v` was taken) */
-    if (!nx_carried && (tail_ret || stmts_diverge(c, bbody))) {
+    if (!nx_carried && (tail_ret || tail_brk || stmts_diverge(c, bbody))) {
       /* The filler is read as the value of the statement expression, so the
          type it has to have is the CONSUMER's -- want_ty -- not the type of
          the value the unreachable return carries. Taking the return's own put
@@ -5090,9 +5085,8 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   ArmBinding binding = filter_binding(c, block, rt);
   TyKind et = binding.type[0], fsaved = binding.saved[0];
   LocalVar *flv = binding.slot[0];
-  /* (one-String mode: a String Array's element is its handle, which a
-     parameter the scope holds as the handle takes as it is, so a bang in
-     the block changes the element; the loop reads and writes the handles) */
+  /* Binding the element handle lets a mutator in the block change
+     the String in the Array. */
   int one_h = et == TY_STRING && flv && repr_of_slot(c, flv).handle &&
               !block_binds_gathered(c, block) && !(g_face_live_box && g_face_live_recv == recv);
   /* a boxed parameter that a nested block captures lives in a cell, which
@@ -8986,12 +8980,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
                  ti, tf, tu, ti, ti, tc, tf, tc, tc, ts);
       snprintf(cs, sizeof cs, "(_t%d ? sp_box_float(_t%d ? (sp_float)_t%d * _t%d + _t%d : _t%d) : _t%d)", tf, ti, ti, tu, tb, tb, tc);
     }
-    else {
-      /* a boxed limit that holds nil is no end: the walk goes on until the
-         block breaks */
-      char open[48]; snprintf(open, sizeof open, "_t%d.tag == SP_TAG_NIL", tl);
-      emit_boxed_step_head(b, tc, tl, ts, "0", open, NULL);
-    }
+    else emit_boxed_step_head(b, tc, tl, ts, "0", NULL);
     buf_puts(b, " {\n");
     if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, cs, b, indent + 1);
     { char rs_es[192]; snprintf(rs_es, sizeof rs_es, "%s", cs);

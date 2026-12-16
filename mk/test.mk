@@ -3662,6 +3662,8 @@ $(TEST_RESULT_DIR):
 # that has to reach a descriptor past FD_SETSIZE (io_select_high_fd, #4314)
 # cannot get there under a 1024 soft limit, and a shell that refuses the
 # raise leaves the test to fall back to whatever it can open.
+# Most outputs already match byte for byte with no stderr. Normalize CRLF
+# only on the slow path, which also needs the normalized files for diffs.
 define RUN_ONE_TEST
 @ulimit -n 4096 2>/dev/null || true; \
 tmpdir=$$(mktemp -d /tmp/spinel-test.XXXXXX); \
@@ -3737,7 +3739,7 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
       *) cacheable=0; [ -z "$(TEST_SINGLE_INVOKE)" ] || pchuse="";; \
     esac; \
   done; \
-  if [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
+  if [ "$${GATE_CACHE:-1}" != 0 ] && [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
     $(RESULT_LOOKUP) "$$tmpdir/ckey" "$$tmpdir/chit" "$<" "$$cfile" \
       "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib|$$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
       "$<.expected" "$<.err.expected" "$<.args" "$<.stdin" 2>/dev/null && hit=1; \
@@ -3765,24 +3767,31 @@ elif [ $$built -eq 0 ] && [ -n "$$noexp" ]; then \
   if [ -t 1 ]; then printf F; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
-    $(STRIP_CR) "$<.expected" >"$$exp.n"; \
+    exp_src="$<.expected"; \
   else \
+    exp_src="$$exp"; \
     $(TIMEOUT10) $(REF_RUBY) "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     ruby_rc=$$?; \
     if [ $$ruby_rc -ne 0 ] && [ "$(REF_RUBY)" != "ruby" ]; then \
       $(TIMEOUT10) ruby "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     fi; \
-    $(STRIP_CR) "$$exp" >"$$exp.n"; \
   fi; \
   $(TIMEOUT10) "$$bin" $$args <"$$stdinf" >"$$act" 2>"$$acterr"; run_rc=$$?; \
-  $(STRIP_CR) "$$act" >"$$act.n"; \
-  $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
-  if [ -f "$<.err.expected" ]; then \
-    $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
+  matched=0; \
+  if [ "$$run_rc" -lt 129 ] && [ ! -f "$<.err.expected" ] && [ ! -s "$$acterr" ] && cmp -s "$$exp_src" "$$act"; then \
+    matched=1; \
   else \
-    : > "$$experr.n"; \
+    $(STRIP_CR) "$$exp_src" >"$$exp.n"; \
+    $(STRIP_CR) "$$act" >"$$act.n"; \
+    $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
+    if [ -f "$<.err.expected" ]; then \
+      $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
+    else \
+      : > "$$experr.n"; \
+    fi; \
+    if cmp -s "$$exp.n" "$$act.n" && cmp -s "$$experr.n" "$$acterr.n" && [ "$$run_rc" -lt 129 ]; then matched=1; fi; \
   fi; \
-  if cmp -s "$$exp.n" "$$act.n" && cmp -s "$$experr.n" "$$acterr.n" && [ "$$run_rc" -lt 129 ]; then \
+  if [ $$matched = 1 ]; then \
     echo PASS > "$@"; \
     if [ -n "$$ckey" ]; then echo PASS | tools/result_cache.sh put "$$ckey"; fi; \
     if [ -t 1 ]; then printf .; fi; \

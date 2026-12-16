@@ -1,0 +1,10 @@
+[IOError, "closed stream"]
+0
+[RangeError, "integer 1099511627776 too big to convert to 'int'"]
+0
+[ArgumentError, "wrong exec redirect action"]
+0
+[ArgumentError, "wrong exec redirect action"]
+0
+[IOError, "closed stream"]
+0

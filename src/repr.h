@@ -96,6 +96,7 @@ static inline int repr_is_strbuf(Repr r) {
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
+int repr_direct_box_handle(Compiler *c, int v);
 int repr_call_returns_handle(Compiler *c, int v);
 /* Can recv (inner after stripping single parentheses) supply a computed
    String receiver? nil_tested is the caller's existing guard. */
@@ -360,7 +361,7 @@ const char *repr_coerce_form_name(int form);
 
 /* Can this local hold a String, directly or through a container, box or
    native binding? Check repr_of_slot(...).handle for the slot ABI. */
-int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv);
+int repr_local_may_hold_string(const Compiler *c, const LocalVar *lv);
 /* Does this global, constant or class variable access use a String handle?
    For a constant on a class value every possible holder must agree. */
 int repr_static_share(const Compiler *c, int node);
@@ -383,5 +384,7 @@ int repr_frozen_literal(Compiler *c, int n);
 int repr_frozen_literal_ascii(Compiler *c, int n);
 /* ...with nothing run besides it: no statements before it in parentheses */
 int repr_frozen_literal_alone(Compiler *c, int n);
+/* A literal that can supply static bytes without executing a call. */
+int repr_static_string_literal(Compiler *c, int n);
 
 #endif

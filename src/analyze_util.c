@@ -9430,16 +9430,62 @@ int respond_to_cells_shape(const NodeTable *nt, int id) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : recv == -1 ? NK_SelfNode : NK_NONE;
   return rk == NK_SelfNode || rk == NK_ConstantReadNode || rk == NK_ConstantPathNode;
 }
+static int list_self_at(Compiler *c, int id, int *head);
 /* See analyze_internal.h. */
-int list_cells_shape(const NodeTable *nt, int id) {
-  int ac = 0, recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  const char *nm = recv >= 0 ? nt_str(nt, id, "name") : NULL;
+int list_cells_shape(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int ac = 0, call = nt_kind(nt, id) == NK_CallNode, recv = call ? nt_ref(nt, id, "receiver") : -1;
+  const char *nm = call ? nt_str(nt, id, "name") : NULL;
   int side = !nm ? 0 : is_singleton_method_list(nm) ? 1 : is_instance_method_list(nm) ? 2 : 0;
   if (!side || nt_ref(nt, id, "block") >= 0) return 0;
   const int *av = call_args(nt, id, &ac);
-  NodeKind rk = nt_kind(nt, recv), ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE, ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
+  /* (a class's own instance-method list on self, written so or receiverless, where self is the class a class
+     body or a class_eval block runs on: list_recv_static_ci) */
+  int self_list = side == 2 && (recv < 0 || rk == NK_SelfNode) && list_self_at(c, id, NULL);
   /* (an instance-method list folds only in its `(false)` form, emit_class_own_instance_methods) */
-  return ac <= 1 && (nt_is_const_ref_kind(rk)) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
+  return ac <= 1 && (nt_is_const_ref_kind(rk) || self_list) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
+}
+/* Is list id, receiverless or on self, written where self is one class: a statement of a class body, or
+   of a class_eval block (`class_eval`, `module_eval` and their _exec kin) on the body's self or on a constant, with
+   no def, `class << x`, lambda or other block between? The record asks it before any desugaring gives the list a
+   self receiver, and before the classes are known: *head, where given, is the class's constant path or the constant
+   the class_eval is called on. */
+static int list_self_at(Compiler *c, int id, int *head) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  /* (a self the class_eval marks as its block's, ie_self, is the class: the walk below takes no other block) */
+  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE))) return 0;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int p = par[id], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode) {
+      int cp = nt_ref(nt, p, "constant_path");
+      if (head) *head = cp;
+      return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp));
+    }
+    /* (a module's body lists by the module's own path: emit_class_own_instance_methods) */
+    if (k == NK_ModuleNode || k == NK_DefNode || k == NK_SingletonClassNode || k == NK_LambdaNode || k == NK_ProgramNode) return 0;
+    if (k == NK_BlockNode) {
+      int call = par[p];
+      const char *bn = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p ? nt_str(nt, call, "name") : NULL;
+      if (!bn || !is_class_eval_family(bn)) return 0;
+      int r = nt_ref(nt, call, "receiver");
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+        if (head) *head = r;
+        return nt_is_const_ref_kind(nt_kind(nt, r));
+      }
+      p = call;   /* (on self: the self around the call) */
+    }
+  }
+  return 0;
+}
+/* See analyze_internal.h. */
+int list_recv_static_ci(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), head = -1;
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return class_recv_static_ci(c, recv);
+  return list_self_at(c, id, &head) ? class_recv_static_ci(c, head) : -1;
 }
 /* See analyze_internal.h. */
 int list_chain_shape(const NodeTable *nt, int id) {

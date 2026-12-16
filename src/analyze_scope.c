@@ -1415,6 +1415,9 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
     if (sk == NK_DefNode) continue;
     if (dm_registerable_name(nt, stmts[k])) continue;
     if (ce_visibility_stmt(c, stmts[k])) continue;
+    /* (the store of a define_method's Proc value, which the call makes
+       where it stands, dmp_runtime_proc) */
+    if (nt_int(nt, stmts[k], "dmp_write", 0)) continue;
     /* (a block on the body's own class, in that body, runs its other
        statements as the body's own: codegen emits them where the call
        stands, #10785) */

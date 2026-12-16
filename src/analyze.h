@@ -1542,6 +1542,9 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
    (0 or 1) defs of that name: read ahead of the desugars, by absence. */
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
+/* ...by a word that gives, takes away, renames or hides a method (an alias, an undef,
+   define_method, a visibility word), or names methods by a computed name at all */
+int an_prog_meta_names_method(const char *nm);
 /* May a Symbol or a String of the program run a method named `nm`? Read ahead of the desugars: unless the program
    names methods by a computed name (Compiler.names_by_value) or runs code the load record has not seen
    (elab_runs_unseen), only a Symbol that a by-name word takes as its argument or receiver (a send, a Method maker,
@@ -1926,6 +1929,9 @@ int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose b
 int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
+int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */
+int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */
+int an_poly_size_may_be_inf(Compiler *c, int recv);   /* a boxed receiver's size or count may be Infinity */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
 int an_user_recv_defines_method(Compiler *c, const char *name);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the

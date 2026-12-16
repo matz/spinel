@@ -2242,6 +2242,9 @@ int cplan_visibility_class(Compiler *c, int id, int ci);
    the implicit Object parent unless an undef or a blank slate stops it. */
 int mm_user(Compiler *c, int id, int k);
 int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod);
+/* Is a def of `name` (on a class side when sg) the method_missing hook, whose answer for a call that finds no method
+   the call plan's owner gives (MmOwner): an instance-side method_missing */
+int cplan_mm_hook_def(const char *name, int sg);
 /* A String builtin may be undefined. *hook is the Ruby hook's scope or
    -1, and *undef is one for proved absence or negative for a live test. */
 int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef);
@@ -2536,8 +2539,10 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
 int cplan_top_def_vis(Compiler *c, int call, const char *name);
 /* Is main's def `name`, Object's private method, closed to call `call`: a call with an
    explicit receiver that is not self, which reaches no private method, where the record
-   has the def private at it? Such a call does not find the def: the receiver's
-   method_missing answers it, or the private-method raise does. */
+   has the def private at it, or where every version of its history is private, run or
+   not (cplan_top_def_live_hist)? Such a call does not find the def: the receiver's
+   method_missing answers it, or the private-method raise (or, with no version run, the
+   undefined-method raise) does. */
 int cplan_top_def_closed(Compiler *c, int call, const char *name);
 /* Is Kernel's function `name`, a private method of every object, closed to call `call` on an instance of class k
    (-1: of any class): a public_send, or a call with an explicit receiver that is not self, unless a word on k's
@@ -2743,6 +2748,15 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
 /* A cell test for an undef on String. A clear cell reaches the original
    builtin. -1 when the history needs different arms. */
 int cplan_string_undef_guard(Compiler *c, int id, const char *name);
+/* BasicObject#method_missing's message for `name` on an instance of class
+   cls whose private or protected def may not have run: the run's version
+   cells pick the nearest live version on cls's chain, and its visibility
+   picks a copy of node priv, prot or plain (an undef's, a public one's,
+   or none: plain). -1 where the cells do not tell it (a word's version,
+   one a body makes), which the caller answers otherwise; with plain -1,
+   only whether they tell it (0), making nothing. Asked in the
+   desugaring, before the cells settle: the tests are the hook's reads. */
+int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int prot, int plain);
 /* A cell test for a conditional String#method_missing. A clear cell
    reaches the default hook. -1 when this test does not apply. */
 int cplan_string_hook_guard(Compiler *c, int id, int hook);

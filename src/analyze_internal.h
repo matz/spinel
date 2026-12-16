@@ -147,6 +147,11 @@ int builtin_method_known_any(const char *m);   /* codegen_call.c */
 int builtin_method_fixed_any(const char *m);   /* ...of a fixed Method#arity (codegen_call.c) */
 int builtin_instance_name_known(const char *m);   /* builtin_names.c */
 int builtin_name_below_object(const char *m);   /* builtin_names.c */
+int enum_call_runs_each_first(const NodeTable *nt, int id);   /* builtin_names.c: an Enumerable call that runs each first */
+enum { ENE_NONE, ENE_EMPTY, ENE_ARGERR, ENE_EACH, ENE_GEN, ENE_LAZY };
+int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg);
+int enum_no_each_call_class(Compiler *c, int id);   /* analyze_desugar.c: the no-each Enumerable class call id is on, or -1 */   /* builtin_names.c: the other forms on a class with no each */
+int enum_call_blockless_enumerator(const NodeTable *nt, int id);   /* builtin_names.c: a blockless Enumerable call that answers an Enumerator */
 int builtin_object_method_known(const char *m);   /* builtin_names.c */
 int core_method_name_any(const char *m);   /* builtin_names.c: an instance method of any core class */
 int builtin_method_arity(const char *cls, const char *m, int *out);
@@ -1519,6 +1524,7 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls);
 int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);
 int desugar_ostruct_member_shadow(Compiler *c);
+int desugar_ostruct_boxed_writer(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
@@ -1537,6 +1543,7 @@ int desugar_argv_global(Compiler *c);
 int desugar_match_nil_to_s(Compiler *c);
 int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
+int desugar_enum_no_each_call(Compiler *c);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_at(Compiler *c);

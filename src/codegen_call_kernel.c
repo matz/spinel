@@ -364,9 +364,8 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         else buf_printf(b, result.kind == RK_BOXED ? "sp_poly_flo_domain_ck(%s.v); sp_box_f_to_int(%s.v); })"
                                           : "sp_poly_flo_domain_ck(%s.v); sp_float_fit_i(%s.v); })", ref, ref);
       }
-      /* (a String the share rule holds as a handle reads as its bytes: it
-         fell to the TypeError below, `Integer($&)` held in a local under
-         --int-overflow=promote) */
+      /* Integer reads the bytes of a String argument, including a
+         local holding $& under --int-overflow=promote. */
       else if (at == TY_STRING && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
         buf_puts(b, "sp_str_to_i_promote(");
         emit_expr(c, av[0], b);

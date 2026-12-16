@@ -460,22 +460,6 @@ spinel: 1 refusal, nothing written
 == test/reject/builtin_new_refused_as_rescue_value.rb [promote] rc=1
 spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
-== test/reject/builtin_singleton_alias_call_unordered_block.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_block.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_block.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_block.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_conditional.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_conditional.rb:5: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_conditional.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_conditional.rb:5: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_proc.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_proc.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_proc.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_proc.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_same_line.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_same_line.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_call_unordered_same_line.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_call_unordered_same_line.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_chain.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_chain.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_chain.rb [promote] rc=1

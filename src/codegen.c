@@ -10705,7 +10705,22 @@ static void emit_fiber_full_bind(Compiler *c, FiberParams *f, Scope *encl, NameS
 
 static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
+  /* a generator standing for a blockless Enumerable call on an object with no each
+     (desugar_enum_no_each_call) inspects as that call */
+  const char *im = as_gen ? nt_str(c->nt, id, "ene_insp_meth") : NULL;
+  int isrc = im ? nt_ref(c->nt, id, "ene_insp_src") : -1;
+  if (isrc < 0) { emit_fiber_new_here(c, id, b, as_gen, size_node); return; }
+  int iarg = nt_ref(c->nt, id, "ene_insp_arg");
+  buf_puts(b, "sp_enum_set_insp(");
   emit_fiber_new_here(c, id, b, as_gen, size_node);
+  buf_puts(b, ", ");
+  emit_boxed(c, isrc, b);
+  buf_puts(b, ", ");
+  emit_str_literal(b, im);
+  buf_printf(b, ", %d, ", iarg >= 0 ? 1 : 0);
+  if (iarg >= 0) emit_boxed(c, iarg, b);
+  else buf_puts(b, "sp_box_nil()");
+  buf_puts(b, ")");
 }
 /* A Thread block's parameter typed from Thread.new's argument, an Integer or
    a Float (infer_block_params): the runtime hands the value over boxed, and
@@ -26335,7 +26350,7 @@ static void reject_time_parse(Compiler *c) {
    cover refuses the entry at compile time, naming it. The kernel runs
    off-GVL on the calling thread, one at a time (R6); a raise crosses as
    (class name, message) through the exported try helper (R7). */
-/* Is parameter lv held as the String's handle (one-String mode)? The
+/* Is parameter lv held as the String's handle? The
    shim converts a Ruby String into one, as the entry's C signature takes. */
 static int ext_param_is_handle(Compiler *c, LocalVar *lv) {
   return lv && (ty_is_string(lv->type)) &&

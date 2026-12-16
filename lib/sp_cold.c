@@ -1441,11 +1441,12 @@ const char *sp_file_join(const char **parts, int n) {
 }
 
 sp_StrArray *sp_file_readlines_sep(const char *path, const char *sep, sp_bool chomp);
+FILE *sp_fopen_waits(const char *path, const char *mode);   /* (below, beside File.open) */
 sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 0);   /* an assigned `$/` */
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
-  FILE *_fp = fopen(path ? path : "", "r");
+  FILE *_fp = sp_fopen_waits(path ? path : "", "r");
   /* a file that can't be opened raises, as CRuby's (Errno::ENOENT, ...) */
   if (!_fp) sp_file_raise_errno("rb_sysopen", path);
   /* getline answers each line whole, however long, as ARGF's gets reads it */
@@ -1469,7 +1470,7 @@ sp_StrArray *sp_file_readlines_chomp(const char *path) {SP_GC_ROOT_STR(path); sp
   if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 1);
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
-  FILE *_fp = fopen(path ? path : "", "r");
+  FILE *_fp = sp_fopen_waits(path ? path : "", "r");
   /* a file that can't be opened raises, as CRuby's (Errno::ENOENT, ...) */
   if (!_fp) sp_file_raise_errno("rb_sysopen", path);
   char *_buf = NULL;
@@ -1745,7 +1746,7 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
 }
 
 const char *sp_file_read(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  FILE *f = fopen(path, "r");
+  FILE *f = sp_fopen_waits(path, "r");
   if (!f) {
     int e = errno;
     if (e == EISDIR) {
@@ -2237,7 +2238,7 @@ sp_IntArray *sp_file_binread_bytes(const char *path) {SP_GC_ROOT_STR(path); sp_f
   if (sp_file_directory(path)) {
     sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
   }
-  FILE *f = fopen(path, "rb");
+  FILE *f = sp_fopen_waits(path, "rb");
   sp_IntArray *a = sp_IntArray_new();
   if (!f) {
     sp_raise_cls(errno == ENOENT ? "Errno::ENOENT" : errno == EACCES ? "Errno::EACCES" : "RuntimeError",
@@ -4235,6 +4236,11 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   if (op & LOCK_NB) {
     r = flock(fd, (int)op);
   }
+  else if (!sp_sched_other_threads_live()) {
+    /* One thread: a trap proc runs while the wait goes on, and the default
+       SIGINT / SIGTERM raises in it, as in a read or a sleep */
+    do { r = SP_SIG_TRAPWAIT(flock(fd, (int)op)); } while (r != 0 && errno == EINTR);
+  }
   else {
     sp_native_enter();
     while ((r = flock(fd, (int)op)) != 0 && errno == EINTR) {}
@@ -4366,7 +4372,7 @@ static void sp_file_read_refuse_dir(FILE *fp, const char *path) {
   sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
 }
 const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  FILE *fp = fopen(path ? path : "", "rb");
+  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
   if (!fp)
     sp_raise_cls("Errno::ENOENT",
                  sp_sprintf("No such file or directory @ rb_sysopen - %s", path ? path : ""));
@@ -4385,7 +4391,7 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
 }
 static FILE *sp_file_open_at(const char *path, sp_int off) { sp_file_path_nil(path);
   if (off < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative offset %lld given", (long long)off));
-  FILE *fp = fopen(path ? path : "", "rb");
+  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
   if (!fp) sp_file_raise_errno("rb_sysopen", path);
   if (fseeko(fp, (off_t)off, SEEK_SET) != 0) {
     fclose(fp);
@@ -4422,7 +4428,7 @@ const char *sp_file_read_o(const char *path, sp_oint n) { sp_file_path_nil(path)
 /* File.read opens the file before it converts the length, so a missing
    file is named ahead of a length of the wrong kind */
 void sp_file_read_open_check(const char *path) {SP_GC_ROOT_STR(path);
-  FILE *fp = fopen(path ? path : "", "rb");
+  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
   if (!fp) sp_file_raise_errno("rb_sysopen", path);
   fclose(fp);
 }
@@ -4459,7 +4465,7 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
   return w < 0 ? 0 : (sp_int)w;
 }
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
-  FILE *fp = fopen(path ? path : "", mode && mode[0] ? mode : "w");
+  FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");
   if (!fp)
     sp_raise_cls("Errno::ENOENT",
                  sp_sprintf("No such file or directory @ rb_sysopen - %s", path ? path : ""));
@@ -4515,12 +4521,10 @@ static int sp_fifo_opened(int fd) {
    readable (below). */
 static int sp_fifo_open_read(const char *path, int fl, int perm) {
   if (!sp_sched_other_threads_live()) {
+    /* (a trap proc runs while the open waits, and the default SIGINT /
+       SIGTERM raises in it: SP_SIG_TRAPWAIT) */
     int fd;
-    sp_native_enter();
-    while ((fd = open(path, fl, (mode_t)perm)) < 0 && errno == EINTR) {}
-    int e = errno;
-    sp_native_leave();
-    errno = e;
+    while ((fd = SP_SIG_TRAPWAIT(open(path, fl, (mode_t)perm))) < 0 && errno == EINTR) {}
     return fd;
   }
   /* (opened once and asked again on the one descriptor, as CRuby's reader
@@ -4600,9 +4604,12 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
    stat(2) does not block on a FIFO, so asking first is safe. Anything else,
    including a path that does not exist yet, opens exactly as before and pays
    one stat: no other shape inherits O_NONBLOCK's different answers. */
+void sp_sig_after_wait(void);   /* (below, beside Signal.trap) */
 int sp_open_fifo_aware(const char *path, int fl, int perm) {
   struct stat st;
-  if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode))
+  /* (a FIFO opened with File::NONBLOCK answers as open(2) does: ENXIO for
+     a writer with no reader) */
+  if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode) || (fl & O_NONBLOCK))
     return open(path, fl, (mode_t)perm);
   if ((fl & O_ACCMODE) == O_RDONLY) return sp_fifo_open_read(path, fl, perm);
   for (int spans = 0;; spans = 1) {
@@ -4626,7 +4633,21 @@ int sp_open_fifo_aware(const char *path, int fl, int perm) {
        and a collector waiting for this worker waited for good, while the
        thread that was to start the reader waited for the collection. */
     sp_sleep(0.001);
+    sp_sig_after_wait();   /* (a trap proc runs while the open waits, as CRuby's) */
   }
+}
+/* fopen(3) through sp_open_fifo_aware: a FIFO's open waits as File.open's
+   does, running a trap proc while it waits (sp_fifo_open_read) and letting
+   the other green threads run. A mode File.open does not read goes to
+   fopen as it is. */
+FILE *sp_fopen_waits(const char *path, const char *mode) {
+  int fl = sp_io_mode_open_flags(mode);
+  if (fl < 0) return fopen(path, mode);
+  int fd = sp_open_fifo_aware(path, fl, 0666);
+  if (fd < 0) return NULL;
+  FILE *fp = fdopen(fd, sp_io_fdopen_mode(fl));
+  if (!fp) { int e = errno; close(fd); errno = e; }
+  return fp;
 }
 sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   path = sp_str_keep(path);   /* (the File keeps its path: a copy of a live payload, sp_str_keep) */
@@ -5427,6 +5448,7 @@ void sp_Enumerator_scan(void *p) {
   sp_mark_rbval(e->source);
   sp_mark_string(e->meth);
   if (e->walk_buf) sp_gc_mark(e->walk_buf);
+  if (e->insp_meth) { sp_mark_rbval(e->insp_src); sp_mark_rbval(e->insp_arg); }
 }
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth) { sp_gc_wb((void*)e);
   e->source = src;
@@ -5444,6 +5466,14 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 }
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e) {
   e->gen_label = TRUE;
+  return e;
+}
+sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg) {
+  sp_gc_wb((void *)e);
+  e->insp_src = src;
+  e->insp_arg = arg;
+  e->insp_nargs = nargs;
+  e->insp_meth = meth;
   return e;
 }
 /* Recognize the annotated materialized walks in the existing return
@@ -6084,11 +6114,11 @@ const char *sp_io_copy_stream_read(sp_File *f) {SP_GC_ROOT(f);
 
 /* IO.copy_stream(src_path, dst_path): stream one file to another, byte count. */
 sp_int sp_io_copy_stream(const char *src, const char *dst) {SP_GC_ROOT_STR(src);SP_GC_ROOT_STR(dst);
-  FILE *in = fopen(src ? src : "", "rb");
+  FILE *in = sp_fopen_waits(src ? src : "", "rb");
   if (!in)
     sp_raise_cls("Errno::ENOENT",
                  sp_sprintf("No such file or directory @ rb_sysopen - %s", src ? src : ""));
-  FILE *out = fopen(dst ? dst : "", "wb");
+  FILE *out = sp_fopen_waits(dst ? dst : "", "wb");
   if (!out) { fclose(in); sp_raise_cls("Errno::ENOENT",
                  sp_sprintf("No such file or directory @ rb_sysopen - %s", dst ? dst : "")); }
   char buf[8192]; size_t got; sp_int total = 0;
@@ -6648,6 +6678,22 @@ static int sp_sig_wake[2] = { -1, -1 };
    whichever comes first runs the proc and the other finds none. */
 static volatile int sp_sig_flag_main_too;
 #endif
+/* Nonzero while the program waits in a call SP_SIG_TRAPWAIT marks: with
+   no trap thread, the handler runs the trap procs itself */
+volatile int sp_sig_trap_inline;
+void sp_sig_run_pending(void);
+static void sp_sig_trap_inline_run(void) {
+  int sv = sp_sig_trap_inline;
+  sp_sig_trap_inline = 0;   /* (a wait of the proc's own runs its procs as usual) */
+  sp_sig_run_pending();
+  sp_sig_trap_inline = sv;
+}
+/* SP_SIG_TRAPWAIT's entry: a delivery recorded before the call runs first,
+   and the handler runs the procs from here until the call returns */
+void sp_sig_trap_inline_begin(void) {
+  if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
+  sp_sig_trap_inline++;
+}
 void sp_sig_c_handler(int no) {
   if (no <= 0 || no >= SP_SIG_MAX) return;
   int e = errno;
@@ -6657,8 +6703,10 @@ void sp_sig_c_handler(int no) {
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
   if (wfd < 0 || SP_ATOMIC_LOAD(&sp_sig_flag_main_too, __ATOMIC_RELAXED))
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);   /* no thread yet: as below */
+  if (wfd < 0 && sp_sig_trap_inline > 0 && !sp_sched_other_threads_live()) sp_sig_trap_inline_run();
 #else
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
+  if (sp_sig_trap_inline > 0) sp_sig_trap_inline_run();
 #endif
   errno = e;
 }
@@ -7853,11 +7901,23 @@ int sp_argf_ensure(void) {
   if (!fn) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   sp_argf_obj.fname = sp_str_retained(fn);   /* marked with the ARGV globals */
   if (fn[0] == '-' && fn[1] == 0) { sp_argf_obj.cur = stdin; return 1; }
-  FILE *f = fopen(fn, "r");
+  FILE *f = sp_fopen_waits(fn, "r");
   if (!f) sp_file_raise_errno("rb_sysopen", fn);
   if (sp_argf_inplace) sp_argf_inplace_open(fn, f);
   sp_argf_obj.cur = f;
   return 1;
+}
+/* With nothing in stdio's buffer, ARGF waits for its file as IO#gets does
+   (sp_io_wait_fd_readable): a trap proc runs during the wait, and the
+   default SIGINT / SIGTERM raises in it. A line that comes in parts may
+   still wait once more inside getline(3). */
+static void sp_argf_wait(FILE *in) {
+  sp_File tf; memset(&tf, 0, sizeof tf); tf.fp = in;
+  if (sp_io_pending(&tf) == 0) sp_io_wait_fd_readable(fileno(in));
+}
+static int sp_argf_getc(FILE *in) {
+  sp_argf_wait(in);
+  return SP_SIG_BLOCKING(getc(in));
 }
 /* ARGF's line under another separator than "\n": a String, "" (paragraph
    mode: a run of blank lines ends a line and is skipped before the next) or
@@ -7872,20 +7932,20 @@ static const char *sp_argf_gets_sep(const char *sep) {
     FILE *in = sp_argf_obj.cur;
     int ch;
     if (para) {
-      while ((ch = SP_SIG_BLOCKING(getc(in))) == '\n') { }
+      while ((ch = sp_argf_getc(in)) == '\n') { }
       if (ch != EOF) ungetc(ch, in);
     }
     size_t cap = 256, len = 0;
     char *buf = malloc(cap);
     int ended = 0;
-    while ((ch = SP_SIG_BLOCKING(getc(in))) != EOF) {
+    while ((ch = sp_argf_getc(in)) != EOF) {
       if (len + 1 >= cap) { cap *= 2; buf = realloc(buf, cap); }
       buf[len++] = (char)ch;
       if (tl && len >= tl && (unsigned char)ch == (unsigned char)term[tl - 1] &&
           memcmp(buf + len - tl, term, tl) == 0) { ended = 1; break; }
     }
     if (para && ended) {
-      while ((ch = SP_SIG_BLOCKING(getc(in))) == '\n') { }
+      while ((ch = sp_argf_getc(in)) == '\n') { }
       if (ch != EOF) ungetc(ch, in);
     }
     if (len) {
@@ -7909,6 +7969,7 @@ const char *sp_argf_gets(void) {
   static size_t cap = 0;
   for (;;) {
     if (!sp_argf_ensure()) return NULL;
+    sp_argf_wait(sp_argf_obj.cur);
     ssize_t n = SP_SIG_BLOCKING(getline(&line, &cap, sp_argf_obj.cur));
     if (n >= 0) {
       char *r = sp_str_alloc_raw((size_t)n + 1);

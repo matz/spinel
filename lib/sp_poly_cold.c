@@ -3652,9 +3652,34 @@ sp_RbVal sp_exc_enc_char_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 4); }
 sp_RbVal sp_exc_enc_bytes_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 5); }
 sp_RbVal sp_exc_enc_readagain_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 6); }
 sp_RbVal sp_exc_enc_incomplete_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 7); }
+/* OpenStruct#respond_to?: a member's reader or writer (respond_to_missing?
+   of the ostruct library), or a method an OpenStruct answers itself, Object's
+   or Kernel's, or one of their bang forms the library defines */
+sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m) {
+  static const char *const own[] = {
+    "==", "[]", "[]=", "delete_field", "dig", "each_pair", "encode_with", "eql?", "freeze", "hash",
+    "init_with", "inspect", "marshal_dump", "table", "to_h", "to_s", "respond_to?", NULL };
+  if (!m || !*m) return 0;
+  size_t n = strlen(m);
+  size_t bn = n > 1 && m[n - 1] == '=' ? n - 1 : n;
+  if (o && o->tbl)
+    for (sp_int i = 0; i < o->tbl->len; i++) {
+      const char *k = sp_sym_to_s_frozen(o->tbl->order[i]);
+      if (k && strlen(k) == bn && !memcmp(k, m, bn)) return 1;
+    }
+  if (sp_str_in_list(m, own) || sp_str_in_list(m, sp_gen_responds_object)) return 1;
+  if (n > 1 && m[n - 1] == '!') {
+    char b[64];
+    if (n - 1 >= sizeof b) return 0;
+    memcpy(b, m, n - 1); b[n - 1] = 0;
+    return sp_str_in_list(b, own) || sp_str_in_list(b, sp_gen_responds_object);
+  }
+  return 0;
+}
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) { v = sp_arr_res(v);
   const char *cn;
   if (!m) return 0;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OPENSTRUCT) return sp_OpenStruct_responds((sp_OpenStruct *)v.v.p, m);
   if (sp_str_in_list(m, sp_gen_responds_object)) {
     /* a blank slate's object (class X < BasicObject) or bare BasicObject.new
        answers BasicObject's own names and its class's, not Object's (#12789) */
@@ -6600,17 +6625,20 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
   if ((sp_aseq_real_p(q->beg) || ((form & SP_ASEQ_RANGE) && q->beg.tag == SP_TAG_NIL)) &&
       (sp_aseq_real_p(q->end) || q->end.tag == SP_TAG_NIL) && !sp_aseq_real_p(q->step)) {
     q->direct.pull = sp_aseq_pull_bad_step;
-    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
-    SP_GC_ROOT(e);
-    e->has_src = TRUE;
-    e->source = recv;
     const char *args = SPL(""); SP_GC_ROOT_STR(args);
     sp_RbVal pos[2] = { a0, a1 };
     int npos = form & SP_ASEQ_NPOS;
     for (int i = 0; i < npos; i++)
       args = sp_sprintf("%s%s%s", args, i ? ", " : "", sp_poly_inspect(pos[i]));
-    const char *m = (form & SP_ASEQ_PCT) ? "%" : "step";
-    e->meth = npos ? sp_sprintf("%s(%s)", m, args) : m;
+    /* Finish the label before allocating its owner. Formatting can
+       collect and promote an Enumerator allocated before it. */
+    const char *m = (form & SP_ASEQ_PCT) ? SPL("%") : SPL("step");
+    if (npos) m = sp_sprintf("%s(%s)", m, args);
+    SP_GC_ROOT_STR(m);
+    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
+    e->has_src = TRUE;
+    e->source = recv;
+    e->meth = m;
     return e;
   }
   /* the walk is over numbers: the callers hand it nothing else (a number or
@@ -14916,6 +14944,12 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (!e) return SPL("nil");
   SP_GC_ROOT(e);   /* the source's inspect allocates; e->meth is read after it */
   if (e->is_aseq) return sp_aseq_inspect(e);
+  /* a generator standing for a call on an object with no each: the call (sp_enum_set_insp) */
+  if (e->insp_meth) {
+    const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);
+    if (e->insp_nargs == 1) return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, sp_poly_inspect(e->insp_arg));
+    return sp_sprintf("#<Enumerator: %s:%s>", si, e->insp_meth);
+  }
   /* a generator Enumerator whose creator recorded its receiver (a String
      Range's step with a Float stride, an endless String Range's each) prints
      that receiver */

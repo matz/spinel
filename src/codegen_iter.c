@@ -5085,9 +5085,8 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   ArmBinding binding = filter_binding(c, block, rt);
   TyKind et = binding.type[0], fsaved = binding.saved[0];
   LocalVar *flv = binding.slot[0];
-  /* (one-String mode: a String Array's element is its handle, which a
-     parameter the scope holds as the handle takes as it is, so a bang in
-     the block changes the element; the loop reads and writes the handles) */
+  /* Binding the element handle lets a mutator in the block change
+     the String in the Array. */
   int one_h = et == TY_STRING && flv && repr_of_slot(c, flv).handle &&
               !block_binds_gathered(c, block) && !(g_face_live_box && g_face_live_recv == recv);
   /* a boxed parameter that a nested block captures lives in a cell, which
@@ -8981,12 +8980,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
                  ti, tf, tu, ti, ti, tc, tf, tc, tc, ts);
       snprintf(cs, sizeof cs, "(_t%d ? sp_box_float(_t%d ? (sp_float)_t%d * _t%d + _t%d : _t%d) : _t%d)", tf, ti, ti, tu, tb, tb, tc);
     }
-    else {
-      /* a boxed limit that holds nil is no end: the walk goes on until the
-         block breaks */
-      char open[48]; snprintf(open, sizeof open, "_t%d.tag == SP_TAG_NIL", tl);
-      emit_boxed_step_head(b, tc, tl, ts, "0", open, NULL);
-    }
+    else emit_boxed_step_head(b, tc, tl, ts, "0", NULL);
     buf_puts(b, " {\n");
     if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, cs, b, indent + 1);
     { char rs_es[192]; snprintf(rs_es, sizeof rs_es, "%s", cs);

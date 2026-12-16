@@ -448,5 +448,18 @@ void sp_sig_blocking_raise(void);
 #define SP_SIG_BLOCKING(expr) \
   __extension__ ({ sp_sig_async_ok++; if (sp_sig_default_pending[0] | sp_sig_default_pending[1]) sp_sig_blocking_raise(); \
                    __typeof__(expr) _sp_sb_r = (expr); sp_sig_async_ok--; _sp_sb_r; })
+/* SP_SIG_BLOCKING for a bare system call that SA_RESTART resumes and that
+   moves no bytes (open(2) of a FIFO, flock(2)), at a site whose collectable
+   values are all rooted: in a program with no trap thread a trap proc runs
+   from the handler while the call waits, as CRuby's runs on the EINTR its
+   handler gives the call, and the call goes on after it. A delivery
+   recorded before the call runs as it begins. Not for a C library call
+   that may allocate or hold a lock around the wait (fopen, stdio reads,
+   getaddrinfo): the proc would run inside it. (lib/sp_cold.c) */
+extern volatile int sp_sig_trap_inline;
+void sp_sig_trap_inline_begin(void);
+#define SP_SIG_TRAPWAIT(expr) \
+  __extension__ ({ sp_sig_trap_inline_begin(); \
+                   __typeof__(expr) _sp_tw_r = SP_SIG_BLOCKING(expr); sp_sig_trap_inline--; _sp_tw_r; })
 
 #endif

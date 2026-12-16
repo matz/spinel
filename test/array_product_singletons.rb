@@ -35,3 +35,6 @@ p a.product { |*xs| p xs }
 p a.product { |x, y = :default| p [x, y] }
 p a.product { |first, *rest, last| p [first, rest, last] }
 p a.product { |*xs| break xs }
+p a.product { |x = 99, *rest| p [x, rest] }
+p a.product(*[]) { |*xs| p xs }
+p a.product(*operands) { |x, *rest, y| p [x, rest, y] }

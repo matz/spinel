@@ -22665,7 +22665,15 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (emit_next_leaving_body(c, id, b, indent)) return;
     if (g_ie_next_var) {
       int nvc; const int *nv = nt_call_args(nt, id, &nvc);
-      if (nvc > 0) {
+      /* A bare next answers nil, even when an ensure is replacing
+         a value already stored by a pending next. */
+      if (!nvc) {
+        const char *nil = g_ie_res_poly ? "sp_box_nil()" :
+                          g_ie_next_handle ? "NULL" :
+                          g_ie_next_ty != TY_UNKNOWN ? res_zero(c, g_ie_next_ty, g_ie_next_oint) : NULL;
+        if (nil) { emit_indent(b, indent); buf_printf(b, "%s = %s;\n", g_ie_next_var, nil); }
+      }
+      else {
         /* An empty `[]` / `{}` carries no kind of its own, and the destination
            is the block's own value slot: build the literal at THAT kind, or the
            default one lands in it as the wrong struct (#3978). A view, for

@@ -38,3 +38,15 @@ h = Hash.new do |hash, key|
   end
 end
 p h[2]
+
+h = Hash.new do |_, key|
+  begin
+    next [key]
+  ensure
+    GC.start
+    next if key == :discard
+    next :replacement if key == :replace
+  end
+end
+p h[:discard], h[:keep], h[:replace]
+p Hash.new { |_, key| begin; next 42; ensure; next; end }[:x]

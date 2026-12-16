@@ -2575,7 +2575,16 @@ static char *dn_key(const char *s, size_t n, const char *sig) {
     size_t e = i + m;
     int whole = s[i] != '_' && m != 5;   /* (a local's or self's whole word) */
     if (whole) while (e < n && dn_idch(s[e])) e++;
-    else while (e < n && isdigit((unsigned char)s[e])) e++;
+    else {
+      while (e < n && isdigit((unsigned char)s[e])) e++;
+      /* (an argument array's element, `_a<N>_<k>`: the whole renumbered, its k kept) */
+      size_t f = e;
+      if (f + 1 < n && s[f] == '_' && isdigit((unsigned char)s[f + 1])) {
+        f++;
+        while (f < n && isdigit((unsigned char)s[f])) f++;
+        if (f >= n || !dn_idch(s[f])) e = f;
+      }
+    }
     /* (a word going on past the digits is not a temporary, but `lv__y<N>_x` is) */
     if (!whole && !(m == 5 && s[i] == 'l') && e < n && dn_idch(s[e])) { buf_putn(&k, s + i, e - i); i = e; continue; }
     if (2 * (nord + 1) > mcap) {

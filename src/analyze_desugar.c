@@ -17001,7 +17001,7 @@ int ll_frame_def(const NodeTable *nt, const int *parent, int node) {
   return parent[node] >= 0 ? ll_enclosing_def(nt, parent, node, &depth, &in_params) : -1;
 }
 static int rd_params(const NodeTable *nt, int def, int *out, int cap);
-static int ll_move_defaults(NodeTable *nt, int def, const char *loc);
+static int pdl_move_defaults(NodeTable *nt, int def, const char *init_local);
 static int ll_cmp_desc(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x < y) - (x > y);
@@ -17105,7 +17105,7 @@ int desugar_lastline_frame_local(Compiler *c) {
     changed = 1;
   }
   /* A default runs at the call site, so a method whose defaults name $_
-     has them all run in it, in their order (ll_move_defaults) */
+     has them all run in it, in their order (pdl_move_defaults) */
   for (int k = 0; k < ns; k++) {
     int d = pdefs[k], dup = 0;
     for (int j = 0; j < k && !dup; j++) dup = pdefs[j] == d;
@@ -17120,7 +17120,7 @@ int desugar_lastline_frame_local(Compiler *c) {
     if (dup || !fr || nt_int(nt, d, "ll_defaults_moved", 0)) continue;
     int base = nt->count;
     char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
-    if (!ll_move_defaults(nt, d, loc)) continue;
+    if (!pdl_move_defaults(nt, d, loc)) continue;
     nt_node_set_int(nt, d, "ll_defaults_moved", 1);
     /* (the scope's record of each default follows the parameter's new one) */
     int ps[256], np = rd_params(nt, d, ps, 256);
@@ -50571,7 +50571,7 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
   return changed;
 }
 
-/* ---- a parameter default that assigns a local the body reads ----
+/* ---- parameter defaults that need the method's local bindings ----
    `def index_with(default = (no_default = true))` (activesupport's
    Enumerable#index_with) tells an omitted argument from a passed one by the
    local its default leaves behind: set when the default ran, nil otherwise.
@@ -50584,8 +50584,10 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
        no_default = nil
        p = (no_default = true) if :__sp_absent == p
        ...
-   The parameter's type widens by the symbol; a default whose locals the
-   body never reads keeps the call-site model. */
+   The parameter's type widens by the symbol. A closure in a default can
+   also share a local with the body or a sibling default. In that case the
+   method evaluates the nonliteral defaults together, in parameter order,
+   since a later default can already invoke the closure. */
 /* The marker of an omitted argument: a Symbol whose name ends in an invalid
    UTF-8 byte, which no Symbol literal spells. A non-hex character does not
    follow the \xff in the C literal, so it is not read as a longer escape. */
@@ -50643,7 +50645,7 @@ static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
 }
 /* a default whose value is a literal: no side effect, so where it runs does
    not matter, and it stays at the call site */
-static int ll_literal_default(const NodeTable *nt, int v) {
+static int pdl_literal_default(const NodeTable *nt, int v) {
   switch (nt_kind(nt, v)) {
   case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
   case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SymbolNode:
@@ -50652,11 +50654,9 @@ static int ll_literal_default(const NodeTable *nt, int v) {
     return 0;
   }
 }
-/* desugar_lastline_frame_local's form of the above for a method whose
-   defaults name $_ (now its local, loc): every optional parameter's default
-   but a literal runs in the method, in the parameters' order, so a default
-   that writes $_ keeps its place beside the others, and loc is nil once
-   before them:
+/* Defaults needing the method's own locals run in parameter order in
+   the callee. Literal defaults can stay at the call site. For $_,
+   desugar_lastline_frame_local also supplies a local to initialize:
      def m(x = ($_ = a), y = b)
        -> def m(x = :__sp_absent, y = :__sp_absent)
             loc = nil
@@ -50664,20 +50664,22 @@ static int ll_literal_default(const NodeTable *nt, int v) {
             y = b if :__sp_absent == y
    The parameters take their symbol only once the new body is built: a
    failure leaves the method as it was. */
-static int ll_move_defaults(NodeTable *nt, int def, const char *loc) {
+static int pdl_move_defaults(NodeTable *nt, int def, const char *init_local) {
   int ps[256]; int np = rd_params(nt, def, ps, 256);
   int pro[257]; int npro = 0;
   int moved[256], syms[256]; int nmoved = 0;
   BsB b = { nt, 1, def };
-  int init = bs_write(&b, loc, bs_new(&b, "NilNode"));
-  if (init < 0) return 0;
-  pro[npro++] = init;
+  if (init_local) {
+    int init = bs_write(&b, init_local, bs_new(&b, "NilNode"));
+    if (init < 0) return 0;
+    pro[npro++] = init;
+  }
   for (int i = 0; i < np; i++) {
     if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&
         nt_kind(nt, ps[i]) != NK_OptionalKeywordParameterNode) continue;
     int v = nt_ref(nt, ps[i], "value");
     const char *pname = nt_str(nt, ps[i], "name");
-    if (v < 0 || !pname || ll_literal_default(nt, v)) continue;
+    if (v < 0 || !pname || pdl_literal_default(nt, v)) continue;
     long long line = nt_int(nt, ps[i], "node_line", 0);
     int sym = bs_new(&b, "SymbolNode");
     if (sym < 0) return 0;
@@ -50693,10 +50695,29 @@ static int ll_move_defaults(NodeTable *nt, int def, const char *loc) {
   nt_node_set_ref(nt, def, "body", nbody);
   return 1;
 }
+/* A closure created by a default must capture the method's binding,
+   not a call-site temporary. Match lexical depth so block parameters
+   and locals of a nested block do not count as method locals. */
+static int pdl_captures_local(const NodeTable *nt, int node, int depth) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (depth && nt_is_lvar_kind(k) && nt_int(nt, node, "depth", 0) == depth) return 1;
+  int child, inner = depth + nt_is_block_kind(k);
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (pdl_captures_local(nt, child, inner)) return 1;
+  return 0;
+}
 int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int def = id;
   int ps[256]; int np = rd_params(nt, def, ps, 256);
+  for (int i = 0; i < np; i++) {
+    NodeKind k = nt_kind(nt, ps[i]);
+    if ((k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
+        pdl_captures_local(nt, nt_ref(nt, ps[i], "value"), 0))
+      return pdl_move_defaults(nt, def, NULL);
+  }
   int pro[64]; int npro = 0;
   for (int i = 0; i < np && npro < 60; i++) {
     if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&

@@ -8202,6 +8202,14 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
     if (cn && (is_symbol_conversion(cn))) return 1;
+    /* a String joined onto another value (`s + "="`, `s << "x"`): a name no literal spells. Two literals joined
+       (`"ki" + "nd"`) are one, which the send's literals take (desugar_dynamic_send) */
+    if (cn && (sp_streq(cn, "+") || sp_streq(cn, "<<") || sp_streq(cn, "concat"))) {
+      int r = nt_ref(nt, n, "receiver"), an = 0;
+      const int *av = nt_call_args(nt, n, &an);
+      int rs = r >= 0 && nt_kind(nt, r) == NK_StringNode, as = an == 1 && av && nt_kind(nt, av[0]) == NK_StringNode;
+      if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
+    }
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
   return 0;

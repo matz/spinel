@@ -634,7 +634,6 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_BOXED_ARRAY_OR_RANGE] = emit_op_boxed_array_count,
   [BOPE_ARRAY_COMPACT_BANG] = emit_op_array_compact_bang,
   [BOPE_ARRAY_FLATTEN] = emit_op_array_flatten,
-  [BOPE_ARRAY_PUSH] = emit_op_array_push,
   [BOPE_ARRAY_INSERT_N] = emit_op_array_insert_n,
   [BOPE_ARRAY_TRANSPOSE] = emit_op_array_transpose,
   [BOPE_ARRAY_NIL_RECV] = emit_op_array_nil_recv,

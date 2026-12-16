@@ -9965,8 +9965,7 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
      hc_push_own_stmt, not part of an expression such as `c && (a << i)`):
      like a store past the length, it grows (and so may move) its array, and
      the statement reads the headers again after it (hc_after_stmt). */
-  const BuiltinOp *op = stmt && ty_is_num_array(rt) ? cplan_builtin_op_row(c, id, rt, nm, 0, NULL) : NULL;
-  if (op && op->emit == BOPE_ARRAY_PUSH && cplan_user(c, id).via != UC_REOPEN &&
+  if (stmt && ty_is_num_array(rt) && cplan_array_push(c, id, rt) == CP_PUSH_ONE &&
       (repr_of(c, av[0]).as_ty == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[0]))) &&
       an_node_dropped(c, id) && hc_push_own_stmt(c, id)) {
     hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
@@ -24557,7 +24556,7 @@ static int push_stmt_takes_value_form(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0) return 0;
-  if (!sp_streq(nm, "<<") && !sp_streq(nm, "push") && !sp_streq(nm, "append")) return 0;
+  if (!is_push_alias(nm)) return 0;
   /* the kinds whose push the statement arm writes */
   TyKind rt = repr_of(c, recv).as_ty;
   if (rt != TY_POLY_ARRAY && !array_kind(rt)) return 0;
@@ -25527,7 +25526,8 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
     return 0;
   }
 
-  if (rt == TY_POLY_ARRAY) {
+  ArrayPushKind pushing = cplan_array_push(c, id, rt);
+  if (rt == TY_POLY_ARRAY && !pushing) {
     if (sp_streq(name, "[]=") && argc == 2) {
       /* a splatted index (`recv[*args] = v`) has runtime arity -- it selects
          between element-set and slice-splice per call. Not lowered yet; the
@@ -25571,42 +25571,6 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
       buf_puts(b, ", ");
       emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_boxed(c, argv[1], b);
       buf_puts(b, ");\n");
-      return 1;
-    }
-    if (is_push_alias(name) && argc >= 1) {
-      /* A receiver that can be nil raises, under the name as written, once
-         every argument has run: CRuby evaluates all of them before it finds
-         the receiver has no push, and a push that raises stops at the first
-         argument. Each argument is pushed in turn (a nil Array takes none)
-         and the receiver is tested after the last. A receiver that is not a
-         plain read is held in a temp rather than read twice. */
-      int nil_ok = recv_never_nil(c, recv);
-      if (!nil_ok && !recv_rereadable(c, recv)) {
-        int t = ++g_tmp;
-        emit_indent(b, indent);
-        buf_printf(b, "{ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d);\n", t);
-        for (int a = 0; a < argc; a++) {
-          emit_indent(b, indent + 1);
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", t); emit_boxed(c, argv[a], b); buf_puts(b, ");\n");
-        }
-        emit_indent(b, indent + 1);
-        nil_recv_check(name, t, b);
-        buf_puts(b, "\n");
-        emit_indent(b, indent);
-        buf_puts(b, "}\n");
-        return 1;
-      }
-      for (int a = 0; a < argc; a++) {
-        emit_indent(b, indent);
-        buf_puts(b, "sp_PolyArray_push("); emit_expr(c, recv, b); buf_puts(b, ", ");
-        emit_boxed(c, argv[a], b); buf_puts(b, ");\n");
-      }
-      if (!nil_ok) {
-        emit_indent(b, indent);
-        buf_puts(b, "if (SP_UNLIKELY(!("); emit_expr(c, recv, b);
-        buf_printf(b, "))) sp_nil_recv(\"%s\");\n", name);
-      }
       return 1;
     }
     if (sp_streq(name, "clear") && argc == 0) {
@@ -25721,7 +25685,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   }
 
   if (!ty_is_array(rt)) return 0;
-  const char *k = array_kind(rt);
+  const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
   if (!k) return 0;
 
   /* An index that is not one raises a TypeError, which the expression form
@@ -25889,11 +25853,12 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   }
   /* onto a fresh typed Array given another kind (an_push_widens_fresh): the
      value form rebuilds it as the general Array; the statement drops it */
-  if ((is_push_alias(name) || sp_streq(name, "concat")) && argc >= 1 && an_push_widens_fresh(c, id)) {
+  if (pushing == CP_PUSH_LIFT_LITERAL ||
+      ((pushing == CP_PUSH_SPECIAL || sp_streq(name, "concat")) && argc >= 1 && an_push_widens_fresh(c, id))) {
     emit_indent(b, indent); buf_puts(b, "(void)"); emit_expr_for_effect(c, id, b); buf_puts(b, ";\n");
     return 1;
   }
-  if (is_push_alias(name) && argc >= 1) {
+  if (pushing) {
     TyKind et = ty_array_elem(rt);
     /* Any splat arg (`arr.push(*other)`) spreads its array's elements at
        runtime; materialize the receiver once so the per-element loop pushes into
@@ -25905,7 +25870,8 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
        is given is new, and held by nothing until the push, so the receiver
        runs (and is rooted) first. Read beside the value, in either order,
        one of the two was unrooted while the other allocated. */
-    int hold = 0;
+    int nil_check = rt == TY_POLY_ARRAY && !recv_never_nil(c, recv);
+    int hold = nil_check && !recv_rereadable(c, recv);
     for (int a = 0; a < argc && !has_splat && !hold; a++)
       hold = typed_elem_hold_may_make(c, argv[a], rt) && operand_may_allocate(c, recv);
     int tr = -1;
@@ -25963,44 +25929,21 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         continue;
       }
       emit_indent(b, indent + (tr >= 0 ? 1 : 0));
-      const char *psfx = nil_store_sfx(c, k, argv[a]);
-      buf_printf(b, "sp_%sArray_push%s(", k, psfx[0] ? psfx : typed_elem_store_sfx(rt));
-      if (tr >= 0) buf_printf(b, "_t%d", tr); else emit_expr(c, recv, b);
-      buf_puts(b, ", ");
-      /* coerce a poly value (holds the element type at runtime) to the typed
-         array's element representation, which the element is held as
-         (emit_typed_elem_hold) */
-      Repr vt_repr = repr_of(c, argv[a]);
-      TyKind vt = vt_repr.as_ty;
-      Buf vb; memset(&vb, 0, sizeof vb);
-      int is_held = 0;
-      /* a poly-array element must be boxed; emit_boxed also fixes a yield whose
-         node type widened to poly but whose per-site value is concrete (#2454). */
-      if (et == TY_POLY) emit_boxed(c, argv[a], &vb);
-      /* an Integer or Float that can be nil is pushed with it (the _nilable
-         push takes the oint); a boxed value converts to the element */
-      else if (oint_kind(et) && *psfx) emit_elem_store_value(c, k, argv[a], &vb);
-      else if (vt_repr.kind == RK_BOXED && et == TY_STRING) { buf_puts(&vb, "sp_poly_elem_s("); emit_expr(c, argv[a], &vb); buf_puts(&vb, ")"); }
-      else if (vt_repr.kind == RK_BOXED && et == TY_INT) { buf_puts(&vb, "sp_poly_elem_i("); emit_expr(c, argv[a], &vb); buf_puts(&vb, ")"); }
-      else if (vt_repr.kind == RK_BOXED && et == TY_FLOAT) { buf_puts(&vb, "sp_poly_elem_f("); emit_expr(c, argv[a], &vb); buf_puts(&vb, ")"); }
-      /* an Array, a Hash or an object into an Integer, Float or String
-         array: refused at run time, as a boxed one is (sp_raise_typed_elem).
-         Passed raw, the pointer did not compile -- an arm of a dynamic send
-         over a typed block parameter (`two { |a, b| a.send(s, b) }` with a
-         `:push` anywhere in the program) reached here. */
-      else if ((et == TY_INT || et == TY_FLOAT || et == TY_STRING) &&
-               (ty_is_array(vt) || ty_is_obj_array(vt) || ty_is_hash(vt) || ty_is_object(vt))) {
-        buf_puts(&vb, et == TY_INT ? "sp_poly_elem_i(" : et == TY_FLOAT ? "sp_poly_elem_f(" : "sp_poly_elem_s(");
-        emit_boxed(c, argv[a], &vb); buf_puts(&vb, ")");
+      Buf rb = {0};
+      if (tr >= 0) buf_printf(&rb, "_t%d", tr); else emit_expr(c, recv, &rb);
+      emit_array_push_arg(c, b, rt, rb.p ? rb.p : "", argv[a]);
+      free(rb.p);
+      buf_puts(b, ";\n");
+    }
+    /* A nil mixed array takes no pushes. Raise under the original name
+       after the last argument, reusing a saved effectful receiver. */
+    if (nil_check) {
+      emit_indent(b, indent + (tr >= 0));
+      if (tr >= 0) { nil_recv_check(name, tr, b); buf_puts(b, "\n"); }
+      else {
+        buf_puts(b, "if (SP_UNLIKELY(!("); emit_expr(c, recv, b);
+        buf_printf(b, "))) sp_nil_recv(\"%s\");\n", name);
       }
-      /* emit_typed_elem_coerce preserves the handle when pushing a
-         String into a typed Array. */
-      else if (vt == TY_UNKNOWN) emit_unresolved_coerced(c, argv[a], et, &vb);   /* a raise token, a void call */
-      else is_held = emit_typed_elem_coerce(c, argv[a], rt, "an Array push", &vb);
-      if (is_held) buf_puts(b, vb.p ? vb.p : "");
-      else emit_typed_elem_hold(c, argv[a], rt, vb.p ? vb.p : "", b);
-      free(vb.p);
-      buf_puts(b, ");\n");
     }
     if (tr >= 0) { emit_indent(b, indent); buf_puts(b, "}\n"); }
     return 1;

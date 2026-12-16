@@ -2342,6 +2342,19 @@ void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text)
   emit_typed_elem_hold(c, -1, array_kind_ty(k), text, b);
   buf_puts(b, ")");
 }
+/* Render only the physical store. Callers supply stable operands in Ruby
+   order, including a String handle or a box for a checked store. */
+void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value) {
+  const char *k = p.array == TY_POLY_ARRAY ? "Poly" : array_kind(p.array);
+  int opt = p.input == AP_OPTIONAL ||
+            ((p.input == AP_CHECK || p.input == AP_UNRESOLVED) && ty_is_int_or_float(p.element));
+  emit_elem_entry(b, 0, p.array, k, "push", opt ? "_nilable" : "");
+  buf_printf(b, "(%s, ", recv);
+  if (p.input == AP_CHECK)
+    buf_printf(b, "sp_poly_elem_%c(%s)", p.element == TY_INT ? 'i' : p.element == TY_FLOAT ? 'f' : 'e', value);
+  else buf_puts(b, value);
+  buf_puts(b, ")");
+}
 /* The element store's suffix for rt, "" where its entries take none */
 const char *typed_elem_store_sfx(TyKind rt) {
   const char *s = typed_elem_sfx(rt);

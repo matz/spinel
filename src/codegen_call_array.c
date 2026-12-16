@@ -1251,35 +1251,6 @@ int emit_op_array_flatten(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* Array#push / #<< / #append of one value onto a poly array */
-int emit_op_array_push(Compiler *c, const BopCtx *x, Buf *b) {
-  const NodeTable *nt = c->nt;
-  const char *name = x->name;
-  int id = x->id, recv = x->recv, argc;
-  const int *argv = call_args(nt, id, &argc);
-  TyKind rt = x->rt;
-  const char *k = array_kind(rt);
-  int block = nt_ref(nt, id, "block");
-  (void)name; (void)k; (void)block; (void)argv;
-  if (rt != TY_POLY_ARRAY) return 0;
-  if (is_push_alias(name) && argc == 1) {
-    /* a receiver that can be nil raises under the name as written (push, << or
-       append), once the argument has run */
-    if (recv_never_nil(c, recv)) {
-      buf_puts(b, "sp_PolyArray_push("); emit_expr(c, recv, b);
-      buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-      return 1;
-    }
-    Buf rx = expr_buf(c, recv);
-    int t = nil_recv_open(c, recv, rx.p ? rx.p : "", "sp_PolyArray *", NULL, subtree_may_allocate(c, argv[0]), b);
-    free(rx.p);
-    buf_printf(b, "sp_PolyArray_push(_t%d, ", t); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    nil_recv_close(name, t, 0, b);
-    return 1;
-  }
-  return 0;
-}
-
 /* Array#insert(i, v...) on a poly array: the inserted values box into the
    sp_RbVal slots */
 int emit_op_array_insert_n(Compiler *c, const BopCtx *x, Buf *b) {
@@ -2235,11 +2206,50 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
   free(arms.p);
 }
 
-/* Is an operand an Array, a Hash or an object, which an Integer, Float or
-   String array's element store refuses? */
-static int container_or_object_operand(Compiler *c, int node) {
-  TyKind t = repr_as_ty(c, node);
-  return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || ty_is_object(t);
+/* A value position and a statement have different receiver lifetime
+   rules, but adapt exactly the same payload. Splat expansion is separate. */
+void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg) {
+  ArrayPushPlan p = repr_array_push(rt, repr_of(c, arg));
+  Buf v = {0};
+  switch (p.input) {
+    case AP_BOX:
+    case AP_CHECK:
+      emit_boxed(c, arg, &v);
+      break;
+    case AP_OPTIONAL:
+      emit_oint_expr(c, arg, p.element, &v);
+      break;
+    case AP_UNRESOLVED:
+      if (ty_is_int_or_float(p.element)) {
+        if (call_answers_no_value(c, arg) || call_never_returns(c, arg) ||
+            boxed_dispatch_no_value(c, nt_paren_single(c->nt, arg))) {
+          buf_puts(&v, "((void)(");
+          emit_expr_for_effect(c, arg, &v);
+          buf_printf(&v, "), %s)", oint_nil(p.element));
+        } else {
+          emit_oint_expr(c, arg, p.element, &v);
+        }
+        break;
+      }
+      if (p.element == TY_STRING) {
+        emit_unresolved_into(c, arg, repr_rendered(c, TY_STRING, 1), &v);
+        break;
+      }
+      /* fall through for any other typed array */
+    case AP_HOLD: {
+      Buf raw = {0};
+      if (p.input == AP_UNRESOLVED) emit_unresolved_coerced(c, arg, p.element, &raw);
+      else if (emit_typed_elem_coerce(c, arg, rt, "an Array push", &raw)) {
+        v = raw;
+        break;
+      }
+      emit_typed_elem_hold(c, arg, rt, raw.p ? raw.p : "", &v);
+      free(raw.p);
+      break;
+    }
+  }
+  emit_array_push_call(b, p, recv, v.p ? v.p : "");
+  free(v.p);
 }
 
 /* << and push on a poly or array receiver, a splat into an Array mutator, and their poly element stores */
@@ -2352,13 +2362,12 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
      (statement position is handled earlier by emit_array_mutate_stmt). */
   if (recv >= 0 && emit_array_splat_mutator(c, id, b)) return 1;
   if (recv >= 0 && emit_ptr_array_concat(c, id, recv, name, argv, argc, b)) return 1;
-  if (recv >= 0 && is_push_alias(name) &&
-      argc >= 1 && ty_is_array(repr_as_ty(c, recv))) {
-    Repr arr = repr_of(c, recv);
-    TyKind art = arr.as_ty;
+  TyKind art = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  ArrayPushKind push = cplan_array_push(c, id, art);
+  if (push != CP_PUSH_NONE) {
     /* A narrowed pointer array (int-array-array): push the element pointer
        (an sp_IntArray*) directly into the sp_PtrArray, no boxing. */
-    if (ty_is_ptr_array(arr.as_ty)) {
+    if (ty_is_ptr_array(art)) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_PtrArray *_t%d = ", t);
       if (push_recv_in_slot(c, recv, argc, argv, art)) { emit_expr(c, recv, b); buf_puts(b, "; "); }
@@ -2369,23 +2378,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "_t%d; })", t);
       return 1;
     }
-    /* Lift: when a typed-array literal is pushed a heterogeneous element,
-       rebuild the receiver as a PolyArray rather than emitting a type mismatch. */
-    int needs_lift = 0;
-    if (arr.elem != TY_POLY && array_kind(art)) {
-      TyKind elem_t = arr.elem;
-      NodeKind rk = nt_kind(nt, recv);
-      if (rk == NK_ArrayNode) {
-        for (int a = 0; a < argc; a++) {
-          Repr ar = repr_of(c, argv[a]);
-          TyKind at = ar.as_ty;
-          if (!ar.untyped && at != elem_t) { needs_lift = 1; break; }
-        }
-      }
-    }
-    /* ...and so is one a builtin call just built, which no variable holds
-       to widen (an_push_widens_fresh): its elements, boxed, then the push */
-    if (!needs_lift && an_push_widens_fresh(c, id)) {
+    if (push == CP_PUSH_SPECIAL && an_push_widens_fresh(c, id)) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_PolyArray *_t%d = ", t);
       emit_fresh_lift_recv(c, recv, b);
@@ -2400,7 +2393,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "_t%d; })", t);
       return 1;
     }
-    if (needs_lift) {
+    if (push == CP_PUSH_LIFT_LITERAL) {
       int en = 0;
       const int *els = nt_arr(nt, recv, "elements", &en);
       int t = ++g_tmp;
@@ -2425,7 +2418,6 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "_t%d; })", t);
       return 1;
     }
-    const char *k = (art == TY_POLY_ARRAY) ? "Poly" : array_kind(art);
     int t = ++g_tmp;
     buf_puts(b, "({ ");
     emit_ctype(c, art, b); buf_printf(b, " _t%d = ", t);
@@ -2439,51 +2431,11 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
        above follows the same rule. */
     if (push_recv_in_slot(c, recv, argc, argv, art)) { emit_expr(c, recv, b); buf_puts(b, "; "); }
     else emit_recv_rooted(c, recv, t, art, b);
-    TyKind elem = ty_array_elem(art);
+    char saved[32];
+    snprintf(saved, sizeof saved, "_t%d", t);
     for (int a = 0; a < argc; a++) {
-      const char *psfx = nil_store_sfx(c, k, argv[a]);
-      buf_printf(b, "sp_%sArray_push%s(_t%d, ", k, psfx[0] || art == TY_POLY_ARRAY ? psfx : typed_elem_store_sfx(art), t);
-      Buf vb; memset(&vb, 0, sizeof vb);
-      int is_held = 0;
-      if (art == TY_POLY_ARRAY) emit_boxed(c, argv[a], &vb);
-      /* a poly value into a String, Integer or Float array: its nil is the
-         slot's nil, and a value of another kind is refused, as the statement
-         form takes them (sp_poly_elem_*). The sp_poly_to_* conversions read
-         a nil as 0, 0.0 or "", and turned 1 into "1" and 2.5 into 2. */
-      else if (repr_of(c, argv[a]).kind == RK_BOXED && elem == TY_STRING) {
-        buf_puts(&vb, "sp_poly_elem_s("); emit_expr(c, argv[a], &vb); buf_puts(&vb, ")");
-      }
-      else if (repr_of(c, argv[a]).kind == RK_BOXED && elem == TY_INT) {
-        buf_puts(&vb, "sp_poly_elem_i("); emit_expr(c, argv[a], &vb); buf_puts(&vb, ")");
-      }
-      else if (repr_of(c, argv[a]).kind == RK_BOXED && elem == TY_FLOAT) {
-        buf_puts(&vb, "sp_poly_elem_f("); emit_expr(c, argv[a], &vb); buf_puts(&vb, ")");
-      }
-      else if (repr_of(c, argv[a]).untyped) {
-        /* the _nilable store of an unresolved value takes an oint */
-        if (oint_kind(elem)) buf_printf(&vb, "%s(", oint_of(elem));
-        emit_unresolved_coerced(c, argv[a], elem, &vb);
-        if (oint_kind(elem)) buf_puts(&vb, ")");
-      }
-      /* an Array, a Hash or an object into an Integer, Float or String
-         array is refused at run time, as the statement form refuses it
-         (the plain store here unwraps the oint the refusal never answers) */
-      else if ((elem == TY_INT || elem == TY_FLOAT || elem == TY_STRING) &&
-               container_or_object_operand(c, argv[a])) {
-        if (oint_kind(elem)) buf_printf(&vb, "%s(", oint_arg(elem));
-        buf_puts(&vb, elem == TY_INT ? "sp_poly_elem_i(" : elem == TY_FLOAT ? "sp_poly_elem_f(" : "sp_poly_elem_s(");
-        emit_boxed(c, argv[a], &vb); buf_puts(&vb, ")");
-        if (oint_kind(elem)) buf_puts(&vb, ")");
-      }
-      /* an Integer or Float value that can be nil stores with it; any other
-         value keeps the push's own coercion (and its refusal wording) */
-      else if (oint_kind(elem) && nil_store_sfx(c, k, argv[a])[0]) emit_elem_store_value(c, k, argv[a], &vb);
-      else is_held = emit_typed_elem_coerce(c, argv[a], art, "an Array push", &vb);
-      /* the value as the element is held (a String Array's handle) */
-      if (art == TY_POLY_ARRAY || psfx[0] || is_held) buf_puts(b, vb.p ? vb.p : "");
-      else emit_typed_elem_hold(c, argv[a], art, vb.p ? vb.p : "", b);
-      free(vb.p);
-      buf_puts(b, "); ");
+      emit_array_push_arg(c, b, art, saved, argv[a]);
+      buf_puts(b, "; ");
     }
     /* a nil mixed Array took none of the pushes: it raises, under the name
        as written, once every argument has run */

@@ -134,6 +134,17 @@ CLI_CASES = [
   # none of them. A feature ruby does not know gets its two warnings.
   { args: ["--disable-gems", "-e", "p defined?(Gem); p require('rubygems'); p defined?(Gem), require('rubygems')"] },
   { args: ["--disable=gems,did_you_mean", "-e", "p defined?(Gem), defined?(RbConfig)"] },
+  # a gem of RubyGems: the directories of GEM_HOME and GEM_PATH (gems has
+  # no gemspec, so ruby does not find the gem there). The newer version
+  # answers, the gem that it requires is found the same way, and the lib
+  # directories join $LOAD_PATH.
+  { args: ["-e", "p require('tablegem'), Tablegem.report, $LOAD_PATH.last(2).map { |d| d.split('/').last(2).first }"],
+    env: { "GEM_HOME" => "gems", "GEM_PATH" => nil },
+    out: /\Atrue\n\["1\.10\.0", "dep"\]\n\["tablegem-1\.10\.0", "tablegem-dep-0\.3\.1"\]\n\z/ },
+  { args: ["-e", "require 'tablegem/version'; p Tablegem::VERSION"],
+    env: { "GEM_HOME" => nil, "GEM_PATH" => "/nope:gems" }, out: /\A"1\.10\.0"\n\z/ },
+  { args: ["--disable=gems", "-e", "require 'tablegem'"], env: { "GEM_HOME" => "gems", "GEM_PATH" => nil },
+    out: /\A\z/, status: 1, stderr: /cannot load such file -- tablegem \(LoadError\)/ },
   { args: ["--disable", "all", "-e", "p defined?(Gem)"] },
   { args: ["--enable=gems", "--disable=yjit,zjit,error_highlight,syntax_suggest,rubyopt", "-e", "p defined?(Gem)"] },
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },

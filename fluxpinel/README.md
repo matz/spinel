@@ -499,12 +499,20 @@ spinel and the version of Ruby that spinel gives.
 (`-I`, then `RUBYLIB`, then the libraries of the build, or a change of
 the program), then in the packages of spinel.
 
+A name that none of them has is the file of a gem of RubyGems.
+`GEM_HOME` and `GEM_PATH` name the directories of the gems. With
+neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
+newest version that has the file, and adds its lib directory to
+`$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
+load a gem with a C extension. `--disable=gems` turns the gems off.
+
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version
 of each. The build has a copy of each at that version, and every program
 has their lib directories at the end of `$LOAD_PATH`. `require "reline"`
-works with no `RUBYLIB`, as under CRuby. Fluxpinel reads no file of a
-CRuby. Name other copies with `-I` or `RUBYLIB`, which come first.
+works with no `RUBYLIB`, as under CRuby. For these libraries Fluxpinel
+reads no file of a CRuby. Name other copies with `-I` or `RUBYLIB`, which
+come first.
 
 `--irb` runs the IRB of these libraries. An error of a session has its
 `Did you mean?` line. A host program with `KERNEL_MAIN` opens IRB with

@@ -1500,6 +1500,16 @@ static uint8_t block_tail_mutator_flags(const char *s) {
   return r ? r->flags : 0;
 }
 
+/* Is the tail `id` a write of a String to a variable (a local, an
+   instance, global or class variable, a constant), whose statement form's
+   value is the variable's handle? */
+static int block_tail_writes_string_var(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_LocalVariableWriteNode && k != NK_InstanceVariableWriteNode && k != NK_GlobalVariableWriteNode &&
+      k != NK_ClassVariableWriteNode && k != NK_ConstantWriteNode)
+    return 0;
+  return repr_as_ty(c, id) == TY_STRING;
+}
 static int block_tail_needs_value_form(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* a tail `yield`: the splice is read for the block's value, and that is
@@ -3065,6 +3075,9 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
                the loop's trailing counter decrement, an int, #9488) */
             (want_poly && (nt_kind(nt, bd3[bn3 - 1]) == NK_WhileNode ||
                            nt_kind(nt, bd3[bn3 - 1]) == NK_UntilNode)) ||
+            /* a String written to a variable, read as the String's text:
+               the statement form's value is the variable's shared handle */
+            (want_ty == TY_STRING && !want_h && block_tail_writes_string_var(c, bd3[bn3 - 1])) ||
             block_tail_needs_value_form(c, bd3[bn3 - 1]))) {
     /* A GNU statement-expression's value is its last statement only when that
        statement is an EXPRESSION; a trailing if/case/begin STATEMENT yields

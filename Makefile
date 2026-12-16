@@ -2429,6 +2429,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	else echo "infer-test: FAIL (compile method_capture_boxed_arg_hash_param)"; ok=0; fi; \
 	$(SPINEL) test/builtin_reopen_yield_tap.rb -c --no-line-map -o "$$tmp/ryt.c" >/dev/null 2>"$$tmp/ryt.err" || { echo "infer-test: FAIL (compile builtin_reopen_yield_tap)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/ryt.err" || { echo "infer-test: FAIL (a tap or then of a String, Symbol, Float or Range reopen typed its block parameter as the receiver and as the method's yield on alternate rounds: the fixpoint ran to its cap)"; ok=0; }; \
+	$(SPINEL) test/user_tap_then_literal_block.rb -c --no-line-map -o "$$tmp/utb.c" >/dev/null 2>"$$tmp/utb.err" || { echo "infer-test: FAIL (compile user_tap_then_literal_block)"; ok=0; }; \
+	! grep -q 'did not converge' "$$tmp/utb.err" || { echo "infer-test: FAIL (a user-defined tap, then or yield_self did not settle its block parameter type)"; ok=0; }; \
 	SP_FIXPOINT_LOG=1 $(SPINEL) test/infer/mutator_rebind_in_proc_converges.rb -c --no-line-map -o "$$tmp/mrr.c" >/dev/null 2>"$$tmp/mrr.err" || { echo "infer-test: FAIL (compile mutator_rebind_in_proc_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/mrr.err" || { echo "infer-test: FAIL (a String mutator's receiver snapshot inside a proc was rebound to a fresh snapshot every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/param_object_index_write_converges.rb -c --no-line-map -o "$$tmp/poi.c" >/dev/null 2>"$$tmp/poi.err" || { echo "infer-test: FAIL (compile param_object_index_write_converges)"; ok=0; }; \

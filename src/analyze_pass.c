@@ -28811,13 +28811,13 @@ static TyKind scan_block_param_type(Compiler *c, int id) {
   return TY_STRING;
 }
 
-/* Does plan p bind a String's, Symbol's, Float's or other builtin class's
-   reopening of tap, then or yield_self (`class Symbol; def then =
-   yield(5)`)? The method's yield, if any, types the block parameter;
-   typing it as the receiver as well never settled. (Object's and the
-   other roots' are cplan_root_reopen_call's.) */
-static int reopen_tap_plan(Compiler *c, int id, const CallPlan *p) {
+/* A user-defined tap, then or yield_self need not yield its receiver.
+   Leave the parameter to the method's block binding so inference settles. */
+static int user_tap_plan(Compiler *c, int id, const CallPlan *p) {
+  if (cplan_root_reopen_call(c, id, p)) return 1;
+  if (p->mi >= 0 && p->via == UC_INST && p->chain) return !c->scopes[p->mi].entry;
   if (p->mi < 0 || p->via != UC_REOPEN || cplan_root_reopen_owner(c, p)) return 0;
+  /* An IO receiver runs only a non-yielding reopen (reopen_override_block_ok). */
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && comp_ntype(c, recv) == TY_IO)
     return cplan_io_block(c, id, nt_str(c->nt, id, "name")).overrides;
@@ -28995,12 +28995,10 @@ int infer_block_params(Compiler *c) {
     if (!yields_self && !has_tramp1 && !sp_streq(cname, "instance_eval")) continue;
     mtab_push_in(c, id);   /* (the call's own trampoline question) */
     TyKind rt = infer_type(c, recv);
-    /* a program's method on a root class that the plan binds takes the
-       block: its own yield types the parameter, not the receiver */
     int ver_tap_entry = 0;
     if (yields_self) {
       const CallPlan p = cplan_user_fresh(c, id);
-      if (cplan_root_reopen_call(c, id, &p) || reopen_tap_plan(c, id, &p)) continue;
+      if (user_tap_plan(c, id, &p)) continue;
       if (p.mi >= 0 && c->scopes[p.mi].entry) ver_tap_entry = 1;
     }
     /* An untyped receiver leaves the param untyped too -- body usage is what
@@ -29309,7 +29307,7 @@ int infer_block_params(Compiler *c) {
     if ((is_then_alias(name)) && p0) {
       /* (a program's method the plan binds yields it: its yield types it) */
       const CallPlan rp = cplan_user_fresh(c, id);
-      if (cplan_root_reopen_call(c, id, &rp) || reopen_tap_plan(c, id, &rp)) continue;
+      if (user_tap_plan(c, id, &rp)) continue;
       Scope *bs = comp_scope_of(c, block);
       LocalVar *plv = scope_local(bs, p0);
       if (plv && lv_is_handle_of(c, plv, rt)) continue;

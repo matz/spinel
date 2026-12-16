@@ -22,6 +22,10 @@ end
 # probe and the final answer from the original Array across yields.
 c = [1, 2, 3, 4, 5]
 p c.bsearch { |x| c[2] = 9 if x == 2; x >= 3 }
+# The Range alternatives of the same boxed call must also return boxes.
+p c.bsearch { break }
+p c.bsearch { |x| break "early" if x < 0; x > 10 }
+p c.bsearch_index { |x| c.bsearch { |y| break :ok if y == 2; true }; x >= 2 }
 c = "done"
 p c
 d = [1, 2, 3, 4, 5]

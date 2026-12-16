@@ -16108,7 +16108,11 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      it where it is read */
   int sfo = g_face_oint_id, sfg = g_face_oint_got;
   int keep_o = (ty_is_int_or_float(nat)) && !repr_opt_producer(c, id);
-  if (keep_o) { g_face_oint_id = id; g_face_oint_got = 0; }
+  /* A break can widen the whole search to a box. The normal Range arm
+     still produces an optional number, whose kind the fold reports. */
+  int take_o = keep_o || (nat == TY_POLY && g_brk_skip_id == id &&
+                          (kind == PF_RANGE || kind == PF_FRANGE));
+  if (take_o) { g_face_oint_id = id; g_face_oint_got = 0; }
   /* ...and an owner's search that answers its oint whatever the slot (a
      String's byteindex, sp_str_byteindex): asked with the call read as the
      owner's answer, over the receiver read as the owner, the form says so
@@ -16137,7 +16141,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   /* the typed emitter worked on the bytes of a String box, which the
      write-back below hands to the box's handle: the receiver's reads are
      no copy */
-  TyKind got_o = keep_o ? (TyKind)g_face_oint_got : TY_UNKNOWN;
+  TyKind got_o = take_o ? (TyKind)g_face_oint_got : TY_UNKNOWN;
   if (!got_o && arm_o) got_o = nat;
   g_face_oint_id = sfo; g_face_oint_got = sfg;
   /* the raise token below is no oint, whatever the emitter noted on its way

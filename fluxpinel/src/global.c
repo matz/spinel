@@ -597,7 +597,7 @@ static sp_RbVal fx_popen_close(sp_RbVal io) {
   SP_GC_ROOT_RBVAL(io);
   sp_RbVal pid = fx_popen_pid(io);
   sp_File *f = (sp_File *)io.v.p;
-  if (!sp_File_closed_p(f)) sp_File_close(f);
+  if (!sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
   if (pid.tag == SP_TAG_INT) {
     sp_PolyPolyHash_delete((sp_PolyPolyHash *)L.popens.v.p, io);
     FX_UNLOCKED(sp_process_waitpid(pid.v.i));
@@ -1021,7 +1021,7 @@ static int fx_argf_ensure(void) {
 /* The current file is done: closed unless it is $stdin, and ARGF moves on. */
 static void fx_argf_next(void) {
   sp_File *f = (sp_File *)fx_argf.file.v.p;
-  if (fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) sp_File_close(f);
+  if (fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
   fx_argf.file = sp_box_nil();
 }
 

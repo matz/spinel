@@ -12757,6 +12757,13 @@ int sp_bsearch_answer(sp_RbVal r, int *smaller, int *sat) {
     if (r.v.f == 0.0) return 1;
     *smaller = r.v.f < 0.0;
   }
+  /* A Complex is numeric. Its comparison with zero can answer nil. */
+  else if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_COMPLEX) {
+    sp_oint cmp = sp_poly_complex_cmp(r, sp_box_int(0));
+    if (cmp.nil) sp_raise_cls("ArgumentError", SPL("comparison of Complex with 0 failed"));
+    if (cmp.v == 0) return 1;
+    *smaller = cmp.v < 0;
+  }
   /* a Bignum or a Rational is a number as an Integer is */
   else if (r.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(r)) {
     if (sp_poly_zero_p(r)) return 1;

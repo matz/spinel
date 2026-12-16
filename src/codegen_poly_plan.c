@@ -4801,7 +4801,26 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     if (dop == DN_REPLACE && argc == 1 && splat_a < 0 && ret == TY_POLY) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_REPLACE, -1, TY_UNKNOWN, PC_SAME);
       Buf rb9; memset(&rb9, 0, sizeof rb9);
-      { char tn9[32]; snprintf(tn9, sizeof tn9, "_t%d", atmp[0]);
+      /* (a keyword hash, `h.replace(b: 12)`, has no temp of its own: the Hash built again from the temps its
+         values were evaluated into) */
+      if (kw->kwh >= 0 && kw->kwtmp && (argv[0] == kw->kwh || atmp[0] <= 0)) {
+        int kwm = g_n_argov;
+        for (int e = 0; e < kw->kwn; e++) {
+          int v = nt_ref(nt, kw->kwels[e], "value");
+          if (v >= 0) view_bind_temp(v, kw->kwtmp[e]);
+        }
+        /* (its statements stay in the arm, where the temps are: not hoisted ahead of the dispatch) */
+        Buf pre9; memset(&pre9, 0, sizeof pre9);
+        Buf val9; memset(&val9, 0, sizeof val9);
+        Buf *sv_pre9 = g_pre;
+        g_pre = &pre9;
+        emit_boxed(c, kw->kwh, &val9);
+        g_pre = sv_pre9;
+        buf_printf(&rb9, "({ %s %s; })", pre9.p ? pre9.p : "", val9.p ? val9.p : "sp_box_nil()");
+        free(pre9.p); free(val9.p);
+        view_unbind(kwm);
+      }
+      else { char tn9[32]; snprintf(tn9, sizeof tn9, "_t%d", atmp[0]);
         if (atmp_ty[0] == TY_POLY) buf_puts(&rb9, tn9);
         else emit_poly_temp_boxed(c, T, 0, tn9, &rb9); }
       buf_printf(b, " _t%d = sp_poly_replace_any(_t%d, %s); break;",

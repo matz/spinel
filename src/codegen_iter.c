@@ -3309,10 +3309,12 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     int bn2 = 0; const int *bd2 = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn2) : NULL;
     int tail_ret = bn2 > 0 &&
                    nt_kind(nt, bd2[bn2 - 1]) == NK_ReturnNode;
+    /* (a `break` leaves the call the yield is in, as a return leaves the method) */
+    int tail_brk = bn2 > 0 && nt_kind(nt, bd2[bn2 - 1]) == NK_BreakNode;
     /* (not after a `next` carrier: the splice already ends in it, the value
        of the block's `next`s, and a filler after it answered the slot's nil
        for `{ next v if c; raise "x" }` where `next v` was taken) */
-    if (!nx_carried && (tail_ret || stmts_diverge(c, bbody))) {
+    if (!nx_carried && (tail_ret || tail_brk || stmts_diverge(c, bbody))) {
       /* The filler is read as the value of the statement expression, so the
          type it has to have is the CONSUMER's -- want_ty -- not the type of
          the value the unreachable return carries. Taking the return's own put

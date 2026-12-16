@@ -39,8 +39,8 @@ include common.mk
 PRISM_VERSION ?= 1.9.0
 ifneq ($(wildcard vendor/prism/include/prism.h),)
   PRISM_DIR ?= vendor/prism
-else
-  PRISM_DIR ?= $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
+else ifeq ($(origin PRISM_DIR),undefined)
+  PRISM_DIR := $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
 endif
 
 PRISM_INC    = $(PRISM_DIR)/include

@@ -79,7 +79,9 @@ SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(PLATFORM_FLAGS)
 # x87 unit rounds every intermediate at 80 bits otherwise (3.7.round(1) came
 # out 3.8). Tests that assume a 64-bit Integer are filtered by the width
 # (see TESTS in the Makefile).
-SPINEL_INT_BITS ?= $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__SIZEOF_POINTER__/{print $$3*8}')
+ifeq ($(origin SPINEL_INT_BITS),undefined)
+  SPINEL_INT_BITS := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__SIZEOF_POINTER__/{print $$3*8}')
+endif
 ifeq ($(SPINEL_INT_BITS),32)
   SEC_FLAGS += -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
   ifneq (,$(shell echo | $(CC) -dM -E - 2>/dev/null | grep __i386__))

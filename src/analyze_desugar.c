@@ -53472,7 +53472,7 @@ int desugar_builtin_class_eval(Compiler *c) {
       any |= nb[i] != bb[i];
       if (nb[i] != bb[i] && bb[i] < n0) gone[bb[i]] = 1;
     }
-    if (any) { nt_node_set_arr(nt, stmts, "body", nb, bn); changed = 1; }
+    if (any) { nt_node_set_arr(nt, stmts, "body", nb, bn); changed = 1; bb = nt_arr(nt, stmts, "body", &bn); }
     free(nb);
     /* ...and one that stands as a value, or inside a method or a block, takes the reopening to the program's start and
        is the Symbol of its last def, as the call's value is (`x = String.class_eval do def hi = 1 end`) */

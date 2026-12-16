@@ -13205,8 +13205,17 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
   for (int id = 0; id < n0; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     const char *v = NULL;
+    char joined[128];
     if (ty_k == NK_SymbolNode) v = nt_str(nt, id, "value");
     else if (ty_k == NK_StringNode) v = nt_str(nt, id, "content");
+    /* two literals joined (`"ki" + "nd"`), which subtree_builds_name does not count as computed */
+    else if (ty_k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "+")) {
+      int r = nt_ref(nt, id, "receiver"), an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      const char *a = r >= 0 && nt_kind(nt, r) == NK_StringNode ? nt_str(nt, r, "content") : NULL;
+      const char *b = an == 1 && av && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (a && b && strlen(a) + strlen(b) < sizeof joined) { snprintf(joined, sizeof joined, "%s%s", a, b); v = joined; }
+    }
     if (!v || !*v || !dsend_method_name_shaped(v)) continue;
     int skip = is_send_family(v);  /* avoid send-of-send recursion */
     /* the name of a `x.method(:sym)` wrapper, which the Method's own

@@ -16873,80 +16873,8 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
    it there) and its unboxed projection fills the sp_int slot (a concrete-typed
    parameter reads that -- a pointer for a heap value, the int otherwise). The
    proc publishes its result through _sp_proc_poly_ret. #2691 */
-/* ---- Signal (#2735-#2738, #2749, #2750) --------------------------------
-   The name<->number table mirrors CRuby's Signal.list (canonical name first
-   where numbers alias, so signame answers CHLD/ABRT). Trap state lives in
-   per-signal slots; a proc handler installs a real C handler that invokes the
-   stored proc with the signal number. The EXIT pseudo-signal (0) registers an
-   atexit dispatcher so the handler runs on normal termination too. */
-/* Marker-framed names: they land in sp_StrIntHash keys (Signal.list) and
-   boxed-string slots (Signal.signame, the trap return), whose runtimes read
-   the [-1] marker byte -- a bare literal is an out-of-bounds read. */
-#define SP_SIGN(n) (&("\xff" n)[1])
-static const struct { const char *name; int no; } sp_sig_table[] = {
-  {SP_SIGN("EXIT"), 0}, {SP_SIGN("HUP"), SIGHUP}, {SP_SIGN("INT"), SIGINT}, {SP_SIGN("QUIT"), SIGQUIT},
-  {SP_SIGN("ILL"), SIGILL}, {SP_SIGN("TRAP"), SIGTRAP}, {SP_SIGN("ABRT"), SIGABRT}, {SP_SIGN("IOT"), SIGABRT},
-#ifdef SIGEMT
-  {SP_SIGN("EMT"), SIGEMT},
-#endif
-  {SP_SIGN("BUS"), SIGBUS}, {SP_SIGN("FPE"), SIGFPE}, {SP_SIGN("KILL"), SIGKILL}, {SP_SIGN("USR1"), SIGUSR1},
-  {SP_SIGN("SEGV"), SIGSEGV}, {SP_SIGN("USR2"), SIGUSR2}, {SP_SIGN("PIPE"), SIGPIPE}, {SP_SIGN("ALRM"), SIGALRM},
-  {SP_SIGN("TERM"), SIGTERM}, {SP_SIGN("CHLD"), SIGCHLD}, {SP_SIGN("CLD"), SIGCHLD}, {SP_SIGN("CONT"), SIGCONT},
-  {SP_SIGN("STOP"), SIGSTOP}, {SP_SIGN("TSTP"), SIGTSTP}, {SP_SIGN("TTIN"), SIGTTIN}, {SP_SIGN("TTOU"), SIGTTOU},
-  {SP_SIGN("URG"), SIGURG}, {SP_SIGN("XCPU"), SIGXCPU}, {SP_SIGN("XFSZ"), SIGXFSZ}, {SP_SIGN("VTALRM"), SIGVTALRM},
-  {SP_SIGN("PROF"), SIGPROF}, {SP_SIGN("WINCH"), SIGWINCH}, {SP_SIGN("IO"), SIGIO}, {SP_SIGN("SYS"), SIGSYS},
-#ifdef SIGPWR
-  {SP_SIGN("PWR"), SIGPWR},
-#endif
-#ifdef SIGSTKFLT
-  {SP_SIGN("STKFLT"), SIGSTKFLT},
-#endif
-#ifdef SIGPOLL
-  {SP_SIGN("POLL"), SIGPOLL},
-#endif
-#ifdef SIGINFO
-  {SP_SIGN("INFO"), SIGINFO},   /* BSD and macOS: the status request of the terminal (Ctrl-T) */
-#endif
-  {NULL, 0}
-};
-static sp_StrIntHash *sp_signal_list(void) {
-  sp_StrIntHash *h = sp_StrIntHash_new();
-  SP_GC_ROOT(h);
-  for (int i = 0; sp_sig_table[i].name; i++)
-    sp_StrIntHash_set(h, sp_sig_table[i].name, (sp_int)sp_sig_table[i].no);
-  return h;
-}
-#ifdef SPINEL_EXT_HOST
-const char *sp_signal_signame(sp_int no);
-#else
-const char *sp_signal_signame(sp_int no) {
-  for (int i = 0; sp_sig_table[i].name; i++)
-    if (sp_sig_table[i].no == (int)no) return sp_sig_table[i].name;
-  return NULL;   /* nil for an unknown number, as in CRuby 3.4+ */
-}
-#endif
-/* Resolve a signal designator (String/Symbol name with optional SIG prefix,
-   or Integer) to its number; CRuby's errors for the invalid forms. */
-#ifdef SPINEL_EXT_HOST
-SP_COLD int sp_signal_resolve(sp_RbVal sig);
-#else
-SP_COLD int sp_signal_resolve(sp_RbVal sig) {
-  const char *nm = NULL;
-  if (sp_rbval_is_string(sig)) nm = sp_rbval_string_bytes(sig);
-  else if (sig.tag == SP_TAG_SYM) nm = sp_sym_to_s((sp_sym)sig.v.i);
-  else if (sig.tag == SP_TAG_INT) {
-    if (sp_signal_signame(sig.v.i)) return (int)sig.v.i;
-    sp_raise_cls("ArgumentError",
-                 sp_sprintf("invalid signal number (%lld)", (long long)sig.v.i));
-  }
-  if (!nm)
-    sp_raise_cls("ArgumentError", "bad signal type");
-  if (strncmp(nm, "SIG", 3) == 0) nm += 3;
-  for (int i = 0; sp_sig_table[i].name; i++)
-    if (strcmp(sp_sig_table[i].name, nm) == 0) return sp_sig_table[i].no;
-  sp_raise_cls("ArgumentError", sp_sprintf("unsupported signal 'SIG%s'", nm));
-}
-#endif
+/* ---- Signal (#2735-#2738, #2749, #2750) ---- */
+sp_StrIntHash *sp_signal_list(void);
 void sp_sig_c_handler(int no);
 /* a delivered trap waits for one of these (lib/sp_cold.c): the compiler's safe
    points poll the flag in a program that traps */

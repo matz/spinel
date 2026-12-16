@@ -842,13 +842,12 @@ static char *fx_load_path_find(const char *name) {
 }
 
 /* The version at the end of the name of a gem directory
-   ("terminal-table-4.0.0", "ffi-1.17.0-x86_64-linux"): what follows the
-   last "-" before a digit. */
+   ("terminal-table-4.0.0", "ffi-1.17.0-arm64-darwin-23"): what follows
+   the first "-" before a digit. A platform after it can have a number. */
 static const char *fx_gem_version(const char *base) {
-  const char *v = "";
   for (const char *p = base; *p; p++)
-    if (*p == '-' && p[1] >= '0' && p[1] <= '9') v = p + 1;
-  return v;
+    if (*p == '-' && p[1] >= '0' && p[1] <= '9') return p + 1;
+  return "";
 }
 
 /* Compares the versions of two gem directories by their numbers. A part

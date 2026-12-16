@@ -722,6 +722,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_stored_define_singleton_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_stored_define_singleton_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_stored_private_def_beside_an_attr_each.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_stored_proc_redefines_it.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_stored_proc_redefines_it.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

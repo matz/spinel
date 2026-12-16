@@ -177,6 +177,9 @@ void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int 
    one of the versions' cells, or what the class answers with none of them,
    written to b. 0, writing nothing, for a call the plan does not answer so. */
 int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv, Buf *b);
+/* Emit the live version tests before the caller's final operand, whose
+   value is tail. Return how many parentheses to close after that operand. */
+int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b);
 /* The answer version cells cs give (cplan_presence_cells), the else arm's
    with none live, as one parenthesized C expression to b: 0, writing
    nothing, where a cell is no Integer slot the test can read; b NULL: only
@@ -544,9 +547,9 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
    (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at
    the root, "" for a superclass the rows cannot read (codegen_call_class.c) */
 const char *refl_builtin_root(Compiler *c, int ci);
-int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call_refl.c */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
-                                Buf *defs);   /* codegen_call.c */
+                                Buf *defs);   /* codegen_call_refl.c */
 int builtin_comparable_owns(const char *cls, const char *m);
 int builtin_comparable_arity(const char *m);
 int builtin_numeric_owns(const char *cls, const char *m);

@@ -1627,10 +1627,15 @@ literal is one object per content, as under frozen string literals; one
 made afresh is a new one; `-s` answers the literal of its content), a
 Symbol, an Integer in the fixnum range, a flonum, nil, true and false.
 
-**`/i` folds one codepoint to one.** Case-insensitive matching uses Unicode
-simple case folding, so `/ä/i` matches "Ä" and `/k/i` matches "K" (U+212A).
-A source whose fold is several codepoints has no single counterpart to fold
-to and is matched literally: `"ß" =~ /ss/i` is `nil` where CRuby answers `0`.
+**`/i` folds several codepoints only in a literal run.** Case-insensitive
+matching uses Unicode case folding, so `/ä/i` matches "Ä", `/k/i` matches "K"
+(U+212A), and a character whose full folding spells several (`ß` to "ss",
+`ﬁ` to "fi") matches them both ways within the characters a pattern spells
+out in a row, as in CRuby: `"ß" =~ /ss/i` and `"SS" =~ /ß/i` are `0`. Inside
+a character class the folding is one codepoint to one, so `"ss" =~ /[ß]/i` is
+`nil` where CRuby answers `0`, and so are a repeat Onigmo spells out as a
+string (`"sßs" =~ /ß{2}/i`) and a folding that ends partway into the next
+character's (`"Sﬆ" =~ /ẞt/i`), both of which CRuby matches.
 Building the regexp engine with `-DRE_NO_UNICODE_CASE` or
 `-DRE_NO_UNICODE_CTYPE` (`make RE_CASE_FLAGS=-DRE_NO_UNICODE_CASE`) is mruby's
 `MRB_USE_ASCII_CTYPE` build: it leaves the case tables and the type table out

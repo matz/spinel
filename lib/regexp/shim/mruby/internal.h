@@ -131,6 +131,12 @@ uint32_t mrb_uni_case_fold(uint32_t cp);
    of them, and answer how many were written. */
 int mrb_uni_case_unfold(uint32_t cp, uint32_t *out, int max);
 
+/* The full foldings that spell several characters (U+00DF to "ss"), one per
+   index: the source into *src and the folding into buf (at least
+   MRB_UNI_CASE_MAX_BYTES), answering the byte count, 0 for an index that
+   holds none, and -1 past the last index. */
+mrb_int mrb_uni_case_fold_multi(size_t i, uint32_t *src, char *buf);
+
 /* The same two directions over a span rather than one codepoint, reporting
    what they find by calling add() with each span of it: fold_range the folds
    of the sources in [lo, hi], unfold_range the sources of the folds in

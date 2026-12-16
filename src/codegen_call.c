@@ -18570,7 +18570,6 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
          way. */
       int want_int = -1, want_arr = -1;
       if (sp_streq(an2, "rotate")) want_int = 0;
-      else if (sp_streq(an2, "fill") && ac2 >= 2) want_int = 1;
       else if (sp_streq(an2, "product")) want_arr = 0;
       const char *badcls = NULL;
       int check = want_int >= 0 ? want_int : want_arr;

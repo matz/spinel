@@ -1227,6 +1227,12 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        guard an argument's kind (an index, a count, slice!'s Range) */
     {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
+      /* A fill that cannot store its value in the receiver's slots
+         widens the result. Locals widen at the write site. */
+      if (op && sp_streq(name, "fill") && !fill_value_fits(c, id, rt)) {
+        *out = TY_POLY_ARRAY;
+        return 1;
+      }
       if (op && (*out = an_bop_result(c, op, rt, id, argc, argv)) != TY_UNKNOWN) return 1;
     }
     /* + - & | with an operand that is no Array and converts to none (a
@@ -1429,15 +1435,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
       { *out = rt; return 1; }
     }
-    if (is_array_push_family(name) ||
-        /* a fill value (or block value) the element type cannot hold makes
-           the result a poly array (see below) */
-        (sp_streq(name, "fill") && ((!fill_block(c, id) && argc >= 1 && argc <= 3) ||
-                                    (fill_block(c, id) && argc <= 2)) &&
-         fill_value_fits(c, id, rt))) { *out = rt; return 1; }
-    if (sp_streq(name, "fill") && ((!fill_block(c, id) && argc >= 1 && argc <= 3) ||
-                                   (fill_block(c, id) && argc <= 2)))
-      { *out = TY_POLY_ARRAY; return 1; }   /* the incompatible-value fill fell through above */
+    if (is_array_push_family(name)) { *out = rt; return 1; }
     /* blockless: an Enumerator over the tuples, as CRuby answers. A poly-array
        receiver keeps the materialized Array -- chains reached through a
        container read it directly (#3614). */

@@ -2570,6 +2570,15 @@ static char *dn_key(const char *s, size_t n, const char *sig) {
   size_t *mp = NULL, mcap = 0, nord = 0;
   for (size_t i = 0; i < n;) {
     if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) { while (i < n && s[i] != '\n') i++; continue; }
+    /* (a string or character literal as it is: a temp-shaped word in one is text, not a temp) */
+    if (s[i] == '"' || s[i] == '\'') {
+      size_t e = i + 1;
+      while (e < n && s[e] != s[i]) e += s[e] == '\\' ? 2 : 1;
+      if (e < n) e++;
+      if (e > n) e = n;
+      buf_putn(&k, s + i, e - i); i = e;
+      continue;
+    }
     size_t m = !i || !dn_idch(s[i - 1]) ? dn_temp_prefix(s, i, n) : 0;
     if (!m) { buf_putn(&k, s + i, 1); i++; continue; }
     size_t e = i + m;

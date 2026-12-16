@@ -3,7 +3,7 @@
 # runs it; a call passing a block keeps its own.
 class Headers
   def initialize(h = {}) = @h = h
-  def size = @h.size
+  def size = Integer === @h ? @h : @h.size   # (not Integer#size: the word size)
 end
 
 class Plain

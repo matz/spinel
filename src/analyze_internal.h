@@ -94,7 +94,7 @@ int scope_is_detached(const Scope *s);
 int lr_mixin_body_site(const NodeTable *nt, int node, int frame);
 int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts);
 int lr_hook_has_super(const NodeTable *nt, int hb);
-/* The definite-assignment walk (analyze.c), shared with the nil facts
+/* The definite-assignment walk (analyze_unset.c), shared with the nil facts
    (analyze_nil.c): the program's parent map, whether a read of local `nm`
    can run before any write of it (caching the parent map, statement
    positions, per-list memo and per-read answers across unchanged trees),

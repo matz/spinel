@@ -9964,6 +9964,7 @@ static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);
+int sp_poly_rev_beginless(sp_RbVal *v);
 /* What a boxed receiver's element-by-element walk reads (the spliced poly
    each loop, sp_poly_enum_proc): a generator or endless Enumerator as a
    walker that runs its source one item ahead of the walk, so a block that

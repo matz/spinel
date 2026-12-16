@@ -15918,6 +15918,24 @@ sp_RbVal sp_poly_shift(sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_nil();
 }
 
+/* A boxed beginless Integer Range's reverse_each counts down from its end
+   with no begin to stop at, as CRuby's does: *v becomes the Range from that
+   end down 2**62 steps, which the walk reads member by member, and the
+   answer is 1. A beginless one of a Float end cannot be iterated from nil;
+   anything else answers 0 and is left as it is. */
+int sp_poly_rev_beginless(sp_RbVal *v) {
+  sp_RbVal r = sp_arr_res(*v);
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_RANGE || !r.v.p) return 0;
+  sp_Range g = *(sp_Range *)r.v.p;
+  if (!g.nobeg || g.noend || sp_range_step(g) <= 0) return 0;
+  if (g.fe) sp_range_nil_begin_raise();
+  sp_int hi = g.last - (g.excl ? 1 : 0);
+  sp_int span = (sp_int)1 << 62;
+  sp_int lo = hi < INT64_MIN + (span - 1) ? INT64_MIN : hi - (span - 1);
+  *v = sp_box_range(sp_range_new(lo, hi, 0));
+  return 1;
+}
+
 sp_RbVal sp_poly_iter_subject(sp_RbVal v) {
   v = sp_poly_io_as_lines(v);
   /* a Range of objects walks its members by succ, and a Range of Times has none */

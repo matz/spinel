@@ -7523,7 +7523,16 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_indent(b, indent); buf_puts(b, "else {\n");
       free(pb.p);
     }
-    emit_indent(b, indent); buf_printf(b, "%s(_t%d, \"%s\");\n", chk, ta, wn);
+    /* (a beginless Integer Range's reverse_each counts down from its end until the block breaks: it walks as the
+       Range from that end down to the least Integer the walk can count, which is not made into an array) */
+    int trev = 0;
+    if (is_rev) {
+      trev = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "int _t%d = sp_poly_rev_beginless(&_t%d);\n", trev, ta);
+      emit_indent(b, indent); buf_printf(b, "if (!_t%d) ", trev);
+    }
+    else emit_indent(b, indent);
+    buf_printf(b, "%s(_t%d, \"%s\");\n", chk, ta, wn);
     /* `each { |x| }` over an Enumerator yielding several values in a step
        binds x the first of them; the builtins/ walks (`each { |x| yield x }`)
        hand the step on whole */
@@ -7555,7 +7564,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        read of its own. */
     emit_indent(b, indent);
     if (is_rev)
-      buf_printf(b, "_t%d = sp_poly_iter_subject(sp_poly_enum_chk(_t%d, \"%s\"));\n", ta, ta, wn);
+      buf_printf(b, "if (!_t%d) _t%d = sp_poly_iter_subject(sp_poly_enum_chk(_t%d, \"%s\"));\n", trev, ta, ta, wn);
     else
       buf_printf(b, "_t%d = sp_poly_iter_walk(_t%d);\n", ta, ta);
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
@@ -8655,6 +8664,35 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent);
       buf_puts(b, "sp_raise_cls(\"TypeError\", \"can't iterate from Float\");\n");
       return 1;
+    }
+    /* reverse_each { |x| } on a Range only the run time holds: count down from its end, to its begin where it has
+       one (a beginless one has no array to make, and a `break` in the block is what ends it, as in CRuby) */
+    if (op == ITER_OP_REVERSE_EACH && p0 && !block_param_name(c, block, 1) && rr.kind != RK_BOXED && body >= 0) {
+      int bn = 0; nt_arr(nt, body, "body", &bn);
+      Scope *bsc = comp_scope_of(c, block);
+      LocalVar *lv = bsc ? scope_local(bsc, p0_orig) : NULL;
+      if (bn >= 1) {
+        int tr = ++g_tmp, ti = ++g_tmp;
+        Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
+        emit_indent(b, indent);
+        buf_printf(b, "sp_Range _t%d = %s;\n", tr, rb.p ? rb.p : "");
+        free(rb.p);
+        emit_indent(b, indent);
+        buf_printf(b, "if (_t%d.noend || (_t%d.nobeg && _t%d.fe)) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n",
+                   tr, tr, tr);
+        emit_indent(b, indent);
+        buf_printf(b, "for (sp_int _t%d = _t%d.fe ? (sp_int)floor(_t%d.fend) - ((_t%d.excl && floor(_t%d.fend) == _t%d.fend) ? 1 : 0) "
+                      ": _t%d.last - (_t%d.excl ? 1 : 0); _t%d.nobeg || _t%d >= _t%d.first; _t%d--) {\n",
+                   ti, tr, tr, tr, tr, tr, tr, tr, tr, ti, tr, ti);
+        emit_indent(b, indent + 1);
+        if (lv && lv->type == TY_POLY) buf_printf(b, "lv_%s = sp_box_int(_t%d);\n", p0, ti);
+        else buf_printf(b, "lv_%s = _t%d;\n", p0, ti);
+        CgLoopState sv_loop = cg_loop_enter();
+        emit_iter_step_lead(c, body, bn, b, indent + 1);
+        cg_loop_leave(sv_loop);
+        emit_indent(b, indent); buf_puts(b, "}\n");
+        return 1;
+      }
     }
     int ta = ++g_tmp, tr = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);

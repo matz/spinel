@@ -14066,8 +14066,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     free(amiss.p);
     /* the names the run-time method table holds rows for (dt_names): this
        routed send's candidates */
-    for (int k = 0; narm > 0 && !sock_name && k < nuse; k++)
-      if (!anh_has(&c->dt_names, use[k])) anh_add(&c->dt_names, sp_xstrdup(use[k]));
+    for (int k = 0; narm > 0 && !sock_name && k < nuse; k++) {
+      int ni = anh_find(&c->dt_names, use[k]);
+      if (ni < 0) {
+        anh_add(&c->dt_names, sp_xstrdup(use[k]));
+        ni = c->dt_names.n - 1;
+        c->dt_name_sites = sp_xrealloc(c->dt_name_sites, (size_t)c->dt_names.n * sizeof *c->dt_name_sites);
+        c->dt_name_sites[ni] = 0;
+      }
+      c->dt_name_sites[ni]++;
+    }
     /* a receiver that runs code (a call, a conditional, a
        sequence) is evaluated once into a local the arms read, as `x = recv;
        x.send(name)` has it: every arm then sees a variable's read, and the

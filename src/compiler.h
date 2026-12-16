@@ -1635,6 +1635,9 @@ typedef struct {
      each key its own copy. The run-time method table (codegen_dsend.c)
      holds rows for these names only. */
   ANameHash dt_names;
+  /* how many of those sends may take each name (by its dt_names index): the
+     cases their switches would hold */
+  int *dt_name_sites;
   /* the top-level scope of each file root (nt_root), by graph id: 0 for the
      entry (analyze_program.c) */
   int *file_scope;

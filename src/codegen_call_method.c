@@ -719,7 +719,7 @@ static void node_source_pos(const NodeTable *nt, int dn, const char **file, int 
    before. An accessor's wrapper (bam_accessor) stands at the attr_* call
    its bind site meets (bam_src), a Struct member's or an alias's of a
    module's accessor at none. A boxed receiver's wrapper (bam_poly_wrapper)
-   answers by its receiver's class at run time, which its readers emit. */
+   stamps the position of its target at capture (emit_capture_source). */
 static int method_source_pos(Compiler *c, int mi, const char **file, int *line) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1, known = 1;
@@ -743,6 +743,66 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
 static void emit_source_path_literal(Buf *b, const char *file) {
   emit_str_literal_n(b, file, strlen(file), 1);
 }
+/* A forwarding wrapper's source is the definition selected when it
+   captures the receiver. Keep the two fields together under the same
+   version test as the other Method metadata. */
+typedef struct { int site, recv; const char *sym; } CaptureSource;
+
+static void arm_source_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
+  CaptureSource *src = ud;
+  const char *file = NULL;
+  int line = 0;
+  if (a->kind == CP_CARM_READER || a->kind == CP_CARM_WRITER) {
+    CplanAccessor acc;
+    cplan_accessor_met(c, src->site, a->cls, src->sym, &acc);
+    if (acc.pos == 1) node_source_pos(c->nt, acc.node, &file, &line);
+  }
+  else if (mi >= 0 && !bam_poly_wrapper(c, mi) && method_source_pos(c, mi, &file, &line) <= 0)
+    file = NULL;
+  buf_printf(b, "(_sf%d = ", src->recv);
+  if (file) emit_source_path_literal(b, file);
+  else buf_puts(b, "NULL");
+  buf_printf(b, ", _sl%d = (sp_int)%d)", src->recv, file ? line : 0);
+}
+
+static void emit_source_target(Compiler *c, CaptureSource *src, int mi, Buf *b) {
+  CplanClassArm a = { -1, mi, mi >= 0 && c->scopes[mi].entry != ENTRY_NONE ? CP_CARM_ENTRY : CP_CARM_METHOD };
+  emit_arm_value(c, src->site, &a, arm_source_fn, src, b);
+}
+
+static void emit_capture_source(Compiler *c, int site, const char *sym, int tv, Buf *b) {
+  CaptureSource src = {site, tv, sym};
+  buf_printf(b, "const char *_sf%d; sp_int _sl%d; ", tv, tv);
+  int n;
+  CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &n);
+  for (int i = 0; i < n; i++) {
+    int k = arms[i].cls;
+    if (comp_class_is_module(c, &c->classes[k])) continue;
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ", tv, tv, k);
+    emit_arm_value(c, site, &arms[i], arm_source_fn, &src, b);
+    buf_puts(b, "; else ");
+  }
+  free(arms);
+  for (int k = 0; k < c->nclasses; k++) {
+    int cm = cplan_cmethod_target(c, site, k, sym, CT_CAPTURE);
+    if (cm < 0) continue;
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d) ", tv, tv, k);
+    emit_source_target(c, &src, cm, b);
+    buf_puts(b, "; else ");
+  }
+  int root = cplan_root_method(c, site, "Object", sym, NULL);
+  for (int i = 0; BAM_RECV_CLS[i]; i++) {
+    const char *cls = BAM_RECV_CLS[i], *own = builtin_method_owner(cls, sym);
+    int target = cplan_builtin_reopen_def(c, site, cls, sym, own);
+    if (target == root || (target < 0 && !own)) continue;
+    buf_puts(b, "if ("); buf_printf(b, BAM_RECV_TST[i], tv, tv); buf_puts(b, ") ");
+    emit_source_target(c, &src, target, b);
+    buf_puts(b, "; else ");
+  }
+  emit_source_target(c, &src, root, b);
+  buf_puts(b, "; ");
+}
+
 /* A Proc literal's #source_location path, the string `__FILE__` is in its
    file (spinel_parse.c's sp_required_file_path): a required file's
    absolute path, the main program's as given */
@@ -1002,8 +1062,10 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   else emit_method_owner_class(c, mn, mi, unbound, b);
   int line = 0;
   const char *file = NULL;
-  /* (a boxed receiver's wrapper stamps none, nor a builtin's no fact
-     places: a read refuses them, method_recv_stamped) */
+  if (tbr > 0) {
+    buf_printf(b, ", _sf%d, _sl%d", tbr, tbr);
+    return;
+  }
   if (bam_poly_wrapper(c, mi) || method_source_pos(c, mi, &file, &line) <= 0) {
     buf_puts(b, ", NULL, (sp_int)0");
     return;
@@ -1097,6 +1159,7 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   if (tbu)
     buf_printf(b, "({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
                tbu, tvu, tvu);
+  if (tbu) buf_printf(b, "const char *_sf%d = _t%d->src_file; sp_int _sl%d = _t%d->src_line; ", tbu, tvu, tbu, tvu);
   buf_puts(b, "sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
@@ -1700,14 +1763,6 @@ int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* `_t<tr> = [file, line];`, or NULL for file NULL (none) */
-static void emit_method_source_pair(int tr, const char *file, int line, Buf *b) {
-  if (!file) { buf_printf(b, "_t%d = NULL;", tr); return; }
-  buf_printf(b, "_t%d = sp_PolyArray_new(); sp_PolyArray_push(_t%d, sp_box_str_new(", tr, tr);
-  emit_source_path_literal(b, file);
-  buf_printf(b, ")); sp_PolyArray_push(_t%d, sp_box_int(%dLL));", tr, line);
-}
-
 /* Method#source_location: [file, line] of the target's def, from the same
    node position the #line machinery uses (#3247); mn is the node that
    makes the Method (-1: none). */
@@ -1716,86 +1771,10 @@ static int emit_method_source_target(Compiler *c, const BopCtx *x, Buf *b, int t
   int recv = x->recv;
   int dn4 = tg4 >= 0 ? c->scopes[tg4].def_node : -1;
   if (dn4 < 0) return 0;
-  /* a boxed receiver's wrapper has no position of its own: the
-     method is the one the receiver's run-time class answers by the name,
-     whose def gives the pair */
   if (bam_poly_wrapper(c, tg4)) {
-    const char *sym4 = bam_builtin_sym(c, tg4, NULL);
-    int tm4 = ++g_tmp, tv4 = ++g_tmp, tr4 = ++g_tmp;
-    buf_printf(b, "({ sp_BoundMethod *_t%d = ", tm4); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0);"
-                  " sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d); ", tm4, tv4, tm4, tr4, tr4);
-    int na4 = 0;
-    CplanClassArm *arms4 = sym4 ? cplan_capture_class_arms(c, mn, sym4, &na4) : NULL;
-    for (int i4 = 0; i4 < na4; i4++) {
-      int k = arms4[i4].cls;
-      if (comp_class_is_module(c, &c->classes[k])) continue;
-      int entry = arms4[i4].kind == CP_CARM_ENTRY;
-      const char *fk = NULL;
-      int lk = 0;
-      /* an attr method stands where the accessor the bind site meets
-         answers (cplan_accessor_met): its attr_* call, or none (a Struct's
-         member, an alias of a module's accessor) */
-      if (arms4[i4].kind == CP_CARM_READER || arms4[i4].kind == CP_CARM_WRITER) {
-        CplanAccessor acc;
-        cplan_accessor_met(c, mn, k, sym4, &acc);
-        if (acc.pos == 1) node_source_pos(nt, acc.node, &fk, &lk);
-      }
-      else if (!entry) {
-        int dm = arms4[i4].kind == CP_CARM_METHOD ? c->scopes[arms4[i4].mi].def_node : -1;
-        if (dm < 0 || bam_poly_wrapper(c, arms4[i4].mi)) continue;
-        if (!method_source_pos(c, arms4[i4].mi, &fk, &lk)) fk = NULL;
-      }
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { ", tv4, tv4, k);
-      if (!entry) {
-        emit_method_source_pair(tr4, fk, lk, b);
-        buf_puts(b, " }\nelse ");
-        continue;
-      }
-      /* (the pair of the version the entry's cells pick) */
-      int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], nv = cplan_method_arms(c, arms4[i4].mi, mn, to, tests);
-      int closed = 0;
-      for (int v = 0; v < nv && !closed; v++) {
-        const int *t = &tests[2 * v];
-        int dv = to[v] >= 0 ? c->scopes[to[v]].def_node : -1, lv = 0;
-        const char *fv = NULL;
-        if (dv < 0 || bam_poly_wrapper(c, to[v]) || !method_source_pos(c, to[v], &fv, &lv)) fv = NULL;
-        if (t[0] >= 0 || t[1] >= 0) {
-          buf_puts(b, "if (");
-          emit_arm_cells_test(c, t, b);
-          buf_puts(b, ") { ");
-        }
-        else {   /* (the last, under no test: it closes the class's arm too) */
-          closed = 1;
-          buf_puts(b, "{ ");
-        }
-        emit_method_source_pair(tr4, fv, lv, b);
-        buf_puts(b, closed ? " } }\nelse " : " }\nelse ");
-      }
-      if (!closed) buf_printf(b, "{ _t%d = NULL; } }\nelse ", tr4);
-    }
-    free(arms4);
-    /* a receiver no arm took answers by a native method, whose location is
-       nil -- unless the program's own def can answer it: one in a module,
-       a reopened builtin class (Object, Integer, ...) or at the top level,
-       none of which an arm above tests. That keeps the unlined pair. */
-    int own4 = 0;
-    for (int s4 = 0; sym4 && s4 < c->nscopes && !own4; s4++) {
-      Scope *sc = &c->scopes[s4];
-      if (!sc->name || strcmp(sc->name, sym4) != 0 || sc->is_proc_form) continue;
-      if (sc->def_node < 0 || bam_poly_wrapper(c, s4)) continue;
-      const char *fo;
-      int lo;
-      if (!method_source_pos(c, s4, &fo, &lo)) continue;
-      ClassInfo *ci = sc->class_id >= 0 && sc->class_id < c->nclasses ? &c->classes[sc->class_id] : NULL;
-      own4 = !ci || comp_class_is_module(c, ci) || ci->is_builtin_const;
-    }
-    if (own4) {
-      buf_printf(b, "{ _t%d = sp_PolyArray_new(); sp_PolyArray_push(_t%d, sp_box_str_new(", tr4, tr4);
-      emit_source_path_literal(b, nt->source_file ? nt->source_file : "");
-      buf_printf(b, ")); sp_PolyArray_push(_t%d, sp_box_int(0LL)); } _t%d; })", tr4, tr4);
-    }
-    else buf_printf(b, "_t%d = NULL; _t%d; })", tr4, tr4);
+    buf_puts(b, "sp_bm_source_location(");
+    emit_expr(c, recv, b);
+    buf_puts(b, ")");
     return 1;
   }
   /* under --no-line-map node_line is unstamped (0): still emit the pair so
@@ -3883,6 +3862,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       self_rooted = 1;
       buf_puts(b, "({ "); tbr = hold_operand(c, recv, TY_POLY, 1, tbr, 1, " ", b);
       const char *bsym = bam_builtin_sym(c, mi, sym);
+      emit_capture_source(c, id, bsym, tbr, b);
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
       emit_boxed_public_capture_closed(c, id, bsym, tbr, b);
       if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION)) emit_capture_guard(c, id, mi, bsym, tbr, b);

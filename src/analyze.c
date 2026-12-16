@@ -15162,6 +15162,19 @@ static int desugar_enum_method_recv(Compiler *c) {
                                sp_streq(rn, "each_index") || sp_streq(rn, "with_index");
         }
       }
+      /* (a fold of an index enumerator over a value only the run time holds, `a.each.with_index.inject(0) { }` with a
+         that may be nil, has no chain arm: it reads the pairs through to_a, as a held Enumerator's does) */
+      if (recv_is_index_enum && blk >= 0 && is_reduce_alias(nm)) {
+        int root = recv;
+        while (root >= 0 && nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "block") < 0) {
+          const char *qn = nt_str(nt, root, "name");
+          if (!qn || !(is_each_name(qn) || is_map_alias(qn) || sp_streq(qn, "with_index") || sp_streq(qn, "each_with_index") ||
+                       sp_streq(qn, "each_index")))
+            break;
+          root = nt_ref(nt, root, "receiver");
+        }
+        if (root >= 0 && root != recv && infer_type(c, root) == TY_POLY) recv_is_index_enum = recv_is_slice_enum = 0;
+      }
       /* Blockless Enumerable terminals a materialized enumerator does not lower
          natively (unlike to_a/next/peek/size/first/take/with_index) also delegate
          through the element array: `enum.count` -> `enum.to_a.count`. */

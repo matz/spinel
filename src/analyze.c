@@ -7932,7 +7932,20 @@ static void split_kwsplat_calls(Compiler *c, int from);
    runtime-name Method's arms are matched by dyn_of), `passed` marks a Method
    node a block argument can hold. Nodes made later in the run (the wrappers)
    are no sites. */
-static struct { int n, cap, nodes; int *head, *next_e, *site, *passed; } bam_tab = { 0, 0, -1 };
+static struct { int n, cap, nodes; int *head, *next_e, *site, *passed;
+                int bn, bcap, *bhead, *bnext, *bsite; } bam_tab = { 0, 0, -1 };
+/* (the `u.bind_call(obj, ...)` sites, chained under each Method node their receiver can hold) */
+static void bam_tab_add_bind(int key, int site) {
+  if (key < 0 || key >= bam_tab.nodes) return;
+  if (bam_tab.bn == bam_tab.bcap) {
+    bam_tab.bcap = bam_tab.bcap ? bam_tab.bcap * 2 : 64;
+    bam_tab.bnext = sp_xrealloc(bam_tab.bnext, sizeof(int) * (size_t)bam_tab.bcap);
+    bam_tab.bsite = sp_xrealloc(bam_tab.bsite, sizeof(int) * (size_t)bam_tab.bcap);
+  }
+  bam_tab.bsite[bam_tab.bn] = site;
+  bam_tab.bnext[bam_tab.bn] = bam_tab.bhead[key];
+  bam_tab.bhead[key] = bam_tab.bn++;
+}
 static void bam_tab_add(int key, int site) {
   if (key < 0 || key >= bam_tab.nodes) return;
   if (bam_tab.n == bam_tab.cap) {
@@ -7948,6 +7961,7 @@ static void bam_tab_add(int key, int site) {
 }
 static void bam_tab_free(void) {
   free(bam_tab.head); free(bam_tab.next_e); free(bam_tab.site); free(bam_tab.passed);
+  free(bam_tab.bhead); free(bam_tab.bnext); free(bam_tab.bsite);
   memset(&bam_tab, 0, sizeof bam_tab);
   bam_tab.nodes = -1;
 }
@@ -7957,7 +7971,21 @@ static void bam_tab_build(Compiler *c) {
   bam_tab.nodes = nn;
   bam_tab.head = sp_xmalloc(sizeof(int) * (size_t)(nn > 0 ? nn : 1));
   bam_tab.passed = sp_xcalloc((size_t)(nn > 0 ? nn : 1), 1);
-  for (int i = 0; i < nn; i++) bam_tab.head[i] = -1;
+  bam_tab.bhead = sp_xmalloc(sizeof(int) * (size_t)(nn > 0 ? nn : 1));
+  for (int i = 0; i < nn; i++) bam_tab.head[i] = bam_tab.bhead[i] = -1;
+  NT_FOREACH_KIND(nt, NK_CallNode, bc) {
+    const char *bn = nt_str(nt, bc, "name");
+    if (!bn || !sp_streq(bn, "bind_call")) continue;
+    int br = nt_ref(nt, bc, "receiver");
+    if (br < 0) continue;
+    int *mns, nmn = method_recv_nodes(c, br, &mns);
+    for (int j = 0; j < nmn; j++) {
+      int seen = 0;
+      for (int i = 0; i < j; i++) if (mns[i] == mns[j]) seen = 1;
+      if (!seen) bam_tab_add_bind(mns[j], bc);
+    }
+    free(mns);
+  }
   NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
     int ex = nt_ref(nt, ba, "expression");
     if (ex < 0) continue;
@@ -8057,17 +8085,10 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
      receiver bound, the arguments after it the call's positionals, and its
      block (literal or `&`) the call's -- emit_bind_call forwards it to the
      wrapper's &__bam_b */
-  NT_FOREACH_KIND(nt, NK_CallNode, bc) {
-    const char *bn = nt_str(nt, bc, "name");
-    if (!bn || !sp_streq(bn, "bind_call")) continue;
-    int br = nt_ref(nt, bc, "receiver");
-    if (br < 0) continue;
-    int *mns, nmn = method_recv_nodes(c, br, &mns);
-    int mine = 0;
-    for (int j = 0; j < nmn; j++)
-      if (mns[j] == mnode || mns[j] == keys[1]) mine = 1;
-    free(mns);
-    if (!mine) continue;
+  /* (a site under both keys is counted twice, which agrees with itself) */
+  for (int q = 0; q < 2; q++)
+  for (int e = keys[q] >= 0 && keys[q] < bam_tab.nodes ? bam_tab.bhead[keys[q]] : -1; e >= 0; e = bam_tab.bnext[e]) {
+    int bc = bam_tab.bsite[e];
     int bargsn = nt_ref(nt, bc, "arguments");
     int ban = 0;
     const int *bav = bargsn >= 0 ? nt_arr(nt, bargsn, "arguments", &ban) : NULL;

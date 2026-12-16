@@ -32256,6 +32256,39 @@ static struct {
   unsigned char *chained;
 } bec_cache;
 
+/* The classes that may take an arm of their own at a boxed receiver's call of
+   qn with `an` arguments (the arm loop of desugar_builtin_enum_calls_held):
+   the ones whose tables answer qn, as a method, a binding or a reader, and
+   the ones whose #each or #to_a the copy would walk where they may have no
+   Enumerable (class_lacks_enumerable). A class with neither is not listed:
+   the loop adds those the receiver's facts hold. The tables are read with no call, so
+   a class the call's own point, pin or visibility rules out is listed too:
+   the loop asks each listed class as before. Kept per name for one run of
+   the pass, which changes no class, reader or method scope; asked at each
+   call instead, every class answered the same for every call. */
+typedef struct { char *qn; int an, n, *k; } EnumArmClasses;
+typedef struct { EnumArmClasses *e; int n, cap; } EnumArmMemo;
+static const EnumArmClasses *enum_arm_classes(Compiler *c, EnumArmMemo *m, const char *qn, int an) {
+  for (int i = 0; i < m->n; i++)
+    if (m->e[i].an == an && sp_streq(m->e[i].qn, qn)) return &m->e[i];
+  SP_VEC_ENSURE(m->e, m->cap, m->n + 1, 8);
+  EnumArmClasses *e = &m->e[m->n++];
+  int cap = 0;
+  *e = (EnumArmClasses){ .qn = sp_xstrdup(qn), .an = an };
+  mtab_enter(c);   /* (a candidate scan: the loop asks the call's own point) */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].is_native_class || is_enumerable_module_name(c->classes[k].name)) continue;
+    /* (a call asked on Object may find a top-level def its tables do not hold) */
+    if (k != comp_core_class(c, CORE_OBJECT) && !comp_poly_arm_defines_n(c, k, qn, an) &&
+        !(an == 0 && comp_reader_in_chain(c, k, qn, NULL)) &&
+        ((comp_method_in_chain(c, k, "each", NULL) < 0 && comp_method_in_chain(c, k, "to_a", NULL) < 0) ||
+         comp_enum_behind(c, k))) continue;
+    SP_VEC_ENSURE(e->k, cap, e->n + 1, 8);
+    e->k[e->n++] = k;
+  }
+  mtab_leave(c);
+  return e;
+}
 static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -32339,6 +32372,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
   struct { int id; int ans; char *qn; } *cm = NULL;
   int ncm = 0, ccm = 0, cm_at = 0, cm_asked = 0;
   unsigned cm_ver = nt->version;
+  EnumArmMemo arms = { 0 };
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (id >= n0) break;
@@ -32764,7 +32798,18 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
          no #each of the program's either, and is the copy's to answer. */
       const ClsSet *held = cls_fact_node(c, recv);
       int bounded = held && !held->all;
-      for (int k = 0; k < c->nclasses; k++) {
+      /* The listed classes and the held ones, in class order. (A pinned call's
+         lookup may answer a method its classes' tables do not: every class is asked) */
+      const EnumArmClasses *may = cplan_pinned(c, id) ? NULL : enum_arm_classes(c, &arms, qn, an);
+      for (int k = -1, kq = 0;;) {
+        if (!may) k++;
+        else {
+          int hk = bounded && !in_copy ? cls_set_next(held, k) : -1;
+          while (kq < may->n && may->k[kq] <= k) kq++;
+          k = kq < may->n ? may->k[kq] : c->nclasses;
+          if (hk >= 0 && hk < k) k = hk;
+        }
+        if (k >= c->nclasses) break;
         /* Enumerable itself answers through the copy: it holds a program's
            own method of the name (index_by), and an Array is_a? it too. A
            class that has no Enumerable gets the arm too: its call of a name
@@ -33075,6 +33120,8 @@ done:
   mtab_pop(c, mt_pass);
   for (int i = 0; i < ncm; i++) free(cm[i].qn);
   free(cm);
+  for (int i = 0; i < arms.n; i++) { free(arms.e[i].qn); free(arms.e[i].k); }
+  free(arms.e);
   free(defcls);
   return changed;
 }

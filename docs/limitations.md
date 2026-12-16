@@ -1743,6 +1743,15 @@ RBS container annotations accept builtin runtime classes such as `Array[Time]`,
 check each element's Ruby class; top-level builtin pin limitations still apply
 (see [RBS type vocabulary](rbs-extract.md#type-vocabulary)).
 
+**A value that breaks an `--rbs` parameter type raises TypeError where it is
+passed.** A signature is taken as the type of the slot. When a value whose
+class is known only at run time reaches a parameter the signature types
+(`Hash[String, String]`, say) and is not of that type (an Integer), the call
+raises TypeError at the boundary. CRuby ignores the signature, so it runs the
+method with the value and raises only when the body first uses it the wrong
+way (`undefined method 'each' for an instance of Integer`), or never, if the
+body only stores it. Without the signature, Spinel behaves as CRuby does.
+
 **RBS return pins across class overrides require agreement.** Every definition
 in the family must declare the same mapped return type and nilability, through
 inline RBS or `--rbs`. Otherwise the returns remain inferred, with a warning;

@@ -17466,7 +17466,13 @@ int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p) {
    program's sees a version (the one version counts all the same); every:
    the version over each stretch of w, whatever runs there (a body's own
    statement, which runs wherever the body is called: lr_body_copy_scope) */
+static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_class, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
 static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every) {
+  return lr_span_live(c, cls, name, sg, 0, w, out, cap, idle, every);
+}
+/* ...where with on_class the call asks the class object of an instance-side history (a method_defined? kin, a list
+   of the class's instance methods), which may run from the header that opens the class, as a class method's call */
+static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_class, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every) {
   LoadRecord *r = c->lrec;
   LoadPoint p0 = w->from, p1 = w->to;
   if (!r || !r->recorded || !name || cls < LR_MAIN || p0.region < 0 || elab_cmp(p0, p1) != PROG_BEFORE) return -1;
@@ -17474,7 +17480,7 @@ static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWin
      the first statement one may exist (lr_live_from); none in w: w's last
      statement. In a program of more regions, on a class object or in a
      region other than 0, from w's start: more versions, never fewer */
-  int bl = lr_live_from(c, cls, sg, p0.region);
+  int bl = lr_live_from(c, cls, sg || on_class, p0.region);
   if (bl >= p1.seq) bl = p1.seq - 1;
   if (!every && p0.seq < bl && bl < p1.seq) p0.seq = bl;
   int n = 0, obs0 = 0, owners[64], no = lr_ancestry_owners(c, cls, owners, 64, 0);
@@ -17546,7 +17552,7 @@ void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int 
   m->at = p.region >= 0 && !after && !(how & ELAB_MEET_COPY) ? elab_method_at(c, cls, name, sg, p, &m->d) : ELAB_UNKNOWN;
   m->win = ELAB_NO;
   if (m->at != ELAB_UNKNOWN) return;
-  m->n = elab_call_span(c, id, cls, name, sg, after, &m->w, out, cap);
+  m->n = elab_call_span(c, id, cls, name, sg, after | (how & ELAB_MEET_CLASS ? 2 : 0), &m->w, out, cap);
   m->win = m->n == ELAB_SPAN_NO_WINDOW ? ELAB_UNKNOWN : ELAB_YES;
   if (m->win != ELAB_YES) m->n = 0;
   if ((how & ELAB_MEET_RECORD) && p.region >= 0 && !(how & ELAB_MEET_COPY)) {
@@ -17571,8 +17577,8 @@ int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int o
   ElabWindow own;
   if (!w) w = &own;
   if (elab_call_window(c, id, w) != ELAB_YES) return ELAB_SPAN_NO_WINDOW;
-  if (open) elab_window_open(c, w);
-  return lr_span(c, cls, name, sg, w, out, cap, NULL, 0);
+  if (open & 1) elab_window_open(c, w);
+  return lr_span_live(c, cls, name, sg, (open & 2) != 0, w, out, cap, NULL, 0);
 }
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after) {
   LoadRecord *r = c->lrec;

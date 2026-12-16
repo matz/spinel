@@ -5513,6 +5513,11 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   int ci2 = cplan_class_receiver(c, recv, ELAB_GAIN_METHODS);
   /* (a receiverless one in a block of a class body that keeps self, an iterator's: the body's class, list_cells_shape) */
   if (ci2 < 0 && recv < 0 && list_cells_shape(c, id) == 2) ci2 = list_recv_static_ci(c, id);
+  /* (...and one in a module's class method: the module, its only self) */
+  if (ci2 < 0 && list_cells_shape(c, id) == 2) {
+    int cm = list_cmethod_class(c, id);
+    if (cm >= 0 && comp_class_is_module(c, &c->classes[cm])) ci2 = cm;
+  }
   if (ci2 >= 0) {
     ReflNames r = {0};
     refl_at(&r, id, ci2, CT_OWN);
@@ -5533,7 +5538,9 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   }
   /* a class method's self, and the classes below it where the method takes
      its receiving class (cplan_self_list_classes), each listing its own */
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && (sp_streq(name, "instance_methods") || sp_streq(name, "public_instance_methods"))) {
+  /* (its private and protected forms too where the list reads the cells, list_cmethod_class) */
+  int cm_cells = list_cells_shape(c, id) == 2 && list_cmethod_class(c, id) >= 0;
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && (sp_streq(name, "instance_methods") || sp_streq(name, "public_instance_methods") || cm_cells)) {
     int ci = -1;
     int *ks = sp_xmalloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     unsigned form = 0;
@@ -5543,9 +5550,10 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
     /* (a method that neither takes its receiving class nor has it at the site, in a class with a class below
        it that can receive the call, a `class << self` def or an extended module's method: left to raise) */
     if (nks > 0 && !dyn && !at_site) { int nd = 0; comp_descendants(c, ci, &nd); if (nd > 0) nks = 0; }
-    /* (a list with such a name is left to raise: this arm reads no cell) */
+    /* (a list with such a name is left to raise where this arm reads no cell: one the cells answer reads them,
+       refl_at) */
     OwnListVersioned ver = { c, -1, 0 };
-    for (int i = 0; i < nks && !ver.any; i++) ver.cls = ks[i], cplan_list_candidates(c, ks[i], CT_OWN, own_list_versioned_note, &ver);
+    for (int i = 0; i < nks && !ver.any && !cm_cells; i++) ver.cls = ks[i], cplan_list_candidates(c, ks[i], CT_OWN, own_list_versioned_note, &ver);
     if (ver.any) nks = 0;
     if (nks > 0) {
       int rt = ++g_tmp;

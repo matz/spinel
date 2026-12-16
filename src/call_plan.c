@@ -7438,7 +7438,12 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   ElabMeet m;
   int kept = ct_meet_after_kept(c, id, !ml->survey && c->ver_built && !elab_check_on(c));   /* (it runs at its point only if nothing around it runs later, nor the record keeps a block around it to run at another time) */
   const Scope *own = comp_scope_of(c, id);
-  elab_call_meet(c, id, rcls, name, sg, kept | (own && own->origin_module_ci > 0 ? ELAB_MEET_COPY : 0), &m, ds, VER_MAX_ARMS);
+  /* (a method_defined? kin or a list of the class's instance methods asks the class object, which is there before
+     any instance: ELAB_MEET_CLASS) */
+  const char *qn = !sg && (flags & CT_REACH) && id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  int asks_class = qn && (is_method_defined_query(qn) || is_instance_method_list(qn));
+  elab_call_meet(c, id, rcls, name, sg, kept | (own && own->origin_module_ci > 0 ? ELAB_MEET_COPY : 0) | (asks_class ? ELAB_MEET_CLASS : 0),
+                 &m, ds, VER_MAX_ARMS);
   /* (a call in a body that never runs meets no version at any time: the
      table's, the cheapest call, not the window's last) */
   if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.w.never) {
@@ -8002,7 +8007,16 @@ static void pres_ask_one(Compiler *c, int id, const char *nm, int k, unsigned fl
    class cls's names: the class its receiver names, one of the program's or a builtin it reopens? The keep
    (presence_asks) and the read (cplan_list_cells) ask this alike */
 static int list_own_reads_cells(Compiler *c, int id, int cls) {
-  return id >= 0 && cls >= 0 && list_cells_shape(c, id) == 2 && cls == list_recv_static_ci(c, id);
+  if (id < 0 || cls < 0 || list_cells_shape(c, id) != 2) return 0;
+  int base = list_recv_static_ci(c, id), nd = 0;
+  if (base >= 0) return cls == base;
+  /* (one in a class method: the class self may be there, the method's class or one below it) */
+  if ((base = list_cmethod_class(c, id)) < 0) return 0;
+  if (cls == base) return 1;
+  if (comp_class_is_module(c, &c->classes[base])) return 0;   /* (a module's: on the module alone) */
+  const int *ds = comp_descendants(c, base, &nd);
+  for (int i = 0; i < nd; i++) if (ds[i] == cls) return 1;
+  return 0;
 }
 /* How presence reader id (a respond_to? or a method_defined? kin of a literal name, or a list of a class's own
    instance methods) reads the cells, as cplan_presence_list asks them: a respond_to?'s are the chain's versions'
@@ -8437,6 +8451,13 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   if (list_cells_shape(c, id) == 2) {
     PresListAsk la = { c, id, list_recv_static_ci(c, id), fn, arg };
     if (list_own_reads_cells(c, id, la.cls)) cplan_list_candidates(c, la.cls, CT_OWN, pres_list_one, &la);
+    /* (one in a class method: of each class self may be there) */
+    int cm = la.cls < 0 ? list_cmethod_class(c, id) : -1, nd = 0;
+    const int *ds = cm >= 0 && !comp_class_is_module(c, &c->classes[cm]) ? comp_descendants(c, cm, &nd) : NULL;
+    for (int i = -1; cm >= 0 && i < nd; i++) {
+      la.cls = i < 0 ? cm : ds[i];
+      cplan_list_candidates(c, la.cls, CT_OWN, pres_list_one, &la);
+    }
     return;
   }
   /* a chain's list, or a respond_to? of a name only the run knows (of the classes no respond_to_missing? answers

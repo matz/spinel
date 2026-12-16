@@ -12862,8 +12862,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (ci >= 0 && !comp_class_is_module(c, &c->classes[ci])) return TY_POLY;
   }
   /* (a receiverless own list in a block of a class or module body that keeps self: the body's class lists, as
-     emit_class_own_instance_methods does, list_cells_shape) */
-  if (recv < 0 && list_cells_shape(c, id) == 2 && list_recv_static_ci(c, id) >= 0) return TY_POLY;
+     emit_class_own_instance_methods does, list_cells_shape; one in a class method, the class self is there) */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && list_cells_shape(c, id) == 2 &&
+      (list_recv_static_ci(c, id) >= 0 || list_cmethod_class(c, id) >= 0)) return TY_POLY;
 
   { TyKind r; if (infer_block_kernel_call(c, id, nt, name, recv, rt, &r)) return r; }
 

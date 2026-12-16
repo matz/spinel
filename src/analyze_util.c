@@ -9513,6 +9513,7 @@ int respond_to_cells_shape(const NodeTable *nt, int id) {
   return rk == NK_SelfNode || rk == NK_ConstantReadNode || rk == NK_ConstantPathNode;
 }
 static int list_self_at(Compiler *c, int id, int *head);
+static int list_self_cm_at(Compiler *c, int id, int *head, int *cm);
 /* See analyze_internal.h. */
 int list_cells_shape(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -9524,7 +9525,7 @@ int list_cells_shape(Compiler *c, int id) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE, ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
   /* (a class's or module's own instance-method list on self, written so or receiverless, where self is the class
      a class or module body or a class_eval block runs on: list_recv_static_ci) */
-  int self_list = side == 2 && (recv < 0 || rk == NK_SelfNode) && list_self_at(c, id, NULL);
+  int cm, self_list = side == 2 && (recv < 0 || rk == NK_SelfNode) && list_self_cm_at(c, id, NULL, &cm);
   /* (an instance-method list folds only in its `(false)` form, emit_class_own_instance_methods) */
   return ac <= 1 && (nt_is_const_ref_kind(rk) || self_list) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
 }
@@ -9564,17 +9565,20 @@ static int list_def_may_take(const NodeTable *nt, const int *par, int d, const c
   }
   return 1;
 }
-/* Does the block of call `call` (named bn) run with the self around the call, before the call answers: a builtin
-   iterator's call no def of the program's that it may run names (list_def_may_take), on a receiver no class builder is, of no name the core rebinds a block's
-   self for (is_block_self_call), in a program that defines no method_missing (which could take the call and run the
-   block with another self) and hands no Proc as a block (`&blk`) to a call that rebinds its self or to a method of
-   the program's? */
+/* Does the block of call `call` (named bn; call -1 and bn NULL for a lambda literal's body) run with the self
+   around the call: a builtin iterator's or a Proc maker's call no def of the program's that it may run names
+   (list_def_may_take), on a receiver no class builder is, of no name the core rebinds a block's self for
+   (is_block_self_call), in a program that defines no method_missing (which could take the call and run the block
+   with another self) and hands no Proc as a block (`&blk`) to a call that rebinds its self or to a method of the
+   program's? */
 static int list_block_keeps_self(const NodeTable *nt, const int *par, int call, const char *bn) {
-  int r = nt_ref(nt, call, "receiver");
+  int r = call >= 0 ? nt_ref(nt, call, "receiver") : -1;
   const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL, *lc = list_literal_class(nt, r);
-  /* (a builtin iterator's, which runs the block before it answers; not one that keeps it to run later, whose list
-     the cells could not place: is_deferred_block_call, elab_block_when) */
-  if (is_block_self_call(rn, bn) || is_class_eval_family(bn) || is_deferred_block_call(rn, bn) || !iter_row_named(bn)) return 0;
+  if (!bn) bn = "lambda";   /* (a lambda literal's body: no call) */
+  /* (a builtin iterator's, or the Proc a `proc`, `lambda` or `Proc.new` makes of it, which runs with self wherever
+     it is called but by a call that rebinds it, checked below) */
+  if (is_block_self_call(rn, bn) || is_class_eval_family(bn) || !(iter_row_named(bn) || is_proc_constructor(bn) || is_proc_new(rn, bn)))
+    return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, d) {
     int bk = nt_ref(nt, d, "block"), dr = nt_ref(nt, d, "receiver");
     const char *dn = nt_str(nt, d, "name");
@@ -9599,8 +9603,15 @@ static int list_block_keeps_self(const NodeTable *nt, const int *par, int call, 
   return 1;
 }
 static int list_self_at(Compiler *c, int id, int *head) {
+  int cm = 0;
+  return list_self_cm_at(c, id, head, &cm) && !cm;
+}
+/* ...and one in the body of a class method of that class or module (`def self.m`, a def in `class << self`), whose
+   self is the class the method is called on, the class or one below it, or the module (*cm 1) */
+static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
   const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, id, "receiver");
+  int recv = nt_ref(nt, id, "receiver"), sdef = 0;
+  *cm = 0;
   /* (a self the class_eval marks as its block's, ie_self, is the class: the walk below takes no other block) */
   if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE))) return 0;
   const int *par = comp_parent_map(c);
@@ -9610,17 +9621,33 @@ static int list_self_at(Compiler *c, int id, int *head) {
     if (k == NK_ClassNode || k == NK_ModuleNode) {
       int cp = nt_ref(nt, p, "constant_path");
       if (head) *head = cp;
-      return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp));
+      return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) && !sdef;
     }
+    /* (the class method's def: on self, or in a `class << self` body) */
+    if (k == NK_DefNode && !*cm && !sdef) {
+      int dr = nt_ref(nt, p, "receiver");
+      if (dr >= 0 && nt_kind(nt, dr) == NK_SelfNode) { *cm = 1; continue; }
+      if (dr < 0) { sdef = 1; continue; }
+      return 0;
+    }
+    if (k == NK_SingletonClassNode && sdef) {
+      int e = nt_ref(nt, p, "expression");
+      if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return 0;
+      sdef = 0, *cm = 1;
+      continue;
+    }
+    /* (a lambda's body, as a Proc maker's block: list_block_keeps_self) */
+    if (k == NK_LambdaNode && !*cm && !sdef && list_block_keeps_self(nt, par, -1, NULL)) continue;
     if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_LambdaNode || k == NK_ProgramNode) return 0;
     if (k == NK_BlockNode) {
       int call = par[p];
       const char *bn = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p ? nt_str(nt, call, "name") : NULL;
-      if (!bn) return 0;
+      if (!bn || sdef) return 0;
       int r = nt_ref(nt, call, "receiver");
-      /* (a block of a builtin's call that keeps self, an iterator's: the self around the call, list_block_keeps_self) */
+      /* (a block of a builtin's call that keeps self, an iterator's: the self around the call, list_block_keeps_self;
+         around a class method's def, a block may run it where self is another class) */
       if (!is_class_eval_family(bn)) {
-        if (!list_block_keeps_self(nt, par, call, bn)) return 0;
+        if (*cm || !list_block_keeps_self(nt, par, call, bn)) return 0;
         p = call;
         continue;
       }
@@ -9638,6 +9665,12 @@ int list_recv_static_ci(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver"), head = -1;
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return class_recv_static_ci(c, recv);
   return list_self_at(c, id, &head) ? class_recv_static_ci(c, head) : -1;
+}
+/* See analyze_internal.h. */
+int list_cmethod_class(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), head = -1, cm = 0;
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
+  return list_self_cm_at(c, id, &head, &cm) && cm ? class_recv_static_ci(c, head) : -1;
 }
 /* See analyze_internal.h. */
 int list_chain_shape(const NodeTable *nt, int id) {

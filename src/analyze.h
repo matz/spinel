@@ -1002,18 +1002,22 @@ int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out
    the call in a mixin's copy of the body holding it: at no point, in the
    window elab_call_window answers for the copy's call. */
 typedef struct { int at, win, n; const LrDef *d; ElabWindow w; } ElabMeet;
-enum { ELAB_MEET_COPY = 2, ELAB_MEET_RECORD = 4 };
+enum { ELAB_MEET_COPY = 2, ELAB_MEET_RECORD = 4, ELAB_MEET_CLASS = 8 };
 /* ELAB_MEET_RECORD (with 1): the call runs after its point only because the
    record keeps the block around it (elab_in_record_kept_block), not because
    the plan proves it runs later: where the window gives no answer (the span
    cannot tell: the chain may move in it), the version live at the point is
-   the answer, as it was before the window was asked. */
+   the answer, as it was before the window was asked. ELAB_MEET_CLASS: the
+   call asks an instance-side history of the class object (a method_defined?
+   kin, a list of its instance methods), which it may do from the header that
+   opens the class on, not only once an instance may exist. */
 void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int how, ElabMeet *m, const LrDef **out, int cap);
 /* ...and its window half, which needs no point: the versions of cls's
    `name` (singleton when sg) call id may meet over its window
    (elab_call_window; *w when given), widened to its region's end
-   (elab_window_open) when `open` (the call may run after its point: how & 1
-   to elab_call_meet), into out[0..cap): elab_method_span's answer, or
+   (elab_window_open) when `open` has 1 (the call may run after its
+   point: how & 1 to elab_call_meet), from the class's header on when it
+   has 2 (ELAB_MEET_CLASS), into out[0..cap): elab_method_span's answer, or
    ELAB_SPAN_NO_WINDOW for a call with no window. elab_call_meet asks it
    after its answer at the point (elab_method_at). The call plan asks it
    itself where it needs no answer at the point (cplan_window_version and

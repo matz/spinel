@@ -13524,6 +13524,33 @@ static int store_block_unused(Compiler *c, int id) {
   NodeKind bk = bx >= 0 ? nt_kind(nt, bx) : NK_NONE;
   return (bk == NK_NilNode || bk == NK_SymbolNode || bk == NK_LocalVariableReadNode) && call_block_arg_callable(c, id);
 }
+/* Is `v` the Enumerator of a blockless gsub!, gsub or map!-like bang
+   method, whose walk writes the block's values back (written so, or a
+   local of the scope every write of which is one)? */
+static int demr_bang_enum_call(const NodeTable *nt, int v) {
+  v = nt_paren_single(nt, v);
+  if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || nt_ref(nt, v, "receiver") < 0) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  return nm && (sp_streq(nm, "gsub!") || sp_streq(nm, "gsub") || an_blockless_bang_enum_name(nm));
+}
+static int demr_bang_enum_source(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (demr_bang_enum_call(nt, recv)) return 1;
+  recv = nt_paren_single(nt, recv);
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  if (!vn || !sc) return 0;
+  int any = 0;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !demr_bang_enum_call(nt, nt_ref(nt, w, "value"))) return 0;
+    any = 1;
+  }
+  return any;
+}
+
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -14101,6 +14128,20 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       return 0;
     }
     if (sp_streq(nm, "each_with_index")) {
+      /* an Enumerator's each_with_index with a block is its with_index:
+         the same pairs, the same value, and the walk that writes a gsub!'s
+         or a map!'s block values back to its receiver */
+      int eci = comp_core_class(c, CORE_ENUMERATOR);
+      if (rty->recv >= 0 && demr_recv_ty(c, rty) == TY_ENUMERATOR && demr_bang_enum_source(c, rty->recv) &&
+          nt_ref(nt, id, "arguments") < 0 &&
+          nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
+          (eci < 0 || (!call_answers(c, -1, eci, "each_with_index", 0, NULL) &&
+                       !call_answers(c, -1, eci, "with_index", 0, NULL)))) {
+        if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", "each_with_index");
+        nt_node_set_str(nt, id, "name", "with_index");
+        *changed = 1;
+        return 1;
+      }
       if (demr_rewrite_range_enum0(c, nt, id, rty, changed)) return 1;
       return demr_rewrite_struct_iter(c, nt, id, nm, 1, rty, ctx, changed);
     }

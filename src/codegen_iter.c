@@ -6708,6 +6708,11 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
     if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
         an_blockless_bang_enum_name(nt_str(nt, recv, "name")) && nt_ref(nt, recv, "receiver") >= 0 &&
         repr_of(c, nt_ref(nt, recv, "receiver")).kind == RK_BOXED) return 0;
+    /* (nor a receiver that is no call, a local or a sequence holding the
+       Enumerator: it may be a gsub!'s or a map!'s, whose block's values
+       the expression path's walk writes back, as it asks at run time) */
+    { int rv = nt_paren_single(nt, recv);
+      if (nt_kind(nt, rv) != NK_CallNode) return 0; }
     int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);

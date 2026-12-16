@@ -16976,10 +16976,16 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
        more than one type): a parameter the other call sites typed takes it
        boxed, rather than converting what it holds */
     int boxed_unknown = 0;
+    /* (so is a call on such a local, whose answer the local's type gives:
+       `id(a << e)` with `a` the memo of `each_with_object(m)`, `m = []`) */
+    int unk_read = anode;
+    while (at == TY_UNKNOWN && c->an.final_bind_pass && unk_read >= 0 && nt_kind(nt, unk_read) == NK_CallNode &&
+           !nt_safe_nav(nt, unk_read) && infer_type(c, unk_read) == TY_UNKNOWN)
+      unk_read = nt_ref(nt, unk_read, "receiver");
     if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
-        nt_kind(nt, anode) == NK_LocalVariableReadNode) {
-      const char *an_nm = nt_str(nt, anode, "name");
-      Scope *as = comp_scope_of(c, anode);
+        unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
+      const char *an_nm = nt_str(nt, unk_read, "name");
+      Scope *as = comp_scope_of(c, unk_read);
       LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
       /* (not from a method no call reaches: it is not emitted, and its
          locals are untyped only because its parameters were never bound) */

@@ -271,8 +271,25 @@ int sp_process_open_redirect(const char *path, int slot, int *owned) {
 /* The same for `[path, mode]` and `[path, mode, perm]`, with the flags and
    the permission the caller read from them (sp_process_open_redirect_array,
    lib/sp_poly_cold.c). */
+/* the copies start above the descriptors the options name, so a copy never takes a descriptor that
+   `9 => 3` reads as the parent's own (sp_process_redirect_past_std raises it) */
+SP_TLS int sp_process_dup_floor = 3;
+SP_TLS int sp_process_named[64], sp_process_nnamed;
+/* the floor is past the descriptor limit when the options name a descriptor at its top: the lowest free one
+   the options do not name then */
+static int sp_process_dup_unnamed(int fd) {
+  for (int k = 3;;) {
+    int n = fcntl(fd, F_DUPFD_CLOEXEC, k), named = 0;
+    if (n < 0) return n;
+    for (int i = 0; i < sp_process_nnamed && !named; i++) named = sp_process_named[i] == n;
+    if (!named) return n;
+    close(n);
+    k = n + 1;
+  }
+}
 int sp_process_dup_std(int fd, int slot, int *owned) {
-  int n = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  int n = fcntl(fd, F_DUPFD_CLOEXEC, sp_process_dup_floor);
+  if (n < 0 && sp_process_dup_floor > 3 && (errno == EINVAL || errno == EMFILE)) n = sp_process_dup_unnamed(fd);
   if (n < 0) sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
   if (owned[slot] >= 0) close(owned[slot]);
   owned[slot] = n;

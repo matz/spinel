@@ -375,7 +375,9 @@ module Net
         @header.delete("content-type")
         return nil
       end
-      @header["content-type"] = [type + params.map { |k, v| "; #{k}=#{v}" }.join("")]
+      # through the checked setter: a CR or LF in the type or a parameter
+      # would end the header on the wire and start another
+      __set_field("Content-Type", type + params.map { |k, v| "; #{k}=#{v}" }.join(""))
     end
 
     alias content_type= set_content_type

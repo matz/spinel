@@ -44548,7 +44548,12 @@ int desugar_nil_count_arg(Compiler *c) {
     }
     else if (ak != NK_NilNode && ak != NK_LocalVariableReadNode) asked = 1;
     TyKind rt = infer_type(c, recv);
-    if (!(ty_is_array(rt) || (minmax && ty_is_hash(rt)))) continue;
+    /* (a receiver of more than one type, given a nil written out: its max
+       or min reads it as no count too, but for a Range's, which raises, and
+       a method of the program's of the name) */
+    int boxed = minmax && !asked && ty_is_untyped(rt) && rt != TY_UNKNOWN && !value_may_be_range(c, recv) &&
+                !an_user_defines_method(c, nm);
+    if (!boxed && !(ty_is_array(rt) || (minmax && ty_is_hash(rt)))) continue;
     if (cplan_user(c, id).mi >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, nm) >= 0) continue;
     if (!asked) {
       nt_node_set_ref(nt, id, "arguments", -1);

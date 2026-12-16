@@ -7002,7 +7002,6 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              past the 16th was dropped unevaluated, a post after a rest read
              an argument the rest had taken, and a splat or a keyword reached
              a positional slot whole. */
-          int *hsv9, *hty9;
           Buf hp9; memset(&hp9, 0, sizeof hp9);
           Buf *sv_pre9 = g_pre; g_pre = &hp9;
           Buf rb9; memset(&rb9, 0, sizeof rb9);
@@ -7011,7 +7010,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           free(rb9.p);
           TyKind argt9[4] = { TY_UNKNOWN, TY_UNKNOWN, TY_UNKNOWN, TY_UNKNOWN };
           for (int i = 0; i < argc && i < 4; i++) argt9[i] = repr_as_ty(c, argv[i]);
-          int hn9 = hoist_dispatch_args(c, argsN9, &hsv9, &hty9);
+          int args_mark = hoist_dispatch_args(c, argsN9, 0);
           g_pre = sv_pre9;
           buf_drain_to(&hp9, b);
           /* a call that can answer nil holds an Integer or Float with its
@@ -7179,7 +7178,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (slot9_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr9);
           else buf_printf(b, " } _t%d; })", tr9);
-          unhoist_dispatch_args(c, hn9, hsv9, hty9);
+          view_unwind(args_mark);
           (void)defmi9;
           free(arm_k9); free(arm_mi9);
           return 1;

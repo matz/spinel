@@ -1634,9 +1634,8 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   for (int i = 0; i < ns; i++) any |= poly_kind_row(c, S[i].k, name, argc, blk) != NULL;
   if (!any) return 0;
   int tv = hoist_boxed_rooted(c, recv);
-  pa->hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &pa->hsv, &pa->hvw);
+  pa->mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
-  pa->bslot = g_n_argov;
   view_bind_temp(recv, tv);
   pa->open = 1;
   Buf ab; memset(&ab, 0, sizeof ab);
@@ -1666,10 +1665,9 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   return 1;
 }
 
-void poly_kind_arms_close(Compiler *c, PolyKindArms *pa, Buf *b) {
+void poly_kind_arms_close(PolyKindArms *pa, Buf *b) {
   if (!pa->open) return;
   if (pa->arms) buf_puts(b, ")");
-  view_unbind(pa->bslot);
-  unhoist_dispatch_args(c, pa->hn, pa->hsv, pa->hvw);
+  view_unwind(pa->mark);
   pa->open = 0;
 }

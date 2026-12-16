@@ -37373,21 +37373,35 @@ static int alias_class_defines_upto(const NodeTable *nt, const char *cls, const 
 }
 
 /* `def <nw>(*spinel_alias_a__, &spinel_alias_b__) = <target>(*..., &...)`,
-   shaped like node `like` */
-static int alias_forwarder_like(NodeTable *nt, int like, const char *nw, const char *target) {
+   shaped like node `like`; ar >= 0 takes that many requireds in place of
+   the splat */
+static int alias_forwarder_like(NodeTable *nt, int like, const char *nw, const char *target, int ar) {
   int d = fwd_new_node_like(nt, like, "DefNode");
   int ps = fwd_new_node_like(nt, like, "ParametersNode");
-  int rp = fwd_new_node_like(nt, like, "RestParameterNode");
   int bp = fwd_new_node_like(nt, like, "BlockParameterNode");
-  nt_node_set_str(nt, rp, "name", "spinel_alias_a__");
   nt_node_set_str(nt, bp, "name", "spinel_alias_b__");
-  nt_node_set_ref(nt, ps, "rest", rp);
   nt_node_set_ref(nt, ps, "block", bp);
   int call = fwd_new_node_like(nt, like, "CallNode");
   int args = fwd_new_node_like(nt, like, "ArgumentsNode");
-  int sp = fwd_new_node_like(nt, like, "SplatNode");
-  nt_node_set_ref(nt, sp, "expression", local_read_like(nt, like, "spinel_alias_a__"));
-  nt_node_set_arr(nt, args, "arguments", &sp, 1);
+  if (ar < 0) {
+    int rp = fwd_new_node_like(nt, like, "RestParameterNode");
+    nt_node_set_str(nt, rp, "name", "spinel_alias_a__");
+    nt_node_set_ref(nt, ps, "rest", rp);
+    int sp = fwd_new_node_like(nt, like, "SplatNode");
+    nt_node_set_ref(nt, sp, "expression", local_read_like(nt, like, "spinel_alias_a__"));
+    nt_node_set_arr(nt, args, "arguments", &sp, 1);
+  }
+  else {
+    int req[8], rd[8];
+    for (int a = 0; a < ar; a++) {
+      char pn[32]; snprintf(pn, sizeof pn, "spinel_alias_p%d__", a);
+      req[a] = fwd_new_node_like(nt, like, "RequiredParameterNode");
+      nt_node_set_str(nt, req[a], "name", pn);
+      rd[a] = local_read_like(nt, like, pn);
+    }
+    nt_node_set_arr(nt, ps, "requireds", req, ar);
+    nt_node_set_arr(nt, args, "arguments", rd, ar);
+  }
   int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
   nt_node_set_ref(nt, ba, "expression", local_read_like(nt, like, "spinel_alias_b__"));
   nt_node_set_str(nt, call, "name", target);
@@ -37402,6 +37416,51 @@ static int alias_forwarder_like(NodeTable *nt, int like, const char *nw, const c
   /* an alias, not a def: no visibility section applies to it
      (resolve_inherited_aliases gives it the target's) */
   nt_node_set_int(nt, d, "alias_forwarder", 1);
+  return d;
+}
+
+/* `target(a[0], .., a[k-1], &b)`, a branch of alias_size_forwarder_like */
+static int alias_size_call_like(NodeTable *nt, int like, const char *target, int k) {
+  int call = fwd_new_node_like(nt, like, "CallNode"), args = fwd_new_node_like(nt, like, "ArgumentsNode"), av[8];
+  for (int i = 0; i < k; i++) {
+    int ix = fwd_new_node_like(nt, like, "IntegerNode");
+    nt_node_set_int(nt, ix, "value", i);
+    av[i] = fwd_new_call(nt, local_read_like(nt, like, "spinel_alias_a__"), "[]", ix);
+  }
+  nt_node_set_arr(nt, args, "arguments", av, k);
+  int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
+  nt_node_set_ref(nt, ba, "expression", local_read_like(nt, like, "spinel_alias_b__"));
+  nt_node_set_str(nt, call, "name", target);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", ba);
+  return call;
+}
+
+/* alias_forwarder_like's splat form for a builtin of lo to hi arguments
+   (Hash#fetch): the body calls target with a[0], .., a[k-1] when a.size
+   is k, as a literal call of the builtin passes them, and raises CRuby's
+   ArgumentError for another size */
+static int alias_size_forwarder_like(NodeTable *nt, int like, const char *nw, const char *target, int lo, int hi) {
+  int d = alias_forwarder_like(nt, like, nw, target, -1);
+  int bd = nt_ref(nt, d, "body");
+  char exp[32]; snprintf(exp, sizeof exp, "%d..%d", lo, hi);
+  int tail = spl_arity_raise(nt, "spinel_alias_a__", lo, exp, exp);
+  for (int k = hi; k >= lo; k--) {
+    int kn = fwd_new_node_like(nt, like, "IntegerNode");
+    nt_node_set_int(nt, kn, "value", k);
+    int sz = fwd_new_call(nt, local_read_like(nt, like, "spinel_alias_a__"), "size", -1);
+    int ifn = fwd_new_node_like(nt, like, "IfNode"), ys = fwd_new_node_like(nt, like, "StatementsNode");
+    int ns = fwd_new_node_like(nt, like, "StatementsNode"), el = fwd_new_node_like(nt, like, "ElseNode");
+    int yes = alias_size_call_like(nt, like, target, k);
+    nt_node_set_arr(nt, ys, "body", &yes, 1);
+    nt_node_set_arr(nt, ns, "body", &tail, 1);
+    nt_node_set_ref(nt, el, "statements", ns);
+    nt_node_set_ref(nt, ifn, "predicate", fwd_new_call(nt, sz, "==", kn));
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    tail = ifn;
+  }
+  nt_node_set_arr(nt, bd, "body", &tail, 1);
   return d;
 }
 
@@ -37451,7 +37510,7 @@ static int alias_builtin_rooted(const NodeTable *nt, const char *cls, const char
    whatever the class defines of `send` later, as __send__ does, and the
    keywords pass on as the alias passes them. */
 static int send_forwarder_like(NodeTable *nt, int like, const char *nw, const char *target) {
-  int d = alias_forwarder_like(nt, like, nw, target);
+  int d = alias_forwarder_like(nt, like, nw, target, -1);
   if (d < 0) return -1;
   int ps = nt_ref(nt, d, "parameters"), bd = nt_ref(nt, d, "body"), bn = 0;
   const int *bb = bd >= 0 ? nt_arr(nt, bd, "body", &bn) : NULL;
@@ -38135,12 +38194,20 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   nt_node_set_str(nt, os, "value", odc);
   nt_node_set_ref(nt, s, "new_name", ns);
   nt_node_set_ref(nt, s, "old_name", os);
-  *add = alias_forwarder_like(nt, s, nwc, hid);
   /* the builtin's own method, in a class deriving from Hash, Array or
      String: a call whose receiver is known to be of such a class names
-     it directly (desugar_builtin_alias_calls), and the forwarder keeps
-     its splat as written for one known only at run time */
-  if (alias_builtin_rooted(nt, cls, odc, n0)) {
+     it directly (desugar_builtin_alias_calls), and the forwarder takes a
+     call known only at run time: its splat as written, or the builtin's
+     count of requireds where that count is fixed (a splat passed to
+     `key?` reached the builtin as one argument) */
+  int rooted = alias_builtin_rooted(nt, cls, odc, n0), ar = -1;
+  const char *root = rooted ? alias_builtin_root(nt, cls, odc, n0) : NULL;
+  if (!root || !builtin_method_arity(root, odc, &ar) || ar > 8) ar = -1;
+  if (ar < 0 && root && sp_streq(root, "Hash") && sp_streq(odc, "fetch"))
+    *add = alias_size_forwarder_like(nt, s, nwc, hid, 1, 2);
+  else
+    *add = alias_forwarder_like(nt, s, nwc, hid, ar);
+  if (rooted) {
     int fd = *add, fb = nt_ref(nt, fd, "body"), fbn = 0;
     const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
     nt_node_set_str(nt, fd, "alias_of_builtin", odc);

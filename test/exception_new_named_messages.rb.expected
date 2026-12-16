@@ -1,0 +1,8 @@
+["123", :foo]
+""
+"NameError"
+["ab", :lookup, [1], true]
+["42", :lookup, [2], false, 3]
+message
+name
+["text", :item]

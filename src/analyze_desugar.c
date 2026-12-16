@@ -23992,6 +23992,33 @@ static int dmp_instance_method_alias(NodeTable *nt, int call, const char *cn, in
 /* The one def of instance method `x` in the bodies of module `mod`, the one
    module or class of the program its last segment names; -1 when there is
    none, more than one, or the module is not that. */
+/* The def of x among statements bv[0..bn) of a module body, through a
+   `begin` whose statements define it whatever else runs (its ensure
+   clause; its statements, where no rescue clause can take a raise that
+   skips the rest of them, else only the defs that lead them): its id,
+   *found; 0 where x has two such defs. */
+static int dmo_body_defs(const NodeTable *nt, const int *bv, int bn, const char *x, int *found, int depth, int lead) {
+  for (int i = 0; i < bn; i++) {
+    if (lead && nt_kind(nt, bv[i]) != NK_DefNode) break;
+    if (nt_kind(nt, bv[i]) == NK_BeginNode && depth < 8) {
+      int rescued = nt_ref(nt, bv[i], "rescue_clause") >= 0;
+      static const char *const parts[] = { "statements", "ensure_clause" };
+      for (int q = 0; q < 2; q++) {
+        int st = nt_ref(nt, bv[i], parts[q]);
+        if (st >= 0 && nt_kind(nt, st) == NK_EnsureNode) st = nt_ref(nt, st, "statements");
+        int sn = 0; const int *sv = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
+        if (sv && !dmo_body_defs(nt, sv, sn, x, found, depth + 1, q == 0 && rescued)) return 0;
+      }
+      continue;
+    }
+    if (nt_kind(nt, bv[i]) != NK_DefNode || nt_ref(nt, bv[i], "receiver") >= 0) continue;
+    const char *dn = nt_str(nt, bv[i], "name");
+    if (!dn || !sp_streq(dn, x)) continue;
+    if (*found >= 0) return 0;
+    *found = bv[i];
+  }
+  return 1;
+}
 static int dmo_module_def(const NodeTable *nt, const char *mod, const char *x) {
   int found = -1, mods = 0;
   for (int id = 0; id < nt->count; id++) {
@@ -24002,13 +24029,7 @@ static int dmo_module_def(const NodeTable *nt, const char *mod, const char *x) {
     mods++;
     int body = class_def_body(nt, id), bn = 0;
     const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++) {
-      if (nt_kind(nt, bv[i]) != NK_DefNode || nt_ref(nt, bv[i], "receiver") >= 0) continue;
-      const char *dn = nt_str(nt, bv[i], "name");
-      if (!dn || !sp_streq(dn, x)) continue;
-      if (found >= 0) return -1;
-      found = bv[i];
-    }
+    if (!dmo_body_defs(nt, bv, bn, x, &found, 0, 0)) return -1;
   }
   return mods ? found : -1;
 }

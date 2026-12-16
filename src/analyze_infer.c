@@ -11397,8 +11397,15 @@ static int reopen_owner_of(Compiler *c, int id, int cn, const char *name) {
   MethodLookup ml = { .def_class = -1 };
   int ami = aci >= 0 ? call_target(c, id, aci, name, 0, &ml) : -1;
   /* the reopen's own method under this very name: an alias taken before the
-     reopen (`alias orig_first first`) still names the builtin */
-  if (ami < 0 || ml.def_class != aci || !c->scopes[ami].name || !sp_streq(c->scopes[ami].name, name)) return -1;
+     reopen (`alias orig_first first`) still names the builtin. An alias the
+     reopen makes of its own method (`alias_method :to_param, :to_query`)
+     names that method, ahead of an Object one of the name. */
+  if (ami < 0 || ml.def_class != aci || !c->scopes[ami].name) return -1;
+  if (!sp_streq(c->scopes[ami].name, name)) {
+    int ab = 0;
+    const char *an = comp_resolve_alias_ex(c, aci, name, NULL, &ab);
+    if (ab || !an || sp_streq(an, name) || !sp_streq(an, c->scopes[ami].name)) return -1;
+  }
   if (cplan_reopen_runs_builtin(c, id, ami)) return -1;
   return ami;
 }

@@ -24504,6 +24504,9 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   int e = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, w->blk, spliced, arm, to, NULL, w->refuse ? 0 : nv, last, els, 0);
   if (e >= 0 && !w->refuse) ver_else_core_ctor(c, w->cls, w->sg, w->name, els);
   c->scopes[e].entry = ENTRY_NAMED;
+  /* (its else arm raises NoMethodError: where no version is live, a call of any count raises that, not ArgumentError,
+     arity_conditional_dispatch) */
+  if (!w->refuse && w->els == VK_NOMETHOD) nt_node_set_int(nt, c->scopes[e].def_node, "ver_els_nomethod", 1);
   if (!w->refuse && w->els == VK_BASIC_MM) {
     nt_node_set_int(nt, c->scopes[e].def_node, "vk_basic_mm", 1);
     scope_local_intern(&c->scopes[e], "__bmm_w");

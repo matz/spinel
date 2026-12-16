@@ -11564,7 +11564,24 @@ static int rest_required_for(Compiler *c, Scope *m) {
    no method. Their existing selector decides whether a count error belongs
    to a live method; otherwise their missing-method arm must run instead. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  if (!m) return 0;
+  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0)) return 1;
+  /* ...and so do the version entries (Scope.entry) whose else arm raises
+     NoMethodError (ver_els_nomethod) and whose run-time test of a live
+     version the call can make (emit_implied_entry_test), where their
+     parameters are required ones alone: the versions' own count, or the
+     call's (ver_call_arity; its `*r, **k` passes the count on) */
+  if (m->entry == ENTRY_NONE || m->rest_idx >= 0 || m->kwrest_idx >= 0 || m->def_node < 0 ||
+      !nt_int(c->nt, m->def_node, "ver_els_nomethod", 0)) return 0;
+  CplanCells cs;
+  if (!cplan_implied_entry_cells(c, (int)(m - c->scopes), 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
+  /* (each cell a reader kept: the test reads its global) */
+  for (int i = 0; i < cs.n; i++) {
+    HolderRef gh;
+    LocalVar *g = holder_gvar(c, cs.cell[i] + 1, &gh) ? gh.lv : NULL;
+    if (!g || cplan_cell_dropped(c, g)) return 0;
+  }
+  return 1;
 }
 
 /* Prefix only the check, after argument evaluation: putting the binding

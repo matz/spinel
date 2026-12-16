@@ -397,6 +397,7 @@ static const BuiltinOp bop_rows[] = {
     BOP_K(TY_STR_INT_HASH) | BOP_K(TY_STR_STR_HASH) | BOP_K(TY_INT_INT_HASH) | BOP_K(TY_INT_STR_HASH) |
     BOP_K(TY_SYM_POLY_HASH) | BOP_K(TY_STR_POLY_HASH) | BOP_K(TY_POLY_POLY_HASH), 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_recv_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_nomethod_recv_desc($b0)", 0, 0, BOPF_INTERNAL },
   /* the reason a call of a method_missing for a call that found no method sets and BasicObject#method_missing's error
      reads (sp_exc_mm_why: desugar_method_missing_why, mms_rewrite), the 4 bit its pending mark: a call sets the reason
      with the mark, and a hook takes it at its start (__mm_why_enter) or, unmarked, the reason of a call that found

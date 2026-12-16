@@ -201,8 +201,6 @@ int basicobject_own_method(const char *n);
 /* ...the part of it a builtin class above k's chain answers (String#length for a String subclass); own: only by a
    method of the builtin's own, ahead of Object (not Kernel's Array, which every object has) */
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
-/* the program's method_missing class k falls to that the split can call, or -1 */
-int mm_user(Compiler *c, int id, int k);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);

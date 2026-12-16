@@ -20889,6 +20889,13 @@ static int cplan_mm_method(Compiler *c, int id, int ci, int cmethod) {
   if (obj >= 0 && (t = call_target(c, id, obj, METHOD_MISSING_NAME, CT_REACH, NULL)) >= 0) return t;
   return call_target(c, id, -1, METHOD_MISSING_NAME, CT_REACH | CT_TOP, NULL);
 }
+/* Desugaring and conditional writes must agree on whether a missing
+   accessor can be handled, including every super in the hook. */
+int mm_user(Compiler *c, int id, int k) {
+  if (k < 0) return -1;
+  int mi = cplan_mm_method(c, id, k, 0);
+  return mm_chain(c, mi) ? mi : -1;
+}
 /* Missing hooks are not dispatched yet. New visibility checks retain the
    old self-call behaviour when the existing method table defines a hook. */
 int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod) {
@@ -28042,11 +28049,11 @@ int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWr
   CplanAttrPair p = cplan_attr_pair(c, id, cls, attr);
   *plan = (CplanCondWrite){ .pair = p, .read_guard = -1, .write_guard = -1 };
   if (p.reader < 0 && p.read.kind != ML_ATTR) {
-    plan->missing_reader = call_target(c, id, cls, METHOD_MISSING_NAME, CT_REACH, NULL) < 0;
+    plan->missing_reader = mm_user(c, id, cls) < 0;
     return plan->missing_reader;
   }
   if (p.writer < 0 && p.write.kind != ML_ATTR) {
-    if (call_target(c, id, cls, METHOD_MISSING_NAME, CT_REACH, NULL) >= 0) return 0;
+    if (mm_user(c, id, cls) >= 0) return 0;
     plan->missing_writer = 1;
   }
   if (!nt_ignore_visibility(c->nt, id)) {

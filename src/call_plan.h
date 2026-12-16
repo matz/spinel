@@ -2018,6 +2018,9 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id);
    Computed afresh. */
 PolyPlan cplan_poly_cls_values(Compiler *c, int id);
 int cplan_visibility_class(Compiler *c, int id, int ci);
+/* The instance method_missing the split can call, or -1. Lookup includes
+   the implicit Object parent unless an undef or a blank slate stops it. */
+int mm_user(Compiler *c, int id, int k);
 int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod);
 /* A String builtin may be undefined. *hook is the Ruby hook's scope or
    -1, and *undef is one for proved absence or negative for a live test. */

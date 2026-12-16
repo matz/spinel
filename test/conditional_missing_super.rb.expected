@@ -1,0 +1,20 @@
+:known
+17
+:known=
+9
+nil
+nil
+rhs
+:x=
+:x=
+[1]
+"undefined method 'x=' for an instance of Reader"
+true
+nil
+:x
+:x
+[]
+"undefined method 'x' for an instance of Writer"
+true
+:absent
+"undefined method 'absent' for main"

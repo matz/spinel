@@ -17,3 +17,14 @@ begin
 rescue ArgumentError => e
   p e.message
 end
+
+# A later assignment makes these receivers boxed. Read both the next
+# probe and the final answer from the original Array across yields.
+c = [1, 2, 3, 4, 5]
+p c.bsearch { |x| c[2] = 9 if x == 2; x >= 3 }
+c = "done"
+p c
+d = [1, 2, 3, 4, 5]
+p d.bsearch_index { |x| d[1] = 8 if x == 3; x >= 3 }
+d = "done"
+p d

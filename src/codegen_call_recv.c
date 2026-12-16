@@ -15884,6 +15884,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
   int recv = nt_ref(nt, id, "receiver");
   int has_blk = nt_ref(nt, id, "block") >= 0;
+  int live_read = kind == PF_ARRAY && (flags & PF_ARRAY_LIVE) && box;
   int t = ++g_tmp;
   /* A String mutator on a receiver that is no variable -- an element read,
      a Hash value -- has only the shared handle behind the box to take its
@@ -16019,6 +16020,9 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
        typed emitter would otherwise work on the copy, running a block over
        every element, and only the write-back would raise. */
     case PF_ARRAY:
+      /* The switch or the single-owner guard has already checked the box.
+         A live read needs the held receiver through the last yield. */
+      if (live_read) break;
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(%s, \"%s\", %d);",
                  t, rs, name, (flags & PF_MUT) != 0);
       break;
@@ -16043,11 +16047,11 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       break;
   }
   free(rb.p);
-  int slot = view_bind_temp(recv, t);
+  int slot = live_read ? view_bind_temp_read(recv, "sp_poly_to_poly_array", box) : view_bind_temp(recv, t);
   TyKind as = ty_poly_face_kind(kind);
   /* Publish the owner at the same point that establishes the root.
      The String arm above holds its own bytes. */
-  if (kind != PF_STRING && ty_gc_holds_refs(c, as)) {
+  if (!live_read && kind != PF_STRING && ty_gc_holds_refs(c, as)) {
     buf_puts(g_pre, " ");
     emit_gc_root_tmp_refs(c, as, t, g_pre);
     view_hold(slot);
@@ -16119,10 +16123,10 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      whose answer is the oint under the pin (bsearch, byteindex) already
      answers that form. */
   int wrap_o = keep_o && !arm_o && outer.kind == RK_OPT && outer.opt_producer && outer.as_ty == nat;
-  /* a block mutator over a boxed Array may run on the box itself
-     (emit_array_filter_loop), and then has nothing to write back */
+  /* A live read sees replacements made by the block. A live mutator
+     also has nothing to write back from a copy (emit_array_filter_loop). */
   CgFaceLive sv_fl = g_face_live;
-  int live_ok = kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk;
+  int live_ok = live_read || (kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk);
   g_face_live = (CgFaceLive){ live_ok ? recv : -1, live_ok ? box : 0, 0 };
   /* Only the pinned receiver identifies the producer. A plain lifted
      call reads a native String as bytes before the arm gets its value. */
@@ -16320,6 +16324,7 @@ static void emit_face_value(Compiler *c, TyKind slot, Repr source, const char *v
 static int face_probe_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch,
                           Buf *pre, Buf *val, Repr *result) {
   int sv_argov = g_n_argov;
+  CgFaceLive live = g_face_live;
   volatile int ok = 1;
   /* (the emitter state arm_probe_end puts back includes the loop, ensure
      and break state an arm abandoned partway through left set: a `times`
@@ -16327,15 +16332,14 @@ static int face_probe_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      method's ensure emitted a `continue` with no loop round it) */
   ArmProbe ap; arm_probe_begin(c, &ap, pre);
   if (setjmp(g_unsup_recover) == 0) *result = emit_face_arm(c, id, kind, flags, box, in_switch, val);
-  else { ok = 0; arm_probe_dropped(&ap); }
+  else { g_face_live = live; ok = 0; arm_probe_dropped(&ap); }
   arm_probe_end(c, &ap, ok);
   view_unbind(sv_argov);
   return ok;
 }
 
-/* One owner: exactly the re-entry, with the box kept only when a mutator
-   has to write back through it. Answers 0 when the typed emitter declined
-   the call, and the call goes on to the arms after this one. */
+/* One owner: keep the box for live reads and mutator write-back.
+   A declined call continues to the arms after the re-entry. */
 /* `poly.upto(lim [, exclusive])` that a String receiver may take
    (an_poly_str_upto): the receiver's tag picks String#upto, over the
    members sp_StrArray_from_string_range lists, or Integer#upto, counting
@@ -16471,7 +16475,8 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
      shared handle behind the box can absorb them; a plain box raises the
      NoMethodError the call raised before. Declined here, setbyte raised
      that NoMethodError for the handle as well. */
-  if ((flags & PF_MUT) && (kind == PF_ARRAY || kind == PF_STRING || kind == PF_HASH)) box = ++g_tmp;
+  if ((kind == PF_ARRAY && (flags & PF_ARRAY_LIVE)) ||
+      ((flags & PF_MUT) && (kind == PF_ARRAY || kind == PF_STRING || kind == PF_HASH))) box = ++g_tmp;
   int pa_frame = g_plan_check ? pa_begin(id) : -1;
   int kept = face_probe_arm(c, id, kind, flags, box, 0, &pre, &val, &result);
   if (g_plan_check) {

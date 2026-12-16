@@ -145,12 +145,18 @@ static void emit_combinator_enum_label(const char *name, int argc, int tn, Buf *
    whose elements can be nil) takes the element with it, where a plain read
    wrote an sp_int into the sp_oint (#9204). */
 static void emit_bsearch_param(Compiler *c, int block, const char *bp, const char *k, TyKind rt,
-                               int trecv, int tmid) {
+                               int trecv, int tmid, int live) {
   Scope *bsc = comp_scope_of(c, block);
   LocalVar *lv = bsc ? scope_local(bsc, block_param_name(c, block, 0)) : NULL;
   Repr slot = repr_of_slot(c, lv);
   TyKind et = ty_array_elem(rt);
   emit_indent(g_pre, g_indent + 1);
+  if (live) {
+    if (slot.kind == RK_OPT)
+      buf_printf(g_pre, "lv_%s = %s(sp_poly_arr_get(_t%d, _t%d));\n", bp, oint_unbox(slot.as_ty), trecv, tmid);
+    else buf_printf(g_pre, "lv_%s = sp_poly_arr_get(_t%d, _t%d);\n", bp, trecv, tmid);
+    return;
+  }
   if (slot.kind == RK_OPT) {
     if (rt == TY_POLY_ARRAY)
       buf_printf(g_pre, "lv_%s = %s(sp_PolyArray_get(_t%d, _t%d));\n", bp, oint_unbox(slot.as_ty), trecv, tmid);
@@ -187,19 +193,25 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
 
   const char *bp = block_param_name(c, block, 0);
   if (bp) bp = rename_local(bp);
-  int trecv = ++g_tmp, lo = ++g_tmp, hi = ++g_tmp, mid = ++g_tmp, sat = ++g_tmp;
-  Buf rb = expr_buf(c, recv);
-  emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-  buf_printf(g_pre, " _t%d = %s; ", trecv, rb.p ? rb.p : "NULL"); free(rb.p);
-  emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
+  int live = rt == TY_POLY_ARRAY && g_face_live_recv == recv && g_face_live_box;
+  int trecv = live ? g_face_live_box : ++g_tmp;
+  int lo = ++g_tmp, hi = ++g_tmp, mid = ++g_tmp, sat = ++g_tmp;
+  if (!live) {
+    Buf rb = expr_buf(c, recv);
+    emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
+    buf_printf(g_pre, " _t%d = %s; ", trecv, rb.p ? rb.p : "NULL"); free(rb.p);
+    emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
+  }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_int _t%d = 0, _t%d = sp_%sArray_length(_t%d); sp_bool _t%d = FALSE;\n",
-             lo, hi, k, trecv, sat);
+  buf_printf(g_pre, "sp_int _t%d = 0, _t%d = ", lo, hi);
+  if (live) buf_printf(g_pre, "sp_poly_arr_len(_t%d)", trecv);
+  else buf_printf(g_pre, "sp_%sArray_length(_t%d)", k, trecv);
+  buf_printf(g_pre, "; sp_bool _t%d = FALSE;\n", sat);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "while (_t%d < _t%d) {\n", lo, hi);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_int _t%d = _t%d + (_t%d - _t%d) / 2;\n", mid, lo, hi, lo);
-  if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid);
+  if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid, live);
 
   /* A next can supply a different kind than the tail. Keep such answers
      and nullable numbers boxed for the Enumerator's Ruby comparison rules. */
@@ -245,6 +257,7 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
   else emit_ctype(c, et, g_pre);
   buf_printf(g_pre, " _t%d = _t%d ? ", result, sat);
   if (x->op->result == TY_INT) buf_printf(g_pre, "sp_oint_of(_t%d)", lo);
+  else if (live) buf_printf(g_pre, "sp_poly_arr_get(_t%d, _t%d)", trecv, lo);
   else if (oint_kind(et)) buf_printf(g_pre, "sp_%sArray_oget(_t%d, _t%d)", k, trecv, lo);
   else buf_printf(g_pre, "sp_%sArray_get(_t%d, _t%d)", k, trecv, lo);
   buf_printf(g_pre, " : %s;", oint_kind(et) ? oint_nil(et) : et == TY_POLY ? "sp_box_nil()" : "NULL");

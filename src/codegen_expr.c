@@ -3448,8 +3448,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     holder_slot_buf(c, &h, &ref);
     /* (one representation: a handle slot takes the new String in its face) */
     if (h.r.handle && op && sp_streq(op, "+")) {
-      buf_printf(b, "({ %s = sp_strface_h_bytes(sp_str_plus(sp_strbuf_read(%s), ", ref.p, ref.p);
-      emit_str_expr(c, v, b); buf_puts(b, ")); ");
+      buf_printf(b, "({ %s = sp_String_plus_cstr(%s, ", ref.p, ref.p);
+      emit_str_expr(c, v, b); buf_puts(b, "); ");
       emit_strbuf_node_read(c, id, ref.p, b);
       buf_puts(b, "; })");
     }

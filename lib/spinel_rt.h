@@ -17539,6 +17539,11 @@ static SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
   }
   return sp_String_new_shared(s);
 }
+/* Handle-face String#+ against a C byte operand: preserves nil-receiver
+   NoMethodError, nil-operand TypeError, and O(1) 0xfe handle adoption (#11391). */
+static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, const char *b) {
+  return sp_strface_h_bytes(sp_str_plus(sp_strbuf_read(a), b));
+}
 /* bytes held across a block that are a live payload's (a view a bound read
    answered, marker 0xfd, of a handle that is not frozen) are copied: the
    handle can change under the hold (`s.concat(s, s)` reads s after the first

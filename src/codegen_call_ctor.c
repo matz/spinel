@@ -4819,6 +4819,93 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   return 1;
 }
 
+/* Keep the literal Symbol fast path, but let the normal Hash emitter
+   merge spreads and compute keys. OpenStruct takes its own member table. */
+static void emit_openstruct_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int n = 0, seed = argc == 1 ? argv[0] : -1;
+  int literal = seed >= 0 && nt_is_hash_kind(nt_kind(nt, seed));
+  const int *pairs = literal ? nt_arr(nt, seed, "elements", &n) : NULL;
+  int simple = !argc || literal || (seed >= 0 && nt_kind(nt, seed) == NK_NilNode);
+  for (int i = 0; i < n && simple; i++)
+    simple = nt_kind(nt, pairs[i]) == NK_AssocNode && nt_kind(nt, nt_ref(nt, pairs[i], "key")) == NK_SymbolNode;
+  if (!simple) {
+    if (seed >= 0 && (literal || ty_is_hash(repr_as_ty(c, seed)) || repr_of(c, seed).kind == RK_BOXED)) {
+      buf_puts(b, "sp_openstruct_from_poly(");
+      emit_boxed(c, seed, b);
+      buf_puts(b, ")");
+    }
+    else unsupported(c, id, "OpenStruct.new argument form");
+    return;
+  }
+  int th = ++g_tmp;
+  buf_printf(b, "({ sp_SymPolyHash *_h%d = sp_SymPolyHash_new(); SP_GC_ROOT(_h%d); ", th, th);
+  for (int i = 0; i < n; i++) {
+    int val = nt_ref(nt, pairs[i], "value");
+    int tv = hold_operand(c, val, TY_POLY, 1, ++g_tmp, 0, " ", b);
+    buf_printf(b, "sp_SymPolyHash_set(_h%d, ", th);
+    emit_expr(c, nt_ref(nt, pairs[i], "key"), b);
+    buf_printf(b, ", _t%d); ", tv);
+  }
+  buf_printf(b, "sp_OpenStruct_new_from(_h%d); })", th);
+}
+
+/* Constructor arguments run before a name or protocol conversion can
+   raise. Keep conversion order explicit, independent of C argument order. */
+static void emit_socket_new(Compiler *c, int argc, const int *argv, Buf *b) {
+  buf_puts(b, "({ ");
+  int domain = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int type = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int protocol = argc >= 3 ? hold_operand(c, argv[2], TY_POLY, 1, ++g_tmp, 1, " ", b) : 0;
+  int family = ++g_tmp, kind = ++g_tmp;
+  buf_printf(b, "sp_int _t%d = sp_sock_family_arg(_t%d, 1); sp_int _t%d = sp_sock_family_arg(_t%d, 0); "
+                "sp_sock_new(_t%d, _t%d, ", family, domain, kind, type, family, kind);
+  if (protocol) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(_t%d)", protocol, protocol);
+  else buf_puts(b, "0");
+  buf_puts(b, "); })");
+}
+
+static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const int *argv, Buf *b) {
+  /* TCPServer.new(host, port) / (port), with NULL for a nil host;
+     TCPSocket.new(host, port), which connect_timeout: bounds. The handle
+     IS an sp_File with a socket-kind mode label (#2922). */
+  if (sp_streq(cn, "TCPServer") && argc >= 1) {
+    buf_puts(b, "sp_sock_tcp_server(");
+    if (argc >= 2) { emit_native_value_arg(c, "string?", argv[0], b); buf_puts(b, ", "); emit_sock_port_arg(c, argv[1], b); }
+    else { buf_puts(b, "NULL, "); emit_sock_port_arg(c, argv[0], b); }
+    buf_puts(b, ")");
+    return 1;
+  }
+  if (sp_streq(cn, "TCPSocket") && argc >= 2) {
+    if (emit_tcp_connect_timeout(c, argc, argv, b)) return 1;
+    buf_puts(b, "sp_sock_tcp_client(");
+    emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
+    emit_sock_port_arg(c, argv[1], b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  /* UDPSocket.new / UDPSocket.new(Socket::AF_INET6) */
+  if (sp_streq(cn, "UDPSocket") && argc <= 1) {
+    buf_puts(b, "sp_sock_udp_new(");
+    if (argc == 1) emit_sock_family_arg(c, argv[0], 1, b); else buf_puts(b, "0");
+    buf_puts(b, ")");
+    return 1;
+  }
+  if (sp_streq(cn, "Socket") && argc >= 2) {
+    emit_socket_new(c, argc, argv, b);
+    return 1;
+  }
+  if (sp_streq(cn, "UNIXServer") && argc == 1) {
+    buf_puts(b, "sp_sock_unix_server("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (sp_streq(cn, "UNIXSocket") && argc == 1) {
+    buf_puts(b, "sp_sock_unix_connect("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
+
 /* Is Array.new(n, fill)'s fill held only in its C temp across the array's
    allocation: a fresh handle box, or an object the
    operand builds where it stands (`Array.new(2, {})`, `Array.new(3, "x#{i}")`),
@@ -6093,89 +6180,15 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* File.new is File.open: handled by the File class-method block in the
        later dispatch (#2779). Dir.new likewise (#2821). */
     if (cn && (sp_streq(cn, "File") || sp_streq(cn, "Dir"))) { *out = 0; return 1; }
-    /* TCPServer.new(host, port) / (port), with NULL for a nil host;
-       TCPSocket.new(host, port), which connect_timeout: bounds. The handle
-       IS an sp_File with a socket-kind mode label (#2922). */
-    if (cn && sp_streq(cn, "TCPServer") && sp_feature_required("socket") && argc >= 1) {
-      buf_puts(b, "sp_sock_tcp_server(");
-      if (argc >= 2) { emit_native_value_arg(c, "string?", argv[0], b); buf_puts(b, ", "); emit_sock_port_arg(c, argv[1], b); }
-      else { buf_puts(b, "NULL, "); emit_sock_port_arg(c, argv[0], b); }
-      buf_puts(b, ")");
-      { *out = 1; return 1; }
+    if (cn && is_socket_class_name(cn) && sp_feature_required("socket") &&
+        emit_socket_constructor(c, cn, argc, argv, b)) {
+      *out = 1;
+      return 1;
     }
-    if (cn && sp_streq(cn, "TCPSocket") && sp_feature_required("socket") && argc >= 2) {
-      if (emit_tcp_connect_timeout(c, argc, argv, b)) { *out = 1; return 1; }
-      buf_puts(b, "sp_sock_tcp_client(");
-      emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
-      emit_sock_port_arg(c, argv[1], b);
-      buf_puts(b, ")");
-      { *out = 1; return 1; }
-    }
-    /* UDPSocket.new / UDPSocket.new(Socket::AF_INET6) */
-    if (cn && sp_streq(cn, "UDPSocket") && sp_feature_required("socket") && argc <= 1) {
-      buf_puts(b, "sp_sock_udp_new(");
-      if (argc == 1) emit_sock_family_arg(c, argv[0], 1, b); else buf_puts(b, "0");
-      buf_puts(b, ")");
-      { *out = 1; return 1; }
-    }
-    /* Socket.new(domain, type, protocol) */
-    if (cn && sp_streq(cn, "Socket") && sp_feature_required("socket") && argc >= 2) {
-      buf_puts(b, "sp_sock_new(");
-      emit_sock_family_arg(c, argv[0], 1, b); buf_puts(b, ", ");
-      emit_sock_family_arg(c, argv[1], 0, b); buf_puts(b, ", ");
-      if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0");
-      buf_puts(b, ")");
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "UNIXServer") && sp_feature_required("socket") && argc == 1) {
-      buf_puts(b, "sp_sock_unix_server("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
-      { *out = 1; return 1; }
-    }
-    if (cn && sp_streq(cn, "UNIXSocket") && sp_feature_required("socket") && argc == 1) {
-      buf_puts(b, "sp_sock_unix_connect("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
-      { *out = 1; return 1; }
-    }
-    /* OpenStruct.new(k: v, ..) / OpenStruct.new({k => v}) -- a dynamic
-       member bag backed by a symbol->value hash (#3135). Members are set
-       later via `o.k=`/`o[:k]=`; the ctor seeds from a literal keyword hash
-       or hash literal with symbol keys. */
     if (cn && sp_streq(cn, "OpenStruct") && sp_feature_required("ostruct")) {
-      int seed = -1;
-      if (argc == 1 && nt_is_hash_kind(nt_kind(nt, argv[0]))) seed = argv[0];
-      if (argc == 0 || (argc == 1 && seed >= 0)) {
-        int th = ++g_tmp;
-        buf_printf(b, "({ sp_SymPolyHash *_h%d = sp_SymPolyHash_new(); SP_GC_ROOT(_h%d);", th, th);
-        if (seed >= 0) {
-          int en = 0;
-          const int *els = nt_arr(nt, seed, "elements", &en);
-          for (int e = 0; e < en; e++) {
-            int key = nt_ref(nt, els[e], "key");
-            int val = nt_ref(nt, els[e], "value");
-            if (key < 0 || val < 0) continue;
-            NodeKind kk = nt_kind(nt, key);
-            buf_printf(b, " sp_SymPolyHash_set(_h%d, ", th);
-            if (kk == NK_SymbolNode) {
-              const char *kn = nt_str(nt, key, "value");
-              buf_printf(b, "sp_sym_intern(\"%s\")", kn ? kn : "");
-            }
-            else {
-              buf_puts(b, "sp_sym_intern(sp_poly_to_s("); emit_boxed(c, key, b); buf_puts(b, "))");
-            }
-            buf_puts(b, ", "); emit_boxed(c, val, b); buf_puts(b, ");");
-          }
-        }
-        buf_printf(b, " sp_OpenStruct_new_from(_h%d); })", th);
-        { *out = 1; return 1; }
-      }
-      /* a runtime hash argument (a variable / expression): seed the member
-         table from its entries at runtime (#3194). */
-      if (argc == 1 && (ty_is_hash(repr_as_ty(c, argv[0])) ||
-                        repr_of(c, argv[0]).kind == RK_BOXED)) {
-        buf_puts(b, "sp_openstruct_from_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-        { *out = 1; return 1; }
-      }
-      unsupported(c, id, "OpenStruct.new argument form");
-      { *out = 1; return 1; }
+      emit_openstruct_new(c, id, argc, argv, b);
+      *out = 1;
+      return 1;
     }
     /* `.new` on a constant Spinel could not resolve -- not a user class, not a
        builtin/stdlib class handled above (Mutex, Thread, etc. return earlier).

@@ -28281,6 +28281,9 @@ static int cplan_resolve_root_vis_refusal(Compiler *c, int id, int vrecv, TyKind
   }
   else if (vcid >= 0) {
     if (vcid == oci && !stamped) return 0;
+    /* A native instance method (StringScanner#check) answers ahead of
+       a private top-level def of the same name, as a Ruby method does. */
+    if (comp_native_method_find(c, vcid, vnm, 0, 0) >= 0) return 0;
     cname = class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
     boxed = rr.may_nil || is_immediate_class_name(cname);
   }

@@ -29,26 +29,41 @@ if [ "${1-}" = "--from-results" ]; then FROM=${2-}; shift 2 || exit 2; fi
 SP=$ROOT/bin/spinel
 [ -x "$SP" ] || { echo "plan-check: build bin/spinel first" >&2; exit 2; }
 JOBS=${PLAN_CHECK_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
-OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-plan-check.XXXXXX")
-PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-plan-check-parts.XXXXXX")
+OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-plan-check.XXXXXX") || exit 2
+PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-plan-check-parts.XXXXXX") || { rm -f "$OUT"; exit 2; }
+trap 'rm -rf "$PARTS"; rm -f "$OUT"' EXIT
 # one file per program: the parallel jobs' lines must not interleave. The
 # refused programs (test/reject, test/collect) are compiled too, for the
 # refusal shadow (refuse-*)
 # with --from-results, the reports the corpus leg wrote, and the programs
 # they name left out of the list
-if [ -n "$FROM" ]; then find "$FROM" -name "*.plan" -type f -exec cat {} + > "$PARTS/_results"; fi
-{ ls test/*.rb benchmark/*.rb packages/*/test/*.rb test/reject/*.rb test/collect/*.rb 2>/dev/null
-  [ -f build/optcarrot-single.rb ] && echo build/optcarrot-single.rb; } |
+if [ -n "$FROM" ]; then find "$FROM" -name "*.plan" -type f -exec cat {} + > "$PARTS/_results" || exit 2; fi
+# Share one Bash startup across a few programs, keeping at most JOBS
+# compilers active. A worker failure must not leave a partial report.
+set -o pipefail
+{
+  # Keep the corpus in Bash: passing every name to ls can exceed ARG_MAX.
+  shopt -s nullglob
+  files=(test/*.rb benchmark/*.rb packages/*/test/*.rb test/reject/*.rb test/collect/*.rb)
+  if [ -f build/optcarrot-single.rb ]; then files+=(build/optcarrot-single.rb); fi
+  if [ "${#files[@]}" -gt 0 ]; then printf '%s\n' "${files[@]}"; fi
+} |
   if [ -s "$PARTS/_results" ]; then awk -F": " 'NR == FNR { done[$1] = 1; next } !($0 in done)' "$PARTS/_results" -; else cat; fi |
-  xargs -P "$JOBS" -I{} sh -c '
-    # the compiler runs outside the pipe, so its exit status is kept: a
-    # program that fails after it reported some diagnostics is no clean one
-    out=$("$2" -c --no-line-map --plan-check "$1" -o /dev/null 2>&1); rc=$?
-    { printf "%s\n" "$out" | grep "^plan-check:" | sed "s|^|$1: |"
-      [ "$rc" -eq 0 ] || echo "$1: plan-check-exit: $rc"; } > "$3/$(printf %s "$1" | tr / _)"
-  ' _ {} "$SP" "$PARTS"
-find "$PARTS" -type f -exec cat {} + > "$OUT"
-rm -rf "$PARTS"
+  LC_ALL=C tr '\n' '\0' | xargs -0 -P "$JOBS" -n 8 bash -c '
+    sp=$1 parts=$2
+    shift 2
+    for f do
+      # Preserve a failing exit even after a partial diagnostic.
+      out=$("$sp" -c --no-line-map --plan-check "$f" -o /dev/null 2>&1); rc=$?
+      {
+        while IFS= read -r line; do
+          case "$line" in plan-check:*) printf "%s: %s\n" "$f" "$line" || exit 1;; esac
+        done <<< "$out" || exit 1
+        if [ "$rc" -ne 0 ]; then printf "%s: plan-check-exit: %s\n" "$f" "$rc"; fi
+      } > "$parts/${f//\//_}" || exit 1
+    done
+  ' _ "$SP" "$PARTS" || exit 2
+find "$PARTS" -type f -exec cat {} + > "$OUT" || exit 2
 # The programs listed here each pin a row flagged BOPF_INFERRED (inference
 # types the call in a rule of its own, so it records no row). Beside the
 # corpus-wide unrecorded count above, a listed program must also compile:
@@ -69,6 +84,3 @@ STRICT_UCALL_PROGRAMS="test/call_plan_reflection_override.rb test/call_plan_lite
 [ "${1-}" = "-v" ] && cat "$OUT"
 export STRICT_PROGRAMS STRICT_UCALL_PROGRAMS
 awk -f tools/plan_check.awk "$OUT"
-rc=$?
-rm -f "$OUT"
-exit "$rc"

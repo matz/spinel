@@ -2190,8 +2190,10 @@ int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc,
 /* Is mi a method an arm of call id's boxed dispatch on name reaches: a
    candidate class's table method or, for a name with versions, the
    version or entry call_target binds on that class, which the arm calls
-   (cplan_cand_target); a reader candidate's; or the same for a class
-   value's class methods. inst 0 asks the class-method arms alone. */
+   (cplan_cand_target); that method's private face twin, which the arm
+   binds where the call enforces visibility; a reader candidate's; or the
+   same for a class value's class methods. inst 0 asks the class-method
+   arms alone. */
 int cplan_cand_arm(Compiler *c, int id, const char *name, int mi, int inst);
 PolyPlan cplan_poly_block(Compiler *c, int id);
 /* Does blank-slate class k lack `name` where call id calls it, so the call
@@ -3528,6 +3530,22 @@ int cplan_count_cells(Compiler *c, int mi, CplanCells *out);
    (a variable-like call's, a private face's) answers the dispatcher's,
    which its arms test. NULL for other scopes. */
 const char *cplan_conditional_entry_selector(Compiler *c, int mi);
+/* ...the selector values whose arm runs a definition, in vals (cap of them): a private face twin's arms but those
+   that raise the private method's NoMethodError, ahead of any count as CRuby's lookup is (ver_disp_face_twins): how
+   many; -1 for every arm (any other dispatcher) */
+int cplan_disp_count_arms(Compiler *c, int mi, int *vals, int cap);
+/* ...and for boxed call id's receiver of class k, where it reaches a dispatcher with a private face twin that k does
+   not make public: the selector values whose arm is private, in vals (cap of them), and in *open whether another
+   arm is public: how many; -1 for any other method */
+int cplan_disp_face(Compiler *c, int id, int k, const char *name, int *vals, int cap, int *open);
+/* ...and where it reaches a version entry's private face twin that does not take the call's arguments, so that the
+   dispatch has no arm to run it: the twin, whose cells tell whether the private method is there ahead of the count, and
+   in *behind whether the lookup finds a private method behind them, in *always whether each of them is private too, so
+   that no cell need be read; -1 for none, for a count only the run tells (a splat), or where a method_missing of the
+   program's takes the call */
+int cplan_entry_face_uncalled(Compiler *c, int id, int k, const char *name, int *behind, int *always);
+/* Is method mi a private face twin, an entry's or a dispatcher's? */
+int cplan_private_face(const Compiler *c, int mi);
 int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int mask, int own, CplanCells *out);
 int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out);
 /* The same cells for an instance of cls where presence site id runs, which

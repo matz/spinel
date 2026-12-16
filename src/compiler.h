@@ -2286,7 +2286,7 @@ typedef struct {
   int ncond_disp;  /* the dispatchers defs under a run-time condition are lowered to (analyze_desugar.c; call_plan.c, ver_list_held) */
   char **rsc_names;   /* the names a class or module body defines, which `::Name` must not be read as the bare Name for (analyze_desugar.c, desugar_root_scoped_constants) */
   int n_rsc_names;
-  int nvcall_twins;   /* the VF_VCALL twins ver_vcall_twins made: call_target asks for one only when there are any */
+  int nvcall_twins;   /* the twins made, VF_VCALL (ver_vcall_twins) and VF_PRIVATE (ver_named_face_twin, ver_disp_face_twins): call_target asks for one only when there are any */
   int has_removes;    /* 1 once any class records a remove_method (comp_add_remove): ct_removed_at skips chain walks when 0 */
   int has_main_split; /* 1 once bare_main_split tags a node with "main_split": call_target / ct_lookup skip nt_int scan when 0 */
   /* the thunks of class methods taking their receiving class (cmethod_takes_self_cls) a

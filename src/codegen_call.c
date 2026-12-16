@@ -16820,17 +16820,42 @@ static int emit_guarded_cells_test(Compiler *c, const CplanCells *cs, const int 
 int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b) {
   return emit_guarded_cells_test(c, cs, NULL, tail, b);
 }
+/* ...the test that selector value v is one of arms (na of them; na -1: any arm, a positive value), an operand of
+   `&&` */
+static void emit_sel_arms(Buf *b, const char *v, const int *arms, int na) {
+  if (na < 0) { buf_printf(b, "%s > 0", v); return; }
+  if (!na) { buf_puts(b, "0"); return; }
+  buf_puts(b, "(");
+  for (int k = 0; k < na; k++) buf_printf(b, "%s%s == %d", k ? " || " : "", v, arms[k]);
+  buf_puts(b, ")");
+}
+/* ...the test that dispatcher selector global `selector` holds one of arms (emit_sel_arms) */
+static void emit_selector_test(Compiler *c, const char *selector, const int *arms, int na, Buf *b) {
+  const char *name = selector + 1;
+  HolderRef gh;
+  holder_gvar(c, name, &gh);
+  if (gh.r.kind == RK_BOXED) {
+    buf_printf(b, "({ sp_RbVal _sel = gv_%s; _sel.tag == SP_TAG_INT && ", name);
+    emit_sel_arms(b, "_sel.v.i", arms, na);
+    buf_puts(b, "; })");
+  }
+  else if (gh.r.kind == RK_OPT) {
+    buf_printf(b, "({ sp_oint _sel = gv_%s; !_sel.nil && ", name);
+    emit_sel_arms(b, "_sel.v", arms, na);
+    buf_puts(b, "; })");
+  }
+  else {
+    char v[64];
+    snprintf(v, sizeof v, "gv_%s", name);
+    buf_puts(b, "(");
+    emit_sel_arms(b, v, arms, na);
+    buf_puts(b, ")");
+  }
+}
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
   const char *selector = undefined ? NULL : cplan_conditional_entry_selector(c, mi);
   if (selector) {
-    const char *name = selector + 1;
-    HolderRef gh;
-    holder_gvar(c, name, &gh);
-    if (gh.r.kind == RK_BOXED)
-      buf_printf(b, "({ sp_RbVal _sel = gv_%s; _sel.tag == SP_TAG_INT && _sel.v.i > 0; })", name);
-    else if (gh.r.kind == RK_OPT)
-      buf_printf(b, "({ sp_oint _sel = gv_%s; !_sel.nil && _sel.v > 0; })", name);
-    else buf_printf(b, "(gv_%s > 0)", name);
+    emit_selector_test(c, selector, NULL, -1, b);
     return 1;
   }
   CplanCells cells;
@@ -16842,7 +16867,12 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
 }
 /* See codegen_internal.h. */
 int emit_count_guard_test(Compiler *c, int mi, Buf *b) {
-  if (cplan_conditional_entry_selector(c, mi)) return emit_implied_entry_test(c, mi, 0, b);
+  const char *selector = cplan_conditional_entry_selector(c, mi);
+  if (selector) {
+    int arms[VER_MAX_ARMS], na = cplan_disp_count_arms(c, mi, arms, VER_MAX_ARMS);
+    emit_selector_test(c, selector, arms, na, b);
+    return 1;
+  }
   CplanCells cells;
   return cplan_count_cells(c, mi, &cells) && emit_cells_answer(c, &cells, b);
 }
@@ -21251,8 +21281,34 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     int sv_pd3 = g_prot_declared; g_prot_declared = id;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
     g_prot_declared = sv_pd3;
-    if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+    /* (a private def under a run-time condition: private once its branch ran, and undefined while none has) */
+    int face[VER_MAX_ARMS], fopen = 0, nf = cplan_disp_face(c, id, k, vnm, face, VER_MAX_ARMS, &fopen);
+    if (nf >= 0) {
+      const char *sel = cplan_conditional_entry_selector(c, call_target(c, id, k, vnm, 0, NULL));
+      buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+      buf_puts(b, ") { if ("); emit_selector_test(c, sel, face, nf, b);
+      buf_puts(b, ") "); emit_vis_raise_boxed(SP_VIS_PRIVATE, vnm, tv, b);
+      buf_puts(b, "; ");
+      if (fopen) { buf_puts(b, "if (!"); emit_selector_test(c, sel, NULL, -1, b); buf_puts(b, ") "); }
+      buf_printf(b, "{ sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } } ", tv, vnm, tv);
+      continue;
+    }
+    int behind = 0, always = 0, un = cplan_entry_face_uncalled(c, id, k, vnm, &behind, &always);
+    Buf live = {0}, open = {0};
+    if (un >= 0 && (always || (emit_implied_entry_test(c, un, 0, &live) && emit_count_guard_test(c, un, &open)))) {
+      buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+      if (!always && !sp_streq(open.p, "0")) buf_printf(b, " && !(%s)", open.p);
+      buf_puts(b, ") { ");
+      if (!behind) buf_printf(b, "if (%s) ", live.p);
+      emit_vis_raise_boxed(SP_VIS_PRIVATE, vnm, tv, b);
+      buf_puts(b, "; ");
+      if (!behind) buf_printf(b, "sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", tv, vnm, tv);
+      buf_puts(b, "} ");
+    }
+    free(live.p);
+    free(open.p);
+    if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     {
       char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
                                vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);

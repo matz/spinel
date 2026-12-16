@@ -3083,8 +3083,10 @@ int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, ch
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b);
 /* The test, to b, under which a call of method mi, of which only the run
    time tells whether it is there, counts its arguments: a conditional
-   dispatcher's selector, or a version entry's cells (cplan_count_cells). 0,
-   writing nothing, where the count is always taken. (codegen_call.c) */
+   dispatcher's selector, by the arms that run a definition
+   (cplan_disp_count_arms), or a version entry's cells
+   (cplan_count_cells). 0, writing nothing, where the count is always
+   taken. (codegen_call.c) */
 int emit_count_guard_test(Compiler *c, int mi, Buf *b);
 void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b);
 /* Does `given` arguments into m fail its count rule? Then msg holds CRuby's

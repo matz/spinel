@@ -20768,6 +20768,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= widen_proc_params_poly(c, recv);
         changed |= widen_proc_params_poly(c, aav[0]);
       }
+      /* (an operand only the run time holds, a Proc read out of an Array, `tw << [pr].last`, hands the receiver
+         what it answers or is handed what the receiver answers, as well: the receiver's params take it boxed) */
+      else if (an == 1 && aav && infer_type(c, aav[0]) == TY_POLY)
+        changed |= widen_proc_params_poly(c, recv);
     }
 
     /* proc.curry: the deferred realization passes each accumulated argument

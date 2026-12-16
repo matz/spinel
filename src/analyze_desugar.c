@@ -48820,7 +48820,7 @@ static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod
   int lo = 0, hi = h->nmix;
   while (lo < hi) { int md = (lo + hi) / 2; if (strcmp(h->mix[md].name, mod) < 0) lo = md + 1; else hi = md; }
   const char *host = NULL;
-  int used = 0;
+  int used = 0, others = 0;
   for (int e = lo; e < h->nmix && sp_streq(h->mix[e].name, mod);) {
     int id = h->mix[e].call, names = 0;
     while (e < h->nmix && h->mix[e].call == id && sp_streq(h->mix[e].name, mod)) { names++; e++; }
@@ -48842,11 +48842,15 @@ static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod
     else if (sp_streq(nm, "include") && h->parent[id] >= 0 && nt_kind(nt, h->parent[id]) == NK_StatementsNode &&
              h->parent[h->parent[id]] >= 0 && nt_kind(nt, h->parent[h->parent[id]]) == NK_ProgramNode)
       target = "Object";
-    if (!target || !(rbself_builtin(target) || sp_streq(target, "Object")) ||
-        (host && !sp_streq(host, target))) return NULL;
+    if (!target) return NULL;
+    /* a program class beside Object: Object's methods run with any value as self, and so reach its
+       instances too, through the reflective setter that writes each class's own slot */
+    if (!rbself_builtin(target) && !sp_streq(target, "Object")) { others = 1; continue; }
+    if (host && !sp_streq(host, target)) return NULL;
     host = target;
   }
   if (h->reads[at - h->rn] != used) return NULL;
+  if (others && (!host || !sp_streq(host, "Object"))) return NULL;
   return host;
 }
 

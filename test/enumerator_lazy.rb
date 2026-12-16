@@ -32,8 +32,13 @@ p xs.lazy.drop_while { |x| next false if x == 3; true }.to_a
 p xs.lazy.flat_map { |x| next [x, x] if x > 4; [] }.to_a
 p (1..).lazy.map { |x| next x * 100 if x.even?; x }.select { |x| next false if x == 3; true }.first(3)
 p xs.each.lazy.map { |x| begin; next -x if x > 4; x; ensure; print "."; end }.to_a
-begin
+
+# a stage's block runs after the call that took it returned, so its `break`
+# is a LocalJumpError, also in a method and in a chain inside another stage
+def lazy_break(xs)
   xs.lazy.map { |x| break 9 if x == 8; next 0 if x == 3; x }.to_a
 rescue LocalJumpError => e
-  puts e.message
+  e.message
 end
+p lazy_break(xs)
+p((xs.lazy.map { |x| next 0 if x == 3; [1].lazy.select { |y| break if x == 8; y }.to_a }.to_a rescue $!.class))

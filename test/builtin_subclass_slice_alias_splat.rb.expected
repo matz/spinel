@@ -1,0 +1,13 @@
+[2, 3]
+"el"
+{a: 1, c: 3}
+2
+"e"
+[2, 3]
+3
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+[2, 3]
+"el"

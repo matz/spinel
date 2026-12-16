@@ -31164,6 +31164,14 @@ static void spl_forward_optional_keywords(Compiler *c, int id, TyKind rt, const 
   elab_swap_nodes(c, id, branch);
   comp_stamp_nodes_from(c, base, id);
 }
+/* The builtin class whose method `nm` is on an instance of class k, a
+   subclass of Array, Hash or String; NULL for any other class */
+static const char *spl_alias_fwd_class(Compiler *c, int k, const char *nm) {
+  if (k < 0 || k >= c->nclasses || comp_ary_root(c, k) < 0 || !nm) return NULL;
+  const char *cls = comp_ary_is_hash(c, k) ? "Hash" : comp_ary_is_str(c, k) ? "String" : NULL;
+  if (!cls && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) cls = "Array";
+  return cls;
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -31220,7 +31228,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
                     : ty_is_string(rt) ? "String" : rt == TY_TIME ? "Time"
                     : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
-                      cplan_builtin_call(c, id) ? "Time" : NULL;
+                      cplan_builtin_call(c, id) ? "Time"
+                    /* (a builtin alias's forwarder in a subclass of Array, Hash or
+                       String, `def sl(*a, &b) = slice(*a, &b)`: the builtin's) */
+                    : ty_is_object(rt) && nt_int(nt, id, "alias_fwd", 0) ? spl_alias_fwd_class(c, ty_object_class(rt), nm)
+                    : NULL;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */
     int lo = 0, hi = 0; const char *lo_exp = NULL, *hi_exp = NULL;
@@ -38527,6 +38539,13 @@ int desugar_builtin_alias_calls(Compiler *c) {
         comp_grow_node_arrays(c);
         c->nscope[sf] = c->nscope[id];
       }
+    }
+    /* a splat the call passes is the builtin's now: it dispatches on the
+       length as the builtin's own call does (`d.sl(*a)`, sl an alias of
+       slice, took the one-argument read for every count) */
+    {
+      int sac = 0; const int *sav = nt_call_args(nt, id, &sac);
+      if (nt_argv_has_splat(nt, sav, sac)) expand_static_splat_args(c, id, id + 1);
     }
     changed = 1;
   }

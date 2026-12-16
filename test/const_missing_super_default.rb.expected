@@ -1,0 +1,8 @@
+1
+"uninitialized constant Sup::NG"
+:NG
+Sup
+[1, "uninitialized constant Sup::NG"]
+["uninitialized constant Kid::NG2", :NG2, Kid]
+[:ok, [NameError, "uninitialized constant Mo::BAD", :BAD]]
+"uninitialized constant Object2::ZZ"

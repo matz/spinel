@@ -2332,8 +2332,12 @@ sp_bool sp_io_is_a(sp_File *f, const char *cls) {SP_GC_ROOT(f);
   if (strcmp(cls, "Kernel") == 0) return 1;   /* Object includes Kernel */
   /* IO includes Enumerable (File and the sockets through it); a NULL
      handle is nil, and a stat answer a File::Stat, neither of them one */
-  if (strcmp(cls, "Enumerable") == 0)
-    return f && !(f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0));
+  int stat = f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0);
+  if (strcmp(cls, "Enumerable") == 0 || strcmp(cls, "File::Constants") == 0) return f && !stat;   /* (and File::Constants, as Enumerable) */
+  /* a stat's handle is a File::Stat, which is a Comparable and no IO */
+  if (stat)
+    return strcmp(cls, "File::Stat") == 0 || strcmp(cls, "Comparable") == 0 ||
+           strcmp(cls, "Object") == 0 || strcmp(cls, "BasicObject") == 0;
   for (const char *k = sp_io_kind_name(f); k; k = sp_io_super_of(k))
     if (strcmp(k, cls) == 0) return 1;
   return 0;
@@ -2347,6 +2351,8 @@ int sp_io_pick_class(sp_File *f, const char *const *names, const int *idx) {SP_G
   return 0x7fffffff;
 }
 sp_bool sp_io_instance_of(sp_File *f, const char *cls) {SP_GC_ROOT(f);
+  if (cls && f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
+    return strcmp(cls, "File::Stat") == 0;
   return cls && strcmp(sp_io_kind_name(f), cls) == 0;
 }
 

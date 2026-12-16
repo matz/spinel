@@ -393,6 +393,12 @@ void sp_nil_recv(const char*meth){SP_GC_ROOT_STR(meth);
   char*msg=sp_str_alloc_raw(cap);
   snprintf(msg,cap,"undefined method '%s' for nil",meth);
   SP_GC_ROOT_STR(msg);
+  /* (NoMethodError#receiver is nil and #args an empty list; the list is
+     made before the staging, which an allocation that raises would leave) */
+  sp_PolyArray *args=sp_PolyArray_new();
+  SP_GC_ROOT(args);
+  sp_exc_stage_recv(sp_box_nil());
+  sp_exc_stage_key(sp_box_poly_array(args));
   sp_raise_cls("NoMethodError",msg);
 }
 sp_int sp_str_length_m(const char*s){if(!s)sp_nil_recv("length");return sp_str_length(s);}
@@ -1245,6 +1251,18 @@ uint32_t*sp_utf8_decode_all(const char*s,size_t*out_n){size_t cap=8,n=0;uint32_t
 /* Length-aware variant: honors `bl` bytes so a NUL in the charset (e.g.
    `"a\0b".count(itself)`) is a real member rather than a terminator. */
 static inline int sp_str_cp_at(const char*p,uint32_t*cp,int bin){if(bin){*cp=(unsigned char)*p;return 1;}return sp_utf8_decode(p,cp);}
+/* The range a character set wrote backwards ("z-a"), for CRuby's message,
+   which names it where both ends are below 256 (each written as its byte):
+   noted where the parse meets it, raised by its caller */
+static SP_THREAD_LOCAL char sp_tr_bad[4];
+static void sp_tr_note_bad(uint32_t lo, uint32_t hi) {
+  if (lo < 256 && hi < 256) { sp_tr_bad[0] = (char)lo; sp_tr_bad[1] = '-'; sp_tr_bad[2] = (char)hi; sp_tr_bad[3] = 0; }
+  else sp_tr_bad[0] = 0;
+}
+static SP_NORETURN void sp_tr_raise_bad(void) {
+  if (!sp_tr_bad[0]) sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid range \"%s\" in string transliteration", sp_tr_bad));
+}
 static uint32_t *sp_charset_decode_buf(const char *s, size_t bl, int bin,
                                        uint32_t *sbuf, size_t scap,
                                        size_t *out_n, int *err) {
@@ -1301,6 +1319,7 @@ static uint32_t *sp_charset_decode_buf(const char *s, size_t bl, int bin,
         continue;
       }
       if (heap) free(cps);
+      sp_tr_note_bad(prev, hi);
       *err = 1;
       *out_n = 0;
       return NULL;
@@ -1323,7 +1342,7 @@ static uint32_t *sp_charset_decode(const char *s, size_t bl, int bin, size_t *ou
   SP_GC_ROOT_STR(s);
   int err = 0;
   uint32_t *cps = sp_charset_decode_buf(s, bl, bin, NULL, 0, out_n, &err);
-  if (err) sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+  if (err) sp_tr_raise_bad();
   return cps;
 }
 uint32_t*sp_utf8_decode_charset_n(const char*s,size_t bl,size_t*out_n){return sp_charset_decode(s,bl,0,out_n);}
@@ -1449,6 +1468,7 @@ static int sp_cset_parse(const char *cs, int bin, uint8_t tab[256], sp_hi_set *h
       int hi_len = sp_str_cp_at(p, &hi_cp, bin);
       p += hi_len;
       if (hi_cp < prev) {
+        sp_tr_note_bad(prev, hi_cp);
         free(hi_out->heap_ranges);
         hi_out->heap_ranges = NULL;
         hi_out->n = 0;
@@ -1501,7 +1521,7 @@ static void sp_cset_multi_init(sp_cset_multi *cm, int bin, const char *const *ch
     sp_hi_set cur_hi;
     if (!sp_cset_parse(chars[i], bin, cur, &cur_hi)) {
       sp_cset_multi_free(cm);
-      sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+      sp_tr_raise_bad();
     }
     for (int k = 0; k < 256; k++) cm->tab[k] &= cur[k];
     if (!cm->hi_possible) {
@@ -2262,11 +2282,11 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   size_t fn = 0, tn = 0;
   int err = 0;
   uint32_t *fcps = sp_charset_decode_buf(from + negate, fbl - (size_t)negate, sbin, fstack, 256, &fn, &err);
-  if (err) sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+  if (err) sp_tr_raise_bad();
   uint32_t *tcps = sp_charset_decode_buf(to, sp_str_byte_len(to), bin, tstack, 256, &tn, &err);
   if (err) {
     if (fcps != fstack) free(fcps);
-    sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+    sp_tr_raise_bad();
   }
   size_t bl = sp_str_byte_len(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
@@ -2375,11 +2395,11 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   size_t fn = 0, tn = 0;
   int err = 0;
   uint32_t *fcps = sp_charset_decode_buf(from + negate, fbl - (size_t)negate, bin, fstack, 256, &fn, &err);
-  if (err) sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+  if (err) sp_tr_raise_bad();
   uint32_t *tcps = sp_charset_decode_buf(to, sp_str_byte_len(to), bin, tstack, 256, &tn, &err);
   if (err) {
     if (fcps != fstack) free(fcps);
-    sp_raise_cls("ArgumentError", "invalid range in string transliteration");
+    sp_tr_raise_bad();
   }
   size_t bl = sp_str_byte_len(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);

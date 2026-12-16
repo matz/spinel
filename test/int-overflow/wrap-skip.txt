@@ -7,10 +7,9 @@ test/int_overflow_op_assign.rb
 test/int_overflow_raises.rb
 test/poly_int_overflow_raises.rb
 #
-# Gaps found when the lane began, at bcce09575: arithmetic on a nil
-# Integer wraps its sentinel instead of raising NoMethodError, and a
-# SystemStackError is not raised. A gap leaves this list with its fix.
-test/stack_overflow_unhandled.rb
+# Gaps: none now. A wrong answer or C that does not build is listed here
+# and leaves with its fix. (stack_overflow_unhandled stood here; it is one
+# of WRAP_MODE_PINS in mk/test.mk, by design.)
 #
 # By design: their answer is the Bignum the default mode's loop-growth
 # promotion makes, which wrap does not make (an Integer stays a machine

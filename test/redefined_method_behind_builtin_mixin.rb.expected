@@ -1,0 +1,22 @@
+true
+:own_between
+:own_clamp
+[1]
+[:own_first, :own_include, :own_min]
+[true, :own_between, [1], :own_first]
+true
+[1]
+true
+[1]
+1
+false
+:second_between
+:second_clamp
+[1, 1]
+[:second_first, :second_include, :second_min]
+[false, :second_between, [1, 1], :second_first]
+false
+[1, 1]
+true
+[1]
+1

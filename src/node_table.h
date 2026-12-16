@@ -216,6 +216,7 @@ typedef struct {
      it (elab_adopted): without either, the record places only the nodes
      appended since (lr_points_extend). */
   int elab_mark;
+  int elab_low_edit;   /* lowest id >= elab_mark edited since last build/extend, or INT_MAX */
   unsigned char elab_touched, elab_adopted;
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare). */
@@ -839,6 +840,8 @@ void nt_low_watch(NodeTable *nt);
 void nt_sof_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
+/* Reset elab_low_edit after an incremental lr_points_extend. */
+void nt_elab_ext_watch(NodeTable *nt);
 /* A new ConstantPathNode `parent::name` (`::name` for parent -1), its place
    copied from like, named and linked as it is made. Its making bumps no
    const_ver, as nt_new_node's append of a constant read does not: no

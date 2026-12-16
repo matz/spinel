@@ -46,8 +46,13 @@ A boxed Proc call preserves the distinction between a positional trailing
 Hash and explicit keywords. An empty keyword splat still affects whether
 the Proc unpacks a positional Array.
 
-String slots hold object handles. Sharing facts and byte routes serve
-builtin producers still being migrated under #11391.
+String slots hold object handles. CallPlan selects the operation and Repr
+describes the value it produces. HolderRef supplies the representation of a
+named slot. When code generation evaluates an operand early, its scoped
+binding records how to read the temporary and whether it holds a handle.
+The emitter roots the live value across allocations. A runtime operation
+that needs bytes borrows them from the handle. A producer of fresh bytes
+materializes a String when the consumer needs an object.
 Boxing a String preserves the object emitted by its producer. A dynamic
 send uses that same path for the String returned by its selected method.
 The selected, blockless unary plus on a core String reads and returns a

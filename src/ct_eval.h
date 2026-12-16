@@ -45,7 +45,10 @@
 typedef enum {
   CT_VALUE = 0,  /* mv */
   CT_CONST,      /* the constant the node `node` reads (ConstantRead / ConstantPath) */
-  CT_CLASS       /* the class `cls` the evaluation made (CtEnv.cls) */
+  CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
+  CT_BLOCK       /* a macro's `&block` parameter: the block literal `node` the
+                    class body's call passes (stale: no evaluation reads it;
+                    a `&` argument of a statement left as written passes it) */
 } CtKind;
 
 /* A String value's object -- frozen or not, a literal's or the

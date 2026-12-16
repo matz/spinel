@@ -5,3 +5,7 @@ r006 = []; (1..10).step(3) { |x006| r006 << x006 }; p r006
 r003 = ((..5).step(2) { |x003| x003 } rescue $!.class); p r003
 r007 = ((1..10).step(-1) { |x| x } rescue $!.class); p r007
 r008 = []; (1...10).step(3) { |x| r008 << x }; p r008
+# a Float step over an Integer begin and an infinite end walks until a break
+r009 = []; (2..Float::INFINITY).step(2.5) { |x| break if x > 8; r009 << x }; p r009
+r010 = []; (2..-Float::INFINITY).step(-2.5) { |x| break if x < -4; r010 << x }; p r010
+r011 = []; (1..).step(-2.0) { |x| break if x < -4; r011 << x }; p r011

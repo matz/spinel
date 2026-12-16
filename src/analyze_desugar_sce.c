@@ -1459,6 +1459,413 @@ static int dmu_const_set_names(Compiler *c, int node, const char *const *names, 
   }
   return 1;
 }
+/* ---- a constant some other body or file gave its value -------------------
+   `NAMES.each { |n| define_method(n) { .. } }` and `define_method(NAME) {
+   .. }` read a constant the class body itself need not write: one of a
+   module around it, of the top level, of a file required ahead, or one a
+   path names (`Names::KEY`). dmu_wide_const answers the write whose value
+   such a read reads, where the source alone tells it: every write of the
+   name in the program is a plain `NAME = value` statement of a class body,
+   a module body or a file's top level (none in a method, a block or a
+   branch, none through a path, an `||=`, a multiple assignment or a
+   const_set, no class or module of the name), the one the read finds as
+   CRuby's lookup does is the only one of its owner, and it has run by the
+   time the read does: it is a statement ahead of the one that holds the
+   read in a body both are in, or of a file whose require (a statement of a
+   file's top level, the file's only require) is. A constant only a
+   superclass or an included module holds is not followed. */
+typedef struct {
+  int built;
+  int cross;          /* files' top-level statements are numbered */
+  int *seq, nseq;     /* a file's top-level statement -> where it runs, -1 unknown */
+  int dyn_set;        /* the program sets or removes a constant by a name not written */
+  int *sets, nsets;   /* the const_set / remove_const calls of a written name */
+} DmuWide;
+static void dmu_wide_free(DmuWide *x) { free(x->seq); free(x->sets); memset(x, 0, sizeof *x); }
+/* a file's top-level statements, 0 for none */
+static const int *dmu_file_stmts(const NodeTable *nt, int f, int *n) {
+  *n = 0;
+  int r = f >= 0 && f < nt_nroots(nt) ? nt_root(nt, f) : -1;
+  int st = r >= 0 && nt_kind(nt, r) == NK_ProgramNode ? nt_ref(nt, r, "statements") : -1;
+  return st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", n) : NULL;
+}
+/* Is ld a require that is a statement of a file's top level? */
+static int dmu_plain_load(const NodeTable *nt, const int *par, int ld) {
+  const char *m = nt_str(nt, ld, "method"), *how = nt_str(nt, ld, "how");
+  if (!m || !how || !(sp_streq(m, "require") || sp_streq(m, "require_relative")) || !sp_streq(how, "file")) return 0;
+  int p = par[ld];
+  return p >= 0 && nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ProgramNode;
+}
+static void dmu_seq_file(const NodeTable *nt, const int *par, DmuWide *x, const unsigned char *loose, unsigned char *seen, int f, int *ctr) {
+  int n = 0; const int *st = dmu_file_stmts(nt, f, &n);
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) == NK_LoadNode && dmu_plain_load(nt, par, st[i])) {
+      int t = (int)nt_int(nt, st[i], "target_file", -1);
+      if (t > 0 && t < nt_nroots(nt) && !loose[t] && !seen[t]) { seen[t] = 1; dmu_seq_file(nt, par, x, loose, seen, t, ctr); }
+    }
+    if (st[i] >= 0 && st[i] < x->nseq) x->seq[st[i]] = (*ctr)++;
+  }
+}
+static void dmu_wide_build(Compiler *c, DmuWide *x) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  x->built = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "const_set") || sp_streq(nm, "remove_const"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
+    if (k != NK_SymbolNode && k != NK_StringNode) { x->dyn_set = 1; continue; }
+    x->sets = sp_xrealloc(x->sets, sizeof(int) * (size_t)(x->nsets + 1));
+    x->sets[x->nsets++] = av[0];
+  }
+  /* where each top-level statement runs: the entry's in order, a required
+     file's at its require. A file some other require may run (one in a
+     body, a branch or a method, a computed one, a load or an autoload),
+     and the files that one requires, are not numbered. */
+  int nf = nt_nroots(nt);
+  x->nseq = nt->count;
+  x->seq = sp_xmalloc(sizeof(int) * (size_t)(x->nseq > 0 ? x->nseq : 1));
+  for (int i = 0; i < x->nseq; i++) x->seq[i] = -1;
+  unsigned char *loose = sp_xcalloc((size_t)nf + 1, 1), *seen = sp_xcalloc((size_t)nf + 1, 1);
+  int open = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (require_is_computed(nt, id)) { open = 1; break; }
+  int *lfile = NULL, *ltarget = NULL, nl = 0;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (prog_load_open(nt, ld)) open = 1;
+    int nc = prog_load_ncand(nt, ld);
+    for (int k = 0; k < nc; k++) { int cf = prog_load_cand(nt, ld, k); if (cf > 0 && cf < nf) loose[cf] = 1; }
+    int t = (int)nt_int(nt, ld, "target_file", -1);
+    if (t <= 0 || t >= nf) continue;
+    if (!dmu_plain_load(nt, par, ld)) loose[t] = 1;
+    int r = ld;
+    while (par[r] >= 0) r = par[r];
+    lfile = sp_xrealloc(lfile, sizeof(int) * (size_t)(nl + 1));
+    ltarget = sp_xrealloc(ltarget, sizeof(int) * (size_t)(nl + 1));
+    lfile[nl] = nt_kind(nt, r) == NK_ProgramNode ? (int)nt_int(nt, r, "load_file", -1) : -1;
+    ltarget[nl++] = t;
+  }
+  for (int again = 1; again; ) {
+    again = 0;
+    for (int i = 0; i < nl; i++)
+      if (!loose[ltarget[i]] && (lfile[i] < 0 || lfile[i] >= nf || loose[lfile[i]])) { loose[ltarget[i]] = 1; again = 1; }
+  }
+  if (!open) {
+    int ctr = 0;
+    seen[0] = 1;
+    dmu_seq_file(nt, par, x, loose, seen, 0, &ctr);
+    x->cross = 1;
+  }
+  free(lfile); free(ltarget); free(loose); free(seen);
+}
+/* a constant path's text (`A::B`), rooted or not: 1, or 0 where it is no
+   path of constants alone */
+static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
+  if (p < 0) return 0;
+  NodeKind k = nt_kind(nt, p);
+  const char *nm = nt_str(nt, p, "name");
+  if (!nm) return 0;
+  if (k == NK_ConstantReadNode) { if (strlen(nm) + 1 > cap) return 0; strcpy(buf, nm); return 1; }
+  if (k != NK_ConstantPathNode) return 0;
+  int par = nt_ref(nt, p, "parent");
+  buf[0] = '\0';
+  if (par >= 0 && !dmu_path_text(nt, par, buf, cap)) return 0;
+  if (strlen(buf) + strlen(nm) + 3 > cap) return 0;
+  if (par >= 0) strcat(buf, "::");
+  strcat(buf, nm);
+  return 1;
+}
+/* the full name of class or module definition k ("A::B"): 1, or 0 where a
+   singleton class or a path that is not constants alone is around it */
+static int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
+  buf[0] = '\0';
+  for (int a = k; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_SingletonClassNode) return 0;
+    if (!nt_is_class_or_mod_kind(ak)) continue;
+    char seg[512], t[1024];
+    int cp = nt_ref(nt, a, "constant_path");
+    if (!dmu_path_text(nt, cp, seg, sizeof seg)) return 0;
+    if (strlen(seg) + strlen(buf) + 3 > sizeof t || strlen(seg) + strlen(buf) + 3 > cap) return 0;
+    snprintf(t, sizeof t, "%s%s%s", seg, buf[0] ? "::" : "", buf);
+    strcpy(buf, t);
+    if (nt_kind(nt, cp) == NK_ConstantPathNode) {   /* (`class ::A`: rooted) */
+      int r = cp;
+      while (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") >= 0) r = nt_ref(nt, r, "parent");
+      if (nt_kind(nt, r) == NK_ConstantPathNode) break;
+    }
+  }
+  return 1;
+}
+/* The class or module definition constant write w is a statement of the
+   body of (-1: a file's top level): 1, or 0 where w is no such statement.
+   chain_b / chain_s: the bodies around w that run to their end as their
+   statement runs, innermost first, and the statement of each that holds w */
+enum { DMU_CHAIN = 16 };
+static int dmu_write_owner(const NodeTable *nt, const int *par, int w, int *owner, int *chain_b, int *chain_s, int *nchain) {
+  int s = w, n = 0;
+  *owner = -1;
+  for (;;) {
+    int b = par[s];
+    if (b < 0 || nt_kind(nt, b) != NK_StatementsNode || n >= DMU_CHAIN) return 0;
+    chain_b[n] = b; chain_s[n++] = s;
+    int k = par[b];
+    if (k < 0) return 0;
+    if (nt_kind(nt, k) == NK_ProgramNode) break;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, k)) || class_def_body(nt, k) != b) return 0;
+    if (n == 1) *owner = k;
+    s = k;
+  }
+  *nchain = n;
+  return 1;
+}
+static int dmu_stmt_index(const NodeTable *nt, int body, int st) {
+  int n = 0; const int *b = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) if (b[i] == st) return i;
+  return -1;
+}
+static int dmu_path_suffix(const char *full, const char *p) {
+  size_t lf = strlen(full), lp = strlen(p);
+  return lf >= lp && sp_streq(full + lf - lp, p) && (lf == lp || (lf >= lp + 2 && full[lf - lp - 1] == ':'));
+}
+/* The write constant read ref (a ConstantReadNode, or a ConstantPathNode)
+   reads, by the rule above; -1 for none */
+static int dmu_wide_const(Compiler *c, DmuWide *x, int ref) {
+  const NodeTable *nt = c->nt;
+  if (ref < 0) return -1;
+  NodeKind rk = nt_kind(nt, ref);
+  const char *cn = nt_str(nt, ref, "name");
+  if (!cn || (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode)) return -1;
+  if (!x->built) dmu_wide_build(c, x);
+  if (x->dyn_set) return -1;
+  for (int i = 0; i < x->nsets; i++) {
+    const char *sn = vis_arg_name(nt, x->sets[i]);
+    if (!sn || sp_streq(sn, cn)) return -1;
+  }
+  const int *par = comp_parent_map(c);
+  /* no class or module of the name, and every write a plain one */
+  static const NodeKind DEFS[] = { NK_ClassNode, NK_ModuleNode };
+  for (int d = 0; d < 2; d++)
+    NT_FOREACH_KIND(nt, DEFS[d], id) {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *ln = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (ln && sp_streq(ln, cn)) return -1;
+    }
+  static const NodeKind OTHER[] = { NK_ConstantOrWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantAndWriteNode, NK_ConstantTargetNode };
+  for (int d = 0; d < 4; d++)
+    NT_FOREACH_KIND(nt, OTHER[d], id) { const char *nm = nt_str(nt, id, "name"); if (nm && sp_streq(nm, cn)) return -1; }
+  static const NodeKind PATHW[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathAndWriteNode };
+  for (int d = 0; d < 4; d++)
+    NT_FOREACH_KIND(nt, PATHW[d], id) {
+      int t = nt_ref(nt, id, "target");
+      const char *nm = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      if (!nm || sp_streq(nm, cn)) return -1;
+    }
+  NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, id) { const char *nm = nt_str(nt, id, "name"); if (!nm || sp_streq(nm, cn)) return -1; }
+  int *ws = NULL, nw = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, cn)) continue;
+    ws = sp_xrealloc(ws, sizeof(int) * (size_t)(nw + 1));
+    ws[nw++] = id;
+  }
+  int w = -1, wn = 0, top_n = 0;   /* (wn: w's index among the writes, for a path's) */
+  int cb[DMU_CHAIN], cs[DMU_CHAIN], cnn = 0, ok = nw > 0;
+  char (*wp)[512] = sp_xmalloc(sizeof *wp * (size_t)(nw > 0 ? nw : 1));
+  int *wo = sp_xmalloc(sizeof(int) * (size_t)(nw > 0 ? nw : 1));
+  for (int i = 0; i < nw && ok; i++) {
+    int tb[DMU_CHAIN], ts[DMU_CHAIN], tn = 0;
+    wp[i][0] = '\0';
+    if (!dmu_write_owner(nt, par, ws[i], &wo[i], tb, ts, &tn)) ok = 0;
+    else if (wo[i] >= 0 && !dmu_class_path(nt, par, wo[i], wp[i], sizeof wp[i])) ok = 0;
+    else if (wo[i] < 0) top_n++;
+  }
+  if (ok && rk == NK_ConstantReadNode) {
+    /* the bodies around the read, innermost first, then the top level */
+    for (int a = par[ref]; a >= 0 && ok && w < 0; a = par[a]) {
+      NodeKind ak = nt_kind(nt, a);
+      if (ak == NK_SingletonClassNode) continue;
+      if (!nt_is_class_or_mod_kind(ak)) continue;
+      char ap[512];
+      if (!dmu_class_path(nt, par, a, ap, sizeof ap)) { ok = 0; break; }
+      int hit = 0;
+      for (int i = 0; i < nw; i++) if (wo[i] >= 0 && sp_streq(wp[i], ap)) { w = ws[i]; hit++; }
+      if (hit > 1) ok = 0;
+    }
+    /* the top level's, which a constant of a superclass or a module would
+       be found ahead of: only where the program writes no other */
+    if (ok && w < 0) { if (top_n == 1 && nw == 1) w = ws[0]; else ok = 0; }
+  }
+  else if (ok) {
+    int pp = nt_ref(nt, ref, "parent");
+    char pt[512];
+    if (pp < 0) { if (top_n == 1) { for (int i = 0; i < nw; i++) if (wo[i] < 0) w = ws[i]; } else ok = 0; }
+    else if (!dmu_path_text(nt, pp, pt, sizeof pt)) ok = 0;
+    else {
+      int hit = 0;
+      for (int i = 0; i < nw; i++) if (wo[i] >= 0 && dmu_path_suffix(wp[i], pt)) { w = ws[i]; wn = i; hit++; }
+      if (hit != 1) ok = 0;
+      /* the path names one module of the program only */
+      const char *leaf = nt_str(nt, pp, "name");
+      for (int d = 0; d < 2 && ok; d++)
+        NT_FOREACH_KIND(nt, DEFS[d], id) {
+          int cp = nt_ref(nt, id, "constant_path");
+          const char *ln = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+          char dp[512];
+          if (!ln || !leaf || !sp_streq(ln, leaf)) continue;
+          if (!dmu_class_path(nt, par, id, dp, sizeof dp) || !sp_streq(dp, wp[wn])) { ok = 0; break; }
+        }
+    }
+  }
+  free(wp); free(wo); free(ws);
+  if (!ok || w < 0) return -1;
+  /* it has run by the time the read does */
+  int o;
+  if (!dmu_write_owner(nt, par, w, &o, cb, cs, &cnn)) return -1;
+  int top = -1;
+  for (int a = ref; par[a] >= 0; a = par[a]) {
+    int p = par[a];
+    if (nt_kind(nt, p) != NK_StatementsNode) continue;
+    if (par[p] >= 0 && nt_kind(nt, par[p]) == NK_ProgramNode) top = a;
+    for (int i = 0; i < cnn; i++)
+      if (cb[i] == p) {
+        if (a == cs[i]) return -1;
+        int iw = dmu_stmt_index(nt, p, cs[i]), iu = dmu_stmt_index(nt, p, a);
+        return iw >= 0 && iu >= 0 && iw < iu ? w : -1;
+      }
+  }
+  /* another file's: by where the two top-level statements run */
+  int wt = cs[cnn - 1];
+  if (!x->cross || top < 0 || top >= x->nseq || wt >= x->nseq || x->seq[top] < 0 || x->seq[wt] < 0) return -1;
+  return x->seq[wt] < x->seq[top] ? w : -1;
+}
+/* the Symbol, String or Integer literal constant write w gives, through a
+   `.freeze`; -1 for another value */
+static int dmu_name_literal(const NodeTable *nt, int w) {
+  int v = nt_ref(nt, w, "value");
+  const char *cn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  if (cn && sp_streq(cn, "freeze") && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0)
+    v = nt_ref(nt, v, "receiver");
+  if (v < 0) return -1;
+  NodeKind k = nt_kind(nt, v);
+  return k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode ? v : -1;
+}
+/* `define_method(NAME) { .. }`, `define_method("#{PREFIX}_x") { .. }`: each
+   constant of the name that holds a Symbol, a String or (in an
+   interpolation) an Integer literal, by dmu_wide_const's rule, becomes the
+   literal, and a name that is all literals then becomes one Symbol, as a
+   name written so is. A name some other piece of which only the run tells
+   stays as written. */
+static int dmu_const_names(Compiler *c, DmuWide *x) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *calls = NULL, nc = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *fn = nt_str(nt, id, "name");
+    if (!fn || !sp_streq(fn, "define_method")) continue;
+    int recv = nt_ref(nt, id, "receiver"), an = 0;
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) continue;
+    calls = sp_xrealloc(calls, sizeof(int) * (size_t)(nc + 1));
+    calls[nc++] = id;
+  }
+  for (int i = 0; i < nc; i++) {
+    int args = nt_ref(nt, calls[i], "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an < 1) continue;
+    int a0 = av[0];
+    NodeKind k = nt_kind(nt, a0);
+    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      int w = dmu_wide_const(c, x, a0);
+      int v = w >= 0 ? dmu_name_literal(nt, w) : -1;
+      if (v < 0 || nt_kind(nt, v) == NK_IntegerNode) continue;
+      int cp = nt_clone_subtree(nt, v);
+      comp_grow_node_arrays(c);
+      if (cp < 0) continue;
+      nt_replace_child(nt, args, a0, cp);
+      changed = 1;
+      continue;
+    }
+    /* the interpolations that are one constant (found first: an edit
+       replaces the parent map a lookup reads) */
+    int pn = 0; const int *parts = nt_arr(nt, a0, "parts", &pn);
+    int *holder = sp_xmalloc(sizeof(int) * (size_t)(pn > 0 ? pn : 1) * 3), nh = 0;
+    for (int m = 0; m < pn; m++) {
+      if (nt_kind(nt, parts[m]) != NK_EmbeddedStatementsNode) continue;
+      int body = nt_ref(nt, parts[m], "statements"), bn = 0;
+      const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (bn != 1 || !nt_is_const_ref_kind(nt_kind(nt, bb[0]))) continue;
+      int w = dmu_wide_const(c, x, bb[0]);
+      int v = w >= 0 ? dmu_name_literal(nt, w) : -1;
+      if (v < 0) continue;
+      holder[nh * 3] = body; holder[nh * 3 + 1] = bb[0]; holder[nh * 3 + 2] = v; nh++;
+    }
+    for (int m = 0; m < nh; m++) {
+      int v = holder[m * 3 + 2], cp;
+      if (nt_kind(nt, v) == NK_IntegerNode) {
+        char buf[32]; snprintf(buf, sizeof buf, "%lld", (long long)nt_int(nt, v, "value", 0));
+        cp = nt_new_node(nt, "StringNode");
+        if (cp >= 0) {
+          nt_node_set_str(nt, cp, "content", buf);
+          nt_node_set_int(nt, cp, "node_line", nt_int(nt, holder[m * 3 + 1], "node_line", 0));
+          nt_node_set_int(nt, cp, "node_file", nt_int(nt, holder[m * 3 + 1], "node_file", 0));
+        }
+      }
+      else cp = nt_clone_subtree(nt, v);
+      comp_grow_node_arrays(c);
+      if (cp < 0) continue;
+      nt_replace_child(nt, holder[m * 3], holder[m * 3 + 1], cp);
+      changed = 1;
+    }
+    free(holder);
+    if (nh) {
+      char *nm = dm_eval_name(c, a0, NULL, -1);
+      if (nm) {
+        int sym = nt_new_node(nt, "SymbolNode");
+        if (sym >= 0) {
+          nt_node_set_str(nt, sym, "value", nm);
+          nt_node_set_int(nt, sym, "node_line", nt_int(nt, a0, "node_line", 0));
+          nt_node_set_int(nt, sym, "node_file", nt_int(nt, a0, "node_file", 0));
+          nt_replace_child(nt, args, a0, sym);
+          comp_grow_node_arrays(c);
+        }
+        free(nm);
+      }
+    }
+  }
+  free(calls);
+  return changed;
+}
+/* Does the program give each_with_index a method of its own, or reopen
+   Enumerable, whose each_with_index an Array runs (builtins/ aside)? Asked
+   with Array#each's own question (ct_table_each_changed), which the
+   builtin's loop runs through. */
+static int dmu_each_with_index_changed(const NodeTable *nt) {
+  static const NodeKind K[] = { NK_DefNode, NK_AliasMethodNode, NK_SymbolNode, NK_StringNode, NK_ModuleNode, NK_ClassNode };
+  for (int d = 0; d < 6; d++)
+    NT_FOREACH_KIND(nt, K[d], id) {
+      if (nt_file_tier(nt, (int)nt_int(nt, id, "node_file", 0)) == SP_LIB_BUILTIN) continue;
+      const char *nm = d == 0 ? nt_str(nt, id, "name")
+                     : d == 1 ? nt_str(nt, nt_ref(nt, id, "new_name"), "value")
+                     : d <= 3 ? vis_arg_name(nt, id)
+                     : nt_str(nt, nt_ref(nt, id, "constant_path"), "name");
+      if (nm && sp_streq(nm, d >= 4 ? "Enumerable" : "each_with_index")) return 1;
+    }
+  return 0;
+}
+/* an Integer literal e, at loop st's place: the index each_with_index
+   gives an entry */
+static int dmu_index_lit(Compiler *c, int st, int e) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = nt_new_node(nt, "IntegerNode");
+  if (n < 0) return -1;
+  nt_node_set_int(nt, n, "value", e);
+  nt_node_set_int(nt, n, "node_line", nt_int(nt, st, "node_line", 0));
+  nt_node_set_int(nt, n, "node_file", nt_int(nt, st, "node_file", 0));
+  comp_grow_node_arrays(c);
+  return n;
+}
 /* The loop statement st of a class body, unrolled into *out (its
    statements, then the table): 1, or 0 where it is no such loop. body and
    at: the body and st's index there, the table's constant looked up ahead
@@ -1469,28 +1876,39 @@ static int dmu_const_set_names(Compiler *c, int node, const char *const *names, 
    name's writes in statement order (wv by wn's index), which
    dmu_unroll_loops keeps as it walks the body: a scan of the statements
    ahead per loop grew as the square of a body's loops. */
-static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
+static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, st) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, st, "name");
-  if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_pair")) || nt_ref(nt, st, "arguments") >= 0) return 0;
+  int windex = nm && sp_streq(nm, "each_with_index");   /* (an Array's: the entry and its index) */
+  if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_pair") || windex) || nt_ref(nt, st, "arguments") >= 0) return 0;
   int blk = nt_ref(nt, st, "block"), r = nt_ref(nt, st, "receiver");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || r < 0) return 0;
   int frozen = 0, tv = -1, run_shape = 0;
-  if (nt_kind(nt, r) == NK_ConstantReadNode) {
+  if (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode) {
     const char *cn = nt_str(nt, r, "name");
-    int wi = cn ? anh_find(wn, cn) : -1;   /* (the last write of the name ahead of st) */
-    int w = wi >= 0 ? wv[wi] : -1;
-    if (w < 0) return 0;
-    run_shape = nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
+    int wi = cn && nt_kind(nt, r) == NK_ConstantReadNode ? anh_find(wn, cn) : -1;   /* (the last write of the name ahead of st) */
+    int w = wi >= 0 ? wv[wi] : -1, wbody = body;
+    if (w < 0) {
+      /* some other body's or file's constant (dmu_wide_const), asked of a
+         loop that defines or sets something only */
+      if (!cn || dmu_defines(nt, nt_ref(nt, blk, "body"), want) <= 0) return 0;
+      w = dmu_wide_const(c, wx, r);
+      if (w < 0) return 0;
+      wbody = comp_parent_map(c)[w];
+    }
+    run_shape = wi >= 0 && nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
     tv = dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen);
-    if (tv < 0 || !dmu_const_settled(nt, dc, recv_of, n0, body, cn, w, r, frozen)) return 0;
+    if (tv < 0 || !dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen)) return 0;
+    if (wi < 0 && !frozen)   /* (a path's read of the table may change it) */
+      NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (id != r && pn && sp_streq(pn, cn)) return 0; }
   }
   else tv = dmu_table_literal(nt, r, &frozen);
   if (tv < 0) return 0;
   int hash = nt_kind(nt, tv) == NK_HashNode;
   if (!hash && sp_streq(nm, "each_pair")) return 0;
+  if (hash && windex) return 0;
   /* the block's variables: required ones only, one for an Array's entry,
      the key and the value for a Hash's */
   int bp = nt_ref(nt, blk, "parameters");
@@ -1500,7 +1918,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const
   static const char *const OTHER[] = { "optionals", "posts", "keywords", NULL };
   for (int i = 0; ps >= 0 && OTHER[i]; i++) { int n = 0; (void)nt_arr(nt, ps, OTHER[i], &n); if (n) return 0; }
   if (ps >= 0 && (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0)) return 0;
-  if (rn != (hash ? 2 : 1)) return 0;
+  if (rn != (hash || windex ? 2 : 1)) return 0;
   const char *names[2];
   for (int i = 0; i < rn; i++) {
     if (nt_kind(nt, rq[i]) != NK_RequiredParameterNode || !(names[i] = nt_str(nt, rq[i], "name"))) return 0;
@@ -1509,7 +1927,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const
   if (bbody < 0 || nt_kind(nt, bbody) != NK_StatementsNode) return 0;
   /* a literal Array whose block is one define_method stays where it was */
   { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
-    if (!hash && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
+    if (!hash && !windex && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
         nt_str(nt, ss[0], "name") && sp_streq(nt_str(nt, ss[0], "name"), "define_method")) return 0; }
   if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
   /* a loop of the compile-time run's shape that sets a constant is the
@@ -1519,8 +1937,10 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const
   /* for its const_sets alone: only a block closed over the entry */
   if (dmu_defines(nt, bbody, want & DMU_DEFINES) <= 0 && !dmu_closed(nt, bbody, names, rn)) return 0;
   /* the table's each must be the builtin one */
-  int ci = hash * 2 + (sp_streq(nm, "each_pair") ? 1 : 0);
-  if (each_changed[ci] < 0) each_changed[ci] = ct_table_each_changed(nt, comp_parent_map(c), nt->count, hash ? "Hash" : "Array", nm);
+  int ci = hash * 2 + (sp_streq(nm, "each_pair") || windex ? 1 : 0);   /* (1: an Array's each_with_index) */
+  if (each_changed[ci] < 0)
+    each_changed[ci] = windex ? dmu_each_with_index_changed(nt) || ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "each")
+                              : ct_table_each_changed(nt, comp_parent_map(c), nt->count, hash ? "Hash" : "Array", nm);
   if (each_changed[ci]) return 0;
   int en = 0; const int *el0 = nt_arr(nt, tv, "elements", &en);
   int *el = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
@@ -1538,6 +1958,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const
     char **cn = NULL; int ncn = 0, ok = 1;
     for (int e = 0; e < en && ok; e++) {
       int lits[2];
+      if (windex) lits[1] = dmu_index_lit(c, st, e);
       if (dmu_entry_lits(nt, hash, el, en, e, lits)) ok = dmu_const_set_names(c, bbody, names, lits, rn, live, &cn, &ncn);
     }
     if (ok) ok = !ct_loop_consts_given_elsewhere(nt, comp_parent_map(c), nt->count, st, (const char *const *)cn, ncn);
@@ -1548,6 +1969,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const
   for (int e = 0; e < en; e++) {
     int lits[2];
     if (!dmu_entry_lits(nt, hash, el, en, e, lits)) continue;
+    if (windex && (lits[1] = dmu_index_lit(c, st, e)) < 0) continue;
     int copy = nt_clone_subtree(nt, bbody);
     comp_grow_node_arrays(c);
     dmu_subst(nt, copy, names, lits, rn, live);
@@ -1573,6 +1995,8 @@ static int dmu_unroll_loops(Compiler *c, int want) {
   /* (asked of the table as the pass finds it: a loop a round unlinked has
      no parent, and its unspelled definers would read as the top level's) */
   int each_changed[4] = { -1, -1, -1, -1 };
+  DmuWide wx = { 0 };
+  if (want & DMU_DEFINES) { changed |= dmu_const_names(c, &wx); dmu_wide_free(&wx); }
   for (int round = 0; round < 8; round++) {
     int any = 0;
     int n0 = nt->count;
@@ -1594,9 +2018,10 @@ static int dmu_unroll_loops(Compiler *c, int want) {
       int *wv = NULL, cwv = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
+        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
           hit = 1;
+          dmu_wide_free(&wx);   /* (the copies may set constants, and the statements moved) */
         }
         else xc_push(&out, &no, bb[i]);
         free(part);
@@ -1612,8 +2037,11 @@ static int dmu_unroll_loops(Compiler *c, int want) {
     }
     free(recv_of);
     dmu_consts_free(&dc);
+    dmu_wide_free(&wx);
     if (!any) break;
   }
+  /* a copy's name may read a constant beside the entry (`"#{n}_#{SUFFIX}"`) */
+  if ((want & DMU_DEFINES) && changed) { changed |= dmu_const_names(c, &wx); dmu_wide_free(&wx); }
   return changed;
 }
 int desugar_table_loop_const_sets(Compiler *c) { return dmu_unroll_loops(c, DMU_CONST_SETS); }

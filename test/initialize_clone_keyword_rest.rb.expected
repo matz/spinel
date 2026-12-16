@@ -1,0 +1,12 @@
+[false]
+[nil]
+[true, {freeze: true}]
+[nil, {}]
+[nil]
+false
+[{}]
+[{freeze: true}]
+[{freeze: false}]
+{}
+[{freeze: true}]
+true

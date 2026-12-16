@@ -71,8 +71,9 @@ module Gem
   # accessors exist so callers inspecting specs (or Gem.loaded_specs values)
   # compile cleanly.
   class Specification
-    # The empty registry's Enumerable surface, as `extend Enumerable` gives it: the names answer on the
-    # registry's each, which yields nothing.
+    # The empty registry's Enumerable surface: Enumerable's instance methods
+    # as class methods over all, which is empty. (`extend Enumerable` would
+    # compile each method a program adds to Enumerable with the class as self.)
     def self.map(*args, &blk) = all.map(*args, &blk)
     def self.collect(*args, &blk) = all.collect(*args, &blk)
     def self.flat_map(*args, &blk) = all.flat_map(*args, &blk)
@@ -118,6 +119,36 @@ module Gem
     def self.to_a(*args, &blk) = all.to_a(*args, &blk)
     def self.to_h(*args, &blk) = all.to_h(*args, &blk)
     def self.lazy(*args, &blk) = all.lazy(*args, &blk)
+    def self.grep(*args, &blk) = all.grep(*args, &blk)
+    def self.grep_v(*args, &blk) = all.grep_v(*args, &blk)
+    def self.minmax(*args, &blk) = all.minmax(*args, &blk)
+    def self.minmax_by(*args, &blk) = all.minmax_by(*args, &blk)
+    def self.cycle(*args, &blk) = all.cycle(*args, &blk)
+    def self.chain(*enums) = enums.inject(all.chain) { |c, e| c.chain(e) }
+    def self.chunk(*args, &blk) = all.chunk(*args, &blk)
+    def self.chunk_while(&blk) = all.chunk_while(&blk)
+    def self.compact(*args, &blk) = all.compact(*args, &blk)
+    def self.each_cons(*args, &blk) = all.each_cons(*args, &blk)
+    def self.each_entry(*args, &blk) = all.each_entry(*args, &blk)
+    def self.each_slice(*args, &blk) = all.each_slice(*args, &blk)
+    def self.reverse_each(*args, &blk) = all.reverse_each(*args, &blk)
+    def self.slice_after(*args, &blk)
+      if blk
+        raise ArgumentError, "both pattern and block are given" unless args.empty?
+        return all.slice_after(&blk)
+      end
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+      all.slice_after(args[0])
+    end
+    def self.slice_before(*args, &blk)
+      if blk
+        raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+        return all.slice_before(&blk)
+      end
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+      all.slice_before(args[0])
+    end
+    def self.slice_when(&blk) = all.slice_when(&blk)
 
     attr_reader :name, :version, :gem_dir, :require_paths
     alias full_gem_path gem_dir

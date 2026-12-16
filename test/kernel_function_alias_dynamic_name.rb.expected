@@ -1,0 +1,25 @@
+dyn
+true
+false
+str
+true
+plain
+lit
+private method 'say' called for an instance of Integer
+private method 'say' called for an instance of Integer
+via1
+true
+nil
+in Holder
+true
+"private method 'say' called for main"
+:say
+main
+"private method 'say' called for an instance of PsFoo"
+"private method 'say' called for main"
+dyn
+each
+other each
+subd each
+dyn each
+subd dyn each

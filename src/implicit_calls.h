@@ -99,6 +99,9 @@ int ic_block_value(const NodeTable *nt, int blk);
    no builtin of its name runs? */
 int ic_runs_program_method(Compiler *c, int id);
 
+/* Does program-method call `id` hand an object to a String parameter, which converts it through #to_str? */
+int ic_call_converts_to_str(Compiler *c, int id);
+
 /* the text --dump-implicit gives for a call of node `id` */
 void ic_cause(Compiler *c, int node, const IcCall *k, char *buf, size_t n);
 

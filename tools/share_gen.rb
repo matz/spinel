@@ -81,10 +81,6 @@ module ShareGen
   # The first level of each factor is its simplest; reducing a case walks
   # factors toward it.
   SIMPLEST = FACTORS.to_h { |f, l| [f, l[0]] }.freeze
-  # The refusals of a String the compiler cannot share yet, which name the
-  # route and say neither "unsupported" nor "is not supported": a route that
-  # would copy ("(a String is not yet shared by reference through ...)").
-  REFUSAL = /^spinel: .*is not yet shared by reference/
 
   MUTATIONS = {
     "append" => "%s << \"x\"", "concat" => "%s.concat(\"y\")", "replace" => "%s.replace(\"zz\")",

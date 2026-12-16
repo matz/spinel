@@ -10,5 +10,11 @@
 3
 "Errno::ENOENT"
 7
+true
+11
+3
+false
+Thread::ConditionVariable
+nil
 1970
 nil

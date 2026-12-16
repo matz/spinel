@@ -1,0 +1,7 @@
+[ArgumentError, "m"]
+[RuntimeError, "plain"]
+[TypeError, "TypeError"]
+[KeyError, "k"]
+[IOError, "io"]
+[RangeError, "r"]
+[RuntimeError, "f"]

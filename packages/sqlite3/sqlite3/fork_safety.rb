@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "weakref"
-
 module SQLite3
   # based on Rails's active_support/fork_tracker.rb
   module ForkSafety
@@ -15,6 +13,13 @@ module SQLite3
       end
     end
 
+    # The tracker holds each Database itself, where the gem holds a WeakRef
+    # of it. Spinel's WeakRef is not weak (the collector hands out no weak
+    # references), so the wrapper kept the Database alive just the same,
+    # and it is a Delegator: every method of Database stays reachable
+    # through its forwarding, which made each program that requires sqlite3
+    # compile all of them. Database#close takes a writable connection off
+    # the tracker (untrack), which is what releases it.
     @databases = {}
     @mutex = Mutex.new
     @suppress = false
@@ -26,7 +31,7 @@ module SQLite3
 
       def track(database) # :nodoc:
         @mutex.synchronize do
-          @databases[database.__id__] = WeakRef.new(database)
+          @databases[database.__id__] = database
         end
       end
 
@@ -43,23 +48,17 @@ module SQLite3
         @databases = {}
         @mutex = Mutex.new
         databases.each_value do |db|
-          next unless db.weakref_alive?
-
-          begin
-            unless db.closed? || db.readonly?
-              unless warned
-                # If you are here, you may want to read
-                # https://github.com/sparklemotion/sqlite3-ruby/pull/558
-                warn("Writable sqlite database connection(s) were inherited from a forked process. " \
-                     "This is unsafe and the connections are being closed to prevent possible data " \
-                     "corruption. Please close writable sqlite database connections before forking.",
-                  uplevel: 0)
-                warned = true
-              end
-              db.close
+          unless db.closed? || db.readonly?
+            unless warned
+              # If you are here, you may want to read
+              # https://github.com/sparklemotion/sqlite3-ruby/pull/558
+              warn("Writable sqlite database connection(s) were inherited from a forked process. " \
+                   "This is unsafe and the connections are being closed to prevent possible data " \
+                   "corruption. Please close writable sqlite database connections before forking.",
+                uplevel: 0)
+              warned = true
             end
-          rescue WeakRef::RefError
-            # GC may run while this method is executing, and that's OK
+            db.close
           end
         end
       end

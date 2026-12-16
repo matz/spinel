@@ -16432,11 +16432,19 @@ static void emit_basicobject_singleton_to_a_wrappers(Compiler *c, Buf *b) {
     free(call.p); free(boxed.p);
   }
 }
+/* The switch of a conversion hook: on the value's class, which for a Hash
+   subclass's instance, boxed as its Hash, is the class its box reads back
+   (sp_bsub_cls_of; -1, the default arm, for a plain Hash) */
+static void emit_hook_cls_switch(Compiler *c, Buf *b) {
+  if (program_has_arysub(c) && program_has_hashsub(c))
+    buf_puts(b, "  switch ((v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) ? sp_bsub_cls_of(v) : v.cls_id) {\n");
+  else buf_puts(b, "  switch (v.cls_id) {\n");
+}
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v) {\n");
     emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
-    buf_puts(b, "  switch (v.cls_id) {\n");
+    emit_hook_cls_switch(c, b);
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
@@ -16631,7 +16639,7 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
   if (!obj_to_ary_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
-  buf_puts(b, "  switch (v.cls_id) {\n");
+  emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */

@@ -7512,7 +7512,16 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_box_poly_array(sp_MatchData_to_a((sp_MatchData *)v.v.p));
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return sp_box_poly_array(sp_poly_to_a_arr(v));
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) {
+    /* (a Hash subclass's own to_a: the hook keys its instance by its class,
+       and answers nil for a plain Hash) */
+    if (v.v.p && sp_obj_to_a_fn) {
+      SP_GC_ROOT_RBVAL(v);
+      sp_RbVal a = sp_obj_to_a_fn(v);
+      if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
+    }
+    return sp_box_poly_array(sp_poly_to_a_arr(v));
+  }
   /* a Float Range (a Float or nil begin) cannot iterate: its to_a raises */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 1);
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
@@ -18741,8 +18750,21 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
        the statically-typed arm gives; through an untyped parameter the hash
        was wrapped whole instead (#4187). */
     if (sp_poly_is_hash_kind(x.cls_id) ||
-        x.cls_id == SP_BUILTIN_RANGE || x.cls_id == SP_BUILTIN_STR_RANGE)
+        x.cls_id == SP_BUILTIN_RANGE || x.cls_id == SP_BUILTIN_STR_RANGE) {
+      /* (a Hash subclass's own to_ary or to_a answers first: the hooks key
+         its instance by its class, and answer nil for a plain Hash) */
+      if (x.v.p && sp_poly_is_hash_kind(x.cls_id) && (sp_obj_to_ary_fn || sp_obj_to_a_fn)) {
+        sp_RbVal a = sp_box_nil();
+        if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
+        if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_ary");
+        if (a.tag == SP_TAG_NIL && sp_obj_to_a_fn) {
+          a = sp_obj_to_a_fn(x);
+          if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_a");
+        }
+        if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return sp_poly_to_poly_array(a);
+      }
       return sp_enum_items_from(x);
+    }
   }
   /* A USER object is asked for #to_ary, then #to_a, before being wrapped --
      the same order the statically-typed arm uses (#3721). The static arm only

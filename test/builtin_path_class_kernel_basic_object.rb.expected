@@ -1,0 +1,52 @@
+kernel helper
+3
+formatting helper
+formatting helper
+"constant"
+kernel helper
+kernel helper
+kernel helper
+true
+true
+true
+"Kernel::Helper"
+"Formatting::Helper"
+"Kernel::Helper"
+"kernel helper"
+"formatting helper"
+"constant"
+:bo
+:m2
+:m2
+"BasicObject::Probe"
+:bo
+:bo
+true
+true
+true
+:kernel_late
+:top_late
+"Late"
+false
+true
+true
+"kernel helper"
+:bo
+false
+true
+false
+:top_late
+"Late"
+"Kernel::Late"
+"Late"
+:missing
+:bo_missing
+true
+true
+true
+false
+["Kernel::Helper", "BasicObject::Probe", "M2::Probe", "Late", "Kernel::Late"]
+:bo
+"kernel helper"
+:kernel_late
+:again

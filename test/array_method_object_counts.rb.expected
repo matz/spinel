@@ -1,0 +1,16 @@
+[20, 30]
+[20, 30]
+[9, 30, 40]
+[9, 7]
+[5, 7]
+"wrong number of arguments (given 3, expected 1..2)"
+"wrong number of arguments (given 4, expected 2..3)"
+"wrong number of arguments (given 0, expected 1..2)"
+[5, 7]
+["b", "c"]
+["z", "c", "d"]
+[0.5, 2.5, 3.5]
+[0.5, 9.5]
+[0.5, 9.5, 1.25, 2.75]
+[:z, :b]
+[{b: 2}]

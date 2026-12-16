@@ -1,0 +1,76 @@
+#<Method: Array#initialize(*)>
+Array
+-1
+[[:rest]]
+false
+true
+#<Method: Hash#initialize(ifnone=..., capacity: ..., &block) <internal:hash>:37>
+-1
+[[:opt, :ifnone], [:key, :capacity], [:block, :block]]
+#<Method: String#initialize_copy(_)>
+String
+1
+[[:req]]
+#<Method: Integer(BasicObject)#initialize()>
+BasicObject
+0
+#<Method: Symbol(Kernel)#initialize_clone(*)>
+#<Method: Float(Kernel)#respond_to_missing?(_, _)>
+Kernel
+2
+#<Method: Range#initialize(*)>
+[[:rest]]
+#<Method: Time#initialize(year=..., mon=..., mday=..., hour=..., min=..., sec=..., zone=..., in: ..., precision: ...) <internal:timev>:440>
+Time
+-1
+#<Method: Exception#initialize(*)>
+-1
+Exception
+[[:rest]]
+#<Method: KeyError(Exception)#respond_to_missing?(_, _)>
+Exception
+#<Method: NoMethodError#initialize(*)>
+NoMethodError
+#<Method: Regexp#initialize(*)>
+-1
+Regexp
+#<Method: Foo(Kernel)#initialize_copy(_)>
+Kernel
+1
+[[:req]]
+#<Method: Foo(BasicObject)#initialize()>
+BasicObject
+0
+#<UnboundMethod: Array#initialize(*)>
+Array
+-1
+[[:rest]]
+#<UnboundMethod: Hash#initialize_copy(_)>
+Hash
+1
+#<UnboundMethod: Kernel#respond_to_missing?(_, _)>
+Kernel
+2
+#<UnboundMethod: Hash#initialize(ifnone=..., capacity: ..., &block) <internal:hash>:37>
+[[:opt, :ifnone], [:key, :capacity], [:block, :block]]
+#<UnboundMethod: BasicObject#initialize()>
+[Array, -1, [[:rest]], "#<Method: Array#initialize(*)>"]
+[Array, 1, "#<Method: Array#initialize_copy(_)>"]
+[String, -1, [[:rest]], "#<Method: String#initialize(*)>"]
+[String, 1, "#<Method: String#initialize_copy(_)>"]
+[BasicObject, 0, [], "#<Method: Object(BasicObject)#initialize()>"]
+[Kernel, 1, "#<Method: Object(Kernel)#initialize_copy(_)>"]
+[BasicObject, 0, [], "#<Method: Float(BasicObject)#initialize()>"]
+[Kernel, 1, "#<Method: Float(Kernel)#initialize_copy(_)>"]
+[Hash, -1, [[:opt, :ifnone], [:key, :capacity], [:block, :block]], "#<Method: Hash#initialize(ifnone=..., capacity: ..., &block) <internal:hash>:37>"]
+[Hash, 1, "#<Method: Hash#initialize_copy(_)>"]
+[BasicObject, 0, [], "#<Method: Symbol(BasicObject)#initialize()>"]
+[Kernel, 1, "#<Method: Symbol(Kernel)#initialize_copy(_)>"]
+[BasicObject, 0, [], "#<Method: Integer(BasicObject)#initialize()>"]
+[Kernel, 1, "#<Method: Integer(Kernel)#initialize_copy(_)>"]
+[Range, -1, [[:rest]], "#<Method: Range#initialize(*)>"]
+[Range, 1, "#<Method: Range#initialize_copy(_)>"]
+[Time, -1, [[:opt, :year], [:opt, :mon], [:opt, :mday], [:opt, :hour], [:opt, :min], [:opt, :sec], [:opt, :zone], [:key, :in], [:key, :precision]], "#<Method: Time#initialize(year=..., mon=..., mday=..., hour=..., min=..., sec=..., zone=..., in: ..., precision: ...) <internal:timev>:440>"]
+[Time, 1, "#<Method: Time#initialize_copy(_)>"]
+[BasicObject, 0, [], "#<Method: Foo(BasicObject)#initialize()>"]
+[Kernel, 1, "#<Method: Foo(Kernel)#initialize_copy(_)>"]

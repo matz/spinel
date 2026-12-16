@@ -1,0 +1,29 @@
+"ab"
+"xy"
+"q"
+{a: 1}
+[{a: 1}, 5]
+[{a: 1}, :zz]
+[]
+[0, 3]
+[7]
+[FrozenError, "can't modify frozen Range: 1..2"]
+[FrozenError, "can't modify frozen Regexp: /a/"]
+[TypeError, "already initialized Time"]
+nil
+true
+[TypeError, "initialize_copy should take same class object"]
+true
+false
+[9]
+[TypeError, "no implicit conversion of String into Array"]
+"zz"
+"zz2"
+"zz3"
+{b: 2}
+Array
+[TypeError, "bind argument must be an instance of Array"]
+"[]"
+[6, 7]
+false
+Kernel

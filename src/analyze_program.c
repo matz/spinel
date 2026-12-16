@@ -1981,8 +1981,10 @@ static int prog_load_in_unmade_class(const NodeTable *nt, const int *parent, int
 }
 
 /* def: for a load in a method of a program whose methods are called by
-   the names it spells (program_called_names), the innermost def, else -1 */
-typedef struct { int id, from, ts, nc, open, def; } ProgCandLoad;
+   the names it spells (program_called_names), or by those and run-time
+   names, the innermost def, else -1; dyn: the program may also call a
+   method by a name made at run time (program_name_makers) */
+typedef struct { int id, from, ts, nc, open, def, dyn; } ProgCandLoad;
 
 /* The nodes that name a method, by name, kept across the rounds below:
    each one's top-level statement, file and innermost def */
@@ -2024,13 +2026,16 @@ static const ProgMention *prog_mentions(ProgFirstRun *fr, const char *nm) {
 static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
   if (!nm || pum_name_is_callback(nm) || fr->depth >= 8) return -1;
   for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
-  const ProgMention *e = prog_mentions(fr, nm);
+  /* (by index: a nested call may add a mention and move fr->m) */
+  const ProgMention *m0 = prog_mentions(fr, nm);
+  int mi = (int)(m0 - fr->m);
   fr->stack[fr->depth++] = nm;
   int first = INT_MAX;
-  for (int i = 0; i < e->n && first >= 0; i++) {
+  for (int i = 0; i < fr->m[mi].n && first >= 0; i++) {
+    const ProgMention *e = &fr->m[mi];
     int at;
     if (e->def[i] >= 0) {
-      if (def_never_named(fr->c, fr->named, e->def[i])) continue;
+      if (fr->named && def_never_named(fr->c, fr->named, e->def[i])) continue;
       at = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, e->def[i], "name"));
     } else {
       at = e->top[i] >= 0 ? pos[e->top[i]] : -1;
@@ -2047,6 +2052,33 @@ static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos,
   return first;
 }
 
+/* The earliest position at which one of the nodes that make a name at
+   run time (makers) can run: a top-level one's statement, one in a method
+   no earlier than the def's statement and the method's first run. A
+   method reached only by such a name runs no earlier. -1 where one cannot
+   be bounded. */
+static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const int *makers, int n) {
+  int first = INT_MAX;
+  for (int i = 0; i < n && first >= 0; i++) {
+    int d = -1;
+    for (int p = fr->parent[makers[i]], k = 0; p >= 0 && k < 256 && d < 0; p = fr->parent[p], k++)
+      if (nt_kind(fr->c->nt, p) == NK_DefNode) d = p;
+    int top = prog_top_stmt_of(fr->c, fr->parent, makers[i]), at = top >= 0 ? pos[top] : -1;
+    if (at < 0) {
+      if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
+      int clean = 1, h = 0;
+      at = prog_file_earliest(ec, pos, prog_file_of(fr->c->nt, makers[i]), 0, &clean, &h);
+    }
+    if (at >= 0 && d >= 0) {
+      int r = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, d, "name"));
+      at = r < 0 ? -1 : r > at ? r : at;
+    }
+    if (at < 0) first = -1;
+    else if (at < first) first = at;
+  }
+  return first;
+}
+
 static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, const unsigned char *live) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt), ncands = 0, capcands = 0;
@@ -2054,6 +2086,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
   ProgCandLoad *cands = NULL;
   ANameHash named = {0};
   int names = -1;   /* program_called_names, once a load in a method asks */
+  int nmakers = -2, *makers = NULL;   /* program_name_makers, when names is 0 */
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     int nc = prog_load_ncand(nt, id), open = prog_load_open(nt, id);
     if (!seen[id] || (!nc && !open)) continue;
@@ -2069,12 +2102,13 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     if (def >= 0) {
       if (names < 0) names = program_called_names(c, &named);
       if (names && def_never_named(c, &named, def)) continue;
-      if (!names) def = -1;
+      if (!names && nmakers == -2) nmakers = program_name_makers(c, &makers);
+      if (!names && nmakers < 0) def = -1;
     }
     SP_VEC_ENSURE(cands, capcands, ncands + 1, 8);
-    cands[ncands++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def };
+    cands[ncands++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def, def >= 0 && !names };
   }
-  ProgFirstRun fr = { .c = c, .parent = parent, .seen = seen, .named = &named };
+  ProgFirstRun fr = { .c = c, .parent = parent, .seen = seen, .named = names == 0 ? NULL : &named };
   int *pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int i = 0; i < nt->count; i++) pos[i] = -1;
@@ -2102,6 +2136,11 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
          them their places) */
       if (sp >= 0 && cands[ci].def >= 0) {
         int first = prog_first_run(&fr, &ec, pos, nt_str(nt, cands[ci].def, "name"));
+        /* (or after a name made at run time can first reach it) */
+        if (cands[ci].dyn && first >= 0) {
+          int m = prog_makers_first(&fr, &ec, pos, makers, nmakers);
+          first = m < 0 ? -1 : m < first ? m : first;
+        }
         if (first > sp) sp = first;
       }
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
@@ -2113,6 +2152,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     free(seq);
   }
   prog_earliest_free(&ec);
+  free(makers);
   anh_free(&named);
   for (int i = 0; i < fr.nm; i++) { free(fr.m[i].top); free(fr.m[i].file); free(fr.m[i].def); }
   free(fr.m);

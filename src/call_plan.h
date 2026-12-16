@@ -71,7 +71,7 @@ typedef enum {
   CRF_BINDING,     /* a bare binding (reject_binding) */
   CRF_LIMIT,       /* a documented limit (diagnose_unsupported_call) */
   CRF_EVAL,        /* Kernel#eval of a runtime string (diagnose_eval_call) */
-  CRF_IO_REOPEN,   /* an IO reopening that yields (emit_io_reopen_call) */
+  CRF_IO_REOPEN,   /* an IO arm with no callable proc form */
   CRF_BIND_CALL,   /* a bind_call on a Class value with an armless class */
   CRF_TOP_SELF,    /* a receiverless call in a top-level def to a name main has a singleton method for (diagnose_unsupported_call) */
   CRF_CAPTURE,     /* a record class's class method captured where its def may not have run, or a module's absent one where its NameError's class is not told, or a public_method's whose visibility is not told, or an instance_method's of a name a module the class mixes in brings by a mixin that may not have run (emit_call_method_obj_arms) */
@@ -268,10 +268,13 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
-/* The complete set of class methods reached through a singleton reader.
-   Analysis owns the scratch arms. Emission borrows the settled plan. */
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Descendants overriding an instance reader, including inherited overrides.
+   The caller frees arm. The field read is the default. */
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
+/* The complete set of class methods reached through a singleton reader.
+   Analysis owns the scratch arms. Emission borrows the settled plan. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id);
 void cplan_record_accessors(Compiler *c);
 const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
@@ -998,6 +1001,10 @@ int cplan_main_singleton_call(Compiler *c, int id);
    recorded the plan's answer (cplan_main_singleton_call): its receiver is
    main, so its value is main's text. Every phase may ask it. */
 int cplan_main_text_call(const Compiler *c, int id);
+/* Plain receiver calls whose builtin can supply a String value.
+   A to_s with targets still needs the narrowed-receiver check in Repr. */
+typedef enum { CSV_NONE, CSV_ITSELF, CSV_DUP, CSV_CLONE, CSV_TO_S, CSV_TO_S_TARGETS } CplanStringValue;
+CplanStringValue cplan_string_value(Compiler *c, int id);
 /* Object's fallback for receivers no class arm took. A rewritten
    builtin super bypasses the program method. Returns its scope or -1. */
 int cplan_object_default(Compiler *c, int id, const char *name);
@@ -1038,6 +1045,8 @@ int cplan_targets(Compiler *c, int id, int *out, int cap);
 /* 1 when the last cplan_targets answered CPT_UNKNOWN for a receiver not yet typed (not held: a later
    ask may answer) */
 int cplan_targets_unsettled(void);
+/* cplan_targets' answer to one question: is mi among them (1, 0, or CPT_UNKNOWN), with no copy */
+int cplan_targets_has(Compiler *c, int id, int mi);
 /* The method the implied call `name` node id makes on operand op runs on
    an instance of cls (side 0; CT_CMETHOD its class object, CT_OWN its own
    method, CT_TOP the top-level function of the name, cls not read; CIT_TABLE
@@ -1380,6 +1389,18 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
    per call. */
 typedef struct { int call, n, tg[CPT_MAX]; } CplanValueArms;
 int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms);
+/* The methods a reader may ask cplan_value_may_reach about, past a name's
+   every method: open[k] (nclasses) set for each class k whose methods it
+   keeps for any call (a module's, a builtin's, a class past the facts or
+   related to one they do not bound), and, for call, the classes related to
+   one its receiver or self may be marked in rel (bit 1, listed in list,
+   *nlist of them; the caller clears them) with the call's arms in arms. A
+   method of the name whose class is neither open nor marked, and that is no
+   arm, is one cplan_value_may_reach answers 0 for. 0 (nothing marked) where
+   the call cannot be narrowed so: every method is to be asked. rel and list
+   hold nclasses. */
+void cplan_value_reach_open(Compiler *c, unsigned char *open);
+int cplan_value_reach_classes(Compiler *c, int call, unsigned char *rel, int *list, int *nlist, CplanValueArms *arms);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose
@@ -1559,13 +1580,22 @@ int cplan_exc_object_method(Compiler *c, int call, const char *name);
 /* The runtime picks the nearest defining IO, File or socket class. Keep
    non-public arms in the pick even for respond_to?. Caller frees arm. */
 typedef enum { IO_TARGETS, IO_RESPONDS, IO_TYPED_CALL, IO_BOXED_CALL } CplanIOUse;
-typedef struct { int cls, mi, vis; } CplanIOArm;
+/* mi is the Ruby method. fn is its callable scope, or -1 until a
+   yielding method has a live proc form. */
+typedef struct { int cls, mi, vis, fn; } CplanIOArm;
 typedef struct {
   CplanIOArm *arm;
   int n;
-  int direct, builtin, block;  /* typed call only */
+  const char *builtin_cls[10]; /* nearer IO-family builtin owners ahead of ancestor reopenings */
+  int nbuiltin_cls;
+  int builtin;    /* typed fallback for uncovered streams, nearer builtin owners, or File::Stat */
+  int block, yields;
 } CplanIOArms;
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);
+/* For a call with a block, distinguish accepting the block (yield or
+   &blk) from overriding a builtin, which may simply ignore it. */
+typedef struct { int present, takes, overrides, yields; } CplanIOBlock;
+CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name);
 typedef struct { int mixed, leaves_builtin; } CplanIOResult;
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
 
@@ -1635,17 +1665,25 @@ CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv)
 
 /* Reopened-builtin dispatch decisions (Layer 1 -> Layer 2): whether a call
    takes a program reopening of a primitive / Array / Hash ahead of builtin arms. */
-int reopen_override_block_ok(Compiler *c, int id);
-int reopen_primitive_mi(Compiler *c, int id, int *ci);
+typedef enum { REOPEN_NONE, REOPEN_PRIMITIVE, REOPEN_COLLECTION, REOPEN_EMPTY } CplanReopenKind;
+typedef struct {
+  CplanReopenKind kind;
+  int mi, ci;
+  TyKind recv_ty;  /* the boxed collection type for an empty literal */
+} CplanReopenArm;
+CplanReopenArm cplan_reopen_arm(Compiler *c, int id);
 int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out);
-/* Empty `{}`/`[]` literal call taken by an Array/Hash reopening whose return
-   representation fits the call slot and is public; returns method index or -1
-   and writes the literal's boxed TyKind to *lt_out when non-NULL. */
-int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyKind *lt_out);
 
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
+/* Has diagnose_unsupported_call walked call id's receiver chain and met no
+   documented limit or plan refusal on it? Each link of a chain of n calls is
+   diagnosed as it is emitted, with the chain below it, so walked again each
+   time the chain cost n^2/2 (test/scale/str_chain.sh). cplan_limits_clear
+   records a walk that met none. */
+int cplan_limits_cleared(Compiler *c, int id);
+void cplan_limits_clear(Compiler *c, int id);
 /* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
@@ -2052,7 +2090,7 @@ typedef struct {
   CplanAttrPair pair;
   int read_vis, write_vis;
   int read_guard, write_guard;  /* protected owner to test against self, or -1 */
-  int missing_reader;
+  int missing_reader, missing_writer;
 } CplanCondWrite;
 int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan);
 
@@ -3332,6 +3370,14 @@ int cplan_entry_finds(const Compiler *c, int e);
    name one method. With id -1, the table's `self.new` (a reader that
    answers for every call of a class, as cplan_hook_target's). */
 int cplan_user_new(Compiler *c, int id, int ci);
+/* A bare `new` at id in class method encl reaches base, the `self.new` of
+   ci, the class encl runs for. encl runs on self, which may be a descendant
+   of ci whose own `self.new` is another (one whose super reaches encl, as
+   cplan_cmethod_may_run_on asks), and CRuby calls that one. Fills ks with
+   each such descendant and ts with its `self.new`, and answers their
+   number: 0 when every class encl may run for reaches base, where the call
+   stays one call. A pinned call (a version entry's arm) answers 0. */
+int cplan_bare_new_overrides(Compiler *c, int id, const Scope *encl, int ci, int base, int *ks, int *ts);
 /* Does the `[]` call id, on a boxed value that may hold the class ci,
    build an instance of ci itself: a Struct or Data class of the program
    (not a builtin's reopening, not a native class) with no `[]` of the
@@ -3481,7 +3527,10 @@ int cplan_class_opens_cmp(Compiler *c, int k);
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
-CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape);
+/* A Kernel conversion can also reach a generated to_f reader. Its
+   resolved attribute name and owner identify the field to read. */
+typedef struct { int owner; const char *name; } CplanConvReader;
+CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);

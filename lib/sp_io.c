@@ -25,6 +25,7 @@
 #endif
 #include <sys/socket.h> /* the Socket:: constants */
 #include <netinet/in.h>
+#include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
 #ifdef __APPLE__
 /* TCPS_CLOSED / TCPS_LISTEN for the socket read probe. macOS's SDK has
@@ -2223,7 +2224,44 @@ static int sp_io_close_handle(sp_File *f) {
   SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
   sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)));
   /* a thread still inside a read or write releases the FILE when it leaves */
-  return sp_io_unuse(f);
+  int r = sp_io_unuse(f);
+  /* the child of an IO.popen with no block is reaped by the close that
+     owns it, which sets $? as CRuby's IO#close does */
+  if (f->popen_pid > 0) {
+    extern int sp_sched_wait_child_flags(int pid, int *status, int flags);
+    extern void sp_sig_after_wait(void);
+    extern int sp_last_status, sp_last_pid;
+    int pid = f->popen_pid, st = 0;
+    f->popen_pid = 0;
+    if (sp_sched_wait_child_flags(pid, &st, 0) == pid) { sp_last_status = st; sp_last_pid = pid; }
+    sp_sig_after_wait();
+  }
+  return r;
+}
+
+sp_File *sp_io_popen_attach(sp_File *f, sp_int pid) {
+  if (f) f->popen_pid = (int)pid;
+  return f;
+}
+/* IO#pid: the popen child's, nil for any other handle (and once closed) */
+sp_RbVal sp_io_popen_pid(sp_File *f) {
+  if (f && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "closed stream");
+  return f && f->popen_pid > 0 ? sp_box_int(f->popen_pid) : sp_box_nil();
+}
+/* A mode that both reads and writes ("r+") has one handle for the child's
+   stdin and stdout: a connected stream pair, whose #close_write shuts the
+   writing side down so the child sees EOF, as CRuby's second pipe's close
+   does. The program's end presents as an IO. */
+void sp_io_popen_duplex_pair(int fds[2]) {
+  sp_sock_socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
+}
+sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
+  sp_File *f = sp_io_fdopen_sock_try(fds[i], SPL("popen"), 1);
+  if (!f) {
+    if (i == 0) close(fds[1]);
+    sp_raise_cls("IOError", "fdopen failed");
+  }
+  return f;
 }
 
 sp_int sp_File_close(sp_File *f) {
@@ -2332,8 +2370,12 @@ sp_bool sp_io_is_a(sp_File *f, const char *cls) {SP_GC_ROOT(f);
   if (strcmp(cls, "Kernel") == 0) return 1;   /* Object includes Kernel */
   /* IO includes Enumerable (File and the sockets through it); a NULL
      handle is nil, and a stat answer a File::Stat, neither of them one */
-  if (strcmp(cls, "Enumerable") == 0)
-    return f && !(f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0));
+  int stat = f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0);
+  if (strcmp(cls, "Enumerable") == 0 || strcmp(cls, "File::Constants") == 0) return f && !stat;   /* (and File::Constants, as Enumerable) */
+  /* a stat's handle is a File::Stat, which is a Comparable and no IO */
+  if (stat)
+    return strcmp(cls, "File::Stat") == 0 || strcmp(cls, "Comparable") == 0 ||
+           strcmp(cls, "Object") == 0 || strcmp(cls, "BasicObject") == 0;
   for (const char *k = sp_io_kind_name(f); k; k = sp_io_super_of(k))
     if (strcmp(k, cls) == 0) return 1;
   return 0;
@@ -2347,6 +2389,8 @@ int sp_io_pick_class(sp_File *f, const char *const *names, const int *idx) {SP_G
   return 0x7fffffff;
 }
 sp_bool sp_io_instance_of(sp_File *f, const char *cls) {SP_GC_ROOT(f);
+  if (cls && f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
+    return strcmp(cls, "File::Stat") == 0;
   return cls && strcmp(sp_io_kind_name(f), cls) == 0;
 }
 
@@ -2605,10 +2649,13 @@ SP_NORETURN static void sp_sock_raise_errno_path(const char *syscall, const char
   if (!path) sp_sock_raise_errno(syscall);
   sp_sock_raise_errno_for(syscall, path);
 }
-/* A path longer than a sockaddr_un takes, as CRuby's UNIXSocket refuses it */
+/* A path with a NUL byte in it, which the C path would end at (bound to
+   or connected to the part before it), or longer than a sockaddr_un takes,
+   as CRuby's UNIXSocket refuses them, the NUL first */
 static void sp_sock_unix_path_check(const char *path) {
   extern int sp_net_unix_path_max(void);
   size_t n = path ? strlen(path) : 0;
+  if (path && n < sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "path name contains null byte");
   int max = sp_net_unix_path_max();
   if (n > (size_t)max)
     sp_raise_cls("ArgumentError", sp_sprintf("too long unix socket path (%zubytes given but %dbytes max)", n, max));
@@ -2844,6 +2891,27 @@ sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family) {
   return sp_sock_named_const(name, is_family);
 }
 
+/* Addrinfo.tcp / .udp / .ip (stype 0) of host: a host name is resolved,
+   as CRuby's Addrinfo.getaddrinfo does, to its first address, and the name
+   is kept for #inspect; a numeric address is taken as it is. One that does
+   not resolve raises Socket::ResolutionError. */
+sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {SP_GC_ROOT_STR(host);
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  unsigned char abuf[sizeof(struct in6_addr)];
+  if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1)
+    return sp_addrinfo_new(host, port, stype, 0);
+  sp_net_addr_row row;
+  int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo(3): no address for %s", host));
+  const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+  SP_GC_ROOT_STR(ip);
+  sp_Addrinfo *a = sp_addrinfo_new(ip, port, stype, 0);
+  SP_GC_ROOT(a);
+  const char *cn = sp_sprintf("%s", host);
+  sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
+  return a;
+}
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
    of 0 (nil) leaves it unrestricted, as in CRuby. */
 sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);
@@ -4968,7 +5036,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      #close_write do, ahead of the duplex check; a closed socket raises, as
      BasicSocket's do */
   if (f && f->closed) {
-    if (f->is_sock) sp_io_raise_closed();
+    if (f->is_sock && !(f->mode && strcmp(f->mode, "popen") == 0)) sp_io_raise_closed();
     return;
   }
   /* A socket shuts that direction down and keeps the other; once both are

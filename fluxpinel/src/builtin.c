@@ -1142,6 +1142,26 @@ static int fx_takes_to_int(sp_RbVal recv, const char *name) {
 
 static int fx_enumerable_name(const char *name);
 
+/* A method of Enumerable with no block, on an Enumerator that no builtin
+   of Fluxpinel takes it for: the Array of the elements takes it. */
+static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const names[] = { "max", "min", "minmax", "sort", "tally", "uniq", "zip", "drop", "none?",
+                                       "one?", "all?", "any?", "reverse_each", NULL };
+  if (recv.tag != SP_TAG_OBJ || recv.cls_id != SP_BUILTIN_ENUMERATOR || !recv.v.p) return 0;
+  int i = 0;
+  while (names[i] && strcmp(name, names[i])) i++;
+  if (!names[i]) return 0;
+  SP_GC_ROOT_RBVAL(recv);
+  /* a predicate can stop early, so one of an Enumerator with no size
+     stays a gap; the other methods read each element in CRuby too */
+  if (name[strlen(name) - 1] == '?' && !fx_is_integer(fx_send(recv, "size", 0, NULL))) return 0;
+  sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
+  SP_GC_ROOT_RBVAL(a);
+  if (!fx_is_array(a)) return 0;
+  *out = fx_send(a, name, argc, argv);
+  return 1;
+}
+
 /* A method of Enumerable with a block, on a receiver that no builtin of
    Fluxpinel takes it for: the Array of the elements takes it. The receiver
    is a Hash, a Range with an end or an Enumerator of a known finite size;
@@ -1206,6 +1226,11 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (argc >= 1 && argc <= 4 && fx_is_string(recv))
     for (int i = 0; i < argc; i++) objs |= fx_is_fx_object(argv[i]);
   if (!objs || !fx_str_takes_to_str(name)) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
+  int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
+  int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
+  /* (a search takes one or two arguments: a third is an ArgumentError
+     before to_str or to_int is called) */
+  if ((chars || bytes) && argc > 2) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
   SP_GC_SAVE();   /* the roots of conv go at the return */
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal conv[4];
@@ -1215,8 +1240,6 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   }
   /* (only the pattern of a search takes to_str; the offset converts by
      its to_int) */
-  int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
-  int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
   for (int i = 0; i < argc; i++) {
     if (!fx_is_fx_object(conv[i])) continue;
     if (chars && i > 0) {
@@ -1224,7 +1247,12 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
          can change the String: CRuby's String#index and #rindex) */
       sp_int slen = sp_str_length(sp_poly_arg_str_chk(recv));
       sp_int pos = fx_index_end(conv[i]).v.i;
-      if (pos < 0 && (pos += slen) < 0) { *out = sp_box_nil(); return 1; }
+      if (pos < 0 && (pos += slen) < 0) {
+        /* (a Regexp search before the start clears $~) */
+        if (conv[0].tag == SP_TAG_OBJ && conv[0].cls_id == SP_BUILTIN_REGEX) sp_re_clear_last_match();
+        *out = sp_box_nil();
+        return 1;
+      }
       conv[i] = sp_box_int(pos);
       continue;
     }
@@ -1401,6 +1429,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_poly_helper(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
   fx_bop_fn fn = fx_bop_find(recv, name, argc, argv);
   if (fn) { *out = fn(recv, argv); fx_bop_mark(); return 1; }
+  if (fx_enum_via_array(recv, name, argc, argv, out)) return 1;
   return fx_object_core(recv, name, argc, argv, out);
 }
 
@@ -1546,13 +1575,17 @@ static int fx_vis_denied(const FxMethod *m, int check, const sp_RbVal *caller) {
   if (!check || m->vis == FX_VIS_PUBLIC) return 0;
   if (m->vis == FX_VIS_PRIVATE) return FX_MISS_PRIVATE;
   if (check != 1 || !caller) return FX_MISS_PROTECTED;
-  if (fx_is_a(*caller, m->owner)) return 0;
   /* a protected class method (protected under class << self): the caller
      is the class that defines it or a class under that one, whose
-     singleton class is under the one of the owner */
-  if (caller->tag == SP_TAG_CLASS && fx_table_get(&m->owner->smethods, m->name) == m)
-    for (const FxClass *k = fx_class_value(*caller); k; k = k->super)
-      if (k == m->owner) return 0;
+     singleton class is under the one of the owner; a class that extends the
+     module does not reach it */
+  if (fx_table_get(&m->owner->smethods, m->name) == m) {
+    if (caller->tag == SP_TAG_CLASS)
+      for (const FxClass *k = fx_class_value(*caller); k; k = k->super)
+        if (k == m->owner) return 0;
+    return FX_MISS_PROTECTED;
+  }
+  if (fx_is_a(*caller, m->owner)) return 0;
   return FX_MISS_PROTECTED;
 }
 
@@ -1622,12 +1655,25 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;
+    if (!m && k && k->is_module &&
+        (!strcmp(name, "append_features") || !strcmp(name, "prepend_features") || !strcmp(name, "extend_object"))) {
+      /* the builtin feature methods are private, and an undef hides them */
+      if (fx_undef_hides(recv, fx_name_sym(name))) fx_no_method(recv, name, FX_MISS_METHOD);
+      if (check) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+    }
     if (!m) {
       /* a method of a builtin class itself is in the backtrace too */
       int singleton = 0;
       const char *cls = caller ? fx_bt_builtin_cls(recv, name, &singleton) : NULL;
       int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
       if (fx_class_core(NULL, recv, name, argc, argv, blk, &out)) return out;
+      /* a method of a reopened Class or Module, unless a singleton undef hides it; one of Object comes after
+         the builtin methods, below, and so does one of Kernel or
+         BasicObject for a name that Module or Class has itself */
+      m = fx_undef_hides(recv, fx_name_sym(name)) ? NULL : fx_find_method(fx_lookup_class(recv), fx_name_sym(name));
+      if (m && (m->owner == L.object ||
+                ((!strcmp(m->owner->name, "Kernel") || !strcmp(m->owner->name, "BasicObject")) &&
+                 (fx_rs_instance("Module", name) || fx_rs_instance("Class", name))))) m = NULL;
     }
   } else if (fx_is_kernel_object(recv)) {
     /* an object of the kernel: the methods of its class are the rows of

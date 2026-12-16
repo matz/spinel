@@ -1,0 +1,12 @@
+class NilIoParent
+  @io: IO?
+  def set: (untyped x) -> void
+  def get: () -> untyped
+end
+class NilIoChild < NilIoParent
+  @io: IO
+  def put: (untyped x) -> void
+end
+class NilIoHeir < NilIoParent
+  def put: (untyped x) -> void
+end

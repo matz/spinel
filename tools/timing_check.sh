@@ -41,6 +41,18 @@ grep -Eq '^spinel-timing: cg_method=[A-Za-z_][^ ]* ms=[0-9.]+$' "$tmp/on.err" ||
 grep -Eq '^spinel-timing: pass=infer_write_types ms=[0-9.]+ calls=[1-9][0-9]* changed=[0-9]+$' "$tmp/on.err" ||
   fail "no infer_write_types pass line"
 [ "$(grep -c '^spinel-timing: pass=' "$tmp/on.err")" -ge 100 ] || fail "fewer than 100 pass lines"
+# A clone's first write pass should already know the type of x when it sees y = x.
+cat > "$tmp/local.rb" <<'RB'
+def pick(x)
+  y = x
+  x.is_a?(Integer) ? y + 1 : y * 0.5
+end
+p pick(4), pick(2.0)
+RB
+$SPINEL -c --timing -o "$tmp/local.c" "$tmp/local.rb" 2>"$tmp/local.err" || fail "clone local compile"
+grep -q 'sp_pick_ts0(' "$tmp/local.c" || fail "no type clone"
+calls=$(sed -n 's/^spinel-timing: pass=infer_write_types .* calls=\([0-9]*\).*/\1/p' "$tmp/local.err")
+[ -n "$calls" ] && [ "$calls" -le 10 ] || fail "clone local took $calls write passes"
 # the native phases, single unit and split
 $SPINEL --timing -o "$tmp/a.out" $src 2>"$tmp/cc1.err" || fail "native compile"
 grep -q 'phase=cc_total ms=' "$tmp/cc1.err" || fail "no cc_total"
@@ -63,4 +75,18 @@ for p in cc_preprocess cc_split cache_lookup cc_link cc_total; do
 done
 grep -q 'phase=cc_compile ms=[0-9.]* units=[0-9]* miss=[0-9]* jobs=[0-9]*' "$tmp/cc3.err" ||
   fail "incremental: no cc_compile units= miss= jobs="
+# A clone returning a Range must reach the whole chain of callers in the
+# same return pass. Waiting for later rounds took ten passes instead of seven.
+cat > "$tmp/chain.rb" <<'RB'
+def outer = middle
+def middle = inner
+def inner = pick(1..4)
+def pick(x) = (x.is_a?(Integer) ? [x] : x).each { |i| i }
+p outer, pick(2)
+RB
+$SPINEL -c --timing -o "$tmp/chain.c" "$tmp/chain.rb" 2>"$tmp/chain.err" || fail "clone chain compile"
+grep -q 'sp_Range sp_outer(' "$tmp/chain.c" || fail "caller lost the Range return"
+grep -q 'sp_pick_ts0(' "$tmp/chain.c" || fail "missing type clone"
+calls=$(sed -n 's/^spinel-timing: pass=infer_return_types .* calls=\([0-9]*\).*/\1/p' "$tmp/chain.err")
+[ -n "$calls" ] && [ "$calls" -le 7 ] || fail "clone chain took $calls return passes"
 [ $ok -eq 1 ] && echo "timing-test: pass" || exit 1

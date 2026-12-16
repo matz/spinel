@@ -310,9 +310,8 @@ expect_nome("rest_kwrest_toproc") { RestKwrest.new.method(:m).to_proc.call(1, 2,
 
 # A bound `[]` takes CRuby's counts: a start and a length slice, and a third
 # operand is CRuby's ArgumentError, where the wrapper's C function was called
-# with more arguments than it takes. Over-arity on a bound `[]=` adapter is
-# not modeled: its C cast has no slot for extra operands, so they are ignored
-# where CRuby assigns the slice (`[]=` takes 2..3).
+# with more arguments than it takes. A bound `[]=` takes a start, a length
+# and a value too, and assigns the slice.
 ia7 = [1, 2, 3]
 expect_raise("iarr_get_over") { ia7.method(:[]).call(0, 2, 3) }
 puts "iarr_get_slice: #{ia7.method(:[]).call(1, 2).inspect}"

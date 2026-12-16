@@ -132,6 +132,7 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);
 int builtin_io_method_known(const char *m);
+int builtin_stat_method_known(const char *m);
 const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, int cside, int every_lib);
 int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n);
@@ -387,7 +388,6 @@ int is_identifier_method_name(const char *n); /* a method name written as an ide
 int is_binary_operator(const char *n); /* == != eql? equal? === =~ <=> < <= > >= + - * / % ** << >> & | ^ */
 int is_object_receiver_handoff(const char *n); /* to_enum enum_for instance_eval instance_exec method public_method */
 int is_div_or_mod(const char *n); /* % / */
-int is_div_or_modulo(const char *n); /* div modulo: the named floored quotient and remainder */
 int is_div_name(const char *n); /* div: the named floored quotient */
 int is_divmod_name(const char *n); /* divmod: the [quotient, modulo] pair */
 int is_modulo_name(const char *n); /* modulo: the named method, not the % operator */
@@ -579,6 +579,7 @@ BownKind builtin_owner_kind(const char *owner);
 int builtin_table_known(const char *name);   /* CRuby's method tables hold the class or module, in a library the program has */
 const char *builtin_ancestor_at(const char *cls, int i);   /* the i-th ancestor (0: cls) in CRuby's lookup order, NULL past the last */
 int builtin_owns_instance_method(const char *cls, const char *m);   /* cls's own instance method m, any visibility (CRuby's tables) */
+int builtin_owns_public_instance_method(const char *cls, const char *m);   /* cls's own public instance method m (CRuby's tables) */
 const char *builtin_next_class_answering(int *i, const char *m);   /* the next class of the tables, from table *i, that Spinel has as a value and that answers m ahead of Object */
 int builtin_id_below_object_answers(int id, const char *m);   /* the builtin class with run-time id `id` does */
 int builtin_id_has_instance_method(int id, const char *m);   /* ...or an ancestor of its has m, any visibility, no undefine ahead */
@@ -587,6 +588,7 @@ int is_include_name(const char *n);
 int is_prepend_name(const char *n);
 int is_load_name(const char *n);
 int is_require_name(const char *n); /* require, require_relative */
+int builtin_private_object_method(const char *n);
 int is_require_relative_name(const char *n);
 int is_extend_name(const char *n);
 int is_stdlib_const_name(const char *n);       /* a standard library's top-level constant */
@@ -613,6 +615,8 @@ int is_comparable_builtin_name(const char *n);
 typedef enum { BDC_BUILTIN, BDC_IDENTITY, BDC_EQUAL } BuiltinDefaultCmp;
 BuiltinDefaultCmp builtin_default_cmp(int family);   /* asks builtin_class_id */
 int builtin_class_id(const char *name);   /* analyze_util.c: a builtin class's id, 0 for none */
+int is_file_constants_name(const char *n);    /* "File::Constants": the module IO includes, a class value known by its name */
+int builtin_class_known(const char *name);   /* ...a row of the table, with an id or without */
 int builtin_class_val_id(const char *name);   /* ...-1 for none: the cls_id of its class value */
 int is_comparable_module_method(const char *name); /* < <= == > >= between? clamp: Comparable's own */
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
@@ -716,11 +720,20 @@ int is_backtick_name(const char *n);   /* ` (Kernel#`) */
 int is_with_name(const char *n);   /* with (Data#with) */
 int builtin_module_method_known(const char *m);   /* one of Module's own methods a class answers, and no object's */
 int kernel_private_method(const char *name);   /* one of the methods Kernel defines private */
+void kernel_fn_alias_add(const char *name);   /* the program aliases a Kernel function by name on every object */
+int kernel_fn_alias_name(const char *name);   /* ...one of those names */
 const char *kernel_fn_too_few(const char *m, int argc);   /* the count CRuby's ArgumentError says Kernel function m expects, where argc is too few */
 const char *kernel_fn_counted_at(int i);   /* the i-th name kernel_fn_too_few holds, NULL past the last */
 const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */
 int is_object_method_name(const char *nm);   /* one of Object's public or private instance methods, Kernel's private ones too */
 const char *builtin_method_owner(const char *cls, const char *m);   /* the class or module defining builtin cls's m */
+/* One of the methods every builtin class keeps private (initialize, initialize_copy, initialize_dup,
+   initialize_clone, respond_to_missing?), as instance_method and method see it: the module or class that
+   defines it, its Method#arity, its parameters (builtin_method_params' form) and the location CRuby's
+   #inspect adds for one written in Ruby (NULL for a C method). respond_to? and the public method facts
+   do not read it. */
+typedef struct { const char *owner, *m; int arity; const char *params, *loc; } BuiltinPrivMethod;
+const BuiltinPrivMethod *builtin_private_method(const char *cls, const char *m);   /* NULL where cls has no such m */
 const char *builtin_bool_method_owner(const char *cls, const char *m);   /* ...a true's or false's m, of class cls when known; NULL where it is not known */
 const char *builtin_function_owner(const char *m);   /* the module defining the function a receiverless method(:m) binds */
 extern const char INITIALIZE_NAME[];   /* "initialize" */
@@ -961,7 +974,8 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
    Data, below which a program's class is an object of its own; BC_SG_BOOT
    a module CRuby 4.0 boots with its singleton class made (its module
    functions'), as Comparable and Enumerable are not; BC_OSTRUCT
-   OpenStruct, a constant only after `require "ostruct"` (builtin_row);
+   OpenStruct, a constant only after `require "ostruct"` (builtin_row), and
+   BC_MONITOR Monitor, one only where the monitor library is in;
    BC_TAGGED a class whose boxed value carries a tag of its own
    (SP_TAG_INT, SP_TAG_CLASS, SP_TAG_ENCODING ...), not SP_TAG_OBJ.
    BC_EMPTY_NEW a class whose `new` with no arguments builds a usable empty
@@ -981,7 +995,7 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
    capacity: 10)`); its subclasses' `new` runs it. */
 enum { BC_CLASS = 1, BC_MODULE = 2, BC_EXCEPTION = 4, BC_SOCKET = 8, BC_PLAIN = 16, BC_SG_BOOT = 32, BC_OSTRUCT = 64,
        BC_TAGGED = 128, BC_EMPTY_NEW = 256, BC_NEW_KEYWORDS = 512, BC_INIT_NO_KEYWORDS = 1024,
-       BC_KEYWORDS_NEW_OWN = 2048 };
+       BC_KEYWORDS_NEW_OWN = 2048, BC_MONITOR = 4096 };
 typedef struct { const char *name; int id; unsigned flags; } BuiltinClass;
 const BuiltinClass *builtin_class_at(int i);   /* the i-th row, NULL past the last */
 int is_native_class_name(const char *n);       /* any row: a class Spinel has without a library */

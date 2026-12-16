@@ -1,0 +1,19 @@
+a
+in block
+after
+a2
+after
+got 21
+0
+t1 T1
+t2 no block
+bare trap usr2
+each 1
+each 2
+kernel fork 6
+kernel fork -
+kernel trap sig
+main end
+kernel at_exit bye
+at_exit 2 -
+at_exit 1 101

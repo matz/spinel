@@ -311,6 +311,10 @@ static int a_scope_takes_block(const Scope *m) {
   return m->yields || (m->blk_param && m->blk_param[0]);
 }
 static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const char *name) {
+  if (rt == TY_IO) {
+    CplanIOBlock io = cplan_io_block(c, id, name);
+    if (io.present) return io.takes;
+  }
   int own = core_of_type(rt), oci = own >= 0 ? comp_core_class(c, own) : -1;
   int omi = oci >= 0 ? call_target(c, id, oci, name, 0, NULL) : -1;
   if (omi >= 0 && core_reopen_calls_proc_form(own)) return a_scope_takes_block(&c->scopes[omi]);
@@ -318,9 +322,9 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int tmi, fmi;
   if (rt == TY_BOOL && cplan_bool_sides(c, id, &tmi, &fmi))
     return (tmi >= 0 && a_scope_takes_block(&c->scopes[tmi])) || (fmi >= 0 && a_scope_takes_block(&c->scopes[fmi]));
-  /* (an Enumerator's, IO's or Class's own reopening is called, or spliced,
+  /* (an Enumerator's or Class's own reopening is called, or spliced,
      without one) */
-  if (omi >= 0 && (rt == TY_ENUMERATOR || rt == TY_IO || rt == TY_CLASS))
+  if (omi >= 0 && (rt == TY_ENUMERATOR || rt == TY_CLASS))
     return 0;
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
@@ -867,7 +871,7 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -1214,10 +1218,8 @@ int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
-  for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != mi) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ReturnNode) continue;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (id >= c->node_cap || c->nscope[id] != mi) continue;
     if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */

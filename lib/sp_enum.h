@@ -133,6 +133,13 @@ typedef struct {
                                             reads and writes, the one it was made in
                                             (sp_fiber_re_home) */
   unsigned re_thread;                    /* and the thread that made it (sp_thread_cur_id) */
+  const char *insp_meth;                 /* a generator standing for a blockless Enumerable call on
+                                            an object with no each (`b.map`): #inspect shows the
+                                            call, `#<Enumerator: #<B>:map>`, its receiver insp_src
+                                            and its one argument insp_arg when insp_nargs is 1
+                                            (sp_enum_set_insp); NULL otherwise */
+  sp_RbVal insp_src, insp_arg;
+  sp_int insp_nargs;
 } sp_Enumerator;
 
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an
@@ -250,7 +257,7 @@ static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {
   return (sp_EnumStr *)e;
 }
 
-enum { SP_ENUM_STR_CHAR, SP_ENUM_STR_LINE, SP_ENUM_STR_BYTE, SP_ENUM_STR_CODEPOINT };
+enum { SP_ENUM_STR_CHAR, SP_ENUM_STR_LINE, SP_ENUM_STR_BYTE, SP_ENUM_STR_CODEPOINT, SP_ENUM_STR_GRAPHEME };
 enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
 /* The items of an Enumerator over a String handle, or of one built on such
    an Enumerator, laid out again from the String as it is now

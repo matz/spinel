@@ -1,0 +1,7 @@
+[false]
+[true]
+[nil]
+[:copy, :dup]
+[:copy, [:clone, nil]]
+[:copy, [:clone, false]]
+true

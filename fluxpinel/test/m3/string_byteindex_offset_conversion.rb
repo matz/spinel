@@ -2,7 +2,10 @@
 # (to_str is the pattern's alone), and an offset past the word raises
 # RangeError
 
-[[:byteindex, 2**100], [:byterindex, 2**100], [:byteindex, -(2**100)], [:index, 2**100]].each do |m, o|
+# The big Integers are literals: a build where an Integer overflow raises
+# has no 2**100 to compute.
+wide = 1267650600228229401496703205376
+[[:byteindex, wide], [:byterindex, wide], [:byteindex, -wide], [:index, wide]].each do |m, o|
   begin
     p "abc".send(m, /b/, o)
   rescue RangeError => e
@@ -11,7 +14,7 @@
 end
 
 big = Object.new
-def big.to_int = 2**100
+def big.to_int = 1267650600228229401496703205376
 begin
   "abc".byteindex(/b/, big)
 rescue RangeError => e
@@ -45,9 +48,32 @@ s = +"abc"
 p s.rindex("a", grow)
 
 # -2**63 fits the word: no match, no RangeError
-p "abc".byteindex(/b/, -(2**63)), "abc".byterindex(/b/, -(2**63))
+p "abc".byteindex(/b/, -9223372036854775808), "abc".byterindex(/b/, -9223372036854775808)
 begin
-  "abc".byteindex(/b/, -(2**63) - 1)
+  "abc".byteindex(/b/, -9223372036854775809)
 rescue RangeError => e
   p e.message
 end
+
+# a third argument rejects the call before to_int is called
+noconv = Object.new
+def noconv.to_int = raise("to_int called")
+%i[byteindex byterindex index rindex].each do |m|
+  begin
+    "abc".send(m, "b", noconv, 0)
+  rescue ArgumentError, NoMethodError
+    p [m, :rejected]
+  rescue => e
+    p [m, e.message]
+  end
+end
+
+# a Regexp search before the start clears $~; a String search leaves it
+neg = Object.new
+def neg.to_int = -4
+"a" =~ /a/
+p "abc".index(/b/, neg), $~
+"a" =~ /a/
+p "abc".rindex(/b/, neg), $~
+"a" =~ /a/
+p "abc".index("b", neg), $~[0]

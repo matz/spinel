@@ -79,7 +79,9 @@ const char *sp_marshal_dump(sp_RbVal v);
 sp_RbVal sp_marshal_load(const char *s, sp_int len);
 /* the typed copy this load already made of loaded container v for ivar kind `kind`, or NULL */
 void *sp_mar_memo_get(sp_RbVal v, int kind);
-/* records dst as that copy, and answers it */
-void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst);
+/* records dst as that copy, which bx boxes (from the address of a slot that
+   holds it), and answers it */
+typedef sp_RbVal (*sp_mar_boxfn)(void *, const uint8_t *);
+void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst);
 void sp_marshal_mark_active(void);   /* mark the in-flight load tables (lib/sp_marshal.c) */
 #endif /* SP_MARSHAL_H */

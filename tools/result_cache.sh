@@ -247,12 +247,12 @@ lookup)
   esac
   ;;
 put)
-  mkdir -p "$RC_DIR"
+  [ -d "$RC_DIR" ] || mkdir -p "$RC_DIR"
   tmp="$RC_DIR/.tmp.$$.$2"
   cat > "$tmp" && mv -f "$tmp" "$RC_DIR/$2"
   ;;
 claim)
-  mkdir -p "$RC_DIR"
+  [ -d "$RC_DIR" ] || mkdir -p "$RC_DIR"
   mkdir "$RC_DIR/.busy.$2" 2>/dev/null
   ;;
 release)

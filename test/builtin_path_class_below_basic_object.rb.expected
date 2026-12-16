@@ -1,0 +1,10 @@
+:bo
+true
+false
+[true, false]
+"uninitialized constant Bare::Helper"
+"uninitialized constant Bare::Helper"
+"BasicObject::Probe"
+true
+true
+"Kernel::Helper"

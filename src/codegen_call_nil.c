@@ -188,6 +188,13 @@ int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out) {
      initialize sets first, or a String there a mutator changes,
      cplan_nil, which reads as tested inside) */
   if (cplan_nil(c, id) == CN_RAISE || view_nil_tested(c, recv)) return 0;
+  return ivar_nil_guard_policy(c, id, recv_out);
+}
+/* The release build's policy for ivar call id, whoever tests it */
+int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_InstanceVariableReadNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   /* (a method nil answers itself, CRuby's nil.public_methods: `__id__`
      and `equal?` on a nil slot are nil's) */
@@ -1305,9 +1312,7 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(&nv, "((void)(%s), %s)", nb.p,
                nil_method_zero(c, id, want));
   else if (want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p, &nv);
-  else emit_coerce_text_h(c, id, repr_method_ret_ty(s), repr_method_ret_is_handle(s),
-                          want.as_ty, native_handle_wanted(c, id),
-                          CO_HOLD, nb.p, "an Object method result", &nv);
+  else emit_text_conversion(c, id, repr_of_ret(c, s), repr_rendered(c, want.as_ty, native_handle_wanted(c, id)), CO_HOLD, nb.p, "an Object method result", &nv);
   Buf rb; memset(&rb, 0, sizeof rb);
   if (boxed) emit_expr(c, r, &rb);
   else emit_oint_expr(c, r, repr_as_ty(c, r), &rb);

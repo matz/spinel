@@ -86,7 +86,17 @@ module OpenSSL
 
     # Returns as soon as ANY bytes are available: what is buffered if there is
     # anything, otherwise one sysread.
-    def readpartial(maxlen)
+    # With `buf`, CRuby's second argument, the bytes replace its contents
+    # and `buf` itself is the answer; at EOF the answer is nil, as it is
+    # without one, and `buf` stays as it was.
+    def readpartial(maxlen, buf = nil)
+      got = readpartial_bytes(maxlen)
+      return got if buf.nil? || got.nil?
+      buf.replace(got)
+      buf
+    end
+
+    def readpartial_bytes(maxlen)
       return "" if maxlen == 0
       return sysread(maxlen) if @rbuffer.empty?
       consume_rbuff(maxlen)
@@ -96,7 +106,19 @@ module OpenSSL
     # CRuby's shape exactly. Anything already decrypted comes back without
     # touching the socket, which is the case a caller waiting on the
     # descriptor alone would sleep through.
-    def read_nonblock(maxlen, exception: true)
+    #
+    # `buf` is CRuby's second argument: when bytes come back they replace its
+    # contents and `buf` itself is the answer (Net::BufferedIO#rbuf_fill
+    # passes its read buffer and tells the two cases apart by identity); a
+    # :wait_readable, :wait_writable or nil answer leaves it as it was.
+    def read_nonblock(maxlen, buf = nil, exception: true)
+      got = read_nonblock_bytes(maxlen, exception)
+      return got if buf.nil? || !got.is_a?(String)
+      buf.replace(got)
+      buf
+    end
+
+    def read_nonblock_bytes(maxlen, exception)
       return "" if maxlen == 0
       return sysread_nonblock(maxlen, exception: exception) if @rbuffer.empty?
       consume_rbuff(maxlen)

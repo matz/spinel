@@ -48,7 +48,7 @@ static void emit_exc_own_render(Compiler *c, int id, int recv, int xcm, const Ca
   emit_exc_own_render_raw(c, id, recv, xcm, plan, &call);
   Repr r = repr_of(c, id);
   if (r.kind == RK_BOXED) buf_puts(b, call.p);
-  else emit_unbox_text_h(c, r.as_ty, native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id), call.p, b);
+  else emit_unbox_repr(c, repr_rendered(c, r.as_ty, native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id)), call.p, b);
   free(call.p);
 }
 
@@ -59,7 +59,7 @@ static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   TyKind t = r.as_ty;
   if (r.kind == RK_BOXED) buf_puts(b, box);
   else if (oint_kind(t) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(t), box);
-  else emit_unbox_text_h(c, t, h, box, b);
+  else emit_unbox_repr(c, repr_rendered(c, t, h), box, b);
 }
 
 /* A written send can pass arguments and a block to a Ruby override.
@@ -131,7 +131,7 @@ static int emit_exception_object_accessor(Compiler *c, int id, int recv, const c
                      "an exception accessor result", b);
     buf_puts(b, " : ");
     if (method_is_void(&c->scopes[xom])) buf_printf(b, "(%s, sp_box_nil())", ob.p);
-    else emit_coerce_text_h(c, id, omr, omr_h, slot, 0, CO_HOLD, ob.p, "an Object method result", b);
+    else emit_text_conversion(c, id, repr_rendered(c, omr, omr_h), repr_rendered(c, slot, 0), CO_HOLD, ob.p, "an Object method result", b);
     buf_puts(b, "; })");
     free(ab.p); free(ob.p);
     return 1;
@@ -829,8 +829,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
 static int raise_const_read_early(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
   if (!nt_is_const_ref_kind(k)) return 0;
-  LocalVar *lv = comp_const_at(c, node);
-  return lv && lv->const_early;
+  HolderRef ch;
+  return holder_const_slot(c, node, const_key_at(c, node), &ch) && ch.lv->const_early;
 }
 static const char *exc_const_class_name(Compiler *c, int node) {
   const char *n = const_node_match_class_name(c, node);
@@ -1495,7 +1495,7 @@ int exc_msg_hold(Compiler *c, int arg, Buf *b, Buf *mh, int *mark) {
   buf_printf(b, "({ sp_String *_t%d = ", t);
   emit_str_form_handle(c, arg, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", t);
-  *mark = view_bind(arg, "sp_strbuf_read(_t%d)", t);
+  *mark = view_substitute_str_read(arg, t);
   buf_printf(mh, "_t%d", t);
   return 1;
 }
@@ -1533,7 +1533,7 @@ static int nomethod_var_args(const NodeTable *nt, int arr, const int **el, int *
    does not raise holds no root, array or exception temp for it. The
    operands are the dispatcher's own variables and self, and its message;
    they are C arguments, so none may allocate (a Range, which a box copies;
-   a String the share plan boxes as a new handle) or the callee would find
+   a String whose byte view needs a new handle) or the callee would find
    an earlier one collected; any other raise, and a dispatcher with such an
    operand, builds the error where it stands (emit_exc_new_kw). The
    constant is the builtin's whether or not the program reopens it: the

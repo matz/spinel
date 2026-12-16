@@ -1,0 +1,7 @@
+TypeError: wrong argument type nil (expected Mutex)
+TypeError: wrong argument type nil (expected Queue)
+TypeError: wrong argument type nil (expected ConditionVariable)
+TypeError: wrong argument type nil (expected Time)
+TypeError: wrong argument type nil (expected IO)
+nil
+true

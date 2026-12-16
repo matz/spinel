@@ -1,0 +1,26 @@
+class NosB
+  def hash: () -> Integer
+  def to_s: () -> String
+  def foo: () -> Integer
+end
+class NosP
+  attr_reader block: NosB?
+  attr_accessor other: NosB?
+  def initialize: (block: NosB?) -> void
+  def hash: () -> Integer
+  def s: () -> String
+  def o: () -> String
+  def swap: (Hash[Symbol, NosB], Symbol) -> NosB?
+end
+class NosR
+  attr_reader b: NosB?
+  def initialize: (NosB?) -> void
+  def s: () -> String
+end
+class NosF
+  def self.nos_pick: (Hash[Symbol, NosB], Symbol?) -> NosB?
+  def find: (Hash[Symbol, NosB], Symbol) -> NosB?
+end
+class Object
+  def nos_pick: (Hash[Symbol, NosB], Symbol) -> NosB?
+end

@@ -376,7 +376,7 @@ static void plan_put_plain(int so, TyKind ret, const char *text, Buf *b) { if (s
 /* ...an arm's value of kind `from`: an object of a class below the slot's
    goes through the coercion, which spells the cast C needs */
 static void plan_put_value(Compiler *c, int so, TyKind ret, TyKind from, const char *text, Buf *b) {
-  if (!so && slot_takes_subclass(c, ret, from)) emit_coerce_text_h(c, -1, from, 0, ret, 0, CO_HOLD, text, "a dispatch arm's value", b);
+  if (!so && slot_takes_subclass(c, ret, from)) emit_coerce_text(c, -1, from, ret, CO_HOLD, text, "a dispatch arm's value", b);
   else plan_put_plain(so, ret, text, b);
 }
 /* A setsockopt level, option name or value in temp t of type ty: an Integer as
@@ -387,7 +387,7 @@ static void plan_sockopt_name(Compiler *c, TyKind ty, int h, int t, const char *
   snprintf(tn, sizeof tn, "_t%d", t);
   if (ty == TY_INT) { buf_printf(b, "(sp_int)%s", tn); return; }
   buf_puts(b, conv);
-  if (ty == TY_POLY) buf_puts(b, tn); else emit_boxed_text_h(c, ty, h, tn, b);
+  if (ty == TY_POLY) buf_puts(b, tn); else emit_boxed_repr(c, repr_rendered(c, ty, h), tn, b);
   buf_puts(b, ")");
 }
 static void plan_put_boxed(Compiler *c, int so, TyKind slotty, const char *text, Buf *b) { if (so) buf_printf(b, "%s(%s)", oint_unbox(slotty), text); else emit_unbox_text(c, slotty, text, b); }
@@ -468,17 +468,19 @@ static int reader_layout_class(Compiler *c, int def, const char *rn) {
   char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
   char f[256]; snprintf(f, sizeof f, "%s", iv_c(rn));
   ClassInfo *dc = &c->classes[def];
-  int ivx = comp_ivar_index(dc, ivn);
+  HolderRef dh;
+  int ivx = holder_ivar_named(c, def, ivn, IVS_INST | IVS_CLASS, &dh) ? dh.idx : -1;
   const char *mine = ivx >= 0 && !dc->is_native_class ? struct_layout_prefix(c, def, f) : NULL;
   if (!mine) return def;
   char mbit[400] = "";
-  int mnil = ivar_has_nilbit(c, def, ivx);
+  int mnil = dh.r.kind == RK_OPT;
   if (mnil) ivar_nilbit_test(c, def, ivx, "o->", mbit, sizeof mbit);
   int best = def;
   for (int p = dc->parent, g = 0; p >= 0 && p < c->nclasses && g < 256; p = c->classes[p].parent, g++) {
     ClassInfo *pc = &c->classes[p];
-    if (pc->is_native_class || comp_ivar_index(pc, ivn) != ivx || pc->ivar_types[ivx] != dc->ivar_types[ivx] ||
-        ivar_has_nilbit(c, p, ivx) != mnil) break;
+    HolderRef ph;
+    if (pc->is_native_class || !holder_ivar_named(c, p, ivn, IVS_INST | IVS_CLASS, &ph) || ph.idx != ivx ||
+        ph.r.as_ty != dh.r.as_ty || (ph.r.kind == RK_OPT) != mnil) break;
     if (mnil) {
       char pbit[400]; ivar_nilbit_test(c, p, ivx, "o->", pbit, sizeof pbit);
       if (!sp_streq(pbit, mbit)) break;
@@ -503,27 +505,27 @@ static void emit_poly_reader_arm(Compiler *c, const char *name, TyKind ret, int 
   int rdcls = reader_layout_class(c, a->def, rn3);
   char fld[600];
   snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
-  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  HolderRef h;
+  int ivx = holder_ivar_attr(c, rdcls, rn3, &h) ? h.idx : -1;
+  TyKind ivt = ivx >= 0 ? h.r.as_ty : TY_INT;
   buf_printf(b, " case %d: %s_t%d = ", k, pre ? pre : "", tr);
   int pconv = PC_SAME;
   /* an Integer / Float ivar with a nil bit boxes as nil where its bit is
      set (#3288); a plain one boxes its value */
-  if (ret == TY_POLY && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+  if (ret == TY_POLY && oint_kind(ivt) && h.r.kind == RK_OPT) {
     char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
     char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
     buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, ivt == TY_INT ? "sp_box_int" : "sp_box_float", fld);
     pconv = PC_BOX_OR_NIL;
   }
   /* an oint slot takes the field with its bit: nil where the bit is set */
-  else if (so && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+  else if (so && oint_kind(ivt) && h.r.kind == RK_OPT) {
     char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
     char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
     buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
     pconv = PC_BOX_OR_NIL;
   }
-  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
+  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_repr(c, h.r, fld, b); pconv = PC_BOX; }
   /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
      this class's ivar widened to poly: coerce down. */
   else if (ret != TY_POLY && ivt == TY_POLY) {
@@ -607,7 +609,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
       if (mret == TY_NIL) { buf_puts(b, nbuf); pconv = PC_VOID; }
       else {
         buf_printf(b, "_t%d = ", tr);
-        if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_text_h(c, mret, kept != NULL, nbuf, b); pconv = PC_BOX; }
+        if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_repr(c, repr_rendered(c, mret, kept != NULL), nbuf, b); pconv = PC_BOX; }
         else if (ret != TY_POLY && mret == TY_POLY) {
           if (so) buf_printf(b, "%s(%s)", oint_unbox(ret), nbuf);
           else emit_unbox_poly_ret(c, is_scalar_ret(ret) ? ret : TY_INT, nbuf, b);
@@ -3094,7 +3096,7 @@ void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *
 }
 
 static void emit_poly_temp_boxed(Compiler *c, const PolyTemps *T, int a, const char *tn, Buf *b) {
-  emit_boxed_text_h(c, T->atmp_ty[a], T->atmp_h && T->atmp_h[a], tn, b);
+  emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[a], T->atmp_h && T->atmp_h[a]), tn, b);
 }
 static void str_aset_store_text(Compiler *c, const PolyTemps *T, const char *rv, Buf *out) {
   TyKind vty = T->atmp_ty[1], kty = T->atmp_ty[0];
@@ -4099,13 +4101,16 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
              atmp_ty[0] == TY_POLY_ARRAY) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_SEEK_READ, -1, TY_UNKNOWN, PC_SAME);
       int ta = atmp[0];
-      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_f%d = (sp_File *)_t%d.v.p; const char *_s%d; "
-                    "if (_t%d->len > 1) sp_raise_cls(\"NotImplementedError\", \"IO#read with a buffer, through a splat\"); "
-                    "if (_t%d->len == 0 || _t%d->data[0].tag == SP_TAG_NIL) _s%d = sp_File_read(_f%d); "
-                    "else _s%d = sp_File_read_n(_f%d, sp_poly_arg_i(_t%d->data[0])); ",
-                 tr, tv, tr, ta, ta, ta, tr, tr, tr, tr, ta);
-      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nullable_str_new(_s%d); } break;", tr, tr);
-      else buf_printf(b, "_t%d = _s%d; } break;", tr, tr);
+      /* (length, buffer): CRuby's count check, the length converted as an
+         Integer, a buffer read into (sp_io_read_buffer) */
+      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_f%d = (sp_File *)_t%d.v.p; "
+                    "if (_t%d->len > 2) sp_raise_arity(_t%d->len, 0, 2, NULL); "
+                    "int _r%d = _t%d->len == 0 || _t%d->data[0].tag == SP_TAG_NIL; "
+                    "sp_String *_s%d = sp_io_read_buffer(_f%d, _r%d ? 0 : sp_poly_arg_int_chk(_t%d->data[0]), "
+                    "_t%d->len == 2 ? _t%d->data[1] : sp_box_nil(), 1, _r%d, 0); ",
+                 tr, tv, ta, ta, tr, ta, ta, tr, tr, tr, ta, ta, ta, tr);
+      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_strface_box_h(_s%d); } break;", tr, tr);
+      else buf_printf(b, "_t%d = sp_String_cstr_nil(_s%d); } break;", tr, tr);
     }
     break;
   }
@@ -4177,7 +4182,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
         if (tk[k] < 0) { buf_puts(b, ", sp_box_nil()"); continue; }
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", tk[k]);
         buf_puts(b, ", ");
-        if (ty[k] == TY_POLY) buf_puts(b, tn); else emit_boxed_text_h(c, ty[k], th[k], tn, b);
+        if (ty[k] == TY_POLY) buf_puts(b, tn); else emit_boxed_repr(c, repr_rendered(c, ty[k], th[k]), tn, b);
       }
       buf_puts(b, "); break;");
     }
@@ -4413,7 +4418,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       int tbox = ++g_tmp;
       buf_printf(b, " case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY: { sp_RbVal _t%d = ", tbox);
       char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
-      emit_boxed_text_h(c, at, T->atmp_h && T->atmp_h[0], tn, b);
+      emit_boxed_repr(c, repr_rendered(c, at, T->atmp_h && T->atmp_h[0]), tn, b);
       /* a pointer array compares through its boxed elements (#4486) */
       buf_printf(b, "; _t%d = %ssp_poly_arr_include_eq(_t%d, _t%d)%s; break; }", tr, ibo, tv, tbox, ibc);
     }
@@ -4432,7 +4437,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       buf_puts(b, " case SP_BUILTIN_INT_INT_HASH: case SP_BUILTIN_INT_STR_HASH:");
       buf_printf(b, " { sp_RbVal _t%d = ", tbox);
       char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
-      emit_boxed_text_h(c, at, T->atmp_h && T->atmp_h[0], tn, b);
+      emit_boxed_repr(c, repr_rendered(c, at, T->atmp_h && T->atmp_h[0]), tn, b);
       buf_printf(b, "; _t%d = %ssp_poly_has_key(_t%d, _t%d)%s; break; }", tr, ibo, tv, tbox, ibc);
     }
   }
@@ -4474,7 +4479,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     else {
       Buf ab2; memset(&ab2, 0, sizeof ab2);
       char tn2[32]; snprintf(tn2, sizeof tn2, "_t%d", atmp[0]);
-      emit_boxed_text_h(c, at2, T->atmp_h && T->atmp_h[0], tn2, &ab2);
+      emit_boxed_repr(c, repr_rendered(c, at2, T->atmp_h && T->atmp_h[0]), tn2, &ab2);
       snprintf(abox, sizeof abox, "%s", ab2.p ? ab2.p : "sp_box_nil()");
       free(ab2.p);
     }

@@ -118,7 +118,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   if (slot && (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
     char val[32]; snprintf(val, sizeof val, "_t%d", tr);
     buf_printf(b, "if (!sp_poly_nil_p(_t%d)) %s = ", tb, ref.p);
-    emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b);
+    emit_unbox_repr(c, h.r, val, b);
     buf_puts(b, "; ");
   }
   free(ref.p);
@@ -1346,10 +1346,7 @@ int recv_never_nil(Compiler *c, int recv) {
 int nil_recv_open(Compiler *c, int recv, const char *rtext, const char *ctype, const char *vt, int root, Buf *b) {
   /* the argument-order rewrite may hold the receiver in a rooted temp
      already (`_tN`): that one is the test's, and is not copied and rooted again */
-  int t = -1, held = 0, n = 0;
-  for (int i = 0; i < g_n_argov; i++)
-    if (g_argov_node[i] == recv) held = 1;
-  if (held && (sscanf(rtext, "_t%d%n", &t, &n) != 1 || rtext[n])) t = -1;
+  int t = view_rendered_temp(recv, 0, rtext, NULL);
   buf_puts(b, "({ ");
   if (t < 0) {
     t = ++g_tmp;
@@ -2576,7 +2573,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* a String into a Hash of String values is held as its handle
            (elem_held, emit_typed_elem_value), the temp built ahead of the
            store; the expression answers it in the face it is typed */
-        int vheld = typed_elem_is_handle(rt) && !unbox_poly_val && !coerce_unknown_val;
+        int vheld = typed_elem_is_handle(rt) && !coerce_unknown_val;
         if (vheld) decl_type = TY_STRING;
         /* When the slot is poly but the rhs has no type yet (e.g. `{}`),
            emit a boxed value so the sp_RbVal temp initialises correctly. */
@@ -2584,18 +2581,18 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (vpolyo) emit_oint_expr(c, argv[1], vpt, &value);
         else if (voset) emit_oint_expr(c, argv[1], TY_INT, &value);
         else if (vboxo) { buf_puts(&value, "sp_poly_hval_oi("); emit_expr(c, argv[1], &value); buf_puts(&value, ")"); }
+        else if (vheld) emit_typed_elem_value(c, argv[1], rt, &value);
         else if (unbox_poly_val) {
-          const char *fn = hvt == TY_STRING ? "sp_poly_hval_s" : hvt == TY_INT ? "sp_poly_hval_i" : "sp_poly_hval_f";
+          const char *fn = hvt == TY_INT ? "sp_poly_hval_i" : "sp_poly_hval_f";
           buf_printf(&value, "%s(", fn); emit_expr(c, argv[1], &value); buf_puts(&value, ")");
         }
         else if (coerce_unknown_val) emit_unresolved_coerced(c, argv[1], hvt, &value);
-        else if (vheld) emit_typed_elem_value(c, argv[1], rt, &value);
         else if (decl_type == TY_POLY) emit_boxed(c, argv[1], &value);
         else emit_expr_face(c, argv[1], decl_type, &value);
         cg_pre_restore(saved_pre);
         buf_drain_to(&vpre, b);
         if (vpolyo) buf_puts(b, oint_ctype(vpt));
-        else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_ctype_h(c, decl_type, vheld, b);
+        else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_repr_ctype(c, repr_rendered(c, decl_type, vheld), b);
         buf_printf(b, " _t%d = ", tv);
         buf_drain_to(&value, b);
         buf_puts(b, "; ");
@@ -2625,7 +2622,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           emit_boxed_text(c, decl_type, tvn, b);
         }
         else if (vheld) buf_puts(b, tvn);
-        /* (a boxed or an unresolved String value: held as its handle on its way in) */
+        /* A diverging unresolved value still needs a well-typed store. */
         else if (typed_elem_is_handle(rt)) emit_typed_elem_hold(c, argv[1], rt, tvn, b);
         else if (!is_poly_hash) emit_coerce_text(c, argv[1], decl_type, hvt, CO_HOLD, tvn, "a Hash element store", b);
         else buf_printf(b, "_t%d", tv);
@@ -2639,7 +2636,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (unbox_poly_val) {
           /* value was poly (the `[]=` expression's value type); box the
              unboxed temp back so the expression result stays poly. */
-          buf_puts(b, "); "); emit_boxed_text(c, hvt, tvn, b); buf_puts(b, "; })");
+          buf_puts(b, "); "); emit_boxed_repr(c, repr_rendered(c, hvt, vheld), tvn, b); buf_puts(b, "; })");
         }
         /* (one representation: a value held as the handle answers the
            String the expression is typed as) */
@@ -3027,7 +3024,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
               /* the value is held as the element is (a String Array's handle) */
               TyKind held = typed_elem_held(rt);
               int held_h = typed_elem_is_handle(rt);
-              if (voint) buf_puts(b, oint_ctype(et)); else emit_ctype_h(c, held != TY_UNKNOWN ? held : et, held_h, b);
+              if (voint) buf_puts(b, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, held != TY_UNKNOWN ? held : et, held_h), b);
               buf_printf(b, " _t%d = ", tv);
               Buf vb; memset(&vb, 0, sizeof vb);
               int is_held = 0;

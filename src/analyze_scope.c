@@ -731,6 +731,7 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
     int body = nt_ref(nt, node, "statements");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn != 1) return NULL;
+    if (nt_kind(nt, bb[0]) == NK_IntegerNode) return dm_lit_str(c, bb[0]);   /* (`"#{n}#{0}"`, an unrolled loop's index) */
     return dm_eval_name(c, bb[0], bv, lit);
   }
   if (ty_k == NK_InterpolatedStringNode || ty_k == NK_InterpolatedSymbolNode) {
@@ -1243,8 +1244,6 @@ static TyKind cs_field_type(const char *kind) {
   if (sp_streq(kind, "ia"))  return TY_INT_ARRAY;
   return TY_INT;
 }
-/* CS_SYNTH_* markers; mirrored in codegen. */
-enum { CS_INIT = 1, CS_DUMP, CS_SET_INT, CS_SET_STR, CS_SET_SA, CS_SET_IA };
 static void cs_synth_method(Compiler *c, int class_id, int def_node, const char *name,
                             int cs_synth, TyKind ret, const char **pnames,
                             const TyKind *ptypes, int nparams) {
@@ -1262,28 +1261,32 @@ static void cs_synth_method(Compiler *c, int class_id, int def_node, const char 
     if (lv) lv_set_type(lv, ptypes[i]);
   }
 }
-static void collect_compiler_state(Compiler *c, int id, int class_id) {
+static int collect_compiler_state(Compiler *c, int id, int class_id) {
   const NodeTable *nt = c->nt;
-  const char *kind = cs_macro_kind(nt_str(nt, id, "name"));
-  if (!kind || class_id < 0) return;
+  const char *name = nt_str(nt, id, "name");
+  const char *kind = cs_macro_kind(name);
+  if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region < 0 || elab_stmt_list(c, id, NULL) < 0 || elab_self_at(c, id) != class_id ||
+      elab_method_at(c, class_id, name, 1, p, NULL) != ELAB_NO ||
+      elab_name_body_held(c, name, class_id)) return 0;
+  int an; const int *argv = nt_call_args(nt, id, &an);
+  if (!an) return 0;
+  for (int a = 0; a < an; a++)
+    if (nt_kind(nt, argv[a]) != NK_SymbolNode) return 0;
   ClassInfo *ci = &c->classes[class_id];
-  /* synthesize the 6 methods once (on the first compiler_state_* decl) */
-  { const char *p0[] = {"buf"}; TyKind t0[] = {TY_STRING};
-    const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
+  /* The dump needs the full set of fields and methods (synth_state_dumps). */
+  { const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
     const char *p2s[] = {"name", "val"}; TyKind t2s[] = {TY_STRING, TY_STRING};
     const char *p2sa[] = {"name", "val"}; TyKind t2sa[] = {TY_STRING, TY_STR_ARRAY};
     const char *p2ia[] = {"name", "val"}; TyKind t2ia[] = {TY_STRING, TY_INT_ARRAY};
     cs_synth_method(c, class_id, id, "init_compiler_state", CS_INIT, TY_INT, NULL, NULL, 0);
-    cs_synth_method(c, class_id, id, "dump_compiler_state_ir", CS_DUMP, TY_STRING, p0, t0, 1);
     cs_synth_method(c, class_id, id, "compiler_state_set_int", CS_SET_INT, TY_INT, p2i, t2i, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_str", CS_SET_STR, TY_INT, p2s, t2s, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_sa", CS_SET_SA, TY_INT, p2sa, t2sa, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_ia", CS_SET_IA, TY_INT, p2ia, t2ia, 2);
   }
-  int an; const int *argv = nt_call_args(nt, id, &an);
   for (int a = 0; a < an; a++) {
-    NodeKind ak = nt_kind(nt, argv[a]);
-    if (ak != NK_SymbolNode) continue;
     const char *fname = nt_str(nt, argv[a], "value");
     if (!fname) continue;
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", fname);
@@ -1298,6 +1301,9 @@ static void collect_compiler_state(Compiler *c, int id, int class_id) {
     ci->cs_kinds[ci->ncs] = sp_xstrdup(kind);
     ci->ncs++;
   }
+  /* The declaration was consumed here. It has no run-time send. */
+  nt_subtree_blank((NodeTable *)nt, id);
+  return 1;
 }
 
 /* The define_method call of `[...].each { |v| define_method(...) { } }`, else -1. */
@@ -1409,6 +1415,9 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
     if (sk == NK_DefNode) continue;
     if (dm_registerable_name(nt, stmts[k])) continue;
     if (ce_visibility_stmt(c, stmts[k])) continue;
+    /* (the store of a define_method's Proc value, which the call makes
+       where it stands, dmp_runtime_proc) */
+    if (nt_int(nt, stmts[k], "dmp_write", 0)) continue;
     /* (a block on the body's own class, in that body, runs its other
        statements as the body's own: codegen emits them where the call
        stands, #10785) */
@@ -1464,8 +1473,11 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
   if (recv >= 0) {
     NodeKind rk = nt_kind(c->nt, recv);
     const char *cn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
+    /* (a path naming a builtin whole, `Errno::ENOENT` or `File::Stat`: its leaf is no builtin's name) */
+    const char *qn = cn ? const_path_builtin_name(c, recv) : NULL;
+    if (qn) cn = qn;
     int ci = cn ? const_node_class_index(c, recv) : -1;
-    if (!cn || !builtin_class_id(cn) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
+    if (!cn || !(qn || builtin_class_known(cn)) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
     is_mod = is_builtin_module_name(cn);
     /* (`Class.x`: the Class reopening's own singleton method too, a `def self.x` or a module it extends) */
     if (cm >= 0 && sp_streq(cn, "Class")) {
@@ -1843,6 +1855,32 @@ static void umk_put(const char *name, int kinds) {
   g_umk_used++;
 }
 
+/* The names CallNode k puts in the table (an alias_method's new name, a
+   definer's literal names), put when `put`; 1 when it has any */
+static int umk_call(Compiler *c, const NodeTable *nt, const int **par, int k, int put) {
+  int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0, any = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  if (ac <= 0) return 0;
+  const char *cn = nt_str(nt, k, "name");
+  if (cn && is_alias_method_name(cn)) {
+    const char *v = nt_str(nt, av[0], "value");
+    if (v) { any = 1; if (put) umk_put(v, UDM_ANY_SELF); }   /* (a computed new name is none) */
+  }
+  /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
+     it; a receiver or a send leaves the self open) */
+  const char *dn = call_sent_name(nt, k, &used);
+  for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
+    const char *a = vis_arg_name(nt, av[i]);
+    if (!a) continue;
+    any = 1;
+    if (!put) continue;
+    if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
+    if (!*par) *par = comp_parent_map(c);
+    umk_put(a, udm_body_kind(c, nt, *par, k));
+  }
+  return any;
+}
+
 static void umk_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_umk_c == c && g_umk_nt == nt && nt_stamp_holds(nt, g_umk_stamp, 0) &&
@@ -1868,26 +1906,39 @@ static void umk_sync(Compiler *c) {
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
     if (v) umk_put(v, UDM_ANY_SELF);
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-    if (ac <= 0) continue;
-    const char *cn = nt_str(nt, k, "name");
-    if (cn && is_alias_method_name(cn)) {
-      const char *v = nt_str(nt, av[0], "value");
-      if (v) umk_put(v, UDM_ANY_SELF);   /* (a computed new name is none) */
-    }
-    /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
-       it; a receiver or a send leaves the self open) */
-    const char *dn = call_sent_name(nt, k, &used);
-    for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
-      const char *a = vis_arg_name(nt, av[i]);
-      if (!a) continue;
-      if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
-      if (!par) par = comp_parent_map(c);
-      umk_put(a, udm_body_kind(c, nt, par, k));
-    }
-  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) umk_call(c, nt, &par, k, 1);
+}
+
+/* Does the subtree at n put nothing in the table: no def, no alias, no call
+   that puts a name (umk_call)? Then cutting it from the tree, which moves
+   only the parents its nodes reach their class bodies by, leaves the table
+   what a scan would make */
+static int umk_subtree_none(Compiler *c, const NodeTable *nt, int n, int depth) {
+  if (n < 0) return 1;
+  if (depth > 4096) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_AliasMethodNode) return 0;
+  if (k == NK_CallNode && umk_call(c, nt, NULL, n, 0)) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (!umk_subtree_none(c, nt, ch, depth + 1)) return 0;
+  return 1;
+}
+/* An edit of call `call` that leaves it no definer and cuts its arguments
+   and block from the tree, appending no node (the define_method of a
+   computed name made a NameError, below): 1 when the table is current and
+   the call and what it holds put nothing in it, so umk_edit_end keeps the
+   table across the edit rather than scanning the program again for each
+   such call. Without it, a body that holds N of them scanned it N times */
+static int umk_edit_begin(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  return g_umk_c == c && g_umk_nt == nt && g_umk_count == nt->count && g_umk_stamp.version == nt->version &&
+         g_umk_stamp.renames == nt->rename_version && g_umk_edits == nt->edits && umk_subtree_none(c, nt, call, 0);
+}
+static void umk_edit_end(Compiler *c, int kept) {
+  const NodeTable *nt = c->nt;
+  if (!kept || g_umk_c != c || g_umk_nt != nt || g_umk_count != nt->count) return;
+  g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
 }
 
 int an_user_method_kinds(Compiler *c, const char *name) {
@@ -2218,6 +2269,12 @@ static int record_write_class(Compiler *c, int id, int hdr) {
   if (nt_kind(c->nt, id) == NK_ConstantWriteNode) {
     const char *cname = nt_str(c->nt, id, "name");
     return cname && is_c_ident(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
+  }
+  /* (`Geo::Point = Struct.new(:x)`: named by the path, as a builder's write) */
+  if (nt_kind(c->nt, id) == NK_ConstantPathWriteNode) {
+    const char *cname = class_def_key(c, id);
+    int t = nt_ref(c->nt, id, "target");
+    return cname && t >= 0 ? elab_rec_open(c, id, t, cname, NULL, hdr) : -1;
   }
   char an[128];
   snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
@@ -2738,9 +2795,12 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        the inner define_method isn't also processed as a normal call. */
     if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
-       init/dump/set methods (the metaprogramming is native, not define_method). */
-    if (class_id >= 0 && cs_macro_kind(nt_str(c->nt, id, "name"))) {
-      collect_compiler_state(c, id, class_id);
+       init/dump/set methods (the metaprogramming is native, not define_method).
+       Only direct class/module body statements placed in the load record
+       qualify (never non-frame blocks, skipped blocks, method bodies, or
+       post-elab cloned method re-walks). */
+    if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
+        !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
       return;
     }
@@ -2772,6 +2832,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
           !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
         NodeTable *nt = (NodeTable *)c->nt;
+        int umk_kept = umk_edit_begin(c, id);
         int ds = detached_scope(c);
         file_detached(c, nt_ref(nt, id, "block"), ds, 0);
         file_detached(c, an, ds, 0);
@@ -2785,6 +2846,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         nt_node_set_ref(nt, id, "receiver", -1);
         nt_node_set_ref(nt, id, "block", -1);
         nt_node_set_ref(nt, id, "arguments", -1);
+        umk_edit_end(c, umk_kept);
         dm_cn = nt_str(nt, id, "name");
       }
     }
@@ -3474,6 +3536,9 @@ int class_def_builder(const NodeTable *nt, int def_node) {
 /* The constant node a definition writes: a header's path, a builder's
    write itself (`X = Class.new`) or its path target (`A::B = Class.new`) */
 int class_def_path(const NodeTable *nt, int def_node) {
+  /* (a record's path write, `A::B = Struct.new(:a)`: its target, as a builder's) */
+  if (nt_kind(nt, def_node) == NK_ConstantPathWriteNode && class_def_is_record_call(nt, nt_ref(nt, def_node, "value")))
+    return nt_ref(nt, def_node, "target");
   if (class_def_builder(nt, def_node) < 0) return nt_ref(nt, def_node, "constant_path");
   return nt_kind(nt, def_node) == NK_ConstantPathWriteNode ? nt_ref(nt, def_node, "target") : def_node;
 }
@@ -3543,7 +3608,7 @@ int class_def_is_record_call(const NodeTable *nt, int val) {
    `k = Data.define(:a) do ... end`). -1 for any other node. */
 int class_def_record(const NodeTable *nt, int def_node) {
   NodeKind k = def_node >= 0 ? nt_kind(nt, def_node) : NK_NONE;
-  int v = k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode ? nt_ref(nt, def_node, "value") : -1;
+  int v = k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_ConstantPathWriteNode ? nt_ref(nt, def_node, "value") : -1;
   return class_def_is_record_call(nt, v) ? v : -1;
 }
 
@@ -3566,7 +3631,7 @@ int class_def_body(const NodeTable *nt, int def_node) {
   if (k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode && k != NK_ConstantPathWriteNode)
     return nt_ref(nt, def_node, "body");
   int val = nt_ref(nt, def_node, "value");
-  if (class_def_builder(nt, def_node) < 0 && (k == NK_ConstantPathWriteNode || !class_def_is_record_call(nt, val))) return -1;
+  if (class_def_builder(nt, def_node) < 0 && !class_def_is_record_call(nt, val)) return -1;
   int blk = nt_ref(nt, val, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   int bb = nt_ref(nt, blk, "body");
@@ -5510,7 +5575,7 @@ void register_structs(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
-    if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode) {
+    if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode || ty_k == NK_ConstantPathWriteNode) {
       int val = class_def_record(nt, id), ci = val >= 0 ? elab_header_class(c, id, NULL, NULL) : -1;
       if (ci < 0) continue;
       ClassInfo *cls = &c->classes[ci];
@@ -5531,7 +5596,8 @@ void register_structs(Compiler *c) {
       NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
       int is_recv = p >= 0 && pk == NK_CallNode && nt_ref(nt, p, "receiver") == id;
       int is_write_value = p >= 0 &&
-          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p)) &&
+          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p) ||
+           (pk == NK_ConstantPathWriteNode && elab_header_class(c, p, NULL, NULL) >= 0)) &&
           (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id);
       if (is_recv || !is_write_value) {
         char an[128];
@@ -6912,8 +6978,12 @@ void register_globals_consts(Compiler *c) {
     const char *old = old_id >= 0 ? nt_str(nt, old_id, "name") : NULL;
     if (nw && nw[0] == '$' && is_c_ident(nw + 1) &&
         old && old[0] == '$' && is_c_ident(old + 1)) {
-      comp_gvar_intern(c, old + 1);             /* intern the original */
-      comp_add_gvar_alias(c, nw + 1, old + 1); /* $new -> $old */
+      /* (an alias names the global its old name stands for where it is
+         made: `alias $c $a` after `alias $a $b` is $b too) */
+      const char *to = comp_resolve_gvar(c, old + 1);
+      if (sp_streq(to, nw + 1)) continue;
+      comp_gvar_intern(c, to);             /* intern the original */
+      comp_add_gvar_alias(c, nw + 1, to); /* $new -> $old */
     }
   }
   /* `$-v` and `$-w` are the interpreter's other names for `$VERBOSE`, and
@@ -14327,7 +14397,11 @@ void inherit_members(Compiler *c) {
          nil and unified it to poly) while the parent's stayed pinned, and
          check_class_layout_prefix then refused the program over an
          `attr_accessor x: String?` declared once, in the base class. */
+      /* (the parent's nil acceptance only where the child pins none of
+         its own: a non-nilable seed of the child's refuses nil) */
+      int child_pinned = class_ivar_pinned(ci, pc->ivars[k]);
       if (class_ivar_pinned(pc, pc->ivars[k])) class_pin_ivar(ci, pc->ivars[k]);
+      if (class_ivar_pin_nilable(pc, pc->ivars[k]) && !child_pinned) class_pin_ivar_nilable(ci, pc->ivars[k]);
     }
     for (int k = 0; k < oldn; k++) {
       int idx = comp_ivar_intern(ci, old[k], old_sd[k]);
@@ -17614,9 +17688,10 @@ int infer_changed_store_types(Compiler *c, const NodeTypes *before) {
    nil instead, as CRuby does. Anything the model cannot follow -- an include
    of a computed module, an include into an unknown receiver, a builtin
    ancestor that carries constants of its own, a class written in `class <<`,
-   a namespace reopened through a constant alias -- leaves the reference as it
-   was rather than guess. Names defined at the top level, and the builtins',
-   are never touched: Object is always in the lookup. */
+   a namespace reopened through a constant alias -- leaves the references it
+   can bear on as they were rather than guess. Names defined at the top
+   level, and the builtins', are never touched: Object is always in the
+   lookup. */
 
 typedef SpStrSet BcSet;
 
@@ -17629,9 +17704,11 @@ typedef struct {
   char *super;          /* resolved superclass; NULL = Object (or none for a module) */
   int is_module, super_unknown, inc_unknown, ext_unknown, builtin_reopen;
   int dyn_consts;       /* const_set with a computed name: any constant may be here */
+  int aliased;          /* named through an assigned constant (bc_aliased) */
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
   char **ext; int next;   /* extends: ancestors of the singleton class */
   int const_missing;    /* defines `def self.const_missing` in its body */
+  int cm_seen;          /* ... one the last walk has passed: defined where the load is */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
 } BcMod;
 
@@ -17645,6 +17722,10 @@ typedef struct {
   BcSet builtin_held;    /* leaf names the program defines in a builtin class */
   BcSet written;         /* constants assigned a value other than an anonymous class */
   BcSet written_leaf;    /* ... the leaf names of those assigned where the cref is unknown */
+  BcSet written_again;   /* ... those assigned more than once */
+  /* top-level constants that name a namespace of the program's
+     (`Goods = Shop::Item`): the write, and the namespace once resolved */
+  struct { char *from, *to; int id, value, opened; } *al; int nal;
   BcMod *mods; int nmods;
   int *modix; unsigned modcap;
   int global_unknown;    /* a computed module included into an unknown receiver */
@@ -17653,6 +17734,7 @@ typedef struct {
   int cm_unattributed;  /* a const_missing defined other than `def self.const_missing` in a class body */
   int scoped_defined;   /* the program has a defined?(P::n) */
   int give_up;
+  int in_def;           /* the walk is in a method's body */
   const char *cref[64]; int ncref;
   char **strs; int nstrs, cstrs;   /* owned strings the cref stack points at */
 } Bc;
@@ -17711,6 +17793,7 @@ static char *bc_own(Bc *b, char *s) {
 #define BC_FOUND 1
 #define BC_UNSURE -1
 static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, int depth);
+static int bc_aliased(const Bc *b, const char *full);
 
 static int bc_merge(int a, int r) {
   if (a == BC_FOUND || r == BC_FOUND) return BC_FOUND;
@@ -17750,6 +17833,7 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   int builtin = !strchr(k, ':') ? is_toplevel_const_name(k) : is_builtin_exception_name(k);
   if (builtin && !is_constless_builtin_name(k)) r = bc_merge(r, BC_UNSURE);
   if (!m && !builtin) return bc_merge(r, BC_UNSURE);   /* not a namespace the program defines */
+  if (m && m->aliased) r = bc_merge(r, BC_UNSURE);     /* another namespace's body, under a second name */
   int is_module = m ? m->is_module == 1 : is_builtin_module_const_name(k);
   if (m) {
     if (m->inc_unknown) r = bc_merge(r, BC_UNSURE);
@@ -17805,7 +17889,7 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
     if (inner[0] == '?') r = BC_UNSURE;
     if (b->ext_global_unknown) r = bc_merge(r, BC_UNSURE);
     for (BcMod *m = bc_mod(b, inner, 0); m; ) {
-      if (m->ext_unknown || m->super_unknown) r = bc_merge(r, BC_UNSURE);
+      if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = bc_merge(r, BC_UNSURE);
       for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, &seen, hit, 1));
       char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", m->name);
       r = bc_merge(r, bc_own_table(b, sc, n, hit));
@@ -17833,8 +17917,16 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   return r;
 }
 
-/* The full name a constant expression denotes, or NULL. */
+/* The full name a constant expression denotes, or NULL: through a
+   followed alias, the namespace's (bc_follow_aliases). */
+static char *bc_resolve_name(Bc *b, int id);
+static void bc_canon_in(const Bc *b, char **full);
 static char *bc_resolve(Bc *b, int id) {
+  char *r = bc_resolve_name(b, id);
+  if (r && b->nal) bc_canon_in(b, &r);
+  return r;
+}
+static char *bc_resolve_name(Bc *b, int id) {
   const NodeTable *nt = b->nt;
   if (id < 0) return NULL;
   const char *ty = nt_type(nt, id);
@@ -17928,19 +18020,137 @@ static int bc_anon_super(Bc *b, int v, char **out) {
 }
 
 /* `Al = A::B` then `class Al` / `Al.include M` / `Al::Z = 1`: the body or
-   constant lands in A::B, which the model would credit to Al. A namespace
-   named through an assigned constant (or under one) is not followed: the
-   whole pass gives up. */
-static void bc_check_alias(Bc *b, const char *full) {
-  if (!full || full[0] == '?' || full[0] == '#') return;
+   constant lands in A::B, which the model would credit to Al. Is `full` a
+   namespace named through an assigned constant, or under one? Which
+   namespace that is the model does not follow, so what is written through
+   the alias is taken as written somewhere unknown (bc_mark_aliased, and the
+   walk's "?" for such a body), and every other name is still looked up.
+   A singleton class (`#<Class:Al>`, and what is under it) is its owner's:
+   aliased where the owner is, and BC_UNSURE for an owner the walk could not
+   name (`#<Class:?>`), which a body opened through an alias leaves too.
+   Asked once the first walk has collected the assigned constants. */
+static int bc_aliased(const Bc *b, const char *full) {
+  if (!full || !*full || full[0] == '?') return 0;
   char buf[600];
-  snprintf(buf, sizeof buf, "%s", full);
+  while (!strncmp(full, "#<Class:", 8)) full += 8;
+  if (full[0] == '?') return BC_UNSURE;
+  snprintf(buf, sizeof buf, "%.*s", (int)strcspn(full, ">"), full);
+  if (!*buf) return 0;
   for (;;) {                                /* buf, then each enclosing prefix */
     char *cut = NULL;
     for (char *q = buf; (q = strstr(q, "::")); q += 2) cut = q;
-    if (bc_has(&b->written, buf) || bc_has(&b->written_leaf, cut ? cut + 2 : buf)) { b->give_up = 1; return; }
-    if (!cut) return;
+    if (bc_has(&b->written, buf) || bc_has(&b->written_leaf, cut ? cut + 2 : buf)) return 1;
+    if (!cut) return 0;
     *cut = 0;
+  }
+}
+
+/* Something is written through an alias. A const_missing it may bring to a
+   namespace is not followed, and a read one can take is refused, not left:
+   the whole pass gives up. */
+static void bc_alias_seen(Bc *b) {
+  if (b->has_const_missing) b->give_up = 1;
+}
+
+/* `full`, a constant set through an alias, may be in any namespace. */
+static void bc_alias_const(Bc *b, const char *full) {
+  const char *leaf = strrchr(full, ':');
+  if (leaf) bc_add(&b->unknown_set, leaf + 1);
+}
+
+/* `full` with a resolved alias at its head (bc_follow_aliases) read as
+   the namespace it names, owned; NULL when it has none. */
+static char *bc_canon(const Bc *b, const char *full) {
+  if (!full) return NULL;
+  for (int i = 0; i < b->nal; i++) {
+    const char *f = b->al[i].from;
+    size_t fl = strlen(f);
+    if (!b->al[i].to || strncmp(full, f, fl) != 0 || (full[fl] && strncmp(full + fl, "::", 2) != 0)) continue;
+    char *r = sp_xmalloc(strlen(b->al[i].to) + strlen(full + fl) + 1);
+    strcpy(r, b->al[i].to); strcat(r, full + fl);
+    return r;
+  }
+  return NULL;
+}
+/* ...the same, in place: *full becomes the namespace's name */
+static void bc_canon_in(const Bc *b, char **full) {
+  char *r = bc_canon(b, *full);
+  if (r) { free(*full); *full = r; }
+}
+
+/* After the first walk: a top-level constant written once, with a constant
+   that names a class or module the program defines and that is itself no
+   alias, is that namespace. What the walk credited to it -- the constants
+   its reopened body (`class Goods`) defines, a const_set on it, a
+   const_missing in it -- is the namespace's, and the later walks name the
+   body by the namespace, so its own constants and its lookups are those of
+   the namespace, not unknown. (A body opened before the write would be
+   another class; CRuby warns of the constant's second value there.) */
+static int bc_top_stmt(const Bc *b, int id) {
+  for (int r = 0; r < nt_nroots(b->nt); r++) {
+    int st = prog_root_stmts(b->c, r), n = 0;
+    const int *body = st >= 0 ? nt_arr(b->nt, st, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) if (body[i] == id) return 1;
+  }
+  return 0;
+}
+static void bc_follow_aliases(Bc *b) {
+  for (int i = 0; i < b->nal; i++) {
+    const char *f = b->al[i].from;
+    /* (a write in a branch may not run, and `class Goods` then makes a class) */
+    if (b->al[i].opened || bc_has(&b->written_again, f) || bc_has(&b->written_leaf, f) || !bc_top_stmt(b, b->al[i].id)) continue;
+    char *t = bc_resolve(b, b->al[i].value);
+    BcMod *tm = t && *t && !sp_streq(t, f) ? bc_mod(b, t, 0) : NULL;
+    if (!tm || tm->builtin_reopen || bc_aliased(b, t)) { free(t); continue; }
+    b->al[i].to = t;
+  }
+  for (int i = 0; i < b->nal; i++) {
+    if (!b->al[i].to) continue;
+    BcMod *fm = bc_mod(b, b->al[i].from, 0);
+    if (fm) {
+      BcMod *tm = bc_mod(b, b->al[i].to, 0);
+      if (fm->dyn_consts) tm->dyn_consts = 1;
+      if (fm->const_missing) tm->const_missing = 1;
+      if (fm->inst_const_missing) tm->inst_const_missing = 1;
+    }
+  }
+  int nd = b->defs.cap;
+  char **add = NULL; int nadd = 0;
+  for (int i = 0; i < nd; i++) {
+    const char *d = b->defs.slots[i];
+    char *r = d && strstr(d, "::") ? bc_canon(b, d) : NULL;
+    if (!r) continue;
+    add = sp_xrealloc(add, sizeof *add * (size_t)(nadd + 1));
+    add[nadd++] = r;
+  }
+  for (int i = 0; i < nadd; i++) { bc_define(b, add[i]); free(add[i]); }
+  free(add);
+}
+
+/* After the first walk: the namespaces and constants it credited to an alias. */
+static void bc_mark_aliased(Bc *b) {
+  for (int i = 0; i < b->nmods; i++) {
+    BcMod *m = &b->mods[i];
+    char *cn = bc_canon(b, m->name);
+    if (cn) { free(cn); continue; }   /* (followed: bc_follow_aliases) */
+    int al = bc_aliased(b, m->name);
+    if (!al) continue;
+    m->aliased = 1;
+    if (m->dyn_consts) b->global_unknown = 1;
+    if (al > 0) bc_alias_seen(b);
+  }
+  for (int i = 0; i < b->defs.cap; i++) {
+    const char *d = b->defs.slots[i];
+    const char *leaf = d ? strrchr(d, ':') : NULL;
+    if (!leaf || leaf - d < 2) continue;
+    char *ns = sp_xstrdup(d);
+    ns[leaf - d - 1] = 0;
+    char *cn = bc_canon(b, ns);
+    if (cn) { free(cn); free(ns); continue; }
+    int al = bc_aliased(b, ns);
+    if (al) bc_alias_const(b, d);
+    if (al > 0) bc_alias_seen(b);
+    free(ns);
   }
 }
 
@@ -17980,10 +18190,82 @@ static int bc_const_missing_reaches(Bc *b, const char *top) {
   return 0;
 }
 
+/* The const_missing a miss looked up from cref `top` calls, when it is
+   sure: a `def self.const_missing` on top or a superclass, with nothing
+   unknown before it (no class an extend or a superclass the model cannot
+   follow, no extended module that may bring one). */
+static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
+  if (!b->has_const_missing || b->cm_unattributed || !top || !*top || *top == '?' || *top == '#') return 0;
+  const char *k = top;
+  for (int g = 0; k && *k && g < 64; g++) {
+    BcMod *m = bc_mod(b, k, 0);
+    if (!m || m->super_unknown || m->ext_unknown || m->aliased) return 0;
+    if (m->const_missing) { *owner = m; return 1; }
+    for (int e = 0; e < m->next; e++) {
+      BcMod *x = bc_mod(b, m->ext[e], 0);
+      if (!x || x->inst_const_missing || x->inc_unknown || x->ninc > 0) return 0;
+    }
+    k = m->super;
+  }
+  return 0;
+}
+
+/* A bare read of a name defined nowhere, from a cref whose const_missing is
+   sure: CRuby calls `top.const_missing(:n)`, and the read becomes that call.
+   A read the load runs (not in a method) does so only once the walk, in
+   the program's order, has passed the hook's definition. */
+static int bc_missing_call(Bc *b, int id, const char *n) {
+  NodeTable *nt = (NodeTable *)b->nt;
+  const char *top = b->cref[b->ncref - 1];
+  BcMod *owner = NULL;
+  if (is_toplevel_const_name(n) || bc_has(&b->nested, n) || bc_has(&b->defs, n) || !bc_const_missing_sure(b, top, &owner)) return 0;
+  if (!b->in_def && !owner->cm_seen) return 0;
+  char *hit = NULL;
+  int r = bc_lookup(b, n, &hit);
+  free(hit);
+  if (r != 0) return 0;
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  /* the receiver: ::A::B for top "A::B" */
+  int recv = -1;
+  char seg[256];
+  for (const char *p = top; *p; ) {
+    const char *e = strstr(p, "::");
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    if (len >= sizeof seg) return 0;
+    memcpy(seg, p, len); seg[len] = 0;
+    int cp = nt_new_node(nt, "ConstantPathNode");
+    if (cp < 0) return 0;
+    nt_node_set_str(nt, cp, "name", seg);
+    nt_node_set_ref(nt, cp, "parent", recv);
+    if (ln) nt_node_set_int(nt, cp, "node_line", ln);
+    if (fl) nt_node_set_int(nt, cp, "node_file", fl);
+    recv = cp;
+    p = e ? e + 2 : p + len;
+  }
+  int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
+  if (recv < 0 || sym < 0 || args < 0) return 0;
+  nt_node_set_str(nt, sym, "value", n);
+  nt_node_set_arr(nt, args, "arguments", &sym, 1);
+  int all[2] = { sym, args };
+  for (int k = 0; k < 2; k++) {
+    if (ln) nt_node_set_int(nt, all[k], "node_line", ln);
+    if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
+  }
+  nt_node_reset(nt, id, "CallNode");
+  if (ln) nt_node_set_int(nt, id, "node_line", ln);
+  if (fl) nt_node_set_int(nt, id, "node_file", fl);
+  nt_node_set_str(nt, id, "name", "const_missing");
+  nt_node_set_ref(nt, id, "receiver", recv);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_node_set_ref(nt, id, "block", -1);
+  return 1;
+}
+
 /* Mode 2: one bare read */
 static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
   const char *n = nt_str(nt, id, "name");
+  if (n && !in_defined && bc_missing_call(b, id, n)) return;
   if (!n || !bc_has(&b->nested, n) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
@@ -18115,9 +18397,12 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       full = bc_resolve(b, cp);
       if (mode == 2) bc_walk(b, nt_ref(nt, cp, "parent"), self, mode);
     }
+    if (mode != 0) bc_canon_in(b, &full);
+    int al = mode != 0 ? bc_aliased(b, full) : 0;
+    if (al) { free(full); full = NULL; }
+    if (al > 0) bc_alias_seen(b);
     if (!full) full = sp_xstrdup("?");
     bc_own(b, full);
-    if (mode == 1) bc_check_alias(b, full);
     if (full[0] != '?') {
       if (mode == 0 && *full) {
         bc_define(b, full);
@@ -18165,6 +18450,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     const char *nm = nt_str(nt, id, "name");
     int rv = nt_ref(nt, id, "receiver");
     NodeKind rk = nt_kind(nt, rv);
+    /* (in program order: a read the load runs after it finds it defined) */
+    if (mode == 2 && nm && sp_streq(nm, "const_missing") && rk == NK_SelfNode && self && *self && *self != '?') {
+      BcMod *cm = bc_mod(b, self, 0);
+      if (cm) cm->cm_seen = 1;
+    }
     if (mode == 0 && nm && sp_streq(nm, "const_missing")) {
       b->has_const_missing = 1;
       /* `def self.const_missing` in a class or module body: that class's */
@@ -18182,8 +18472,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else b->cm_unattributed = 1;
     }
     const char *ds = (rk == NK_SelfNode) ? self : NULL;
+    b->in_def++;
     bc_walk(b, nt_ref(nt, id, "parameters"), ds, mode);
     bc_walk(b, nt_ref(nt, id, "body"), ds, mode);
+    b->in_def--;
     return;
   }
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
@@ -18197,8 +18489,17 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     int am = 0;
     int anon = bc_anon_class_call(nt, v, &am);
     if (mode == 0 && !anon) {
+      if (full && bc_has(&b->written, full)) bc_add(&b->written_again, full);
       if (full) bc_add(&b->written, full);
       else if (nm) bc_add(&b->written_leaf, nm);
+      /* a top-level constant written a constant: maybe a namespace's alias */
+        if (full && !*top && k == NK_ConstantWriteNode && bc_is_const_node(nt, v)) {
+        b->al = sp_xrealloc(b->al, sizeof *b->al * (size_t)(b->nal + 1));
+        b->al[b->nal].from = sp_xstrdup(full); b->al[b->nal].to = NULL;
+        b->al[b->nal].id = id; b->al[b->nal].value = v;
+        b->al[b->nal].opened = bc_mod(b, full, 0) != NULL;   /* a body under the name before it */
+        b->nal++;
+      }
     }
     if (full && anon) {
       /* X = Class.new(S) do .. end: the block's self is X (its cref is not) */
@@ -18232,11 +18533,14 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (mode == 0 && full && *full) bc_define(b, full);
       /* `self::X = v`, `obj::X = v`: X may be in any namespace */
       if (mode == 0 && !full && nt_str(nt, tg, "name")) bc_add(&b->unknown_set, nt_str(nt, tg, "name"));
-      if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) bc_add(&b->written, full);
+      if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) {
+        if (bc_has(&b->written, full)) bc_add(&b->written_again, full);
+        bc_add(&b->written, full);
+      }
       if (mode == 1 && full) {
         char *par = sp_xstrdup(full), *cut = NULL;
         for (char *q = par; (q = strstr(q, "::")); q += 2) cut = q;
-        if (cut) { *cut = 0; bc_check_alias(b, par); }
+        if (cut) { *cut = 0; if (bc_aliased(b, par)) { bc_alias_const(b, full); bc_alias_seen(b); } }
         free(par);
       }
       free(full);
@@ -18281,6 +18585,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     if (on_self) { target = self ? sp_xstrdup(self) : NULL; target_known = self != NULL && self[0] != '?'; }
     else if (bc_is_const_node(nt, rv) && (mode == 0 || mode == 1)) {
       target = bc_resolve(b, rv); target_known = target != NULL;
+      if (mode != 0) bc_canon_in(b, &target);
     }
     if (target && target[0] == '?') target_known = 0;
     /* A C extension's declarations, which desugar_cext_decls grafts as classes, modules and constants only after
@@ -18326,11 +18631,20 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else if (target_known) bc_mod(b, target, 1)->dyn_consts = 1;
       else b->global_unknown = 1;
     }
+    /* `Al.include M`, `Al.const_set(:X, v)`: on a receiver not known */
+    int al = 0;
     if (mode == 1 && target_known && *target && m2 &&
         (sp_streq(m2, "include") || sp_streq(m2, "prepend") || sp_streq(m2, "extend") || sp_streq(m2, "const_set") ||
          sp_streq(m2, "class_eval") || sp_streq(m2, "module_eval") || sp_streq(m2, "class_exec") ||
-         sp_streq(m2, "module_exec")))
-      bc_check_alias(b, target);
+         sp_streq(m2, "module_exec")) && (al = bc_aliased(b, target)) != 0) {
+      target_known = 0;
+      if (sp_streq(m2, "const_set") && ac > a0) {
+        const char *cn = bc_sym_arg(nt, av[a0]);
+        if (cn) bc_add(&b->unknown_set, cn);
+        else b->global_unknown = 1;
+      }
+      if (al > 0) bc_alias_seen(b);
+    }
     if (mode == 1 && m2 && (sp_streq(m2, "include") || sp_streq(m2, "prepend") || sp_streq(m2, "extend"))) {
       int ext = sp_streq(m2, "extend");
       for (int i = a0; i < ac; i++) {
@@ -18365,7 +18679,12 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     char *bown = NULL;
     if (nm && is_eval_exec_family(nm)) {
       if (on_self) bself = self;
-      else if (bc_is_const_node(nt, rv)) { bown = bc_resolve(b, rv); bself = bown ? bc_own(b, bown) : NULL; }
+      else if (bc_is_const_node(nt, rv)) {
+        bown = bc_resolve(b, rv);
+        if (mode != 0) bc_canon_in(b, &bown);
+        bself = bown ? bc_own(b, bown) : NULL;
+        if (mode != 0 && bc_aliased(b, bself)) bself = "?";
+      }
     }
     bc_walk(b, rv, self, mode);
     bc_walk(b, args, self, mode);
@@ -18393,13 +18712,17 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   /* each pass reads every file's tree */
   int nr = nt_nroots(c->nt);
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
-  if ((b->nested.n > 0 || b->scoped_defined) && !b->give_up) {
+  bc_follow_aliases(b);
+  bc_mark_aliased(b);
+  if ((b->nested.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
     for (int r = 0; r < nr && !b->give_up; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 2); }
   }
   bc_set_free(&b->defs); bc_set_free(&b->nested);
   bc_set_free(&b->unknown_set); bc_set_free(&b->unknown_inc); bc_set_free(&b->builtin_held);
-  bc_set_free(&b->written); bc_set_free(&b->written_leaf);
+  bc_set_free(&b->written); bc_set_free(&b->written_leaf); bc_set_free(&b->written_again);
+  for (int i = 0; i < b->nal; i++) { free(b->al[i].from); free(b->al[i].to); }
+  free(b->al);
   for (int i = 0; i < b->nmods; i++) {
     BcMod *m = &b->mods[i];
     free(m->name); free(m->super);

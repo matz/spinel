@@ -147,7 +147,30 @@ jobs:
         run: make deps
 
       - name: Build (parse + regexp + spinelc)
-        run: make -j$(getconf _NPROCESSORS_ONLN) all
+        id: build
+        run: |
+          SECONDS=0
+          make -j"$(getconf _NPROCESSORS_ONLN)" all
+          echo "seconds=$SECONDS" >> "$GITHUB_OUTPUT"
+
+      # Use the same lane on PRs and master. Runner load and cache hits vary,
+      # so timing is informational and never decides whether a change passes.
+      - name: Report compile times
+        if: matrix.os == 'ubuntu-latest' && matrix.cc == 'clang' && matrix.shard == 1
+        continue-on-error: true
+        env:
+          BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+        run: |
+          {
+            echo '### Compile times (Linux / Clang)'
+            echo "Parallel make all with sccache: ${BUILD_SECONDS}s wall time."
+            echo
+            echo 'Ruby to C on generated inputs. The emit time includes analysis.'
+            echo
+            echo '```'
+            ruby tools/compile_scale.rb 50 100
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The result cache (tools/result_cache.sh), kept across runs as the
       # overflow lanes keep it: a program whose C, runtime headers and flags

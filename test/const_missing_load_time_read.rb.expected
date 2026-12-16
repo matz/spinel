@@ -1,0 +1,6 @@
+"uninitialized constant Early::NOPE"
+"late:NOPE"
+"late:NOPE2"
+[1, "late:NOPE3"]
+"late:NOPE4"
+:g_NOPE5

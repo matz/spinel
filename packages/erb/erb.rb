@@ -46,46 +46,62 @@ class ERB
   end
 
   def result_with_hash(vars)
-    out = +""
     s = @input
+    out = (+"").force_encoding(s.encoding)
+    # Every delimiter the scan looks for (`<%`, `%>`, `-`, the newline
+    # trims) is ASCII, and a UTF-8 continuation byte is never an ASCII
+    # byte, so the scan runs on byte offsets: a character offset would
+    # rescan the template from its start at every tag, which renders a
+    # non-ASCII template in quadratic time. Each offset the scan stops
+    # at sits just past an ASCII delimiter, a character boundary. A
+    # template that is not valid in its encoding is scanned as binary,
+    # so a stray continuation byte after a delimiter is text to copy,
+    # as CRuby renders it, and not an offset byteindex refuses.
+    restore_enc = !s.valid_encoding?
+    scan = restore_enc ? s.dup.force_encoding(Encoding::BINARY) : s
     i = 0
-    n = s.length
+    n = scan.bytesize
     while i < n
-      open = s.index("<%", i)
+      open = scan.byteindex("<%", i)
       if open.nil?
-        out << s[i, n - i]
+        chunk = scan.byteslice(i, n - i)
+        chunk.force_encoding(s.encoding) if restore_enc
+        out << chunk
         break
       end
       # `<%%` is a literal `<%`
-      if s[open + 2] == "%"
-        out << s[i, open - i] << "<%"
+      if scan.getbyte(open + 2) == 37 # "%"
+        chunk = scan.byteslice(i, open - i)
+        chunk.force_encoding(s.encoding) if restore_enc
+        out << chunk << "<%"
         i = open + 3
         next
       end
-      text = s[i, open - i]
+      text = scan.byteslice(i, open - i)
       inner_start = open + 2
-      strip_left = @trim && s[inner_start] == "-"
+      strip_left = @trim && scan.getbyte(inner_start) == 45 # "-"
       inner_start += 1 if strip_left
       # `<%-`: the indentation before the tag goes, when only
       # indentation precedes it on its line
       if strip_left
-        line_start = text.rindex("\n")
-        indent = line_start.nil? ? text : text[line_start + 1, text.length - line_start - 1]
-        if indent.match?(/\A[ \t]*\z/) && (line_start || i == 0 || s[i - 1] == "\n")
-          text = text[0, text.length - indent.length]
+        line_start = text.byterindex("\n")
+        indent = line_start.nil? ? text : text.byteslice(line_start + 1, text.bytesize - line_start - 1)
+        if indent.match?(/\A[ \t]*\z/) && (line_start || i == 0 || scan.getbyte(i - 1) == 10) # "\n"
+          text = text.byteslice(0, text.bytesize - indent.bytesize)
         end
       end
+      text.force_encoding(s.encoding) if restore_enc
       out << text
-      close = s.index("%>", inner_start)
+      close = scan.byteindex("%>", inner_start)
       raise SyntaxError, "#{@filename}: unterminated ERB tag" if close.nil?
-      body = s[inner_start, close - inner_start]
+      body = scan.byteslice(inner_start, close - inner_start)
       i = close + 2
       # `-%>`: the newline after the tag goes
       if @trim && body.end_with?("-")
-        body = body[0, body.length - 1]
-        if s[i, 2] == "\r\n"
+        body = body.byteslice(0, body.bytesize - 1)
+        if scan.byteslice(i, 2) == "\r\n"
           i += 2
-        elsif s[i] == "\n"
+        elsif scan.getbyte(i) == 10 # "\n"
           i += 1
         end
       end
@@ -123,28 +139,83 @@ class ERB
   # `define_method(:h, ERB::Escape.instance_method(:html_escape))`.
   module Escape
     def html_escape(s)
-      s.to_s.gsub(/[&<>"']/) { |c| Util::HTML_ESCAPE[c] }
+      Util.html_escape(s)
     end
     module_function :html_escape
   end
 
   module Util
     HTML_ESCAPE = { "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&#39;" }
+    HEX_DIGITS = "0123456789ABCDEF"
 
+    # The five bytes CRuby escapes are ASCII, so the scan is per byte
+    # and the text between escapes is copied in one slice, where a
+    # regexp gsub with a block allocates per match. The result keeps
+    # the argument's encoding, as the gsub's did.
     def html_escape(s)
-      s.to_s.gsub(/[&<>"']/) { |c| HTML_ESCAPE[c] }
+      s = s.to_s
+      # Text that is not valid in its encoding is scanned as binary:
+      # CRuby escapes it byte by byte, where a regexp on the text
+      # itself raises ArgumentError and a slice starting on a stray
+      # continuation byte is refused.
+      scan = s.valid_encoding? ? s : s.dup.force_encoding(Encoding::BINARY)
+      # Nothing to escape is the common case for text that is already
+      # safe, and the regexp scan that answers it runs in C where the
+      # byte loop below would walk every byte in Ruby.
+      return s.dup unless scan.match?(/[&<>"']/)
+      out = +""
+      n = scan.bytesize
+      start = 0
+      i = 0
+      while i < n
+        b = scan.getbyte(i)
+        if b == 38 || b == 34 || b == 60 || b == 62 || b == 39 # & " < > '
+          out << scan.byteslice(start, i - start) if i > start
+          if b == 38
+            out << "&amp;"
+          elsif b == 34
+            out << "&quot;"
+          elsif b == 60
+            out << "&lt;"
+          elsif b == 62
+            out << "&gt;"
+          else
+            out << "&#39;"
+          end
+          start = i + 1
+        end
+        i += 1
+      end
+      out << scan.byteslice(start, n - start) if start < n
+      out.force_encoding(s.encoding)
+      out
     end
 
+    # A byte the escape keeps (alphanumerics and `-_.~`) is copied in
+    # the run it sits in; any other byte is written as its percent
+    # escape, per byte, so a multi-byte character becomes several.
+    # Text that is not valid in its encoding is scanned as binary, as
+    # in html_escape: a run slice ending on a stray continuation byte
+    # is refused where CRuby writes its percent escape.
     def url_encode(s)
+      s = s.to_s
+      scan = s.valid_encoding? ? s : s.dup.force_encoding(Encoding::BINARY)
       out = +""
-      s.to_s.each_byte do |b|
-        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
-           b == 95 || b == 45 || b == 46 || b == 126
-          out << b.chr
-        else
-          out << format("%%%02X", b)
+      n = scan.bytesize
+      start = 0
+      i = 0
+      while i < n
+        b = scan.getbyte(i)
+        unless (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+               b == 95 || b == 45 || b == 46 || b == 126
+          out << scan.byteslice(start, i - start) if i > start
+          out << "%" << HEX_DIGITS[b >> 4] << HEX_DIGITS[b & 0x0F]
+          start = i + 1
         end
+        i += 1
       end
+      out << scan.byteslice(start, n - start) if start < n
+      out.force_encoding(s.encoding)
       out
     end
 

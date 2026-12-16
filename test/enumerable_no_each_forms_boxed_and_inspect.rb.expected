@@ -1,0 +1,31 @@
+Array
+Array
+["undefined method 'each' for an instance of Bag", :each]
+["undefined method 'each' for an instance of Bag", :each]
+[ArgumentError, "attempt to take negative size"]
+[ArgumentError, "invalid slice size"]
+[ArgumentError, "invalid size"]
+["undefined method 'each' for an instance of Bag", :each]
+["undefined method 'each' for an instance of Bag", :each]
+["undefined method 'each' for an instance of Bag", :each]
+Enumerator
+Enumerator
+Enumerator
+["undefined method 'each' for an instance of Bag", :each]
+[]
+[]
+"#<Enumerator: #<Bag:X>:map>"
+"#<Enumerator: #<Bag:X>:each_slice(2)>"
+"#<Enumerator: #<Bag:X>:each_with_object(1)>"
+"#<Enumerator: #<Bag:X>:min_by>"
+"#<Enumerator: #<Enumerator::Generator:X>:each>"
+["undefined method 'each' for an instance of Bag", :each]
+["undefined method 'each' for an instance of Bag", :each]
+Enumerator
+Array
+[1, 3]
+[3, 0]
+[1, 1]
+[2, 2]
+true
+[[3, 0], [1, 1], [2, 2]]

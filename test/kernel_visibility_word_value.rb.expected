@@ -1,0 +1,7 @@
+:zz
+:yy
+[[:ww, :vv]]
+2
+"private method 'zz' called for"
+"private method 'ww' called for"
+"private method 'puts2' called "

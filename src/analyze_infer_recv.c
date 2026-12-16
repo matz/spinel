@@ -55,7 +55,13 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
     /* to_a / entries ignore their block: `arr.map.to_a { }` is the
        Enumerator's elements */
     { const char *cn = nt_str(nt, n, "name");
-      if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0; }
+      if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0;
+      /* an endless `cycle` is no chain emitter's: its map, select,
+         take_while and the rest ask the Enumerator, which they walk a step
+         at a time (desugar_enum_walk_calls, the streaming emitters).
+         Untyped, the call raised NoMethodError */
+      const char *in = nt_str(nt, id, "name");
+      if (in && sp_streq(in, "cycle") && nt_ref(nt, id, "arguments") < 0) return 0; }
     return 1;
   }
   return 0;
@@ -130,6 +136,10 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       int lo3 = (rq3 >= 0 && nt_kind(nt, rq3) == NK_RangeNode) ? nt_ref(nt, rq3, "left") : -1;
       if (lo3 >= 0 && infer_type(c, lo3) == TY_INT) { *out = TY_FLOAT; return 1; }
     }
+    /* #minmax of one with an Integer bound pairs the Integer with the
+       Float (an_frange_minmax_poly) */
+    if (sp_streq(name, "minmax") && argc == 0 && nt_ref(nt, id, "block") < 0 && an_frange_minmax_poly(c, recv))
+      { *out = TY_POLY_ARRAY; return 1; }
     if (sp_streq(name, "begin") || sp_streq(name, "end") ||
         sp_streq(name, "first") || sp_streq(name, "last") ||
         sp_streq(name, "min") || sp_streq(name, "max")) {
@@ -147,6 +157,9 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
           long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
           if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
         }
+        /* any other may hold an Integer bound only the run time knows:
+           the Integer or the Float, boxed */
+        if (nt_kind(nt, rnode) != NK_RangeNode && nt_ref(nt, id, "block") < 0 && an_frange_may_int(c, recv)) { *out = TY_POLY; return 1; }
         if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");
           if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
@@ -171,6 +184,16 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* endless literal range: size is the Float infinity; take/first with a
      count materialize just the counted prefix (nothing else can) */
+  /* An Integer Range that may keep a Float end (an_range_may_fend), other
+     than a literal the arm below reads: its end readers answer an Integer
+     or the Float, its size and count an Integer or Infinity, boxed. */
+  if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "end") || sp_streq(name, "last") || sp_streq(name, "max") ||
+       sp_streq(name, "minmax") || sp_streq(name, "size") || sp_streq(name, "count")) &&
+      range_lit_float_end(c, recv) < 0 && an_range_may_fend(c, recv) &&
+      /* (an endless literal's size and count are the Infinity read below) */
+      !(is_size_or_count(name) && range_lit_endless_each(c, recv)))
+    { *out = sp_streq(name, "minmax") ? TY_POLY_ARRAY : TY_POLY; return 1; }
   /* (1..5.5): the end readers answer the Float the caller wrote; the integer
      representation truncated it (#3896). */
   if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
@@ -198,6 +221,19 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         if (is_find_alias(name)) { *out = TY_INT; return 1; }
       }
     }
+  }
+  /* a Range the run time shapes (a parameter, a method's answer, an
+     element, a literal with a computed end) may be endless or beginless,
+     whose size and count are Infinity, where the program makes one: the
+     answer is boxed (sp_range_count_v) */
+  if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      is_size_or_count(name) && an_program_makes_open_range(c)) {
+    int rnB = range_lit_node(c, recv);
+    /* (a literal with a side left out or written nil has its own rules above) */
+    int lB = rnB >= 0 ? nt_ref(nt, rnB, "left") : -1, hB = rnB >= 0 ? nt_ref(nt, rnB, "right") : -1;
+    if (rnB < 0 ||
+        (lB >= 0 && hB >= 0 && nt_kind(nt, lB) != NK_NilNode && nt_kind(nt, hB) != NK_NilNode &&
+         an_range_lit_may_open(c, rnB))) { *out = TY_POLY; return 1; }
   }
   /* min(n) / max(n) on an Integer Range answer an Array of its ints, however
      the Range is bounded (#3665) */
@@ -317,6 +353,12 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       nt_kind(nt, argv[0]) == NK_RangeNode &&
       ((nt_ref(nt, argv[0], "left") >= 0 && infer_type(c, nt_ref(nt, argv[0], "left")) == TY_FLOAT) ||
        (nt_ref(nt, argv[0], "right") >= 0 && infer_type(c, nt_ref(nt, argv[0], "right")) == TY_FLOAT)))
+    { *out = TY_POLY; return 1; }
+  /* a held Range whose end may be a Float (an_range_may_fend): the
+     answer is the receiver or that Float end, boxed */
+  if (rt == TY_INT && sp_streq(name, "clamp") && argc == 1 &&
+      ((comp_ntype(c, argv[0]) == TY_RANGE && an_range_may_fend(c, argv[0])) ||
+       comp_ntype(c, argv[0]) == TY_POLY))   /* (a boxed Range: its end may be a Float too) */
     { *out = TY_POLY; return 1; }
   /* a non-float bound can be returned as-is: a float receiver's mixed
      2-arg clamp is boxed (0.5.clamp(1, 3) is the Integer 1) */
@@ -705,7 +747,6 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     if (an < 1) return 1;
     fv = infer_type(c, av[0]);
   }
-    /* (one-String mode: the String Array holds the handle) */
   return fe == TY_POLY || fv == TY_UNKNOWN || fv == TY_POLY || fv == TY_VOID || fv == fe;
 }
 
@@ -1894,6 +1935,43 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
   if (ostruct_keeps_method(name)) return 0;
   char last = name[strlen(name) - 1];
   if (last == '!' || last == '=') return 0;
+  return cls_fact_may_ostruct(c, recv);
+}
+
+/* See compiler.h. delete_field (1) or the block form's test
+   __ostruct_deletable (2) on a boxed value an OpenStruct can reach, with one
+   plain argument and no block, when no class of the program answers
+   delete_field: the member leaves when the value is an OpenStruct, and any
+   other value raises NoMethodError (emit_call_openstruct_arms). */
+int ostruct_boxed_delete_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int k = name && sp_streq(name, "delete_field") ? 1 : name && sp_streq(name, "__ostruct_deletable") ? 2 : 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (!k || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_call_has_block_arg(nt, id)) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
+  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  return cls_fact_may_ostruct(c, recv) ? k : 0;
+}
+
+/* See compiler.h. A member writer `o.k = v` on a boxed value an OpenStruct
+   can reach, when no class of the program answers the writer: the member
+   takes the value when the value is an OpenStruct, and any other value
+   raises NoMethodError (emit_call_openstruct_arms). */
+int ostruct_boxed_member_write(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || recv < 0 || !name_is_plain_setter(name) || nt_safe_nav(nt, id) ||
+      nt_ref(nt, id, "block") >= 0 || nt_call_has_block_arg(nt, id)) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
+  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, name)) return 0;
   return cls_fact_may_ostruct(c, recv);
 }
 

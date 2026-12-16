@@ -1158,7 +1158,9 @@ const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin);
 /* The same frozen key made from a marked Spinel String: the source is
    rooted across the copy and a verified cached hash is carried to it. */
 const char *sp_hash_key_from_str(const char *s);
-static inline const char *sp_hash_key_str(const char *s) {
+/* Hash keys and MatchData subjects both retain a frozen snapshot.
+   Reuse a frozen owner only if this view is still its live payload. */
+static inline const char *sp_str_frozen_snapshot(const char *s) {
   /* Static byte results are unfrozen too; storage that cannot be modified
      is not itself the frozen String object a Hash key must be. A 0xfd
      payload a concurrent replace has swapped out of its owner (retired
@@ -1177,6 +1179,7 @@ static inline const char *sp_hash_key_str(const char *s) {
   }
   return sp_hash_key_from_str(s);
 }
+static inline const char *sp_hash_key_str(const char *s) { return sp_str_frozen_snapshot(s); }
 
 /* ---- relocated from spinel_rt.h: integer add/sub/mul overflow-check
    helpers (still static inline, pure textual move) used by lib/sp_cold.c's
@@ -1248,6 +1251,8 @@ typedef struct {
   sp_int port;
   sp_int socktype;      /* SOCK_STREAM / SOCK_DGRAM */
   sp_int protocol;
+  const char *canon;     /* the host name it was resolved from, which #inspect
+                            shows in parentheses; NULL for a numeric address */
 } sp_Addrinfo;
 /* Socket::Option: what #getsockopt answers. Spinel carries the integer-valued
    options only, so the payload is the int itself rather than a byte string. */
@@ -1285,6 +1290,31 @@ static inline sp_RbVal sp_box_nullable_obj_dyn(void *p, int cls_id) {
 static inline sp_RbVal sp_box_int_array(void *p)   { return sp_box_obj(p, SP_BUILTIN_INT_ARRAY); }
 static inline sp_RbVal sp_box_float_array(void *p) { return sp_box_obj(p, SP_BUILTIN_FLT_ARRAY); }
 static inline sp_RbVal sp_box_str_array(void *p)   { return sp_box_obj(p, SP_BUILTIN_STR_ARRAY); }
+/* A boxed typed array that became a general one (sp_types.h) as the general
+   Array's box; any other value as it is (sp_arr_res). A boxed reader of an
+   array takes a typed one's elements after it. */
+sp_RbVal sp_arr_forward(sp_RbVal v);                        /* a boxed typed array becomes a general one in place */
+sp_RbVal sp_arr_for_store(sp_RbVal v, sp_RbVal val);        /* ...when it cannot hold val */
+sp_RbVal sp_arr_widen_for_store(sp_RbVal v, sp_RbVal val);
+sp_RbVal sp_arr_for_store_all(sp_RbVal v, sp_PolyArray *xs);
+void sp_typed_fwd_scan(void *p);            /* lib/sp_array.c */
+void *sp_typed_fwd_get(void *p);
+void sp_typed_fwd_put(void *p, void *pa);
+/* Has any typed array forwarded yet (sp_typed_fwd_put sets it, and nothing
+   clears it)? A program whose arrays never do asks this one word at each
+   boxed read, not the array's header. */
+extern int sp_arr_fwd_any;
+static SP_INLINE int sp_typed_fwds(void *p) {
+  return SP_EXPECT(sp_arr_fwd_any, 0) && ((sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr)))->scan == sp_typed_fwd_scan;
+}
+sp_RbVal sp_arr_res_slow(sp_RbVal v);   /* lib/sp_array.c */
+/* A boxed value as its reader takes it: the general Array of a typed array
+   that forwards, else the value. Only the flag's test is inline, so a reader
+   inlined into a program's hot loop stays the size it was. */
+static SP_INLINE sp_RbVal sp_arr_res(sp_RbVal v) {
+  if (SP_EXPECT(sp_arr_fwd_any, 0)) return sp_arr_res_slow(v);
+  return v;
+}
 /* sp_Range is a 16-byte value type that doesn't fit in sp_RbVal's union
    (max 8 bytes). When a Range crosses into a poly slot (heterogeneous
    hash / array / param / ivar), copy it onto the GC heap and box the

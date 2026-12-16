@@ -568,6 +568,20 @@ static inline sp_bool sp_bm_legacy_abi_ok(sp_BoundMethod *m, sp_int argc, const 
     if (!sp_bm_sig_pos_match(arg_sig + 8 * k, m->legacy_sig + 8 * k)) return FALSE;
   return TRUE;
 }
+/* The function a builtin's private method's Method binds (initialize,
+   initialize_copy ... of a builtin class, which a compiled program has no
+   route to call): its call, by whatever ABI the call site casts it to, raises
+   NotImplementedError before it reads an argument. */
+static SP_UNUSED sp_int sp_bm_private_builtin_call(void) {
+  sp_raise_cls("NotImplementedError", "spinel: a call through a Method of a builtin's private method (initialize, "
+               "initialize_copy, initialize_dup, initialize_clone, respond_to_missing?) is not supported");
+  return 0;
+}
+/* ...and the thunk such a Method takes for a call of any count */
+static SP_UNUSED sp_int sp_bm_private_builtin_thunk(void *cap, sp_int argc, sp_int *args) {
+  (void)cap; (void)argc; (void)args;
+  return sp_bm_private_builtin_call();
+}
 static inline sp_BoundMethod *sp_bound_method_new_d(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity, const char *desc, const char *params, sp_Class owner, const char *src_file, sp_int src_line) { sp_BoundMethod *m = sp_bound_method_new(self, self_kind, fn, name, arity); m->desc = desc; m->params = params; m->owner = owner; m->src_file = src_file; m->src_line = src_line; return m; }
 /* Method#unbind on a BOXED method: the same target with the receiver dropped.
    A boxed value carries no syntax for the compile-time unbound rendering, so

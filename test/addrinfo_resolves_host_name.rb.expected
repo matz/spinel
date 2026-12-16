@@ -1,0 +1,13 @@
+80
+true
+true
+true
+true
+true
+true
+#<Addrinfo: 127.0.0.1:80 TCP>
+#<Addrinfo: [::1]:80 TCP>
+#<Addrinfo: 127.0.0.1 TCP>
+#<Addrinfo: 127.0.0.1 UDP>
+#<Addrinfo: 127.0.0.1>
+#<Addrinfo: ::1>

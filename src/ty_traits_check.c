@@ -59,12 +59,12 @@ static TyTraits trait_from_functions(Compiler *c, TyKind t) {
   if (trait_has_box_text(t)) {
     Buf b; memset(&b, 0, sizeof b);
     g_tmp = 0;
-    emit_boxed_text(c, t, "$e", &b);
+    emit_boxed_repr(c, repr_storage(c, t), "$e", &b);
     r.box_text = trait_render(&b);
     r.box_form = (unsigned char)emit_boxed_text_form(c, t);
   }
-  { Buf b; memset(&b, 0, sizeof b); g_tmp = 0; emit_unbox_text(c, t, "$e", &b); r.unbox = trait_render(&b); }
-  { Buf b; memset(&b, 0, sizeof b); g_tmp = 0; emit_unbox_nilable_text(c, t, "$e", &b); r.unbox_nil = trait_render(&b); }
+  { Buf b; memset(&b, 0, sizeof b); g_tmp = 0; emit_unbox_repr(c, repr_storage(c, t), "$e", &b); r.unbox = trait_render(&b); }
+  { Buf b; memset(&b, 0, sizeof b); g_tmp = 0; emit_unbox_nilable_repr(c, repr_storage(c, t), "$e", &b); r.unbox_nil = trait_render(&b); }
   g_tmp = sv_tmp;
   r.box_id = ty_nullable_builtin_id(t);
   r.hash_id = hash_box_cls(t);

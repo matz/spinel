@@ -237,6 +237,7 @@ typedef struct {
                        can reach it: the entry checks the value is one of that builtin or a subclass */
   int rbs_seeded;   /* param type pinned from an --rbs advisory seed: the
                        fixpoint must not widen it (see apply_rbs_seeds) */
+  unsigned char rbs_nilable; /* (params) that seed was RBS's nilable form (`Mutex?`) */
   TyKind rbs_decl_type; /* original type declared by an --rbs / inline RBS
                        signature for this parameter, preserved even if
                        param_seed_holds drops rbs_seeded (for --strict-rbs) */
@@ -520,6 +521,7 @@ static inline int lv_set_proc_ret(LocalVar *lv, int t) {
 
 enum { RBS_CONT_HASH = 1, RBS_CONT_ARRAY = 2 };   /* Scope.ret_rbs_cont: the class a container return seed checks */
 enum { SHADOW_NONE = 0, SHADOW_INC, SHADOW_PREP };   /* Scope.shadow: the kind of hidden copy */
+enum { CS_INIT = 1, CS_SET_INT, CS_SET_STR, CS_SET_SA, CS_SET_IA };   /* Scope.cs_synth */
 typedef struct {
   char *name;       /* method name; NULL for the top-level scope */
   int idx;          /* its index in Compiler.scopes: the owner its slots' writes move */
@@ -744,9 +746,8 @@ typedef struct {
   const char **env_names;
   int nenv_names;
 
-  /* Synthesized compiler_state method (no AST body): codegen emits a
-     hand-built body looping over the owning class's compiler_state entries.
-     0=not synthesized, else CS_SYNTH_* (see codegen). */
+  /* A compiler_state initializer or setter with no AST body. The dump
+     is an ordinary method with a generated body (cs_synth == 0). */
   int cs_synth;
 
   char **pnames;    /* parameter names, in order (requireds then optionals) */
@@ -1012,6 +1013,8 @@ typedef struct {
   char **rbs_pin_ivars; /* ivar names (incl '@') pinned by an --rbs seed: the
                            fixpoint must not widen their type */
   int n_rbs_pin_ivars, c_rbs_pin_ivars;
+  char **rbs_nil_ivars; /* the pinned ivars whose seed was nilable (`@cv: ConditionVariable?`) */
+  int n_rbs_nil_ivars, c_rbs_nil_ivars;
   char **rbs_orig_ivars;       /* ivars explicitly declared on this class by RBS */
   TyKind *rbs_orig_ivar_types; /* declared TyKinds, kept if a pin drops (--strict-rbs) */
   unsigned char *rbs_orig_ivar_cls; /* 1: the class object's variable; 0: an instance's */
@@ -1422,6 +1425,10 @@ typedef struct { TyKind type; int active; } NodeTypeView;
 #define ntype_view sp_guarded_ntype_view
 #define nilnarrow sp_guarded_nilnarrow
 #endif
+
+/* The refinements in force at a place (refine.c): its activators, the
+   `using` statements and `refine` blocks, the latest first. */
+typedef struct RfEnv { int n; int *act; } RfEnv;
 
 typedef struct {
   const NodeTable *nt;
@@ -2389,6 +2396,12 @@ typedef struct {
   unsigned node_repr_ivs_gen;
   unsigned char node_repr_hook;
   int node_repr_cap;
+  /* Refinements (refine.c). rf_on: the program calls `using` or `refine`
+     somewhere, and its nodes carry the environment they stand in ("rf_env",
+     an index into rf_envs plus one). rf_envs[0] is the empty environment. */
+  int rf_on;
+  RfEnv *rf_envs;
+  int nrf_envs, crf_envs;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,
@@ -2746,6 +2759,9 @@ int const_path_misses_member(Compiler *c, int id);
    define it? What const_path_misses_member asks of each segment, for a
    scope reached another way (a constant that holds the module). */
 int class_lacks_const(Compiler *c, int k, const char *nm);
+/* analyze_util.c: does class k or one above it reach the runtime's exception class nm (a module that includes
+   Errno reaches Errno::ENOENT), its qualified name in out (when not NULL) */
+int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on);
 int const_path_reaches_leaf_const(Compiler *c, int id);   /* the constant the leaf-keyed table holds */
 int const_node_match_class(Compiler *c, int node);   /* the class a raise or rescue operand matches by (analyze_util.c) */
 const char *const_node_match_class_name(Compiler *c, int node);   /* ...by name: a builtin class an alias holds too */
@@ -2933,6 +2949,11 @@ int ostruct_keeps_method(const char *n);
    the analysis types it boxed and codegen serves it through the poly dispatch,
    which reads the member ahead of the other arms (analyze_infer_recv.c) */
 int ostruct_member_read(Compiler *c, int id, TyKind rt);
+/* OpenStruct#delete_field (1) or its block form's test (2) on a boxed
+   value an OpenStruct can reach (analyze_infer_recv.c) */
+int ostruct_boxed_delete_call(Compiler *c, int id);
+/* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
+int ostruct_boxed_member_write(Compiler *c, int id);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
 int an_lazy_terminal_fuses(const NodeTable *nt, int id); /* a terminal the lazy emitters fuse a chain into */
 int an_lazy_each_fuses(Compiler *c, int id);          /* an `each { }` the lazy emitters fuse a staged chain into */
@@ -2997,6 +3018,7 @@ int        const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn,
 int        const_path_value_const(Compiler *c, int k, const char *nm, const int *cands, int ncands); /* what `m::NM` reads for m = class K: K's chain, not Object's (-1: NameError) */
 const LocalVar *const_value_path_top(Compiler *c, const char *nm); /* the top-level NM `Object::NM` reads through a value, or NULL */
 int        const_path_value_class(Compiler *c, int k, const char *nm); /* the class nested as NM in K's chain, -1 for none */
+int        const_path_value_or_class(Compiler *c, int k, const char *nm, const int *cands, int ncands, int *cls); /* the first of either in K's chain */
 int        const_written_through_value(Compiler *c, const char *nm); /* `m::NM = v` / const_set with m a value: no chain can be read for NM */
 const char *time_strict_parser_call(Compiler *c, int id);
 /* Class index of a `class_eval`/`module_eval { defs }` reopen, else -1.
@@ -3724,6 +3746,8 @@ int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's o
 /* An ivar whose type came from an --rbs seed (class_pin_ivar). Codegen reads
    it to decide where a seed assertion belongs (#3412). */
 int class_ivar_pinned(ClassInfo *ci, const char *name);
+int class_ivar_pin_nilable(ClassInfo *ci, const char *name);
+void class_pin_ivar_nilable(ClassInfo *ci, const char *name);
 
 void analyze_caches_free(Compiler *c);              /* analyze.c */
 void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */

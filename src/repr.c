@@ -26,6 +26,29 @@ TyKind repr_class_switch_ret(Compiler *c, const CplanClassSwitch *p, int *oint) 
   return ty_is_nil_void_or_unknown(ret) ? TY_POLY : ret;
 }
 
+/* An Object or Kernel method can read @x through boxed self. A mutator
+   such as << also applies to Arrays, so require a matching String slot. */
+int repr_boxed_ivar_mutation(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *method = nt_str(nt, n, "name");
+  if (!method || !sp_streq(method, "instance_variable_get")) return 0;
+  int parent = comp_recv_parent(c, n);
+  const char *name = parent >= 0 ? nt_str(nt, parent, "name") : NULL;
+  if (!an_str_changing_name(name) || is_freeze_name(name)) return 0;
+  int ac = 0, recv = nt_ref(nt, n, "receiver");
+  const int *av = nt_call_args(nt, n, &ac);
+  if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode ||
+      recv < 0 || repr_as_ty(c, recv) != TY_POLY) return 0;
+  const char *ivn = nt_str(nt, av[0], "value");
+  if (!ivn) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    HolderRef h;
+    if (holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) && h.r.handle) return 1;
+  }
+  return 0;
+}
+
 /* The reader method `nm` resolved on class cid: the ivar it answers, when
    that ivar carries a nil bit (its read is an sp_oint). */
 static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {
@@ -617,6 +640,16 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int fn; const int *fa = nt_call_args(nt, node, &fn);
       if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint_ctx(c, fa[1], ctx))) return 1;
     }
+    /* (a sum is never nil but for the seed above: a nil element raises,
+       and no elements answer the seed or 0. On the safe-navigation
+       emitter's re-entry the `&.`'s nil is the guard's, which wraps the
+       plain sum) */
+    if (r >= 0 && sp_streq(nm, "sum") && nt_safe_nav(nt, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
+    /* (...nor is a blockless one of a Range, a value no guard stands before) */
+    if (r >= 0 && sp_streq(nm, "sum") && blk < 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
+      int sn; const int *sav = nt_call_args(nt, node, &sn);
+      if (!(sav && sn == 1 && nullable_int_value(c, sav[0]))) return 0;
+    }
     /* an element read that can miss, a fold or a search over a container
        that can hold nil: the analysis's answer, for a container receiver */
     if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) &&
@@ -703,6 +736,25 @@ static int repr_elem_nil(TyKind elem, int marked, int pmarked) {
   return nil_fact_tracked(elem) && pmarked;
 }
 
+/* Numeric marks live on the family owner. Pointer facts belong to the
+   actual slot. The storage dump excludes marks reached only through aliases. */
+static int repr_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem, int marks) {
+  const ClassInfo *ci = &c->classes[cid];
+  int marked = 0;
+  if (ty_is_int_or_float(elem)) {
+    ClassInfo *owner = NULL;
+    int slot = nullable_elem_ivar_in(c, cid, ci->ivars[iv], &owner);
+    if (slot >= 0 && owner->ivar_nullable_int_elem) marked = owner->ivar_nullable_int_elem[slot] & marks;
+  }
+  return repr_elem_nil(elem, marked, iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
+                       ci->ivar_elem_may_nil[iv]);
+}
+
+int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv) {
+  TyKind t = c->classes[cid].ivar_types[iv];
+  return ty_is_array(t) && repr_ivar_elem_nil(c, cid, iv, ty_array_elem(t), NIE_MARKED | NIE_REACH);
+}
+
 int repr_hash_is(Repr r, TyKind key, TyKind val) {
   return r.key != TY_UNKNOWN && r.key == key && r.val == val;
 }
@@ -757,6 +809,15 @@ static void repr_set_class_facts(const Compiler *c, Repr *r, TyKind t) {
   int exc;
   r->dyn_cls = repr_class_facts(c, t, &exc);
   r->exc = exc;
+}
+
+Repr repr_rendered(const Compiler *c, TyKind type, int handle) {
+  Repr r = { .ty = type, .as_ty = type, .narrowed = TY_UNKNOWN };
+  repr_layout(&r, type);
+  r.handle = type == TY_STRING && handle;
+  r.kind = (unsigned char)repr_kind_of_type(c, type);
+  repr_set_class_facts(c, &r, type);
+  return r;
 }
 
 /* The slot a leaf read names, when that slot is an oint: the local, the
@@ -824,22 +885,17 @@ int repr_opt_producer(const Compiler *c, int node) {
   return (int)repr_of(c, node).opt_producer;
 }
 
-/* repr.h: the write's slot holds the rule's handle */
+/* See repr_write_share in repr.h. */
 int repr_write_share(const Compiler *c, int node) {
   if (node < 0) return 0;
   Compiler *mc = (Compiler *)c;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-      k == NK_LocalVariableOperatorWriteNode) {
-    const char *ln = nt_str(nt, node, "name");
-    Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    return s && repr_of_slot(c, scope_local(s, ln)).handle;
-  }
-  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-      k == NK_InstanceVariableAndWriteNode) {
+      k == NK_LocalVariableOperatorWriteNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) {
     HolderRef h;
-    return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
+    return holder_of_node(c, node, &h) && h.r.handle;
   }
   if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
       k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode)
@@ -848,16 +904,16 @@ int repr_write_share(const Compiler *c, int node) {
      attr writer stored in its field, an explicit writer was handed or a
      native binding keeps */
   if (k == NK_CallNode) {
-    int cid, iv;
-    return attr_assign_slot(mc, node, &cid, &iv) ? repr_of_ivar(c, cid, iv).handle
-                                                 : user_assign_handle(mc, node) || native_assign_keeps(mc, node) != NULL;
+    HolderRef h;
+    return attr_assign_slot(mc, node, &h) ? h.r.handle
+                                          : user_assign_handle(mc, node) || native_assign_keeps(mc, node) != NULL;
   }
   /* an attribute's `obj.x ||= v` or `obj.x &&= v` through its field: the
      value is what the field holds after it, as an ivar's `||=` is its
      slot's */
   if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
-    int cid, iv;
-    return attr_orw_slot(mc, node, &cid, &iv) && repr_of_ivar(c, cid, iv).handle;
+    HolderRef h;
+    return attr_orw_slot(mc, node, &h) && h.r.handle;
   }
   return 0;
 }
@@ -909,7 +965,9 @@ const NativeMethod *repr_native_arm_handle(Compiler *c, int v, int k) {
 static int repr_boxed_native_handle(Compiler *c, int v) {
   int recv = nt_ref(c->nt, v, "receiver");
   const char *nm = nt_str(c->nt, v, "name");
-  if (recv < 0 || !nm || !repr_recv_boxed(c, recv)) return 0;
+  /* The binding belongs to a class arm. A builtin default reached
+     beside it (MatchData#string beside StringIO#string) has its own ABI. */
+  if (view_builtin_arm_call(v) || recv < 0 || !nm || !repr_recv_boxed(c, recv)) return 0;
   const PolyPlan p = cplan_poly_arms(c, v);
   int nk = 0, any = 0;
   const int *ks = poly_recv_classes(c, v, &nk);
@@ -1056,7 +1114,10 @@ int repr_native_call_handle(Compiler *c, int v) {
   }
   /* the call emitted as the builtin default arm of its own dispatch answers the builtin's face (its row's, above), not the dispatch's */
   int builtin_arm = k == NK_CallNode && view_builtin_arm_call(v);
-  if (builtin_arm && reopen_arm_returns_handle(c, v)) return 1;
+  if (builtin_arm) {
+    CplanReopenArm arm = cplan_reopen_arm(c, v);
+    if (arm.mi >= 0) return repr_target_answers_handle(c, arm.mi, t);
+  }
   const CallPlan plan = cplan_user(c, v);
   /* a boxed receiver's call that codegen takes as the builtin, where only a
      class method has the name (`K.pack` beside `@a.pack("n*")`): the
@@ -1082,9 +1143,32 @@ int repr_native_call_handle(Compiler *c, int v) {
      CPT_MAX. This says nothing about what an unknown arm does with arguments. */
   return t == TY_STRING && !builtin_arm;
 }
+/* A direct call or a builtin row can supply the native input for
+   boxing. A polymorphic join chooses its own result representation. */
+int repr_direct_box_handle(Compiler *c, int v) {
+  return repr_native_call_handle(c, v) &&
+         (cplan_user(c, v).dispatch <= CP_DIRECT || cplan_builtin_handle_row(c, v));
+}
 int repr_call_returns_handle(Compiler *c, int v) {
   return repr_native_call_handle(c, nt_paren_single(c->nt, v));
 }
+/* A native result proven non-nil can be used directly, including
+   super. Otherwise only String expressions with a handle-producing
+   value path can supply a computed receiver. Slot reads and previously
+   evaluated operands are handled separately by the emitter. */
+int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, int *nonnil) {
+  Repr r = repr_of(c, recv);
+  *nonnil = (!r.may_nil || nil_tested) && repr_native_call_handle(c, inner);
+  if (*nonnil) return 1;
+  if (!ty_is_string(r.as_ty) || inner < 0) return 0;
+  NodeKind k = nt_kind(c->nt, inner);
+  return nt_is_cond_kind(k) || k == NK_CaseNode || k == NK_CaseMatchNode ||
+         k == NK_OrNode || k == NK_AndNode || k == NK_ParenthesesNode ||
+         k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_YieldNode ||
+         k == NK_CallNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+         nt_is_write_kind(k);
+}
+
 /* A boxed receiver's reader arms already box their shared fields as
    handles. A String demand can take that boxed result without a copy.
    Names with a builtin face keep their own route. */
@@ -1211,30 +1295,42 @@ TyKind comp_recv_type(Compiler *c, int recv) {
   return t;
 }
 
-int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+static StrhOp string_element_op(Compiler *c, int v, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (v < 0) return 0;
+  if (v < 0) return STRH_NONE;
   /* (a parenthesized sequence is its last statement) */
   while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
     int body = nt_ref(nt, v, "body"), n = 0;
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     v = n >= 1 ? st[n - 1] : -1;
   }
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return STRH_NONE;
   /* (a read whose emitter answers a box, a fetch with a default or a poly
      index's, is no handle source) */
-  { TyKind vt0 = comp_ntype(c, v); if (!ty_is_string(vt0)) return 0; }
-  int recv0 = nt_ref(nt, v, "receiver");
-  if (rt == TY_UNKNOWN && recv0 >= 0) rt = comp_ntype(c, recv0);
-  /* (an Array's reads and removals of one element, which the runtime
-     answers as the element, are the builtin's unless the program gives
-     Array a method of the name: strh_call_op) */
-  if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
-  if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int argc; const int *av = nt_call_args(nt, v, &argc);
-  if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
-  return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
+  if (!ty_is_string(comp_ntype(c, v))) return STRH_NONE;
+  int recv = nt_ref(nt, v, "receiver");
+  if (rt == TY_UNKNOWN && recv >= 0) rt = comp_ntype(c, recv);
+  return strh_call_op(c, v, rt);
+}
+
+int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+  return string_element_op(c, v, rt) != STRH_NONE;
+}
+
+/* Returning the stored String does not make the expression a slot.
+   Removals, sampling, computed receivers and indices must run once.
+   Keep the whole expression for sequences, even when their tail is a
+   simple element read. */
+int repr_string_element_slot(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, v, "receiver");
+  if (!strh_var_read(nt, recv) || string_element_op(c, v, TY_UNKNOWN) != STRH_ELEM) return 0;
+  int argc;
+  const int *argv = nt_call_args(nt, v, &argc);
+  if (!argc) return is_endpoint_query(nt_str(nt, v, "name"));
+  NodeKind k = nt_kind(nt, argv[0]);
+  return k == NK_IntegerNode || k == NK_LocalVariableReadNode || k == NK_StringNode || k == NK_SymbolNode;
 }
 
 /* A builtin receiver conversion on a String keeps its handle, and so does
@@ -1249,53 +1345,24 @@ int repr_string_conversion_operand(Compiler *c, int v) {
          comp_recv_type(c, r) == TY_STRING &&
          (cplan_user(c, v).dispatch == CP_NONE || repr_user_answers_self(c, v)) ? r : -1;
 }
-/* A String-typed environment write hands back a String handle. */
-int repr_env_store_operand(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
-  const char *name = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver"), argc;
-  const int *argv = call_args(nt, v, &argc);
-  if (recv < 0 || !name || !is_store_alias(name) || argc != 2 ||
-      !env_value_recv(c, recv, comp_ntype(c, recv))) return -1;
-  TyKind ty = comp_ntype_settled(c, argv[1]);
-  return ty_is_string(ty) ? argv[1] : -1;
-}
-/* Where the boxed form of a shared-mutable String comes from, as emit_boxed
-   decides it for a node stored as (or holding) the handle. */
-static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
-  Compiler *mc = (Compiler *)c;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, node);
+/* A String read can come from an actual handle or from a boxed
+   local narrowed at this use. The node's type alone cannot tell which.
+   A sequence is handled by its value emitter, including any effects. */
+static ReprStrSrc repr_strbuf_src(const Compiler *c, int node, const Repr *r, const LocalVar *local) {
   if (repr_self_shared(c, node)) return RS_HANDLE;
-  /* an element a String Array of handles reads or removes is the handle
-     the Array keeps, as a String Range's endpoint is (#8328 step 5): the
-     call as written. A sequence in parentheses that ends in one is stored
-     as any String of either face is: an argument held ahead of its call
-     as its handle is bound as that handle, and a consumer of bytes without
-     a face of its own (eql?, casecmp?) reads the bound text as it is */
-  if ((ty_is_string(t)) && k == NK_CallNode && one_str_elem_call(mc, node, TY_UNKNOWN)) return RS_HANDLE;
-  if (t == TY_STRING) {
-    /* a global holding the handle: its read boxes it */
-    if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
-    /* An ivar promoted after the node types settled still reads as
-       String here. Its box carries the shared slot's handle too. */
-    if (k == NK_InstanceVariableReadNode) {
-      HolderRef h;
-      return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle ? RS_HANDLE : RS_NONE;
-    }
-    /* a write in value position whose slot holds the handle the rule
-       assigned: its value is that slot, as the slot's read is */
-    if (repr_write_share(c, node)) return RS_HANDLE;
-    /* a local promoted to the handle after the node types were final */
-    if (k != NK_LocalVariableReadNode) return RS_NONE;
-    const char *ln = nt_str(nt, node, "name");
-    Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv && lv->type == TY_POLY && comp_nilnarrow_of(c, node) == TY_STRING) return RS_SLOT_POLY;
-    return lv && repr_of_slot(c, lv).handle ? RS_HANDLE : RS_NONE;
+  if (r->as_ty != TY_STRING) return RS_NONE;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_LocalVariableReadNode) {
+    if (local && local->type == TY_POLY && r->narrowed == TY_STRING) return RS_SLOT_POLY;
+    return local && repr_of_slot(c, local).handle ? RS_HANDLE : RS_NONE;
   }
-  return RS_NONE;
+  if (k == NK_InstanceVariableReadNode) {
+    HolderRef h;
+    return holder_of_node(c, node, &h) && h.r.handle ? RS_HANDLE : RS_NONE;
+  }
+  if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
+  if (k == NK_CallNode && one_str_elem_call((Compiler *)c, node, TY_UNKNOWN)) return RS_HANDLE;
+  return repr_write_share(c, node) ? RS_HANDLE : RS_NONE;
 }
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
@@ -1380,20 +1447,20 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
     r.may_nil = 1;
   }
   r.opt_producer = (unsigned)opt_producer;
-  r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
+  LocalVar *local = NULL;
+  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
+    const char *ln = nt_str(c->nt, node, "name");
+    Scope *s = ln ? comp_scope_of((Compiler *)c, node) : NULL;
+    local = s ? scope_local(s, ln) : NULL;
+    if (local) repr_slot_storage(&r, local);
+  }
+  r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, &r, local);
   if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
      nil fact says may be nil too, whose layout has no nil to hold it in */
   if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
       repr_may_nil(kt, nil_fact_tracked(kt) && nil_fact_node(c, node)))
     r.may_nil = 1;
-  /* a local read says what its slot does about where the value lives */
-  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
-    const char *ln = nt_str(c->nt, node, "name");
-    Scope *s = ln ? comp_scope_of((Compiler *)c, node) : NULL;
-    LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv) repr_slot_storage(&r, lv);
-  }
   return r;
 }
 
@@ -1540,6 +1607,14 @@ int repr_frozen_literal_alone(Compiler *c, int n) {
   /* (a freeze of one is one when its receiver is) */
   return nt_kind(nt, n) != NK_CallNode || repr_frozen_literal_alone(c, nt_ref(nt, n, "receiver"));
 }
+/* A call such as freeze can return a frozen literal while still
+   requiring dispatch. Only the literal nodes themselves qualify here. */
+int repr_static_string_literal(Compiler *c, int n) {
+  n = nt_paren_single(c->nt, n);
+  NodeKind k = nt_kind(c->nt, n);
+  if (k == NK_SourceFileNode) return nt_int(c->nt, n, "fzl", 0) != 0;
+  return (k == NK_StringNode || k == NK_InterpolatedStringNode) && repr_frozen_literal(c, n);
+}
 /* See repr.h. Every box can, unless its form proves an immediate: an
    Integer, a Float (each with its nil or not), true, false, a Symbol, nil
    and a void value's nil; or a Class, boxed by its id or by its name
@@ -1607,7 +1682,8 @@ int repr_store_class(const Compiler *c, TyKind t) {
   }
   if (ty_is_object(t)) return comp_ty_value_obj(c, t) ? SC_STRUCT : SC_PTR;
   if (ty_is_struct_valued(t)) return SC_STRUCT;
-  return c_type_name(t) ? SC_PTR : SC_NONE;
+  const TyTraits *tr = ty_traits_of(t);
+  return ty_is_obj_array(t) || (tr && tr->ctype) ? SC_PTR : SC_NONE;
 }
 
 /* Does a value of kind `from`, written as it is, keep its value in a slot of
@@ -1631,8 +1707,9 @@ static int repr_store_nil_fits(Compiler *c, int node, TyKind slot, int how) {
           (how == CO_CONVERT && repr_store_class(c, slot) == SC_ARITH));
 }
 
-int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h) {
-  if (from == TY_STRING && to == TY_STRING) return !to_h || from_h;
+int repr_values_fit(Compiler *c, Repr source, Repr dest) {
+  TyKind from = source.as_ty, to = dest.as_ty;
+  if (from == TY_STRING && to == TY_STRING) return source.handle == dest.handle;
   if (from == to || ty_is_unknown_or_void(to) || from == TY_UNKNOWN) return 1;
   int fc = repr_store_class(c, from), tc = repr_store_class(c, to);
   if (from == TY_NIL) return 0;   /* see store_nil_fits */
@@ -1640,15 +1717,14 @@ int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h)
   if (fc == SC_ARITH && tc == SC_ARITH) return from != TY_FLOAT || to == TY_FLOAT;
   if (ty_is_object(from) && ty_is_object(to) && fc == SC_PTR && tc == SC_PTR)
     return is_descendant(c, ty_object_class(from), ty_object_class(to));
-  Buf fb, tb;
-  memset(&fb, 0, sizeof fb); memset(&tb, 0, sizeof tb);
-  emit_ctype_h(c, from, from_h, &fb); emit_ctype_h(c, to, to_h, &tb);
-  int same = fb.p && tb.p && sp_streq(fb.p, tb.p);
-  free(fb.p); free(tb.p);
-  return same;
+  /* The pointer Array ABI erases its element type. Object layouts
+     above have already been judged by their class relationship. */
+  if (ty_is_ptr_array(from) && ty_is_ptr_array(to)) return 1;
+  const TyTraits *src = ty_traits_of(from), *dst = ty_traits_of(to);
+  return src && dst && src->ctype && dst->ctype && sp_streq(src->ctype, dst->ctype);
 }
 int repr_store_fits(Compiler *c, TyKind from, TyKind to) {
-  return repr_store_fits_h(c, from, 0, to, 0);
+  return repr_values_fit(c, repr_rendered(c, from, 0), repr_rendered(c, to, 0));
 }
 
 /* Would emit_empty_literal_as build `v` at the slot's kind? An empty
@@ -1718,8 +1794,11 @@ static int repr_poly_rhs_ok(TyKind slot) {
          slot == TY_SYMBOL || slot == TY_STRING;
 }
 
-int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how) {
-  if (repr_store_fits_h(c, from, from_h, slot, slot_h) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
+int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how) {
+  TyKind from = source.as_ty, slot = dest.as_ty;
+  if (from == TY_STRING && slot == TY_STRING && source.handle != dest.handle)
+    return dest.handle ? CF_STRBUF_HANDLE : CF_STR_BYTES;
+  if (repr_values_fit(c, source, dest) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
     return CF_FIT;
   if (slot == TY_POLY) return CF_BOX;
   if (ty_is_nil_or_void(from)) return CF_NIL_SENT;
@@ -1736,18 +1815,19 @@ int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKi
   return CF_REFUSE;
 }
 int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int how) {
-  return repr_coerce_text_form_h(c, node, from, 0, slot, 0, how);
+  return repr_text_conversion(c, node, repr_rendered(c, from, 0), repr_rendered(c, slot, 0), how);
 }
 
-int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, TyKind *from_out, int *from_h_out) {
+int repr_plan_store(Compiler *c, int node, Repr dest, int how, TyKind *from_out) {
+  TyKind slot = dest.as_ty;
+  int slot_h = dest.handle;
   if (from_out) *from_out = TY_UNKNOWN;
-  if (from_h_out) *from_h_out = 0;
   if (how == CO_CONVERT && slot == TY_BOOL) return CF_CONVERT;
   TyKind from = store_value_kind(c, node);
   if (from_out) *from_out = from;
   int container = ty_is_array(slot) || ty_is_ptr_array(slot) || ty_is_hash(slot);
   if (from == TY_UNKNOWN && container && repr_empty_lit_as(c, node, slot)) return CF_EMPTY_LIT;
-  if (repr_store_fits_h(c, from, 0, slot, slot_h) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
+  if (repr_values_fit(c, repr_rendered(c, from, 0), dest) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
     return CF_FIT;
   if (slot == TY_POLY) return CF_BOX;
   if (container && repr_empty_lit_as(c, node, slot)) return CF_EMPTY_LIT;
@@ -1764,23 +1844,20 @@ int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, 
         slot == TY_CLASS || slot == TY_TIME || (ty_is_object(slot) && !repr_value_obj(c, slot)))
       return CF_CHECKED_UNBOX;
   }
-  return repr_coerce_text_form_h(c, node, from, 0, slot, slot_h, how);
+  return repr_text_conversion(c, node, repr_rendered(c, from, 0), dest, how);
 }
 int repr_coerce_plan(Compiler *c, int node, TyKind slot, int how, TyKind *from_out) {
-  return repr_coerce_plan_h(c, node, slot, 0, how, from_out, NULL);
+  return repr_plan_store(c, node, repr_rendered(c, slot, 0), how, from_out);
 }
 
-int repr_coerce_form_h(Compiler *c, int node, TyKind slot, int slot_h, int how) {
-  return repr_coerce_plan_h(c, node, slot, slot_h, how, NULL, NULL);
-}
 int repr_coerce_form(Compiler *c, int node, TyKind slot, int how) {
-  return repr_coerce_plan_h(c, node, slot, 0, how, NULL, NULL);
+  return repr_coerce_plan(c, node, slot, how, NULL);
 }
 
 const char *repr_coerce_form_name(int form) {
   static const char *const names[CF__COUNT] = {
     "FIT", "BOX", "EMPTY_LIT", "NIL_SENT", "INT2BIG", "EXC_UP", "POLY_RHS", "CHECKED_UNBOX", "STRBUF_HANDLE",
-    "HASH_WIDEN", "ARRAY_WIDEN", "CONVERT", "REFUSE",
+    "STR_BYTES", "HASH_WIDEN", "ARRAY_WIDEN", "CONVERT", "REFUSE",
   };
   return form >= 0 && form < CF__COUNT ? names[form] : "?";
 }
@@ -1970,11 +2047,8 @@ static int repr_may_hold_string(const Compiler *c, TyKind t) {
   }
 }
 
-/* Does local lv of scope s hold a String the rule shares (one whose type
-   can hold a String)? */
-int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv) {
-  if (!s || !lv) return 0;
-  return repr_may_hold_string(c, lv->type);
+int repr_local_may_hold_string(const Compiler *c, const LocalVar *lv) {
+  return lv && repr_may_hold_string(c, lv->type);
 }
 
 /* ---- --dump-repr (#7501) ----
@@ -2009,7 +2083,7 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   r.as_ty = r.ty;
   r.narrowed = TY_UNKNOWN;
   repr_layout(&r, r.ty);
-  r.handle = repr_ivar_is_handle(r.ty);   /* (after the layout: see repr_of_slot) */
+  r.handle = repr_storage_is_handle(r.ty);   /* (after the layout: see repr_of_slot) */
   r.kind = (unsigned char)repr_kind_of_type(c, r.ty);
   if (ivar_has_nilbit((Compiler *)c, cid, iv)) {
     r.kind = RK_OPT;
@@ -2053,16 +2127,15 @@ TyKind repr_poly_result_slot(TyKind result) {
   return result == TY_STRING ? TY_POLY : result;
 }
 
-Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
+Repr repr_result_slot(Compiler *c, int id, TyKind ret, int handle, const Scope *callee) {
   Repr r = {0};
   r.ty = ret;
-  /* A void switch still declares a dummy temp for its statement expression. */
-  r.as_ty = is_scalar_ret(ret) ? ret : TY_INT;
+  r.as_ty = ret;
   r.narrowed = TY_UNKNOWN;
   repr_layout(&r, r.as_ty);
   r.handle = ret == TY_STRING && handle;
   r.kind = (unsigned char)repr_kind_of_type(c, r.as_ty);
-  if (id >= 0 && oint_kind(ret) && repr_opt_producer(c, id)) {
+  if (oint_kind(ret) && ((callee && method_ret_is_oint(callee)) || (id >= 0 && repr_opt_producer(c, id)))) {
     r.kind = RK_OPT;
     r.opt_producer = 1;
     r.may_nil = 1;
@@ -2071,6 +2144,14 @@ Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
       repr_may_nil(ret, id < 0 || (nil_fact_tracked(ret) && nil_fact_node(c, id))))
     r.may_nil = 1;
   repr_set_class_facts(c, &r, r.as_ty);
+  return r;
+}
+
+Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
+  /* A void switch still declares a dummy temp for its statement expression. */
+  Repr r = is_scalar_ret(ret) ? repr_result_slot(c, id, ret, handle, NULL)
+                             : repr_result_slot(c, -1, TY_INT, 0, NULL);
+  r.ty = ret;
   return r;
 }
 
@@ -2214,19 +2295,6 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
   ls->v[ls->n++] = strdup(line);
 }
 
-static int repr_dump_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem) {
-  const ClassInfo *ci = &c->classes[cid];
-  int ec = cid, ek = iv;
-  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
-    int k = comp_ivar_index((ClassInfo *)&c->classes[p], ci->ivars[iv]);
-    if (k < 0) break;
-    ec = p; ek = k;
-  }
-  return repr_elem_nil(elem, c->classes[ec].ivar_nullable_int_elem[ek] & NIE_MARKED,
-                       iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
-                       ci->ivar_elem_may_nil[iv]);
-}
-
 static int repr_line_cmp(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -2267,7 +2335,7 @@ char *repr_dump(const Compiler *c) {
     for (int iv = 0; iv < c->classes[cid].nivars; iv++) {
       snprintf(where, sizeof where, "ivar %s %s", c->classes[cid].name, c->classes[cid].ivars[iv]);
       Repr r = repr_of_ivar(c, cid, iv);
-      repr_dump_line(c, &ls, where, r, repr_dump_ivar_elem_nil(c, cid, iv, r.elem), 0);
+      repr_dump_line(c, &ls, where, r, repr_ivar_elem_nil(c, cid, iv, r.elem, NIE_MARKED), 0);
     }
   for (int cid = 0; cid < c->nclasses; cid++)
     for (int cv = 0; cv < c->classes[cid].ncvars; cv++) {

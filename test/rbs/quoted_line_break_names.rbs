@@ -1,0 +1,8 @@
+# A quoted method name with a line break (a define_method's) cannot be one
+# field of a seed record, so it seeds nothing: `x\nclass` would start a
+# record of its own. `kept` confirms emission resumes after it.
+class LineBreakNames
+  def `x
+class`: () -> Integer
+  def kept: (Integer) -> Integer
+end

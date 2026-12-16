@@ -1,12 +1,19 @@
 # The cases of test/cli.rb. Each one runs in test/cli.
 
 require "rbconfig"
+require "fileutils"
 require "tmpdir"
 
 # the version of irb in IRB_LIBS, and the directories of the CRuby that
 # runs the cases: its prefix and the gems of the user
 IRB_VERSION = File.read(File.expand_path("../../IRB_LIBS", __dir__))[/^irb (\S+)/, 1]
 CRUBY_DIRS = [RbConfig::CONFIG["prefix"], Gem.user_dir].freeze
+
+# the caches of the ffi_source cases: one of the user, and one that others
+# can write, which Fluxpinel refuses
+FFI_SOURCE_CACHE = Dir.mktmpdir("fx-ffi-source")
+FFI_SOURCE_OPEN_CACHE = Dir.mktmpdir("fx-ffi-source-open").tap { |d| File.chmod(0o777, d) }
+at_exit { [FFI_SOURCE_CACHE, FFI_SOURCE_OPEN_CACHE].each { |d| FileUtils.rm_rf(d) } }
 
 DESCRIPTION = /\Afluxpinel \d+ \(spinel \h+, ruby \d+\.\d+\.\d+\) \[[^\]]+\]\n/
 
@@ -127,6 +134,17 @@ CLI_CASES = [
   # none of them. A feature ruby does not know gets its two warnings.
   { args: ["--disable-gems", "-e", "p defined?(Gem); p require('rubygems'); p defined?(Gem), require('rubygems')"] },
   { args: ["--disable=gems,did_you_mean", "-e", "p defined?(Gem), defined?(RbConfig)"] },
+  # a gem of RubyGems: the directories of GEM_HOME and GEM_PATH (gems has
+  # no gemspec, so ruby does not find the gem there). The newer version
+  # answers, the gem that it requires is found the same way, and the lib
+  # directories join $LOAD_PATH.
+  { args: ["-e", "p require('tablegem'), Tablegem.report, $LOAD_PATH.last(2).map { |d| d.split('/').last(2).first }"],
+    env: { "GEM_HOME" => "gems", "GEM_PATH" => nil },
+    out: /\Atrue\n\["1\.10\.0", "dep"\]\n\["tablegem-1\.10\.0", "tablegem-dep-0\.3\.1"\]\n\z/ },
+  { args: ["-e", "require 'tablegem/version'; p Tablegem::VERSION"],
+    env: { "GEM_HOME" => nil, "GEM_PATH" => "/nope:gems" }, out: /\A"1\.10\.0"\n\z/ },
+  { args: ["--disable=gems", "-e", "require 'tablegem'"], env: { "GEM_HOME" => "gems", "GEM_PATH" => nil },
+    out: /\A\z/, status: 1, stderr: /cannot load such file -- tablegem \(LoadError\)/ },
   { args: ["--disable", "all", "-e", "p defined?(Gem)"] },
   { args: ["--enable=gems", "--disable=yjit,zjit,error_highlight,syntax_suggest,rubyopt", "-e", "p defined?(Gem)"] },
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },
@@ -183,4 +201,15 @@ CLI_CASES = [
   # irb: the same as --irb
   { as: "irb", args: ["-f", "--nocolorize", "--noprompt"], stdin: "1 + 1\n[$0, ARGV]\n",
     env: { "HOME" => Dir.tmpdir }, out: /^2\n.*^\["irb", \[\]\]\n/m },
+  # ffi_source (test/m3/ffi_source.rb has the calls): a fragment that does
+  # not compile names the log of the compiler, and a cache directory that
+  # others can write is refused
+  { args: ["-e", "module M; ffi_source 'int m_f(void) { return nope; }'; ffi_func :m_f, [], :int; end\n" \
+                 "begin; M.m_f; rescue NotImplementedError => e; puts e.message; end"],
+    env: { "FLUXPINEL_CACHE" => FFI_SOURCE_CACHE },
+    out: %r{\AFFI function m_f not found \(an ffi_source did not compile: #{Regexp.escape(FFI_SOURCE_CACHE)}/\h{16}\.log\)\n\z} },
+  { args: ["-e", "module M; ffi_source 'int m_g(void) { return 1; }'; ffi_func :m_g, [], :int; end\n" \
+                 "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
+    env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
+    out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
 ].freeze

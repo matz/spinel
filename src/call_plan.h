@@ -1176,6 +1176,9 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
 int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml);
+/* Callable copy hook, including the proc form when the hook can yield.
+   Pass NULL for a path that calls initialize_copy directly. */
+int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls);
 /* The version entry of name at ar arguments on class ci (the chain's, of no
    face), for a hook the runtime runs at any time (sp_gen_obj_hash,
    sp_gen_obj_eql, sp_obj_cmp_dispatch, sp_obj_eq_dispatch,

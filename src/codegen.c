@@ -21565,17 +21565,11 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
    (emit_init_copy_rest_args); one more required parameter is not run. */
 static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   if (!c->classes[k].instantiated) return -1;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = cplan_hook_target(c, -1, k, clone ? "initialize_clone" : "initialize_dup", &ml);
-  if (mi < 0) {
-    ml = (MethodLookup){ .def_class = -1 };
-    mi = cplan_hook_target(c, -1, k, "initialize_copy", &ml);
-  }
+  int mi = cplan_copy_hook_fn(c, -1, k, clone ? "initialize_clone" : "initialize_dup", defcls);
   if (mi < 0) return -1;
-  *defcls = ml.def_class;
   Scope *m = &c->scopes[mi];
   LocalVar *p = m->nparams >= 1 && m->rest_idx != 0 ? scope_local(m, m->pnames[0]) : NULL;
-  if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || !m->reachable || m->yields ||
+  if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || (!m->reachable && !m->is_proc_form) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
   for (int i = 1; i < m->nparams; i++)
     if (i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;

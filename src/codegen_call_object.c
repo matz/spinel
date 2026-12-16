@@ -157,14 +157,13 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
                                  "hand it one argument: CRuby raises ArgumentError)");
       return 0;
     }
-    const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-    int sv_arm_depth = g_arm_depth;
-    g_arm_self = copyself; g_arm_scope = m; g_arm_depth = g_expr_depth;
+    /* dup and clone pass no block to the hook, even inside another default. */
+    ArmDflt saved = arm_dflt_proc_enter(copyself, m, "((sp_Proc *)NULL)");
     Buf pre = {0}, val = {0};
     CgPre sv_pre = cg_pre_enter(&pre, 0);
     emit_arg_or_default(c, m, k, -1, &val);
     cg_pre_leave(sv_pre);
-    g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+    arm_dflt_leave(saved);
     buf_puts(b, fz_rt ? "({ " : ", ({ ");
     if (p0 && m->pnames[0]) {
       const char *ln = rename_local(m->pnames[0]);
@@ -1651,14 +1650,12 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* the class's initialize_copy hook, as for any program object; its
          super into Array is a replace, which the copy has already done */
       int defcls = -1;
-      MethodLookup icm;
-      int ic = cplan_hook_target(c, id, cid, "initialize_copy", &icm);
-      if (ic >= 0) defcls = icm.def_class;
+      int ic = cplan_copy_hook_fn(c, id, cid, NULL, &defcls);
       /* the original handed as the parameter's class, or boxed -- as its
          Array or Hash, its class read back off its scan -- to a parameter
          the program also hands other values; the parameters after it take
          their defaults (emit_init_copy_rest_args) */
-      LocalVar *icp = ic >= 0 && c->scopes[ic].nparams >= 1 && !c->scopes[ic].yields
+      LocalVar *icp = ic >= 0 && c->scopes[ic].nparams >= 1
         ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
       TyKind ictp = icp ? icp->type : TY_UNKNOWN;
       if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
@@ -1733,13 +1730,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         ClassInfo *dci = &c->classes[cid];
         const char *cn = dci->c_name;
         int defcls = -1;
-        MethodLookup icm;
-        /* dup calls initialize_dup and clone initialize_clone, whose Object
-           form calls initialize_copy: the program's own of the copy's name
-           first (desugar_copy_hook_supers), then its initialize_copy */
-        int ic = cplan_hook_target(c, id, dup_cls, fdm == FDM_DUP ? "initialize_dup" : "initialize_clone", &icm);
-        if (ic < 0) ic = cplan_hook_target(c, id, dup_cls, "initialize_copy", &icm);
-        if (ic >= 0) defcls = icm.def_class;
+        const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+        int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
         LocalVar *icp = (ic >= 0 && c->scopes[ic].nparams >= 1)
           ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
         TyKind ictp = icp ? icp->type : TY_UNKNOWN;
@@ -1780,7 +1772,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            a subclass are dup'd, so accept ty_is_object, casting the original to
            the param's class. TY_POLY -> box it. */
         if (ic >= 0 && (ty_is_object(ictp) || ictp == TY_POLY)) {
-          const char *nb = c->scopes[ic].blk_param && c->scopes[ic].blk_param[0] && !c->scopes[ic].yields ? ", NULL" : "";
+          const char *nb = c->scopes[ic].blk_param && c->scopes[ic].blk_param[0] ? ", NULL" : "";
           buf_puts(b, mc_method(c, &c->scopes[ic])); buf_puts(b, "(");
           if (defcls != cid) buf_printf(b, "(sp_%s *)", c->classes[defcls].c_name);
           char copyself[64];

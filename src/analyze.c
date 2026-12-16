@@ -47182,7 +47182,10 @@ static void an_phase_class_structure(Compiler *c) {
          down the recursion, is plain C recursion (#5377). Its block_given?
          then asks whether that parameter is NULL. */
       Scope *bgs = comp_scope_of(c, id);
+      /* (not a call a method of the program's class answers, `define_method(:block_given?) { }`:
+         that method runs, and the block is not asked) */
       if (self_or_none && nm && sp_streq(nm, "block_given?") &&
+          !(bgs && bgs->class_id >= 0 && call_target(c, id, bgs->class_id, nm, 0, NULL) >= 0) &&
           !blk_param_escapes(c, bgs) &&
           !(bgs && bgs->blk_param && bgs->blk_param[0] && !scope_has_yield_node(c, bgs) &&
             scope_calls_itself(c, (int)(bgs - c->scopes)))) bgs->yields = 1;
@@ -50153,7 +50156,9 @@ static int an_lower_yielders(Compiler *c) {
      use names it (`lv_blk` undeclared). It takes the same lowering. */
   for (int id = an_calls_named_first(c, "block_given?"); id >= 0; id = an_calls_named_next(id)) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
-    if (si < 1 || si >= ns || cand[si] || !c->scopes[si].blk_param_value_use) continue;
+    /* (and a method that creates a proc that `return`s, which the splice has no frame for: ret_proc below) */
+    if (si < 1 || si >= ns || cand[si] ||
+        !(c->scopes[si].blk_param_value_use || scope_creates_returning_proc(c, si))) continue;
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *cn = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");

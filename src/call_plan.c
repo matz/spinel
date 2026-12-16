@@ -28838,7 +28838,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         int v = apr.vis;
         if (v == SP_VIS_PUBLIC) resolved = yes = 1;
         else if (foldable) { resolved = 1; yes = include_all; }
-        if (resolved && yes && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
+        if (resolved && yes && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
         break;
       }
     }
@@ -29007,7 +29007,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       if (rt_probe_answer(c, id, &yes)) {
         if (yes && recv >= 0 && rt_probe_unfounded(c, id, rt, qm)) yes = 0;
         if (yes && rt == TY_CLASS && recv >= 0) return rto;
-        if (recv >= 0 && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
+        if (recv >= 0 && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
         resolved = 1;
       }
     }

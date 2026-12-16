@@ -2601,6 +2601,17 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	grep -qE '^static [^(]*sp_PtrArray \* sp_build\(' "$$tmp/ftra.c" && grep -qE '^static [^(]*sp_float sp_total\(sp_PtrArray \*' "$$tmp/ftra.c" || { echo "infer-test: FAIL (float_table_row_alias_opassign: row = t[i] beside an op-assign through each's row grouped the table with its rows and boxed both)"; ok=0; }; \
 	$(SPINEL) test/int_table_row_alias_opassign.rb -c --no-line-map -o "$$tmp/itra.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_row_alias_opassign: -c)"; ok=0; }; \
 	grep -qE '^static [^(]*sp_int sp_widths\(sp_PtrArray \*' "$$tmp/itra.c" || { echo "infer-test: FAIL (int_table_row_alias_opassign: a top-level table read as the general Array decided the table's site kind and boxed it with its rows)"; ok=0; }; \
+	$(SPINEL) --dump-repr test/infer/symbol_may_nil.rb > "$$tmp/smn.repr" 2>/dev/null || { echo "infer-test: FAIL (symbol_may_nil: --dump-repr)"; ok=0; }; \
+	grep -Fqx 'ivar SymBox @s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'ivar SymBox @t: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil x: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls y: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls z: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil s: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil x: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil y: scalar ty=symbol' "$$tmp/smn.repr" || { echo "infer-test: FAIL (symbol_may_nil: Repr.may_nil missed nilable Symbol or over-marked definite Symbol)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 

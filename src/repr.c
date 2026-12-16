@@ -1402,8 +1402,8 @@ int repr_box_nullable_arg(Compiler *c, int v) {
 }
 
 
-/* Can a value held as t be nil? A user object and a builtin pointer the
-   analysis follows (nil_fact_tracked: a String, an Array, a Hash, an IO)
+/* Can a value held as t be nil? A user object, Symbol, or builtin pointer the
+   analysis follows (nil_fact_tracked: a Symbol, a String, an Array, a Hash, an IO)
    answer by their nil fact, `fact` (analyze_nil.c, #7444). Any other kind
    whose NULL is its nil (a Bignum, a String buffer, a Proc, a Method, a
    MatchData, ...) has no fact, so it can hold one. */
@@ -1458,9 +1458,9 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   }
   r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, &r, local);
   if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
-  /* a pointer that can be nil (repr_may_nil); a by-value user object the
-     nil fact says may be nil too, whose layout has no nil to hold it in */
-  if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
+  /* a pointer or Symbol that can be nil (repr_may_nil); a by-value user object
+     the nil fact says may be nil too, whose layout has no nil to hold it in */
+  if ((r.kind == RK_PTR || r.kind == RK_VOBJ || kt == TY_SYMBOL) &&
       repr_may_nil(kt, nil_fact_tracked(kt) && nil_fact_node(c, node)))
     r.may_nil = 1;
   return r;
@@ -2142,7 +2142,7 @@ Repr repr_result_slot(Compiler *c, int id, TyKind ret, int handle, const Scope *
     r.opt_producer = 1;
     r.may_nil = 1;
   }
-  if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
+  if ((r.kind == RK_PTR || r.kind == RK_VOBJ || ret == TY_SYMBOL) &&
       repr_may_nil(ret, id < 0 || (nil_fact_tracked(ret) && nil_fact_node(c, id))))
     r.may_nil = 1;
   repr_set_class_facts(c, &r, r.as_ty);

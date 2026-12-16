@@ -5099,6 +5099,7 @@ BopNilKind bop_nil_kind(TyKind rt, const char *name,
                         int argc, int has_block, BopArgKind arg_of, const void *ud) {
   if (!name) return BOPN_UNKNOWN;
   if (rt != BOP_KERNEL && (is_self_copy(name) || is_tap_name(name))) return BOPN_RECV;
+  if (rt == TY_SYMBOL && (sp_streq(name, "to_sym") || sp_streq(name, "intern"))) return BOPN_RECV;
   if (rt == BOP_KERNEL)
     return sp_streq(name, "gets") ? BOPN_MAY_NIL : BOPN_UNKNOWN;
   if (rt == TY_POLY) {

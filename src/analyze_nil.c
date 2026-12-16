@@ -1,7 +1,7 @@
 /* analyze_nil.c -- whether an object-typed value may be nil (#7444).
 
    The fact covers an object and a builtin held as a pointer that is NULL
-   for nil (a String, an Array, a Hash, an IO: nil_fact_tracked). One fact,
+   for nil (a Symbol, a String, an Array, a Hash, an IO: nil_fact_tracked). One fact,
    decided once by the analysis: for every node, and for every
    slot a value is read back from (a local, a parameter, a block parameter,
    a global, a constant, an ivar, a method's value), whether the value may
@@ -607,7 +607,8 @@ static int nf_derefs(Compiler *c, int n, const char *nm, int depth) {
     int r = nt_ref(nt, n, "receiver");
     const char *cn = nt_str(nt, n, "name");
     if (r >= 0 && cn && !nt_safe_nav(nt, n) && nf_is_read_of(nt, r, nm) &&
-        nt_kind(nt, nt_paren_single(nt, r)) == NK_LocalVariableReadNode && !is_nil_method(cn) &&
+        nt_kind(nt, nt_paren_single(nt, r)) == NK_LocalVariableReadNode &&
+        comp_ntype(c, r) != TY_SYMBOL && !is_nil_method(cn) &&
         !nf_nil_user_method(c, n, cn)) return 1;
     if (r >= 0 && nf_derefs(c, r, nm, depth + 1)) return 1;
     int a = nt_ref(nt, n, "arguments"), an = 0;
@@ -2396,7 +2397,7 @@ void an_nil_facts(Compiler *c) {
 }
 
 int nil_fact_tracked(TyKind t) {
-  return ty_is_object(t) || t == TY_STRING || ty_is_array(t) || ty_is_obj_array(t) ||
+  return ty_is_object(t) || t == TY_STRING || t == TY_SYMBOL || ty_is_array(t) || ty_is_obj_array(t) ||
          ty_is_hash(t) || t == TY_IO || t == TY_METHOD;
 }
 

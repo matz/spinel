@@ -23665,7 +23665,10 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        it runs nothing here, and bound again it was copied into a second
        rooted slot; nor does one that ran first beside the code the
        String group binds (string_group_at): it is its temp */
-    if (head_held || (sro && arg_ran_first(operand[i], 0))) continue;
+    /* (...and one held boxed ahead of the call, a String slot that may be
+       nil read for the dispatch of NilClass's method: it is its box, no
+       String handle to hold again) */
+    if (head_held || ((sro || ot == TY_POLY) && arg_ran_first(operand[i], 0))) continue;
     NodeKind k = nt_kind(nt, operand[i]);
     const OpSlot *os = ord_exact ? op_slot_of(c, id, operand[i]) : NULL;
     int raw_state_read = (k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||

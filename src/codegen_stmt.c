@@ -496,6 +496,17 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
     return;
   }
+  /* a Regexp, Rational or Complex where the program reopens its inspect
+     (Object's method under the class's guard): printed boxed, which runs it
+     through the display hook, rooted for the call */
+  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX) &&
+      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : "Complex", 1)) {
+    int tb = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
+    return;
+  }
   /* a Hash where the program reopens Hash#inspect: printed boxed, which runs that method
      (sp_hash_user_inspect), rooted for the call */
   if (ty_is_hash(t) && cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) {

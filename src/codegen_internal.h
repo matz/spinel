@@ -2044,6 +2044,7 @@ static inline int cg_is_captured(const char *nm) {
 }
 int builtin_display_any(Compiler *c);
 int builtin_display_has_to_s(Compiler *c, const char *cls);
+int builtin_display_has(Compiler *c, const char *cls, int inspect);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);

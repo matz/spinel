@@ -29525,7 +29525,9 @@ static void emit_builtin_cls_reopen_display(Compiler *c, const char *nm, Buf *b)
    of theirs runs (sp_builtin_display), with the test that a boxed value is
    one and the self it passes. Array's and Hash's #inspect and String's are
    the hooks of their own. */
-static const struct { const char *cls; const char *test; const char *self; int to_s_only; } builtin_display_rows[] = {
+/* (guarded: the reopening is Object's method under a guard of the class,
+   desugar_builtin_reopen_methods, which takes the value boxed) */
+static const struct { const char *cls; const char *test; const char *self; int to_s_only; int guarded; } builtin_display_rows[] = {
   { "Integer", "v.tag == SP_TAG_INT", "v.v.i", 0 },
   { "Float", "v.tag == SP_TAG_FLT", "v.v.f", 0 },
   { "Symbol", "v.tag == SP_TAG_SYM", "(sp_int)v.v.i", 0 },
@@ -29537,11 +29539,24 @@ static const struct { const char *cls; const char *test; const char *self; int t
   { "MatchData", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA", "(sp_MatchData *)v.v.p", 0 },
   { "Array", "v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) ", "v", 1 },
   { "Hash", "v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) ", "v", 1 },
-  { NULL, NULL, NULL, 0 },
+  { "Regexp", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX", "v", 0, 1 },
+  { "Rational", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)", "v", 0, 1 },
+  { "Complex", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX", "v", 0, 1 },
+  { NULL, NULL, NULL, 0, 0 },
 };
 static int builtin_display_mi(Compiler *c, int row, int inspect) {
   if (inspect && builtin_display_rows[row].to_s_only) return -1;
   const char *cls = builtin_display_rows[row].cls, *nm = inspect ? "inspect" : "to_s";
+  if (builtin_display_rows[row].guarded) {
+    /* Object's method, where its guard admits the class */
+    int oc = comp_builtin_class_named(c, "Object");
+    if (oc < 0 || !root_guard_marked(c, nm) || !root_guard_admits(c, oc, nm, cls)) return -1;
+    mtab_enter(c);
+    int mi = call_target(c, -1, oc, nm, CT_METHODS | CT_SHARED, NULL);
+    mtab_leave(c);
+    if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields) return -1;
+    return mi;
+  }
   int k = comp_builtin_class_named(c, cls);
   if (k < 0 || !class_is_builtin_reopen(c, k) || !cplan_builtin_overridden(c, cls, nm)) return -1;
   mtab_enter(c);
@@ -29555,8 +29570,12 @@ static int builtin_display_mi(Compiler *c, int row, int inspect) {
 /* Does the boxed display hook convert a value of builtin class cls by the
    program's own to_s (a row of builtin_display_rows the program reopens)? */
 int builtin_display_has_to_s(Compiler *c, const char *cls) {
+  return builtin_display_has(c, cls, 0);
+}
+/* ...or by its own inspect, with inspect set */
+int builtin_display_has(Compiler *c, const char *cls, int inspect) {
   for (int r = 0; cls && builtin_display_rows[r].cls; r++)
-    if (sp_streq(builtin_display_rows[r].cls, cls)) return builtin_display_mi(c, r, 0) >= 0;
+    if (sp_streq(builtin_display_rows[r].cls, cls)) return builtin_display_mi(c, r, inspect) >= 0;
   return 0;
 }
 int builtin_display_any(Compiler *c) {

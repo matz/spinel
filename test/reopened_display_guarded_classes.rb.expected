@@ -1,0 +1,17 @@
+QI
+RI
+(1+1i)
+[QI, RI, (1+1i)]
+QS
+(?-mix:b)
+1+1i
+QS,(?-mix:b),1+1i
+QS (?-mix:b) 1+1i
+QI
+RI
+[QI, RI]
+true
+1+2i
+(?-mix:q)
+"1+2i"
+"QS"

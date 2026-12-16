@@ -874,6 +874,35 @@ static int cr_live_runtime_built(Compiler *c, int k) {
   const char *rn = class_ruby_name(c, k);
   return is_builtin_exception_name(rn ? rn : c->classes[k].name);
 }
+/* The one statement of def scope s's body, or -1 */
+static int cr_hook_only_stmt(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, c->scopes[s].def_node, "body"), n = 0;
+  if (body < 0) return -1;
+  if (nt_kind(nt, body) != NK_StatementsNode) return body;
+  const int *st = nt_arr(nt, body, "body", &n);
+  return n == 1 ? st[0] : -1;
+}
+/* Does hook s do nothing a class could be reached through: a body that only
+   raises (a stub), or, for const_missing, one that hands its name to
+   const_get (Delegator's `::Object.const_get(n)`), which reaches what a
+   constant read of that name names already (by its last segment)? */
+static int cr_hook_inert(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int st = cr_hook_only_stmt(c, s);
+  if (st < 0 || nt_kind(nt, st) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (nm && sp_streq(nm, "raise") && nt_ref(nt, st, "receiver") < 0) return 1;
+  if (!nm || !sp_streq(nm, "const_get") || !sp_streq(c->scopes[s].name, "const_missing")) return 0;
+  int argc = 0;
+  const int *av = nt_call_args(nt, st, &argc);
+  int pn = nt_ref(nt, c->scopes[s].def_node, "parameters"), nr = 0;
+  const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &nr) : NULL;
+  if (argc != 1 || nr != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) return 0;
+  const char *a = nt_str(nt, av[0], "name"), *p = nt_str(nt, reqs[0], "name");
+  return a && p && sp_streq(a, p);
+}
+
 static int cr_live_gated(Compiler *c, int k) {
   const ClassInfo *ci = &c->classes[k];
   return k != c->toplevel_class && class_def_opens_frame(c->nt, ci->def_node) &&
@@ -1678,11 +1707,24 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   int all = 0;
   /* a C extension makes classes by name (rb_path2class, rb_const_get) */
   if (c->n_cext_extensions) all = 1;
+  /* A hook is handed classes the program does not name there: a module's
+     self.included / extended / prepended each class that mixes the module in
+     (opened below, as a class whose body hands self out is), a const_missing
+     what a constant read names. One that only raises, or a const_missing that
+     hands its name to const_get, reaches nothing (cr_hook_inert); any other --
+     an instance method of a module extended elsewhere (Concern#included), a
+     const_missing that computes -- opens every class, as before. */
+  int *hook_mods = NULL, nhook = 0;
   for (int s = 0; s < c->nscopes && !all; s++) {
-    const char *nm = c->scopes[s].name;
-    if (!nm || c->scopes[s].def_node < 0 || nt_int(c->nt, c->scopes[s].def_node, "node_bi", 0)) continue;
-    if (sp_streq(nm, "included") || sp_streq(nm, "extended") || sp_streq(nm, "prepended") ||
-        sp_streq(nm, "const_missing")) all = 1;
+    const Scope *sc = &c->scopes[s];
+    const char *nm = sc->name;
+    if (!nm || sc->def_node < 0 || nt_int(c->nt, sc->def_node, "node_bi", 0)) continue;
+    int mixin = sp_streq(nm, "included") || sp_streq(nm, "extended") || sp_streq(nm, "prepended");
+    if (!mixin && !sp_streq(nm, "const_missing")) continue;
+    if (cr_hook_inert(c, s)) continue;
+    if (!mixin || !sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses) { all = 1; break; }
+    hook_mods = sp_xrealloc(hook_mods, sizeof(int) * (size_t)(nhook + 1));
+    hook_mods[nhook++] = sc->class_id;
   }
   for (int k = 0; k < c->nclasses; k++) {
     /* an ungated class reaches each method by name, as before */
@@ -1699,7 +1741,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     }
     lv->seg_next[k] = lv->seg_first[i]; lv->seg_first[i] = k;
   }
-  if (all) { lv->all = 1; return; }
+  if (all) { free(hook_mods); lv->all = 1; return; }
   /* an inherited hook is handed each subclass as it is defined, a body that
      hands self out does so as the program loads, and an --ext-entry is
      called from C */
@@ -1721,6 +1763,19 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     if (i < 0 || !cr_live_body_escapes(c, class_def_body(c->nt, id))) continue;
     for (int k = lv->seg_first[i]; k >= 0; k = lv->seg_next[k]) { lv->held_c[k] = lv->held_i[k] = lv->held_v[k] = 0; lv->pend_c[k] = -2; }
   }
+  /* (the classes a hook's module is mixed into: included, prepended, or extended by; and the
+     module itself, whose singleton holds what the hook's base.class_eval defines) */
+  for (int h = 0; h < nhook; h++) {
+    int m = hook_mods[h];
+    if (lv->pend_c[m] != -2) { lv->held_c[m] = lv->held_i[m] = lv->held_v[m] = 0; lv->pend_c[m] = -2; }
+    for (int k = 0; k < c->nclasses; k++) {
+      if (lv->pend_c[k] == -2) continue;
+      int hit = k != m && comp_mixes_in(c, k, m, 1);
+      for (int e = 0; !hit && e < c->classes[k].nextended_mods; e++) hit = comp_mixes_in(c, c->classes[k].extended_mods[e], m, 1);
+      if (hit) { lv->held_c[k] = lv->held_i[k] = lv->held_v[k] = 0; lv->pend_c[k] = -2; }
+    }
+  }
+  free(hook_mods);
   /* a class open from the start opens its ancestors */
   for (int k = 0; k < c->nclasses; k++) {
     if (lv->pend_c[k] != -2) continue;

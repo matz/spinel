@@ -11611,8 +11611,10 @@ static int lr_hist_unsure_version(const LrHist *h) {
 static int lr_singleton_mixed(const LoadRecord *r);
 static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name);
 /* Is the late bit asked of history h of x's name, one of nh histories
-   that hold a version (lr_late_make)? */
-static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
+   that hold a version (lr_late_make)? *maker: asked of a Method's maker alone (an instance side's name a maker
+   captures, whose capture then takes the entry, which raises NameError where no version is live: a capture of
+   the history's version made after them keeps the table's, whose owner and super_method it reports) */
+static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
   int str_reader = !cside && h->a >= 0 && h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name);
@@ -11628,17 +11630,21 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   int beside = !extent && nh > 1 && !cside && !str_reader && lr_late_defs_beside_open(c, x, h);
   /* (on the instance side, a presence reader of the name, a respond_to?, defined? or method_defined? the plan's
      presence answers (cplan_presence), reads the cells as the call does: only the readers that answer from the table
-     (refl_fixed) or make a Method keep it off) */
+     (refl_fixed) keep it off, and a Method's maker leaves it to the makers, *maker) */
   /* (a class side's: a reader that reports the class side, not a method_defined? of the instance side's) */
   int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name)
-                         : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name);
+                         : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name);
   /* (none on a reopened builtin's class side whose own singleton method answers the name ahead of the def,
      lr_builtin_singleton_ends: a reader finds the name there before the def as after it, so its answer and the
      calls' agree whichever method the calls run, and a call before the def takes the builtin's) */
   int held_builtin = cside && lr_builtin_singleton_ends(c, h->a, 1, x->name);
   if (!extent && !beside && !held_builtin &&
-      ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside) ||
-       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)))) return 0;
+      ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
+    return 0;
+  *maker = !extent && !beside && !cside && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
+  /* (an accessor's, whose Method reports the accessor the record finds at the bind, ct_accessor_met, and a module's,
+     whose copies' entry no capture states the NameError of: kept off) */
+  if (*maker && (fv->kind == LR_READER || fv->kind == LR_WRITER || h->a < 0 || comp_class_is_module(c, &c->classes[h->a]))) return 0;
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
   if (str_reader || beside || lr_body_word_of(h)) return 1;
@@ -11787,6 +11793,7 @@ static int lr_call_before(Compiler *c, const LrHist *y, int id, int *win, ElabWi
                   : 1;
   return before && (!may_lack || !lr_hist_may_dominates(c->lrec, y, w->from));
 }
+static int lr_site_ahead_of_class(Compiler *c, int cls, int id);
 static void lr_late_make(Compiler *c) {
   LoadRecord *r = c->lrec;
   lr_vers_index(r);
@@ -11801,7 +11808,8 @@ static void lr_late_make(Compiler *c) {
     x->late = 3;
     for (int h = x->first; h >= 0; h = r->hist[h].nlink) {
       LrHist *y = &r->hist[h];
-      y->late = lr_late_asked(c, x, y, nh) ? 1 : 3;
+      int maker = 0;
+      y->late = lr_late_asked(c, x, y, nh, &maker) ? (maker ? 4 : 1) : 3;
       /* (a held Kernel-row name's: its condition may not have run, and its entry's else arm is the row, whichever builtin answers the name) */
       if (lr_first_version(y) && elab_version_held_row(lr_first_version(y), x->name, y->b)) { y->late = x->late = 2; continue; }
       if (y->late == 3) continue;
@@ -11818,9 +11826,11 @@ static void lr_late_make(Compiler *c) {
     int pa = 0, pac = 0, pk = -1;
     const char *pq = call_sent_name(c->nt, id, &pa);
     const int *pav = call_args(c->nt, id, &pac);
-    if (pq && is_method_presence_query(pq) == 1 && !is_method_object_maker(pq) && pa < pac) {
+    int mk = -1;   /* (and a Method's maker of a literal name, which a history the makers alone ask meets, lr_late_asked) */
+    if (pq && is_method_presence_query(pq) == 1 && pa < pac) {
       const char *qn = vis_arg_name(c->nt, pav[pa]);
-      if (qn) pk = nn, nm[nn++] = qn;
+      if (qn && !is_method_object_maker(pq)) pk = nn, nm[nn++] = qn;
+      else if (qn) mk = nn, nm[nn++] = qn;
     }
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
@@ -11831,7 +11841,7 @@ static void lr_late_make(Compiler *c) {
       LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1) continue;
+        if (y->late != 1 && !(y->late == 4 && !all && k == mk && !lr_site_ahead_of_class(c, y->a, id))) continue;
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
           /* (nor a top-level def, a private method of Object's, which no such list names) */
@@ -16838,6 +16848,25 @@ unsigned long elab_hgen(Compiler *c) { return c->lrec ? c->lrec->hgen : 0; }
    runs code of the program's (lr_run_points) and no call of the name stands outside a method body (a call in a
    method body or a kept block runs after code of the program's). Then every call that can reach cls meets it,
    whatever its window. */
+/* Does node id run only ahead of program class cls's creation, a statement of region 0 before the first of its
+   headers outside any method body or kept block? No instance of cls exists there, nor the class; nor a module,
+   which nothing has mixed in yet */
+static int lr_site_ahead_of_class(Compiler *c, int cls, int id) {
+  LoadRecord *r = c->lrec;
+  int nb = 0;
+  if (cls < 0 || cls >= c->nclasses || c->classes[cls].is_builtin_const) return 0;
+  lr_run_points(c);
+  r = c->lrec;
+  const LrOpen *o = elab_class_bodies(c, cls, &nb);
+  int at = id >= 0 && id < r->n ? r->at[id] : -1, e = INT_MAX;
+  if (at < 0 || r->st[at].region != 0 || (r->bits[id] & LR_LATE) || nb <= 0) return 0;
+  for (int i = 0; i < nb; i++) {
+    int h = o[i].node >= 0 && o[i].node < r->n ? r->at[o[i].node] : -1;
+    if (h < 0 || r->st[h].region != 0) return 0;
+    if (h < e) e = h;
+  }
+  return at < e;
+}
 /* (the statements of region 0 from cls's creation, *e, to the attr_* call node's, *s, as elab_accessor_first asks
    them; 0 where the record places no such span) */
 static int lr_accessor_span(Compiler *c, LoadRecord *r, int node, int cls, int *e, int *s) {

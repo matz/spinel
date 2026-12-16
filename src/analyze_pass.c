@@ -16955,7 +16955,9 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       const char *an_nm = nt_str(nt, anode, "name");
       Scope *as = comp_scope_of(c, anode);
       LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
-      if (al && al->type == TY_UNKNOWN && (al->is_block_param || !al->is_param)) { at = TY_POLY; boxed_unknown = 1; }
+      /* (not from a method no call reaches: it is not emitted, and its
+         locals are untyped only because its parameters were never bound) */
+      if (al && al->type == TY_UNKNOWN && (al->is_block_param || !al->is_param) && as->reachable) { at = TY_POLY; boxed_unknown = 1; }
     }
     /* Post-convergence backstop only: an empty array-literal arg fills a
        parameter that no other call site typed, as an (empty) poly array so

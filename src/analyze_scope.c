@@ -13432,6 +13432,20 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   if (own >= snap)
     for (int o = 1; o < snap; o++)
       if (c->scopes[o].def_node == os->def_node && c->scopes[o].is_cmethod) { from = c->scopes[o].class_id; break; }
+  /* (a copy of a prepended module's method, whose super an ancestor's prepend chain sends to the copy behind it
+     there: that copy is the one copied, behind this one) */
+  int behind_of = -1, behind_cls = -1;
+  if (own >= snap) {
+    char key[320];
+    snprintf(key, sizeof key, "self.%s", os->name);
+    for (int a = c->classes[ci].parent; a >= 0 && behind_of < 0; a = c->classes[a].parent) {
+      const char *t = comp_prep_chain_target(c, a, key);
+      if (!t) continue;
+      int pm = comp_cmethod_in_class(c, a, t);
+      if (pm < 0 || scope_body_has_super(c, pm) || !cmethod_reaches_class_ivar(c, pm, a, 0)) return;
+      behind_of = pm; behind_cls = a;
+    }
+  }
   /* aside while each copy takes the name, then back */
   char *own_name = os->name;
   c->scopes[own].name = sp_xstrdup("\x01own");
@@ -13441,6 +13455,20 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
      method of the chain runs with self ci (Rails' LogSubscriber.attach_to
      supers into Subscriber's, and a subclass's own supers into it). */
   int cur = own;
+  if (behind_of >= 0) {
+    char behind[256];
+    snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
+    specialize_cmethod_for(c, behind_of, behind, behind_cls, ci, 0, -1);
+    int cp = comp_cmethod_in_class(c, ci, behind);
+    if (cp >= 0 && cp != own) {
+      comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
+      comp_cprep_chain_add(&c->classes[ci], own_name, behind);
+    }
+    free(c->scopes[own].name);
+    c->scopes[own].name = own_name;
+    comp_touch_scope_shape(c, c->scopes[own].idx);
+    return;
+  }
   for (int depth = 0; depth < 32; depth++) {
     int par = comp_super_parent(c, from, 1);
     MethodLookup ml = { .def_class = -1 };

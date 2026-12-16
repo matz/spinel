@@ -41,4 +41,5 @@ rescue LocalJumpError => e
   e.message
 end
 p lazy_break(xs)
+p xs.lazy.map { |x| next 0 if x == 3; x }.each { |x| break x * 10 if x == 0 }
 p((xs.lazy.map { |x| next 0 if x == 3; [1].lazy.select { |y| break if x == 8; y }.to_a }.to_a rescue $!.class))

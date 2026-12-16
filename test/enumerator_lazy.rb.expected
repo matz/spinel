@@ -18,4 +18,5 @@
 [1, 200, 400]
 ....[-5, 3, -8, 1]
 "break from proc-closure"
+0
 LocalJumpError

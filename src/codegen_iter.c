@@ -624,8 +624,12 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
     /* a class body's own class methods come first (codegen's
        g_class_body_id); the plan asked them first too when the call is that
        body's (comp_cbody_call_mi) */
+    /* (and a call in a top-level method spliced into a class body, a version entry's arm: self is the
+       body's class, whose own class method of the name, where it has one, keeps the plain call) */
     int top_ok = ecls >= 0 || g_class_body_id < 0 ||
-                 (c->node_cbody[id] == g_class_body_id && !(encl && encl->name));
+                 (c->node_cbody[id] == g_class_body_id && !(encl && encl->name)) ||
+                 (encl && encl->name && !encl->is_cmethod &&
+                  call_target(c, id, g_class_body_id, name, CT_CMETHOD, NULL) < 0);
     if (ecls >= 0 && p.via == UC_INST && p.chain && p.owner_ci == ecls) {
       /* a switch whose default is a top-level def or Object's method
          (cplan_self_root_override): the def is the free function the

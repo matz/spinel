@@ -131,6 +131,9 @@ int sp_net_service_port(const char *service, int socktype);
  * (SO_REUSEADDR, SO_KEEPALIVE, TCP_NODELAY, SO_RCVBUF, ...). */
 int sp_net_setsockopt_int(int fd, int level, int optname, int value);
 int sp_net_ip_address_list(char *rows, int width, int cap);
+int sp_net_nameinfo(const void *sa, int salen, char *host, int hcap, char *serv, int scap, int flags);
+int sp_net_first_sockaddr(const char *host, const char *serv, int family, int socktype,
+                          void *out, int cap, int *gai);
 int sp_net_getsockopt_int(int fd, int level, int optname);
 int sp_net_shutdown(int fd, int how);
 int sp_net_close(int fd);

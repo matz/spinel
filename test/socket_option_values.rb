@@ -1,3 +1,4 @@
+# spinel: int64
 # Socket::Option: the constructors, the int/bool/linger/data readers, inspect
 # by symbolic names, and the class checks, as CRuby's option.c answers them
 require 'socket'
@@ -37,3 +38,10 @@ p o.instance_of?(Socket::Option)
 p o.is_a?(Socket::Option), o.kind_of?(Object)
 p o.is_a?(String), o.instance_of?(Object), o.kind_of?(Kernel)
 p a.kind_of?(Object), a.instance_of?(Object), a.is_a?(String)
+
+# integers past a C int raise RangeError, as CRuby's NUM2INT
+begin; Socket::Option.int(0, 1, 0, 4294967296); rescue => e; p e; end
+begin; Socket::Option.int(0, 1, 0, -4294967296); rescue => e; p e; end
+begin; Socket::Option.linger(4294967296, 1); rescue => e; p e; end
+begin; Socket::Option.linger(1, 4294967296); rescue => e; p e; end
+p Socket::Option.int(0, 1, 0, -2147483648).int

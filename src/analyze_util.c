@@ -939,7 +939,9 @@ const char *const_node_builtin_name(Compiler *c, int id) {
 }
 
 /* Is RECV the constant Socket::Option (or ::Socket::Option), the runtime's
-   option value, where the program declares no Socket or Option of its own? */
+   option value, where the program declares no Socket of its own? (A class
+   or module the program names Socket could hold an Option of its own; an
+   Option elsewhere, such as a top-level one, is not Socket::Option.) */
 int is_socket_option_const(const NodeTable *nt, int recv) {
   if (recv < 0 || recv >= nt->count || nt_kind(nt, recv) != NK_ConstantPathNode) return 0;
   const char *nm = nt_str(nt, recv, "name");
@@ -952,7 +954,7 @@ int is_socket_option_const(const NodeTable *nt, int recv) {
   if (!pn || !sp_streq(pn, "Socket")) return 0;
   for (int id = 0; id < nt->count; id++) {
     const char *dn = class_def_name(nt, id);
-    if (dn && (sp_streq(dn, "Socket") || sp_streq(dn, "Option"))) return 0;
+    if (dn && sp_streq(dn, "Socket")) return 0;
   }
   return 1;
 }

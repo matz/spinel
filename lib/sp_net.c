@@ -31,12 +31,16 @@
 #include <arpa/inet.h>
 #include <signal.h>
 #include <sys/un.h>   /* UNIXSocket / UNIXServer */
-#if !defined(_WIN32) && !defined(__wasi__)
+/* (Windows, WASI and a bare newlib have no interface headers: an IPv6
+   scope is then written as its index, and ip_address_list raises ENOSYS) */
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__has_include) || __has_include(<net/if.h>))
 #include <net/if.h>   /* if_indextoname: an IPv6 address's scope by name */
-#if !defined(__ANDROID__) || __ANDROID_API__ >= 24
+#define SP_NET_HAVE_IF_NAMES 1
+#endif
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 24) && \
+    (!defined(__has_include) || __has_include(<ifaddrs.h>))
 #include <ifaddrs.h>  /* getifaddrs: Socket.ip_address_list */
 #define SP_NET_HAVE_IFADDRS 1
-#endif
 #endif
 #include <stddef.h>   /* offsetof (sockaddr_un packed length) */
 #include <stdint.h>   /* SIZE_MAX */
@@ -391,7 +395,7 @@ static int sp_net_sa_ip(const struct sockaddr *sa, char *ipbuf, int cap, int *po
            the system has one for the index, else the index */
         if (a->sin6_scope_id) {
             size_t n = strlen(ipbuf);
-#if !defined(_WIN32) && !defined(__wasi__)
+#ifdef SP_NET_HAVE_IF_NAMES
             char ifn[IF_NAMESIZE];
             if (if_indextoname((unsigned)a->sin6_scope_id, ifn))
                 snprintf(ipbuf + n, (size_t)cap - n, "%%%s", ifn);
@@ -483,6 +487,51 @@ static void sp_net_rname_run(void *p) {
     j->rc = getnameinfo(j->sa, j->len, j->host, j->cap, NULL, 0, NI_NAMEREQD);
 }
 #endif
+/* getnameinfo(3) of a sockaddr, host and service into their buffers, for
+   Socket.getnameinfo: the gai code. A reverse lookup may take seconds, so
+   it runs off the world, as sp_net_sock_host's does. */
+struct sp_net_nameinfo_job {
+    const struct sockaddr *sa;
+    socklen_t len;
+    char *host, *serv;
+    socklen_t hcap, scap;
+    int flags, rc;
+};
+static void sp_net_nameinfo_run(void *p) {
+    struct sp_net_nameinfo_job *j = p;
+    j->rc = getnameinfo(j->sa, j->len, j->host, j->hcap, j->serv, j->scap, j->flags);
+}
+int sp_net_nameinfo(const void *sa, int salen, char *host, int hcap, char *serv, int scap, int flags) {
+    struct sp_net_nameinfo_job j = { (const struct sockaddr *)sa, (socklen_t)salen, host, serv,
+                                     (socklen_t)hcap, (socklen_t)scap, flags, 0 };
+#if defined(SP_THREADS) && !defined(_WIN32)
+    sp_offload_call(sp_net_nameinfo_run, &j);
+#else
+    sp_native_enter();
+    sp_net_nameinfo_run(&j);
+    sp_native_leave();
+#endif
+    return j.rc;
+}
+/* The first sockaddr getaddrinfo(3) answers for host and service with the
+   family and socket type given, through sp_net_resolve (off the world),
+   into out: its length, or -1 with *gai set to the gai code (or 0 where it
+   answered nothing that fits). */
+int sp_net_first_sockaddr(const char *host, const char *serv, int family, int socktype,
+                          void *out, int cap, int *gai) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = family;
+    hints.ai_socktype = socktype;
+    int rc = sp_net_resolve(host, serv, &hints, &res);
+    *gai = rc;
+    if (rc != 0) return -1;
+    if (!res || (int)res->ai_addrlen > cap) { if (res) freeaddrinfo(res); return -1; }
+    int n = (int)res->ai_addrlen;
+    memcpy(out, res->ai_addr, (size_t)n);
+    freeaddrinfo(res);
+    return n;
+}
 int sp_net_sock_host(int fd, int peer, char *hostbuf, int cap) {
     struct sockaddr_storage ss;
     socklen_t len = sizeof(ss);

@@ -41,3 +41,8 @@ true
 true
 false
 false
+#<RangeError: integer 4294967296 too big to convert to 'int'>
+#<RangeError: integer -4294967296 too small to convert to 'int'>
+#<RangeError: integer 4294967296 too big to convert to 'int'>
+#<RangeError: integer 4294967296 too big to convert to 'int'>
+-2147483648

@@ -4248,6 +4248,10 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   LocalVar *empty = is_tap ? tap_empty_array_slot(c, block, recv) : NULL;
   int empty_arr_adopt = empty && ty_is_array(empty->type);
   if (empty_arr_adopt) et = empty->type;
+  /* (a call of a method with no value, call_answers_no_value, is void
+     whatever type it reads as) */
+  int no_val_call = call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
+  if (no_val_call) et = TY_VOID;
   if (et == TY_UNKNOWN) return 0;
   /* a nil receiver (`nil.tap { }`) has no scalar C type: carry it boxed.
      A receiver with no value (void: a method answering nothing usable, or
@@ -5681,7 +5685,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        with no value (nil, or void: a method answering nothing usable, or
        one that always raises) may be a void C call: it is run as a
        statement, and the block gets nil. */
-    int no_value = ty_is_nil_or_void(et);
+    /* (so has a call of a method with no value, `throw` or `exit` at its
+       end: its text is a void C call, call_answers_no_value) */
+    int no_value = ty_is_nil_or_void(et) || call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
     if (et == TY_UNKNOWN || no_value) et = TY_POLY;
     Scope *tsc = p0_orig ? comp_scope_of(c, block) : NULL;
     LocalVar *tlv0 = (tsc && p0_orig) ? scope_local(tsc, p0_orig) : NULL;

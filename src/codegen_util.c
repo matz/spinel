@@ -5328,8 +5328,12 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || repr_as_ty(c, id) != TY_UNKNOWN) return 0;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
-      repr_of(c, recv).kind != RK_BOXED) return 0;
+  /* (so has a self call dispatched to the subclasses' methods, every one
+     with no value: `def run = area.tap { }` where only subclasses define
+     area) */
+  int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  if (!nm || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+      (!self_recv && repr_of(c, recv).kind != RK_BOXED)) return 0;
   int any = 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
     MethodLookup ml = { .def_class = -1 };

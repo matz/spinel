@@ -4228,9 +4228,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     /* Socket::<CONST>: the value is platform-dependent, so the runtime (where
        the system headers are in scope) resolves it by name. */
     if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket")) {
-      buf_printf(b, "({ sp_int _sc = sp_sock_const(\"%s\");"
-                    " if (_sc < 0) sp_raise_cls(\"NameError\","
-                    " \"uninitialized constant Socket::%s\"); _sc; })", nm, nm);
+      buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
       return 1;
     }
     /* class/module constant as value: one its parent holds (a top-level
@@ -4802,7 +4800,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       /* Socket's constants are the system's: the run time asks its table
          (for one not every platform defines: an_const_read_may_raise; one
          every platform defines is "constant" below) */
-      buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? ", nt_str(nt, v, "name"));
+      buf_printf(b, "(sp_sock_const_defined(\"%s\") ? ", nt_str(nt, v, "name"));
       emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }

@@ -6432,7 +6432,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         const NodeKind rk0 = nt_kind(nt, recv);
         if (rk0 == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Socket") &&
             sp_feature_required("socket")) {
-          buf_printf(b, "(sp_sock_const(\"%s\") >= 0)", cn0);
+          buf_printf(b, "(sp_sock_const_defined(\"%s\"))", cn0);
           return 1;
         }
         int vci = view_class_is(c, recv, ELAB_GAIN_CONSTS);   /* a class-tag arm's: as its class's literal */

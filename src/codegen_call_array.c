@@ -3478,7 +3478,10 @@ static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
     }
     /* (arguments past the third are evaluated, and counted) */
     for (int i = 3; i < an; i++) { buf_puts(b, "(void)("); emit_boxed(c, av[i], b); buf_puts(b, "); "); }
-    buf_printf(b, "(sp_%s *)sp_rangesub_initialize((void *)_t%d, %d, _t%d, _t%d, _t%d); })", cn, t, an, x[0], x[1], x[2]);
+    /* (which answers nil, as Range#initialize does) */
+    buf_printf(b, "sp_rangesub_initialize((void *)_t%d, %d, _t%d, _t%d, _t%d); ", t, an, x[0], x[1], x[2]);
+    TyKind it = repr_as_ty(c, id);
+    buf_puts(b, it == TY_POLY ? "sp_box_nil(); })" : it == TY_NIL ? "0; })" : "(void *)0; })");
     return 1;
   }
   if (an != 1) return 0;

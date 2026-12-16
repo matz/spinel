@@ -3868,7 +3868,8 @@ int comp_arysub_self_result(Compiler *c, int id, int hash) {
   if (hash == 4) {
     const char *n = nt_str(c->nt, id, "name");
     if (!n) return 0;
-    if (sp_streq(n, "__sp_range_set") || sp_streq(n, "initialize") || sp_streq(n, "freeze")) return 1;
+    /* (Range#initialize called by name answers nil, emit_rangesub_set) */
+    if (sp_streq(n, "__sp_range_set") || sp_streq(n, "freeze")) return 1;
     return nt_ref(c->nt, id, "block") >= 0 &&
            (sp_streq(n, "each") || sp_streq(n, "each_entry") || sp_streq(n, "reverse_each") ||
             sp_streq(n, "each_with_index") || sp_streq(n, "each_slice") || sp_streq(n, "each_cons") ||

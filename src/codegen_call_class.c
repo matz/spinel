@@ -1548,7 +1548,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             /* (an undef hides a root class's method from the class's values) */
             CplanPresence pr;
             PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-            if (pr.undef) {
+            /* (not where the record proves the class's method live at the call: the undef has not run yet) */
+            if (pr.undef && pk != PR_PRESENT) {
               if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1;
               if (uni_hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
               continue;

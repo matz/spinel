@@ -565,13 +565,15 @@ static const BuiltinOp bop_rows[] = {
   /* Socket::Option. Spinel carries the integer-valued options only, so the
      readers answer through the int the option holds. #class is typed here
      and emitted by the generic class arm. */
-  { TY_SOCKOPT, "int",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->value" },
-  { TY_SOCKOPT, "bool",    0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "(($r)->value != 0)" },
+  { TY_SOCKOPT, "int",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_sockopt_int($r)" },
+  { TY_SOCKOPT, "bool",    0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_sockopt_bool($r)" },
+  { TY_SOCKOPT, "data",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data" },
+  { TY_SOCKOPT, "to_s",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data" },
+  { TY_SOCKOPT, "linger",  0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sockopt_linger($r)" },
   { TY_SOCKOPT, "level",   0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "$[($r)->level$]" },
   { TY_SOCKOPT, "optname", 0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->optname" },
   { TY_SOCKOPT, "family",  0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->family" },
   { TY_SOCKOPT, "inspect", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_sockopt_inspect($r)" },
-  { TY_SOCKOPT, "to_s",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_sockopt_inspect($r)" },
   { TY_SOCKOPT, "class",   0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },
 
   /* Addrinfo: the value is immutable, so each reader is a field read. The

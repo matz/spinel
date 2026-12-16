@@ -938,6 +938,25 @@ const char *const_node_builtin_name(Compiler *c, int id) {
   return NULL;
 }
 
+/* Is RECV the constant Socket::Option (or ::Socket::Option), the runtime's
+   option value, where the program declares no Socket or Option of its own? */
+int is_socket_option_const(const NodeTable *nt, int recv) {
+  if (recv < 0 || recv >= nt->count || nt_kind(nt, recv) != NK_ConstantPathNode) return 0;
+  const char *nm = nt_str(nt, recv, "name");
+  if (!nm || !sp_streq(nm, "Option")) return 0;
+  int p = nt_ref(nt, recv, "parent");
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (!(pk == NK_ConstantReadNode || (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0))) return 0;
+  const char *pn = nt_str(nt, p, "name");
+  if (!pn || !sp_streq(pn, "Socket")) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    const char *dn = class_def_name(nt, id);
+    if (dn && (sp_streq(dn, "Socket") || sp_streq(dn, "Option"))) return 0;
+  }
+  return 1;
+}
+
 /* The builtin class/module/exception name a call receiver constant resolves
    to: const_node_builtin_name(c, recv) first (which follows aliases and
    refuses shadowed user classes like `Box::File`), falling back to key_name

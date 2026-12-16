@@ -3804,8 +3804,7 @@ const char *sp_file_realdirpath(const char *path);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
-const char *sp_sockopt_inspect(sp_SockOpt *o);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
@@ -9950,15 +9949,18 @@ void sp_addrinfo_scan(void *p) {
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value) {
-  sp_SockOpt *o = (sp_SockOpt *)sp_gc_alloc(sizeof(sp_SockOpt), NULL, NULL);
-  o->family = family; o->level = level; o->optname = optname; o->value = value;
-  return o;
+static void sp_sockopt_scan(void *p) {
+  sp_SockOpt *o = (sp_SockOpt *)p;
+  if (o->data) sp_mark_string((void *)o->data);
 }
-const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
-  if (!o) return sp_sprintf("nil");
-  return sp_sprintf("#<Socket::Option: INET %lld %lld %lld>",
-                    (long long)o->level, (long long)o->optname, (long long)o->value);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data) {SP_GC_ROOT_STR(data);
+  sp_SockOpt *o = (sp_SockOpt *)sp_gc_alloc(sizeof(sp_SockOpt), NULL, sp_sockopt_scan);
+  o->family = family; o->level = level; o->optname = optname; o->data = NULL;
+  SP_GC_ROOT(o);
+  char *d = (char *)sp_str_from_bytes(data ? data : "", data ? (size_t)sp_str_byte_len(data) : 0);
+  sp_str_mark_binary(d);
+  sp_gc_wb((void *)o); o->data = sp_str_retained(d);
+  return o;
 }
 /* Addrinfo.tcp / .udp / .ip / .unix, and the endpoint behind #local_address /
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */

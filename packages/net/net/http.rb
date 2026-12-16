@@ -580,6 +580,10 @@ module Net
       @body
     end
 
+    # The response itself, kept for compatibility as CRuby keeps it.
+    def response = self
+    def header = self
+
     # Raises unless the response is a 2xx, as CRuby's does. The message is the
     # code and the quoted reason (`404 "Not Found"`), the class comes from the
     # family (error_type below) and the exception carries the response.
@@ -778,8 +782,11 @@ module Net
   # the same shape is here so the same code compiles. (Here it also takes
   # the method name first, the form post_form and the helpers build.)
   class HTTPRequest < HTTPGenericRequest
-    def initialize(method, path, initheader = nil)
-      super(method, method == "POST" || method == "PUT" || method == "PATCH", method != "HEAD", path, initheader)
+    # The WebDAV methods give whether theirs carries a body; the others go
+    # by the method's name.
+    def initialize(method, path, initheader = nil, request_has_body = nil)
+      has_body = request_has_body.nil? ? (method == "POST" || method == "PUT" || method == "PATCH") : request_has_body
+      super(method, has_body, method != "HEAD", path, initheader)
     end
   end
 
@@ -833,6 +840,74 @@ module Net
         super("TRACE", path, initheader)
       end
     end
+
+    # The WebDAV methods (RFC 4918), as CRuby's requests.rb has them.
+    class Propfind < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("PROPFIND", path, initheader, true)
+      end
+    end
+
+    class Proppatch < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("PROPPATCH", path, initheader, true)
+      end
+    end
+
+    class Mkcol < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("MKCOL", path, initheader, true)
+      end
+    end
+
+    class Copy < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("COPY", path, initheader, false)
+      end
+    end
+
+    class Move < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("MOVE", path, initheader, false)
+      end
+    end
+
+    class Lock < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("LOCK", path, initheader, true)
+      end
+    end
+
+    class Unlock < HTTPRequest
+      def initialize(path, initheader = nil)
+        super("UNLOCK", path, initheader, true)
+      end
+    end
+
+    # Kept for compatibility, as CRuby keeps them: this is net/http 1.2.
+    def self.version_1_2 = true
+    def self.version_1_2? = true
+    def self.version_1_1? = false
+    def self.is_version_1_2? = true
+    def self.is_version_1_1? = false
+
+    def self.default_port = 80
+    def self.http_default_port = 80
+    def self.https_default_port = 443
+    def self.socket_type = BufferedIO
+
+    # An alias of new, as CRuby's.
+    def self.newobj(address, port = 80, p_addr = nil, p_port = nil, p_user = nil, p_pass = nil)
+      new(address, port, p_addr, p_port, p_user, p_pass)
+    end
+
+    # There is no proxy (see the top of this file): Net::HTTP is never a
+    # proxy class and a connection never goes through one.
+    def self.proxy_class? = false
+    def self.proxy_address = nil
+    def self.proxy_port = nil
+    def self.proxy_user = nil
+    def self.proxy_pass = nil
 
     attr_reader :address, :port
     attr_accessor :use_ssl, :open_timeout, :read_timeout, :write_timeout
@@ -1188,6 +1263,45 @@ module Net
     def trace(path, headers = nil)
       request(Trace.new(path, headers))
     end
+
+    def propfind(path, body = nil, initheader = { "Depth" => "0" })
+      __request_with_body(Propfind.new(path, initheader), body)
+    end
+
+    def proppatch(path, body, initheader = nil)
+      __request_with_body(Proppatch.new(path, initheader), body)
+    end
+
+    def mkcol(path, body = nil, initheader = nil)
+      __request_with_body(Mkcol.new(path, initheader), body)
+    end
+
+    def copy(path, initheader = nil)
+      request(Copy.new(path, initheader))
+    end
+
+    def move(path, initheader = nil)
+      request(Move.new(path, initheader))
+    end
+
+    def lock(path, body, initheader = nil)
+      __request_with_body(Lock.new(path, initheader), body)
+    end
+
+    def unlock(path, body, initheader = nil)
+      __request_with_body(Unlock.new(path, initheader), body)
+    end
+
+    def __request_with_body(req, body)
+      req.body = body unless body.nil?
+      request(req)
+    end
+
+    def proxy? = false
+    def proxy_address = nil
+    def proxy_port = nil
+    def proxy_user = nil
+    def proxy_pass = nil
 
     def send_request(name, path, body = nil, headers = nil)
       req = HTTPGenericRequest.new(name, !body.nil?, name != "HEAD", path, headers)

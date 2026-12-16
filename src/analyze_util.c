@@ -2056,12 +2056,7 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
   }
   return NULL;
 }
-/* The CallNodes of each name, ascending, rebuilt whenever a node the index
-   holds may have changed its type or name (low_touched), and extended over
-   the nodes appended since otherwise. Passes that asked "the calls named m"
-   walked every call per ask (rubys/roundhouse#72). A caller must still check
-   the node, which a re-point since the build may have changed; the list
-   only narrows the walk. */
+/* Passes that asked "the calls named m" walked every call per ask (rubys/roundhouse#72). */
 static ANameHash g_cn_names;
 static int *g_cn_first, *g_cn_next, *g_cn_prev, *g_cn_last, *g_cn_bucket, g_cn_cap;
 static const NodeTable *g_cn_nt;
@@ -2162,13 +2157,23 @@ static int cn_swaps_touch_name(const NodeTable *nt, const char *name) {
 int an_calls_named_first(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   if (!name) return -1;
-  if (g_cn_nt == nt && g_cn_cnt == nt->count && g_cn_ver == nt->version &&
+  int edited = nt->low_edited_id;
+  int watched = g_cn_nt == nt && nt->low_mark == g_cn_cnt;
+  if (watched && edited == NT_LOW_UNCHANGED && g_cn_cnt == nt->count && g_cn_ver == nt->version &&
       g_cn_napplied == 0 && nt->nstr_swaps == 0) {
     int k = anh_find(&g_cn_names, name);
     return k >= 0 ? g_cn_first[k] : -1;
   }
-  if (g_cn_nt == nt && g_cn_built_clean && nt->count >= g_cn_cnt &&
-      nt->low_mark == g_cn_cnt && !nt->low_touched) {
+  if (watched && g_cn_built_clean && nt->count >= g_cn_cnt &&
+      (edited == NT_LOW_UNCHANGED || (edited >= 0 && g_cn_napplied == 0 && nt->nstr_swaps == 0))) {
+    if (edited >= 0) {
+      const char *nm = nt_kind(nt, edited) == NK_CallNode ? nt_str(nt, edited, "name") : NULL;
+      int k = nm ? cn_bucket_get(nm) : -1;
+      if (k != g_cn_bucket[edited]) {
+        cn_unlink(edited);
+        cn_insert_sorted(edited, k);
+      }
+    }
     if (g_cn_napplied > 0 && (g_cn_swap_ver != nt->str_swap_ver || nt->count > g_cn_cnt))
       cn_undo_swaps();
     if (nt->count > g_cn_cnt) {
@@ -2179,6 +2184,8 @@ int an_calls_named_first(Compiler *c, const char *name) {
         g_cn_next[id] = g_cn_prev[id] = g_cn_bucket[id] = -1;
       for (int id = g_cn_cnt; id < nt->count; id++)
         if (nt_kind(nt, id) == NK_CallNode) cn_add(nt, id);
+    }
+    if (edited >= 0 || nt->count > g_cn_cnt) {
       g_cn_cnt = nt->count;
       nt_low_watch((NodeTable *)nt);
     }
@@ -2199,7 +2206,7 @@ int an_calls_named_first(Compiler *c, const char *name) {
     int k = anh_find(&g_cn_names, name);
     return k >= 0 ? g_cn_first[k] : -1;
   }
-  if (g_cn_nt != nt || g_cn_ver != nt->version || g_cn_cnt != nt->count) {
+  if (!watched || edited != NT_LOW_UNCHANGED || g_cn_ver != nt->version || g_cn_cnt != nt->count) {
     anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_cap = 64;

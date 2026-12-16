@@ -29,31 +29,42 @@ class Numeric
   def conj = self
   def conjugate = self
   def abs2 = self * self
-  def arg = negative? ? Math::PI : 0
-  def angle = arg
-  def phase = arg
+  def arg = self < 0 ? Math::PI : 0
+  alias angle arg
+  alias phase arg
   def rect = [self, 0]
   def rectangular = [self, 0]
   def polar = [abs, arg]
   def numerator = to_r.numerator
   def denominator = to_r.denominator
 
-  # division over / and floor: div floors the quotient, modulo is what it
-  # leaves, remainder takes the dividend's sign
+  # division over / and floor, as CRuby's numeric.c: div floors the
+  # quotient, modulo (and %, the same method) is what it leaves, divmod
+  # takes both without going through div and modulo, remainder goes
+  # through % and takes the dividend's sign
   def fdiv(other) = to_f / other
   def quo(other) = other.is_a?(Float) ? fdiv(other) : to_r / other
-  def div(other)
+  def div(other) = __num_div(other)
+  def modulo(other) = __num_modulo(other)
+  alias % modulo
+  def divmod(other) = [__num_div(other), __num_modulo(other)]
+  def remainder(other)
+    unless other.is_a?(Numeric)
+      x, y = other.coerce(self)
+      return x.remainder(y)
+    end
+    z = self % other
+    if z != 0 && ((self < 0 && other > 0) || (self > 0 && other < 0))
+      return self if other.is_a?(Float) && other.infinite?
+      return z - other
+    end
+    z
+  end
+  def __num_div(other)
     raise ZeroDivisionError, "divided by 0" if other == 0
     (self / other).floor
   end
-  def modulo(other) = self - other * div(other)
-  def %(other) = modulo(other)
-  def divmod(other) = [div(other), modulo(other)]
-  def remainder(other)
-    z = modulo(other)
-    return z if z == 0
-    (self < 0 && other > 0) || (self > 0 && other < 0) ? z - other : z
-  end
+  def __num_modulo(other) = self - other * div(other)
 
   def eql?(other) = self.class == other.class && self == other
   # a Numeric is a value: a copy is itself

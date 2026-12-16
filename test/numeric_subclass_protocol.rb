@@ -46,3 +46,30 @@ p [7, -7.5].map { |v| [v.div(2), v % 2, v.remainder(2), v.divmod(2), v.fdiv(2)] 
 p 3.eql?(3.0), 3.coerce(2.5), 1.5.arg, -1.arg
 p 3.dup, Rational(1, 3).quo(2)
 a = []; 1.step(2, 0.5) { |q| a << q }; p a
+
+# a subclass's own negative?, arg, div, modulo and % are hooks only where
+# CRuby's Numeric calls them: arg compares with <, angle and phase are
+# arg's own body, divmod divides without div or modulo, modulo goes
+# through div, remainder through %
+class Hooked < N
+  def negative? = true
+  def arg = 123
+  def div(o) = N.new(100)
+  def modulo(o) = N.new(100)
+end
+h = Hooked.new(7)
+p h.angle, h.phase, h.arg
+p h.divmod(3), h % 3
+class Pct < N
+  def %(o) = N.new(2)
+end
+p Pct.new(7).remainder(3)
+class Div < N
+  def div(o) = N.new(1)
+end
+p Div.new(7).modulo(3)
+class OnlyCoerce
+  def coerce(o) = [7.0, 3.0]
+end
+p N.new(7).remainder(OnlyCoerce.new)
+p N.new(-7).remainder(Float::INFINITY)

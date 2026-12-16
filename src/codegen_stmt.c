@@ -4903,14 +4903,14 @@ static int case_oint_labels_typed(Compiler *c, const int *whens, int nw) {
   }
   return 1;
 }
-static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b);
+static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b);
 /* One such label against the typed subject `_tN` beside its flag `_oN` */
 static void case_oint_label(Compiler *c, int cond, int t, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, cond) == NK_NilNode) { case_nil_test(t, 1, b); return; }
   buf_printf(b, "(!_o%d.nil && ", t);
   if (case_int_label(nt, cond)) buf_printf(b, "_t%d == %lldLL", t, (long long)nt_int(nt, cond, "value", 0));
-  else (void)emit_when_typed_test(c, cond, t, TY_INT, b);
+  else (void)emit_case_typed_test(c, cond, t, TY_INT, b);
   buf_puts(b, ")");
 }
 /* the scrutinee's binding: `sp_oint _oN = <oint>; sp_int _tN = _oN.v;` for
@@ -5675,35 +5675,16 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     if (tr) buf_puts(b, ")");
     return 1;
   }
-  /* range pattern `lo..hi` / `lo...hi` (and beginless/endless): membership via
-     `===`, i.e. lo <= v (&& v <= hi, or v < hi when exclusive). */
+  /* A Range pattern applies the same === as a when label. In particular,
+     a find window holds boxed elements even on a typed array. Only this
+     subject's separate nil flag belongs to the pattern matcher. */
   if (pk == NK_RangeNode) {
-    int lo = nt_ref(nt, pat, "left"), hi = nt_ref(nt, pat, "right");
-    int excl = nt_range_excl(nt, pat);
-    const char *cmp = excl ? "<" : "<=";
-    if (ty_is_int_or_float(pt)) {
-      buf_puts(b, "(");
-      int wrote = 0;
-      /* a nil subject is in no range: its nil flag is tested before the bounds */
-      if (t == g_pm_sentinel_t) {
-        char ref[24]; snprintf(ref, sizeof ref, "_o%d", t);   /* the subject's oint (emit_case_match) */
-        emit_slot_truthy(pt, ref, b); buf_puts(b, " && ");
-      }
-      if (lo >= 0) { buf_printf(b, "_t%d >= ", t); emit_expr(c, lo, b); wrote = 1; }
-      if (hi >= 0) { if (wrote) buf_puts(b, " && "); buf_printf(b, "_t%d %s ", t, cmp); emit_expr(c, hi, b); wrote = 1; }
-      if (!wrote) buf_puts(b, "1");
-      buf_puts(b, ")");
-      return 1;
-    }
-    if (pt == TY_POLY) {
-      /* numeric membership only: the scrutinee must be an int in range. */
-      buf_printf(b, "(_t%d.tag == SP_TAG_INT", t);
-      if (lo >= 0) { buf_printf(b, " && _t%d.v.i >= ", t); emit_int_expr_nilable(c, lo, b); }
-      if (hi >= 0) { buf_printf(b, " && _t%d.v.i %s ", t, cmp); emit_int_expr_nilable(c, hi, b); }
-      buf_puts(b, ")");
-      return 1;
-    }
-    return 0;
+    char ref[24];
+    int nullable = case_subject_oint(t, pt, ref, sizeof ref);
+    if (nullable) { buf_puts(b, "("); emit_slot_truthy(pt, ref, b); buf_puts(b, " && "); }
+    if (!emit_case_typed_test(c, pat, t, pt, b)) buf_puts(b, "0");
+    if (nullable) buf_puts(b, ")");
+    return 1;
   }
   if (pk == NK_ArrayPatternNode) {
     int apn = 0;
@@ -8597,7 +8578,7 @@ static void when_pre_close(WhenPre *wp, Buf *b) {
   }
   free(wp->pre.p);
 }
-static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   int reidx = re_lit_index(c, cond);
   /* `when nil` on an Integer or Float scrutinee matches its nil flag:
      compared as a number, nil read as 0 and matched a 0. A String
@@ -8691,13 +8672,21 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     else emit_boxed_text(c, pt, sv, b);
     buf_puts(b, "); })");
   }
-  /* a numeric Range never covers an Array or a Hash (nor a String):
-     evaluate the arm for its effects and answer false */
-  else if ((repr_of(c, cond).as_ty == TY_RANGE && (ty_is_array(pt) || ty_is_hash(pt))) ||
-           (repr_of(c, cond).as_ty == TY_FLOAT_RANGE && (pt == TY_STRING || ty_is_array(pt) || ty_is_hash(pt)))) {
+  else if ((pt == TY_POLY || ty_is_numeric(pt)) && range_has_boxed_bound(c, cond)) {
+    char ref[24]; snprintf(ref, sizeof ref, "_t%d", t);
+    Buf held = {0};
+    emit_boxed_text(c, pt, ref, &held);
+    emit_range_bound_cover(c, cond, -1, held.p, b);
+    free(held.p);
+  }
+  /* Only numeric subjects can use the native range helpers. A Symbol
+     or Boolean also fits an integer slot, but is no number in Ruby.
+     Evaluate the label for its effects even on a known mismatch. */
+  else if ((repr_as_ty(c, cond) == TY_RANGE || repr_as_ty(c, cond) == TY_FLOAT_RANGE) &&
+           pt != TY_POLY && !ty_is_numeric(pt) && pt != TY_RATIONAL && pt != TY_COMPLEX) {
     buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, cond, b); buf_puts(b, "), 0)");
   }
-  else if (repr_of(c, cond).as_ty == TY_RANGE && pt != TY_STRING) {
+  else if (repr_of(c, cond).as_ty == TY_RANGE) {
     /* `when lo..hi` is range membership, not equality */
     int tr = ++g_tmp;
     buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, cond, b);
@@ -8707,7 +8696,7 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     if (pt == TY_POLY) buf_printf(b, "; _t%d.tag != SP_TAG_NIL && sp_range_cover_poly(&_t%d, _t%d); })", t, tr, t);
     /* a Rational or a Bignum subject compares against the bounds; it was
        handed to the Integer membership and did not build */
-    else if (pt == TY_RATIONAL || pt == TY_BIGINT) {
+    else if (pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX) {
       char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
       buf_printf(b, "; sp_range_cover_poly(&_t%d, ", tr); emit_boxed_text(c, pt, sref, b); buf_puts(b, "); })");
     }
@@ -8719,7 +8708,7 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, cond, b);
     if (pt == TY_POLY) buf_printf(b, "; sp_frange_cover_poly(_t%d, _t%d); })", tr, t);
     /* ...and against a Float range (a Rational is no double) */
-    else if (pt == TY_RATIONAL || pt == TY_BIGINT) {
+    else if (pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX) {
       char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
       buf_printf(b, "; sp_frange_cover_poly(_t%d, ", tr); emit_boxed_text(c, pt, sref, b); buf_puts(b, "); })");
     }
@@ -9160,7 +9149,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           }
           else {
           if (emit_when_class_value_arm(c, conds[j], typed_t, typed_pt, b)) { }
-          else if (emit_when_typed_test(c, conds[j], t, pt, b)) { }
+          else if (emit_case_typed_test(c, conds[j], t, pt, b)) { }
           else if (pt == TY_STRING) {
             /* An arm of another type can never be `===` a String: `when
                ["foo", "foo"]` is Array#=== , which is ==, and a String is not
@@ -9565,7 +9554,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         }
         else {
         if (emit_when_class_value_arm(c, conds[j], typed_t, typed_pt, b)) { }
-        else if (emit_when_typed_test(c, conds[j], t, pt, b)) { }
+        else if (emit_case_typed_test(c, conds[j], t, pt, b)) { }
         else if (repr_of(c, conds[j]).as_ty == TY_PROC &&
                  emit_when_lambda_inline(c, conds[j], typed_t, typed_t == t ? th : -1, typed_pt, pred, b)) { /* literal lambda inlined */ }
         /* a Proc read out of a container arrives boxed: dispatch on the tag so

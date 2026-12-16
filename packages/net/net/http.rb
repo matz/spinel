@@ -368,7 +368,13 @@ module Net
       result
     end
 
+    # nil removes the header, as `self["Content-Type"] = nil` does (CRuby's
+    # raises NoMethodError on the nil)
     def set_content_type(type, params = {})
+      if type.nil?
+        @header.delete("content-type")
+        return nil
+      end
       @header["content-type"] = [type + params.map { |k, v| "; #{k}=#{v}" }.join("")]
     end
 
@@ -765,8 +771,14 @@ module Net
       self["User-Agent"] = "Ruby" unless key?("user-agent")
     end
 
-    # An Accept-Encoding set later leaves the body to the caller too.
+    # An Accept-Encoding set or added later leaves the body to the caller
+    # too.
     def []=(name, value)
+      @decode_content = false if name.to_s.downcase == "accept-encoding"
+      super
+    end
+
+    def add_field(name, value)
       @decode_content = false if name.to_s.downcase == "accept-encoding"
       super
     end

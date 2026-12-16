@@ -7620,18 +7620,35 @@ static size_t frame_next_code(const char *p, size_t q, size_t end) {
     q = s;
   }
 }
+/* Where the line holding b starts, no earlier than lo. A walk that asks it
+   at rising positions passes a FrameLineAt, the last answer: a later b on
+   the same line reads back only to where that one was asked, where a line
+   of a generated function can run to a hundred thousand characters and a
+   `{` on it would read the whole line back each time. */
+typedef struct { size_t lo, b, ls; int set; } FrameLineAt;
+static size_t frame_line_start(const char *p, size_t lo, size_t b, FrameLineAt *at) {
+  size_t ls = b, stop = lo;
+  int known = at && at->set && at->lo == lo && at->b <= b;
+  if (known) stop = at->b;
+  while (ls > stop && p[ls - 1] != '\n') ls--;
+  if (known && ls == stop && (stop == lo || p[stop - 1] != '\n')) ls = at->ls;
+  if (at) { at->lo = lo; at->b = b; at->ls = ls; at->set = 1; }
+  return ls;
+}
 /* Just past the code before i, over spaces and preprocessor lines (lo for none). */
-static size_t frame_prev_code(const char *p, size_t lo, size_t i) {
+static size_t frame_prev_code_at(const char *p, size_t lo, size_t i, FrameLineAt *at) {
   size_t b = i;
   for (;;) {
     while (b > lo && isspace((unsigned char)p[b - 1])) b--;
     if (b == lo) return lo;
-    size_t ls = b, f;
-    while (ls > lo && p[ls - 1] != '\n') ls--;
+    size_t ls = frame_line_start(p, lo, b, at), f;
     for (f = ls; f < b && (p[f] == ' ' || p[f] == '\t'); f++) {}
     if (f < b && p[f] == '#') { b = ls; continue; }
     return b;
   }
+}
+static size_t frame_prev_code(const char *p, size_t lo, size_t i) {
+  return frame_prev_code_at(p, lo, i, NULL);
 }
 /* Is the statement expression whose `(` is at o an operand that may not run:
    one after a `?`, `:`, `&&` or `||` of its statement, at its own depth or
@@ -7913,6 +7930,7 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
   size_t loop_open = (size_t)-1, once_open = (size_t)-1;   /* where the next loop body's (a once-run `do` body's) `{` is */
   size_t guard_open = (size_t)-1;   /* where the next setjmp-guarded arm's `{` is */
   inloop[1] = 0; every[1] = 1; guarded[1] = 0;
+  FrameLineAt line_at = {0, 0, 0, 0};
   int *pslot = NULL, npslot = 0, cpslot = 0;
   size_t i = ins, raw = ins;
 #define GCF_FLUSH(to) do { \
@@ -7932,7 +7950,7 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
         size_t q = i;
         while (q > ins && (p[q-1] == ' ' || p[q-1] == '\n' || p[q-1] == '\t')) q--;
         sexpr[depth] = q > ins && p[q-1] == '(';
-        size_t pb = frame_prev_code(p, ins, i);
+        size_t pb = frame_prev_code_at(p, ins, i, &line_at);
         char pc = pb > ins ? p[pb - 1] : ';';
         int isloop = i == loop_open;
         every[depth] = !isloop && every[depth - 1] &&

@@ -34212,6 +34212,14 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         comp_ivar_on(ci, iv, IVS_CLASS) && comp_ivar_on(ci, iv, IVS_INST) && ty_is_int_or_float(ci->ivar_types[iv]) &&
         !nn_ivar_read_nonnil(c, v))
       return 1;
+    /* the main object's ivar, read at the top level: nil until a write the
+       load phase runs ahead of the read (its static starts nil, civ_is_oint),
+       as a global's is */
+    if (iv >= 0 && cid == c->toplevel_class && s && prog_is_top_scope(c, s) && ie_class_of(c, v) < 0 &&
+        ty_is_int_or_float(ci->ivar_types[iv]) && !nn_ivar_read_nonnil(c, v)) {
+      LoadPoint p = elab_point_of(c, v);
+      if (p.region < 0 || elab_written_before(c, ELAB_MAIN_IVAR, nt_str(nt, v, "name"), p) != ELAB_YES) return 1;
+    }
     /* a boxed ivar (a promote-widened member) can hold nil too; a read
        after a use that raised on its nil cannot be (nn_ivar_read_nonnil) */
     return iv >= 0 && (ci->ivar_nullable_int[iv] || ci->ivar_types[iv] == TY_POLY) && !nn_ivar_read_nonnil(c, v);

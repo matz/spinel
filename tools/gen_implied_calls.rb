@@ -151,7 +151,7 @@ def make_row(kind, c, where, errors)
   errors << "#{where}: `planned` is true or absent" unless [nil, true].include?(c["planned"])
   # (the plan binds a call made on an operand; none has no class to ask)
   errors << "#{where}: a `planned` row needs an operand" if c["planned"] && c["operand"].to_s == "none"
-  errors << "#{where}: `args` is a planned row's count, 0 to 9" unless c["args"].nil? || (c["planned"] && (0..9).cover?(c["args"]))
+  errors << "#{where}: `args` is a planned row's count, 0 to 9" unless !c.key?("args") || (c["planned"] && c["args"].is_a?(Integer) && (0..9).cover?(c["args"]))
   operand = c["operand"].to_s
   steps = []
   if WORDS.key?(operand)

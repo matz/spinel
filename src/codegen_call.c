@@ -7749,10 +7749,13 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   if (sp_streq(name, "lambda?") && argc == 0) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+    /* (a curried Proc keeps its source's lambda-ness, as the typed one answers) */
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC"
                   " ? (sp_bool)((sp_Proc *)_t%d.v.p)->lambda_p"
+                  " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_CURRY"
+                  " ? (sp_bool)(((sp_Curry *)_t%d.v.p)->target ? ((sp_Curry *)_t%d.v.p)->target->lambda_p : 0)"
                   " : (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"lambda?\", _t%d)), 0); })",
-               tv, tv, tv, tv);
+               tv, tv, tv, tv, tv, tv, tv, tv);
     return 1;
   }
   if (sp_streq(name, "to_proc") && argc == 0) {

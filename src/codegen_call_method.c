@@ -4893,10 +4893,12 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int t = ++g_tmp;
       if (boxed) buf_puts(b, "sp_box_int(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
+      /* (a curried Proc answers -1, as the typed one does) */
       buf_printf(b, "; _t%d.cls_id == SP_BUILTIN_METHOD ? ((sp_BoundMethod *)_t%d.v.p)->arity"
                     " : _t%d.cls_id == SP_BUILTIN_PROC ? sp_proc_arity((sp_Proc *)_t%d.v.p)"
+                    " : _t%d.cls_id == SP_BUILTIN_CURRY ? (sp_int)-1"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"arity\", _t%d)), (sp_int)0); })",
-                 t, t, t, t, t);
+                 t, t, t, t, t, t);
       if (boxed) buf_puts(b, ")");
       return 1;
     }

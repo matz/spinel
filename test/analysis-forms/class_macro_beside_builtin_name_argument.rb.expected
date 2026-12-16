@@ -1,0 +1,4 @@
+"/var"
+3
+[:count, :count=, :path, :path=]
+[{path: [:string, {default: "/tmp"}], count: [:integer, {}], "@type": [nil, {}], hidden: [nil, {skip_accessor: true}]}]

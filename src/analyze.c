@@ -2098,8 +2098,8 @@ void compute_reachable(Compiler *c, int typed) {
           int _t=comp_method_in_chain(c,_p,_dn+1,NULL); \
           if(_t>=0 && !c->scopes[_t].reachable)cr_live_reach(&lv, _t); } } \
       for(int _t=SN_FIRST(_dn+1);_t>=0;_t=sn_link[_t]) \
-        if(c->scopes[_t].class_id<0 && !c->scopes[_t].is_cmethod && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
-          cr_live_reach(&lv, _t); \
+        if(c->scopes[_t].class_id<0 && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
+          cr_live_reach(&lv, _t); /* (main's singleton method too, `def self.m` at the top level) */ \
       { int _r=class_reopen_cmethod(c,-1,-1,_dn+1); \
         if(_r>=0 && !c->scopes[_r].replaced && !c->scopes[_r].reachable) cr_live_reach(&lv, _r); \
         for(int _k=0;_k<c->nclasses;_k++){ int _t=comp_cmethod_in_chain(c,_k,_dn+1,NULL); \

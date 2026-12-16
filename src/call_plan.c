@@ -3249,6 +3249,9 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
      not own itself */
   if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && nt_ref(nt, id, "block") < 0) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
+    /* (main's singleton method, `def self.m` at the top level, is main's
+       alone: another receiver's send of the name raises NoMethodError) */
+    if (smi >= 0 && c->scopes[smi].is_cmethod && nt_kind(nt, recv) != NK_SelfNode) smi = -1;
     if (smi >= 0 && !c->scopes[smi].yields) {
       if (!send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name)) {
         cplan_set(p, smi, -1, UC_SEND_BLIND, CP_DIRECT);
@@ -3577,7 +3580,7 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
         nt_str(c->nt, id, "send_blind") && nt_ref(c->nt, id, "block") < 0 && name &&
         send_blind_recv_owns(c, id, recv, TY_POLY, name)) {
       int mi = call_target(c, id, -1, name, CT_TOP, NULL);
-      if (mi >= 0 && !c->scopes[mi].yields) p->send_fallback = mi;
+      if (mi >= 0 && !c->scopes[mi].yields && !(c->scopes[mi].is_cmethod && nt_kind(c->nt, recv) != NK_SelfNode)) p->send_fallback = mi;
     }
     mtab_pop(c, mt_was);
   }

@@ -550,7 +550,23 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     }
   }
   buf_puts(b, "NULL})");
-  buf_puts(b, ")) || (");
+  buf_puts(b, "))");
+  /* main answers its singleton methods, `def self.m` at the top level */
+  {
+    int any = 0;
+    for (int s = 0; s < c->nscopes; s++) {
+      const Scope *ts = &c->scopes[s];
+      if (!(ts->name && ts->def_node >= 0 && ts->class_id < 0 && ts->is_cmethod && !ts->is_proc_form &&
+            !name_is_synth_method(c, ts->name) && !comp_scope_is_private_helper(c, s))) continue;
+      if (!any++) buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT && _t%d.v.p && _t%d.v.p == sp_main_obj"
+                                " && sp_str_in_list(_n%d, (const char *const[]){", tv, tv, tv, tv, tv);
+      buf_puts(b, "\"");
+      emit_c_escaped(b, ts->name);
+      buf_puts(b, "\", ");
+    }
+    if (any) buf_puts(b, "NULL}))");
+  }
+  buf_puts(b, " || (");
   char all[32], fallback[96];
   snprintf(all, sizeof all, "_a%d", tv);
   if (hides) snprintf(fallback, sizeof fallback, "!_h%d && sp_poly_responds_builtin(_t%d, _n%d)", tv, tv, tv);
@@ -1249,6 +1265,18 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (ak == NK_StringNode) {
       qm = nt_str(nt, argv[0], "content");
       if (!qm) qm = nt_str(nt, argv[0], "unescaped");
+    }
+    /* main's singleton method, `def self.m` at the top level, made for sure
+       by this point: main answers it (a public method) */
+    if (qm && argc <= 2 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_runs_on_main(c, id)) {
+      const LrDef *md = NULL;
+      if (elab_main_singleton_at(c, qm, elab_point_of(c, id), &md) == ELAB_YES && md) {
+        int boxed = repr_of(c, id).kind == RK_BOXED;
+        buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
+        if (argc >= 2) emit_expr_for_effect(c, argv[1], b); else buf_puts(b, "0");
+        buf_puts(b, "), 1))");
+        return 1;
+      }
     }
     if (qm && recv >= 0 && argc <= 2 && cplan_respond_to_guard_reaches(c, rt, qm)) {
       emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);

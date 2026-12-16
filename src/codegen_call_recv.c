@@ -6537,6 +6537,11 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       /* the value is the Array as the loop left it, as the poly array this
          emitter answers: the receiver's own for a poly one, else its copy */
       emit_indent(g_pre, g_indent);
+      /* (a call whose slot is a box, `w = x.map! { }` with w a local that also holds nil: the Array itself, boxed) */
+      if (repr_of(c, id).kind == RK_BOXED) {
+        buf_printf(b, "_t%d", tl);
+        return 1;
+      }
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); SP_GC_ROOT(_t%d);\n", trecv, tl, trecv);
       buf_printf(b, "_t%d", trecv);
       return 1;

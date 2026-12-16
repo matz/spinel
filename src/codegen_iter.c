@@ -2671,11 +2671,13 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
    yield's slot of type want_ty: a call no class answers (the gate's
    NoMethodError, an sp_RbVal, which a boxed slot takes as it is unless
    --int-overflow=promote made the slot boxed), or a read of a constant
-   defined nowhere (a Class placeholder, which no other slot takes, a boxed
-   one included)? */
+   defined nowhere or a private one read through its scope (a Class
+   placeholder, which no other slot takes, a boxed one included)? */
 static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
   if (ty_is_nil_void_or_unknown(want_ty)) return 0;
   if (const_read_raises(c, tail)) return 1;
+  char pmsg[600];
+  if (const_path_private(c, tail, pmsg, sizeof pmsg)) return 1;
   if (nt_kind(c->nt, tail) != NK_CallNode || repr_as_ty(c, tail) != TY_UNKNOWN) return 0;
   /* a boxed slot takes the gate's raise as it is, but not a call that
      answers no value (a `super` with no method above, `(const char *)0`

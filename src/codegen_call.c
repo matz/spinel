@@ -1853,6 +1853,9 @@ static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call,
 }
 
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b) {
+  /* The guard re-enters with the receiver bound. Keep argument and
+     block materialization, including the dispatch prelude, inside it. */
+  if (sn_guard_pending(c, id) && emit_call_safe_nav_arms(c, id, b, c->nt, name, recv)) return;
   refuse_from_plan(c, id, CRF_IO_REOPEN, "refuse-io-reopen");
   CplanIOArms io = cplan_io_arms(c, id, name, IO_TYPED_CALL);
   int args = nt_ref(c->nt, id, "arguments");

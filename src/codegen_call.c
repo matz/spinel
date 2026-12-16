@@ -27912,10 +27912,8 @@ void emit_call_held(Compiler *c, int id, Buf *b) {
   g_nd_call_id = nd_saved;
 }
 static void emit_call_held_body(Compiler *c, int id, Buf *b) {
-  /* equal? with a String on a side compares the identities
-     the String plan gives its operands (emit_str_equal). Asked before
-     anything of the call is emitted: an operand emitted for another arm and
-     dropped leaves its conversion hoisted ahead of the call, to run twice. */
+  /* Resolve String identity before emitting either operand. A discarded
+     arm could otherwise hoist a conversion and run it twice. */
   if (emit_str_equal(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_at_without_array)) return;
   if (emit_or_take_back(c, id, b, emit_boxed_class_aref)) return;
@@ -28665,7 +28663,7 @@ void emit_adapter_arg_static(Compiler *c, int node, char kind, Buf *out) {
   TyKind at = repr_as_ty(c, node);
   if (kind == 's') {
     if (ty_is_string(at)) {
-      /* (one-String mode: the adapter takes the String's handle, the element) */
+      /* Pass the element handle directly to the adapter. */
       buf_puts(out, "(sp_int)(uintptr_t)");
       emit_strbuf_handle_of(c, node, out);
     }

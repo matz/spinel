@@ -26335,7 +26335,7 @@ static void reject_time_parse(Compiler *c) {
    cover refuses the entry at compile time, naming it. The kernel runs
    off-GVL on the calling thread, one at a time (R6); a raise crosses as
    (class name, message) through the exported try helper (R7). */
-/* Is parameter lv held as the String's handle (one-String mode)? The
+/* Is parameter lv held as the String's handle? The
    shim converts a Ruby String into one, as the entry's C signature takes. */
 static int ext_param_is_handle(Compiler *c, LocalVar *lv) {
   return lv && (ty_is_string(lv->type)) &&

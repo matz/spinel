@@ -1536,7 +1536,7 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
   Buf *saved_pre = g_pre; g_pre = &vpre;
   if (strbuf_slot_text(c, v, &vval)) { }
   else if (emit_strbuf_write_handle(c, v, &vval)) { }
-  /* (in the String plan's form, a box's handle) */
+  /* Preserve the handle carried by a boxed String. */
   else emit_str_form_handle(c, v, &vval);
   g_pre = saved_pre;
   buf_printf(b, "if (%s%s) { ", is_or ? "!" : "", ref);
@@ -1880,7 +1880,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else if (ro && !wo && want == TY_POLY && rdt != TY_POLY) buf_printf(b, "%s(_t%d)", oint_box(rdt), tv);
     else if (rdt == want && !rdt_h) buf_puts(b, sv);
     else if (want == TY_POLY) emit_boxed_repr(c, repr_rendered(c, rdt, rdt_h), sv, b);
-    /* (one-String mode: the other face of the same String) */
+    /* Read the bytes of the same String. */
     else if (rdt_h && want == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", sv);
     /* (an object of a class below the node's, through its cast) */
     else if (slot_takes_subclass(c, want, rdt)) emit_coerce_text(c, -1, rdt, want, CO_HOLD, sv, "a reader's value", b);

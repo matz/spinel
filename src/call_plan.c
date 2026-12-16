@@ -22248,10 +22248,8 @@ int cplan_nil(Compiler *c, int id) {
     Repr sr = repr_of_slot(c, lv);
     if (!lv || !(sr.kind == RK_PTR && (sr.handle || sr.as_ty == rt))) return CN_NONE;
   }
-  /* a shared String's handle a call renders is not bound like a value
-     (one-String mode: an ivar's is its slot's, held by the head as a
-     local's is; every ivar String is the handle there, where the
-     default mode tests one the plan leaves untested in its arms) */
+  /* An ivar tested here has a stable slot like a local. Other String
+     results need their own nil check unless conversion handles it. */
   else if (repr_is_strbuf(rr) && !((ivar_tested || conv))) return CN_NONE;
   /* a nil the program writes (an element of an Array it stores one into
      or leaves a gap in, too); not one the fact cannot bound (an element

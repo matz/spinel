@@ -21492,9 +21492,8 @@ int infer_for_index(Compiler *c) {
       LocalVar *lv = scope_local_intern(isc, vn);
       lv->is_block_param = 1;  /* iteration-bound: survives the write-types reset */
       et = for_local_other_writes(c, lv, vn, et);
-      /* (a String index the share rule made the handle is that String
-         already: resetting it each round kept the fixpoint from settling,
-         as infer_catch_block_params says) */
+      /* A String index held by its handle already has the required type.
+         Resetting it each round prevents convergence. */
       if (lv_is_handle_of(c, lv, et)) continue;
       if (lv->type != et) { lv_set_type(lv, et); changed = 1; }
     }

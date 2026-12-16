@@ -16845,6 +16845,12 @@ sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
 }
 
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v) {
+  return sp_PolyArray_delete_found(a, v, NULL);
+}
+
+/* A removed nil is a hit. Only a miss invokes delete's fallback. */
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched) {
+  if (matched) *matched = 0;
   if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
   /* sp_poly_eq can allocate (bigint promotion) and so trigger a collection
      mid-loop; a and v may be reachable only through the call expression. */
@@ -16865,6 +16871,7 @@ sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v) {
   if (a->len == w) return sp_box_nil();
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
   if (w < a->len) a->len = w;
+  if (matched) *matched = found;
   return found ? removed : v;
 }
 

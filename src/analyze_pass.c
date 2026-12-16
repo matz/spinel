@@ -30815,7 +30815,7 @@ typedef struct {
   unsigned long narrow, self;
   char has, empty, valid;
   int n;
-  int dep[IMEMO_DEPS_MAX];
+  int *dep;
 } IrtStamp;
 static IrtStamp *g_irt_st;
 static int g_irt_cap;
@@ -30881,6 +30881,7 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
   static const Compiler *kc;
   static unsigned long k_edits;
   if (kc != c || comp_ty_edits < k_edits) {
+    for (int i = 0; i < g_irt_cap; i++) free(g_irt_st[i].dep);
     if (g_irt_cap) memset(g_irt_st, 0, sizeof(IrtStamp) * (size_t)g_irt_cap);
     kc = c;
   }
@@ -30905,7 +30906,7 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
   unsigned long at = comp_ty_edits, moves = comp_owner_moves;
   int rec = imemo_step_open(s);
   int ch = irt_scope(c, s, x);
-  int dep[IMEMO_DEPS_MAX];
+  static int dep[IMEMO_STEP_DEPS];
   int n = imemo_step_close(rec, dep);
   int quiet = !ch && comp_owner_moves == moves && rec >= 0 && irt_scope_kept(&snap, &c->scopes[s]);
   if (same && !quiet) {
@@ -30919,6 +30920,7 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
     st->at = at; st->key = key; st->acc = acc; st->has = has; st->empty = empty; st->narrow = narrow;
     st->self = irt_scope_sig(&c->scopes[s]);
     st->n = n;
+    st->dep = sp_xrealloc(st->dep, sizeof(int) * (size_t)(n + 1));
     memcpy(st->dep, dep, sizeof(int) * (size_t)n);
   }
   return ch;

@@ -114,6 +114,7 @@ static inline void comp_touch_class(int idx) {
   else comp_touch_global();
 }
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
+#define IMEMO_STEP_DEPS 512   /* the owners a step (imemo_step_open) lists, at most */
 #define IMEMO_DEPS_MAX 16   /* the owners one kept answer lists; more leave it program-wide */
 void imemo_dep_scope(int idx);
 void imemo_dep_class(int idx);
@@ -136,6 +137,10 @@ void imemo_dep_struct(void);   /* the method tables' and classes' shape, as the 
 void imemo_dep_scopes(void);   /* the scopes' names and shapes, as the by-name scope memos stamp them */
 #define IMEMO_DEP_SCOPES() do { if (imemo_dep_on) imemo_dep_scopes(); } while (0)
 int imemo_group_key(const void *ent);
+/* A group of the scopes sc[0], sc[stride], ... (n of them): its version is
+   the latest of theirs and of the class structure's (IMEMO_KEY_STRUCT), so
+   one key stands for a list too long for an answer's owners. -1 for none. */
+int imemo_group_key_scopes(const int *sc, int n, int stride);
 void imemo_group_reset(void);
 void imemo_dep_group(int key);
 unsigned long comp_pc_group_ver(const void *ent);

@@ -191,11 +191,22 @@ typedef struct { int n; int dep[IMEMO_DEPS]; } ImemoRec;
 static ImemoRec g_imemo_rec[IMEMO_REC_MAX];
 static int g_imemo_rec_n;
 int imemo_dep_on;
+/* A step's record (imemo_step_open) holds up to IMEMO_STEP_DEPS owners: a
+   method's whole derivation reads more than one answer does. Past the
+   record's own IMEMO_DEPS they go on in g_step_more. */
+static ImemoRec *g_step_rec;
+static int g_step_more[IMEMO_STEP_DEPS - IMEMO_DEPS], g_step_more_n;
 static void imemo_rec_add(ImemoRec *r, int key) {
   if (r->n < 0) return;
   if (key == -1) { r->n = -1; return; }
   for (int i = 0; i < r->n; i++) if (r->dep[i] == key) return;
-  if (r->n == IMEMO_DEPS) { r->n = -1; return; }
+  if (r->n == IMEMO_DEPS) {
+    if (r != g_step_rec) { r->n = -1; return; }
+    for (int i = 0; i < g_step_more_n; i++) if (g_step_more[i] == key) return;
+    if (g_step_more_n == IMEMO_STEP_DEPS - IMEMO_DEPS) { r->n = -1; return; }
+    g_step_more[g_step_more_n++] = key;
+    return;
+  }
   r->dep[r->n++] = key;
 }
 void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
@@ -206,12 +217,12 @@ void imemo_dep_global(void) { if (g_imemo_rec_n > 0) g_imemo_rec[g_imemo_rec_n -
 #define IMEMO_KEY_STRUCT INT_MAX
 static Compiler *g_imemo_c;
 static unsigned long g_struct_ver;
-static struct { unsigned sm, tgen; int nscopes, nclasses; } g_struct_st;
+static struct { unsigned sm, tgen, vgen; int nscopes, nclasses; } g_struct_st;
 static unsigned long imemo_struct_ver(void) {
   Compiler *c = g_imemo_c;
-  if (c && (g_struct_st.sm != comp_scope_index_gen() || g_struct_st.tgen != comp_table_gen ||
+  if (c && (g_struct_st.sm != comp_scope_index_gen() || g_struct_st.tgen != comp_table_gen || g_struct_st.vgen != comp_vis_gen ||
             g_struct_st.nscopes != c->nscopes || g_struct_st.nclasses != c->nclasses)) {
-    g_struct_st.sm = comp_scope_index_gen(); g_struct_st.tgen = comp_table_gen;
+    g_struct_st.sm = comp_scope_index_gen(); g_struct_st.tgen = comp_table_gen; g_struct_st.vgen = comp_vis_gen;
     g_struct_st.nscopes = c->nscopes; g_struct_st.nclasses = c->nclasses;
     g_struct_ver = ++comp_ty_edits;
   }
@@ -236,12 +247,39 @@ void imemo_dep_scopes(void) { if (g_imemo_rec_n > 0) { imemo_scopes_ver(); imemo
 /* (group keys count down from below IMEMO_KEY_SCOPES: no scope index reaches INT_MAX / 2) */
 #define IMEMO_KEY_GROUP_TOP (INT_MAX - 2)
 #define IMEMO_KEY_GROUP_MIN (INT_MAX / 2)
-static const void **g_grp; static int g_grp_n, g_grp_cap;
-int imemo_group_key(const void *ent) {
-  if (g_grp_n >= IMEMO_KEY_GROUP_TOP - IMEMO_KEY_GROUP_MIN) return -1;
+/* (a group is a candidate list's (comp_pc_group_ver), or a list of scopes
+   of its own: g_grp_sc[i], g_grp_scn[i] where g_grp[i] is NULL) */
+static const void **g_grp; static int **g_grp_sc, *g_grp_scn; static int g_grp_n, g_grp_cap, g_grp_sc_cap;
+static int imemo_group_add(const void *ent, int *sc, int scn) {
+  if (g_grp_n >= IMEMO_KEY_GROUP_TOP - IMEMO_KEY_GROUP_MIN) { free(sc); return -1; }
   SP_VEC_ENSURE(g_grp, g_grp_cap, g_grp_n + 1, 256);
+  if (g_grp_sc_cap < g_grp_cap) {
+    g_grp_sc = sp_xrealloc(g_grp_sc, sizeof *g_grp_sc * (size_t)g_grp_cap);
+    g_grp_scn = sp_xrealloc(g_grp_scn, sizeof *g_grp_scn * (size_t)g_grp_cap);
+    for (int i = g_grp_sc_cap; i < g_grp_cap; i++) { g_grp_sc[i] = NULL; g_grp_scn[i] = 0; }
+    g_grp_sc_cap = g_grp_cap;
+  }
   g_grp[g_grp_n] = ent;
+  free(g_grp_sc[g_grp_n]);
+  g_grp_sc[g_grp_n] = sc; g_grp_scn[g_grp_n] = scn;
   return IMEMO_KEY_GROUP_TOP - g_grp_n++;
+}
+int imemo_group_key(const void *ent) { return imemo_group_add(ent, NULL, 0); }
+/* See compiler.h. */
+int imemo_group_key_scopes(const int *sc, int n, int stride) {
+  int *v = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int i = 0; i < n; i++) v[i] = sc[(size_t)i * (size_t)stride];
+  return imemo_group_add(NULL, v, n);
+}
+static unsigned long imemo_group_ver(int i) {
+  if (g_grp[i]) return comp_pc_group_ver(g_grp[i]);
+  unsigned long v = 0;
+  for (int k = 0; k < g_grp_scn[i]; k++) {
+    int s = g_grp_sc[i][k];
+    unsigned long w = s >= 0 && s < comp_scope_ver_cap ? comp_scope_ver[s] : comp_global_ver;
+    if (w > v) v = w;
+  }
+  return v;
 }
 void imemo_group_reset(void) { g_grp_n = 0; }
 void imemo_dep_group(int key) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], key); } }
@@ -251,7 +289,7 @@ static unsigned long imemo_owner_ver(int key) {
   if (key >= IMEMO_KEY_GROUP_MIN) {
     int i = IMEMO_KEY_GROUP_TOP - key;
     if (i >= g_grp_n) return ULONG_MAX;
-    unsigned long v = imemo_struct_ver(), m = comp_pc_group_ver(g_grp[i]);
+    unsigned long v = imemo_struct_ver(), m = imemo_group_ver(i);
     return v > m ? v : m;
   }
   if (key == -1) return comp_global_ver;
@@ -276,9 +314,10 @@ int imemo_owners_stand(const int *dep, int n, unsigned long at) {
   return 1;
 }
 int imemo_step_open(int scope) {
-  if (g_imemo_rec_n >= IMEMO_REC_MAX) return -1;
+  if (g_imemo_rec_n >= IMEMO_REC_MAX || g_step_rec) return -1;
   int i = g_imemo_rec_n++;
   g_imemo_rec[i].n = 0;
+  g_step_rec = &g_imemo_rec[i]; g_step_more_n = 0;
   imemo_dep_on = 1;
   imemo_rec_add(&g_imemo_rec[i], scope);
   return i;
@@ -286,14 +325,19 @@ int imemo_step_open(int scope) {
 int imemo_step_close(int rec, int *dep) {
   if (rec < 0) return -1;
   ImemoRec r = g_imemo_rec[rec];
+  int n = r.n < 0 ? -1 : r.n + g_step_more_n;
+  if (n > 0) {
+    memcpy(dep, r.dep, sizeof(int) * (size_t)r.n);
+    memcpy(dep + r.n, g_step_more, sizeof(int) * (size_t)g_step_more_n);
+  }
+  g_step_rec = NULL; g_step_more_n = 0;
   g_imemo_rec_n = rec;
   imemo_dep_on = g_imemo_rec_n > 0;
   if (g_imemo_rec_n > 0) {
     ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
-    if (r.n < 0) up->n = -1; else for (int i = 0; i < r.n; i++) imemo_rec_add(up, r.dep[i]);
+    if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
   }
-  for (int i = 0; i < (r.n > 0 ? r.n : 0); i++) dep[i] = r.dep[i];
-  return r.n;
+  return n;
 }
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {

@@ -2957,7 +2957,7 @@ unsigned comp_class_shape_gen(void) { return cmc_shape; }
 /* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
    linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
 typedef struct { const char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
-typedef struct { int *resp; int n; } CmcResp;
+typedef struct { int *resp; int n, gkey; } CmcResp;
 static CmcSlot *cmc_slots;
 static int *cmc_snext; static unsigned char *cmc_sbits;
 static CmcResp *cmc_resp;
@@ -3375,7 +3375,8 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
   int sid = cmc_slot(c, name, is_cm);
   if (sid == -2) {
     *n = 0;
-    if (imemo_dep_on) imemo_dep_global();
+    /* (no class answers it: an answer the class structure's stamps keep, as the memo does) */
+    if (imemo_dep_on) imemo_dep_struct();
     return &cmc_empty_resp;
   }
   if (sid < 0) { *n = -1; return NULL; }
@@ -3402,10 +3403,10 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
       int nc = cmc_resp_cap ? cmc_resp_cap * 2 : 128;
       while (nc <= sid) nc *= 2;
       cmc_resp = sp_xrealloc(cmc_resp, sizeof *cmc_resp * (size_t)nc);
-      for (int i = cmc_resp_cap; i < nc; i++) { cmc_resp[i].resp = NULL; cmc_resp[i].n = -1; }
+      for (int i = cmc_resp_cap; i < nc; i++) { cmc_resp[i].resp = NULL; cmc_resp[i].n = -1; cmc_resp[i].gkey = 0; }
       cmc_resp_cap = nc;
     }
-    if (cmc_resp[sid].n < 0) { cmc_resp[sid].resp = r; cmc_resp[sid].n = cnt; }
+    if (cmc_resp[sid].n < 0) { cmc_resp[sid].resp = r; cmc_resp[sid].n = cnt; cmc_resp[sid].gkey = 0; }
     else free(r);
   }
   *n = cmc_resp[sid].n;
@@ -3415,8 +3416,17 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
   const int *resp = comp_name_responders_nodep(c, name, is_cm, n);
   /* (the responders are read over every class, and each method found is
-     what the asker reads next) */
+     what the asker reads next. The list is the memo's, kept while the class
+     structure's stamps stand: its group, of the methods found, stands for
+     both, where noting each method ran past an answer's owners for a name
+     many classes answer and left the answer the program's) */
   if (resp && imemo_dep_on) {
+    int sid = *n > 0 ? cmc_slot(c, name, is_cm) : -1;
+    if (sid >= 0 && sid < cmc_resp_cap && cmc_resp[sid].resp == resp) {
+      if (!cmc_resp[sid].gkey) cmc_resp[sid].gkey = imemo_group_key_scopes(resp + 1, *n, 2);
+      if (cmc_resp[sid].gkey > 0) { imemo_dep_group(cmc_resp[sid].gkey); return resp; }
+    }
+    if (*n == 0) { imemo_dep_struct(); return resp; }
     imemo_dep_global();
     for (int i = 0; i < *n; i++) imemo_dep_scope(resp[2 * i + 1]);
   }

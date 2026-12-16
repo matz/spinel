@@ -678,6 +678,15 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   const char *r = x->rtext;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
+    /* a boxed argument: its Range's bounds, at run time, as Integer#clamp reads one */
+    if (t0 == TY_POLY) {
+      Buf cb; memset(&cb, 0, sizeof cb);
+      buf_printf(&cb, "sp_poly_clamp_range_box(sp_box_float(%s), ", r); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")");
+      if (repr_of(c, x->id).kind == RK_BOXED) buf_puts(b, cb.p);
+      else emit_unbox_text(c, repr_as_ty(c, x->id), cb.p, b);
+      free(cb.p);
+      return 1;
+    }
     if (t0 == TY_FLOAT_RANGE &&
         nt_type(nt, nt_paren_single(nt, argv[0])) &&
         nt_kind(nt, nt_paren_single(nt, argv[0])) != NK_RangeNode) {

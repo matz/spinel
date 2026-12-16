@@ -1584,8 +1584,49 @@ int value_may_be_range(Compiler *c, int node) {
   return walk_range_source(c, node, range_value_node);
 }
 
+/* ...or an Enumerator (an ArithmeticSequence selects every step-th
+   element, as a Range selects a span): its static type, or a local one of
+   whose writes in its scope is one, or an element read out of an Array
+   literal holding one (`[s, 1][0]`) */
+static int index_value_enum(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  if (comp_ntype(c, v) == TY_ENUMERATOR) return 1;
+  if (nt_kind(nt, v) == NK_ArrayNode) {
+    int ne = 0; const int *el = nt_arr(nt, v, "elements", &ne);
+    for (int k = 0; k < ne; k++) if (comp_ntype(c, el[k]) == TY_ENUMERATOR) return 1;
+  }
+  return 0;
+}
+static int index_may_be_enum(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count) return 0;
+  if (comp_ntype(c, node) == TY_ENUMERATOR) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int r = nt_ref(nt, node, "receiver");
+    if (nm && sp_streq(nm, "[]") && r >= 0 && nt_kind(nt, r) == NK_ArrayNode && index_value_enum(c, r)) return 1;
+    /* (a Range's blockless step or %, on a receiver that may be one) */
+    return nm && (sp_streq(nm, "step") || sp_streq(nm, "%")) && r >= 0 && nt_ref(nt, node, "block") < 0 &&
+           value_may_be_range(c, r);
+  }
+  if (k != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, node, "name");
+  Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+  if (!sc) return 0;
+  int si = (int)(sc - c->scopes);
+  for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+    if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
+    const char *wn = nt_str(nt, wi, "name");
+    int v = nt_ref(nt, wi, "value");
+    if (wn && sp_streq(wn, vn) && v >= 0 && (comp_ntype(c, v) == TY_ENUMERATOR ||
+        (nt_kind(nt, v) == NK_CallNode && index_may_be_enum(c, v)))) return 1;
+  }
+  return 0;
+}
 int index_may_be_range(Compiler *c, int node) {
-  return value_may_be_range(c, node);
+  return value_may_be_range(c, node) || index_may_be_enum(c, node);
 }
 
 /* ---- may a boxed value be other than an Integer? -----------------------

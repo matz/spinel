@@ -16434,7 +16434,12 @@ static int struct_ivar_table_under(Compiler *c, int k) {
 static int ie_rself_set_reaches(Compiler *c, int self_node, int k) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, self_node);
-  if (s && !s->is_cmethod && s->class_id >= 0 && (k == s->class_id || is_descendant(c, k, s->class_id))) return 1;
+  if (s && !s->is_cmethod && s->class_id >= 0) {
+    /* (a maker of Object's or a module's: its self is any object the method runs on, which no parent chain bounds) */
+    const ClassInfo *mk = &c->classes[s->class_id];
+    if (is_object_root(mk->name) || comp_class_is_module(c, mk)) return -1;
+    if (k == s->class_id || is_descendant(c, k, s->class_id)) return 1;
+  }
   static int *sites, nsites, csites, at_count = -1;
   if (at_count != nt->count) {
     nsites = 0;

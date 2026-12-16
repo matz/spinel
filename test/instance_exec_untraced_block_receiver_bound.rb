@@ -30,3 +30,27 @@ p r.instance_variables
 u = Unrelated.new
 p u.instance_variables
 p u.u
+
+# A block made in a method of Object's or of a module runs on whatever object
+# the method ran on, which no parent chain bounds: the maker's write lands.
+class Object
+  def make_marker = proc { @marked = :yes }
+end
+
+module Tagger
+  def make_tag = proc { @tag = :t }
+end
+
+class Box
+  include Tagger
+  def initialize = (@b = 1)
+end
+
+box = Box.new
+marker = box.make_marker
+marker.call
+tag = box.make_tag
+tag.call
+Invoker.new(Record.new(1), marker).run
+Invoker.new(Record.new(2), tag).run
+p box.instance_variables

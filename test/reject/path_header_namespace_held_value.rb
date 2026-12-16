@@ -9,7 +9,7 @@ module Other
   end
 end
 module Widget; end
-Holder = [Widget].first
+Holder = [Widget, Other][ARGV.size]
 module Holder::HMAC
   def self.label = "widget"
 end

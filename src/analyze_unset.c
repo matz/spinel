@@ -84,6 +84,16 @@ static int du_writes(Compiler *c, int n, const char *nm, int depth) {
     return du_writes(c, nt_ref(nt, n, "value"), nm, depth + 1) ||
            du_pattern_binds(nt, nt_ref(nt, n, "pattern"), nm, depth + 1);
   case NK_ParenthesesNode: return du_writes(c, nt_ref(nt, n, "body"), nm, depth + 1);
+  /* a literal's elements all run, in order (`a = [r = 1r]`, `{k: (r = 1r)}`) */
+  case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: {
+    int en = 0; const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) if (du_writes(c, el[i], nm, depth + 1)) return 1;
+    return 0;
+  }
+  case NK_AssocNode:
+    return du_writes(c, nt_ref(nt, n, "key"), nm, depth + 1) || du_writes(c, nt_ref(nt, n, "value"), nm, depth + 1);
+  case NK_AssocSplatNode: return du_writes(c, nt_ref(nt, n, "value"), nm, depth + 1);
+  case NK_SplatNode: return du_writes(c, nt_ref(nt, n, "expression"), nm, depth + 1);
   case NK_BeginNode: {
     /* an ensure always runs; a rescue can finish the begin without the
        body's write, but without one an exception skips what follows */

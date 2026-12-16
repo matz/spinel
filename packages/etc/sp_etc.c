@@ -5,10 +5,10 @@
    nil when there is no such entry: the fields of the passwd(5) entry
    (name, passwd, uid, gid, gecos, dir, shell) or of the group(5) entry
    (name, passwd, gid, the members joined by commas), separated by the
-   unit separator (0x1f). A walk answers every record, separated by the
-   record separator (0x1e). The Ruby of the package splits them and
-   builds the Structs; nothing here is thread-safe beyond what
-   getpwent(3) and getgrent(3) are.
+   unit separator (0x1f). A walk is CRuby's, one getpwent(3) or
+   getgrent(3) per step between set*ent and end*ent. The Ruby of the
+   package splits the fields and builds the Structs; nothing here is
+   thread-safe beyond what getpwent(3) and getgrent(3) are.
 
    wasm32-wasi has no user or group database (docs/wasm.md): there a
    lookup finds no entry, a walk finds none, and the login name is
@@ -43,7 +43,6 @@
 #endif
 
 #define SP_ETC_FS "\x1f"
-#define SP_ETC_RS "\x1e"
 
 /* A growing byte buffer that ends as one GC string. Only the final
    allocation touches the GC heap, so nothing needs rooting. */
@@ -159,36 +158,6 @@ const char *sp_etc_getgrnam(const char *name) { return one_group(getgrnam(name))
 const char *sp_etc_getgrgid(sp_int gid) { return one_group(getgrgid((gid_t)gid)); }
 #endif
 
-/* Every entry of the user database, from the first. */
-const char *sp_etc_passwd_all(void) {
-  etc_buf b = { 0 };
-#if !defined(__wasi__) && !(defined(__ANDROID__) && __ANDROID_API__ < 26)
-  const struct passwd *pw;
-  setpwent();
-  while ((pw = getpwent()) != NULL) {
-    if (b.n) buf_add(&b, SP_ETC_RS, 1);
-    passwd_record(&b, pw);
-  }
-  endpwent();
-#endif
-  return buf_done(&b);
-}
-
-/* Every entry of the group database, from the first. */
-const char *sp_etc_group_all(void) {
-  etc_buf b = { 0 };
-#ifndef __wasi__
-  const struct group *gr;
-  setgrent();
-  while ((gr = getgrent()) != NULL) {
-    if (b.n) buf_add(&b, SP_ETC_RS, 1);
-    group_record(&b, gr);
-  }
-  endgrent();
-#endif
-  return buf_done(&b);
-}
-
 /* Etc.nprocessors: the CPUs in this process's affinity mask on Linux,
    else the online CPUs, as CRuby's etc.c counts them */
 sp_int sp_etc_nprocessors(void) {
@@ -235,8 +204,10 @@ void sp_etc_setgrent(void) { setgrent(); }
 void sp_etc_endgrent(void) { endgrent(); }
 #endif
 
-/* The errno of the last uname, sysconf or confstr that failed, or 0. */
-static int etc_errno;
+/* The errno of the last uname, sysconf or confstr that failed, or 0: per
+   worker (SP_TLS), and read by the package right after the call, with no
+   switch of green thread between, so one thread's failure is not another's. */
+static SP_TLS int etc_errno;
 
 sp_int sp_etc_errno(void) { return etc_errno; }
 

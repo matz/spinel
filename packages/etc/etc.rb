@@ -20,8 +20,6 @@ module Etc
     native_func :getpwuid,   [:int],    :nstring, "sp_etc_getpwuid"
     native_func :getgrnam,   [:string], :nstring, "sp_etc_getgrnam"
     native_func :getgrgid,   [:int],    :nstring, "sp_etc_getgrgid"
-    native_func :passwd_all, [],        :string,  "sp_etc_passwd_all"
-    native_func :group_all,  [],        :string,  "sp_etc_group_all"
     native_func :nprocessors, [],       :int,     "sp_etc_nprocessors"
     native_func :getpwent,   [],        :nstring, "sp_etc_getpwent"
     native_func :setpwent,   [],        :void,    "sp_etc_setpwent"
@@ -233,7 +231,6 @@ module Etc
   v = Native.const("PC_TIMESTAMP_RESOLUTION"); PC_TIMESTAMP_RESOLUTION = v if v >= 0
 
   FIELD_SEPARATOR = "\x1f"
-  RECORD_SEPARATOR = "\x1e"
 
   def self.__passwd_of(rec)
     f = rec.split(FIELD_SEPARATOR, -1)
@@ -292,8 +289,15 @@ module Etc
     raise RuntimeError, "parallel passwd iteration" if @passwd_walking
     @passwd_walking = true
     begin
-      Native.passwd_all.split(RECORD_SEPARATOR).each { |rec| yield __passwd_of(rec) }
+      # the live walk getpwent steps, from the first entry, as CRuby's:
+      # a getpwent inside the block takes the next entry, and the walk
+      # goes on after it
+      Native.setpwent
+      while (rec = Native.getpwent)
+        yield __passwd_of(rec)
+      end
     ensure
+      Native.endpwent
       @passwd_walking = false
     end
     nil
@@ -305,8 +309,12 @@ module Etc
     raise RuntimeError, "parallel group iteration" if @group_walking
     @group_walking = true
     begin
-      Native.group_all.split(RECORD_SEPARATOR).each { |rec| yield __group_of(rec) }
+      Native.setgrent
+      while (rec = Native.getgrent)
+        yield __group_of(rec)
+      end
     ensure
+      Native.endgrent
       @group_walking = false
     end
     nil
@@ -345,6 +353,12 @@ module Etc
     nil
   end
 
+  # A variable is a C int, as CRuby's NUM2INT has it.
+  def self.__check_int(name)
+    raise RangeError, "integer #{name} too big to convert to 'int'" if name > 2147483647
+    raise RangeError, "integer #{name} too small to convert to 'int'" if name < -2147483648
+  end
+
   def self.__raise_errno(call)
     e = Native.errno
     raise NotImplementedError, "#{call}() function is unimplemented on this machine" if e == Errno::ENOSYS::Errno
@@ -363,6 +377,7 @@ module Etc
   # The value of a system configuration variable (an SC_ constant), or
   # nil when it has no limit.
   def self.sysconf(name)
+    __check_int(name)
     v = Native.sysconf(name)
     return v unless v == -1
     return nil if Native.errno == 0
@@ -372,6 +387,7 @@ module Etc
   # The value of a string configuration variable (a CS_ constant), or nil
   # when it has none.
   def self.confstr(name)
+    __check_int(name)
     s = Native.confstr(name)
     return s if s
     return nil if Native.errno == 0

@@ -43,3 +43,14 @@ end
 p(Etc.passwd { |u| Etc.group { |g| } })
 Etc.passwd { |u| }
 p :walk_again
+
+# the block walk is the live one: a getpwent inside it takes the next
+# entry, and the walk goes on after that one
+names = []
+taken = nil
+Etc.passwd do |u|
+  names << u.name
+  taken = Etc.getpwent.name if names.size == 1
+end
+p names.size == n - 1
+p !names.include?(taken)

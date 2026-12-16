@@ -8,7 +8,8 @@ true
 true
 Errno::EINVAL
 true
-Errno::EINVAL
+:refused
+"integer 4294967296 too big to convert to 'int'"
 true
 true
 true

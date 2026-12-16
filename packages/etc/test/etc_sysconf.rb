@@ -22,13 +22,26 @@ rescue Errno::EINVAL => e
   p e.class
 end
 
-p Etc.confstr(Etc::CS_PATH).split(":").include?("/usr/bin")
+# Android's libc has no confstr(3) and its headers no _CS_ names: there
+# CS_PATH is not defined and confstr raises NotImplementedError, which
+# reads the same here as a POSIX system's answers
+path = begin
+  Etc.confstr(Etc::CS_PATH)
+rescue NameError, NotImplementedError
+  nil
+end
+p path.nil? || path.split(":").include?("/usr/bin")
 begin
   Etc.confstr(-1)
-rescue Errno::EINVAL => e
-  p e.class
+  p :answered
+rescue Errno::EINVAL, NotImplementedError
+  p :refused
 end
-
+begin
+  Etc.sysconf(4294967296)
+rescue RangeError => e
+  p e.message
+end
 p Etc::PC_NAME_MAX.is_a?(Integer)
 p Etc.sysconfdir.is_a?(String)
 p Etc.systmpdir.is_a?(String) && File.directory?(Etc.systmpdir)

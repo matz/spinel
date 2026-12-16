@@ -2767,6 +2767,10 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
 /* A run-time-name send's switch over the name, from b[start] (`sp_RbVal _r<t>; switch (_t<t>) {`) to
    the end of b, written once as a function that each send of the same switch calls (switch_share). */
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
+/* A capture-free block's function `body`, about to go at the end of procs after its parameter
+   tables (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
+   same but for its id and temps (its tables then blanked, the body not to be written), else NULL. */
+const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);
 void ahead_body_leave(Compiler *c);

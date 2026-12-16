@@ -2424,6 +2424,15 @@ static int dn_stmt_word(const char *s, size_t n) {
   return dn_is(s, n, "else") || dn_is(s, n, "return") || dn_is(s, n, "case") || dn_is(s, n, "do") ||
          dn_is(s, n, "goto") || dn_is(s, n, "sizeof");
 }
+/* Does the `)` at s[at] close `SP_CLEANUP(`, as in `int SP_CLEANUP(f) _x = ...`, a declaration? */
+static int dn_cleanup_close(const char *s, size_t at) {
+  int depth = 0;
+  for (size_t p = at + 1, lo = at > 256 ? at - 256 : 0; p-- > lo;) {
+    if (s[p] == ')') depth++;
+    else if (s[p] == '(' && --depth == 0) return p >= 10 && memcmp(s + p - 10, "SP_CLEANUP", 10) == 0 && (p == 10 || !dn_idch(s[p - 11]));
+  }
+  return 0;
+}
 /* `_t<digits>` */
 static int dn_temp_name(const char *s, size_t n) {
   if (n < 3 || s[0] != '_' || s[1] != 't') return 0;
@@ -2623,7 +2632,8 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
         size_t j = i; while (j < n && s[j] == ' ') j++;
         int follows = j < n && ((s[j] == '=' && (j + 1 >= n || s[j + 1] != '=')) || s[j] == ';' || s[j] == '[' || s[j] == ',');
         int after_type = (k1 == 1 && !dn_stmt_word(s + p1.at, p1.n)) ||
-                         (k1 == 2 && s[p1.at] == '*' && k2 == 1 && !dn_stmt_word(s + p2.at, p2.n));
+                         (k1 == 2 && s[p1.at] == '*' && k2 == 1 && !dn_stmt_word(s + p2.at, p2.n)) ||
+                         (k1 == 2 && s[p1.at] == ')' && dn_cleanup_close(s, p1.at));
         int listed = in_decl && depth == decl_depth && k1 == 2 && (s[p1.at] == ',' || (s[p1.at] == '*' && k2 == 2 && s[p2.at] == ','));
         int wb = t.n > 3 && (memcmp(s + t.at, "_wb", 3) == 0 || memcmp(s + t.at, "_wv", 3) == 0);
         if ((follows && (after_type || listed)) || wb) {
@@ -2661,16 +2671,25 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       if (dn_set_has(&decl, w, t.n) || dn_set_has(&par, w, t.n) || dn_set_has(&lab, w, t.n)) continue;
       /* (a local of the site, or self, is passed in where the switch only reads it: the site's own stays rooted) */
       int site_var = dn_is(w, t.n, "self") || (t.n > 3 && memcmp(w, "lv_", 3) == 0);
-      if (site_var && dn_written(s, n, w, t.n)) { ok = 0; break; }
-      if (!site_var) {
+      /* (a block's captures, read through its _cap: passed in as it is) */
+      int cap = dn_is(w, t.n, "_cap");
+      if ((site_var || cap) && dn_written(s, n, w, t.n)) { ok = 0; break; }
+      /* (a block's own arguments are not passed) */
+      if (dn_is(w, t.n, "args") || dn_is(w, t.n, "argc")) { ok = 0; break; }
+      if (!site_var && !cap) {
         if (w[0] != '_') continue;
         if (w[1] == '_' || (t.n > 5 && memcmp(w, "_fzl_", 5) == 0) || (t.n > 3 && memcmp(w, "_SP", 3) == 0)) continue;
+        /* (what g_procs or the prototypes hold ahead of this: a block's function, its
+           capture struct, scan and parameter tables, a Hash's default-proc helper) */
+        if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
+            dn_is(w, t.n, "_sp_iter_collect")) continue;
         if (!dn_temp_name(w, t.n)) { ok = 0; break; }
       }
       char nm[32], ty[160];
       if (t.n >= sizeof nm) { ok = 0; break; }
       memcpy(nm, w, t.n); nm[t.n] = 0;
-      if (!dn_decl_type(b->p, start, nm, ty, sizeof ty)) { ok = 0; break; }
+      if (cap) snprintf(ty, sizeof ty, "void *");
+      else if (!dn_decl_type(b->p, start, nm, ty, sizeof ty)) { ok = 0; break; }
       dn_set_add(&par, t.at, t.n);
       buf_printf(&sig, "%s%s%s", np ? ", " : "", ty, nm);
       buf_printf(&args, "%s%s", np ? ", " : "", nm);
@@ -2726,10 +2745,64 @@ void dsend_share(Compiler *c, Buf *b, size_t start, int t) {
   snprintf(ret, sizeof ret, "_r%d", t);
   switch_share(c, b, start, head, ret, "sp_dsend_");
 }
+/* A block that captures nothing, written at many sites (the same block
+   literal in a method inlined at each arm of a switch, say), gets a
+   function per site, each the same text but for its own id and the temps'
+   numbers. The first is kept; a later one reading the same is not written,
+   and its site makes the proc from the first. So the sites themselves read
+   the same, and a switch around them can be shared. */
+typedef struct { unsigned long long h; size_t meta_at, meta_n, body_at, body_n; const char *pid; } ProcSame;
+static ProcSame *g_ps;
+static int g_ps_n, g_ps_cap;
+/* meta then body, the id `pid` (where it ends a name: `_proc_<pid>`) as `@`, temps renumbered */
+static char *proc_same_key(const char *meta, size_t mn, const char *body, size_t bn, const char *pid) {
+  Buf t = {0};
+  size_t pl = strlen(pid);
+  for (int part = 0; part < 2; part++) {
+    const char *s = part ? body : meta;
+    size_t n = part ? bn : mn;
+    for (size_t i = 0; i < n;) {
+      if (i && s[i - 1] == '_' && i + pl <= n && memcmp(s + i, pid, pl) == 0 && (i + pl == n || !dn_idch(s[i + pl]))) {
+        buf_puts(&t, "@"); i += pl; continue;
+      }
+      buf_putn(&t, s + i, 1); i++;
+    }
+    buf_puts(&t, "\n@@\n");
+  }
+  char *k = dn_key(t.p ? t.p : "", t.len, "");
+  free(t.p);
+  return k;
+}
+/* See codegen_internal.h. */
+const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid) {
+  if (g_incremental || !body) return NULL;
+  size_t bn = strlen(body);
+  char *key = proc_same_key(procs->p ? procs->p + meta_at : "", meta_n, body, bn, pid);
+  unsigned long long h = dn_hash(key, strlen(key), 14695981039346656037ULL);
+  const char *same = NULL;
+  for (int q = 0; q < g_ps_n && !same; q++) {
+    const ProcSame *e = &g_ps[q];
+    if (e->h != h || e->meta_n != meta_n || e->body_n != bn) continue;
+    char *ok = proc_same_key(procs->p + e->meta_at, e->meta_n, procs->p + e->body_at, e->body_n, e->pid);
+    if (strcmp(ok, key) == 0) same = e->pid;
+    free(ok);
+  }
+  free(key);
+  if (same) {
+    /* (its parameter tables, written ahead, go blank: nothing names them) */
+    if (meta_n) memset(procs->p + meta_at, ' ', meta_n);
+    return same;
+  }
+  if (g_ps_n == g_ps_cap) { g_ps_cap = g_ps_cap ? 2 * g_ps_cap : 256; g_ps = sp_xrealloc(g_ps, (size_t)g_ps_cap * sizeof *g_ps); }
+  /* (the body goes in at the end of procs, where the caller appends it) */
+  g_ps[g_ps_n++] = (ProcSame){ h, meta_at, meta_n, procs->len, bn, pid };
+  return NULL;
+}
 /* (a new program's emission starts with no switch shared) */
 void dnew_share_reset(void) {
   for (int q = 0; q < g_dn_n; q++) free(g_dn[q].key);
   free(g_dn); g_dn = NULL; g_dn_n = g_dn_cap = g_dn_next = 0;
+  free(g_ps); g_ps = NULL; g_ps_n = g_ps_cap = 0;
 }
 
 /* See codegen_call_arms.h. */

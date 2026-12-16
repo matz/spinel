@@ -13036,7 +13036,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   ProcReceiver receiver = proc_receiver(c, bs, create, body);
 
   ProcMetadata meta;
+  size_t meta_at = g_procs.len;   /* (its parameter tables in g_procs) */
   emit_proc_metadata(c, create, pid, is_lambda, nnumbered, &meta);
+  size_t meta_n = g_procs.len - meta_at;
 
   /* capture struct + GC scan (only when the proc captures). cap_scan marks
      the cap struct itself first (sp_Proc_scan does not), then each cell --
@@ -13269,8 +13271,20 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (pr_lambda) buf_puts(pb, "    }\n  _pr_done: ;\n  return 0;\n");
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
-  buf_drain_to(&proc_body_buf, &g_procs);
-  fzl_publish(literals);
+  /* (one capturing nothing that reads as one written before is made from that one: proc_same_body) */
+  const char *same = ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc &&
+                     !brk_blk && (!re_lex || !g_pre)
+                     ? proc_same_body(&g_procs, meta_at, meta_n, proc_body_buf.p, pid) : NULL;
+  if (same) {
+    pid = same;
+    if (meta.count) snprintf(meta.args, sizeof meta.args, "_proc_kinds_%s, _proc_names_%s", pid, pid);
+    free(proc_body_buf.p);
+    fzl_unwind(literals);   /* (the dropped copy's literal uses: the one it reads as keeps its own) */
+  }
+  else {
+    buf_drain_to(&proc_body_buf, &g_procs);
+    fzl_publish(literals);
+  }
   g_conv_hold = sv_conv_hold;
   leave_proc_frame(&frame);
   if (bs_moved) {

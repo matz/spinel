@@ -15594,6 +15594,8 @@ static int marshal_ivar_type_ok(TyKind t) {
     case TY_SYMBOL: case TY_BIGINT: case TY_POLY: case TY_NIL:
     /* a Rational held by value (DateTime's @sec_fraction) */
     case TY_RATIONAL:
+    /* a Time, by its reference (sp_marshal.c writes it as CRuby's _dump does) */
+    case TY_TIME:
       return 1;
     default:
       /* a nested user object reloads with its real cls_id */
@@ -15664,6 +15666,7 @@ static void emit_marshal_box_ivar_n(Compiler *c, TyKind t, const char *expr, con
     case TY_SYMBOL: buf_printf(b, "sp_box_sym(%s)", expr); break;
     case TY_BIGINT: buf_printf(b, "(%s ? sp_box_bigint(%s) : sp_box_nil())", expr, expr); break;
     case TY_RATIONAL: buf_printf(b, "sp_box_rational(%s)", expr); break;
+    case TY_TIME:   buf_printf(b, "(%s ? sp_box_time(%s) : sp_box_nil())", expr, expr); break;
     default:        buf_puts(b, "sp_box_nil()"); break;
   }
 }
@@ -15696,6 +15699,7 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
        (sp_box_bigint normalizes, #4594): convert rather than answer NULL */
     case TY_BIGINT: buf_puts(b, "(val.tag == SP_TAG_NIL ? NULL : sp_poly_as_bigint(val))"); break;
     case TY_RATIONAL: buf_puts(b, "(val.tag == SP_TAG_NIL ? (sp_Rational){0} : sp_poly_as_rational(val))"); break;
+    case TY_TIME:   buf_puts(b, "(val.tag == SP_TAG_OBJ && val.cls_id == SP_BUILTIN_TIME ? (sp_Time *)val.v.p : NULL)"); break;
     default:        buf_puts(b, "0"); break;
   }
 }

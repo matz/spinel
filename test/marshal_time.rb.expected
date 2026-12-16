@@ -1,0 +1,36 @@
+"\x04\bIu:\tTime\r \x80\x11\xC0\x00\x00\x00\x00\x06:\tzoneI\"\bUTC\x06:\x06EF"
+1970-01-01 00:00:00 UTC
+true
+"UTC"
+"\x04\bIu:\tTime\r \x80\x11\xC0@\xE2\x01\x00\t:\rnano_numi\x02\x15\x03:\rnano_deni\x06:\rsubmicro\"\ax\x90:\tzoneI\"\bUTC\x06:\x06EF"
+123456789
+true
+"\x04\bIu:\tTime\r \x80\x11\xC0\x00\x00\x00\x00\b:\rnano_numi\x06:\rnano_deni\b:\tzoneI\"\bUTC\x06:\x06EF"
+(1/3000000000)
+true
+"\x04\bIu:\tTime\r\xD6\xE9\x1E\x80\x00\x00@5\a:\voffseti\x02\x90~:\tzone0"
+2023-11-15 07:13:20 +0900
+nil
+32400
+false
+"\x04\bIu:\tTime\x0F \x00\x00\xC0\x00\x00\x00\x00\x06d\x06:\tzoneI\"\bUTC\x06:\x06EF"
+1800-01-01 00:00:00 UTC
+"\x04\bIu:\tTime\x10 \xC0\xFF\xFF\x00\x00\x00\x00\a\x05\n\x06:\tzoneI\"\bUTC\x06:\x06EF"
+70000-01-01 00:00:00 UTC
+"\x04\b[\aIu:\tTime\r \x80\x11\xC0\x00\x00P\x00\x06:\tzoneI\"\bUTC\x06:\x06EF@\a"
+[1970-01-01 00:00:05 UTC, 1970-01-01 00:00:05 UTC]
+true
+"\x04\b[\aIu:\tTime\r \x80\x11\xC0\x00\x00\x10\x00\x06:\tzoneI\"\bUTC\x06:\x06EFIu;\x00\r \x80\x11\xC0\x00\x00 \x00\x06;\x06@\x06"
+true
+true
+true
+false
+true
+nil
+2001-02-03 04:05:06 UTC
+"x"
+2001
+nil
+1970-01-01 00:00:00 UTC..1970-01-01 00:00:05 UTC
+false
+{t: 2020-01-02 03:04:05.5 UTC}

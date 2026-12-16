@@ -96,6 +96,17 @@ sp_Time sp_timev_localtime(sp_Time t);
 /* Broken-down resolver: is_utc selects gmtime vs localtime, off is the
    UTC offset in seconds, zbuf is the timezone abbreviation (SP_TIME_ZBUF bytes). */
 #define SP_TIME_ZBUF 256
+
+/* Marshal's record of a Time (sp_time_mar_parts / sp_time_mar_make): the
+   8 bytes of its UTC civil fields, the years past their 16 bits (yext, a
+   distance from 1900 or 1900+0xffff), and its instance variables: the part
+   below the microsecond (nano_num / nano_den nanoseconds, and submicro's
+   packed digits), the offset unless UTC, and the zone's name (zone_nil: nil;
+   zkey, from sp_time_mar_parts, the name's one copy, which a dump links) */
+typedef struct { unsigned char head[8]; int64_t yext; int utc, has_nano, nsub, has_off, zone_nil; const char *zkey;
+                 int64_t nano_num, nano_den, off; unsigned char sub[2]; char zone[SP_TIME_ZBUF]; } sp_TimeMar;
+void sp_time_mar_parts(sp_Time t, sp_TimeMar *m);
+sp_Time sp_time_mar_make(const unsigned char *d, const sp_TimeMar *m);
 void sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf);
 int64_t sp_timev_vtm_y(sp_Time t, struct tm *bd, int32_t *off, char *zbuf);   /* ...answering the full year, which tm_year cannot hold past an int */
 

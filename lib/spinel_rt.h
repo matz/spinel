@@ -2184,7 +2184,7 @@ static sp_Time sp_timev_in_zone_v(sp_Time t, sp_RbVal z, int nil_local) {
   int isu = 0;
   int64_t off = sp_time_zone_val_off(z, &isu);
   if (isu) { t.is_utc = 1; t.utc_off = 0; }
-  else { t.is_utc = 2; t.utc_off = (int32_t)off; }
+  else { t.is_utc = 2; t.utc_off = (int32_t)off; t.lzn = NULL; }
   return t;
 }
 static sp_Time *sp_time_in_zone_v(const sp_Time *t, sp_RbVal z, int nil_local) SP_UNUSED;

@@ -621,14 +621,14 @@ invalid: {
 sp_Time sp_timev_in_zone_i(sp_Time t, int64_t off) {
   if (off <= -86400 || off >= 86400)
     sp_raise_cls("ArgumentError", "utc_offset out of range");
-  t.is_utc = 2; t.utc_off = (int32_t)off;
+  t.is_utc = 2; t.utc_off = (int32_t)off; t.lzn = NULL;
   return t;
 }
 sp_Time sp_timev_in_zone_s(sp_Time t, const char *z) {
   int isu = 0;
   int64_t off = sp_time_zone_arg_off(z, &isu);
   if (isu) { t.is_utc = 1; t.utc_off = 0; }
-  else { t.is_utc = 2; t.utc_off = (int32_t)off; }
+  else { t.is_utc = 2; t.utc_off = (int32_t)off; t.lzn = NULL; }
   return t;
 }
 
@@ -788,6 +788,7 @@ sp_Time sp_timev_getlocal_off(sp_Time t, int64_t off) {
     sp_raise_cls("ArgumentError", "utc_offset out of range");
   t.is_utc = 2;
   t.utc_off = (int32_t)off;
+  t.lzn = NULL;
   return t;
 }
 
@@ -865,7 +866,7 @@ int64_t sp_timev_vtm_y(sp_Time t, struct tm *bd, int32_t *off, char *zbuf) {
     if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh)) memset(bd, 0, sizeof(*bd));
     else sp_time_epoch_to_tm(sh, bd, &year);
     if (off) *off = t.utc_off;
-    if (zbuf) zbuf[0] = 0;
+    if (zbuf) snprintf(zbuf, SP_TIME_ZBUF, "%s", t.lzn ? t.lzn : "");
   } else if (t.is_utc) {
     sp_time_epoch_to_tm(t.tv_sec, bd, &year);
     if (off) *off = 0;
@@ -1322,6 +1323,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
          time has no zone NAME at all, so %Z is empty there (Time#zone is nil). */
       if (t.is_utc) {
         if (t.is_utc == 1) { memcpy(val, "UTC", 3); vl = 3; }
+        else if (t.lzn && strlen(t.lzn) < sizeof val) { vl = strlen(t.lzn); memcpy(val, t.lzn, vl); }
         else vl = 0;
       } else if (sp_time_lfixed(t)) {
         const char *z = t.lzn ? t.lzn : "";
@@ -1662,7 +1664,7 @@ const char *sp_timev_iso8601_frac(sp_Time t, int64_t digits) {
 const char *sp_timev_zone(sp_Time t) {
   /* a fixed-offset Time has no zone NAME, and CRuby answers nil for it rather
      than the empty string the broken-down form leaves behind (#3701) */
-  if (t.is_utc == 2) return NULL;
+  if (t.is_utc == 2) return t.lzn ? sp_str_dup_external(t.lzn) : NULL;
   if (t.is_utc) return sp_str_from_bytes("UTC", 3);
   if (sp_time_lfixed(t)) return sp_str_dup_external(t.lzn ? t.lzn : "");
   char buf[SP_TIME_ZBUF];
@@ -2289,3 +2291,87 @@ const char *sp_time_zone(const sp_Time *t) { return sp_timev_zone(*sp_time_fix(t
 const char *sp_time_inspect_v(const sp_Time *t) { return sp_timev_inspect_v(*sp_time_fix(t)); }
 const char *sp_time_to_s_v(const sp_Time *t) { return sp_timev_to_s_v(*sp_time_fix(t)); }
 
+
+/* Marshal's record of a Time (CRuby's time_mdump): the UTC civil fields
+   packed in two little-endian words, with what they cannot hold beside them
+   (sp_time.h, sp_TimeMar) */
+void sp_time_mar_parts(sp_Time t, sp_TimeMar *m) {
+  struct tm b;
+  int64_t y = 1900;
+  memset(m, 0, sizeof *m);
+  sp_time_epoch_to_tm(t.tv_sec, &b, &y);
+  int64_t yf;
+  if (y > 1900 + 0xffff) { m->yext = y - (1900 + 0xffff); yf = 0xffff; }
+  else if (y < 1900) { m->yext = 1900 - y; yf = 0; }
+  else yf = y - 1900;
+  m->utc = t.is_utc == 1;
+  int64_t usec = t.tv_nsec / 1000, nsec = t.tv_nsec % 1000;
+  uint32_t p = (uint32_t)1 << 31 | (uint32_t)m->utc << 30 | (uint32_t)yf << 14 | (uint32_t)b.tm_mon << 10 |
+               (uint32_t)b.tm_mday << 5 | (uint32_t)b.tm_hour;
+  uint32_t s = (uint32_t)b.tm_min << 26 | (uint32_t)b.tm_sec << 20 | (uint32_t)usec;
+  for (int i = 0; i < 4; i++) { m->head[i] = (unsigned char)(p >> (8 * i)); m->head[4 + i] = (unsigned char)(s >> (8 * i)); }
+  /* below the microsecond: the nanoseconds as a fraction (nano_num / nano_den), and its
+     three digits packed two to a byte (submicro) */
+  int64_t num = nsec, den = 1;
+  if (t.rd > 0 && !__builtin_mul_overflow(nsec, t.rd, &num) && !__builtin_add_overflow(num, t.rn, &num)) den = t.rd;
+  else num = nsec;
+  if (num) { m->has_nano = 1; m->nano_num = num; m->nano_den = den; }
+  if (nsec) {
+    m->sub[1] = (unsigned char)((nsec % 10) << 4);
+    m->sub[0] = (unsigned char)((nsec / 100 % 10) << 4 | (nsec / 10 % 10));
+    m->nsub = m->sub[1] ? 2 : 1;
+  }
+  if (!m->utc) {
+    m->has_off = 1;
+    m->off = sp_timev_utc_offset(t);
+  }
+  /* the zone's name: none for a bare offset */
+  if (m->utc) snprintf(m->zone, sizeof m->zone, "UTC");
+  else if (t.is_utc == 2) { if (t.lzn) snprintf(m->zone, sizeof m->zone, "%s", t.lzn); else m->zone_nil = 1; }
+  else {
+    struct tm lb;
+    sp_timev_vtm(t, &lb, NULL, m->zone);
+  }
+  /* (one name, one object: CRuby's zone names are shared strings) */
+  if (!m->zone_nil) m->zkey = sp_zone_name_intern(m->zone);
+}
+/* The Time a record makes (CRuby's time_mload): one with an offset keeps it
+   fixed, under the zone's name where the record gives one */
+sp_Time sp_time_mar_make(const unsigned char *d, const sp_TimeMar *m) {
+  uint32_t p = 0, s = 0;
+  for (int i = 0; i < 4; i++) { p |= (uint32_t)d[i] << (8 * i); s |= (uint32_t)d[4 + i] << (8 * i); }
+  sp_Time t = (sp_Time){0, 0, 0, 0};
+  int64_t usec;
+  if (!(p & (uint32_t)1 << 31)) {
+    t.tv_sec = (int64_t)p;
+    usec = (int64_t)s;
+  }
+  else {
+    int64_t yf = (p >> 14) & 0xffff, y = 1900 + yf;
+    if (m->yext) y = yf == 0xffff ? y + m->yext : y - m->yext;
+    t.tv_sec = sp_time_civil_epoch(y, ((p >> 10) & 0xf) + 1, (p >> 5) & 0x1f, p & 0x1f, (s >> 26) & 0x3f, (s >> 20) & 0x3f);
+    usec = s & 0xfffff;
+    if ((p >> 30) & 1) t.is_utc = 1;
+  }
+  int64_t ns = usec * 1000;
+  if (m->has_nano && m->nano_den > 0) {
+    int64_t q = m->nano_num / m->nano_den, r = m->nano_num % m->nano_den;
+    if (r < 0) { r += m->nano_den; q--; }
+    ns += q;
+    if (r) {
+      int64_t a = r, b = m->nano_den;
+      while (b) { int64_t c = a % b; a = b; b = c; }
+      t.rn = r / a; t.rd = m->nano_den / a;
+    }
+  }
+  else if (m->nsub)
+    ns += (m->sub[0] >> 4) * 100 + (m->sub[0] & 0xf) * 10 + (m->nsub > 1 ? m->sub[1] >> 4 : 0);
+  t.tv_sec += ns / 1000000000;
+  t.tv_nsec = (int32_t)(ns % 1000000000);
+  if (!t.is_utc && m->has_off && m->off > -86400 && m->off < 86400) {
+    t.is_utc = 2;
+    t.utc_off = (int32_t)m->off;
+    t.lzn = m->zone_nil || !m->zone[0] ? NULL : sp_zone_name_intern(m->zone);
+  }
+  return t;
+}

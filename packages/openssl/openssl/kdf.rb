@@ -1,11 +1,6 @@
 # OpenSSL::KDF.hkdf -- HKDF (RFC 5869) -- and OpenSSL::KDF.pbkdf2_hmac /
 # OpenSSL::PKCS5.pbkdf2_hmac -- PBKDF2 (RFC 8018), CRuby's spellings and keywords.
-#
-# No C: HKDF is HMAC over raw bytes, extract then expand, and the raw HMAC
-# spelling landed beside this file. Writing it in Ruby keeps it out of the
-# OPENSSL_AVAILABLE gate -- a program that reaches HKDF through this package
-# gets it whether or not the build found libcrypto's headers, the same way
-# OpenSSL::Digest works.
+# HKDF uses the package's raw HMAC. PBKDF2 uses libcrypto directly.
 module OpenSSL
   module KDF
     class KDFError < OpenSSLError
@@ -40,35 +35,15 @@ module OpenSSL
       blocks.join.byteslice(0, length).b
     end
 
-    # PBKDF2 (RFC 8018) over HMAC, CRuby's keywords; `hash` is a name or a
-    # Digest. In Ruby over the raw HMAC, as hkdf is.
+    # PBKDF2 (RFC 8018), CRuby's keywords; `hash` is a name or a Digest. One
+    # call into libcrypto: password hashing runs hundreds of thousands of
+    # iterations, and a round trip through HMAC.digest for each allocates a
+    # String and XORs it byte by byte.
     def self.pbkdf2_hmac(pass, salt:, iterations:, length:, hash:)
-      algo = hash.is_a?(Digest) ? hash.name : hash.to_s.upcase
-      hlen = case algo
-             when "SHA256" then 32
-             when "SHA1"   then 20
-             else raise Digest::DigestError, "unsupported digest algorithm: #{hash}"
-             end
-      raise KDFError, "iterations must be positive" if iterations <= 0
-      out = []
-      have = 0
-      i = 1
-      while have < length
-        u = HMAC.digest(algo, pass, salt + [i].pack("N"))
-        t = u.bytes
-        (iterations - 1).times do
-          u = HMAC.digest(algo, pass, u)
-          k = 0
-          while k < hlen
-            t[k] = t[k] ^ u.getbyte(k)
-            k += 1
-          end
-        end
-        out << t.pack("C*")
-        have += hlen
-        i += 1
-      end
-      out.join.byteslice(0, length).b
+      pass = OpenSSL.send(:comparison_string, pass)
+      salt = OpenSSL.send(:comparison_string, salt)
+      algo = hash.is_a?(Digest) ? hash.name : OpenSSL.send(:comparison_string, hash)
+      Native.pbkdf2(pass, salt, iterations, length, algo)
     end
   end
 

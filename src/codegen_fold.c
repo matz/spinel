@@ -13360,12 +13360,12 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
   if (from_o && pt == TY_POLY) buf_printf(b, "%s(%s)", from == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", tn);
   else if (from_o && pt == from && !pto) buf_printf(b, "%s(%s)", oint_arg(pt), tn);
   else if (!from_o && pt == from && pto) buf_printf(b, "%s(%s)", oint_of(pt), tn);
-  else if (pt == TY_POLY && !ty_is_untyped(from)) emit_boxed_text(c, from, tn, b);
+  else if (pt == TY_POLY && !ty_is_untyped(from)) emit_boxed_repr(c, repr_rendered(c, from, from_h), tn, b);
   /* (a parameter that holds its nil takes the box's oint, nil kept: #9398) */
   else if (from == TY_POLY && !ty_is_untyped(pt) && pto) emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), tn, b);
   else if (from == TY_POLY && !ty_is_untyped(pt)) emit_unbox_repr(c, repr_rendered(c, pt, pt_h), tn, b);
-  else if (from == TY_STRING && pt == TY_STRING && from_h != pt_h)
-    buf_printf(b, pt_h ? "sp_strface_h_bytes(%s)" : "sp_strbuf_read(%s)", tn);
+  else if (from == TY_STRING && pt == TY_STRING)
+    buf_printf(b, "%s%s%s", str_face_conv_open(from_h, pt_h), tn, str_face_conv_close(from_h, pt_h));
   else buf_puts(b, tn);
 }
 
@@ -14537,7 +14537,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
       Repr er = ep ? repr_of_slot(c, ep) : (Repr){ .as_ty = TY_POLY };
       TyKind et = er.as_ty;
       char txt[80]; snprintf(txt, sizeof txt, "lv_%s", fwd_encl->pnames[fwd_base_d + k]);
-      if (p && (ty_is_untyped(p->type)) && et != TY_POLY) emit_boxed_text(c, et, txt, &ab);
+      if (p && ty_is_untyped(p->type) && et != TY_POLY) emit_boxed_repr(c, er, txt, &ab);
       else buf_puts(&ab, txt);
       Repr pr = p ? (p->type == TY_UNKNOWN ? (Repr){ .as_ty = TY_POLY } : repr_of_slot(c, p)) : er;
       TyKind att = pr.as_ty; int att_h = pr.handle;

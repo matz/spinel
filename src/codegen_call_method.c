@@ -1940,11 +1940,11 @@ static CplanClassArm *capture_self_cls_arms(Compiler *c, int mn, int umi, const 
    (sp_bm_set_self_class) or the boxed receiver in its self's one-element
    holder (sp_bm_set_held), so the receiver picks the owner at run time. A
    class value on the class side, among the classes of the program with a
-   class method of the name (call_target on the class side, no site: the
-   maker keeps its own plan), each arm the owner the method's facts name
+   class method of the name at the capture (CT_CMETHOD | CT_CAPTURE),
+   each arm the owner the method's facts name
    (emit_method_owner_class: a module an extend gave it, the class's own
-   singleton class where it defines the method itself), NameError for a
-   class with none, as its `method` would have raised; an instance of a
+   singleton class where it defines the method itself), then the program's
+   inherited root method at the capture, or NameError where none answers; an instance of a
    class of the program on the instance side through the arms the plan
    gives the capture (cplan_capture_class_arms: a def's owner, an accessor's
    class). A version entry among the arms leaves the call as it was (0): its
@@ -1973,16 +1973,24 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
              tr, tv, tr, tr, tr, tr, to, tv, tv);
   for (int k = 0; k < c->nclasses; k++) {
     if (comp_class_is_module(c, &c->classes[k])) continue;
-    int mi = call_target(c, -1, k, sym, CT_CMETHOD, NULL);
+    int mi = call_target(c, mn, k, sym, CT_CMETHOD | CT_CAPTURE, NULL);
     if (mi < 0) continue;
     buf_printf(b, " case %d: _o%d = ", k, to);
     emit_method_owner_class(c, mn, mi, 0, b);
     buf_puts(b, "; break;");
   }
-  /* (the name as a C literal of its own: a quote or a percent in it is no part of the format) */
-  buf_puts(b, " default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%s'\", ");
-  emit_str_literal(b, sym);
-  buf_printf(b, ", sp_class_val_name(_t%d))); } } else { switch (_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id : -1) {", tv, tv, tv);
+  int root = cplan_root_method(c, mn, "Class", sym, NULL);
+  if (root >= 0) {
+    buf_printf(b, " default: _o%d = ", to);
+    emit_method_owner_class(c, mn, root, 0, b);
+    buf_puts(b, "; break;");
+  }
+  else {
+    buf_puts(b, " default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%s'\", ");
+    emit_str_literal(b, sym);
+    buf_printf(b, ", sp_class_val_name(_t%d)));", tv);
+  }
+  buf_printf(b, " } } else { switch (_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id : -1) {", tv, tv);
   for (int i = 0; i < na; i++) {
     buf_printf(b, " case %d: _o%d = ", arms[i].cls, to);
     if (arms[i].kind == CP_CARM_METHOD) emit_method_owner_class(c, mn, arms[i].mi, 0, b);

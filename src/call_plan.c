@@ -13150,6 +13150,12 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
   if (rd >= 0) return cplan_method_owner(c, -1, rd, unbound, sg, bname);
   const Scope *m = &c->scopes[mi];
   *sg = 0;
+  /* Kernel's def keeps its owner on the bare-call entry and the
+     instance copy installed on Object by desugar_kernel_reopen. */
+  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "kernel_def", 0)) {
+    *bname = "Kernel";
+    return -1;
+  }
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;

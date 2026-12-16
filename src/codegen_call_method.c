@@ -775,10 +775,18 @@ static void emit_capture_source(Compiler *c, int site, const char *sym, int tv, 
   buf_printf(b, "const char *_sf%d; sp_int _sl%d; ", tv, tv);
   int n;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &n);
+  /* Use the dispatch key for the captured name. A primitive reopening
+     (notably TrueClass vs FalseClass) has no object cls_id in the box. */
+  int key = ++g_tmp;
+  if (n) {
+    buf_printf(b, "int _t%d = ", key);
+    emit_poly_plan_key(c, site, PPF_KEY_CLS0 | PPF_KEY_CLSV | PPF_KEY_PRIM, tv, sym, b);
+    buf_printf(b, "; (void)_t%d; ", key);
+  }
   for (int i = 0; i < n; i++) {
     int k = arms[i].cls;
     if (comp_class_is_module(c, &c->classes[k])) continue;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ", tv, tv, k);
+    buf_printf(b, "if (_t%d == %d) ", key, k);
     emit_arm_value(c, site, &arms[i], arm_source_fn, &src, b);
     buf_puts(b, "; else ");
   }
@@ -1044,7 +1052,9 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   free(fbb.p);
   buf_puts(b, ")");
 }
-static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, int tbr, Buf *b) {
+/* A bind or unbind carries the captured position forward from source.
+   Only the initial capture selects a definition by receiver. */
+static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, int tbr, int source, Buf *b) {
   if (tbr > 0) emit_method_desc_by_recv(c, mn, mi, sym, unbound, tbr, b);
   else emit_method_desc_literal(c, mn, mi, from, sym, unbound, b);
   buf_puts(b, ", ");
@@ -1062,6 +1072,10 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   else emit_method_owner_class(c, mn, mi, unbound, b);
   int line = 0;
   const char *file = NULL;
+  if (source > 0) {
+    buf_printf(b, ", _t%d->src_file, _t%d->src_line", source, source);
+    return;
+  }
   if (tbr > 0) {
     buf_printf(b, ", _sf%d, _sl%d", tbr, tbr);
     return;
@@ -1159,12 +1173,11 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   if (tbu)
     buf_printf(b, "({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
                tbu, tvu, tvu);
-  if (tbu) buf_printf(b, "const char *_sf%d = _t%d->src_file; sp_int _sl%d = _t%d->src_line; ", tbu, tvu, tbu, tvu);
   buf_puts(b, "sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
   if (tmu >= 0)
-    emit_method_desc_args(c, mnu, tmu, -1, tbu ? bam_builtin_sym(c, tmu, method_sym_arg(c, mnu)) : method_sym_arg(c, mnu), 1, tbu, b);
+    emit_method_desc_args(c, mnu, tmu, -1, tbu ? bam_builtin_sym(c, tmu, method_sym_arg(c, mnu)) : method_sym_arg(c, mnu), 1, tbu, tvu, b);
   else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);
@@ -1214,7 +1227,7 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
   emit_str_literal(b, comp_scope_user_name(&c->scopes[pmip]));
   emit_scope_arity_arg(c, pmip, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, -1, pmip, -1, comp_scope_user_name(&c->scopes[pmip]), sup_unb, 0, b);
+  emit_method_desc_args(c, -1, pmip, -1, comp_scope_user_name(&c->scopes[pmip]), sup_unb, 0, 0, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, fmip, !sup_unb, _s, sizeof _s, &_fx, &_rs, &_rt);
@@ -1351,7 +1364,7 @@ static int rr0_boxed(Compiler *c, int arg) { Repr r = repr_of(c, arg); return r.
 /* Set while a subclass arm of a family capture's bind is emitted, its
    argument's class tested at run time ahead of it (emit_op_method_bind) */
 static int g_bind_owner_tested;
-static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap) {
+static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap, int source) {
   const NodeTable *nt = c->nt;
   int recv = x->recv;
   int argc;
@@ -1563,7 +1576,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, 0, 0, b);
+  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, 0, 0, source, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);
@@ -1644,9 +1657,14 @@ static void emit_held_method_open(Compiler *c, int recv, int tr, const char *rea
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   CallPlan plan = cplan_method_call(c, x->id);
   int mi = plan.mi;
-  if (plan.dispatch != CP_SWITCH) return emit_method_bind_target(c, x, b, mi, -1);
+  if (plan.dispatch != CP_SWITCH && (mi < 0 || !bam_poly_wrapper(c, mi)))
+    return emit_method_bind_target(c, x, b, mi, -1, 0);
+  /* A single boxed wrapper can stand for several definitions too.
+     Hold the actual UnboundMethod before evaluating the new receiver. */
   size_t start = b->len;
-  int argc, to[2 * (VER_MAX_ARMS + 1)], n = method_held_targets(c, x->id, mi, plan.method_node, to);
+  int argc, to[2 * (VER_MAX_ARMS + 1)], n = 1;
+  if (plan.dispatch == CP_SWITCH) n = method_held_targets(c, x->id, mi, plan.method_node, to);
+  else to[0] = mi;
   const int *argv = call_args(c->nt, x->id, &argc);
   int tr = ++g_tmp, vr;
   buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, x->recv, b);
@@ -1672,7 +1690,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
                  bind_owner_name(c, to[i]));
       tested = g_bind_owner_tested = 1;
     }
-    int ok = emit_method_bind_target(c, x, b, to[i], -1);
+    int ok = emit_method_bind_target(c, x, b, to[i], -1, tr);
     g_bind_owner_tested = 0;
     if (!ok) {
       if (vr >= 0) view_unbind(vr);
@@ -3382,7 +3400,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   emit_str_literal(b, udisp);
   emit_scope_arity_arg(c, umi, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, id, umi, -1, udisp, 1, 0, b);
+  emit_method_desc_args(c, id, umi, -1, udisp, 1, 0, 0, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, umi, 0, _s, sizeof _s, &_fx, &_rs, &_rt);
@@ -3649,10 +3667,12 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && "
                 "((sp_BoundMethod *)_t%d.v.p)->unbound)) sp_raise_nomethod(sp_nomethod_msg(\"bind\", _t%d)); "
                 "sp_BoundMethod *_t%d = NULL; ", tu, tu, tu, tu, tu, tu, tr);
+  int source = ++g_tmp;
+  buf_printf(b, "sp_BoundMethod *_t%d = (sp_BoundMethod *)_t%d.v.p; ", source, tu);
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
-    buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) _t%d = ", tu, mc_method(c, &c->scopes[targets[i].mi]), tr);
-    if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture)) { buf_erase(b, start, b->len - start); return 0; }
+    buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method(c, &c->scopes[targets[i].mi]), tr);
+    if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture, source)) { buf_erase(b, start, b->len - start); return 0; }
     buf_puts(b, ";\nelse ");
   }
   buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
@@ -4230,7 +4250,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       else buf_puts(b, ", (sp_int)-1"); }
     if (mi >= 0) {
       buf_puts(b, ", ");
-      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), disp, 0, tbr, b);
+      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), disp, 0, tbr, 0, b);
     }
     else if (bop) {
       /* (the facts name Array for each of the ops; none answered is nil) */

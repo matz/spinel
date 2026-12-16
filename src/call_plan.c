@@ -5932,7 +5932,15 @@ int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int 
   for (int i = 0; i < np && n < cap; i++) {
     MethodLookup ml = { .def_class = -1 };
     int vi = cplan_implied_target(c, id, op, pc[i].cls, name, 0, &ml);
-    if (vi < 0 || vi == pc[i].mi || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) continue;
+    if (vi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) continue;
+    if (vi == pc[i].mi) {
+      /* Keep a pattern's no-block clone or uncertain result at the site.
+         After generic dispatch, a missing method and a method returning
+         nil are indistinguishable. Only the latter raises TypeError. */
+      if (op != NTI_MATCHED) continue;
+      const Scope *s = &c->scopes[vi];
+      if (!s->yields && (sp_streq(name, "deconstruct") ? ty_is_array(s->ret) : ty_is_hash(s->ret))) continue;
+    }
     out[n] = pc[i].cls;
     mis[n++] = vi;
   }

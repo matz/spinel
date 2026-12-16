@@ -2212,6 +2212,14 @@ spinel: 1 refusal, nothing written
 == test/reject/hash_values_obj_array_arg_runs_code.rb [promote] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written
+== test/reject/implied_case_nullable_class.rb [default] rc=1
+spinel: test/reject/implied_case_nullable_class.rb:7: nil written into a non-nullable Integer slot: a non-nullable matcher parameter
+spinel: 1 refusal, nothing written
+== test/reject/implied_case_nullable_class.rb [promote] rc=0
+== test/reject/implied_case_nullable_object.rb [default] rc=1
+spinel: test/reject/implied_case_nullable_object.rb:7: nil written into a non-nullable Integer slot: a non-nullable matcher parameter
+spinel: 1 refusal, nothing written
+== test/reject/implied_case_nullable_object.rb [promote] rc=0
 == test/reject/include_module_from_expression.rb [default] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1

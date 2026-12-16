@@ -16827,6 +16827,13 @@ static int widen_boxed_hash_sources(Compiler *c, int v, int depth) {
   return ch;
 }
 
+/* A seeded Array[untyped] takes the caller's actual array, including
+   for an implicit matcher call. Widen it at the source before lowering. */
+static int widen_seeded_array_arg(Compiler *c, const LocalVar *p, int arg) {
+  if (!p->rbs_seeded || arg < 0 || (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) != TY_POLY_ARRAY) return 0;
+  return ty_is_prim_array(infer_type(c, arg)) && widen_arg_array(c, arg);
+}
+
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -16922,12 +16929,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       TyKind at0 = infer_type(c, anode);
       if (ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, anode);
     }
-    /* and a typed Array where it says the general one (`Array[untyped]` and
-       `[1, 2]`): a push through the parameter is the caller's push, which
-       the copy at the call took in its place */
-    if (p->rbs_seeded && anode >= 0 && (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) == TY_POLY_ARRAY &&
-        ty_is_prim_array(infer_type(c, anode)))
-      changed |= widen_arg_array(c, anode);
+    changed |= widen_seeded_array_arg(c, p, anode);
     if (p->rbs_seeded && anode >= 0) changed |= param_seed_takes_bigint(p, infer_type(c, anode));
     if (p->rbs_seeded && (anode < 0 || param_seed_holds_arg(c, p, anode, infer_type(c, anode)))) {
       /* the declaration types the parameter; an empty-`{}`-only local passed
@@ -19866,11 +19868,11 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
   }
   return changed;
 }
-/* A `when Klass` or `in Klass` arm whose class has a class method `===` of
+/* A `when obj` arm or a `when Klass` or `in Klass` arm with a method `===` of
    the program's own (class_own_cmethod_eqq) calls it with the case subject,
    as emit_class_cmethod_eqq does, so the subject is that call's argument:
    it is bound as a written call's argument is (infer_param_types_ex, the
-   BOXED parameter). The parameter is boxed, so only the element writes
+   BOXED parameter). For a boxed parameter only the element writes
    through it reach the subject here: an array of the caller's that a store
    through the parameter cannot fit is widened where it is built
    (widen_arg_array), or followed back through a boxed subject
@@ -19895,12 +19897,17 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
       else continue;
       for (int j = 0; j < nc; j++) {
         NodeKind ck = nt_kind(nt, conds[j]);
-        if (!nt_is_const_ref_kind(ck)) continue;
-        int ci = const_node_class_index(c, conds[j]);
-        int mi = ci >= 0 ? class_own_cmethod_eqq(c, -1, -1, ci) : -1;
-        if (mi < 0) continue;
-        LocalVar *p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
-        if (!p || p->type != TY_POLY) continue;
+        LocalVar *p = NULL;
+        if (nt_kind(nt, arms[w]) == NK_WhenNode)
+          p = when_eqq_param(c, arms[w], conds[j]);
+        if (!p && nt_is_const_ref_kind(ck)) {
+          int ci = const_node_class_index(c, conds[j]);
+          int mi = ci >= 0 ? class_own_cmethod_eqq(c, arms[w], conds[j], ci) : -1;
+          if (mi >= 0) p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+        }
+        if (!p) continue;
+        ch |= widen_seeded_array_arg(c, p, pred);
+        if (p->type != TY_POLY) continue;
         if (at != TY_POLY) {
           if (p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) ch |= widen_arg_array(c, pred);
         }

@@ -19982,10 +19982,19 @@ void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v) { p = sp_arr_res(p);
   if (a->len != 2) sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)a->len));
   *k = a->data[0]; *v = a->data[1];
 }
-sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v) { v = sp_arr_res(v);
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
-  sp_raise_cls("TypeError", "deconstruct must return Array");
-  return NULL;
+sp_RbVal sp_pm_check_deconstruct(sp_RbVal v) {
+  v = sp_arr_res(v);
+  if (!(v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)))
+    sp_raise_cls("TypeError", "deconstruct must return Array");
+  return v;
+}
+sp_RbVal sp_pm_check_deconstruct_keys(sp_RbVal v) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id)))
+    sp_raise_cls("TypeError", "deconstruct_keys must return Hash");
+  return v;
+}
+sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v) {
+  return sp_poly_to_poly_array(sp_pm_check_deconstruct(v));
 }
 sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;

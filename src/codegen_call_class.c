@@ -6191,9 +6191,10 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
 /* `recv === arg` with the class carried as a value, held in _cl<clt>: a class with its own class method `===`
    answers with it, any other with Module#=== (sp_poly_is_a) */
 /* Has some class of the program its own class method `===` (class_own_cmethod_eqq)? */
-static int some_class_own_cmethod_eqq(Compiler *c) {
+static int some_class_own_cmethod_eqq(Compiler *c, int row) {
+  int host = row >= 0 ? ic_operand_host(c, row) : -1;
   for (int k = 0; k < c->nclasses; k++)
-    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0) return 1;
+    if (class_own_cmethod_eqq(c, host, row, k) >= 0) return 1;
   return 0;
 }
 
@@ -6227,7 +6228,7 @@ static int emit_class_value_eqq_switch(Compiler *c, int recv, int row, const cha
    tested as `if` tests the answer of the class's own class method `===` where it has one, and by dflt_fn (the
    membership the when site tests, given the box) otherwise. 0 (nothing written): no class has such a method. */
 int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj, const char *oint_subj, Buf *b) {
-  if (!some_class_own_cmethod_eqq(c)) return 0;
+  if (!some_class_own_cmethod_eqq(c, cond)) return 0;
   int o = ++g_tmp, clt = ++g_tmp;
   char clv[24], bref[24], pre[48], dflt[96];
   snprintf(clv, sizeof clv, "_cl%d", clt);
@@ -6253,7 +6254,7 @@ static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b
      another type is left to is_a?.) The answer is boxed when one of
      those methods answers more than true or false. */
   TyKind at = repr_as_ty(c, arg);
-  int own = some_class_own_cmethod_eqq(c), bx = class_eqq_answers_value(c);
+  int own = some_class_own_cmethod_eqq(c, -1), bx = class_eqq_answers_value(c);
   int opt_arg = own && oint_kind(at) && repr_has_opt(c, arg);
   char oref[24];
   buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b);

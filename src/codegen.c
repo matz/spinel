@@ -16055,17 +16055,18 @@ static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
   int dc = -1;
   int mi = comp_deconstruct_keys_method(c, -1, ci, &dc);
   if (mi < 0 || !comp_deconstruct_keys_callable(c, mi)) return -1;
+  /* The general to_h dispatcher admits only a possible Hash. A pattern
+     calls its planned method even for a known bad answer, to raise. */
+  if (!ty_is_hash(c->scopes[mi].ret) && c->scopes[mi].ret != TY_POLY) return -1;
   if (defc) *defc = dc;
   return mi;
 }
 /* Can a boxed value's #deconstruct_keys call method mi (the scope whose function it calls,
    comp_deconstruct_keys_method): an instance method this TU emits, or a yielding one's proc-form clone where
-   its source is reached (proc_form_live), that answers a Hash, or a boxed value (a clone answers its yield's
-   value boxed beside the Hash), of no parameter or of one the keys (an Array, or nil) fit. */
+   its source is reached (proc_form_live), of no parameter or of one the keys (an Array, or nil) fit. */
 int comp_deconstruct_keys_callable(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || !(ty_is_hash(m->ret) || m->ret == TY_POLY) ||
-      !(m->is_proc_form ? proc_form_live(c, mi) : m->reachable)) return 0;
+  if (m->is_cmethod || !(m->is_proc_form ? proc_form_live(c, mi) : m->reachable)) return 0;
   if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return 0;
   if (m->nparams == 1) {
     LocalVar *plv = scope_local(m, m->pnames[0]);

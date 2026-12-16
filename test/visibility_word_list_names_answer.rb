@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # A visibility word in a class method takes a splat of names or an Array of
 # them and answers as CRuby's does; undef_method, remove_method, alias_method
 # and a visibility word name the method and the class in their NameError.

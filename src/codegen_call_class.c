@@ -9448,8 +9448,6 @@ static void emit_dedit_runtime_vis(Buf *b) {
   buf_puts(b, "static int sp_dedit_vis_of(sp_Class k, const char *name) {\n"
               "  return sp_refl_method_defined(k, name, 1, 1) ? 1 : sp_refl_method_defined(k, name, 2, 1) ? 2 :\n"
               "         sp_refl_method_defined(k, name, 4, 1) ? 4 : 0;\n}\n");
-  buf_puts(b, "static void sp_dedit_undefined(sp_Class k, const char *name) {\n"
-              "  sp_dedit_name_err(k, sp_sprintf(\"undefined method '%s' for %s '%s'\", name, sp_class_is_module_val(k) ? \"module\" : \"class\", sp_class_to_s(k)), sp_box_sym(sp_sym_intern(name)));\n}\n");
   /* the cell of name n (dedit_settle's names, sorted as strcmp sorts them), or -1 where no site of the program
      names it */
   buf_puts(b, "static int sp_dedit_cell_of(const char *n) {\n"
@@ -9465,13 +9463,13 @@ static void emit_dedit_runtime_vis(Buf *b) {
   buf_puts(b, "static void sp_dedit_vis(sp_Class k, const char *vname, const char *name) {\n"
               "  int vis = !strcmp(vname, \"public\") ? 1 : !strcmp(vname, \"protected\") ? 2 : !strcmp(vname, \"private\") ? 4 : 0;\n"
               "  if (!vis) sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for class %s\", vname, sp_class_to_s(k)));\n"
-              "  if (!sp_dedit_vis_of(k, name)) sp_dedit_undefined(k, name);\n"
+              "  if (!sp_dedit_vis_of(k, name)) sp_dedit_name_err(k, name, SP_DEDIT_LOOKUP);\n"
               "  sp_dedit_add(k, sp_sym_intern(name), 2, sp_dedit_cell_of(name), vis);\n}\n");
   /* an alias: a name its own (`alias_method m, m`) is the method it was; another, a name no code of the program
      reaches but by the log, answers as the old method did (dedit_alias_unsupported) */
   buf_puts(b, "static void sp_dedit_alias(sp_Class k, const char *nw, const char *old) {\n"
               "  int vis = sp_dedit_vis_of(k, old);\n"
-              "  if (!vis) sp_dedit_undefined(k, old);\n"
+              "  if (!vis) sp_dedit_name_err(k, old, SP_DEDIT_LOOKUP);\n"
               "  if (!strcmp(nw, old)) return;\n"
               "  sp_dedit_add(k, sp_sym_intern(nw), 3, sp_dedit_cell_of(nw), vis);\n}\n");
   /* is class c owner or below it? */
@@ -9838,20 +9836,27 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "  for (sp_int i = 0; i < sp_dedit_n; i++)\n"
               "    if (sp_dedit_log[i].cls != k.cls_id || sp_dedit_log[i].sym != s || sp_dedit_log[i].rm == 4) sp_dedit_log[n++] = sp_dedit_log[i];\n"
               "  sp_dedit_n = n;\n}\n");
-  /* CRuby's NameError for an edit's name: its #receiver the class, and its #name the name (a String for
-     undef_method's, as CRuby's gives it) */
-  buf_puts(b, "static SP_NORETURN void sp_dedit_name_err(sp_Class k, const char *msg, sp_RbVal name) {\n"
-              "  SP_GC_ROOT_RBVAL(name);\n"
+  /* Formatting the message and boxing a String name can each collect.
+     Build and root the metadata before formatting, independent of C
+     argument evaluation order. Only undef_method gives a String #name. */
+  buf_puts(b, "enum { SP_DEDIT_UNDEF, SP_DEDIT_REMOVE, SP_DEDIT_LOOKUP };\n"
+              "static SP_NORETURN void sp_dedit_name_err(sp_Class k, const char *name, int edit) {\n"
+              "  SP_GC_ROOT_STR(name);\n"
+              "  sp_RbVal xname = edit == SP_DEDIT_UNDEF ? sp_box_str_new(name) : sp_box_sym(sp_sym_intern(name));\n"
+              "  SP_GC_ROOT_RBVAL(xname);\n"
+              "  const char *owner = sp_class_to_s(k); SP_GC_ROOT_STR(owner);\n"
+              "  const char *msg = edit == SP_DEDIT_REMOVE ? sp_sprintf(\"method '%s' not defined in %s\", name, owner)\n"
+              "    : sp_sprintf(\"undefined method '%s' for %s '%s'\", name, sp_class_is_module_val(k) ? \"module\" : \"class\", owner);\n"
               "  sp_Exception *e = sp_exc_new(\"NameError\", msg);\n"
               "  SP_GC_ROOT(e);\n"
-              "  e->xname = name;\n"
+              "  e->xname = xname;\n"
               "  e->xrecv = sp_box_class(k);\n"
               "  e->has_recv = 1;\n"
               "  sp_raise_exc(e);\n"
               "  SP_UNREACHABLE();\n}\n");
   buf_puts(b, "static void sp_dedit_undef(sp_Class k, const char *name) {\n"
               "  if (!sp_refl_method_defined(k, name, 7, 1))\n"
-              "    sp_dedit_name_err(k, sp_sprintf(\"undefined method '%s' for %s '%s'\", name, sp_class_is_module_val(k) ? \"module\" : \"class\", sp_class_to_s(k)), sp_box_str_new(name));\n"
+              "    sp_dedit_name_err(k, name, SP_DEDIT_UNDEF);\n"
               "  sp_sym s = sp_sym_intern(name);\n"
               "  sp_Class d = k;\n"
               "  int logged = 0;\n"
@@ -9874,7 +9879,7 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "  sp_int e = sp_dedit_last(k, s);\n"
               "  int logged = e >= 0 && sp_dedit_log[e].rm == 3;\n"
               "  if (sp_class_sclass_p(k) || (!logged && (!sp_refl_method_defined_tab(k, name, 7, 0) || sp_dedit_has(k, s, 0) || sp_dedit_has(k, s, 1))))\n"
-              "    sp_dedit_name_err(k, sp_sprintf(\"method '%s' not defined in %s\", name, sp_class_to_s(k)), sp_box_sym(s));\n"
+              "    sp_dedit_name_err(k, name, SP_DEDIT_REMOVE);\n"
               "  /* (a name an alias by a run-time name made: the log's alone, which no code of the program calls) */\n"
               "  int cell = logged ? -1 : sp_dedit_supported(k.cls_id, name);\n"
               "  if (cell < -1)\n"

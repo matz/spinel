@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # undef_method(name) and remove_method(name) in a class method with a name the
 # run gives answer the class, and private(name), public(name) and
 # protected(name) their argument, as CRuby's do.

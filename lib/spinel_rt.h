@@ -5516,6 +5516,7 @@ static int sp_nomethod_kernel_private(const char *m) {
 #undef X
   return 0;
 }
+const char *sp_nomethod_instance_desc(sp_RbVal v);
 /* How a NoMethodError's text names its receiver v: nil, true, false, main,
    "class X" / "module X", or "an instance of X". */
 SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
@@ -5525,7 +5526,7 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
        : (v.tag == SP_TAG_CLASS)
          ? sp_sprintf("%s %s", strcmp(sp_poly_class_name(v), "Module") ? "class" : "module",
                       sp_class_val_display(v))
-       : sp_sprintf("an instance of %s", sp_poly_class_name(v));
+       : sp_nomethod_instance_desc(v);
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);

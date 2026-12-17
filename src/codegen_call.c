@@ -20634,14 +20634,23 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
    method or a module's copy runs with an instance of another class, which a
    text fixed at compile time misnames. Where the owner gives every self the
    raise (cplan_bare_all_raise); 0 where the static text stays: an
-   instance_eval arm's builtin self, an anonymous class's instance, selves
-   the owner cannot list or answers otherwise. */
+   instance_eval arm's builtin self, or selves the owner cannot list
+   or answers otherwise. */
 static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
-  if (g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id)) return 0;
   /* (an instance_eval arm's self is its receiver, a program object's where the text can name it; in another block
      that may run with another self, main's or the method's self is not the one it runs on) */
   if (g_ie_class_id >= 0 ? !ie_arm_self_is_object(c) : cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id))
     return 0;
+  /* A Class.new class can acquire a name after this method was
+     compiled. Stage the actual self with the arguments, letting the
+     runtime display its current class just as it does for inspect. */
+  int ci = g_emitting_class_id;
+  if (ci < 0 && c->has_anonymous_classes) ci = self_class_body(c, id);
+  if (comp_class_anonymous(c, ci) || comp_class_anonymous(c, g_ie_class_id)) {
+    if (g_ie_class_id < 0 && (g_ie_nil_ivars || g_ie_rself_on)) return 0;
+    emit_missing_raise(c, id, kind, NULL, NULL, -1, -1, NULL, id, b);
+    return 1;
+  }
   const Scope *s = comp_scope_of(c, id);
   if (s && s->class_id >= 0 && comp_class_anonymous(c, s->class_id)) return 0;
   if (!cplan_bare_all_raise(c, id)) return 0;

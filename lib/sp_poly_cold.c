@@ -723,7 +723,8 @@ const char *sp_poly_cold_class_to_s(sp_Class c) {
    display form of a Class.new class when the program installed one, else its name. */
 static const char *sp_poly_obj_class_display(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_class_display_fn && v.cls_id >= 0) {
-    sp_Class c = {v.cls_id, NULL};
+    int visible = sp_cls_visible_fn ? sp_cls_visible_fn(v.cls_id) : v.cls_id;
+    sp_Class c = {visible >= 0 ? visible : v.cls_id, NULL};
     /* (an instance of a site class: the class made at run time it was built for) */
     sp_int k = sp_obj_rtclass_fn ? sp_obj_rtclass_fn(v) : -1;
     if (k >= 0) c.cls_id = (int)k;
@@ -867,6 +868,17 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
 {
   return sp_sprintf("#<%s:0x%016llx>", sp_poly_obj_class_display(v),
                     (unsigned long long)(uintptr_t)v.v.p);
+}
+
+/* A receiver with a singleton class is described as the object
+   itself, without invoking user inspect or to_s. A negative visible
+   id is the Object stand-in, not a user class with singleton methods. */
+const char *sp_nomethod_instance_desc(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cls_visible_fn) {
+    int visible = sp_cls_visible_fn(v.cls_id);
+    if (visible >= 0 && visible != v.cls_id) return sp_obj_to_s_fallback(v);
+  }
+  return sp_sprintf("an instance of %s", sp_poly_obj_class_display(v));
 }
 
 static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)

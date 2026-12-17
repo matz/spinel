@@ -307,7 +307,7 @@ static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *c
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
   mtab_build_enter(c);
   int ta = ++g_tmp;
-  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ta, ta);
+  buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, " ");
   for (int i = 0; i < r->n; i++) {
     CplanCells cs;
     int guarded, cells = refl_name_cells(c, r, i, &cs, &guarded);
@@ -448,10 +448,8 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
   int n = ks ? nk : c->nclasses;
   int tv = ++g_tmp, ta = ++g_tmp;
   TyKind ct = repr_as_ty(c, id);
-  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-  emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {",
-             tv, ta, tv, tv);
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+  buf_printf(b, "sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", ta, tv, tv);
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
@@ -495,10 +493,8 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
   if (all < 0 || (all == 1 && helper)) return 0;
   int tv = ++g_tmp, ta = ++g_tmp;
   TyKind ct = repr_as_ty(c, id);
-  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-  emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {",
-             tv, ta, tv, tv);
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+  buf_printf(b, "sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", ta, tv, tv);
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
     /* (a class that defines the name is the dispatch's own arm; one whose list cannot be made ahead of time says so) */
@@ -833,9 +829,8 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
     free(cand);
     if (nsite) {
       int tv = ++g_tmp, ta = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-      emit_boxed(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", tv, ta, tv, tv);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+      buf_printf(b, "sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", ta, tv, tv);
       for (int i = 0; i < nsite; i++) {
         buf_printf(b, " case %d: _t%d = ", site[i], ta);
         emit_object_methods_list(c, id, site[i], name, 1, prot, 0, 1, -1, b);

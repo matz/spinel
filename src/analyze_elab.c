@@ -13584,6 +13584,7 @@ static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod
 }
 
 static int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
+static int lr_may_not_have_run_in_file(Compiler *c, const LrDef *v, LoadPoint p);
 static int lr_ready(Compiler *c, LoadPoint p);
 static int lr_opaque_may_define(Compiler *c, int k);
 /* Does alias node an, which makes `made` from `old`, copy a method of the
@@ -13626,7 +13627,15 @@ static int lr_alias_copies_program(Compiler *c, int an, const char *made, const 
   if (elab_opaque_before(c, cls, ap) != ELAB_NO && lr_opaque_may_define(c, cls)) return 0;
   const LrDef *d = NULL;
   int unsure = 0, o = lr_search_one(c, cls, sg, old, -1, ap, ap.region < 0, 0, &d, 0, &unsure, LR_SHADOW);
-  if (unsure || o != ELAB_YES || !d || lr_may_not_have_run(c, d, ap)) return 0;
+  if (unsure || o != ELAB_YES || !d) return 0;
+  /* (a boot library's file counts as one whose load may not run, as its
+     LoadNode stands in no file. It has run, so for a def of the alias's own
+     boot file only the conditions inside the file count) */
+  elab_fresh(c);
+  LrStmt af, df;
+  const LrStmt *as = lr_form_stmt(c, an, &af), *ds = lr_form_stmt(c, d->node, &df);
+  int boots = as && ds && as->file == ds->file && prog_file_boots(c, ds->file);
+  if (boots ? lr_may_not_have_run_in_file(c, d, ap) : lr_may_not_have_run(c, d, ap)) return 0;
   return d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS;
 }
 
@@ -15073,6 +15082,13 @@ static int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p) {
   /* a def a file defines is made where the file's require runs: the file's root carries whether that require may not
      run where it stands (prog_load_deferred), the one stamp for a file at any depth below such a require */
   if (st && prog_load_deferred(c, st->file)) return 1;
+  return lr_may_not_have_run_in_file(c, v, p);
+}
+/* ...the same, where v's file is known to have run (the caller has called
+   elab_fresh) */
+static int lr_may_not_have_run_in_file(Compiler *c, const LrDef *v, LoadPoint p) {
+  LrStmt f;
+  const LrStmt *st = lr_form_stmt(c, v->node, &f);
   return nt_int(c->nt, v->node, "cond_lone_disp", 0) ||
          ((v->may || (st && (st->may || st->fmay || st->fpartial))) && !lr_may_dominates(c->lrec, v, p));
 }

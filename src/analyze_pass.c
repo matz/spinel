@@ -20753,7 +20753,8 @@ static void bind_object_receiver(Compiler *c, int id, int cls, const char *name,
 
 /* A bare super in self.new forwards the contents of *args and **kw.
    Their lengths are dynamic. Keep initialize's own rest containers intact. */
-static int bind_forwarded_initializer(Compiler *c, int id, Scope *s, Scope *im) {
+static int bind_forwarded_initializer(Compiler *c, int id, int mi) {
+  Scope *s = comp_scope_of(c, id), *im = &c->scopes[mi];
   if (s->rest_idx < 0 && s->kwrest_idx < 0) return bind_zsuper_params(c, id, s, im);
   int changed = 0;
   for (int q = 0; q < im->nparams; q++) {
@@ -20772,14 +20773,16 @@ static int bind_forwarded_initializer(Compiler *c, int id, Scope *s, Scope *im) 
 
 /* Class#new runs initialize for the actual receiver, including subclasses.
    Include the still-live entry selected at this site among its versions. */
-static void bind_super_new_params(Compiler *c, int id, Scope *s, int forward, int *changed) {
+int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
+                                 int (*visit)(Compiler *, int, int)) {
+  int changed = 0;
   int nd = 0;
   const int *ds = comp_descendants(c, s->class_id, &nd);
   for (int di = -1; di < nd; di++) {
     int k = di < 0 ? s->class_id : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
-    if (site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; *changed = 1; }
+    if (reach && site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; changed = 1; }
     /* (each initialize a construction of k may run takes them: the
        super's block and arguments reach whichever it binds) */
     int ims[VER_MAX_ARMS], whole, nim = cplan_new_initializers(c, k, ims, VER_MAX_ARMS, &whole);
@@ -20788,19 +20791,16 @@ static void bind_super_new_params(Compiler *c, int id, Scope *s, int forward, in
       for (int vi = 0; vi < nim; vi++) if (ims[vi] == site_im) has = 1;
       if (!has) ims[nim++] = site_im;
     }
-    for (int vi = 0; vi < nim; vi++) {
-      int imi = ims[vi];
-      *changed |= forward ? bind_forwarded_initializer(c, id, s, &c->scopes[imi])
-                          : bind_call_params(c, id, imi);
-    }
+    for (int vi = 0; vi < nim; vi++) changed |= visit(c, id, ims[vi]);
   }
+  return changed;
 }
 
 static void bind_super_site(Compiler *c, int id, Scope *s, NodeKind kind, int *changed) {
   if (!s || s->class_id < 0 || !s->name) return;
   int forward = kind == NK_ForwardingSuperNode;
   if (comp_super_is_class_new(c, id)) {
-    bind_super_new_params(c, id, s, forward, changed);
+    *changed |= visit_super_new_initializers(c, id, s, 1, forward ? bind_forwarded_initializer : bind_call_params);
     return;
   }
   if (c->classes[s->class_id].is_struct && sp_streq(s->name, "initialize")) {
@@ -26864,39 +26864,44 @@ int narrow_site_boxed_block_params(Compiler *c) {
   return n;
 }
 
-/* The initialize a `new` with a literal block hands the block to, when the
-   call names no class constant: a class value's `k.new { }`, and a bare or
-   `self.new { }` in a class method, which builds that class or a subclass.
-   Only an initialize that runs the block (yields it, keeps it as `&b`, or
-   forwards it) counts. Answers it when the call can reach one alone; when
-   it can reach two or more, answers -1 and sets *several, and the block's
-   parameters are boxed, since no one initialize's bindings type them. */
-static int new_block_initialize(Compiler *c, int id, int *several) {
+/* A constructor block may run in a custom new and in the proc form
+   of initialize. They can yield different values, including arrays with
+   different element representations. Box the block parameters whenever
+   the plan cannot give them a single source. */
+static int new_block_target(Compiler *c, int id, int *several) {
   const NodeTable *nt = c->nt;
   *several = 0;
   int recv = nt_ref(nt, id, "receiver");
   Scope *es = comp_scope_of(c, id);
   int cls = -1;
-  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+  int exact = nt_is_const_ref_kind(nt_kind(nt, recv));
+  if (exact) {
+    cls = const_node_class_index(c, recv);
+    if (cls < 0) return -1;
+  }
+  else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     if (!es || !es->is_cmethod || es->class_id < 0) return -1;
     cls = es->class_id;
   }
-  else {
-    NodeKind rk = nt_kind(nt, recv);
-    if (nt_is_const_ref_kind(rk)) return -1;
-    if (ty_is_object(infer_type(c, recv))) return -1;   /* an object's own `new` */
-  }
+  else if (ty_is_object(infer_type(c, recv))) return -1;   /* an object's own new */
   int found = -1;
-  int nd = 0; const int *ds = cls >= 0 ? comp_descendants(c, cls, &nd) : NULL;
+  int nd = 0;
+  const int *ds = cls >= 0 && !exact ? comp_descendants(c, cls, &nd) : NULL;
   int n = cls >= 0 ? nd + 1 : c->nclasses;
   for (int e = 0; e < n; e++) {
     int k = cls >= 0 ? (e == 0 ? cls : ds[e - 1]) : e;
     if (cls < 0 && !dynamic_new_may_reach(c, id, k)) continue;
     /* (`self.new` in a class method builds the class or one below it: no one point, the table's) */
-    if (cplan_user_new(c, cls >= 0 ? -1 : id, k) >= 0) continue;
-    int mi = cls >= 0 ? cplan_hook_target(c, -1, k, "initialize", NULL) : cplan_new_arm_initialize(c, id, k);
-    if (mi < 0 || c->scopes[mi].is_cmethod || mi == found) continue;
-    if (cplan_forwarded_yield_target(c, mi) < 0) continue;
+    int site = cls >= 0 && !exact ? -1 : id;
+    int custom = cplan_user_new(c, site, k);
+    int im = cls >= 0 ? cplan_hook_target(c, site, k, "initialize", NULL) : cplan_new_arm_initialize(c, id, k);
+    if (custom >= 0 && im >= 0 && (c->scopes[im].yields || c->scopes[im].blk_param)) {
+      *several = 1;
+      return -1;
+    }
+    int mi = custom >= 0 ? custom : im;
+    if (exact) return mi;
+    if (mi < 0 || mi == found || cplan_forwarded_yield_target(c, mi) < 0) continue;
     if (found >= 0) { *several = 1; return -1; }
     found = mi;
   }
@@ -28247,7 +28252,12 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
   {
     int mi = -1;
     TyKind pre_ty = TY_UNKNOWN;   /* what a builtin pre-arm beside mi yields its block */
-    if (recv < 0) {
+    if (sp_streq(name, "new")) {
+      int several;
+      mi = new_block_target(c, id, &several);
+      if (several) return changed | block_params_box(c, block) | 2;
+    }
+    if (mi < 0 && recv < 0) {
       /* the class body's own class methods, then self's: the class
          methods first in a class method, the instance chain, and a
          top-level def last (comp_self_call_mi), as the splice resolves
@@ -28260,7 +28270,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       if (mi < 0) mi = comp_cbody_call_mi(c, id, name);
       if (mi < 0) mi = comp_self_call_mi(c, id, name);
     }
-    else {
+    else if (mi < 0) {
       TyKind rt0 = infer_type(c, recv);
       /* An IO arm calls the proc form. Its yielded arguments arrive in
          the boxed slots, even for one method (an optional parameter can
@@ -28317,16 +28327,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
         if (several) return changed | block_params_box(c, block) | 2;
         mi = found;
       }
-      /* Class.new { |...| }: the yielding method is Class#initialize.
-         A ConstantPATH receiver counts: `N::Conn` names a class as much as
-         `Conn` does, and reading only the bare form left `mi` unresolved,
-         which drops through to the poly widening below (#4416). */
-      int recv_is_const = nt_type(nt, recv) &&
-                          (nt_is_const_ref_kind(nt_kind(nt, recv)));
-      if (mi < 0 && sp_streq(name, "new") && recv_is_const) {
-        int cid = const_node_class_index(c, recv);
-        if (cid >= 0) mi = cplan_hook_target(c, id, cid, "initialize", NULL);
-      }
+      int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
       /* Class.method { ... }: look up the class method. This is where the
          block's parameters get their types from what the method YIELDS, so
          missing the path spelling did not fail loudly -- it typed the
@@ -28432,16 +28433,6 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           return changed | 2;
         }
       }
-    }
-    /* `k.new { }` on a class value and a bare `new { }` in a class
-       method: the block is the initialize's, as a constant's `new` gives
-       it above. Unresolved, its parameters were typed from the body
-       alone -- `t << x` made one an Array -- and the initialize handed
-       it an Integer or a String: the program crashed. */
-    if (mi < 0 && sp_streq(name, "new")) {
-      int several = 0;
-      mi = new_block_initialize(c, id, &several);
-      if (several) return changed | block_params_box(c, block) | 2;
     }
     /* `pr.call(s) { |y| }`, `method(:m).call(s) { |y| }`: the block is the
        callee's (proc_value_block_target) */

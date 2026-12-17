@@ -35021,6 +35021,16 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
   return changed;
 }
 
+/* A constructor super hands the arguments to initialize on each
+   possible receiver. Follow the same targets as parameter inference. */
+static int mark_nullable_super_params(Compiler *c, int id, int (*mark)(Compiler *, int, int)) {
+  Scope *s = comp_scope_of(c, id);
+  if (!s || s->class_id < 0 || !s->name) return 0;
+  if (comp_super_is_class_new(c, id)) return visit_super_new_initializers(c, id, s, 0, mark);
+  int mi = cplan_super_target(c, id, s, NULL);
+  return mi >= 0 ? mark(c, id, mi) : 0;
+}
+
 /* Mark the int locals that can hold nil, so codegen gives them a nil flag (an
    oint) and boxes them as nil rather than as a number. Boxing every int
    through the nil check costs ~8% on optcarrot -- every pixel goes through
@@ -36979,19 +36989,10 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
      its argument can be */
   changed |= mark_nullable_thread_params(c);
   bind_case_callable_subjects(c, 1, &changed);
-  /* ... and a `super` with arguments binds the method it reaches */
-  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
-    Scope *ss = comp_scope_of(c, id);
-    if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
-    int smi = cplan_super_target(c, id, ss, NULL);
-    if (smi >= 0) changed |= mark_nullable_params_of_call(c, id, smi);
-  }
-  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
-    Scope *ss = comp_scope_of(c, id);
-    if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
-    int smi = cplan_super_target(c, id, ss, NULL);
-    if (smi >= 0) changed |= mark_nullable_params_of_zsuper(c, id, smi);
-  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, id)
+    changed |= mark_nullable_super_params(c, id, mark_nullable_params_of_call);
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id)
+    changed |= mark_nullable_super_params(c, id, mark_nullable_params_of_zsuper);
   /* A BLOCK parameter bound from such a value: the sites that bind the
      block -- each yield of the method the call reaches, or an
      instance_exec's own arguments -- typed again by the binding plan

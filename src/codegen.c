@@ -18506,7 +18506,7 @@ static int zsuper_may_default(Compiler *c, Scope *s, Scope *pm, const ZSuper *z)
   return 0;
 }
 
-static void emit_zsuper_args(Compiler *c, Scope *s, Scope *pm, const char *sep0, Buf *b) {
+static void emit_zsuper_params(Compiler *c, Scope *s, Scope *pm, const char *sep0, Buf *b, int ctor) {
   ZSuper z;
   zsuper_begin(c, s, pm, &z);
   /* A parent default reading an earlier parameter (`def m(a, b = a)`)
@@ -18514,7 +18514,10 @@ static void emit_zsuper_args(Compiler *c, Scope *s, Scope *pm, const char *sep0,
      is (#4431): spelled at the super, it named this method's variable, of
      this method's type, which a parameter of the parent's type then boxed
      wrongly. */
-  int pd = pm->nparams <= 64 && default_refs_earlier_param(c, pm) && zsuper_may_default(c, s, pm, &z);
+  /* A constructor allocates before initialize sees its arguments. Bind and
+     root defaults first so later allocations cannot collect their results. */
+  int pd = pm->nparams <= 64 && (ctor || default_refs_earlier_param(c, pm)) &&
+           zsuper_may_default(c, s, pm, &z);
   int uid = pd ? ++g_tmp : 0, ren_base = g_nren;
   for (int i = 0; i < pm->nparams; i++) {
     buf_puts(b, i == 0 ? sep0 : ", ");
@@ -18531,6 +18534,10 @@ static void emit_zsuper_args(Compiler *c, Scope *s, Scope *pm, const char *sep0,
   }
   g_nren = ren_base;
   zsuper_end(&z);
+}
+
+static void emit_zsuper_args(Compiler *c, Scope *s, Scope *pm, const char *sep0, Buf *b) {
+  emit_zsuper_params(c, s, pm, sep0, b, 0);
 }
 
 /* A gather's statement: on its own line in the prelude (g_pre), inline in
@@ -18668,14 +18675,7 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
   return ct;
 }
 
-/* The trailing `&blk` slot of a `super` call: the parent's C function takes
-   one whenever it keeps a named block parameter, and the call left it out
-   (#4852). The call's own block goes there -- a literal as a proc, a `&proc`
-   as itself -- and without one the caller's block is forwarded, as CRuby's
-   super does with or without arguments; a caller with no block passes NULL. */
-static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int lead_comma, Buf *b) {
-  if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
-  if (lead_comma) buf_puts(b, ", ");
+static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
   /* In an inlined body a forwarded `&` / `&blk` names the block spliced in
      from the caller: materialize that literal (the callee's own `lv_blk` is
      never declared there). */
@@ -18704,6 +18704,48 @@ static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int l
   else if (s->yields && g_yield_proc_ref) buf_puts(b, g_yield_proc_ref);
   else buf_puts(b, "NULL");
 }
+
+/* The trailing `&blk` slot of a `super` call: the parent's C function takes
+   one whenever it keeps a named block parameter, and the call left it out
+   (#4852). The call's own block goes there -- a literal as a proc, a `&proc`
+   as itself -- and without one the caller's block is forwarded, as CRuby's
+   super does with or without arguments; a caller with no block passes NULL. */
+static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int lead_comma, Buf *b) {
+  if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
+  if (lead_comma) buf_puts(b, ", ");
+  emit_super_block_value(c, id, s, b);
+}
+
+/* Both the constructor and a separately allocated initialize take the
+   wrapper's parameters and implicit block as a bare super would. */
+void emit_super_new_args(Compiler *c, int id, int initm, int by_pf, const char *lead, Buf *b) {
+  Scope *s = comp_scope_of(c, id);
+  if (initm < 0) {
+    /* Object#initialize counts nonempty keywords as one positional Hash. */
+    if (!s->nparams) return;
+    int kw = callee_declares_kwargs(c, s);
+    if (s->rest_idx >= 0 || s->kwrest_idx >= 0) {
+      int ct = zsuper_gather(c, s, kw || s->kwrest_idx >= 0, g_pre);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_arity_check(_t%d->len, 0, 0, NULL);\n", ct);
+    }
+    else {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_arity_check(%d, 0, 0, NULL);\n", zsuper_npos(c, s) + kw);
+    }
+    return;
+  }
+  Scope *is = &c->scopes[initm];
+  emit_zsuper_params(c, s, is, lead, b, 1);
+  if (by_pf || ctor_init_takes_block(c, initm)) {
+    buf_puts(b, is->nparams ? ", " : lead);
+    int hold = g_pre && (ctor_block_fresh(c, id) || (s->yields && g_block_id >= 0));
+    if (hold) emit_ctor_block_hold_open(b);
+    emit_super_block_value(c, id, s, b);
+    if (hold) buf_puts(b, ")");
+  }
+}
+
 /* One target of an exception reopening, selected by emit_exc_reopen_pick_head.
    A default, splat gather or arity check belongs to this arm alone. Keep
    its roots live through the call and evaluate defaults on the receiver.
@@ -19037,6 +19079,9 @@ static void emit_zsuper_arg(Compiler *c, Scope *s, LocalVar *dst, TyKind dt, con
     buf_printf(b, "%s(%s)", oint_arg(st), _bx.p);
   else if (oint_kind(st) && st == dt && src && dst && !slot_is_oint(src) && slot_is_oint(dst))
     buf_printf(b, "%s(%s)", oint_of(st), _bx.p);
+  else if (st == TY_NIL && dst && slot_is_oint(dst)) buf_puts(b, oint_nil(dt));
+  else if (st == TY_STRING && dt == TY_STRING && src && repr_of_slot(c, src).handle != dt_h)
+    buf_printf(b, "%s(%s)", dt_h ? "sp_strface_h_bytes" : "sp_strbuf_read", _bx.p);
   else buf_puts(b, _bx.p);
   free(_bx.p);
 }

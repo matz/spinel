@@ -17179,7 +17179,7 @@ static int desugar_to_enum(Compiler *c) {
    the two are unioned and the whole component narrows together or not at all.
    Strictly conservative: any unmodeled use, class conflict, unresolved flow, or
    absent object evidence kills the component, leaving it TY_POLY_ARRAY. Runs
-   ONCE, after the fixpoint, so the new type never feeds forward inference. */
+   during inference and once more after the fixpoint. */
 
 /* A slot is a local (lv), a method's value (lv NULL, sidx the method), an
    @ivar of one class (ici/iiv, sidx -1; #4444), or a constant (lv its
@@ -23488,24 +23488,13 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
   }
   return seen;
 }
-static int narrow_object_arrays(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0; MethodLookup ml = { .def_class = -1 };
-  /* Start every round from the same shape. A slot narrowed last round holds
-     its pointer-array type, which would keep it out of the candidate list
-     below and split its component; put it back on the poly array and let the
-     evidence decide again. Doing it this way rather than pinning-and-skipping
-     keeps the pass idempotent, so a slot that stops qualifying (a new escape
-     appeared as the fixpoint desugared the program) un-narrows instead of
-     keeping a type its uses no longer support. */
+/* Reconsider every candidate on each inference round. Only the pins
+   written for pointer arrays belong to this pass (#3781). */
+static void oa_reset_arrays(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     for (int li = 0; li < sc->nlocals; li++) {
       TyKind pn = sc->locals[li].oa_pin;
-      /* only THIS pass's own narrowings go back on the poly array: the pin
-         field also carries the element-narrowing's decision (a local bound
-         from a container read), and resetting one of those to a poly ARRAY
-         made the two passes trade the slot every round (#3781) */
       if (ty_is_ptr_array(pn)) lv_set_type(&sc->locals[li], TY_POLY_ARRAY);
       /* Enumerable's per-site copy types `__self` from its argument, so a
          nested table arrives here already narrowed and would miss the
@@ -23522,30 +23511,13 @@ static int narrow_object_arrays(Compiler *c) {
   }
   for (int i = 0; i < c->nconsts; i++)
     if (ty_is_ptr_array(c->consts[i].oa_pin)) lv_set_type(&c->consts[i], TY_POLY_ARRAY);
-  /* 1. candidate slots: POLY_ARRAY locals/params (skip block params + rbs). */
-  int cap = 16, n = 0;
-  OAS *sl = (OAS *)sp_xmalloc(sizeof(OAS) * cap);
-  oa_index_reset();
-  g_oa_empt_n = 0;
-  g_oa_src_n = 0;
-  g_oa_efrom_n = 0;
-  g_oa_carg_n = 0;
-  /* Drop every want this pass stamped on a map source in an earlier round,
-     before the round re-derives them. OA_DROP_SRC_STAMP below only reaches the
-     sources RECORDED this round, and a node stops being recorded for reasons
-     that have nothing to do with it still carrying a stamp -- its slot is no
-     longer a candidate, the receiver's type no longer reads as an array, the
-     row it aliases is no longer a slot. Such a node kept a pointer-array want
-     while its destination went back to the poly array, and infer_type hands
-     that want back ahead of the poly fallback.
-     A map/collect CallNode is the exact discriminator: this pass is the only
-     producer that stamps one. The other producers stamp empty `[]` literals,
-     which are ArrayNodes, so their wants are untouched -- except the empty
-     rows this pass stamped itself, which g_oa_empt_mine names. Those fire:
-     `@row = []` reads as an int array for a round before `@row = pattern`
-     makes it boxed, and `@banks[0] = @row` narrowed @banks on that round. The
-     drop a round later left the `[]` of `@banks = [[]]` an int-array row, and
-     a boxed row stored over it was read back as an sp_IntArray *. */
+}
+
+/* A builder that lost its last candidate no longer appears in this
+   round's sources. Remember every cleared request so its disappearance
+   still counts as a change, including in rounds with no candidates. */
+static int *oa_clear_wants(Compiler *c, int *count) {
+  const NodeTable *nt = c->nt;
   int n_cleared = 0, cap_cleared = 0;
   int *cleared = NULL;
   if (c->arr_want) {
@@ -23580,61 +23552,32 @@ static int narrow_object_arrays(Compiler *c) {
     }
     c->arr_want_ptr_n = keep;
   }
-  for (int s = 0; s < c->nscopes; s++) {
-    Scope *sc = &c->scopes[s];
-    for (int li = 0; li < sc->nlocals; li++) {
-      LocalVar *lv = &sc->locals[li];
-      if (lv->type != TY_POLY_ARRAY || lv->is_block_param || lv->rbs_seeded || cext_scope(c, s)) continue;
-      if (n >= cap) { cap *= 2; sl = (OAS *)realloc(sl, sizeof(OAS) * cap); if (!sl) { fprintf(stderr, "oom\n"); exit(1); } }
-      sl[n].sidx = s; sl[n].lv = lv; sl[n].cls = lv->oa_seed > 0 ? lv->oa_seed - 1 : -1; sl[n].alive = 1; sl[n].uf = n; sl[n].needs_cmp = 0; sl[n].removes = 0; sl[n].poly_elem = 0; sl[n].row_iter = 0; sl[n].saw_call = 0; sl[n].ici = -1; sl[n].iiv = -1; sl[n].row_cls = -1; sl[n].row_escape = 0; sl[n].row_mut = 0; sl[n].odd_elem = 0; sl[n].printed = 0;
-      sl[n].old_pin = lv->oa_pin; lv->oa_pin = TY_UNKNOWN; n++;
-    }
-  }
-  /* 1b. one more slot per method whose VALUE is a poly array. Factoring a
-        table out into `build_table(n)` puts the same storage in two scopes,
-        and with no slot for the callee's value the caller's `t = build_table(n)`
-        was an unmodeled write source that killed the caller's slot -- the
-        narrowing stopped at the first method boundary. A return slot carries a
-        NULL local; its scope index names the method. Bodies with no single C
-        return to retype (inlined yielders, proc-form clones, synthesized and
-        transplanted ones) and returns pinned by a seed stay out. */
-  for (int s = 0; s < c->nscopes; s++) {
-    Scope *sc = &c->scopes[s];
-    if (sc->ret_oa_pin == TY_INT_ARRAY_ARRAY || sc->ret_oa_pin == TY_FLOAT_ARRAY_ARRAY ||
-        ty_is_obj_array(sc->ret_oa_pin))
-      scope_set_ret(sc, TY_POLY_ARRAY);   /* same reset */
-    if ((sc->ret != TY_POLY_ARRAY && !oa_untyped_walk_tail(c, s)) || !sc->name || sc->def_node < 0) continue;
-    if (sc->ret_rbs_seeded || sc->ret_specialized) continue;
-    /* `new` answers the object, never initialize's value: a constructor
-       ending in `@items << x` has no return slot to keep alive, and one that
-       joined the ivar's component through that push would only sink it */
-    if (sp_streq(sc->name, "initialize")) continue;
-    if (sc->yields || sc->is_proc_form || sc->is_lowered_yield ||
-        sc->cs_synth || sc->is_transplanted_source) continue;
-    /* a runtime protocol enters the method with no call node to vet, and the
-       emitted protocol call reads the boxed array back (`5 + money` asks
-       Money#coerce for a pair) */
-    if (method_name_implicitly_invoked(sc->name)) continue;
-    if (n >= cap) { cap *= 2; sl = (OAS *)realloc(sl, sizeof(OAS) * cap); if (!sl) { fprintf(stderr, "oom\n"); exit(1); } }
-    sl[n].sidx = s; sl[n].lv = NULL; sl[n].cls = -1; sl[n].alive = 1; sl[n].uf = n; sl[n].needs_cmp = 0; sl[n].removes = 0; sl[n].poly_elem = 0; sl[n].row_iter = 0; sl[n].saw_call = 0; sl[n].ici = -1; sl[n].iiv = -1; sl[n].row_cls = -1; sl[n].row_escape = 0; sl[n].row_mut = 0; sl[n].odd_elem = 0; sl[n].printed = 0;
-    sl[n].old_pin = sc->ret_oa_pin; sc->ret_oa_pin = TY_UNKNOWN; n++;
-  }
-  /* 1c. one slot per @ivar holding a poly array (#4444). An ivar's references
-        are spread over every method of its class and can leave through an
-        attr_reader, so the slot is vetted the way narrow_int_table_ivars vets
-        a table: every read is the receiver of a modeled op or an alias edge
-        this pass follows, every write a modeled source, from methods of the
-        owning class or a subclass (whose copy of the ivar is this slot: its
-        struct begins with the same fields, and inherited methods read them
-        through a cast). A reader is not an escape by itself -- each of its
-        call sites on a receiver statically of this class or a subclass is one
-        more read of the slot -- but a dynamic receiver that could dispatch to
-        it, a symbol naming it, a writer, or a class-level (singleton) read
-        all keep the slot boxed. */
+  *count = n_cleared;
+  return cleared;
+}
+
+typedef struct { OAS *v; int n, cap; } OaSlots;
+
+/* Each slot starts in its own component, with no row or class evidence.
+   Its previous pin is saved for convergence and possible restoration. */
+static OAS *oa_add_slot(OaSlots *slots, int scope, LocalVar *lv, TyKind *pin) {
+  int i = slots->n;
+  SP_VEC_ENSURE(slots->v, slots->cap, i + 1, 16);
+  slots->v[i] = (OAS){ .sidx = scope, .lv = lv, .cls = -1, .alive = 1, .uf = i,
+                       .old_pin = *pin, .ici = -1, .iiv = -1, .row_cls = -1 };
+  *pin = TY_UNKNOWN;
+  slots->n++;
+  return &slots->v[i];
+}
+
+/* An inherited field shares its declaring class's slot. Even a field
+   exposed to computed writes participates, so its seed can conflict. */
+static void oa_ivar_slots(Compiler *c, OaSlots *slots) {
   for (int ci = 0; ci < c->nclasses; ci++) {
     ClassInfo *cl = &c->classes[ci];
     if (cl->def_node < 0 || comp_class_is_module(c, cl)) continue;
     if (cl->is_struct || cl->is_data || cl->is_native_class || cl->is_value_type) continue;
+    int exposed = -1;
     for (int iv = 0; iv < cl->nivars; iv++) {
       const char *ivn = cl->ivars[iv];
       if (!ivn || ivn[0] != '@') continue;
@@ -23653,38 +23596,73 @@ static int narrow_object_arrays(Compiler *c) {
       /* a subclass's copy of an ancestor's ivar is that ancestor's slot: the
          decision is applied to every copy, and reset with it above */
       if (inherited) { cl->ivar_oa_type[iv] = TY_UNKNOWN; continue; }
-      if (n >= cap) { cap *= 2; sl = (OAS *)realloc(sl, sizeof(OAS) * cap); if (!sl) { fprintf(stderr, "oom\n"); exit(1); } }
-      /* (a computed instance_variable_set can store any value in any field: infer_ivar_types boxes the slot every
-         round, so a pin here and its re-assertion in narrow_int_table_ivars alternated with it forever; a subclass's
-         setter counts too, since the decision is copied into the subclass's slot. The slot is still enrolled, dead,
-         so its rows meet a nested seed and a contradiction is reported rather than warned about.) */
-      sl[n].sidx = -1; sl[n].lv = NULL; sl[n].cls = -1; sl[n].alive = !computed_ivar_set_at_or_under(c, ci); sl[n].uf = n; sl[n].needs_cmp = 0; sl[n].removes = 0; sl[n].poly_elem = 0; sl[n].row_iter = 0; sl[n].saw_call = 0; sl[n].ici = ci; sl[n].iiv = iv; sl[n].row_cls = -1; sl[n].row_escape = 0; sl[n].row_mut = 0; sl[n].odd_elem = 0; sl[n].printed = 0;
-      /* An `Array[Array[Integer]]` / `Array[Array[Float]]` seed is element
-         evidence, the same evidence a pushed row gives: it decides the kind
-         when the program's own rows are silent (`Array.new(n) { [] }`), and
-         a row of the other kind joins against it into a conflict the report
-         after the fixpoint names (#4484). The seed is evidence and not a
-         type pin because a pinned ivar is skipped by this very pass. */
-      if (cl->ivar_oa_seed[iv] == SEED_OA_INT_TABLE) sl[n].cls = OA_CLS_IA;
-      else if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE) sl[n].cls = OA_CLS_FA;
-      sl[n].old_pin = cl->ivar_oa_type[iv]; cl->ivar_oa_type[iv] = TY_UNKNOWN; n++;
+      if (exposed < 0) exposed = computed_ivar_set_at_or_under(c, ci);
+      OAS *slot = oa_add_slot(slots, -1, NULL, &cl->ivar_oa_type[iv]);
+      slot->ici = ci;
+      slot->iiv = iv;
+      slot->alive = !exposed;
+      /* A nested seed contributes evidence like a row pushed at runtime.
+         Its own slot must remain eligible to detect a conflict (#4484). */
+      if (cl->ivar_oa_seed[iv] == SEED_OA_INT_TABLE) slot->cls = OA_CLS_IA;
+      else if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE) slot->cls = OA_CLS_FA;
     }
   }
-  /* 1d. one slot per constant holding a poly array of objects or of Integer
-        or Float rows (scope index OA_CONST): a table built once
-        (`BODIES = [Body.new(...), ...]`) and read from the methods. A
-        constant is kept by its leaf name, as every read and write of the
-        name reaches the one entry. Its reads are vetted as a local's are,
-        its writes are its sources, and a route by name (const_get, a
-        Symbol) keeps it boxed, and so does a C extension, which reaches
-        any constant by name (rb_const_get). */
+}
+
+static OaSlots oa_candidates(Compiler *c) {
+  OaSlots slots = {0};
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    for (int li = 0; li < sc->nlocals; li++) {
+      LocalVar *lv = &sc->locals[li];
+      if (lv->type != TY_POLY_ARRAY || lv->is_block_param || lv->rbs_seeded || cext_scope(c, s)) continue;
+      OAS *slot = oa_add_slot(&slots, s, lv, &lv->oa_pin);
+      if (lv->oa_seed > 0) slot->cls = lv->oa_seed - 1;
+    }
+  }
+  /* A return connects its callers to the same storage. Enroll only
+     methods with one return type we can change and known call sites. */
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (ty_is_ptr_array(sc->ret_oa_pin)) scope_set_ret(sc, TY_POLY_ARRAY);
+    if ((sc->ret != TY_POLY_ARRAY && !oa_untyped_walk_tail(c, s)) || !sc->name || sc->def_node < 0) continue;
+    if (sc->ret_rbs_seeded || sc->ret_specialized) continue;
+    /* `new` answers the object, never initialize's value: a constructor
+       ending in `@items << x` has no return slot to keep alive, and one that
+       joined the ivar's component through that push would only sink it */
+    if (is_initialize_name(sc->name)) continue;
+    if (sc->yields || sc->is_proc_form || sc->is_lowered_yield ||
+        sc->cs_synth || sc->is_transplanted_source) continue;
+    /* a runtime protocol enters the method with no call node to vet, and the
+       emitted protocol call reads the boxed array back (`5 + money` asks
+       Money#coerce for a pair) */
+    if (method_name_implicitly_invoked(sc->name)) continue;
+    oa_add_slot(&slots, s, NULL, &sc->ret_oa_pin);
+  }
+  oa_ivar_slots(c, &slots);
+  /* A C extension can reach any constant by name with rb_const_get. */
   for (int i = 0; i < c->nconsts && !c->n_cext_extensions; i++) {
     LocalVar *cv = &c->consts[i];
     if (cv->type != TY_POLY_ARRAY || cv->rbs_seeded) continue;
-    if (n >= cap) { cap *= 2; sl = (OAS *)realloc(sl, sizeof(OAS) * cap); if (!sl) { fprintf(stderr, "oom\n"); exit(1); } }
-    sl[n].sidx = OA_CONST; sl[n].lv = cv; sl[n].cls = -1; sl[n].alive = 1; sl[n].uf = n; sl[n].needs_cmp = 0; sl[n].removes = 0; sl[n].poly_elem = 0; sl[n].row_iter = 0; sl[n].saw_call = 0; sl[n].ici = -1; sl[n].iiv = -1; sl[n].row_cls = -1; sl[n].row_escape = 0; sl[n].row_mut = 0; sl[n].odd_elem = 0; sl[n].printed = 0;
-    sl[n].old_pin = cv->oa_pin; cv->oa_pin = TY_UNKNOWN; n++;
+    oa_add_slot(&slots, OA_CONST, cv, &cv->oa_pin);
   }
+  return slots;
+}
+
+static int narrow_object_arrays(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0; MethodLookup ml = { .def_class = -1 };
+  oa_reset_arrays(c);
+  oa_index_reset();
+  g_oa_empt_n = 0;
+  g_oa_src_n = 0;
+  g_oa_efrom_n = 0;
+  g_oa_carg_n = 0;
+  int n_cleared;
+  int *cleared = oa_clear_wants(c, &n_cleared);
+  OaSlots slots = oa_candidates(c);
+  OAS *sl = slots.v;
+  int n = slots.n;
   /* the drop still has to be reported (and `cleared` freed) on the way out:
      a round with no candidate slot at all still cleared this pass's wants. */
   int walked = oa_stamp_walked_tables(c);
@@ -23769,7 +23747,7 @@ static int narrow_object_arrays(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || !sc->name || sc->body < 0) continue;
-    if (has_ret_slot[s] && oa_find(sl, n, s, NULL) >= 0) continue;
+    if (has_ret_slot[s]) continue;
     int bn = 0; const int *bl = nt_arr(nt, sc->body, "body", &bn);
     if (bn > 0 && bl[bn - 1] >= 0 && bl[bn - 1] < nc) oa_flags[bl[bn - 1]] |= OA_VOK_NONRET_TAIL;
   }

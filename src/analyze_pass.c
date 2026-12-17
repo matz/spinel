@@ -5964,6 +5964,8 @@ static int tap_param_recv(Compiler *c, int recv) {
    `r[1] += 0.5`, through which b widens as it does for a local alias. */
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
+  /* (a sequence's leaf is read again: a tap's block parameter there, `(0; x).push(:b)`, names the receiver too) */
+  for (int seq = 0; seq < 4; seq++) {
   for (int hop = 0; hop < 8; hop++) {
     NodeKind k = nt_kind(nt, recv);
     int r = k == NK_LocalVariableReadNode ? tap_param_recv(c, recv) : -1;
@@ -5977,12 +5979,20 @@ static int store_recv_target(Compiler *c, int recv) {
   int recv1 = nt_paren_single(nt, recv);
   if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
     int leaf = -1;
-    if (value_leaves(c, recv, &leaf, 0, 1) == 1) return leaf;
+    if (value_leaves(c, recv, &leaf, 0, 1) == 1) {
+      if (leaf >= 0 && leaf != recv && nt_kind(nt, leaf) == NK_LocalVariableReadNode && tap_param_recv(c, leaf) >= 0) {
+        recv = leaf;
+        continue;
+      }
+      return leaf;
+    }
   }
   else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
                              nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
                              nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
     return recv1;
+  return recv;
+  }
   return recv;
 }
 /* Is `recv`, a store's receiver, an expression that hands on an Array it

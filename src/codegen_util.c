@@ -1010,7 +1010,7 @@ static int node_has_side_effect(Compiler *c, int id) {
   if (k == NK_NONE) return 0;
   if (view_const_read_done(c, id)) return 0;
   ConstReadEffect ce = an_const_read_effect(c, id);
-  if (ce.class_presence) return 1;
+  if (ce.class_presence || ce.mixin_guard) return 1;
   if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
   if (nt_is_super_kind(k) ||
       k == NK_YieldNode || nt_is_write_kind(k))
@@ -3855,6 +3855,11 @@ static void emit_const_recv_class(Compiler *c, int par, Buf *b) {
 }
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
+  if (ce.mixin_guard) {
+    char nm[256]; const_read_name(c, id, nm, sizeof nm);
+    buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ",
+               ce.mixin_guard - 1, ce.mixin_mod, nm);
+  }
   if (ce.class_presence) {
     char nm[256]; const_read_name(c, id, nm, sizeof nm);
     buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
@@ -3889,6 +3894,7 @@ void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
 static void emit_const_read_close_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   if (ce.presence) buf_puts(b, const_recv_held(c, id) >= 0 ? "; })" : ")");
   if (ce.class_presence) buf_puts(b, ")");
+  if (ce.mixin_guard) buf_puts(b, ")");
 }
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (view_const_read_done(c, id)) return;
@@ -4147,8 +4153,16 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int lit = slot ? -1 : const_lit_read(c, lv);
   if (!const_has_flag(lv)) {
+    /* (a constant only an include that may not run brings: asked of the run) */
+    ConstReadEffect g = {0};
+    if (!slot && !view_const_read_done(c, id)) {
+      ConstReadEffect ce = an_const_read_effect(c, id);
+      g.mixin_guard = ce.mixin_guard; g.mixin_mod = ce.mixin_mod;
+    }
+    if (g.mixin_guard) emit_const_read_open_checked(c, id, g, b);
     if (lit >= 0) emit_expr(c, lit, b);
     else buf_printf(b, "%scst_%s", slot ? "&" : "", key);
+    if (g.mixin_guard) emit_const_read_close_checked(c, id, g, b);
     return;
   }
   int again = !own && const_recv_held(c, id) >= 0;

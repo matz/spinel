@@ -22441,7 +22441,9 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
 
 /* narrow_object_arrays' calls on an element of a slot, decided in step 5d:
    the call node, the slot, and the class it was decided on (-1: dynamic) */
-typedef struct { int id, slot, cls; } OaPend;
+/* A resolved call records a class and either a method or an attribute
+   reader (target < 0). An unresolved call keeps cls == -1. */
+typedef struct { int id, slot, cls, target; } OaPend;
 
 static int oa_lv_cmp(const void *a, const void *b) {
   uintptr_t x = (uintptr_t)*(LocalVar *const *)a, y = (uintptr_t)*(LocalVar *const *)b;
@@ -23335,8 +23337,7 @@ static void oa_build_slot_syms(Compiler *c, const OAS *sl, int n, ANameHash *out
     }
   }
 }
-static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameHash *spelled, ANameHash *supered,
-                               char **attr_sym_out) {
+static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameHash *spelled, ANameHash *supered) {
   const NodeTable *nt = c->nt;
   ANameHash slot_syms;
   oa_build_slot_syms(c, sl, n, &slot_syms);
@@ -23360,7 +23361,7 @@ static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameH
       }
   }
   anh_free(&slot_syms);
-  *attr_sym_out = attr_sym;
+  free(attr_sym);
 }
 static void oa_kill_iv_writers(Compiler *c, OAS *sl, int n, const ANameHash *ivnames) {
   const NodeTable *nt = c->nt;
@@ -23849,6 +23850,204 @@ static void oa_classify_writes(Compiler *c, OaCtx *ctx, int has_ivars, int has_c
   if (has_const_slot) oa_classify_const_writes(c, ctx);
 }
 
+/* 5b. Explicit returns and the method tail feed the same slot. */
+static void oa_return_sources(Compiler *c, OaCtx *ctx, const unsigned char *has_ret_slot) {
+  const NodeTable *nt = c->nt;
+  OAS *sl = ctx->sl;
+  int n = ctx->n;
+  for (int i = 0; i < n; i++) {
+    if (sl[i].lv || sl[i].ici >= 0) continue;
+    Scope *M = &c->scopes[sl[i].sidx];
+    int bn = 0; const int *bl = M->body >= 0 ? nt_arr(nt, M->body, "body", &bn) : NULL;
+    if (!bl || bn == 0) { sl[i].alive = 0; continue; }
+    oa_classify_value(c, sl, n, ctx->read_slot, ctx->call_ret, ctx->claimed, i, bl[bn - 1]);
+  }
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (ctx->dead && ctx->dead[id]) continue;
+    int sidx = c->nscope[id];
+    if (sidx < 0 || sidx >= c->nscopes || !has_ret_slot[sidx]) continue;
+    int R = oa_find(sl, n, sidx, NULL);
+    if (R < 0) continue;
+    int rn; const int *rv = nt_call_args(nt, id, &rn);
+    if (!rv || rn != 1) { if (rn != 0) sl[R].alive = 0; continue; }   /* a bare `return` is nil: neutral */
+    oa_classify_value(c, sl, n, ctx->read_slot, ctx->call_ret, ctx->claimed, R, rv[0]);
+  }
+}
+
+static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls, int has_const_slot) {
+  const NodeTable *nt = c->nt;
+  OAS *sl = ctx->sl;
+  int n = ctx->n;
+  /* 5c. a method reachable other than through a call site this pass resolved
+         can be entered by a path that still expects the boxed value: a symbol
+         anywhere names it for `send`/`method`/`define_method`/`&:m`, and
+         `super` reaches it with no call node at all. Retyping its C return
+         under either would hand back something the caller cannot read. A
+         method's return is entered so only by a Symbol a by-name site may
+         run (an_name_run_spelled): ffi's `{ int64: ..., double: ... }` type
+         table kept the Arrays boxed that `int64` and `double` push to. */
+  ANameHash spelled, supered;
+  oa_collect_spelled(c, sl, n, ctx->nc, &spelled, &supered);
+  if (spelled.n)
+    for (int i = 0; i < n; i++) {
+      if (sl[i].ici >= 0) {
+        /* `send(:items)`, `instance_variable_get(:@items)`, `method(:items)`,
+           a re-declared accessor: any symbol naming the ivar, or naming its
+           reader when the class can answer it (a `:b` that only names a
+           Struct member elsewhere reaches no `b` of this class) */
+        const char *ivn = c->classes[sl[i].ici].ivars[sl[i].iiv];
+        if (anh_has(&spelled, ivn) ||
+            (anh_has(&spelled, ivn + 1) && oa_reader_reachable(c, calls, &sl[i], i))) sl[i].alive = 0;
+        continue;
+      }
+      if (sl[i].sidx == OA_CONST) {
+        if (anh_has(&spelled, sl[i].lv->name)) sl[i].alive = 0;
+        continue;
+      }
+      const char *mn = !sl[i].lv ? c->scopes[sl[i].sidx].name : NULL;
+      if (mn && anh_has(&spelled, mn) && (anh_has(&supered, mn) || an_name_run_spelled(c, mn))) sl[i].alive = 0;
+    }
+  anh_free(&spelled); anh_free(&supered);
+  /* a constant reached by a name the program computes or spells as a
+     String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
+  if (has_const_slot) {
+    const char *cg_names[4] = { "const_get", "const_set", "remove_const", "const_source_location" };
+    for (int ni = 0; ni < 4; ni++)
+      for (int id = an_calls_named_first(c, cg_names[ni]); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int args = nt_ref(nt, id, "arguments"), argc = 0;
+        const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+        const char *lit = NULL;
+        if (argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode) continue;   /* (spelled above) */
+        if (argc >= 1 && nt_kind(nt, argv[0]) == NK_StringNode) {
+          lit = nt_str(nt, argv[0], "content");
+          const char *sep = lit ? strrchr(lit, ':') : NULL;
+          if (sep) lit = sep + 1;
+        }
+        for (int i = 0; i < n; i++)
+          if (sl[i].sidx == OA_CONST && (!lit || sp_streq(lit, sl[i].lv->name))) sl[i].alive = 0;
+      }
+  }
+
+}
+
+static void oa_claim_block_parameters(Compiler *c, OaCtx *ctx) {
+  const NodeTable *nt = c->nt;
+  int nc = ctx->nc;
+  if (!ctx->par) return;
+  /* Enumerable#each_with_index answers `self` from the block arm of
+     `if block_given?`. That read is the method's value, the same table,
+     not an escape. Unclaimed, it killed the table the arm walks, so a
+     nested table rewritten onto the Ruby definition went back to a poly
+     array. The dead arm is the same shape.
+     Only a read of a PARAMETER is claimed so: that storage came from the
+     caller, whose own slot vets what the caller does with the answer. A
+     local the method built (filter_map's `out`) leaves through the inlined
+     call's value, which no slot models, so it stays unclaimed and its
+     component dies -- claimed, `a = xs.filter_map { }` narrowed under an
+     `a.reject { }` no slot had vetted, and the call was refused. */
+  for (int pred = an_calls_named_first(c, "block_given?"); pred >= 0; pred = an_calls_named_next(pred)) {
+    if (pred >= nc || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
+    int id = ctx->par[pred];
+    if (id < 0 || id >= nc || nt_kind(nt, id) != NK_IfNode || nt_ref(nt, id, "predicate") != pred) continue;
+    int arms[2];
+    arms[0] = nt_ref(nt, id, "statements");
+    int sub = nt_ref(nt, id, "subsequent");
+    arms[1] = (sub >= 0 && nt_kind(nt, sub) == NK_ElseNode) ? nt_ref(nt, sub, "statements") : -1;
+    for (int a = 0; a < 2; a++) {
+      int bn = 0; const int *bb = arms[a] >= 0 ? nt_arr(nt, arms[a], "body", &bn) : NULL;
+      if (!bb || bn == 0 || bb[bn - 1] < 0 || bb[bn - 1] >= nc) continue;
+      if (ctx->read_slot[bb[bn - 1]] >= 0 && oa_read_is_param(c, bb[bn - 1])) ctx->claimed[bb[bn - 1]] = 1;
+    }
+  }
+}
+
+/* 5d. Snapshot ALL receiver classes before applying any call. Each edge
+   below can join components and change the root of a later receiver.
+   A dead member rules out a class exactly as conflicting evidence does. */
+static void oa_resolve_targets(Compiler *c, OaCtx *ctx, OaCalls *calls) {
+  int *classes = (int *)sp_xmalloc(sizeof(int) * (size_t)ctx->n);
+  for (int i = 0; i < ctx->n; i++) classes[i] = -1;
+  for (int i = 0; i < ctx->n; i++) {
+    int r = oa_uf_find(ctx->sl, i);
+    OAS *slot = &ctx->sl[i];
+    classes[r] = slot->alive ? oa_cls_join(classes[r], slot->cls) : -2;
+  }
+  for (int i = 0; i < calls->npend; i++) {
+    OaPend *p = &calls->pend[i];
+    int k = classes[oa_uf_find(ctx->sl, p->slot)];
+    p->target = -1;
+    if (k < 0 || k >= c->nclasses) continue;
+    MethodLookup ml = { .def_class = -1 };
+    const char *name = nt_str(c->nt, p->id, "name");
+    p->target = call_target(c, p->id, k, name, 0, &ml);
+    if (p->target >= 0 || (ml.kind == ML_ATTR && nt_ref(c->nt, p->id, "arguments") < 0))
+      p->cls = k;
+  }
+  free(classes);
+}
+
+/* A reader on an element may itself be the receiver of another call.
+   Apply the same receiver rules as the direct call scan. Any other use
+   remains unclaimed for the escape check. */
+static void oa_element_reader(Compiler *c, OaCtx *ctx, const OaPend *p) {
+  const NodeTable *nt = c->nt;
+  char ivn[300];
+  if (!oa_reader_field(nt_str(nt, p->id, "name"), ivn, sizeof ivn)) return;
+  int slot = oa_ivar_slot(c, ctx, p->cls, ivn);
+  if (slot < 0) return;
+  oa_set_read_slot(ctx, p->id, slot);
+  int parent = ctx->par ? ctx->par[p->id] : -1;
+  if (parent >= 0 && parent < ctx->nc && nt_kind(nt, parent) == NK_CallNode &&
+      nt_ref(nt, parent, "receiver") == p->id && !(ctx->dead && ctx->dead[parent]))
+    oa_recv_use(c, ctx, slot, parent, p->id);
+}
+
+static void oa_resolve_calls(Compiler *c, OaCtx *ctx, OaCalls *calls) {
+  if (!calls->npend) return;
+  oa_resolve_targets(c, ctx, calls);
+  for (int i = 0; i < calls->npend; i++) {
+    const OaPend *p = &calls->pend[i];
+    if (p->cls >= 0 && p->target < 0) {
+      oa_element_reader(c, ctx, p);
+      continue;
+    }
+    int argc;
+    const int *argv = nt_call_args(c->nt, p->id, &argc);
+    if (p->cls < 0) oa_dynamic_call(c, ctx, calls, p->id);
+    oa_call_edges(c, ctx, p->id, p->target, argv, argc);
+  }
+}
+
+static void oa_check_escapes(Compiler *c, OaCtx *ctx, OaSpelled *named) {
+  OAS *sl = ctx->sl;
+  int n = ctx->n;
+  const int *read_slot = ctx->read_slot, *call_ret = ctx->call_ret, *par = ctx->par;
+  char *claimed = ctx->claimed;
+  /* 5f. a tuple taken apart where it lands: element i is target i's source */
+  oa_tuple_targets(c, sl, n, read_slot, call_ret, claimed, par, ctx->dead, ctx->nc);
+
+  oa_printer_claims(c, ctx);   /* 5e. */
+
+  /* 6. a slot read left unclaimed escaped into an unmodeled context -> kill.
+        A call whose value is a return slot is the same story: unless a slot
+        write claimed it above, the value went somewhere unmodeled. And a
+        return slot no call site reached at all may be a method entered by
+        a route this pass never saw (oa_unreached_returns). Not a call whose
+        value each reader throws away (oa_call_value_dropped). */
+  for (int i = 0; i < ctx->nret_nodes; i++) {
+    int id = ctx->ret_nodes[i];
+    if (call_ret[id] >= 0 && !claimed[id] && !oa_is_value_ok(c, ctx, id) &&
+        !oa_call_value_dropped(c, par, named, id, 0))
+      sl[call_ret[id]].alive = 0;
+  }
+  for (int i = 0; i < ctx->nrnodes; i++) {
+    int id = ctx->rnodes[i];
+    if (read_slot[id] >= 0 && !claimed[id]) sl[read_slot[id]].alive = 0;
+  }
+  oa_unreached_returns(c, sl, n, named, par);
+}
+
 static int narrow_object_arrays(Compiler *c);
 static int narrow_object_arrays_framed(Compiler *c) {
   AnProgramSlots ps;
@@ -24233,7 +24432,7 @@ static int oa_apply_slots(Compiler *c, OAS *sl, int n) {
 
 static int narrow_object_arrays(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int changed = 0; MethodLookup ml = { .def_class = -1 };
+  int changed = 0;
   oa_reset_arrays(c);
   oa_index_reset();
   g_oa_empt.n = 0;
@@ -24329,187 +24528,11 @@ static int narrow_object_arrays(Compiler *c) {
 
   oa_classify_writes(c, &ctx, ivnames.n, has_const_slot);
 
-  /* 5b. a return slot's own value: the method's tail expression and every
-         explicit `return`, classified exactly like a local's write sources. */
-  if (has_any_ret) {
-    for (int i = 0; i < n; i++) {
-      if (sl[i].lv || sl[i].ici >= 0) continue;
-      Scope *M = &c->scopes[sl[i].sidx];
-      int bn = 0; const int *bl = M->body >= 0 ? nt_arr(nt, M->body, "body", &bn) : NULL;
-      if (!bl || bn == 0) { sl[i].alive = 0; continue; }
-      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, bl[bn - 1]);
-    }
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      if (dead && dead[id]) continue;
-      int sidx = c->nscope[id];
-      if (sidx < 0 || sidx >= c->nscopes || !has_ret_slot[sidx]) continue;
-      int R = oa_find(sl, n, sidx, NULL);
-      if (R < 0) continue;
-      int rn; const int *rv = nt_call_args(nt, id, &rn);
-      if (!rv || rn != 1) { if (rn != 0) sl[R].alive = 0; continue; }   /* a bare `return` is nil: neutral */
-      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, R, rv[0]);
-    }
-  }
-
-  /* 5c. a method reachable other than through a call site this pass resolved
-         can be entered by a path that still expects the boxed value: a symbol
-         anywhere names it for `send`/`method`/`define_method`/`&:m`, and
-         `super` reaches it with no call node at all. Retyping its C return
-         under either would hand back something the caller cannot read. A
-         method's return is entered so only by a Symbol a by-name site may
-         run (an_name_run_spelled): ffi's `{ int64: ..., double: ... }` type
-         table kept the Arrays boxed that `int64` and `double` push to. */
-  char *attr_sym = NULL;
-  ANameHash spelled, supered;
-  oa_collect_spelled(c, sl, n, nc, &spelled, &supered, &attr_sym);
-  if (spelled.n)
-    for (int i = 0; i < n; i++) {
-      if (sl[i].ici >= 0) {
-        /* `send(:items)`, `instance_variable_get(:@items)`, `method(:items)`,
-           a re-declared accessor: any symbol naming the ivar, or naming its
-           reader when the class can answer it (a `:b` that only names a
-           Struct member elsewhere reaches no `b` of this class) */
-        const char *ivn = c->classes[sl[i].ici].ivars[sl[i].iiv];
-        if (anh_has(&spelled, ivn) ||
-            (anh_has(&spelled, ivn + 1) && oa_reader_reachable(c, &calls, &sl[i], i))) sl[i].alive = 0;
-        continue;
-      }
-      if (sl[i].sidx == OA_CONST) {
-        if (anh_has(&spelled, sl[i].lv->name)) sl[i].alive = 0;
-        continue;
-      }
-      const char *mn = !sl[i].lv ? c->scopes[sl[i].sidx].name : NULL;
-      if (mn && anh_has(&spelled, mn) && (anh_has(&supered, mn) || an_name_run_spelled(c, mn))) sl[i].alive = 0;
-    }
-  anh_free(&spelled); anh_free(&supered);
-  /* a constant reached by a name the program computes or spells as a
-     String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
-  if (has_const_slot) {
-    const char *cg_names[4] = { "const_get", "const_set", "remove_const", "const_source_location" };
-    for (int ni = 0; ni < 4; ni++)
-      for (int id = an_calls_named_first(c, cg_names[ni]); id >= 0; id = an_calls_named_next(id)) {
-        if (nt_kind(nt, id) != NK_CallNode) continue;
-        int args = nt_ref(nt, id, "arguments"), argc = 0;
-        const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-        const char *lit = NULL;
-        if (argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode) continue;   /* (spelled above) */
-        if (argc >= 1 && nt_kind(nt, argv[0]) == NK_StringNode) {
-          lit = nt_str(nt, argv[0], "content");
-          const char *sep = lit ? strrchr(lit, ':') : NULL;
-          if (sep) lit = sep + 1;
-        }
-        for (int i = 0; i < n; i++)
-          if (sl[i].sidx == OA_CONST && (!lit || sp_streq(lit, sl[i].lv->name))) sl[i].alive = 0;
-      }
-  }
-
-  /* Enumerable#each_with_index answers `self` from the block arm of
-     `if block_given?`. That read is the method's value, the same table,
-     not an escape. Unclaimed, it killed the table the arm walks, so a
-     nested table rewritten onto the Ruby definition went back to a poly
-     array. The dead arm is the same shape.
-     Only a read of a PARAMETER is claimed so: that storage came from the
-     caller, whose own slot vets what the caller does with the answer. A
-     local the method built (filter_map's `out`) leaves through the inlined
-     call's value, which no slot models, so it stays unclaimed and its
-     component dies -- claimed, `a = xs.filter_map { }` narrowed under an
-     `a.reject { }` no slot had vetted, and the call was refused. */
-  for (int pred = an_calls_named_first(c, "block_given?"); pred >= 0; pred = an_calls_named_next(pred)) {
-    if (pred >= nc || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
-    int id = par[pred];
-    if (id < 0 || id >= nc || nt_kind(nt, id) != NK_IfNode || nt_ref(nt, id, "predicate") != pred) continue;
-    int arms[2];
-    arms[0] = nt_ref(nt, id, "statements");
-    int sub = nt_ref(nt, id, "subsequent");
-    arms[1] = (sub >= 0 && nt_kind(nt, sub) == NK_ElseNode) ? nt_ref(nt, sub, "statements") : -1;
-    for (int a = 0; a < 2; a++) {
-      int bn = 0; const int *bb = arms[a] >= 0 ? nt_arr(nt, arms[a], "body", &bn) : NULL;
-      if (!bb || bn == 0 || bb[bn - 1] < 0 || bb[bn - 1] >= nc) continue;
-      if (read_slot[bb[bn - 1]] >= 0 && oa_read_is_param(c, bb[bn - 1])) claimed[bb[bn - 1]] = 1;
-    }
-  }
-
-  /* 5d. a call on an element of a slot (`as.each { |a| a.step(as) }`): the
-         receiver is boxed only because the slot still is, and a slot handed
-         to a method of its own element class could never narrow while the
-         call killed it as a dynamic one. With every source and use of the
-         slot seen, a component that may still narrow to one class decides
-         the call as a call on that class, and step 7 checks that it did
-         narrow so; any other is the dynamic call it is today. */
-  if (npend) {
-    int *rcls = (int *)malloc(sizeof(int) * (size_t)n);
-    char *rdead = (char *)sp_xcalloc((size_t)n, 1);
-    if (!rcls || !rdead) { fprintf(stderr, "oom\n"); exit(1); }
-    for (int i = 0; i < n; i++) rcls[i] = -1;
-    for (int i = 0; i < n; i++) {
-      int r = oa_uf_find(sl, i);
-      rcls[r] = oa_cls_join(rcls[r], sl[i].cls);
-      if (!sl[i].alive) rdead[r] = 1;
-    }
-    /* (each decided before any is applied: an edge joins components,
-       whose roots then have no class in rcls) */
-    int *tmis = (int *)malloc(sizeof(int) * (size_t)npend);
-    if (!tmis) { fprintf(stderr, "oom\n"); exit(1); }
-    char *reads = (char *)calloc((size_t)npend, 1);
-    if (!reads) { fprintf(stderr, "oom\n"); exit(1); }
-    for (int p = 0; p < npend; p++) {
-      int r = oa_uf_find(sl, pend[p].slot), k = rcls[r];
-      const char *pn = nt_str(nt, pend[p].id, "name");
-      tmis[p] = !rdead[r] && k >= 0 && k < c->nclasses ? call_target(c, pend[p].id, k, pn, 0, &ml) : -1;
-      if (tmis[p] >= 0) pend[p].cls = k;
-      /* an attribute reader of the element's class (as above): the call
-         reads the element's ivar, a read of its slot that nothing vetted */
-      else if (!rdead[r] && k >= 0 && k < c->nclasses && nt_ref(nt, pend[p].id, "arguments") < 0 &&
-               ml.kind == ML_ATTR) { reads[p] = 1; pend[p].cls = k; }
-    }
-    for (int p = 0; p < npend; p++) {
-      int id = pend[p].id, args = nt_ref(nt, id, "arguments"), argc = 0;
-      const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-      if (reads[p]) {
-        const char *name = nt_str(nt, id, "name");
-        char ivn[300];
-        int rs = oa_reader_field(name, ivn, sizeof ivn) ? oa_ivar_slot(c, &ctx, pend[p].cls, ivn) : -1;
-        oa_set_read_slot(&ctx, id, rs);
-        /* what the call over the read does with it, as step 4 classifies a
-           read of the slot (oa_recv_use); a read used another way is left
-           unclaimed, and step 6 kills the slot */
-        int pc = par[id];
-        if (rs >= 0 && pc >= 0 && pc < nc && nt_kind(nt, pc) == NK_CallNode &&
-            nt_ref(nt, pc, "receiver") == id && !(dead && dead[pc]))
-          oa_recv_use(c, &ctx, rs, pc, id);
-        continue;
-      }
-      if (tmis[p] < 0) {
-        oa_dynamic_call(c, &ctx, &calls, id);
-      }
-      oa_call_edges(c, &ctx, id, tmis[p], argv, argc);
-    }
-    free(reads);
-    free(tmis); free(rcls); free(rdead);
-  }
-
-  /* 5f. a tuple taken apart where it lands: element i is target i's source */
-  oa_tuple_targets(c, sl, n, read_slot, call_ret, claimed, par, dead, nc);
-
-  oa_printer_claims(c, &ctx);   /* 5e. */
-
-  /* 6. a slot read left unclaimed escaped into an unmodeled context -> kill.
-        A call whose value is a return slot is the same story: unless a slot
-        write claimed it above, the value went somewhere unmodeled. And a
-        return slot no call site reached at all may be a method entered by
-        a route this pass never saw (oa_unreached_returns). Not a call whose
-        value each reader throws away (oa_call_value_dropped). */
-  for (int i = 0; i < ctx.nret_nodes; i++) {
-    int id = ctx.ret_nodes[i];
-    if (call_ret[id] >= 0 && !claimed[id] && !oa_is_value_ok(c, &ctx, id) &&
-        !oa_call_value_dropped(c, par, &calls.named, id, 0))
-      sl[call_ret[id]].alive = 0;
-  }
-  for (int i = 0; i < ctx.nrnodes; i++) {
-    int id = ctx.rnodes[i];
-    if (read_slot[id] >= 0 && !claimed[id]) sl[read_slot[id]].alive = 0;
-  }
-  oa_unreached_returns(c, sl, n, &calls.named, par);
+  if (has_any_ret) oa_return_sources(c, &ctx, has_ret_slot);
+  oa_reflective_uses(c, &ctx, &calls, has_const_slot);
+  oa_claim_block_parameters(c, &ctx);
+  oa_resolve_calls(c, &ctx, &calls);
+  oa_check_escapes(c, &ctx, &calls.named);
 
   oa_resolve_components(c, sl, n);
   /* A call step 5d decided on the class of a slot's element holds only if
@@ -24555,7 +24578,7 @@ static int narrow_object_arrays(Compiler *c) {
   for (int i = 0; i < ctx.nret_nodes; i++) call_ret[ctx.ret_nodes[i]] = -1;
   free(ctx.rnodes); free(ctx.ret_nodes);
   free(has_lv_slot); free(has_ret_slot);
-  free(sl); free(attr_sym); free(dead);
+  free(sl); free(dead);
   return changed;
 }
 

@@ -10952,6 +10952,65 @@ static int rms_builtin_receiver(Compiler *c, int id, const char *nm) {
   int mi = call_target(c, id, ty_object_class(rt), nm, CT_METHODS, NULL);
   return mi < 0 || (c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__enum_", 7));
 }
+/* `arr.inject(init, s)` / `arr.reduce(s)`, s a local whose value is no one Symbol literal: the method the run
+   names, which may be a program method the boxed fold (operators only) does not reach, called as
+   `arr.inject(init) { |a, b| a.public_send(s, b) }`. Read off the program as written, ahead of the scopes, so the
+   block is typed with the rest; where the program defines a reduce or inject of its own, left as it is. */
+static int rrs_single_symbol_write(const NodeTable *nt, const char *vn) {
+  int writes = 0, sym = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), vn)) continue;
+    writes++;
+    int v = nt_ref(nt, w, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_SymbolNode) sym++;
+  }
+  return writes == 1 && sym == 1;
+}
+static int desugar_reduce_runtime_symbol(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, own = -1, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "receiver") < 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_reduce_alias(nm)) continue;
+    int argn = nt_ref(nt, id, "arguments"), an = 0;
+    const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
+    if (!av || an < 1 || an > 2) continue;
+    int s = av[an - 1];
+    const char *vn = nt_kind(nt, s) == NK_LocalVariableReadNode ? nt_str(nt, s, "name") : NULL;
+    if (!vn || rrs_single_symbol_write(nt, vn)) continue;
+    if (own < 0) {
+      own = 0;
+      NT_FOREACH_KIND(nt, NK_DefNode, d)
+        if (nt_str(nt, d, "name") && is_reduce_alias(nt_str(nt, d, "name"))) own = 1;
+    }
+    if (own) break;
+    char pa[64], pb[64];
+    snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
+    snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
+    int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, kpa, "name", pa);
+    nt_node_set_str(nt, kpb, "name", pb);
+    int preq[2] = { kpa, kpb };
+    int params = nt_new_node(nt, "ParametersNode");
+    nt_node_set_arr(nt, params, "requireds", preq, 2);
+    int bparams = nt_new_node(nt, "BlockParametersNode");
+    nt_node_set_ref(nt, bparams, "parameters", params);
+    int sr = ast_lvar_read(nt, vn);
+    nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
+    int sa[2] = { sr, ast_lvar_read(nt, pb) };
+    int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
+    int blk = nt_new_node(nt, "BlockNode");
+    nt_node_set_ref(nt, blk, "parameters", bparams);
+    nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
+    nt_node_set_ref(nt, id, "block", blk);
+    if (an == 2) nt_node_set_arr(nt, argn, "arguments", av, 1);
+    else nt_node_set_ref(nt, id, "arguments", -1);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 static int desugar_reduce_method_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -11007,8 +11066,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     nt_node_set_ref(nt, bparams, "parameters", params);
     int ra = ast_lvar_read(nt, pa);
     int rb2 = ast_lvar_read(nt, pb);
-    int cargs = ast_args(nt, &rb2, 1);
-    int call = ast_call(nt, ra, sym, cargs);
+    int call = ast_call(nt, ra, sym, ast_args(nt, &rb2, 1));
     int blkbody = ast_stmts(nt, &call, 1);
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", bparams);
@@ -46771,6 +46829,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("split_kwsplat_calls", split_kwsplat_calls(c, 0));   /* r.sum(**kw) -> kw.empty? ? r.sum : r.sum(**kw) */
   if (getenv("SPINEL_LOWER_ROWS_CHECK")) lower_rows_check(c->nt);   /* both shapes of a split call (the table mode sees the parse only) */
   AN_STEP_V("desugar_builtins", desugar_builtins(c));
+  AN_STEP_V("desugar_reduce_runtime_symbol", desugar_reduce_runtime_symbol(c));   /* a.inject(i, s) -> a.inject(i) { |x, y| x.public_send(s, y) } */
   AN_STEP_V("desugar_to_enum_size_blocks", desugar_to_enum_size_blocks(c));   /* to_enum(:m) { size } -> to_enum(:m, lambda { size }) */
   /* `:m.to_proc.call(r, a)` -> `r.m(a)`, before the to_proc rewrite turns
      the receiver into the lambda (#3097); both ahead of the builtins/

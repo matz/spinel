@@ -391,6 +391,8 @@ static const BuiltinOp bop_rows[] = {
   /* is the value an OpenStruct with a member of the Symbol's name (desugar_ostruct_member_shadow) */
   { BOP_KERNEL, "__ostruct_member_p", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_ostruct_member_p($b0, $b1)", 0, 0, BOPF_INTERNAL },
   /* the implicit conversions of a call's operands, run ahead of the call (split_kwsplat_calls): a `**` operand's to_hash, a `&` operand's whole conversion (a kind that is already what the call converts stays what it is, typed; any other is converted at run time) */
+  { BOP_KERNEL, "__reduce_operator", 1, 1, BF_NONE, TY_SYMBOL, BOPE_TEMPLATE,
+    "sp_poly_inject_op($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__kw_hash",   1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_kw_splat_conv", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, BOPR_ARG0, BOPE_TEMPLATE, "$e0",
     BOP_K(TY_NIL) | BOP_K(TY_SYMBOL) | BOP_K(TY_PROC) | BOP_K(TY_CURRY) | BOP_K(TY_METHOD) |

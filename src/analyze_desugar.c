@@ -15624,6 +15624,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);
     }
+    /* The rewrite discards the fold, but not the operator conversion
+       that precedes each. Only run it on the missing-each branch. */
+    if (blk < 0 && ac == 1 && is_reduce_alias(nm)) {
+      int op = nt_clone_subtree(nt, cargs[0]);
+      int check = ast_call_args(nt, -1, "__reduce_operator", &op, 1);
+      nt_mark_builtin_call(nt, check);
+      abody[na++] = check;
+    }
     int each = -1;
     if (form == ENE_EMPTY) {
       /* (first(0): [] before each runs, as Array.new(0), which is typed where an empty literal

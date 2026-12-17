@@ -6515,6 +6515,55 @@ static void emit_pm_diag_bail_obj(PmDiag *d, const char *v, int ind, Buf *b) {
   buf_printf(b, "if ((%s).tag == SP_TAG_OBJ && (%s).cls_id >= 0) goto _pmb_%d;\n", v, v, d->bail);
 }
 
+/* The bails of a value pattern, an alternation or a find pattern, whose check
+   is run whole: a comparison calls the program's == where the subject or a
+   pinned value is, or may hold, an object of a program's class. A literal is
+   compared with the subject alone, not with its elements, and a class test
+   runs no program code. Returns 1 when pat compares the subject's elements or
+   a pinned value, whose bails are out. */
+static int emit_pm_diag_bail_pins(Compiler *c, int pat, const char *v, PmDiag *d, int ind, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (pat < 0) return 0;
+  NodeKind k = nt_kind(nt, pat);
+  if (k == NK_CapturePatternNode || k == NK_AssocNode)
+    return emit_pm_diag_bail_pins(c, nt_ref(nt, pat, "value"), v, d, ind, b);
+  if (k == NK_AlternationPatternNode) {
+    int l = emit_pm_diag_bail_pins(c, nt_ref(nt, pat, "left"), v, d, ind, b);
+    return emit_pm_diag_bail_pins(c, nt_ref(nt, pat, "right"), v, d, ind, b) || l;
+  }
+  if (k == NK_ArrayPatternNode || k == NK_FindPatternNode || k == NK_HashPatternNode) {
+    static const char *const parts[] = { "requireds", "posts", "elements" };
+    for (int i = 0; i < 3; i++) {
+      int n = 0;
+      const int *e = nt_arr(nt, pat, parts[i], &n);
+      for (int j = 0; j < n; j++) emit_pm_diag_bail_pins(c, e[j], v, d, ind, b);
+    }
+    return 1;
+  }
+  if (k != NK_PinnedVariableNode && k != NK_PinnedExpressionNode) return 0;
+  int ex = nt_ref(nt, pat, "expression");
+  emit_indent(b, ind);
+  buf_puts(b, "if (sp_pm_holds_obj(");
+  if (repr_of(c, ex).kind != RK_BOXED) emit_boxed(c, ex, b);
+  else emit_expr(c, ex, b);
+  buf_printf(b, ")) goto _pmb_%d;\n", d->bail);
+  return 1;
+}
+static int pm_diag_only_classes(const NodeTable *nt, int pat) {
+  NodeKind k = nt_kind(nt, pat);
+  if (k == NK_CapturePatternNode) return pm_diag_only_classes(nt, nt_ref(nt, pat, "value"));
+  if (k == NK_AlternationPatternNode)
+    return pm_diag_only_classes(nt, nt_ref(nt, pat, "left")) && pm_diag_only_classes(nt, nt_ref(nt, pat, "right"));
+  return nt_kind_is_constant(k);
+}
+static void emit_pm_diag_bail_eq(Compiler *c, int pat, const char *v, PmDiag *d, int ind, Buf *b) {
+  if (pm_diag_only_classes(c->nt, pat)) return;
+  int deep = emit_pm_diag_bail_pins(c, pat, v, d, ind, b);
+  emit_indent(b, ind);
+  buf_printf(b, deep ? "if (sp_pm_holds_obj(%s)) goto _pmb_%d;\n"
+                     : "if (sp_poly_is_user_obj(sp_poly_bsub_obj(%s))) goto _pmb_%d;\n", v, d->bail);
+}
+
 /* `if (!(cond)) { _tM = msg; goto _pmd_L; }`, a missing key also staging
    its #key and #matchee (`key`) and setting the NoMatchingPatternKeyError
    flag */
@@ -6538,6 +6587,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
     /* every alternative missed: CRuby reports the last one */
     Buf cb; memset(&cb, 0, sizeof cb);
     if (emit_pm_subcond_expr(c, pat, v, &cb) && cb.p) {
+      emit_pm_diag_bail_eq(c, pat, v, d, ind, b);
       emit_indent(b, ind); buf_printf(b, "if (!(%s)) {\n", cb.p);
       emit_pm_diag(c, nt_ref(nt, pat, "right"), v, d, ind + 1, b);
       emit_indent(b, ind); buf_puts(b, "}\n");
@@ -6550,7 +6600,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
   if (!is_arr && !is_find && !is_hash) {
     Buf cb; memset(&cb, 0, sizeof cb);
     if (emit_pm_subcond_expr(c, pat, v, &cb) && cb.p) {
-      if (!nt_kind_is_constant(ty_k)) emit_pm_diag_bail_obj(d, v, ind, b);
+      emit_pm_diag_bail_eq(c, pat, v, d, ind, b);
       Buf mb; memset(&mb, 0, sizeof mb);
       buf_puts(&mb, "sp_pm_eqq_msg(");
       emit_pm_diag_pat_s(c, pat, &mb);
@@ -6643,6 +6693,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       char an[24]; snprintf(an, sizeof an, "_t%d", ta);
       Buf fb; memset(&fb, 0, sizeof fb);
       emit_pm_find_cond_poly(c, pat, an, &fb);
+      emit_pm_diag_bail_eq(c, pat, an, d, ind, b);
       snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not match to find pattern\", _t%d)", ta);
       emit_pm_diag_fail(d, fb.p ? fb.p : "1", msg, NULL, ind, b);
       free(fb.p);
@@ -6731,15 +6782,28 @@ static void emit_pm_nomatch_raise(Compiler *c, int pred, int pat, int guarded, i
      hashes; an object, a MatchData or a Time is not. */
   int walk = pat >= 0 && pm_diag_ok(c, pat) &&
              (!pm_diag_deconstructs(c, pat) || !pm_subject_deconstructs_apart(c, pt));
-  /* The pattern is one class whose own class method `===` answered no:
-     the arm ran it once, so the message is known without a second call */
-  int one = pat >= 0 && nt_kind(c->nt, pat) == NK_CapturePatternNode ? nt_ref(c->nt, pat, "value") : pat;
-  if (!walk && one >= 0 && !guarded && nt_kind_is_constant(nt_kind(c->nt, one)) &&
-      !pm_diag_ok(c, one)) {
-    emit_indent(b, indent);
-    buf_printf(b, "sp_pm_raise_nomatch(%s, sp_pm_eqq_msg(", sb.p);
+  /* The pattern is one value or class (the last of its alternatives): the arm
+     asked its === and the answer was no, so the message is known without a
+     second call, which may run the program's == or === */
+  int one = pat;
+  for (;;) {
+    NodeKind k = nt_kind(c->nt, one);
+    if (k == NK_CapturePatternNode) one = nt_ref(c->nt, one, "value");
+    else if (k == NK_AlternationPatternNode) one = nt_ref(c->nt, one, "right");
+    else break;
+  }
+  if (one >= 0 && !guarded && !pm_diag_deconstructs(c, one) &&
+      nt_kind(c->nt, one) != NK_LocalVariableTargetNode &&
+      (nt_kind_is_constant(nt_kind(c->nt, one)) || pm_diag_ok(c, one))) {
+    int ts = ++g_tmp;
+    emit_indent(b, indent); buf_puts(b, "{\n");
+    emit_indent(b, indent + 1);
+    emit_root_rbval(b, ts, sb.p, "\n");
+    emit_indent(b, indent + 1);
+    buf_printf(b, "sp_pm_raise_nomatch(_t%d, sp_pm_eqq_msg(", ts);
     emit_pm_diag_pat_s(c, one, b);
-    buf_printf(b, ", %s), 0);\n", sb.p);
+    buf_printf(b, ", _t%d), 0);\n", ts);
+    emit_indent(b, indent); buf_puts(b, "}\n");
     free(sb.p);
     return;
   }

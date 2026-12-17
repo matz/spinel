@@ -4943,6 +4943,10 @@ int desugar_handle_reopen_self_recv(Compiler *c) {
     if (!cn || (!sp_streq(cn, "Thread") && !sp_streq(cn, "Fiber") &&
                 !is_builtin_exception_name(cn))) continue;
     if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
+    /* a top-level def of a name no builtin below Object answers is the
+       handle's private Object method, which the bare call reaches and an
+       explicit `self.m` does not */
+    if (!builtin_name_below_object(nm) && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     /* a bare `raise` (or `puts`, ...) in an exception's method is Kernel's
        function: no exception answers the name, where a Thread answers its
        own raise and exit */

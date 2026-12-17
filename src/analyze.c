@@ -39713,7 +39713,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        and bare own-rest forwards stay on their existing paths. */
     int nfix = argc - 1;
     for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nfix--;
-    if (nt_int(nt, id, "dyn_arm", 0) && !builtin_read_ignores_block(cnm) &&
+    /* (Hash#store, which leaves its block unused, where the `&x` is not shown to be a Proc or nil
+       (builtin_ignores_block_at): the arm carries it, as it did before store was listed with the mutators) */
+    int store_blk = sp_streq(cnm, "store") && !builtin_ignores_block_at(c, id, cnm);
+    if (nt_int(nt, id, "dyn_arm", 0) && (!builtin_read_ignores_block(cnm) || store_blk) &&
         !(nfix == 0 && splat_own_forward(c, id, ex))) dyn_blk = 1;
     else return 0;
   }

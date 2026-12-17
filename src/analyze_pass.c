@@ -29717,6 +29717,9 @@ int infer_block_params(Compiler *c) {
 
     if (pt == TY_UNKNOWN) continue;
     Scope *s = comp_scope_of(c, block);
+    /* A missing Hash key enters the parameter itself before any writes
+       in the block. The same slot must hold both it and a later Array. */
+    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
     /* When iterating a poly receiver (TY_POLY) with 2+ block params, all params
        are poly (auto-splat from the poly element). Assign TY_POLY to all. */
     if (pt == TY_POLY) {
@@ -29729,7 +29732,7 @@ int infer_block_params(Compiler *c) {
           /* Don't widen a param already typed as a concrete array (e.g. a
              desugared destructure temp bound to an each_cons/each_slice window)
              down to a poly scalar; that mismatches the array the codegen binds. */
-          if (ty_is_array(lp2->type)) {
+          if (!boxed_key && ty_is_array(lp2->type)) {
             /* ...but the program's own parameter, one no write site in the
                scope assigns, took its array type only from a push in the
                body (`e.map { |x, i| x << i.to_s }`) read in a round before
@@ -29751,9 +29754,6 @@ int infer_block_params(Compiler *c) {
        site in the same iteration, before infer_block_params runs), widening
        it to the element scalar type collapses the outer array type to TY_POLY.
        Codegen emits a scoped shadow for the block param instead. */
-    /* A missing Hash key enters the parameter itself before any writes
-       in the block. The same slot must hold both it and a later Array. */
-    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
     if (!boxed_key && ty_is_array(lv->type) && !ty_is_array(pt)) {
       /* ...unless the variable is a PURE block parameter, one no write site
          in the scope assigns: its array type can only have come from the

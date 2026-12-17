@@ -326,7 +326,11 @@ static int fx_is_kwhash(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.v.p == L.kwhash && v.v.p;
 }
 
-/* Regexp.new, .compile, .escape, .quote, .union and .last_match. */
+/* Regexp.timeout: whole nanoseconds as in CRuby, 0 for nil. A value
+   past the largest count is the largest count. */
+static uint64_t fx_re_timeout_ns;
+
+/* Regexp.new, .compile, .escape, .quote, .union, .last_match, .timeout and .timeout=. */
 static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
   if (!k || strcmp(k->name, "Regexp")) return 0;
@@ -371,6 +375,26 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
                                            v.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(v)));
     }
     *out = fx_re_box(sp_re_union_array(a));
+    return 1;
+  }
+  if (FX_IS("timeout") && argc == 0) {
+    *out = fx_re_timeout_ns ? sp_box_float((double)fx_re_timeout_ns / 1e9) : sp_box_nil();
+    return 1;
+  }
+  if (FX_IS("timeout=") && argc == 1) {
+    sp_RbVal a = argv[0];
+    if (a.tag == SP_TAG_NIL) {
+      fx_re_timeout_ns = 0;
+    } else {
+      if (a.tag != SP_TAG_INT && a.tag != SP_TAG_FLT && a.tag != SP_TAG_BIGINT && !sp_poly_is_rat_kind(a))
+        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion to float from %s",
+                                             fx_is_string(a) ? "string" : sp_poly_class_name(a)));
+      double t = sp_poly_to_f_with_rational(a);
+      if (t <= 0.0) sp_raise_cls("ArgumentError", sp_sprintf("invalid timeout: %s", sp_poly_to_s(a)));
+      double ns = t * 1e9;
+      fx_re_timeout_ns = t != t ? 0 : ns >= 18446744073709551615.0 ? UINT64_MAX : (uint64_t)ns;
+    }
+    *out = a;
     return 1;
   }
   if (FX_IS("last_match") && argc <= 1) {

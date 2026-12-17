@@ -17,3 +17,7 @@ o = Object.new
 p((o.send(:foo) rescue $!.class))
 p((o.send(%w[foo].sample) rescue $!.class))
 p self.send(%w[foo].sample)
+# (main's singleton format hides Kernel#format from no other receiver)
+p Object.new.send(:format, "%d", 3)
+p Object.new.send(%w[format].sample, "%d", 4)
+p o.send(:format, "%d", 5)

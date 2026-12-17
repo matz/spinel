@@ -448,6 +448,11 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   int hb1 = hash_param_handle(c, p1_lv, p1_actual);
   int ns0 = !hb0 && p0_orig && p0_actual != TY_UNKNOWN && p0_decl != TY_UNKNOWN && (p0_decl != p0_actual || p0_r.handle);
   int ns1 = !hb1 && p1_orig && p1_actual != TY_UNKNOWN && p1_decl != TY_UNKNOWN && (p1_decl != p1_actual || p1_r.handle);
+  /* (not a boxed value parameter the body writes, `|k, v| v = 1 if c`: the
+     write lands in its slot, which takes the value boxed, bx1) */
+  int bx1 = ns1 && p1_decl == TY_POLY && !repr_hash_is(hr, TY_POLY, TY_POLY) &&
+            subtree_writes_var(c, block, p1_orig, VW_LOCAL);
+  if (bx1) ns1 = 0;
   int st0 = -1, sri0 = -1, srn0 = 0; char *sro0 = NULL;
   int st1 = -1, sri1 = -1, srn1 = 0; char *sro1 = NULL;
   /* p0 reads the key for a 2-param block, or for select-style solo binding. */
@@ -526,6 +531,14 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
       /* (a value of a Hash that holds the handle is the handle) */
       emit_strbuf_param_bind_h(c, p1_lv, TY_STRING, typed_elem_is_handle(hr.as_ty), src, g_pre);
       buf_puts(g_pre, ";\n");
+    }
+    else if (bx1) {
+      Buf vb = {0};
+      buf_printf(&vb, "sp_%sHash_get%s(_t%d, _t%d->order[_t%d])", hn, typed_elem_store_sfx(hr.as_ty), trecv, trecv, ti);
+      buf_printf(g_pre, "lv_%s = ", p1);
+      emit_boxed_repr(c, repr_rendered(c, p1_actual, typed_elem_is_handle(hr.as_ty)), vb.p, g_pre);
+      buf_puts(g_pre, ";\n");
+      free(vb.p);
     }
     else {
       if (repr_hash_is(hr, TY_POLY, TY_POLY))
@@ -3529,7 +3542,7 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
   if (recv < 0) return 0;
   /* allow an intervening .to_a */
   if (nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "to_a"))
+      nt_name_is(nt, recv, SYM_TO_A))
     recv = nt_ref(nt, recv, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
@@ -6892,7 +6905,7 @@ int with_index_each_array(Compiler *c, int id) {
   if (!name || !sp_streq(name, "with_index") || call_chain_safe_nav(nt, id)) return -1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0 ||
-      nt_ref(nt, recv, "arguments") >= 0 || !nt_str(nt, recv, "name") || !sp_streq(nt_str(nt, recv, "name"), "each"))
+      nt_ref(nt, recv, "arguments") >= 0 || !nt_name_is(nt, recv, SYM_EACH))
     return -1;
   return nt_ref(nt, recv, "receiver");
 }
@@ -7032,6 +7045,8 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
   if (p1) {
     emit_indent(g_pre, innerIndent);
     if (clv1 && clv1->type == TY_POLY) buf_printf(g_pre, "lv_%s = sp_box_int(_t%d);\n", p1, tidx);
+    /* (an index the body may set to nil holds its nil beside the value) */
+    else if (clv1 && slot_is_oint(clv1)) buf_printf(g_pre, "lv_%s = sp_oint_of(_t%d);\n", p1, tidx);
     else buf_printf(g_pre, "lv_%s = _t%d;\n", p1, tidx);
   }
   /* each.with_index's body is a loop body, as `each`'s is (emit_loop_body):
@@ -7571,6 +7586,8 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     if (p1t == TY_POLY)
       buf_printf(g_pre, "lv_%s = sp_box_int(_t%d + _t%d);\n", p1, ti, toff);
+    else if (b1 && slot_is_oint(b1))
+      buf_printf(g_pre, "lv_%s = sp_oint_of(_t%d + _t%d);\n", p1, ti, toff);
     else
       buf_printf(g_pre, "lv_%s = _t%d + _t%d;\n", p1, ti, toff);
   }
@@ -8211,12 +8228,26 @@ static void emit_pd_cell_alias(Compiler *c, LocalVar *plv, const char *uniq) {
    code: an earlier parameter is the inline's renamed local, and self is the
    receiver. Setup the default hoists would land ahead of the whole call,
    before those parameters are bound, so it stays inside the value. */
+/* A callee default can create a closure. Its receiver is the one
+   installed for the default, even inside a rebound caller's lambda.
+   Supplied arguments retain the caller's entire receiver context. */
+typedef struct { CgSelfBind self; int rself; } DefaultSelf;
+static DefaultSelf default_self_bind(const char *self, const char *deref, int cls) {
+  DefaultSelf saved = { cg_self_bind(self, deref, cls), g_ie_rself_on };
+  g_ie_rself_on = 0;
+  return saved;
+}
+static void default_self_leave(DefaultSelf saved) {
+  cg_self_unbind(saved.self);
+  g_ie_rself_on = saved.rself;
+}
+
 static const Scope *g_inl_dflt_on_recv = NULL;
 static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   const Scope *sv_on_recv = g_inl_dflt_on_recv;
   g_inl_dflt_on_recv = g_inl_dflt_self ? m : NULL;
   int sv_nren = g_nren;
-  CgSelfBind sv_sb = cg_self_bind(g_inl_dflt_self ? g_inl_dflt_self : g_self,
+  DefaultSelf sv_sb = default_self_bind(g_inl_dflt_self ? g_inl_dflt_self : g_self,
                                   g_inl_dflt_self ? g_inl_dflt_deref : g_self_deref,
                                   g_inl_dflt_class >= 0 ? g_inl_dflt_class : g_emitting_class_id);
   RenHide dh;
@@ -8237,7 +8268,7 @@ static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   cg_pre_leave(sv_pre);
   g_inl_dflt_scope = m;
   if (hid) ren_unhide(&dh);
-  g_nren = sv_nren; cg_self_unbind(sv_sb);
+  g_nren = sv_nren; default_self_leave(sv_sb);
   if (pre.len) buf_printf(out, "({\n%s%s; })", pre.p, val.p ? val.p : "");
   else buf_puts(out, val.p ? val.p : "");
   free(pre.p); free(val.p);
@@ -8257,7 +8288,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
     return;
   }
   const char *sv_arm = g_arm_self;
-  CgSelfBind sv_sb = cg_self_bind(g_arm_self, "->", m->class_id);
+  DefaultSelf sv_sb = default_self_bind(g_arm_self, "->", m->class_id);
   g_arm_self = NULL;
   /* Only omitted expressions belong to the callee. A yield here uses
      the same proc as the body, even if the caller has its own block. */
@@ -8275,7 +8306,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
   g_current_scope_is_lowered = sv_lowered;
   g_cg.yield = sv_yield;
   g_arm_self = sv_arm;
-  cg_self_unbind(sv_sb);
+  default_self_leave(sv_sb);
 }
 
 static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out);
@@ -8440,7 +8471,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
     int dvP = m->pdefault[idx];
     /* The default runs on the callee. As for a provided argument, bind
        the selected String itself, including a captured receiver's ivar. */
-    CgSelfBind sv_sb = { g_self, g_self_deref, g_emitting_class_id };
+    DefaultSelf sv_sb = default_self_bind(g_self, g_self_deref, g_emitting_class_id);
     char dself[32];
     dflt_self_enter(m, dvP, dself, sizeof dself);
     if (dvP < 0) buf_puts(out, "sp_strface_h_bytes((&(\"\\xff\")[1]))");
@@ -8458,7 +8489,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       }
       else emit_strbuf_handle_of(c, dvP, out);
     }
-    cg_self_unbind(sv_sb);
+    default_self_leave(sv_sb);
     return;
   }
   /* An unused/unresolved param is declared poly (sp_RbVal) in the method
@@ -8847,7 +8878,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   int dv = m->pdefault[idx];
   NodeKind dk = nt_kind(c->nt, dv);
   /* (in the callee's context: dflt_self_enter) */
-  CgSelfBind sv_sb_dv = { g_self, g_self_deref, g_emitting_class_id };
+  DefaultSelf sv_sb_dv = default_self_bind(g_self, g_self_deref, g_emitting_class_id);
   char dv_self9[32];
   dflt_self_enter(m, dv, dv_self9, sizeof dv_self9);
   if (dv < 0) {
@@ -8913,7 +8944,7 @@ else if (dk == NK_NilNode) {
      oint form (a plain default is wrapped as never nil) */
   else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
-  cg_self_unbind(sv_sb_dv);
+  default_self_leave(sv_sb_dv);
 }
 
 /* Emit a comma-separated argument list filling defaults for omitted
@@ -11547,7 +11578,24 @@ static int rest_required_for(Compiler *c, Scope *m) {
    no method. Their existing selector decides whether a count error belongs
    to a live method; otherwise their missing-method arm must run instead. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  if (!m) return 0;
+  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0)) return 1;
+  /* ...and so do the version entries (Scope.entry) whose else arm raises
+     NoMethodError (ver_els_nomethod) and whose run-time test of a live
+     version the call can make (emit_implied_entry_test), where their
+     parameters are required ones alone: the versions' own count, or the
+     call's (ver_call_arity; its `*r, **k` passes the count on) */
+  if (m->entry == ENTRY_NONE || m->rest_idx >= 0 || m->kwrest_idx >= 0 || m->def_node < 0 ||
+      !nt_int(c->nt, m->def_node, "ver_els_nomethod", 0)) return 0;
+  CplanCells cs;
+  if (!cplan_implied_entry_cells(c, (int)(m - c->scopes), 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
+  /* (each cell a reader kept: the test reads its global) */
+  for (int i = 0; i < cs.n; i++) {
+    HolderRef gh;
+    LocalVar *g = holder_gvar(c, cs.cell[i] + 1, &gh) ? gh.lv : NULL;
+    if (!g || cplan_cell_dropped(c, g)) return 0;
+  }
+  return 1;
 }
 
 /* Prefix only the check, after argument evaluation: putting the binding
@@ -12168,19 +12216,36 @@ void arg_layout_free(ArgLayout *L) {
   L->from = NULL; L->arg = NULL;
 }
 
+static int positional_layout_is_identity(Compiler *c, Scope *m) {
+  scope_param_shape(c, m);
+  return m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m);
+}
+
 /* The argument parameter i takes among `pos_argc` plain positional ones, by
    the layout (arg_layout), or -1 when none reaches it: what inference reads
    to type a parameter from a bare `super`'s forwarded positionals. */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i) {
   if (!m || i < 0 || i >= m->nparams) return -1;
-  scope_param_shape(c, m);
-  if (m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m))
-    return i < pos_argc ? i : -1;
+  if (positional_layout_is_identity(c, m)) return i < pos_argc ? i : -1;
   ArgLayout L;
   arg_layout(c, m, NULL, pos_argc, -1, 0, &L);
   int a = i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
   arg_layout_free(&L);
   return a;
+}
+
+/* The inverse query for a call with one positional operand. A post
+   parameter may follow many defaults. Build that layout only once. */
+int arm_arg_param(Compiler *c, Scope *m) {
+  if (!m || m->nparams == 0) return -1;
+  if (positional_layout_is_identity(c, m)) return 0;
+  ArgLayout L;
+  arg_layout(c, m, NULL, 1, -1, 0, &L);
+  int pi = -1;
+  for (int i = 0; i < L.n; i++)
+    if (L.from[i] == ARG_NODE && L.arg[i] == 0) { pi = i; break; }
+  arg_layout_free(&L);
+  return pi;
 }
 
 /* Does parameter i of m take the argument written at index i, ahead of the
@@ -13658,13 +13723,6 @@ static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *sel
 }
 
 /* See codegen_internal.h. */
-int arm_arg_param(Compiler *c, Scope *m) {
-  for (int i = 0; i < m->nparams; i++)
-    if (arg_layout_plain_arg(c, m, 1, i) == 0) return i;
-  return -1;
-}
-
-/* See codegen_internal.h. */
 static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
                                 const char *rest_arr, Buf *pre, Buf *out, int *builds, char *raise, size_t rn);
 int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
@@ -14673,29 +14731,29 @@ else {
            default a missing key falls back to reads the callee's self, as
            the defaults below do: `def m(k1: @d)` called `C.new.m(**h)` read
            the caller's @d, and at the top level named no self at all. */
-        CgSelfBind sv_sb = cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
+        DefaultSelf sv_sb = default_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
         emit_ds_param_extract(c, pm, k, ds_tmp_d, ds_type_d, &ab);
-        cg_self_unbind(sv_sb);
+        default_self_leave(sv_sb);
       }
       else if (by_splat) {
         /* from the gather or the splat spread in place; a default past its
            end reads the callee's self, as the defaults below do: `def m(a =
            @x, c)` read the caller's */
-        CgSelfBind sv_sb = cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
+        DefaultSelf sv_sb = default_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
         if (from == ARG_GATHERED) emit_gathered_param(c, pm, k, splat_tmp_d, &ab);
         /* the dispatch binds each argument to a rooted temp of its own:
            an element's handle is held there, with no second root */
         else emit_elem_param(c, pm, k, L.arg[k], splat_tmp_d, splat_at_d, L.gather, 0, &ab);
-        cg_self_unbind(sv_sb);
+        default_self_leave(sv_sb);
       }
       else {
         /* Default expressions (e.g. `@ivar * 10`) reference the callee's self and
            callee's class, not the caller's. Temporarily redirect both. A value-
            type receiver is a by-value struct, so its ivars dereference with `.`,
            not `->` (without this, `def m(r = @r)` emits `selfval->iv_r`). */
-        CgSelfBind sv_sb = provided < 0
-          ? cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
-          : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
+        DefaultSelf sv_sb = provided < 0
+          ? default_self_bind(dself, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
+          : (DefaultSelf){ { g_self, g_self_deref, g_emitting_class_id }, g_ie_rself_on };
         /* a provided argument is the caller's expression: a caller local that
            happens to share a parameter's name must not resolve to the temp */
         RenHide pd_h;
@@ -14711,7 +14769,7 @@ else {
         }
         else emit_arg_or_default(c, pm, k, provided, &ab);
         if (provided >= 0) ren_unhide(&pd_h);
-        cg_self_unbind(sv_sb);
+        default_self_leave(sv_sb);
       }
       free(dself_b.p);
       Repr pr = p ? repr_of_slot(c, p) : repr_of(c, k < argc ? argv[k] : -1);

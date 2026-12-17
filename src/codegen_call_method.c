@@ -56,66 +56,25 @@ static void method_param_add_n(MethodParam **v, int *n, int *cap, const char *ki
   }
   (*v)[(*n)++] = (MethodParam){ kind, name, len };
 }
-/* Add the entry of parameter node p: the name the program wrote for it
-   (desugared_param_name, nt_wname), none for a destructuring
-   group's, no entry for a parameter the desugar made that is none */
-static void method_param_add(Compiler *c, MethodParam **v, int *n, int *cap, const char *kind, int p) {
-  const char *w = NULL, *slot = nt_str(c->nt, p, "name");
-  switch (slot ? desugared_param_name(c->nt, p, &w) : DPN_NAMELESS) {
-  case DPN_NONE: return;
-  case DPN_NAMELESS: method_param_add_n(v, n, cap, kind, NULL, 0); return;
-  case DPN_WRITTEN: method_param_add_n(v, n, cap, kind, w, strlen(w)); return;
-  default: { const char *wr = nt_wname(c->nt, p); method_param_add_n(v, n, cap, kind, wr, strlen(wr)); return; }
-  }
+typedef struct { MethodParam *entries; int n, cap; } MethodParams;
+static void method_param_add(void *data, const char *kind, const char *name) {
+  MethodParams *m = data;
+  method_param_add_n(&m->entries, &m->n, &m->cap, kind, name, name ? strlen(name) : 0);
 }
 
-/* The #parameters entries of the parameters node pn4 (-1: none), in CRuby's
-   order: req, opt, rest, post-req, keyreq, key, keyrest (nokey for
-   `**nil`), block, each by the name the program wrote (method_param_add);
-   a destructuring group has none, and neither has a C extension's method.
-   Returns the count; *out is malloc'd. */
 static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   const NodeTable *nt = c->nt;
-  MethodParam *v = NULL;
-  int n = 0, cap = 0;
+  MethodParams m = {0};
   *out = NULL;
   if (pn4 < 0) return 0;
   int ca = nt_int(nt, pn4, "cext_arity", -99);
   if (ca != -99) {
     int count = ca < 0 ? 1 : ca;
-    for (int i = 0; i < count; i++) method_param_add_n(&v, &n, &cap, ca < 0 ? "rest" : "req", NULL, 0);
-    *out = v;
-    return n;
+    for (int i = 0; i < count; i++) method_param_add(&m, ca < 0 ? "rest" : "req", NULL);
   }
-  /* (the keywords twice: the required ones first, as CRuby lists them) */
-  static const struct { const char *arr; const char *kind; NodeKind only; } PKINDS[] = {
-    { "requireds", "req", NK_NONE }, { "optionals", "opt", NK_NONE },
-    { "rest", NULL, NK_NONE },   /* placeholder: rest emitted in this slot */
-    { "posts", "req", NK_NONE }, { "keywords", "keyreq", NK_RequiredKeywordParameterNode },
-    { "keywords", "key", NK_OptionalKeywordParameterNode },
-  };
-  for (size_t pk = 0; pk < sizeof PKINDS / sizeof PKINDS[0]; pk++) {
-    if (!PKINDS[pk].kind) {   /* the rest param, in CRuby's slot */
-      int rest4 = nt_ref(nt, pn4, "rest");
-      if (rest4 >= 0 && nt_str(nt, rest4, "name")) method_param_add(c, &v, &n, &cap, "rest", rest4);
-      continue;
-    }
-    int an4 = 0; const int *av4 = nt_arr(nt, pn4, PKINDS[pk].arr, &an4);
-    for (int e4 = 0; e4 < an4; e4++) {
-      const char *pnm4 = nt_str(nt, av4[e4], "name");
-      /* a destructuring group (`def d((x, y), z)`) has no name of its own */
-      if (!pnm4 && nt_kind(nt, av4[e4]) != NK_MultiTargetNode) continue;
-      if (PKINDS[pk].only != NK_NONE && nt_kind(nt, av4[e4]) != PKINDS[pk].only) continue;
-      method_param_add(c, &v, &n, &cap, PKINDS[pk].kind, av4[e4]);
-    }
-  }
-  int kwr4 = nt_ref(nt, pn4, "keyword_rest");
-  if (kwr4 >= 0 && nt_kind(nt, kwr4) == NK_NoKeywordsParameterNode) method_param_add_n(&v, &n, &cap, "nokey", NULL, 0);
-  else if (kwr4 >= 0 && nt_str(nt, kwr4, "name")) method_param_add(c, &v, &n, &cap, "keyrest", kwr4);
-  int blk4 = nt_ref(nt, pn4, "block");
-  if (blk4 >= 0 && nt_str(nt, blk4, "name")) method_param_add(c, &v, &n, &cap, "block", blk4);
-  *out = v;
-  return n;
+  else an_each_parameter(nt, pn4, 1, method_param_add, &m);
+  *out = m.entries;
+  return m.n;
 }
 
 /* The parameters node of method mi: its def's, or a define_method's
@@ -1057,10 +1016,30 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   free(fbb.p);
   buf_puts(b, ")");
 }
-/* A bind or unbind carries the captured position forward from source.
-   Only the initial capture selects a definition by receiver. */
-static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, int tbr, int source, Buf *b) {
-  if (tbr > 0) emit_method_desc_by_recv(c, mn, mi, sym, unbound, tbr, b);
+
+/* A private builtin can format the receiver's class name at run time.
+   Keep the result across the remaining arguments and the allocation of
+   the Method. The Method's scanner takes over from there. */
+static int hold_method_desc(Compiler *c, int id, int mi, const char *sym, int tbr, Buf *b) {
+  if (!sym || !builtin_private_method("Object", sym)) return 0;
+  int desc = ++g_tmp;
+  buf_printf(b, "const char *_t%d = ", desc);
+  emit_method_desc_by_recv(c, id, mi, sym, 0, tbr, b);
+  buf_puts(b, "; ");
+  emit_gc_root_tmp(c, TY_STRING, desc, b);
+  return desc;
+}
+
+typedef struct {
+  int unbound;
+  int source;   /* bind and unbind carry the original source position */
+  int recv, desc;  /* held receiver and rendering, zero for either one absent */
+} MethodDescArgs;
+
+static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const char *sym, MethodDescArgs args, Buf *b) {
+  int tbr = args.recv, unbound = args.unbound, source = args.source;
+  if (args.desc) buf_printf(b, "_t%d", args.desc);
+  else if (tbr > 0) emit_method_desc_by_recv(c, mn, mi, sym, unbound, tbr, b);
   else emit_method_desc_literal(c, mn, mi, from, sym, unbound, b);
   buf_puts(b, ", ");
   if (tbr > 0) emit_method_params_by_recv(c, mi, sym, tbr, b);
@@ -1182,7 +1161,8 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
   if (tmu >= 0)
-    emit_method_desc_args(c, mnu, tmu, -1, tbu ? bam_builtin_sym(c, tmu, method_sym_arg(c, mnu)) : method_sym_arg(c, mnu), 1, tbu, tvu, b);
+    emit_method_desc_args(c, mnu, tmu, -1, tbu ? bam_builtin_sym(c, tmu, method_sym_arg(c, mnu)) : method_sym_arg(c, mnu),
+                          (MethodDescArgs){ .unbound = 1, .recv = tbu, .source = tvu }, b);
   else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);
@@ -1232,7 +1212,7 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
   emit_str_literal(b, comp_scope_user_name(&c->scopes[pmip]));
   emit_scope_arity_arg(c, pmip, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, -1, pmip, -1, comp_scope_user_name(&c->scopes[pmip]), sup_unb, 0, 0, b);
+  emit_method_desc_args(c, -1, pmip, -1, comp_scope_user_name(&c->scopes[pmip]), (MethodDescArgs){ .unbound = sup_unb }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, fmip, !sup_unb, _s, sizeof _s, &_fx, &_rs, &_rt);
@@ -1361,6 +1341,127 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   }
   return 1;
   return 0;
+}
+
+/* The one method a super_method of the Method of scope mi holds
+   (cplan_super_method_arms), *st, CPLAN_ARM_NONE for none: 1 where it is a
+   plain step up mi's class's chain to a method the program has a function
+   of, or to none with no builtin's behind it; -1 for a builtin's method,
+   whose Method no capture made; 0 otherwise (a version layer) */
+static int boxed_super_step(Compiler *c, int mi, int *st) {
+  const Scope *m = &c->scopes[mi];
+  int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], ao = 0;
+  int sn = cplan_super_method_arms(c, mi, to, tests, &ao);
+  if (sn > 1 || ao || (sn == 1 && (tests[0] >= 0 || tests[1] >= 0))) return 0;
+  *st = sn == 1 ? to[0] : CPLAN_ARM_NONE;
+  if (*st != CPLAN_ARM_NONE) {
+    const int spf = scope_proc_form_of(c, *st);
+    return scope_is_emitted(c, spf >= 0 ? spf : *st) && c->scopes[*st].entry == ENTRY_NONE;
+  }
+  const char *sym = comp_scope_user_name(m);
+  return !m->is_cmethod && m->class_id >= 0 && sym && !comp_super_bowner(c, m, sym) ? 1 : -1;
+}
+
+/* The methods a boxed value node may hold as a Method, each with the
+   capture that made it (mk) and its scope (mi), at most cap: a send by a
+   name the run gives (`o.method(s)`, whose arms desugar_dynamic_send made,
+   each a capture), a super_method of such a value (each method's
+   boxed_super_step), or a local every write of which is one of these or a
+   capture. A capture of no method of the program's (a builtin's name, a
+   method no function is emitted for) makes no Method of one and is left
+   out. Answers the count, or -1 where some value is none of these, or a
+   method's super_method is no plain step. */
+static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, int depth) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || depth > 8) return -1;
+  int one = method_recv_node(c, node), narm = 0;
+  const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  const int *arms = nm ? nt_arr(nt, node, "dyn_send_arms", &narm) : NULL;
+  if (one >= 0 || (arms && narm > 0)) {
+    if (one < 0 && (!is_method_object_maker(nm) || is_instance_method_name(nm))) return -1;
+    int n = 0;
+    for (int k = 0; k < (one >= 0 ? 1 : narm); k++) {
+      int a = one >= 0 ? one : arms[k];
+      if (one < 0 && !is_method_obj_call(c, a)) return -1;
+      int mi = method_obj_target_mi(c, a);
+      if (mi < 0) continue;
+      const int pf = scope_proc_form_of(c, mi);
+      if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
+      if (c->scopes[mi].entry != ENTRY_NONE || cplan_method_family(c, a) || n >= cap) return -1;
+      mk[n] = a; mis[n] = mi; n++;
+    }
+    return n;
+  }
+  int sac = 0;
+  if (nm && is_super_method_name(nm) && (call_args(nt, node, &sac), sac == 0)) {
+    int n = boxed_method_held(c, nt_ref(nt, node, "receiver"), mk, mis, cap, depth + 1), m = 0;
+    for (int k = 0; k < n; k++) {
+      /* (a builtin's parent: that super_method raised, and holds nothing on) */
+      int st, ok = boxed_super_step(c, mis[k], &st);
+      if (!ok) return -1;
+      if (ok > 0 && st != CPLAN_ARM_NONE) { mk[m] = mk[k]; mis[m] = st; m++; }
+    }
+    return n < 0 ? -1 : m;
+  }
+  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return -1;
+  const char *vn = nt_str(nt, node, "name");
+  Scope *sc = comp_scope_of(c, node);
+  if (!vn || !sc || !c->lvws.built) return -1;
+  /* (a parameter's argument, or a write no value of which is written here: `m &&= x`, a multiple assignment) */
+  for (int i = 0; i < sc->nparams; i++)
+    if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return -1;
+  int n = 0, any = 0;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (comp_scope_of(c, w) != sc || !wn || !sp_streq(wn, vn)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return -1;
+    int got = boxed_method_held(c, nt_ref(nt, w, "value"), mk + n, mis + n, cap - n, depth + 1);
+    if (got < 0) return -1;
+    n += got; any = 1;
+  }
+  return any ? n : -1;
+}
+
+/* Method#super_method of a boxed value that holds a capture by a name the
+   run gives (`o.method(s).super_method`): the parent of the method its fn
+   names, among the methods the value may hold (boxed_method_held), each a
+   plain step up its own class's chain, nil where none is above it. A
+   Method whose parent is a builtin's has no Method of the builtin's made
+   for it (desugar_builtin_super_method makes one for a capture by a literal
+   name): it raises NoMethodError, as every one did. 0 where some held
+   method's parent is a version layer or the capture may bind a subclass's
+   method: the call is left as it was. */
+static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
+  enum { MK_CAP = 64 };
+  int mk[MK_CAP], mis[MK_CAP], fns[MK_CAP], sup[MK_CAP], nm = boxed_method_held(c, recv, mk, mis, MK_CAP, 0), n = 0;
+  if (nm <= 0) return 0;
+  for (int i = 0; i < nm; i++) {
+    const int pf = scope_proc_form_of(c, mis[i]), fm = pf >= 0 ? pf : mis[i];
+    int st, dup = 0;
+    for (int q = 0; q < n && !dup; q++) dup = fns[q] == fm;
+    if (dup) continue;
+    /* (a builtin's parent: no arm, the NoMethodError below) */
+    int ok = boxed_super_step(c, mis[i], &st);
+    if (!ok) return 0;
+    if (ok < 0) continue;
+    mk[n] = mk[i]; fns[n] = fm; sup[n] = st;
+    n++;
+  }
+  if (!n) return 0;
+  int tv = ++g_tmp, tvp = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_BoundMethod *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD ? (sp_BoundMethod *)_t%d.v.p : NULL; "
+                "sp_box_nullable_obj((void *)(",
+             tv, tvp, tv, tv, tv);
+  for (int i = 0; i < n; i++) {
+    buf_printf(b, "_t%d && _t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvp, tvp, mc_method(c, &c->scopes[fns[i]]));
+    if (sup[i] == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
+    else emit_super_method_of(c, mk[i], tvp, sup[i], b);
+    buf_puts(b, " : ");
+  }
+  buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"super_method\", _t%d)), (sp_BoundMethod *)NULL)), SP_BUILTIN_METHOD); })", tv);
+  return 1;
 }
 
 /* Is argument arg a boxed value of any kind? */
@@ -1581,7 +1682,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, 0, 0, source, b);
+  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, (MethodDescArgs){ .source = source }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);
@@ -3413,7 +3514,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   emit_str_literal(b, udisp);
   emit_scope_arity_arg(c, umi, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, id, umi, -1, udisp, 1, 0, 0, b);
+  emit_method_desc_args(c, id, umi, -1, udisp, (MethodDescArgs){ .unbound = 1 }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, umi, 0, _s, sizeof _s, &_fx, &_rs, &_rt);
@@ -3883,7 +3984,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     int self_is_str = 0, self_rooted = 0;
     int self_receiver = (recv >= 0 && repr_as_ty(c, recv) != TY_CLASS);
     int self_tmp = 0;
-    int tbr = 0;
+    int tbr = 0, desc = 0;
     /* a builtin receiver bound by its pointer (a String handle, an Array, a
        Hash) has no class id in its first field: the Method keeps the box's,
        which #receiver read back out of a container boxes it by */
@@ -3901,6 +4002,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
       emit_boxed_public_capture_closed(c, id, bsym, tbr, b);
       if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION)) emit_capture_guard(c, id, mi, bsym, tbr, b);
+      desc = hold_method_desc(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
     }
@@ -4263,7 +4365,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       else buf_puts(b, ", (sp_int)-1"); }
     if (mi >= 0) {
       buf_puts(b, ", ");
-      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), disp, 0, tbr, 0, b);
+      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), disp, (MethodDescArgs){ .recv = tbr, .desc = desc }, b);
     }
     else if (bop) {
       /* (the facts name Array for each of the ops; none answered is nil) */
@@ -4720,15 +4822,14 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
    the temps aptmp and published (pubs). The direct casts a Method takes
    without a block cannot hand one over. */
 static void emit_poly_callable_blk_call(Compiler *c, int t, int argc, const int *argv, const int *aptmp,
-                                        const char *pubs, int kwpos, int tblk, Buf *b) {
+                                        const TyKind *aptys, const char *pubs, int kwpos, int tblk, Buf *b) {
   if (pubs) { buf_puts(b, "("); buf_puts(b, pubs); }
   buf_printf(b, "sp_poly_callable_call_blk(_t%d, %d, (sp_int[%d]){", t, argc, argc > 16 ? argc : 16);
   for (int k = 0; k < argc; k++) {
-    Repr ar = repr_of(c, argv[k]);
-    TyKind at = ar.as_ty;
+    TyKind at = aptys ? aptys[k] : repr_as_ty(c, argv[k]);
     if (k) buf_puts(b, ", ");
     if (!aptmp) emit_expr(c, argv[k], b);
-    else if (ar.kind == RK_BOXED) buf_printf(b, "sp_poly_slot_arg(_t%d)", aptmp[k]);
+    else if (at == TY_POLY) buf_printf(b, "sp_poly_slot_arg(_t%d)", aptmp[k]);
     else if (proc_slot_is_ptr(at) || at == TY_PROC) buf_printf(b, "(sp_int)(uintptr_t)_t%d", aptmp[k]);
     else if (at == TY_FLOAT || proc_slot_via_poly(c, at)) buf_puts(b, "0");
     else buf_printf(b, "_t%d", aptmp[k]);
@@ -4782,6 +4883,8 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   /* A Method read out of a container widened to poly: answer from the
      sp_BoundMethod itself, which carries everything the compile-time arms
      read off the AST (#3692). */
+  if (recv >= 0 && argc == 0 && name && sp_streq(name, "super_method") && repr_of(c, recv).kind == RK_BOXED &&
+      !user_defines_or_reads(c, name) && emit_boxed_super_method(c, recv, b)) return 1;
   const PolyMethodReadArm *rm = (recv >= 0 && argc == 0 && repr_of(c, recv).kind == RK_BOXED)
                                   ? lookup_poly_method_read(name) : NULL;
   if (rm && rm->op != POLY_MREAD_ARITY &&
@@ -4871,10 +4974,12 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int t = ++g_tmp;
       if (boxed) buf_puts(b, "sp_box_int(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
+      /* (a curried Proc answers -1, as the typed one does) */
       buf_printf(b, "; _t%d.cls_id == SP_BUILTIN_METHOD ? ((sp_BoundMethod *)_t%d.v.p)->arity"
                     " : _t%d.cls_id == SP_BUILTIN_PROC ? sp_proc_arity((sp_Proc *)_t%d.v.p)"
+                    " : _t%d.cls_id == SP_BUILTIN_CURRY ? (sp_int)-1"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"arity\", _t%d)), (sp_int)0); })",
-                 t, t, t, t, t);
+                 t, t, t, t, t, t);
       if (boxed) buf_puts(b, ")");
       return 1;
     }
@@ -5014,8 +5119,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_needs_proc_poly_argslot = 1;
         if (argc > SP_PROC_ARG_SLOTS) buf_printf(&pubs, "sp_proc_wide_open(%d), ", argc);
         for (int k = 0; k < argc; k++) {
-          Repr ar = repr_of(c, argv[k]);
-          TyKind at = ar.as_ty;
+          TyKind at = repr_as_ty(c, argv[k]);
+          /* Reading a nullable number into a plain numeric temporary
+             would coerce nil before the Proc or Method sees it. */
+          int boxed_num = repr_nil_scalar(c, argv[k], at);
+          if (boxed_num) at = TY_POLY;
           /* (an untyped empty `[]` is built as an Integer Array,
              emit_array_hash_literal_expr) */
           if (!ty_is_object(at) && !c_type_name(at) && nt_kind(nt, argv[k]) == NK_ArrayNode) at = TY_INT_ARRAY;
@@ -5026,17 +5134,18 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
              first so it lands ahead of the temp declaration, not mid-line. */
           Buf inner = {0}, valb = {0};
           Buf *saved_pre = g_pre; g_pre = &inner;
-          emit_expr(c, argv[k], &valb);
+          if (boxed_num) emit_boxed(c, argv[k], &valb);
+          else emit_expr(c, argv[k], &valb);
           g_pre = saved_pre;
           if (inner.p) buf_puts(g_pre, inner.p);
           /* one the nil arm's head ran is its temp already, rooted ahead of the call */
-          int held = storable ? head_held_read(c, argv[k], valb.p) : -1;
+          int held = storable && !boxed_num ? head_held_read(c, argv[k], valb.p) : -1;
           if (held >= 0) aptmp[k] = held;
           else {
             emit_indent(g_pre, g_indent);
             if (storable) emit_ctype(c, at, g_pre); else buf_puts(g_pre, "sp_int");
             buf_printf(g_pre, " _t%d = %s;\n", aptmp[k], valb.p ? valb.p : "0");
-            if (ar.kind == RK_BOXED) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
+            if (at == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
             else if (proc_slot_is_ptr(at) || at == TY_PROC) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", aptmp[k]); }
           }
           int hold = proc_arg_box_hold(c, at, g_pre, g_indent);
@@ -5109,7 +5218,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          arg -- which would shift every real argument by one (#3231). */
       int tblk = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
       if (tblk >= 0) {
-        emit_poly_callable_blk_call(c, t, argc, argv, aptmp, pubs.p, argc == 0 ? 0 :
+        emit_poly_callable_blk_call(c, t, argc, argv, aptmp, aptys, pubs.p, argc == 0 ? 0 :
                                     nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? 2 : 1, tblk, b);
         buf_puts(b, yelse);
         free(pubs.p); free(aptmp); free(aptys); free(yb.p);

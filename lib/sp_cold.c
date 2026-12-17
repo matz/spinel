@@ -5406,6 +5406,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped);
 sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
+void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -5456,6 +5457,7 @@ void sp_Enumerator_scan(void *p) {
   if (e->gen_cap) sp_gc_mark(e->gen_cap);
   if (e->peeked) sp_mark_rbval(e->peek_val);
   if (e->is_bsearch) sp_mark_rbval(e->bsearch_result);
+  if (e->bsearch_src) sp_gc_mark(e->bsearch_src);
   sp_mark_rbval(e->sub_pat);
   sp_mark_rbval(e->size);
   if (e->has_feed) sp_mark_rbval(e->feed);
@@ -6461,21 +6463,79 @@ static void sp_enum_bsearch_advance(sp_Enumerator *e) {
   sp_RbVal v = e->has_feed ? e->feed : sp_box_nil();
   e->has_feed = FALSE; e->feed = sp_box_nil();
   if (v.tag == SP_TAG_INT) {
-    if (v.v.i == 0) { e->bsearch_result = e->items->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
+    if (v.v.i == 0) { e->bsearch_result = e->bsearch_src->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
     else if (v.v.i < 0) e->bsearch_hi = e->bsearch_mid - 1;
     else e->bsearch_lo = e->bsearch_mid + 1;
   }
   else if (v.tag == SP_TAG_FLT) {
-    if (v.v.f == 0.0) { e->bsearch_result = e->items->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
+    if (v.v.f == 0.0) { e->bsearch_result = e->bsearch_src->data[e->bsearch_mid]; e->bsearch_hi = e->bsearch_mid - 1; }
     else if (v.v.f < 0.0) e->bsearch_hi = e->bsearch_mid - 1;
     else e->bsearch_lo = e->bsearch_mid + 1;
   }
   else if (v.tag != SP_TAG_NIL && !(v.tag == SP_TAG_BOOL && !v.v.b)) {
-    e->bsearch_result = e->items->data[e->bsearch_mid];
+    e->bsearch_result = e->bsearch_src->data[e->bsearch_mid];
     e->bsearch_hi = e->bsearch_mid - 1;
   }
   else e->bsearch_lo = e->bsearch_mid + 1;
   e->bsearch_waiting = FALSE;
+}
+/* The walk of a blockless bsearch's Enumerator that a boxed receiver's each
+   runs (sp_poly_iter_walk): each step's element is the one the block's
+   answer for the step before leads to (the feed), as sp_enum_bsearch_next
+   steps; at the end the walk returns the element found, nil for none,
+   which the each answers */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_Enumerator *search;       /* a copy of the search, which this run moves */
+} sp_BsearchRun;
+static void sp_bsearch_run_scan(void *p) {
+  sp_BsearchRun *run = (sp_BsearchRun *)p;
+  sp_mark_rbval(run->direct.last);
+  if (run->search) sp_gc_mark(run->search);
+}
+static sp_EnumDirect *sp_bsearch_run_fresh(sp_EnumDirect *direct) {
+  sp_BsearchRun *source = (sp_BsearchRun *)direct;
+  SP_GC_ROOT(source);
+  sp_BsearchRun *run = (sp_BsearchRun *)sp_gc_alloc(sizeof *run, NULL, sp_bsearch_run_scan);
+  SP_GC_ROOT(run);
+  run->direct.fresh = direct->fresh;
+  run->direct.pull = direct->pull;
+  sp_Enumerator *s = sp_Enumerator_dup(source->search);
+  sp_gc_wb((void *)run);
+  run->search = s;
+  sp_Enumerator_rewind(s);
+  return &run->direct;
+}
+static sp_EnumRunStep sp_bsearch_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_BsearchRun *run = (sp_BsearchRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_Enumerator *e = run->search;
+  /* (a find-any block's 0 is the element found: the search ends there, as the block form's does) */
+  if (e->bsearch_waiting && ((feed.tag == SP_TAG_INT && feed.v.i == 0) || (feed.tag == SP_TAG_FLT && feed.v.f == 0.0))) {
+    e->bsearch_waiting = FALSE;
+    *out = e->bsearch_src->data[e->bsearch_mid];
+    return SP_ENUM_RUN_RETURN;
+  }
+  if (e->bsearch_waiting) { sp_gc_wb((void *)e); e->feed = feed; e->has_feed = TRUE; }
+  sp_enum_bsearch_advance(e);
+  if (e->bsearch_lo > e->bsearch_hi) { *out = e->bsearch_result; return SP_ENUM_RUN_RETURN; }
+  e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
+  e->bsearch_waiting = TRUE;
+  *out = e->bsearch_src->data[e->bsearch_mid];
+  return SP_ENUM_RUN_YIELD;
+}
+sp_Enumerator *sp_enum_bsearch_walk(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_BsearchRun *saved = (sp_BsearchRun *)sp_gc_alloc(sizeof *saved, NULL, sp_bsearch_run_scan);
+  SP_GC_ROOT(saved);
+  saved->direct.fresh = sp_bsearch_run_fresh;
+  saved->direct.pull = sp_bsearch_run_pull;
+  sp_gc_wb((void *)saved);
+  saved->search = e;
+  sp_Enumerator *w = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
+  SP_GC_ROOT(w);
+  sp_enum_with_src(w, e->source, SPL("bsearch"));
+  return w;
 }
 static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
   SP_GC_ROOT(e);
@@ -6483,7 +6543,7 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
   if (e->bsearch_lo > e->bsearch_hi) sp_raise_stop_iteration(e->bsearch_result);
   e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
   e->bsearch_waiting = TRUE;
-  return e->items->data[e->bsearch_mid];
+  return e->bsearch_src->data[e->bsearch_mid];
 }
 /* What a materialized Enumerator's each returns, StopIteration#result at
    its end: its source, or a blockless each_with_object's memo */
@@ -6531,7 +6591,7 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
       sp_enum_bsearch_advance(e);
       if (e->bsearch_lo > e->bsearch_hi) sp_raise_stop_iteration(e->bsearch_result);
       e->bsearch_mid = e->bsearch_lo + (e->bsearch_hi - e->bsearch_lo + 1) / 2;
-      e->peek_val = e->items->data[e->bsearch_mid]; e->peeked = TRUE;
+      e->peek_val = e->bsearch_src->data[e->bsearch_mid]; e->peeked = TRUE;
     }
     return e->peek_val;
   }
@@ -6560,7 +6620,7 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else { e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
-  if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->items ? e->items->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
+  if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;
 }
@@ -7143,6 +7203,19 @@ sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e) {
                      strcmp(e->meth, "drop_while") == 0 ||
                      strncmp(e->meth, "gsub(", 5) == 0 || strncmp(e->meth, "gsub!(", 6) == 0);
 }
+/* whether e walks a beginless Range, directly or through the Enumerators it
+   was made over (a reverse_each walks it from its end) */
+static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
+  for (int depth = 0; e && depth < 64; depth++) {
+    if (e->meth && !strncmp(e->meth, "reverse_each", 12)) return FALSE;
+    sp_RbVal s = e->source;
+    if (s.tag != SP_TAG_OBJ || !s.v.p) return FALSE;
+    if (s.cls_id == SP_BUILTIN_RANGE) return ((sp_Range *)s.v.p)->nobeg;
+    if (s.cls_id != SP_BUILTIN_ENUMERATOR) return FALSE;
+    e = (sp_Enumerator *)s.v.p;
+  }
+  return FALSE;
+}
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -7150,6 +7223,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  /* a beginless Range's has no size, nor has one made over it, however deep
+     (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */
+  if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))
+    sp_raise_cls("TypeError", "can't iterate from NilClass");
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();

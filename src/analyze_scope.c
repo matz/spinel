@@ -1429,7 +1429,7 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
 
 int is_class_const(const NodeTable *nt, int id) {
   return id >= 0 && nt_kind(nt, id) == NK_ConstantReadNode &&
-         nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Class");
+         nt_name_is(nt, id, SYM_CLASS_CLS);
 }
 
 /* A `class Module` reopening (the builtin's, not a module of the program's own named so), or -1 */
@@ -1536,6 +1536,12 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
     class_reopen_stmts(c, nt_ref(nt, s, "statements"), depth + 1);
     if (sk == NK_IfNode) class_reopen_stmt(c, nt_ref(nt, s, "subsequent"), depth + 1);
     if (sk == NK_UnlessNode) class_reopen_stmt(c, nt_ref(nt, s, "else_clause"), depth + 1);
+    return;
+  }
+  /* (and the body of a `begin ... end` there, which runs as the top
+     level's own statements do) */
+  if (sk == NK_BeginNode) {
+    class_reopen_stmts(c, nt_ref(nt, s, "statements"), depth + 1);
     return;
   }
   if (sk == NK_ClassNode) {
@@ -4441,17 +4447,9 @@ enum { SG_LOCAL, SG_CONST, SG_IVAR, SG_CVAR, SG_GVAR };
 /* Every kind of write to a binding of kind `bk`, for the variables whose
    writes all count; the plain write is the one that can define it. */
 static int sg_var_write_kind(int bk, NodeKind k) {
-  if (bk == SG_IVAR)
-    return k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-           k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
-           k == NK_InstanceVariableTargetNode;
-  if (bk == SG_CVAR)
-    return k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode ||
-           k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode ||
-           k == NK_ClassVariableTargetNode;
-  return k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode ||
-         k == NK_GlobalVariableAndWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
-         k == NK_GlobalVariableTargetNode;
+  uint32_t t = nt_kind_traits(k);
+  uint32_t slot = bk == SG_IVAR ? NTK_IVAR : bk == SG_CVAR ? NTK_CVAR : NTK_GVAR;
+  return (t & slot) != 0 && (t & NTK_ANY_WRITE) != 0;
 }
 
 static int sg_contains_in(const NodeTable *nt, int root, int id, int depth, int skip_defs);
@@ -7044,7 +7042,7 @@ void register_globals_consts(Compiler *c) {
          precompiled pattern, not stored as a runtime value */
       int rv = nt_ref(nt, id, "value");
       if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode &&
-          nt_str(nt, rv, "name") && sp_streq(nt_str(nt, rv, "name"), "freeze"))
+          nt_name_is(nt, rv, SYM_FREEZE))
         rv = nt_ref(nt, rv, "receiver");
       int is_regex_const = rv >= 0 && nt_kind(nt, rv) == NK_RegularExpressionNode;
       /* regex constants: store with type TY_REGEX so call-type inference works */
@@ -7064,8 +7062,7 @@ void register_globals_consts(Compiler *c) {
            NameError, since CONST is not yet bound. */
         int v = nt_ref(nt, id, "value");
         NodeKind vk = nt_kind(nt, v);
-        if (vk == NK_CallNode && nt_str(nt, v, "name") &&
-            sp_streq(nt_str(nt, v, "name"), "new")) {
+        if (vk == NK_CallNode && nt_name_is(nt, v, SYM_NEW)) {
           int vr = nt_ref(nt, v, "receiver");
           if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
               key_name(c, vr) && const_node_class_index(c, vr) >= 0)
@@ -7338,7 +7335,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
     }
     if (nm && sp_streq(nm, "expand_path") && rcv >= 0 && (an == 1 || an == 2) &&
         nt_kind(nt, rcv) == NK_ConstantReadNode &&
-        nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), "File")) {
+        nt_name_is(nt, rcv, SYM_FILE)) {
       char *rel = ffi_fold_str(c, av[0]);
       if (!rel) return NULL;
       char *base = NULL;
@@ -13432,6 +13429,20 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   if (own >= snap)
     for (int o = 1; o < snap; o++)
       if (c->scopes[o].def_node == os->def_node && c->scopes[o].is_cmethod) { from = c->scopes[o].class_id; break; }
+  /* (a copy of a prepended module's method, whose super an ancestor's prepend chain sends to the copy behind it
+     there: that copy is the one copied, behind this one) */
+  int behind_of = -1, behind_cls = -1;
+  if (own >= snap) {
+    char key[320];
+    snprintf(key, sizeof key, "self.%s", os->name);
+    for (int a = c->classes[ci].parent; a >= 0 && behind_of < 0; a = c->classes[a].parent) {
+      const char *t = comp_prep_chain_target(c, a, key);
+      if (!t) continue;
+      int pm = comp_cmethod_in_class(c, a, t);
+      if (pm < 0 || scope_body_has_super(c, pm) || !cmethod_reaches_class_ivar(c, pm, a, 0)) return;
+      behind_of = pm; behind_cls = a;
+    }
+  }
   /* aside while each copy takes the name, then back */
   char *own_name = os->name;
   c->scopes[own].name = sp_xstrdup("\x01own");
@@ -13441,6 +13452,20 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
      method of the chain runs with self ci (Rails' LogSubscriber.attach_to
      supers into Subscriber's, and a subclass's own supers into it). */
   int cur = own;
+  if (behind_of >= 0) {
+    char behind[256];
+    snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
+    specialize_cmethod_for(c, behind_of, behind, behind_cls, ci, 0, -1);
+    int cp = comp_cmethod_in_class(c, ci, behind);
+    if (cp >= 0 && cp != own) {
+      comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
+      comp_cprep_chain_add(&c->classes[ci], own_name, behind);
+    }
+    free(c->scopes[own].name);
+    c->scopes[own].name = own_name;
+    comp_touch_scope_shape(c, c->scopes[own].idx);
+    return;
+  }
   for (int depth = 0; depth < 32; depth++) {
     int par = comp_super_parent(c, from, 1);
     MethodLookup ml = { .def_class = -1 };
@@ -16161,6 +16186,15 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
   /* a callables query keeps the callable literals it reaches (in the
      origins' slots) */
   if (c->pivs->hash_mode == 2 && pivs_callable_lit(c, v)) return pivs_keep_literal(c, v);
+  /* (a Hash store's origins: a call or a constant typed a scalar, `Float::NAN`, `0.0 / 0`, holds no Hash and no
+     object, as a literal of it does not) */
+  if (c->pivs->hash_mode == 1 && (nt_kind(nt, v) == NK_CallNode || nt_is_const_ref_kind(nt_kind(nt, v)))) {
+    TyKind st = infer_type(c, v);
+    if (st == TY_INT || st == TY_FLOAT || st == TY_BOOL || st == TY_SYMBOL || st == TY_NIL) {
+      pivs_note_builtin(c);
+      return 1;
+    }
+  }
   switch (nt_kind(nt, v)) {
     case NK_HashNode: case NK_KeywordHashNode:
       pivs_note_builtin(c);
@@ -16207,7 +16241,7 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
       int site = -1, cnew = cplan_class_new(c, v, &site);
       if ((cnew == CNEW_RUNTIME || cnew == CNEW_STATIC) && pivs_note_class(c, site, CV_SITE)) return 1;
       if (sp_streq(un, "new") && (nt_is_const_ref_kind(nt_kind(nt, r)))) {
-        if (c->pivs->hash_mode && sp_streq(nt_str(nt, r, "name"), "Hash")) return 0;
+        if (c->pivs->hash_mode && nt_name_is(nt, r, SYM_HASH_CLS)) return 0;
         int ci = const_node_class_index(c, r);
         if (ci < 0) {
           pivs_note_builtin(c);
@@ -16435,11 +16469,62 @@ static int struct_ivar_table_under(Compiler *c, int k) {
   }
   return changed;
 }
+/* Can the runtime self of a literal an untraced `o.instance_exec(&p)` may run (ie_rself_literal) be an instance of
+   class k: its maker's self, or the receiver of such a site, each bounded by its type. -1 where a site's receiver
+   has none that bounds it (a boxed value, a site with no receiver). A receiver not typed yet bounds nothing until
+   it is: the slot is laid out in the sweep that types it, as the walk's answers grow. */
+static int ie_rself_set_reaches(Compiler *c, int self_node, int k) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, self_node);
+  /* (a top-level def's maker: its self is whichever object calls it, as an Object method's is; main's is main) */
+  if (s && s != &c->scopes[0] && !s->is_cmethod && s->class_id < 0) return -1;
+  if (s && !s->is_cmethod && s->class_id >= 0) {
+    /* (a maker of Object's or a module's: its self is any object the method runs on, which no parent chain bounds) */
+    const ClassInfo *mk = &c->classes[s->class_id];
+    if (is_object_root(mk->name) || comp_class_is_module(c, mk)) return -1;
+    if (k == s->class_id || is_descendant(c, k, s->class_id)) return 1;
+  }
+  static int *sites, nsites, csites, at_count = -1, at_ver = -1;
+  static const NodeTable *at_nt;
+  if (at_nt != nt || at_count != nt->count || at_ver != an_ie_usite_ver) {
+    nsites = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (!nt_int(nt, id, "ie_usite", 0)) continue;
+      SP_VEC_ENSURE(sites, csites, nsites + 1, 16);
+      sites[nsites++] = id;
+    }
+    at_nt = nt; at_count = nt->count; at_ver = an_ie_usite_ver;
+  }
+  int hit = 0;
+  for (int si = 0; si < nsites; si++) {
+    int id = sites[si];
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0) return -1;
+    TyKind rt = infer_type(c, r);
+    if (rt == TY_UNKNOWN) continue;
+    if (ty_is_object(rt)) {
+      int rk = ty_object_class(rt);
+      if (k == rk || is_descendant(c, k, rk)) hit = 1;
+      continue;
+    }
+    /* (a boxed receiver: the classes its value can hold, where the class pass bounds them, an `is_a?` guard's) */
+    const ClsSet *cs = cls_fact_node(c, r);
+    if (!cs || cs->all) return -1;
+    if (!cls_fact_excludes(c, r, k)) hit = 1;
+  }
+  return hit;
+}
 /* Can the boxed receiver of instance_variable_set call `call` be an
    instance of class k (one poly_ivar_set_class takes)? Every class can
    when the analysis cannot bound them. */
 int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (call < 0 || call >= c->nt->count) return 0;   /* no receiver: no class */
+  int sr = nt_ref(c->nt, call, "receiver");
+  if (sr >= 0 && k >= 0 && k < c->nclasses && nt_kind(c->nt, sr) == NK_SelfNode && nt_int(c->nt, sr, "ie_rself", 0) &&
+      !ie_rebound_node(c, sr)) {
+    int b = ie_rself_set_reaches(c, sr, k);
+    if (b >= 0) return b;
+  }
   const char *set = pivs_call_set(c, call, NULL, NULL, 0);
   if (k < 0 || k >= c->nclasses) return 0;
   if (set) return set[k];
@@ -16502,6 +16587,7 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi) {
   if (k < 0 || k >= c->nclasses || kmi < 0 || kmi >= c->nscopes) return 0;
   Scope *ks = &c->scopes[kmi];
+  if (cplan_boxed_capture_inherits(c, call, k, comp_scope_user_name(ks))) return 1;
   int own_module_cmethod = ks->is_cmethod && ks->class_id == k && !ks->origin_module_ci &&
                            !strstr(c->classes[k].name, "__reopen") && comp_class_is_module(c, &c->classes[k]);
   return own_module_cmethod && (!comp_class_may_be_value(c, k) || !cplan_target_reachable(c, call, kmi));
@@ -16960,7 +17046,7 @@ int struct_aset_receiver(Compiler *c, int id, int *cls) {
   int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), an = 0;
   *cls = -1;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
-  if (recv < 0 || an != 2 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "[]=")) return 0;
+  if (recv < 0 || an != 2 || nt_ref(nt, id, "block") >= 0 || !nt_name_is(nt, id, SYM_ASET)) return 0;
   TyKind rt = infer_type(c, recv);
   if (ty_is_object(rt)) { *cls = ty_object_class(rt); return 1; }
   return rt == TY_POLY ? 2 : 0;
@@ -17510,7 +17596,7 @@ int infer_ivar_types(Compiler *c) {
       continue;
     }
     else if (ty_k == NK_CallNode) {
-      if (sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) {
+      if (nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
         if (infer_ivar_set_call(c, id, &nilw)) changed = 1;
         continue;
       }

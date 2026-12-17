@@ -46,3 +46,12 @@ end
 f = ProcReaderValue.new(7).reader
 g = 4.instance_exec(&f)
 p f.call.call, g.call
+
+class Maker
+  def make(p = -> { self }) = p
+end
+maker = Maker.new
+outer = -> { self; maker.make }
+p b.instance_exec(&outer).call.equal?(maker)
+explicit = -> { self; maker.make(-> { self }) }
+p b.instance_exec(&explicit).call.equal?(b)

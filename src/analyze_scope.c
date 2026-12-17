@@ -18510,8 +18510,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       k == NK_ConstantTargetNode) {
     const char *nm = nt_str(nt, id, "name");
     char *full = (nm && top[0] != '?') ? bc_join(top, nm) : NULL;
-    if (mode == 0 && full && *top != '#') bc_define(b, full);
-    else if (mode == 0 && full) bc_add(&b->defs, full);   /* a singleton class's own */
+    if (mode == 0 && full) bc_define(b, full);
     int v = nt_ref(nt, id, "value");
     int am = 0;
     int anon = bc_anon_class_call(nt, v, &am);

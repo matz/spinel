@@ -7309,6 +7309,10 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
                 "sp_PolyArray *_t%d = sp_PolyArray_new_cap(_t%d); SP_GC_ROOT(_t%d); "
                 "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) { sp_RbVal _t%d = _t%d[_t%d]; ",
              th, x->name, tr, n, tr, i, i, n, i, key, keys, i);
+  /* ENV is lowered to a Hash snapshot. Validate each name only after
+     all argument expressions (including splats) have run. */
+  if (argc && nt_int(c->nt, argv[0], "env_key", 0))
+    buf_printf(b, "if (sp_rbval_is_string(_t%d)) (void)sp_env_chk(sp_rbval_string_bytes(_t%d), 0); ", key, key);
   if (fetch) {
     buf_printf(b, "sp_bool _found; sp_RbVal _t%d = sp_poly_hash_probe(_t%d, _t%d, &_found);"
                   " if (!_found) _t%d = ", val, th, key, val);

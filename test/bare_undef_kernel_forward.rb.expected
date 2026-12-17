@@ -1,0 +1,4 @@
+[:puts, [1, "b"], true]
+[:puts, [], true]
+[:puts, [42, {key: :ok}], true]
+[:puts, [9], true]

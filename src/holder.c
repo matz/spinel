@@ -97,6 +97,31 @@ int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, Hol
   return holder_ivar_named_impl(c, cid, name, side, 1, out);
 }
 
+ClassIvarSlot holder_class_ivar(Compiler *c, int cid, const char *name, HolderRef *out) {
+  if (cid < 0 || cid >= c->nclasses || !name || name[0] != '@') return CIV_NONE;
+  ClassInfo *ci = &c->classes[cid];
+  if (is_builtin_reopen(ci->name)) return CIV_NONE;
+  const char *base = name + 1;
+  if ((comp_is_sg_reader(ci, base) || comp_is_sg_writer(ci, base)) && !comp_is_sg_civ(ci, base))
+    return CIV_ACCESSOR;
+  return holder_ivar_named(c, cid, name, IVS_CLASS, out) ? CIV_DECLARED : CIV_NONE;
+}
+
+int holder_builtin_class_ivar(Compiler *c, const char *name, HolderRef *out) {
+  return holder_ivar_named(c, comp_core_class(c, CORE_CLASS_REOPEN), name, IVS_CLASS, out) ||
+         holder_ivar_named(c, module_reopen_class(c), name, IVS_CLASS, out);
+}
+
+int holder_shared_module_ivar(Compiler *c, int cid, const char *name) {
+  if (cid < 0 || cid != comp_core_class(c, CORE_CLASS_REOPEN)) return -1;
+  int mm = module_reopen_class(c);
+  HolderRef a, b;
+  if (mm < 0 || mm == cid || !holder_ivar_named(c, cid, name, IVS_CLASS, &a) ||
+      !holder_ivar_named(c, mm, name, IVS_CLASS, &b)) return -1;
+  /* An unknown slot defaults to int but lacks an optional int's nil bit. */
+  return a.r.as_ty == b.r.as_ty ? mm : -1;
+}
+
 int holder_ivar_attr(const Compiler *c, int cid, const char *base, HolderRef *out) {
   ClassInfo *ci = base && cid >= 0 && cid < c->nclasses ? &c->classes[cid] : NULL;
   int idx = ci ? comp_attr_ivar_index(ci, base) : -1;

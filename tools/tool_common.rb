@@ -15,7 +15,7 @@ end
 
 # `s` as one shell word.
 def shell_word(s)
-  "'" + s.gsub("'", "'\\''") + "'"
+  "'" + s.gsub("'") { "'\\''" } + "'"
 end
 
 # Locate the spinel compiler binary. Resolution order: $SPINEL (explicit path),
@@ -38,7 +38,7 @@ end
 
 # Is `name` an executable on PATH?
 def have_cmd(name)
-  `command -v #{name} 2>/dev/null`.strip.length > 0
+  `command -v #{shell_word(name)} 2>/dev/null`.strip.length > 0
 end
 
 # The last path component of `path`.

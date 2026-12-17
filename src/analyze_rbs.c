@@ -3252,7 +3252,63 @@ static int seed_entry_arm_takes(Compiler *c, int e, int mi, int i, TyKind val) {
   return 0;
 }
 
+/* A parameter the method's signature declares (inline or --rbs) that its
+   body assigns a value of a contradicting family (`s = 1` with s declared
+   String): the slot keeps the declared C type, so the store would
+   reinterpret the value. A compile error, as an ivar's is. */
+static void check_param_reassign_contradictions(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  char sn1[192], sn2[192];
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int v = nt_ref(nt, id, "value");
+    Scope *sc = comp_scope_of(c, id);
+    if (!nm || v < 0 || !sc || sc->def_node < 0) continue;
+    LocalVar *lv = scope_local(sc, nm);
+    if (!lv || !lv->is_param || !lv->rbs_seeded) continue;
+    TyKind slot = lv->rbs_type != TY_UNKNOWN ? lv->rbs_type : lv->type;
+    for (int d = 0; d < 32; d++) {
+      NodeKind vk = nt_kind(nt, v);
+      if (vk != NK_InstanceVariableWriteNode && vk != NK_LocalVariableWriteNode &&
+          vk != NK_GlobalVariableWriteNode && vk != NK_ClassVariableWriteNode) break;
+      int inner = nt_ref(nt, v, "value");
+      if (inner < 0) break;
+      v = inner;
+    }
+    TyKind val = infer_type(c, v);
+    /* (judged as a return is: the store converts nothing but a typed Array into the general one) */
+    if (slot == TY_POLY || !seed_contradicts(c, slot, val, 1)) continue;
+    const char *by = NULL;
+    struct RbsState *rs = rbs_state(c);
+    for (int i = 0; i < rs->n_inline_pins && !by; i++)
+      if (rs->inline_pins[i].def_node == sc->def_node && rs->inline_pins[i].params) by = rs->inline_pins[i].where;
+    int ln = (int)nt_int(nt, id, "node_line", 0);
+    const char *file = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+    if (!file || !*file) file = nt->source_file;
+    if (!file || !*file) file = "source.rb";
+    if (by)
+      fprintf(stderr,
+              "spinel: %s:%d: inline RBS annotation contradicted: parameter %s is declared %s at %s "
+              "but this assigns %s\n"
+              "  An annotation is trusted, so the emitted code would reinterpret the value "
+              "rather than convert it.\n"
+              "  Fix the annotation or the assignment.\n",
+              file, ln, nm, seed_ty_name_into(c, slot, sn1, sizeof sn1), by, seed_ty_name_into(c, val, sn2, sizeof sn2));
+    else
+      fprintf(stderr,
+              "spinel: %s:%d: --rbs seed contradicted: parameter %s of %s is declared %s but this assigns %s\n"
+              "  A seed is trusted, so the emitted code would reinterpret the value "
+              "rather than convert it.\n"
+              "  Fix the signature or the assignment.\n",
+              file, ln, nm, sc->name ? sc->name : "?", seed_ty_name_into(c, slot, sn1, sizeof sn1),
+              seed_ty_name_into(c, val, sn2, sizeof sn2));
+    if (!collect_mode()) exit(1);
+    rs->seed_bad = 1;
+  }
+}
+
 void check_seed_contradictions(Compiler *c) {
+  check_param_reassign_contradictions(c);
   if (g_opt_strict_rbs) { check_strict_rbs_contradictions(c); return; }
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];

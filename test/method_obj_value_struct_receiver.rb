@@ -30,3 +30,19 @@ begin
 rescue NameError => e
   p e.message
 end
+
+# ... and a boxed receiver's Method answers the parameters of the class it
+# holds at run time: a Float Range's, or Enumerable's for a class that
+# takes the name from it.
+class Pair
+  include Enumerable
+  def each
+    yield 2
+    yield 1
+    self
+  end
+end
+[Pair.new, 1.0..2.0, [3, 1]].each do |r|
+  m = r.method(%w[minmax].first)
+  p [m.parameters, m.arity]
+end

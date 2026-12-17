@@ -529,7 +529,7 @@ static const char *const BAM_RECV_TST[] = {
   "_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT",
   "_t%d.tag == SP_TAG_FLT && _t%d.tag == SP_TAG_FLT",
   "_t%d.tag == SP_TAG_SYM && _t%d.tag == SP_TAG_SYM",
-  "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE",
+  "_t%d.tag == SP_TAG_OBJ && sp_poly_is_range_kind(_t%d.cls_id)",
   "_t%d.tag == SP_TAG_BOOL && _t%d.v.b",
   "_t%d.tag == SP_TAG_BOOL && !_t%d.v.b",
   "_t%d.tag == SP_TAG_NIL" };
@@ -626,6 +626,24 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
     buf_puts(b, " : ");
   }
   free(arms);
+  /* a program class that takes sym from Enumerable, with no def of its own: CRuby's C method, whose list follows
+     its arity (as method_params_of answers a Method made on such a class directly) */
+  int ea;
+  if (builtin_enumerable_arity(sym, &ea)) {
+    Buf ep; memset(&ep, 0, sizeof ep);
+    for (int i = 0; i < (ea < 0 ? -ea - 1 : ea); i++) buf_puts(&ep, i ? " req" : "req");
+    if (ea < 0) buf_puts(&ep, ea < -1 ? " rest" : "rest");
+    const char *el = ep.p ? ep.p : "";
+    if (!sp_streq(el, fb))
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!c->classes[k].instantiated || !an_class_includes_enumerable(c, k) ||
+            call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tbr, tbr, k);
+        emit_str_literal(b, el);
+        buf_puts(b, " : ");
+      }
+    free(ep.p);
+  }
   emit_str_literal(b, fb);
   buf_puts(b, ")");
   free(fallback);

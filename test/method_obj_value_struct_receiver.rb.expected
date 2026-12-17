@@ -14,3 +14,6 @@ false
 1
 []
 "undefined method 'nope' for class 'Range'"
+[[], 0]
+[[], 0]
+[[], 0]

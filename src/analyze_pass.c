@@ -2910,8 +2910,11 @@ static int join_container_alias_groups(Compiler *c) {
    lv_keep_decisions puts the pin back only at the end of this pass. Its
    Array of objects joins no group, as a `[]` seed's does not: joined as
    the general Array, it made every site of a typed Array the walk put in
-   its group allocate the general Array, for good) */
-#define CTR_OA_HELD(lv) (ty_is_obj_array((lv)->oa_pin) && (lv)->type == TY_POLY_ARRAY)
+   its group allocate the general Array, for good. So does one narrowed
+   to a table of typed rows: joined as the general Array, it widened the
+   locals that hold the table with it, `x = each_row(t) { }` among them,
+   and they kept the general Array when its pin came back) */
+#define CTR_OA_HELD(lv) ((ty_is_obj_array((lv)->oa_pin) || ty_is_ptr_array((lv)->oa_pin)) && (lv)->type == TY_POLY_ARRAY)
 #define CTR_JOINS_LV(lv) (!(lv)->rbs_seeded && !(lv)->is_block_param && !CTR_OA_HELD(lv) && (ty_is_array((lv)->type) || ty_is_hash((lv)->type)))
   unsigned char *excl = sp_xcalloc((size_t)n, 1);
   for (int s = 0; s < ns; s++)

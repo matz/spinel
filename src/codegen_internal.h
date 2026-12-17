@@ -1104,6 +1104,8 @@ void emit_ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, int cal
 int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int argc);
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
+/* A bare super reaching Class#new, including the block slot of a yielding constructor (by_pf). */
+void emit_super_new_args(Compiler *c, int id, int initm, int by_pf, const char *lead, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
 /* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
    in module `mod` is gated by method-body `extend` link cells. */
@@ -4315,6 +4317,7 @@ int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
 void emit_ctor_block_value(Compiler *c, int id, Buf *b);
 int block_arg_typed_nil(Compiler *c, int id);
 int ctor_block_fresh(Compiler *c, int id);
+void emit_ctor_block_hold_open(Buf *b); /* root a fresh block, close with ")" */
 int np_check_ahead_ok(Compiler *c, int id, int fe);
 int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
 void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);

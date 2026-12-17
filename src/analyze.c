@@ -38479,12 +38479,12 @@ int sd_hold_call_operands(Compiler *c, int id, int **prep, int flags) {
     if (sk == NK_AssocNode) {
       int key = nt_ref(nt, slot[k], "key");
       NodeKind kk = nt_kind(nt, key);
-      if (!splat_leaf_node(nt, key) || (2 * k < last && (nt_is_lvar_or_ivar_read_kind(kk))))
+      if (!splat_leaf_node(nt, key) || (2 * k < last && (nt_is_lvar_or_ivar_read_kind(kk) || nt_is_const_ref_kind(kk))))
         nt_node_set_ref(nt, slot[k], "key", sd_hold(c, nt, sc, id, "ugk", k, key, pre, &npre));
     }
     int v = sk == NK_AssocNode ? nt_ref(nt, slot[k], "value") : slot[k];
     NodeKind vk = nt_kind(nt, v);
-    if (splat_leaf_node(nt, v) && !(2 * k + 1 < last && (nt_is_lvar_or_ivar_read_kind(vk)))) continue;
+    if (splat_leaf_node(nt, v) && !(2 * k + 1 < last && (nt_is_lvar_or_ivar_read_kind(vk) || nt_is_const_ref_kind(vk)))) continue;
     int r = sd_hold(c, nt, sc, id, "ugo", k, v, pre, &npre);
     if (sk == NK_AssocNode) nt_node_set_ref(nt, slot[k], "value", r);
     else nt_replace_child(nt, an, v, r);
@@ -43405,6 +43405,14 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
   if (c->classes[ci].is_struct) {
     np = sd_hold_call_operands(c, id, &pre, SD_HOLD_LEAF_BLOCK);
     if (np < 0) { free(pre); if (sent) return -1; pre = NULL; np = 0; }
+    int recv = nt_ref(nt, id, "receiver");
+    if (np && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      /* The receiver lookup can raise before any argument runs. Keep
+         the original constant on the arms for class resolution. */
+      memmove(pre + 1, pre, (size_t)np * sizeof *pre);
+      pre[0] = nt_clone_subtree(nt, recv);
+      np++;
+    }
   }
   int live = cm_alias_copy(nt, id, 1), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
@@ -43754,7 +43762,10 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         }
       }
       char flag[400];
-      cm_alias_flag_name(c, an, flag, sizeof flag);
+      /* Repeated declarations of the same builtin alias publish the
+         first registration's flag, which both call guards read. */
+      int first = cm_alias_flag_node(k, nw);
+      cm_alias_flag_name(c, first >= 0 ? first : an, flag, sizeof flag);
       if (prior >= 0) {
         int def = c->scopes[prior].def_node;
         if (def < 0 || !cm_alias_mark(c, comp_parent_map(c)[def], def, flag, 0, nw)) continue;

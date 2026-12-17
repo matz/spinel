@@ -4254,7 +4254,7 @@ int is_pure_numeric_const(const char *mod, const char *name) {
    the result (`first(0)` is [], `first(-1)` and `each_slice(0) { }` an
    ArgumentError), but for the methods that hand the argument on. */
 int enum_call_runs_each_first(const NodeTable *nt, int id) {
-  static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
+  static const char *const lazy[] = { "chain", "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
   static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
     "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
   /* (the predicates' pattern, `any?(1)`, is only compared with what each yields) */
@@ -4268,6 +4268,13 @@ int enum_call_runs_each_first(const NodeTable *nt, int id) {
   for (int i = 0; eager[i]; i++) in_eager |= sp_streq(name, eager[i]);
   for (int i = 0; hands_on[i]; i++) in_hands |= sp_streq(name, hands_on[i]);
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ar >= 0 && ac != ar) return 0;
+  if (nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) return 0;
+  /* &expr can be nil, leaving a blockless call that returns an
+     Enumerator. A blockless reduction checks its operator first. */
+  int block = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+  if (!block && is_reduce_alias(name)) return blk < 0 && ac == 1;
+  if (!block && blk >= 0 && !in_eager) return 0;
   /* (find_index(obj) only compares obj with what each yields) */
   if (blk < 0 && ac == 1 && sp_streq(name, "find_index")) return 1;
   if (blk >= 0 ? in_lazy : !in_eager) return 0;
@@ -4290,6 +4297,10 @@ int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg) {
   if (!name) return ENE_NONE;
   int blk = nt_ref(nt, id, "block");
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (blk < 0 && ac == 0 && is_reduce_alias(name)) {
+    *msg = "wrong number of arguments (given 0, expected 1..2)";
+    return ENE_ARGERR;
+  }
   int lit = ac == 1 && nt_kind(nt, av[0]) == NK_IntegerNode;
   long long n = lit ? nt_int(nt, av[0], "value", 0) : 0;
   if (lit && (sp_streq(name, "each_slice") || sp_streq(name, "each_cons")) && n <= 0) {

@@ -10794,6 +10794,56 @@ static int pr_implied(Compiler *c, int cls, unsigned side, const char *name) {
   if (cm && comp_method_in_chain(c, cls, "<=>", NULL) >= 0 && class_is_comparable(c, cls)) return 1;
   return is_struct_core_name(name, sk);
 }
+/* A receiver guard on the base class includes all its descendants.
+   Do not fold a validation error ahead of a possible undef. Self
+   dispatch tests descendants individually in the emitting method. */
+int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants) {
+  if (cplan_undefined(c, ci, 0, name)) return 1;
+  if (!descendants) return 0;
+  int n;
+  const int *ds = comp_descendants(c, ci, &n);
+  for (int i = 0; i < n; i++)
+    if (!c->classes[ds[i]].unreferenced && cplan_undefined(c, ds[i], 0, name)) return 1;
+  return 0;
+}
+
+/* An undef after the method definition may still precede every
+   invocation. Ask the same load window used for method binding. */
+int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name) {
+  if (!cplan_undefined(c, cls, 0, name)) return 0;
+  if (cplan_undef_before(c, id, cls, name)) return 1;
+  int framed = elab_plan_enter(c, id);
+  const LrDef *d;
+  int n = elab_call_span(c, id, cls, name, 0, ct_after_point(c, id), NULL, &d, 1);
+  if (framed) elab_plan_leave(c);
+  return n == 1 && !d;
+}
+
+/* See call_plan.h. */
+int cplan_enum_missing_each(Compiler *c, int id, int ci) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name || ci < 0 || ci >= c->nclasses) return 0;
+  const ClassInfo *k = &c->classes[ci];
+  if (!k->name || k->is_native_class || is_builtin_reopen(k->name) ||
+      ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) return 0;
+  /* The load record can answer unknown for Enumerable's own name.
+     Its each and method_missing must be provably absent. */
+  const char *const names[] = { name, "each", "method_missing" };
+  LoadPoint lp = elab_point_of(c, id);
+  int nd;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = -1; i < nd; i++) {
+    int j = i < 0 ? ci : ds[i];
+    if (i >= 0 && c->classes[j].unreferenced) continue;
+    for (int t = 0; t < 3; t++) {
+      if (call_target(c, id, j, names[t], 0, NULL) >= 0) return 0;
+      int el = elab_method_at(c, j, names[t], 0, lp, NULL);
+      if (t == 0 ? el == ELAB_YES : el != ELAB_NO) return 0;
+    }
+  }
+  return 1;
+}
+
 /* See call_plan.h. */
 int cplan_mixin_name(Compiler *c, int cls, const char *name) {
   if (name_is_enumerable_module_method(name) && class_mixes_in(c, cls, elab_module_named(c, "Enumerable"), 0)) return 1;
@@ -15470,6 +15520,63 @@ int cplan_bare_self_runs(Compiler *c, int id, int mi) {
   }
   return 0;
 }
+/* A definition or a lambda runs where it is called, outside the rescue
+   surrounding its definition. */
+static NtWalkAction bare_rescue_walk(const NodeTable *nt, int n, int depth, void *target) {
+  (void)depth;
+  if (n == *(const int *)target) return NT_WALK_STOP;
+  NodeKind k = nt_kind(nt, n);
+  return nt_is_scope_owner_kind(k) || k == NK_LambdaNode ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
+
+/* Is the call `id` written in a begin whose rescue names NameError or
+   NoMethodError? A bare rescue does not count: that a method may be missing
+   has to be what the program says it handles. */
+static int call_rescued_as_missing(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_BeginNode, b) {
+    int names = 0;
+    for (int r = nt_ref(nt, b, "rescue_clause"); r >= 0 && !names; r = nt_ref(nt, r, "subsequent")) {
+      int nexc = 0; const int *exc = nt_arr(nt, r, "exceptions", &nexc);
+      for (int i = 0; i < nexc; i++) {
+        const char *en = nt_kind(nt, exc[i]) == NK_ConstantReadNode ? nt_str(nt, exc[i], "name") : NULL;
+        if (en && (sp_streq(en, "NameError") || sp_streq(en, "NoMethodError"))) names = 1;
+      }
+    }
+    if (names && nt_walk_preorder(nt, nt_ref(nt, b, "statements"), bare_rescue_walk, &id)) return 1;
+  }
+  return 0;
+}
+
+/* A send from a base method can reach an attr_reader on a subclass. */
+static int bare_family_reader(Compiler *c, int ci, const char *name) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  if (comp_is_reader(&c->classes[ci], name)) return 1;
+  int n;
+  const int *ds = comp_descendants(c, ci, &n);
+  for (int i = 0; i < n; i++) {
+    ClassInfo *k = &c->classes[ds[i]];
+    if (!k->unreferenced && comp_is_reader(k, name)) return 1;
+  }
+  return 0;
+}
+
+/* See call_plan.h. */
+BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || builtin_object_method_known(name) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
+  int argc;
+  nt_call_args(nt, id, &argc);
+  if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
+  int defined = an_user_defines_method(c, name) || (untyped_self && comp_name_answered(c, name, 1));
+  if (defined && (in_eval || cplan_bare_miss_arm(c, id) != BMISS_OWNER)) return BARE_FALL_NONE;
+  int blind = nt_str(nt, id, "send_blind") != NULL;
+  if (nt_str(nt, id, "vis_enforce") || (blind && !cplan_bare_row_answers(c, id)) ||
+      call_rescued_as_missing(nt, id)) return BARE_FALL_PROBE;
+  if ((!defined && cplan_bare_miss_arm(c, id) != BMISS_OWNER) || !cplan_bare_raises(c, id)) return BARE_FALL_NONE;
+  return blind ? BARE_FALL_PROBE : BARE_FALL_OWNER;
+}
+
 /* See call_plan.h. */
 BareMissArm cplan_bare_miss_arm(Compiler *c, int id) {
   if (!cplan_bare_misses(c, id)) return BMISS_NONE;

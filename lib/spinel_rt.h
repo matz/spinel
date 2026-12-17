@@ -12200,12 +12200,15 @@ static sp_sym sp_thread_local_key(sp_RbVal k) {
    keys are judged once the hash is whole, where sp_kw_splat_check names
    the members and spells the rest (sp_obj_with). */
 void sp_poly_with_kw_merge(sp_PolyPolyHash *h, sp_RbVal s);
-/* The operator inject / reduce is given when it is known only at run time:
-   a Symbol, or a String naming one; anything else is CRuby's TypeError. */
+/* A reduction checks its operator before it calls each. Try to_str
+   once, retaining the converted String while interning its bytes. */
 static sp_sym sp_poly_inject_op(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_SYM) return (sp_sym)v.v.i;
-  if (sp_rbval_is_string(v)) return sp_sym_intern_n(sp_rbval_string_bytes(v), sp_str_byte_len(sp_rbval_string_bytes(v)));
+  sp_RbVal str = sp_poly_check_str_box(v);
+  SP_GC_ROOT_RBVAL(str);
+  const char *name = sp_strface_b_box(str);
+  if (name) return sp_sym_intern_n(name, sp_str_byte_len(name));
   sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
   return (sp_sym)0;
 }

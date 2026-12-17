@@ -20142,42 +20142,6 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
   return mark;
 }
 
-/* Is `id` inside `root`, reached without entering a definition or a lambda
-   (whose bodies run when they are called, not where they are written)? */
-static int in_subtree_as_run(const NodeTable *nt, int root, int id) {
-  if (root < 0) return 0;
-  if (root == id) return 1;
-  NodeKind k = nt_kind(nt, root);
-  if (nt_is_scope_owner_kind(k) ||
-      k == NK_LambdaNode) return 0;
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (in_subtree_as_run(nt, nt_ref_at(nt, root, i), id)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (in_subtree_as_run(nt, ids[j], id)) return 1;
-  }
-  return 0;
-}
-
-/* Is the call `id` written in a begin whose rescue names NameError or
-   NoMethodError? A bare rescue does not count: that a method may be missing
-   has to be what the program says it handles. */
-static int call_rescued_as_missing(const NodeTable *nt, int id) {
-  NT_FOREACH_KIND(nt, NK_BeginNode, b) {
-    int names = 0;
-    for (int r = nt_ref(nt, b, "rescue_clause"); r >= 0 && !names; r = nt_ref(nt, r, "subsequent")) {
-      int nexc = 0; const int *exc = nt_arr(nt, r, "exceptions", &nexc);
-      for (int i = 0; i < nexc; i++) {
-        const char *en = nt_kind(nt, exc[i]) == NK_ConstantReadNode ? nt_str(nt, exc[i], "name") : NULL;
-        if (en && (sp_streq(en, "NameError") || sp_streq(en, "NoMethodError"))) names = 1;
-      }
-    }
-    if (names && in_subtree_as_run(nt, nt_ref(nt, b, "statements"), id)) return 1;
-  }
-  return 0;
-}
-
 /* Whether `node` is a bare identifier of no type (a vcall, the shape
    emit_unresolved_call raises NameError for), or an untyped call chained
    on one: evaluating it raises before anything it answers is used. */
@@ -20734,6 +20698,13 @@ int call_misses_self_method(Compiler *c, int id) {
          g_emitting_class_id >= 0 && call_target(c, id, g_emitting_class_id, name, 0, NULL) < 0 &&
          an_user_defines_method(c, name);
 }
+/* A blockless call can fail validation before looking up each. */
+static const char *enum_self_arg_error(const NodeTable *nt, int id) {
+  const char *msg = NULL;
+  if (nt_ref(nt, id, "block") < 0 && enum_call_no_each_form(nt, id, &msg) == ENE_ARGERR) return msg;
+  return NULL;
+}
+
 /* A self-call of `each`, or of one of Enumerable's own methods that runs
    each, in a method of a class that mixes Enumerable in, where neither the
    class nor a subclass has an `each`: CRuby's NoMethodError for `each` at
@@ -20747,31 +20718,15 @@ int call_misses_enum_each(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !g_gate_raise) return 0;
   const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver"), ci = g_emitting_class_id, ar;
+  int recv = nt_ref(nt, id, "receiver"), ci = g_emitting_class_id;
   if (!name || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || ci < 0 || ci >= c->nclasses) return 0;
-  if (!sp_streq(name, "each") && !enum_call_runs_each_first(nt, id)) return 0;
-  (void)ar;
-  const ClassInfo *k = &c->classes[ci];
-  if (k->is_native_class || is_builtin_reopen(k->name) || ci == c->toplevel_class || comp_ary_root(c, ci) >= 0) return 0;
+  if (!sp_streq(name, "each") && !enum_call_runs_each_first(nt, id) && !enum_self_arg_error(nt, id)) return 0;
   Scope *ms = comp_scope_of(c, id);
   /* (the class's own method or its copy of a module's, or the module's
      method spliced for an instance of the class) */
   if (!ms || ms->is_cmethod || ms->class_id < 0) return 0;
   if (ms->class_id != ci && class_def_is_class(nt, c->classes[ms->class_id].def_node)) return 0;
-  if (!comp_enum_reaches(c, ci)) return 0;
-  /* (a subclass's instance runs the method too; the load record proves the
-     three names absent, an attr form, an alias or a define_method among
-     its entries) */
-  static const char *const takes[] = { "each", "method_missing", NULL };
-  LoadPoint lp = elab_point_of(c, id);
-  for (int j = 0; j < c->nclasses; j++) {
-    if (j != ci && !is_descendant(c, j, ci)) continue;
-    for (int t = -1; t < 0 || takes[t]; t++) {
-      const char *nm = t < 0 ? name : takes[t];
-      if (call_target(c, id, j, nm, 0, NULL) >= 0 || elab_method_at(c, j, nm, 0, lp, NULL) != ELAB_NO) return 0;
-    }
-  }
-  return 1;
+  return cplan_enum_missing_each(c, id, ci);
 }
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
@@ -20984,6 +20939,174 @@ static int node_self_kept(Compiler *c, int root, int id, int depth) {
   }
   return -1;
 }
+/* Arguments of a raise in a comma expression, evaluated in Ruby order. */
+static void emit_raise_arg_effects(Compiler *c, int argc, const int *argv, Buf *b) {
+  for (int k = 0; k < argc; k++) {
+    buf_puts(b, "(void)(");
+    emit_expr_for_effect(c, argv[k], b);
+    buf_puts(b, "), ");
+  }
+}
+
+/* Keep any prelude in the arm that actually runs the arguments. */
+static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *out) {
+  Buf pre = {0}, body = {0};
+  Buf *saved = cg_pre_capture(&pre);
+  Buf *b = &body;
+  /* The outer arguments and &expr run first, but the missing call
+     is Enumerable's each, with no positional arguments. */
+  const NodeTable *nt = c->nt;
+  if (is_reduce_alias(name) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      !cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) {
+    buf_puts(b, "(void)sp_poly_inject_op(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, "); ");
+  }
+  else for (int k = 0; k < argc; k++) {
+    buf_puts(b, "(void)(");
+    emit_expr_for_effect(c, argv[k], b);
+    buf_puts(b, "); ");
+  }
+  int blk = nt_call_block_arg(nt, id);
+  int fe = blk >= 0 ? nt_ref(nt, blk, "expression") : -1;
+  const char *bcn;
+  if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS))
+    emit_block_arg_operand(c, id, fe, b);
+  cg_pre_restore(saved);
+  buf_drain_to(&pre, out);
+  buf_drain_to(&body, out);
+}
+
+/* A subclass can undefine an Enumerable method used inside an
+   inherited method. It then misses the written name, before either
+   argument validation or the inner call to each. */
+static void emit_enum_undef_guard(Compiler *c, int id, const char *name, int ts, Buf *b) {
+  int nd, any = 0;
+  const int *ds = comp_descendants(c, g_emitting_class_id, &nd);
+  for (int i = 0; i < nd; i++) {
+    int k = ds[i];
+    /* An inherited call with no single load point uses the same
+       final-table fallback as an ordinary subclass miss. */
+    if (c->classes[k].unreferenced || !cplan_undefined(c, k, 0, name)) continue;
+    buf_printf(b, "%s_t%d.cls_id == %d", any ? " || " : "if (", ts, k);
+    any = 1;
+  }
+  if (!any) return;
+  buf_puts(b, ") { ");
+  Buf pre = {0}, body = {0};
+  CgPre prev = cg_pre_enter(&pre, 0);
+  if (nt_vcall(c->nt, id)) {
+    emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, &body);
+    buf_puts(&body, ";");
+  }
+  else emit_held_nomethod(c, id, name, 0, ts, &body);
+  cg_pre_leave(prev);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&body, b);
+  buf_puts(b, " } ");
+}
+
+static void emit_missing_each(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b) {
+  int direct = sp_streq(name, "each") || cplan_enum_undefined(c, id, g_emitting_class_id, name);
+  if (direct && nt_vcall(c->nt, id)) {
+    emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, b);
+    return;
+  }
+  int ts = ++g_tmp;
+  Scope *es = comp_scope_of(c, id);
+  buf_printf(b, "({ sp_RbVal _t%d = ", ts);
+  /* (a module's method spliced for the instance: self is the splice's) */
+  if (es && es->class_id != g_emitting_class_id && g_self) emit_obj_self_box(c, g_emitting_class_id, g_self, b);
+  else emit_call_self_boxed(c, id, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
+  if (!direct) emit_enum_undef_guard(c, id, name, ts, b);
+  const char *msg = direct ? NULL : enum_self_arg_error(c->nt, id);
+  if (msg && cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) msg = NULL;
+  if (direct) emit_held_nomethod(c, id, name, 0, ts, b);
+  else if (msg) buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
+  else {
+    emit_enum_miss_args(c, id, name, argc, argv, b);
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"each\", _t%d, 0, NULL));", ts);
+  }
+  buf_printf(b, " %s; })", raise_slot_value(c, id, repr_as_ty(c, id)));
+}
+
+/* A class method's implicit Module reader takes no arguments. A block
+   that runs with another self can have a different answer. */
+static int emit_bare_reader_arity(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b) {
+  if (!is_name_reader(name) || !class_name_reader_argc_raises(c, id, name, argc, argv)) return 0;
+  Scope *ms = comp_scope_of(c, id);
+  if (!ms || !ms->is_cmethod || ms->class_id < 0 || ms->def_node < 0 ||
+      call_target(c, id, ms->class_id, name, CT_CMETHOD, NULL) >= 0 ||
+      node_self_kept(c, ms->def_node, id, 0) != 1) return 0;
+  char am[96];
+  class_name_reader_arity_msg(c, id, name, argc, argv, am, sizeof am);
+  buf_puts(b, "(");
+  emit_raise_arg_effects(c, argc, argv, b);
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\")", am);
+  emit_raise_placeholder(c, id, b);
+  return 1;
+}
+
+/* Where the owner cannot stage the exception, name the emitting self
+   (or the instance_eval arm's self for a lifted miss). */
+static void emit_self_miss_text(Compiler *c, int id, const char *name, int argc, const int *argv, int ie, Buf *b) {
+  char self[160];
+  int sci = ie ? g_ie_class_id : g_emitting_class_id;
+  const char *st = cplan_self_text(c, ie ? -1 : id, sci, self, sizeof self);
+  TyKind uret = repr_as_ty(c, id);
+  buf_puts(b, "(");
+  emit_raise_arg_effects(c, argc, argv, b);
+  char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
+  buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
+  if (!st && anon_class_text(c, sci, g_self, head, b)) buf_puts(b, ")");
+  else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
+  buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
+}
+
+static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, TyKind rt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* A reopened Hash's boxed self can still take the hash arms below. */
+  if (merge_bang_self_boxed_hash(c, id) && emit_merge_bang_blk_boxed(c, id, -1, b)) return 1;
+  Scope *hsc = recv >= 0 && rt == TY_POLY &&
+               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name) || (sp_streq(name, "store") && argc == 2))
+               ? comp_scope_of(c, id) : NULL;
+  int hash_self = hsc && !hsc->is_cmethod && hsc->class_id >= 0 &&
+                  hsc->class_id == comp_core_class(c, CORE_HASH);
+  if (!hash_self && emit_unrouted_gap(c, id, b)) return 1;
+  if (call_misses_enum_each(c, id)) {
+    emit_missing_each(c, id, name, argc, argv, b);
+    return 1;
+  }
+  if (nt_ref(nt, id, "block") >= 0) return 0;
+  /* Redirecting a bare identifier onto self preserves its vcall flag
+     and the NameError a rescue observes (#3037). */
+  if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {
+    if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
+    BareRaiseSelf rs = cplan_bare_raise_self(c, id);
+    int at_main = rs.fixed && rs.self == BARE_SELF_MAIN;
+    int anon = !at_main && g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id) ? g_emitting_class_id : -1;
+    emit_missing_raise(c, id, CM_NAMEERROR, NULL, at_main ? "main" : NULL, at_main ? BARE_SELF_MAIN : -1, anon, NULL, id, b);
+    return 1;
+  }
+  if (recv < 0 && emit_bare_reader_arity(c, id, name, argc, argv, b)) return 1;
+  if (!g_gate_raise || nt_vcall(nt, id)) return 0;
+  /* Name-based reachability can pull in a dead method whose call
+     has an answer only on an unrelated class (#4340). */
+  int other = call_misses_self_method(c, id);
+  BareFallback how = BARE_FALL_NONE;
+  if (!other) {
+    if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+    how = cplan_bare_fallback(c, id, g_emitting_class_id, g_ie_class_id >= 0,
+                              recv >= 0 && ty_is_untyped(repr_as_ty(c, recv)));
+    if (how == BARE_FALL_NONE) return 0;
+  }
+  if (emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
+  if (!other && emit_cmethod_self_nomethod(c, id, b)) return 1;
+  emit_self_miss_text(c, id, name, argc, argv, how == BARE_FALL_OWNER && g_ie_class_id >= 0, b);
+  return 1;
+}
+
 static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   const NodeTable *nt = c->nt;
   /* the builtin's own answer, boxed: the call's type joined the class methods'
@@ -21055,199 +21178,9 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       return 1;
     }
   }
-  (void)nt; (void)argv; (void)recv; (void)argc;
   if (!name) return 0;
-  /* the raises below that need no receiver come first; an explicit receiver
-     has arms that answer (a subclass's dispatch, a boxed hash's face), so its
-     gap is read after them, where its NoMethodError would be made */
-  /* merge!/update(other) { } on self in a method of a reopened Hash, which
-     holds self boxed (a Hash of any layout), as on a boxed value below */
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && merge_bang_self_boxed_hash(c, id) &&
-      emit_merge_bang_blk_boxed(c, id, -1, b)) return 1;
-  /* (a reopened Hash's boxed self, `self.default` or a bare `default`,
-     `transform_keys { }`, `merge!(o) { }` or `store(k, v)`, takes the boxed
-     hash's arms below, as an explicit receiver does) */
-  Scope *hsc = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && rt == TY_POLY &&
-               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name) || (sp_streq(name, "store") && argc == 2))
-               ? comp_scope_of(c, id) : NULL;
-  int hash_self = hsc && !hsc->is_cmethod && hsc->class_id >= 0 &&
-                  hsc->class_id == comp_core_class(c, CORE_HASH);
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !hash_self && emit_unrouted_gap(c, id, b)) return 1;
-  /* NoMethodError gate: an unresolved call on a dynamically-typed receiver
-     (poly/nil/int/unknown -- no user class defines the method and no builtin
-     matches) yields a typed nil/0 placeholder instead of aborting. In practice
-     such a call is guarded by a runtime-nil receiver (e.g. an optional hook that
-     is never installed), so it never executes; emitting the inferred-type
-     default keeps codegen going without changing observable behaviour.
-
-     TY_STRING is included for the same reason: a String is a builtin with a
-     closed method table, so an unresolved call on it (e.g. `s.each`, which is a
-     real NoMethodError in Ruby) is the String analogue of the poly/int case,
-     not a user-class typo. The motivating shape is a `String|Hash` parameter
-     that this closed-world program only ever calls with a String: the
-     `if x.is_a?(String) ... else x.each end` Hash branch is then statically
-     dead, and CRuby never reaches its NoMethodError, so a runtime-nil stub
-     matches observable behaviour (#1434). A concrete user-object receiver still
-     errors -- that is a genuine missing method worth catching at compile time. */
-  /* A bare unresolved identifier (Prism variable-call: no receiver, no args, no
-     parens) is CRuby's *runtime* NameError, so a surrounding rescue must be
-     able to catch it -- aborting the build here makes that unwritable (#3037).
-     The same gate switch that governs unresolved calls covers this. */
-  /* The redirect in analyze.c gives an implicit-self call the receiver it means
-     (`to_s` -> `self.to_s`), which is what lets the universal surface answer at
-     all. When the receiver turns out NOT to answer -- a name the table carries
-     for some other runtime type, or a plain typo -- the diagnosis is still the
-     one CRuby gives for a bare identifier, so the vcall flag the node still
-     carries keeps that wording rather than falling to the method-call form. */
-  /* (ahead of the bare name's NameError: `first` with no receiver runs each) */
-  if (call_misses_enum_each(c, id)) {
-    /* (the message has the class of self as it runs, which may be a subclass) */
-    int ts = ++g_tmp;
-    Scope *es = comp_scope_of(c, id);
-    buf_printf(b, "({ sp_RbVal _t%d = ", ts);
-    /* (a module's method spliced for the instance: self is the splice's) */
-    if (es && es->class_id != g_emitting_class_id && g_self) emit_obj_self_box(c, g_emitting_class_id, g_self, b);
-    else emit_call_self_boxed(c, id, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
-    for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
-    /* (the `&expr` runs and converts before the method is looked up) */
-    int eblk = nt_ref(nt, id, "block");
-    int efe = eblk >= 0 && nt_kind(nt, eblk) == NK_BlockArgumentNode ? nt_ref(nt, eblk, "expression") : -1;
-    const char *ebcn;
-    if (efe >= 0 && (!order_operand_inert(c, id, efe, 0) || cplan_block_arg(c, id, &ebcn) != CB_BINDS))
-      emit_block_arg_operand(c, id, efe, b);
-    buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_nomethod_msg(\"each\", _t%d)); %s; })", ts, raise_slot_value(c, id, repr_as_ty(c, id)));
-    return 1;
-  }
-  if ((recv < 0 || (nt_kind(nt, recv) == NK_SelfNode)) && !hash_self &&
-      nt_vcall(nt, id) && nt_ref(nt, id, "block") < 0 &&
-      g_gate_raise) {
-    int vac = 0; call_args(nt, id, &vac);
-    if (vac == 0) {
-      if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
-      /* (where the owner gives the call no raise of its own, in a block or a lambda among others: self, the
-         NameError's receiver, is main in fixed text where the owner fixes main as the self its raise names,
-         cplan_bare_raise_self, else named as it runs) */
-      BareRaiseSelf rs = cplan_bare_raise_self(c, id);
-      int at_main = rs.fixed && rs.self == BARE_SELF_MAIN;
-      int anon = !at_main && g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id) ? g_emitting_class_id : -1;
-      emit_missing_raise(c, id, CM_NAMEERROR, NULL, at_main ? "main" : NULL, at_main ? BARE_SELF_MAIN : -1, anon, NULL, id, b);
-      return 1;
-    }
-  }
-  /* `name(2)`, `to_s(1)` or `inspect(1, 2)` in a class method whose class
-     has no class method of the name: self is the class, and Module's reader
-     takes no argument, so CRuby raises the arity ArgumentError once the
-     arguments have run (not the NoMethodError an instance would get). Not
-     inside a block that runs with another self (instance_eval, class_exec,
-     define_method, a class builder's): there self is not the class. */
-  if (recv < 0 && is_name_reader(name) && nt_ref(nt, id, "block") < 0 &&
-      class_name_reader_argc_raises(c, id, name, argc, argv)) {
-    Scope *ms = comp_scope_of(c, id);
-    if (ms && ms->is_cmethod && ms->class_id >= 0 && ms->def_node >= 0 &&
-        call_target(c, id, ms->class_id, name, CT_CMETHOD, NULL) < 0 &&
-        node_self_kept(c, ms->def_node, id, 0) == 1) {
-      char am[96];
-      class_name_reader_arity_msg(c, id, name, argc, argv, am, sizeof am);
-      buf_puts(b, "(");
-      for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
-      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\")", am);
-      emit_raise_placeholder(c, id, b);
-      return 1;
-    }
-  }
-  /* An implicit self-call WITH arguments whose name the enclosing class's chain
-     does not have is CRuby's NoMethodError at run time, and the body holding it
-     may never run: codegen reachability is by NAME, so a live `sign_in` on one
-     class pulls an unrelated class's dead `sign_in` into codegen, and the
-     `post` inside it has no answer in THAT class's chain (#4340). CRuby runs
-     such a program; refusing to build it made a per-file result depend on what
-     else was linked in.
-
-     Narrow on purpose. The name must be defined by some user class or module
-     somewhere: that is what says "this receiver is the wrong class for it"
-     rather than "the compiler has no arm for this builtin", which must keep
-     failing loudly. The zero-argument spelling of the same thing is the vcall
-     arm above, and both ride the same gate switch. */
-  if (call_misses_self_method(c, id)) {
-    if (emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
-    char self[160];
-    const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
-    TyKind uret = repr_as_ty(c, id);
-    buf_puts(b, "(");
-    for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
-    {
-      char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
-      buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
-      if (st || !anon_class_text(c, g_emitting_class_id, g_self, head, b))
-        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
-      else buf_puts(b, ")");
-      buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
-    }
-    return 1;
-  }
-  /* An implicit self-call with arguments to a method nothing in the program
-     defines, written in a begin that rescues NameError or NoMethodError: the
-     program is probing for a method that may be missing, and CRuby raises
-     the NoMethodError its rescue expects. RDoc's executable starts with
-       begin
-         gem 'rdoc'
-       rescue NameError => e # --disable-gems
-         raise unless e.name == :gem
-       end
-     and a Spinel program has no RubyGems, as under --disable-gems. Without
-     that rescue the call stays refused where it is more likely a builtin the
-     compiler has no arm for than a method the program expects to miss; it
-     raises where the bare-call owner says every self misses it and CRuby has
-     no method of the name (cplan_bare_raises).
-     A `send(:name, ...)` (`public_send` too) names its method at run time,
-     as such a probe does: the call it was rewritten to (send_blind,
-     vis_enforce) raises the NoMethodError CRuby does when it runs, and a body
-     that never runs it builds -- refused, it also cost a boxed receiver's
-     arm around it (`n.times { send(:undo, nil) }` on an Integer n raised
-     NoMethodError for times). */
-  /* (a reader a class below the one being emitted declares is the program's
-     too: a send from a base class's method reaches a subclass's attr_reader.
-     One an unrelated class declares, or a call with arguments, has no route
-     to it and keeps the raise; a name the program defines only for other
-     selves raises where the bare-call owner misses it on every self it
-     lists, cplan_bare_misses, outside an instance_eval arm, whose raise
-     the arms below name; a miss whose arm the plan makes the gate on the
-     receiver, cplan_bare_miss_arm, is left to the arms below, whose
-     NoMethodError names self as it runs) */
-  int attr_named = 0;
-  for (int k = 0; name && argc == 0 && g_emitting_class_id >= 0 && !attr_named && k < c->nclasses; k++)
-    attr_named = is_descendant(c, k, g_emitting_class_id) && comp_is_reader(&c->classes[k], name);
-  int user_def = an_user_defines_method(c, name) ||
-                 (recv >= 0 && ty_is_untyped(repr_as_ty(c, recv)) && comp_name_answered(c, name, 1));
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_gate_raise && !nt_vcall(nt, id) &&
-      nt_ref(nt, id, "block") < 0 && (!user_def || (g_ie_class_id < 0 && cplan_bare_miss_arm(c, id) == BMISS_OWNER)) && !attr_named &&
-      !builtin_object_method_known(name) && !cplan_module_call_on_class(c, id) &&
-      (call_rescued_as_missing(nt, id) || (nt_str(nt, id, "send_blind") && !cplan_bare_row_answers(c, id)) ||
-       nt_str(nt, id, "vis_enforce") ||
-       (cplan_bare_miss_arm(c, id) == BMISS_OWNER && cplan_bare_raises(c, id)))) {
-    int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
-    if (plain && emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
-    /* (in a class method self is a class, the one the method runs for:
-       a send's arm a subclass's `def self.` answers elsewhere) */
-    if (plain && emit_cmethod_self_nomethod(c, id, b)) return 1;
-    if (plain) {
-      /* (a raise the owner gives in an instance_eval arm names the arm's class, not the method's) */
-      char self[160];
-      int lifted = !call_rescued_as_missing(nt, id) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce");
-      int ie = lifted && g_ie_class_id >= 0, sci = ie ? g_ie_class_id : g_emitting_class_id;
-      const char *st = cplan_self_text(c, ie ? -1 : id, sci, self, sizeof self);
-      TyKind uret = repr_as_ty(c, id);
-      buf_puts(b, "(");
-      for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
-      char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
-      buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
-      if (!st && anon_class_text(c, sci, g_self, head, b)) buf_puts(b, ")");
-      else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
-      buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
-      return 1;
-    }
-  }
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+      emit_unresolved_self(c, id, recv, name, argc, argv, rt, b)) return 1;
   if (recv >= 0) {
     Repr grtr = repr_of(c, recv);
     TyKind grt = grtr.as_ty;
@@ -24927,13 +24860,13 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    sp_blank_slate_rt table so blank-slate instances without that method (and
    without Kernel or method_missing) raise NoMethodError, while every other
    value proceeds unchanged through normal dispatch. */
-/* The NoMethodError of a blank slate that lacks `name`, for call id on the
+/* The NoMethodError of a receiver that lacks `name`, for call id on the
    receiver held in _t<tr>: the call's arguments run first, in source order
    (emit_raise_operands), and are staged on the exception (#args), behind the
    method's own name where the call was rewritten from a literal send
    (`send_sym`), as CRuby's send passes them -- `public_send(:peak, 9)`
    raises with args [:peak, 9], `public_send("peak", 9)` with ["peak", 9]. */
-void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
+void emit_held_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   int staged = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
@@ -25021,7 +24954,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   {
     CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
-    emit_blank_slate_nomethod(c, id, name, via_send, tr, &raise_ops);
+    emit_held_nomethod(c, id, name, via_send, tr, &raise_ops);
     cg_pre_leave(sv_pre);
   }
   {

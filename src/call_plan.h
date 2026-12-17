@@ -2780,6 +2780,12 @@ int cplan_bare_row_answers(Compiler *c, int id);
    lists. */
 typedef enum { BMISS_NONE, BMISS_GATE, BMISS_OWNER } BareMissArm;
 BareMissArm cplan_bare_miss_arm(Compiler *c, int id);
+/* For an unresolved call on self, a send or an explicit rescue of a
+   missing method (BARE_FALL_PROBE), or a miss the owner proves on every self
+   (BARE_FALL_OWNER, named for the instance_eval arm where there is one). Leave
+   BARE_FALL_NONE to the receiver's routes, including subclass readers. */
+typedef enum { BARE_FALL_NONE, BARE_FALL_PROBE, BARE_FALL_OWNER } BareFallback;
+BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self);
 /* The text naming the self bare call id's raise runs on (its owner's raise,
    cplan_bare_all_raise), into buf, where that self is a value fixed when
    the program is compiled (cplan_bare_raise_self): a named class or
@@ -2895,6 +2901,12 @@ int cplan_bare_settled(Compiler *c, int id, int self);
 /* Does any call of the program find no method where it runs
    (cplan_missing)? Asked once, then remembered. */
 int cplan_program_missing(Compiler *c);
+/* The class mixes in Enumerable, and neither it nor a reachable
+   subclass supplies the requested method, each or method_missing. */
+int cplan_enum_missing_each(Compiler *c, int id, int ci);
+int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
+/* Is the Enumerable name itself undefined when this call runs? */
+int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
 /* Is name one of Enumerable's methods and instance class cls an includer of
    Enumerable, or one of Comparable's and cls an includer of Comparable,
    whatever cls defines? The module's methods are in its ancestry then, for

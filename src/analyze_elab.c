@@ -15717,9 +15717,12 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev) {
   return r && ev->hist >= 0 && ev->hist < r->nhist ? lr_version_extent(c, &r->hist[ev->hist], ev->v) : ev->v->body;
 }
 /* See analyze.h. */
-int elab_version_by_class(Compiler *c, const ElabVersion *ev) {
+int elab_version_owner(Compiler *c, const ElabVersion *ev) {
   LoadRecord *r = c->lrec;
-  return r && ev && ev->v && ev->v->multi && ev->hist >= 0 && ev->hist < r->nhist ? r->hist[ev->hist].a : -1;
+  return r && ev && ev->hist >= 0 && ev->hist < r->nhist ? r->hist[ev->hist].a : -1;
+}
+int elab_version_by_class(Compiler *c, const ElabVersion *ev) {
+  return ev && ev->v && ev->v->multi ? elab_version_owner(c, ev) : -1;
 }
 static int lr_hist_has_multi_own(const LoadRecord *r, const LrHist *h) {
   for (int j = 0; h && j < h->n; j++) {

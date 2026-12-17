@@ -27496,6 +27496,23 @@ int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
   }
   return elab_body_call_targets(c, id, tgts, cap, &sg);
 }
+/* A method can be defined in a module long before the prepend runs.
+   The module's method cell alone does not establish membership. */
+static int remove_prepend_cells(Compiler *c, int cls, int owner, int *cells) {
+  if (owner < 0 || cls == owner || !comp_class_is_module(c, &c->classes[owner])) return 0;
+  int n, count = 0;
+  const LrMixin *mix = elab_class_mixins(c, cls, &n);
+  for (int i = 0; i < n; i++) {
+    if (mix[i].kind != LR_PREPEND) continue;
+    int mod = elab_mixin_module(c, &mix[i]);
+    if (mod < 0 || !cplan_mod_reaches(c, mod, owner)) continue;
+    int cell = mix[i].node >= 0 ? (int)nt_int(c->nt, mix[i].node, "mixin_anc_cell", 0) : 0;
+    if (!cell) return 0;   /* unconditional path */
+    if (count == VER_MAX_ARMS) return -1;
+    cells[count++] = cell;
+  }
+  return count;
+}
 static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, const char *nm, CplanBodyRemove *out) {
   memset(out, 0, sizeof *out);
   out->name = nm;
@@ -27515,8 +27532,14 @@ static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, c
       continue;
     }
     if (wcell < 0 && vs[i].v->kind == LR_UNDEF && vs[i].v->node == id) wcell = vs[i].cell, wval = vs[i].n;
-    if (out->present.n < VER_MAX_ARMS) {
+    /* Several conditional sites can install the same module. Each
+       possible installation selects the same method version. */
+    int gates[VER_MAX_ARMS];
+    int n = rm || sg ? 0 : remove_prepend_cells(c, cls, elab_version_owner(c, &vs[i]), gates);
+    if (n < 0 || out->present.n + (n ? n : 1) > VER_MAX_ARMS) return 0;
+    for (int k = 0; k < (n ? n : 1); k++) {
       int j = out->present.n++;
+      if (n) out->prepend[j] = gates[k];
       ver_cell_name(vs[i].cell, out->present.cell[j]);
       out->present.vis[j][0] = 0;
       out->present.val[j] = vs[i].n;

@@ -1063,6 +1063,7 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
 int elab_has_multi_own(Compiler *c, int cls, int sg, const char *name);

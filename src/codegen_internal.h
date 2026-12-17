@@ -3930,6 +3930,7 @@ int needs_root(TyKind t);
 int ty_gc_rootable(Compiler *c, TyKind t);
 void emit_gc_root_var(Compiler *c, TyKind t, const char *name, Buf *b);
 void emit_gc_root_var_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b);
+void emit_gc_root_var_pfx_h(Compiler *c, TyKind t, int handle, const char *pfx, const char *name, Buf *b);
 void emit_gc_root_tmp(Compiler *c, TyKind t, int tmp, Buf *b);
 void emit_gc_root_tmp_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b);
 /* Does `txt` mention the temp `_t<n>` as that temp, not as a prefix of a
@@ -3938,7 +3939,28 @@ int text_uses_tmp(const char *txt, int n);
 int ty_gc_holds_refs(Compiler *c, TyKind t);
 int emit_operand_root(Compiler *c, TyKind type, int handle, int tmp, Buf *b);
 void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b);
+void emit_gc_root_tmp_refs_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b);
 void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b);
+void emit_gc_root_lv_lines(Compiler *c, TyKind t, int handle, const char *name, const char *indent, Buf *b);
+void emit_gc_root_lv_lines_n(Compiler *c, TyKind t, int handle, const char *name, int indent, Buf *b);
+void emit_gc_root_tmp_lines_h(Compiler *c, TyKind t, int handle, int tmp, int indent, Buf *b);
+/* Atomic declare + initialize + GC-root staging helpers for `_t<t>` temps.
+   NULL `init` defaults to NULL (pointer/C-string) or sp_box_nil() (sp_RbVal). */
+void emit_root_new(Buf *b, const char *type, int t, const char *term);
+void emit_root_new_kind(Buf *b, const char *kind, const char *suffix, int t, const char *term);
+void emit_root_ptr(Buf *b, const char *type, int t, const char *init, const char *term);
+void emit_root_ptr_kind(Buf *b, const char *kind, const char *suffix, int t, const char *init, const char *term);
+void emit_root_ptrf(Buf *b, const char *type, int t, const char *term, const char *init_fmt, ...)
+    __attribute__((format(printf, 5, 6)));
+void emit_root_rbval(Buf *b, int t, const char *init, const char *term);
+void emit_root_rbvalf(Buf *b, int t, const char *term, const char *init_fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+void emit_root_cstr(Buf *b, int t, const char *init, const char *term);
+void emit_root_cstrf(Buf *b, int t, const char *term, const char *init_fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+void emit_root_boxed_node(Compiler *c, int node, int t, const char *term, Buf *b);
+void emit_root_ptr_node(Compiler *c, const char *type, int node, int t, const char *term, Buf *b);
+void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term, Buf *b);
 /* root a block-value temp where its block body has an `ensure` (codegen_fold.c) */
 int emit_bv_root_h(Compiler *c, int body, TyKind t, int handle, int tmp, Buf *b);
 int emit_bv_root(Compiler *c, int body, TyKind t, int tmp, Buf *b);

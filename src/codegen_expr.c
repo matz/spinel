@@ -639,7 +639,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
       }
       else if (held_string) {
         int th = ++g_tmp;
-        buf_printf(&decls, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, conv.p, th);
+        emit_root_ptr(&decls, "sp_String", th, conv.p, " ");
         interp_read_held_bytes(&late, tv2, th);
       }
       else {
@@ -7243,7 +7243,7 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       emit_str_form_handle(c, v, &hw);
       int th = ++g_tmp;
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, hw.p ? hw.p : "NULL", th);
+      emit_root_ptr(g_pre, "sp_String", th, hw.p, "\n");
       free(hw.p);
       ran_first_bind_read(v, th);
       held++;
@@ -7512,7 +7512,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
       if (g_pre) {
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+        emit_root_rbval(g_pre, tr, NULL, "\n");
         emit_control_loop(c, id, g_pre, g_indent, bvbuf);
         buf_printf(b, "_t%d", tr);
       }
@@ -7520,7 +7520,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         /* No prelude available (e.g. inside another expression's prelude): fall
            back to a GCC statement expression, mirroring BeginNode. */
         buf_puts(b, "({ ");
-        buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+        emit_root_rbval(b, tr, NULL, "\n");
         emit_control_loop(c, id, b, 0, bvbuf);
         buf_printf(b, "_t%d; })", tr);
       }
@@ -7566,7 +7566,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     Buf rb; memset(&rb, 0, sizeof rb);
     if (coll >= 0) emit_boxed(c, coll, &rb);
     emit_indent(&lb, ind);
-    buf_printf(&lb, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
+    emit_root_rbval(&lb, tr, rb.p, "\n");
     free(rb.p);
     char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
     emit_control_loop(c, id, &lb, ind, bvbuf);

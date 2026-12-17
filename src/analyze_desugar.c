@@ -20592,6 +20592,11 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          cm_arity > 0;
+    /* (and a builtin written in Ruby, `count(&b)` with a b that may be nil: its copy tells block_given? from the
+       call as written, so the blockless call goes apart, as CRuby's `&nil` passes no block) */
+    if (!blockless_form && (local_nilable || read_nilable) && !anon &&
+        (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
+      blockless_form = 1;
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
        argument `c.call([k, v])` (built below) -- correct for every arity: a
@@ -20915,6 +20920,17 @@ int desugar_value_callable_forwards(Compiler *c) {
                     : hoist;
       hoist = nil_hoist;
     }
+    /* A boxed local that is never nil but may be neither a Proc nor a
+       Method (`&k.new` held in a temp, a program object with no to_proc):
+       converted once ahead, as CRuby converts `&x` before the call, into a
+       temp the block reads. The block the forward makes may never run
+       (count(v) leaves it unused), and its TypeError was lost. */
+    int conv_ahead = 0;
+    if (!blk_nilable && !anon && ct == TY_POLY && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
+        strncmp(nt_str(nt, ex, "name"), "__tpconv_", 9) != 0 && fwd_local_may_nil_d(c, ex, 0, 1)) {
+      convert = conv_ahead = 1;
+      hoist = 1;
+    }
     int base = nt->count;
     /* (whether the forward is the method's own block, asked of the callable
        as written: the nil test below reads it into a temp) */
@@ -20944,7 +20960,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        round: the exits below that skip the wrap are node-table exhaustion,
        where nt_new_node aborts, so none is taken with temps pending) */
     int *ahead = NULL, nahead = 0;
-    if (convert && blk_nilable) {
+    if (convert && (blk_nilable || conv_ahead)) {
       int cv = block_conversion_call(nt, ex);
       if (cv < 0) continue;
       nt_node_set_ref(nt, blk, "expression", cv);
@@ -22869,6 +22885,9 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   }
   free(ee_done);
   /* the calls that go to a twin, all chosen before any is rewritten */
+  unsigned char dyn_name[EXTEND_ENUMERABLE_NNAMES];
+  memset(dyn_name, 0, sizeof dyn_name);
+  int any_dyn = 0;
   int nsite = 0;
   int *site = sp_xmalloc(sizeof(int) * (size_t)(2 * n0 + 2));
   for (int id = 0; id < n0; id++) {
@@ -22900,6 +22919,13 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
       ee_ctx_of(nt, parent, id, ctx, sizeof ctx);
       if (!ee_ref_key(nt, ctx, recv, key, sizeof key)) continue;
       ci = ee_find(v, nv, key);
+    }
+    /* (a receiver that may be the class as a value, `k = C; k.to_a`: the
+       class gets a class method of the name that goes to its twin, below) */
+    else if (!is_test) {
+      dyn_name[ni] = 1;
+      any_dyn = 1;
+      continue;
     }
     if (ci < 0 || !v[ci].in_set || ee_shadowed(v, nv, ci, ni, on_self)) continue;
     site[nsite++] = id;
@@ -22940,6 +22966,14 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     changed = 1;
   }
   free(site);
+  /* a class that extends Enumerable itself answers the names the program
+     calls on a value that may be it, where no class method of its own comes
+     ahead: each a class method of its that goes to the twin of self */
+  for (int i = 0; any_dyn && i < nv; i++) {
+    if (!v[i].in_set || !v[i].extends) continue;
+    for (int ni = 0; ni < EXTEND_ENUMERABLE_NNAMES; ni++)
+      if (dyn_name[ni] && !ee_shadowed(v, nv, i, ni, 0)) { v[i].used = 1; break; }
+  }
   /* a superclass's class method runs with a subclass for self too */
   for (int i = 0; i < nv; i++)
     for (int s = i, depth = 0; !v[i].used && s >= 0 && v[s].in_set && depth < 64; depth++) {
@@ -22955,31 +22989,39 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     snprintf(path, sizeof path, "%s", v[i].key);
     size_t pl = strlen(path);
     if (pl >= 2) path[pl - 2] = 0;   /* the key's trailing "::" */
-    char text[1536];
-    snprintf(text, sizeof text,
-             "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\nend\n"
-             "def self.%s\n  %s.new\nend\n", twin, path, acc, twin);
-    NodeTable *tmp = sp_parse_snippet(text);
+    Buf text; memset(&text, 0, sizeof text);
+    buf_printf(&text,
+               "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\nend\n"
+               "def self.%s\n  %s.new\nend\n", twin, path, acc, twin);
+    int nwant = 2;
+    for (int ni = 0; any_dyn && v[i].extends && ni < EXTEND_ENUMERABLE_NNAMES; ni++) {
+      if (!dyn_name[ni] || ee_shadowed(v, nv, i, ni, 0)) continue;
+      const char *en = extend_enumerable_name(ni);
+      buf_printf(&text, "def self.%s(*a, &b) = %s.%s(*a, &b)\n", en, acc, en);
+      nwant++;
+    }
+    NodeTable *tmp = sp_parse_snippet(text.p);
+    free(text.p);
     if (!tmp) continue;
     int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
     const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
-    int add[2], na = 0;
-    for (int j = 0; j < tn && na < 2; j++) {
+    int *add = sp_xmalloc(sizeof(int) * (size_t)nwant), na = 0;
+    for (int j = 0; j < tn && na < nwant; j++) {
       int imp = comp_import_subtree(c, tmp, ts[j]);
       if (imp >= 0) add[na++] = imp;
     }
     nt_free(tmp);
-    if (na != 2) continue;
+    if (na != nwant) { free(add); continue; }
     nt_node_set_int(nt, add[0], "enum_twin", 1);   /* no constant of the class's (class_body_constants) */
     int cls = v[i].node, body = ee_body_stmts(nt, cls);
-    if (body < 0) continue;
+    if (body < 0) { free(add); continue; }
     int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 2));
-    nb[0] = add[0]; nb[1] = add[1];
-    if (bn) memcpy(nb + 2, bb, sizeof(int) * (size_t)bn);
-    nt_node_set_arr(nt, body, "body", nb, bn + 2);
-    free(nb);
-    host_splice(c, h, cls, body, 0, 2, NULL, NULL);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + na));
+    memcpy(nb, add, sizeof(int) * (size_t)na);
+    if (bn) memcpy(nb + na, bb, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, body, "body", nb, bn + na);
+    free(nb); free(add);
+    host_splice(c, h, cls, body, 0, na, NULL, NULL);
     changed = 1;
   }
   free(v);
@@ -27393,6 +27435,10 @@ int desugar_conditional_defs(Compiler *c) {
       arm[k] = (DispArm){ sel, k + 1, nm[k], 0 };
       nt_set_str(nt, g[k].def, "name", nm[k]);
       nt_node_set_int(nt, g[k].def, "cond_arm", 1);   /* (its own history is no open entry's: ver_named_one) */
+      /* (an arm in a builtin class's reopening reads and writes the builtin value's instance variables through
+         the table, as the reopening's own defs do: the reopening's row passes over a def under a condition) */
+      if (!g[k].cm && g[k].cls >= 0 && !class_def_is_module(nt, g[k].cls) && class_def_super(nt, g[k].cls) < 0)
+        desugar_builtin_ivars_def(c, class_def_key(c, g[k].cls), g[k].def);
       cdef_method_name(nt, nt_ref(nt, g[k].def, "parameters"), base);
       cdef_method_name(nt, nt_ref(nt, g[k].def, "body"), base);
       int wk = fwd_new_node_like(nt, g[k].def, "GlobalVariableWriteNode");

@@ -655,6 +655,7 @@ int builtin_class_mixes_module(int bid, const char *mod); /* Time: Comparable; I
    instance-side twin (desugar_extend_enumerable), or -1 */
 enum { EXTEND_ENUMERABLE_NNAMES = 63 };
 int extend_enumerable_name_index(const char *n);
+const char *extend_enumerable_name(int i);
 static inline int is_comparable_builtin_name(const char *n) { return bn_has(n, BN_COMPARABLE_BUILTIN_NAME); }
 typedef enum { BDC_BUILTIN, BDC_IDENTITY, BDC_EQUAL } BuiltinDefaultCmp;
 BuiltinDefaultCmp builtin_default_cmp(int family);   /* asks builtin_class_id */

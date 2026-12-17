@@ -7991,7 +7991,11 @@ SP_POLY_BSUB_FN(band, "&") SP_POLY_BSUB_FN(bor, "|") SP_POLY_BSUB_FN(bxor, "^")
    bitwise, and shift operators on the boxed operands. An unknown operator is a
    NoMethodError, like sending it. */
 static sp_RbVal sp_poly_binop_sym(sp_RbVal a, sp_sym op, sp_RbVal b) {
-  const char *s = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
+  const char *s = sp_sym_name_fn ? sp_sym_name_fn(op) : sp_str_empty;
+  /* Interned names carry a byte length. An embedded NUL must not
+     dispatch its prefix through a builtin or the C-string fallback. */
+  if (s && memchr(s, 0, sp_str_byte_len(s)))
+    return sp_raise_nomethod(sp_nomethod_msg_args(s, a, 1, &b));
   if (s && s[0] && !s[1]) {
     switch (s[0]) {
       case '+': return sp_poly_add(a, b);

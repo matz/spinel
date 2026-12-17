@@ -3794,7 +3794,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     const char *pop = NULL;
     if (pblk >= 0) {
       int ex = nt_ref(nt, pblk, "expression");
-      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) pop = nt_str(nt, ex, "value");
+      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) pop = sym_static_value(c, ex);
     }
     int pac; const int *pav = nt_call_args(nt, id, &pac);
     int init_node = -1;
@@ -3865,10 +3865,10 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
   if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode) {
     int ex = nt_ref(nt, block, "expression");
     if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode)
-      { op = nt_str(nt, ex, "value"); sym_node = ex; }
+      { op = sym_static_value(c, ex); sym_node = ex; }
   }
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (op && sym_node >= 0 && argc == 1) init = argv[0];
+  if (sym_node >= 0 && argc == 1) init = argv[0];
   else if (!op && argc >= 1) {
     int last = argv[argc - 1];
     /* a symbol literal, or a local that statically holds one (s = :+) */
@@ -3903,7 +3903,8 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
   }
   /* ...or any other operand not known to be a Symbol: a String names the
      operator, and anything else raises CRuby's TypeError (sp_poly_inject_op) */
-  int runtime_sym = (!op && block < 0 && argc >= 1 && repr_of(c, argv[argc - 1]).as_ty != TY_UNKNOWN);
+  int runtime_sym = !op && (sym_node >= 0 || (block < 0 && argc >= 1 &&
+                                             repr_of(c, argv[argc - 1]).as_ty != TY_UNKNOWN));
   int poly_sym_fold = (k && sp_streq(k, "Poly") && block < 0 && argc >= 1 &&
                        repr_as_ty(c, argv[argc - 1]) == TY_SYMBOL);
   /* A seed of a class other than the elements' folds boxed as well. Ruby's

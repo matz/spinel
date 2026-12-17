@@ -18072,26 +18072,21 @@ static void emit_bivar_arm(Compiler *c, int tv, const char *stmt, Buf *b) {
   if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
 }
 
-/* The slot a class value's ivar `sym` lives in, when the program declares
-   one: the class-level static (civ_<Class>_<x>) its class methods read, or
-   a `class << self` accessor's own (sg_<Class>_<x>). A builtin class's
-   reopening holds none. Answers 0 when the class has no slot of the name. */
-static int class_ivar_slot(Compiler *c, int k, const char *sym, char *out, size_t n, TyKind *t, int *t_h) {
-  ClassInfo *ci = &c->classes[k];
-  if (is_builtin_reopen(ci->name)) return 0;
-  const char *base = sym + 1;
-  if ((comp_is_sg_reader(ci, base) || comp_is_sg_writer(ci, base)) && !comp_is_sg_civ(ci, base)) {
-    snprintf(out, n, "sg_%s_%s", ci->name, base);
-    *t = TY_POLY;
-    if (t_h) *t_h = 0;
-    return 1;
-  }
+/* Render the selected storage only where an actual access is emitted. */
+static ClassIvarSlot class_ivar_slot(Compiler *c, int k, const char *sym, char *out, size_t n, TyKind *t, int *t_h) {
   HolderRef h;
-  if (!holder_ivar_named(c, k, sym, IVS_CLASS, &h)) return 0;
-  *t = h.r.as_ty == TY_UNKNOWN ? TY_INT : h.r.as_ty;
-  if (t_h) *t_h = h.r.handle;
-  snprintf(out, n, "civ_%s_%s", ci->name, iv_c(base));
-  return 1;
+  ClassIvarSlot kind = holder_class_ivar(c, k, sym, &h);
+  if (kind == CIV_ACCESSOR) {
+    snprintf(out, n, "sg_%s_%s", c->classes[k].name, sym + 1);
+    *t = TY_POLY;
+    *t_h = 0;
+  }
+  else if (kind == CIV_DECLARED) {
+    snprintf(out, n, "civ_%s_%s", c->classes[k].name, iv_c(sym + 1));
+    *t = h.r.as_ty == TY_UNKNOWN ? TY_INT : h.r.as_ty;
+    *t_h = h.r.handle;
+  }
+  return kind;
 }
 
 /* Without the runtime's ivar map, may instance_variable_defined? of ivar
@@ -18101,10 +18096,8 @@ static int class_ivar_slot(Compiler *c, int k, const char *sym, char *out, size_
    stored: such a call is refused, or answers false as it did. */
 static int civ_has_flags(Compiler *c, const char *sym) {
   if (!sym || sym[0] != '@' || !civ_defined_probed(c, sym)) return 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    char slot[300]; TyKind t;
-    if (class_ivar_slot(c, k, sym, slot, sizeof slot, &t, NULL) && strncmp(slot, "civ_", 4) != 0) return 0;
-  }
+  for (int k = 0; k < c->nclasses; k++)
+    if (holder_class_ivar(c, k, sym, NULL) == CIV_ACCESSOR) return 0;
   return 1;
 }
 
@@ -18123,8 +18116,7 @@ static int civ_has_flags(Compiler *c, const char *sym) {
 static void emit_class_ivar_slot_op(Compiler *c, int tv, const char *sym, char op, const char *dflt, int flags,
                                     const char *slot, const char *setf, TyKind t, int t_h, Buf *b) {
   /* a class-level number slot (civ_) holds its nil beside the value */
-  int civ = strncmp(slot, "civ_", 4) == 0;
-  int so = civ && oint_kind(t);
+  int so = oint_kind(t);   /* independent accessors are always boxed */
   if (op == 's') {
     char val[24]; snprintf(val, sizeof val, "_ivs%d", tv);
     buf_printf(b, "%s = ", slot);
@@ -18160,19 +18152,14 @@ static void emit_class_ivar_slot_op(Compiler *c, int tv, const char *sym, char o
    builtin class, emit_civ_slot_decl), and its assigned flag's; 0 for none.
    The Class reopening's ahead of the Module one's. */
 static int builtin_class_ivar_slot(Compiler *c, int tv, const char *sym, char *slot, char *setf, size_t n, TyKind *t, int *t_h) {
-  int r[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
-  for (int i = 0; i < 2; i++) {
-    if (r[i] < 0) continue;
-    ClassInfo *ci = &c->classes[r[i]];
-    int iv = comp_class_ivar_index(ci, sym);
-    if (iv < 0) continue;
-    *t = ci->ivar_types[iv] == TY_UNKNOWN ? TY_INT : ci->ivar_types[iv];
-    *t_h = repr_storage_is_handle(*t);
-    snprintf(slot, n, "civ_%s_%s__tab[SP_CIV_SLOT(sp_unbox_class(_t%d))]", ci->name, iv_c(sym + 1), tv);
-    snprintf(setf, n, "civ_%s_%s__set__tab[SP_CIV_SLOT(sp_unbox_class(_t%d))]", ci->name, iv_c(sym + 1), tv);
-    return 1;
-  }
-  return 0;
+  HolderRef h;
+  if (!holder_builtin_class_ivar(c, sym, &h)) return 0;
+  const char *cn = c->classes[h.cid].name, *iv = iv_c(sym + 1);
+  *t = h.r.as_ty == TY_UNKNOWN ? TY_INT : h.r.as_ty;
+  *t_h = h.r.handle;
+  snprintf(slot, n, "civ_%s_%s__tab[SP_CIV_SLOT(sp_unbox_class(_t%d))]", cn, iv, tv);
+  snprintf(setf, n, "civ_%s_%s__set__tab[SP_CIV_SLOT(sp_unbox_class(_t%d))]", cn, iv, tv);
+  return 1;
 }
 static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, const char *dflt, int chain, Buf *b) {
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
@@ -18186,7 +18173,8 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
   for (int k = 0; k < c->nclasses; k++) {
     char slot[300]; TyKind t; int t_h = 0;
     if (civ_slot_per_builtin(c, k)) continue;   /* (the builtin classes' own slots: the default arm) */
-    if (!class_ivar_slot(c, k, sym, slot, sizeof slot, &t, &t_h)) continue;
+    ClassIvarSlot kind = class_ivar_slot(c, k, sym, slot, sizeof slot, &t, &t_h);
+    if (kind == CIV_NONE) continue;
     if (!c->bivar_table && chain && !class_value_escapes(c, k)) continue;
     if (!any) {
       buf_printf(b, "%sif (_t%d.tag == SP_TAG_CLASS) switch (", chain ? "else " : "", tv);
@@ -18195,7 +18183,7 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
     any = 1;
     buf_printf(b, " case %d: ", k);
     char setf[320];
-    int has_set = strncmp(slot, "civ_", 4) == 0 && probed && comp_class_ivar_index(&c->classes[k], sym) >= 0;
+    int has_set = kind == CIV_DECLARED && probed;
     if (has_set) snprintf(setf, sizeof setf, "%s__set", slot);
     emit_class_ivar_slot_op(c, tv, sym, op, dflt, flags, slot, has_set ? setf : NULL, t, t_h, b);
     buf_puts(b, " break;");
@@ -18224,10 +18212,8 @@ static void emit_class_ivar_by_name_one(Compiler *c, int tv, const char *syv, ch
                                         const char *nm, ANameHash *seen, int *any, Buf *b) {
   if (!nm || !ivar_name_ok(nm) || anh_has(seen, nm)) return;
   int has = 0;
-  for (int k = 0; !has && k < c->nclasses; k++) {
-    char slot[300]; TyKind t;
-    has = class_ivar_slot(c, k, nm, slot, sizeof slot, &t, NULL);
-  }
+  for (int k = 0; !has && k < c->nclasses; k++)
+    has = holder_class_ivar(c, k, nm, NULL) != CIV_NONE;
   if (!has) return;
   anh_add(seen, nm);
   buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) { ", *any ? "else " : "", syv, nm);
@@ -18283,8 +18269,7 @@ static void emit_class_ivar_computed_get(Compiler *c, int tv, const char *syv, c
     ClassInfo *ci = &c->classes[k];
     for (int j = 0; j < ci->nivars; j++) {
       const char *nm = ci->ivars[j];
-      char slot[300]; TyKind t;
-      if (!nm || !ivar_name_ok(nm) || anh_has(&seen, nm) || !class_ivar_slot(c, k, nm, slot, sizeof slot, &t, NULL)) continue;
+      if (!nm || !ivar_name_ok(nm) || anh_has(&seen, nm) || !holder_class_ivar(c, k, nm, NULL)) continue;
       anh_add(&seen, nm);
       if (!any) buf_printf(b, "else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
       buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) { ", any ? "else " : "", syv, nm);
@@ -18313,8 +18298,7 @@ static void emit_class_ivar_computed_set(Compiler *c, int tv, const char *syv, c
     ClassInfo *ci = &c->classes[k];
     for (int j = 0; j < ci->nivars; j++) {
       const char *nm = ci->ivars[j];
-      char slot[300]; TyKind t;
-      if (!nm || !ivar_name_ok(nm) || anh_has(&seen, nm) || !class_ivar_slot(c, k, nm, slot, sizeof slot, &t, NULL)) continue;
+      if (!nm || !ivar_name_ok(nm) || anh_has(&seen, nm) || !holder_class_ivar(c, k, nm, NULL)) continue;
       anh_add(&seen, nm);
       if (!any) buf_printf(b, "else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
       buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) { ", any ? "else " : "", syv, nm);
@@ -18345,7 +18329,7 @@ static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
       if (!any) { buf_printf(b, " case %d:", k); any = 1; }
       buf_puts(b, " if ((");
       /* a class-level number slot holds its nil beside the value */
-      if (strncmp(slot, "civ_", 4) == 0 && oint_kind(t)) buf_printf(b, "%s(%s)", oint_box(t), slot);
+      if (oint_kind(t)) buf_printf(b, "%s(%s)", oint_box(t), slot);
       else emit_boxed_repr(c, repr_rendered(c, t, slot_h), slot, b);
       buf_printf(b, ").tag != SP_TAG_NIL && !sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))) "
                     "sp_PolyArray_push(_ivl%d, sp_box_sym(sp_sym_intern(\"%s\")));", tv, ci->ivars[j], tv, ci->ivars[j]);

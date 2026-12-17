@@ -3059,17 +3059,6 @@ void emit_civ_slot_prelude(Buf *b) {
                 "#define SP_CIV_SLOT(k) (!(k).name && (k).cls_id < 0 && (k).cls_id > -SP_CIV_NB ? -(k).cls_id : sp_class_civ_slot((k), SP_CIV_NB))\n"
                 "static const sp_Class _sp_cls = {0, NULL};\n", 1 - builtin_class_id_lowest());
 }
-/* See codegen_internal.h. */
-int civ_slot_shares_module(Compiler *c, int cid, const char *nm) {
-  int mm = module_reopen_class(c);
-  if (cid < 0 || mm < 0 || cid == mm || cid != comp_core_class(c, CORE_CLASS_REOPEN)) return -1;
-  ClassInfo *ci = &c->classes[cid], *mi = &c->classes[mm];
-  int j = comp_ivar_index(ci, nm), k = comp_ivar_index(mi, nm);
-  if (j < 0 || k < 0 || !comp_ivar_on(mi, k, IVS_CLASS)) return -1;
-  TyKind tj = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
-  TyKind tk = mi->ivar_types[k] == TY_UNKNOWN ? TY_INT : mi->ivar_types[k];
-  return tj == tk && civ_is_oint(c, cid, j) == civ_is_oint(c, mm, k) ? mm : -1;
-}
 void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype, TyKind t,
                         const char *init, Buf *b) {
   /* a method of a `class Class` or `class Module` reopening runs on every
@@ -3080,7 +3069,7 @@ void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype,
     const char *cn = c->classes[cid].name, *iv = iv_c(nm + 1);
     /* (a class is a module: where Module's reopening holds the name too,
        in the same form, the two are one variable of the class) */
-    int mm = civ_slot_shares_module(c, cid, nm);
+    int mm = holder_shared_module_ivar(c, cid, nm);
     if (mm >= 0) buf_printf(b, "#define civ_%s_%s__tab civ_%s_%s__tab\n", cn, iv, c->classes[mm].name, iv);
     else {
       buf_puts(b, "static ");

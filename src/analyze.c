@@ -43153,9 +43153,8 @@ static void rewrite_ivar_reflection_supers(Compiler *c) {
    constant would not */
 static int cm_alias_has_subclass(Compiler *c, int ci) {
   for (int k = 0; k < c->nclasses; k++) {
-    int sc = k != ci ? class_def_super(c->nt, c->classes[k].def_node) : -1;
-    const char *sn = sc >= 0 ? nt_str(c->nt, sc, "name") : NULL;
-    if (sn && sp_streq(sn, c->classes[ci].name)) return 1;
+    int wr = -1;
+    if (k != ci && class_super_index(c, k, &wr) == ci) return 1;
   }
   return 0;
 }
@@ -43360,7 +43359,8 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
   if (index && nt_ref(nt, id, "block") >= 0) return;
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci)) return;
+  int dynamic_self = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci);
+  if (dynamic_self && !index) return;
   /* A known class receiver cannot be nil. Its missing arm must still
      be eligible for the ordinary class-side hook rewrite. */
   if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);
@@ -43409,12 +43409,23 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   /* A saved constructor either follows its first capture or has a
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
-  char *target = sp_xstrdup(rn);
-  cm_alias_set_receiver(c, id, ci);
-  if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
-  nt_node_set_str(nt, id, "name", target);
+  /* An inherited constructor builds the receiving subclass. Preserve
+     self and use the same builtin constructor marker as Record.[] calls. */
+  if (dynamic_self && recv < 0) {
+    int sn = nt_new_node(nt, "SelfNode");
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    nt_set_self_receiver(nt, id, sn);
+  }
+  if (dynamic_self) mark_record_index_ctor(nt, id, ci);
+  else {
+    char *target = sp_xstrdup(rn);
+    cm_alias_set_receiver(c, id, ci);
+    if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
+    nt_node_set_str(nt, id, "name", target);
+    free(target);
+  }
   nt_mark_builtin_call(nt, id);
-  free(target);
 }
 /* Can the program's order not prove that call id runs after the singleton
    alias statement an? A call written in a block, lambda or proc ahead of the

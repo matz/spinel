@@ -9183,6 +9183,44 @@ static int iwt_paren_temps(Compiler *c, PinShadow *pins, int paren, int depth) {
   }
   return changed;
 }
+/* The local writes a write's value holds in its own expression (`x = (k = K; k).new`), not in a block, a def or
+   a class body of its own, into *out: they run before it does */
+static int iwt_is_local_write(NodeKind k) {
+  return k == NK_MatchWriteNode || k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode;
+}
+static void iwt_inner_writes(const NodeTable *nt, int node, int **out, int *n, int *cap) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) iwt_inner_writes(nt, ch, out, n, cap);
+  if (iwt_is_local_write(k)) { SP_VEC_ENSURE(*out, *cap, *n + 1, 8); (*out)[(*n)++] = node; }
+}
+/* The writes in the order their values are known: one a write's value holds comes before it (the reset below
+   types every local afresh each round, and the outer write read the inner local before its write was seen) */
+static void iwt_order_inner_first(const NodeTable *nt, int *ids, int n) {
+  int *in = NULL, nin = 0, cin = 0;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if (k != NK_LocalVariableWriteNode) continue;
+    int v = nt_ref(nt, ids[i], "value");
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode) continue;
+    nin = 0;
+    iwt_inner_writes(nt, nt_ref(nt, v, "receiver"), &in, &nin, &cin);
+    if (!nin) continue;
+    /* (each inner write moved, in its order, to just before the outer) */
+    for (int q = 0; q < nin; q++) {
+      int at = -1;
+      for (int j = i + 1; j < n && at < 0; j++) if (ids[j] == in[q]) at = j;
+      if (at < 0) continue;
+      memmove(ids + i + 1, ids + i, sizeof(int) * (size_t)(at - i));
+      ids[i] = in[q];
+      i++;
+    }
+  }
+  free(in);
+}
 int infer_write_types(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -9270,6 +9308,7 @@ int infer_write_types(Compiler *c) {
       SP_VEC_ENSURE(iwt_cache.ids, iwt_cache.cap, iwt_cache.n + 1, 256);
       iwt_cache.ids[iwt_cache.n++] = id;
     }
+    iwt_order_inner_first(nt, iwt_cache.ids, iwt_cache.n);
     iwt_cache.nt = nt;
     iwt_cache.st = nt_stamp(nt);
     iwt_cache.count = nt->count;

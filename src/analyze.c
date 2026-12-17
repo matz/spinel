@@ -43173,6 +43173,15 @@ int an_record_alias_start(Compiler *c, int an) {
   return prior >= 0 ? c->scopes[prior].def_node : an;
 }
 
+/* A staged class-value arm can use the owner's ordinary class dispatch. */
+static void cm_alias_on_class(Compiler *c, int copy, int ci) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int owner = ast_const_read(nt, c->classes[ci].name);
+  nt_node_set_ref(nt, copy, "receiver", owner);
+  comp_grow_node_arrays(c);
+  comp_node_set_class(c, owner, ci);
+}
+
 /* The guard is nil before either statement, false after a previous def,
    and true after the alias. Pin the middle arm to that def: ordinary
    lookup by name would follow the later alias to []. */
@@ -43181,10 +43190,7 @@ static int cm_alias_prior_arm(Compiler *c, int id, int ci, int an, const char *f
   int mi = an < 0 ? -1 : nt_int(nt, an, "record_alias_prior", 0) - 1;
   if (mi < 0) return other;
   int call = cm_alias_copy(nt, id, 0);
-  int owner = ast_const_read(nt, c->classes[ci].name);
-  nt_node_set_ref(nt, call, "receiver", owner);
-  comp_grow_node_arrays(c);
-  comp_node_set_class(c, owner, ci);
+  cm_alias_on_class(c, call, ci);
   cplan_ver_pin(c, call, mi);
   int off = nt_new_node(nt, "FalseNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &off, 1);
@@ -43270,6 +43276,9 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
   if (index && nt_ref(nt, id, "block") >= 0) return;
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci)) return;
+  /* A known class receiver cannot be nil. Its missing arm must still
+     be eligible for the ordinary class-side hook rewrite. */
+  if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);
   int unsure = nt_int(nt, id, "cm_alias_unsure", 0);
   if (an >= 0 && !nt_int(nt, id, "cm_alias_checked", 0)) {
     Scope *sc = comp_scope_of(c, id);
@@ -43354,6 +43363,56 @@ void an_lower_record_index_alias(Compiler *c, int id, int ci) {
   if (c->classes[ci].is_data) desugar_data_positional_new(c, id, id + 1);
 }
 
+static int cm_alias_same_class(Compiler *c, int id, int ci, int record) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int cls = ast_const_read(nt, c->classes[ci].name);
+  int value = nt_clone_subtree(nt, nt_ref(nt, id, "receiver"));
+  comp_grow_node_arrays(c);
+  comp_node_set_class(c, cls, ci);
+  /* Compiler identity, never an overridable equal? send. */
+  return record ? sd_bcall(nt, "equal?", cls, &value, 1) : sd_bcall(nt, "equal?", value, &cls, 1);
+}
+
+/* Keep class-side hooks and overridden sends on the ordinary constant
+   dispatch path. Only expand a closed set of named program classes,
+   within the same arm budget as method versions. */
+static const ClsSet *cm_alias_classes(Compiler *c, int recv, const char *name) {
+  const ClsSet *rc = cls_fact_node(c, recv);
+  if (!rc || rc->all || rc->bc || rc->n > VER_MAX_ARMS) return NULL;
+  for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
+    int ci = m - c->cls_fact_ncls;
+    if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || c->classes[ci].core_slot >= 0) return NULL;
+    /* Dispatch on a subclass can inherit the alias with a different self. */
+    for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent)
+      if (cplan_record_index_alias_node(c, k, name) >= 0) return NULL;
+  }
+  return rc;
+}
+
+static int cm_alias_fallback(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int original = nt_int(nt, recv, "send_receiver", 0) - 1;
+  const ClsSet *rc = comp_ntype(c, recv) == TY_CLASS ?
+      cm_alias_classes(c, original >= 0 ? original : recv, call_node_own_name(nt, id)) : NULL;
+  int hook = 0;
+  for (int m = rc ? cls_set_next(rc, -1) : -1; m >= 0; m = cls_set_next(rc, m))
+    if (cplan_has_method_missing(c, id, m - c->cls_fact_ncls, 1)) { hook = 1; break; }
+  int body = -1;
+  if (hook) {
+    for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
+      int ci = m - c->cls_fact_ncls;
+      int call = cm_alias_copy(nt, id, 0);
+      cm_alias_on_class(c, call, ci);
+      nt_node_set_int(nt, call, "record_alias_else", id + 1);
+      body = body < 0 ? call : sd_if(nt, cm_alias_same_class(c, id, ci, 1), call, body);
+    }
+    return body;
+  }
+  body = cm_alias_copy(nt, id, 0);
+  nt_node_set_int(nt, body, "record_alias_else", id + 1);
+  return body;
+}
+
 /* A value may name the alias owner or an unrelated class. Hold the
    operands before testing which class it is and whether the alias ran.
    Each arm only copies the reads, even for nested constructor calls. */
@@ -43361,14 +43420,8 @@ static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int o
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count;
   int live = cm_alias_copy(nt, id, 1);
-  int owner = ast_const_read(nt, c->classes[ci].name);
-  nt_node_set_ref(nt, live, "receiver", owner);
-  int cls = ast_const_read(nt, c->classes[ci].name);
-  int value = nt_clone_subtree(nt, nt_ref(nt, id, "receiver"));
-  /* This guard is compiler identity, never an overridable equal? send.
-     A user method could change the receiver between the test and fallback. */
-  int same = c->classes[ci].is_struct ? sd_bcall(nt, "equal?", cls, &value, 1)
-                                      : sd_bcall(nt, "equal?", value, &cls, 1);
+  cm_alias_on_class(c, live, ci);
+  int same = cm_alias_same_class(c, id, ci, c->classes[ci].is_struct);
   char flag[400];
   cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
   int both = nt_new_node(nt, "AndNode");
@@ -43378,8 +43431,6 @@ static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int o
   int arm = sd_if(nt, both, live, other);
   nt_node_set_int(nt, live, "cm_alias_early", 0);
   comp_stamp_scope_from(c, base, id);
-  comp_node_set_class(c, owner, ci);
-  comp_node_set_class(c, cls, ci);
   if (c->classes[ci].is_struct) an_lower_record_index_alias(c, live, ci);
   else rewrite_builtin_cm_alias_call_in(c, live, 1);
   return arm;
@@ -43424,8 +43475,7 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
       np = sd_hold_call_all(c, id, &pre);
       if (np < 0) { free(pre); return 0; }
       if (safe) nt_set_safe_nav(nt, id, 0);
-      body = cm_alias_copy(nt, id, 0);
-      if (record) nt_node_set_int(nt, body, "record_alias_else", id + 1);
+      body = record ? cm_alias_fallback(c, id, recv) : cm_alias_copy(nt, id, 0);
     }
     body = cm_alias_value_arm(c, id, ci, nm, body);
   }

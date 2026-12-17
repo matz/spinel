@@ -15247,15 +15247,23 @@ int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p)
 /* Re-aliasing the very same method leaves the existing entry in place.
    The first capture takes its source's visibility there. A later change
    to the source alone cannot change it, even at a repeated alias. */
-int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior) {
+int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior, int *stop) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, name, 0) : NULL;
   int captured = 0;
-  *prior = -1;
+  *prior = *stop = -1;
   for (int j = 0; h && j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (v->absent) continue;
     if (v->unplaced) return 0;
+    /* Only bound a capture by a final, unconditional undef. The guard
+       has room for one other binding, a prior def or the undef. */
+    if (captured && *prior < 0 && v->kind == LR_UNDEF && j == h->n - 1 &&
+        !v->body && !elab_point_may(c, v->node) && !elab_point_partial(c, v->node) &&
+        elab_def_before_call(c, v->node, at)) {
+      *stop = v->node;
+      break;
+    }
     if (!captured && *prior < 0 && v->kind == LR_DEF && v->scope > 0) {
       if (!elab_def_before_call(c, at, v->node)) return 0;
       *prior = v->scope;
@@ -25400,6 +25408,22 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
   return out;
 }
 
+/* An undef still stops a deferred alias unless the original can
+   be supplied again before the block runs. */
+static int lr_alias_source_stopped(Compiler *c, int cls, const LrDef *alias) {
+  LoadPoint p = elab_point_of(c, alias->node);
+  if (!elab_cmethod_stops_at(c, cls, alias->target, p)) return 0;
+  if (!elab_runs_later(c, alias->node)) return 1;
+  if (lr_unordered_supply(c, cls, 1, alias->target, p, 0)) return 0;
+  const LrHist *src = lr_hist(c->lrec, cls, 1, alias->target, 0);
+  for (int i = 0; src && i < src->n; i++) {
+    const LrDef *v = &src->v[i];
+    if (v->absent || v->kind == LR_UNDEF) continue;
+    if (v->body || v->unplaced || elab_cmp(elab_point_of(c, v->node), p) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
+
 /* An alias or alias_method whose original the class has no method of where
    it runs raises NameError there, and makes no method (`undefined method 'm'
    for class 'K'`, 'module' for a module's, `class '#<Class:K>'` for a
@@ -25425,8 +25449,7 @@ void elab_absent_aliases(Compiler *c) {
       if (v->kind != LR_ALIAS || !v->target || v->unplaced || v->body || v->absent) continue;
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
-      int stopped = h->b && h->a >= 0 && !elab_runs_later(c, v->node) &&
-                    elab_cmethod_stops_at(c, h->a, v->target, elab_point_of(c, v->node));
+      int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
       if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
       /* (a `class Class` reopening is registered as the module Class__reopen) */

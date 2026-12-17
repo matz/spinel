@@ -6113,7 +6113,7 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
 
 /* Only lower a direct call when [] still meant the constructor at the
    alias. Leave the class method table intact for dynamic receivers. */
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *stop) {
   ClassInfo *cl = &c->classes[ci];
   if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
   /* A singleton prepend can answer either name ahead of the class. */
@@ -6121,7 +6121,7 @@ int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
   const LrMixin *mx = elab_class_mixins(c, ci, &n);
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
-  return elab_public_builtin_alias(c, ci, cl->alias_new[i], "[]", cl->alias_node[i], prior);
+  return elab_public_builtin_alias(c, ci, cl->alias_new[i], "[]", cl->alias_node[i], prior, stop);
 }
 
 /* The class or module body node `n` stands in, innermost first, or -1 at the

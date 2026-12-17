@@ -378,6 +378,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
          Use the constructor directly only when the alias is live. */
       int anode = cplan_record_index_alias_node(c, t.fact_ci[l], nt_str(nt, id, "name"));
       int order = anode >= 0 ? elab_cmp(elab_point_of(c, anode), elab_point_of(c, id)) : PROG_UNKNOWN;
+      if (anode >= 0 && nt_int(nt, anode, "record_alias_stop", 0)) continue;
       if (order == PROG_AFTER && nt_int(nt, anode, "record_alias_prior", 0)) continue;
       if (anode >= 0 && order != PROG_AFTER &&
           (order != PROG_BEFORE || hasnil[l] || nt_int(nt, id, "record_alias_else", 0) ||

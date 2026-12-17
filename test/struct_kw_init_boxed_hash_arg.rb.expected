@@ -1,0 +1,7 @@
+[nil, 2]
+[3, 4]
+[1, nil]
+[:arg, "wrong number of arguments (given 1, expected 0)"]
+[:arg, "wrong number of arguments (given 1, expected 0)"]
+[:arg, "wrong number of arguments (given 1, expected 0)"]
+"unknown keywords: c"

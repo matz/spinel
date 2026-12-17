@@ -1,0 +1,9 @@
+"deconstruct must return Array"
+[:two, 1, 2]
+:other
+"deconstruct must return Array"
+[:two, 3, 4]
+[:two, 5, 6]
+[:one, 7]
+:other
+"deconstruct must return Array"

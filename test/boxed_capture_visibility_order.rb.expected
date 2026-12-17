@@ -1,0 +1,8 @@
+method 'hidden_mark' for class 'Integer' is private
+method 'hidden_mark' for class 'Pub' is private
+:hidden
+:hidden
+true
+true
+false
+true

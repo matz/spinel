@@ -1548,7 +1548,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             /* (an undef hides a root class's method from the class's values) */
             CplanPresence pr;
             PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-            if (pr.undef) {
+            /* (not where the record proves the class's method live at the call: the undef has not run yet) */
+            if (pr.undef && pk != PR_PRESENT) {
               if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1;
               if (uni_hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
               continue;
@@ -1620,6 +1621,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             first = 0;
           }
           free(xr);
+          /* (a top-level def is Object's method too, public where a word makes it so: root_method_vis) */
+          if (call_target(c, -1, -1, qm, CT_TOP, NULL) >= 0) root_seen = 1;
           /* A root class's method (a `class Object` reopening) answers for
              every other value, by the first of Object, Kernel and
              BasicObject that defines it: a private one only to a true
@@ -4214,10 +4217,15 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
      program's classes at each such call (#10325). */
   static int g_poly_new_instance_pass = 0;
   if (!g_poly_new_instance_pass && !poly_new_only_for(id) && recv >= 0 && sp_streq(name, "new") &&
-      repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED &&
-      !subtree_has_side_effect(c, recv)) {
+      repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED) {
     int inst_new = 0;
     for (int k = 0; k < c->nclasses && !inst_new; k++) inst_new = call_target(c, -1, k, "new", CT_OWN, NULL) >= 0;
+    /* (a receiver with effects, `[Foo.new, 1][0].new`, runs once, into a temp the three reads below read) */
+    int hoist = inst_new && subtree_has_side_effect(c, recv), th = hoist ? ++g_tmp : 0, hv = g_n_argov;
+    if (hoist) {
+      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+      view_bind_temp(recv, th);
+    }
     if (inst_new) {
       buf_puts(b, "(("); emit_boxed(c, recv, b); buf_puts(b, ").tag == SP_TAG_CLASS ? ");
       g_poly_new_instance_pass = 2;   /* this emission: the constructor arms */
@@ -4230,6 +4238,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       emit_expr(c, id, b);
       g_poly_new_instance_pass = 0;
       buf_puts(b, ")");
+      if (hoist) { view_unbind(hv); buf_puts(b, "; })"); }
       return 1;
     }
   }
@@ -6125,7 +6134,7 @@ static int cm_place(const NodeTable *nt, int root, int id, int in) {
     int r = nt_ref(nt, root, "receiver");
     if (nm && (((sp_streq(nm, "lambda") || sp_streq(nm, "proc")) && r < 0) ||
                (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
-                sp_streq(nt_str(nt, r, "name"), "Proc"))))
+                nt_name_is(nt, r, SYM_PROC))))
       lit = nt_ref(nt, root, "block");
   }
   int nr = nt_num_refs(nt, root);
@@ -6432,7 +6441,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         const NodeKind rk0 = nt_kind(nt, recv);
         if (rk0 == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Socket") &&
             sp_feature_required("socket")) {
-          buf_printf(b, "(sp_sock_const(\"%s\") >= 0)", cn0);
+          buf_printf(b, "(sp_sock_const_defined(\"%s\"))", cn0);
           return 1;
         }
         int vci = view_class_is(c, recv, ELAB_GAIN_CONSTS);   /* a class-tag arm's: as its class's literal */
@@ -7720,7 +7729,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      for user-object receivers .class now yields TY_CLASS, so wrap with sp_class_to_s. */
   if (recv >= 0 && argc == 0 && is_name_reader(name) &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class")) {
+      nt_name_is(nt, recv, SYM_CLASS)) {
     Repr class_recv = repr_of(c, recv);
     if (class_recv.as_ty == TY_CLASS) {
       /* A class method `name` / `to_s` / `inspect` of the program's own:
@@ -7774,7 +7783,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* obj.class.cmeth(...) -> dispatch class method on obj's runtime class
      Emits a cls_id switch: each case calls the right class method. */
   if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class")) {
+      nt_name_is(nt, recv, SYM_CLASS)) {
     int robj = nt_ref(nt, recv, "receiver");
     TyKind rrt = robj >= 0 ? repr_as_ty(c, robj) : TY_UNKNOWN;
     if (ty_is_object(rrt)) {
@@ -9168,17 +9177,8 @@ static int dedit_removable(Compiler *c, const Scope *s) {
 }
 /* Does method s take only plain required parameters (no optional, rest, keyword or block one, no yield)? */
 static int dedit_plain_params(Compiler *c, const Scope *s) {
-  const NodeTable *nt = c->nt;
-  if (s->def_node < 0 || s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->yields || (s->blk_param && s->blk_param[0]))
-    return 0;
-  int pn = nt_ref(nt, s->def_node, "parameters");
-  if (pn < 0) return s->nparams == 0;
-  static const char *const lists[] = { "optionals", "posts", "keywords", NULL };
-  for (int i = 0; lists[i]; i++) { int n = 0; nt_arr(nt, pn, lists[i], &n); if (n) return 0; }
-  if (nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return 0;
-  int n = 0; const int *rq = nt_arr(nt, pn, "requireds", &n);
-  for (int i = 0; i < n; i++) if (nt_kind(nt, rq[i]) != NK_RequiredParameterNode) return 0;
-  return n == s->nparams;
+  ScopeAbi abi = repr_scope_abi(c, s->idx);
+  return !s->yields && !abi.has_blk_param && abi.params.plain_positional;
 }
 /* The C type of parameter i of s, as its signature spells it */
 static void dedit_param_ctype(Compiler *c, const Scope *s, int i, Buf *b) {
@@ -10179,8 +10179,7 @@ static int dedit_trace_local(Compiler *c, int n, ANameHash *out, int depth) {
   for (int i = 0; i < s->nparams; i++) {
     if (!s->pnames[i] || !sp_streq(s->pnames[i], vn)) continue;
     /* (a positional parameter ahead of any rest: the argument at its place) */
-    int dp = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, rq = 0;
-    if (dp >= 0) nt_arr(nt, dp, "requireds", &rq);
+    int rq = repr_scope_params(c, s->idx).nreq;
     if (i >= rq || (s->rest_idx >= 0 && i >= s->rest_idx) || !dedit_trace_callers(c, s, i, 0, out, depth)) return 0;
     any = 1;
   }
@@ -10203,7 +10202,7 @@ static int dedit_trace_local(Compiler *c, int n, ANameHash *out, int depth) {
     if (bp >= 0 && nt_kind(nt, bp) == NK_DefNode) continue;
     if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode || bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode ||
         bl < 0 || nt_kind(nt, bl) != NK_BlockNode || call < 0 || nt_kind(nt, call) != NK_CallNode ||
-        nt_ref(nt, call, "block") != bl || !sp_streq(nt_str(nt, call, "name"), "each"))
+        nt_ref(nt, call, "block") != bl || !nt_name_is(nt, call, SYM_EACH))
       return 0;
     int rn = 0; nt_arr(nt, pn, "requireds", &rn);
     int on = 0; nt_arr(nt, pn, "optionals", &on);
@@ -10250,7 +10249,7 @@ static int dedit_trace_leaf(const VpLeaf *leaf, void *ud) {
   }
   else if (k == NK_LocalVariableReadNode) { if (!dedit_trace_local(c, n, w->out, w->depth)) w->ok = 0; }
   else if (k == NK_CallNode && nt_ref(nt, n, "receiver") >= 0 && nt_ref(nt, n, "arguments") < 0 && nt_ref(nt, n, "block") < 0 &&
-           (sp_streq(nt_str(nt, n, "name"), "to_s") || sp_streq(nt_str(nt, n, "name"), "to_sym"))) {
+           (nt_name_is(nt, n, SYM_TO_S) || nt_name_is(nt, n, SYM_TO_SYM))) {
     if (!dedit_trace(c, nt_ref(nt, n, "receiver"), w->out, w->depth + 1)) w->ok = 0;
   }
   else w->ok = 0;

@@ -34,9 +34,10 @@
 #                    keeping the parent and the arm of the node's own place
 #           branch   the node is a structural parent of its value fields; the
 #                    arm of a child is its place in the fields, in order
-#           hand     the semantics are not an edge list: value_pos.c has an arm
-#                    for it, named `case NK_<kind>:`, and this entry records
-#                    which fields that arm reads (the check demands the case)
+#           hand     the semantics are not an edge list: value_pos.c handles it
+#                    directly (a `case NK_<kind>:` in vp_step, or vp_write_kind
+#                    via nt_nk_traits for `up: write`), and this entry records
+#                    which fields that arm reads (the check verifies both)
 #   up:     how a `hand` entry is read upward (vp_climb): `climb`, the climb
 #           itself reads the arm (the arguments of a jump); `write`, the write
 #           rule of vp_up_hand. Without it, vp_up_hand has a `case NK_<kind>:`

@@ -15440,6 +15440,14 @@ static sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
     return sp_poly_case_eq_callable(pat, e);
   return sp_box_bool(sp_poly_case_eq(pat, e));
 }
+/* sp_poly_case_eq_val for an explicit `pat === e` the program wrote: a
+   Regexp's sets $~, as CRuby's Regexp#=== does (the builtins' own, grep's,
+   leave it alone) */
+static sp_bool sp_poly_case_eq_match(sp_RbVal pat, sp_RbVal e);
+static sp_RbVal sp_poly_case_eq_val_match(sp_RbVal pat, sp_RbVal e) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) return sp_box_bool(sp_poly_case_eq_match(pat, e));
+  return sp_poly_case_eq_val(pat, e);
+}
 /* `pat === e` where CRuby's Regexp#=== sets $~: a `when` arm, an explicit
    ===. Every other pattern answers as sp_poly_case_eq. */
 static sp_bool sp_poly_case_eq_match(sp_RbVal pat, sp_RbVal e) {

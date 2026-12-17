@@ -173,6 +173,7 @@ typedef struct {
                               there tell it at the run, CP_CLOSED_UNTOLD
                               where nothing tells it (refused) */
   short closed_cls;
+  unsigned char closed_sg;  /* visibility lookup side, independent of a module function's ABI */
   unsigned char absent;    /* a `method(:sym)` that finds no method of
                               owner_ci's side (CP_ABSENT_*): CRuby's
                               NameError, where it runs (mi -1) or while no
@@ -359,6 +360,9 @@ int cplan_bam_string_guard(Compiler *c, int cap, int scope);
    gives it one live at the maker, -1 where none does, -2 where the record
    cannot tell. */
 int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char *sym, const char *own);
+/* An unresolved call on a builtin value with no such method. Keep the
+   compiler refusal for a method the builtin has but we cannot emit. */
+int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name);
 /* Is the def mi (cplan_builtin_reopen_def's answer) of sym public where the
    Method maker node site runs: the visibility the record gives it there, not
    the final one (a `public :sym` that follows does not count)? Not where the
@@ -3241,9 +3245,6 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    k-th element) is PRA_CELLS, with the cells of its versions as a respond_to?(name, true) reads them there: present where one
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
-/* Does visibility word id take a name the run's version cells decide (cplan_word_elem_presence gives PRA_CELLS), so that the word tests
-   it where it runs, even where it stands as a declaration of a class's body? */
-int cplan_word_tests_cells(Compiler *c, int id);
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
    program's, no word the record reads) in a class method, where self is a class? The raise codegen makes of an

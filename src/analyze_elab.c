@@ -2953,10 +2953,11 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
   }
-  /* (...and so where it is an alias's write, `Base = BasicObject if c`, and every write of the name in the program
-     names that one class: lr_one_alias_class) */
-  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
-      nt_kind(nt, d->node) == NK_ConstantWriteNode && elab_point_may(c, d->node)) {
+  /* (...and so where it is an alias's write, `Base = BasicObject if c` or one in an iterator's block,
+     `1.times { RM = Math }`, which may not have run or not yet, and every write of the name in the program names that
+     one class: lr_one_alias_class; a read in a method body too, which runs at a call the record does not order) */
+  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && d && d->node >= 0 &&
+      nt_kind(nt, d->node) == NK_ConstantWriteNode && (elab_point_may(c, d->node) || elab_point_partial(c, d->node))) {
     int one;
     if (lr_one_alias_class(c, nm, d, &one, core)) return one;
   }
@@ -12163,16 +12164,6 @@ int elab_method_reflected(Compiler *c, const char *name, int sg) {
   return lr_refl_wide(r) || (!sg && r->refl_cell_list) || lr_refl_has(r->refl_table[sg], r->nrefl_table[sg], name) ||
          (sg && lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], name) && lr_singleton_mixed(r)) ||
          lr_refl_cell_table(c, name, sg);
-}
-
-/* Does a reader name `name`: a Method's maker, a respond_to? the cells answer, any other reader by it; or one name
-   any, or a method list the cells answer (refl_cell_list: a class-side list, bit 1, a class's own instance-method
-   list, bit 2, a chain's, bit 4), which may name any method of its side */
-int elab_method_asked(Compiler *c, const char *name) {
-  const LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || !name) return 0;
-  return r->refl_any || r->refl_sg_any || r->refl_cell_list || lr_refl_has(r->refl, r->nrefl, name) || lr_refl_has(r->refl_cell, r->nrefl_cell, name) ||
-         lr_refl_has(r->refl_capt, r->nrefl_capt, name);
 }
 
 int elab_method_replaced(Compiler *c, const char *name) {
@@ -25617,25 +25608,6 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
        i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
     if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
-}
-
-/* The statement lists of the frames whose mixins of cls the record takes
-   (mixin_by_record) that are a singleton's (a `class << self` body), each
-   once, in the order they run; *n of them; the caller frees */
-int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n) {
-  int nmx = 0, nb = 0, k = 0;
-  const LrMixin *mx = elab_class_mixins(c, cls, &nmx);
-  const LrOpen *ob = nmx ? elab_class_bodies(c, cls, &nb) : NULL;
-  int *v = sp_xmalloc(sizeof(int) * (size_t)(nmx ? nmx : 1));
-  for (int i = 0; i < nmx; i++) {
-    if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND)) continue;
-    int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
-    for (int b = 0; b < nb && !seen; b++) seen = ob[b].body == fb;
-    for (int q = 0; q < k && !seen; q++) seen = v[q] == fb;
-    if (fb >= 0 && !seen) v[k++] = fb;
-  }
-  *n = k;
-  return v;
 }
 
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {

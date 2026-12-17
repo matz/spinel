@@ -1,0 +1,12 @@
+[2, false, [[:opt, :x], [:opt, :y]]]
+[2, false, [[:opt, :x], [:opt, :y]]]
+[1, false, [[:opt, :x]]]
+[-1, false, [[:rest, :x]]]
+[0, false, []]
+[2, false, [[:opt, :x], [:opt, :y]]]
+[2, false, [[:opt, :x], [:opt, :y]]]
+[-2, true, [[:req, :x], [:opt, :y]]]
+-1
+1
+-1
+2

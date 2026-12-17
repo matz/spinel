@@ -224,32 +224,11 @@ int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b) {
   return 1;
 }
 
-static int emit_blk_proc_tmp(Compiler *c, int blk_node) {
-  int blk_tmp = ++g_tmp;
-  Buf pb; memset(&pb, 0, sizeof pb);
-  if (!emit_forwarded_proc_arg(c, blk_node, &pb))
-    emit_proc_literal(c, blk_node, &pb);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_Proc *_t%d = %s;\n", blk_tmp, pb.p ? pb.p : "NULL");
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", blk_tmp);
-  free(pb.p);
-  return blk_tmp;
-}
-
 /* `, <proc>` after a call's receiver and arguments, when its callee `m`
    takes its block as a proc parameter: the block the call site gives, or
    NULL. A callee that yields takes none. */
 void emit_callee_block_arg(Compiler *c, int id, const Scope *m, Buf *b) {
-  if (!m || !m->blk_param || !m->blk_param[0] || m->yields) return;
-  int blk0 = nt_ref(c->nt, id, "block");
-  int blk_node = resolve_forwarded_block(c, blk0);
-  /* a `&blk` / `&` forwarding the block of an inlined body that was handed
-     a real proc (`fw(&pr)`) passes that proc; it passed NULL */
-  const char *fwd = forwarded_real_proc(blk0, blk_node);
-  if (blk_node >= 0) buf_printf(b, ", _t%d", emit_blk_proc_tmp(c, blk_node));
-  else if (fwd) buf_printf(b, ", %s", fwd);
-  else buf_puts(b, ", NULL");
+  if (m) emit_trailing_blk_arg(c, m, id, -1, b);
 }
 
 static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *plp) {
@@ -303,7 +282,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     int wrote_args = m->nparams > 0;
     if (wrote_args) buf_puts(b, ", ");
     if (blk_node >= 0) {
-      buf_printf(b, "_t%d", emit_blk_proc_tmp(c, blk_node));
+      buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
     }
     else if (fwd) buf_puts(b, fwd);
     else {
@@ -3519,7 +3498,7 @@ int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
     if (nt_safe_nav(c->nt, id) && g_sn_skip != id) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
-    int proc = emit_blk_proc_tmp(c, nt_ref(c->nt, id, "block"));
+    int proc = hoist_block_proc(c, nt_ref(c->nt, id, "block"));
     buf_printf(b, "sp_adjacent_enumerator(_t%d, _t%d, \"%s\")", source, proc, nt_str(c->nt, id, "name"));
     return 1;
   }
@@ -3960,23 +3939,23 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
        under the walk. The poly-array arm above roots its own for this reason;
        this one never did, which the seeded fold now makes reachable from
        `arr.reduce(Rational(1, 2), :+)`. */
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = sp_%sArray_length(_t%d); sp_sym _t%d = ",
-               ta, tn, k, ta, tsy);
-    /* an operand not typed a Symbol is asked at run time: a Symbol's id, a
-       String's, or the TypeError */
+    /* The seed precedes the operator. Its to_str can allocate and mutate
+       the receiver before the first element is read. */
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ta, tacc);
+    if (rinit >= 0) emit_boxed(c, rinit, b);
+    else buf_puts(b, "sp_box_nil()");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _t%d = ", tacc, tsy);
     if (repr_as_ty(c, symarg) == TY_SYMBOL) emit_expr(c, symarg, b);
     else { buf_puts(b, "sp_poly_inject_op("); emit_boxed(c, symarg, b); buf_puts(b, ")"); }
-    buf_printf(b, "; sp_RbVal _t%d = ", tacc);
-    int start;
-    if (rinit >= 0) { emit_boxed(c, rinit, b); start = 0; }
-    else {
-      buf_printf(b, "_t%d > 0 ? ", tn);
-      { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
-        if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
-      buf_puts(b, " : sp_box_nil()"); start = 1;
+    buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d); ", tn, k, ta);
+    if (rinit < 0) {
+      buf_printf(b, "if (_t%d > 0) _t%d = ", tn, tacc);
+      char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
+      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd);
+      buf_puts(b, "; ");
     }
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
-               tacc, ti, start, ti, tn, ti, tacc, tacc, tsy);
+    buf_printf(b, "for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
+               ti, rinit < 0, ti, tn, ti, tacc, tacc, tsy);
     { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", ta, ti);
       if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
     buf_printf(b, "); _t%d; })", tacc);
@@ -12234,6 +12213,12 @@ int arm_arg_param(Compiler *c, Scope *m) {
   return pi;
 }
 
+LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index) {
+  int pi = arm_arg_param(c, m);
+  if (index) *index = pi;
+  return pi >= 0 && m->pnames[pi] ? scope_local(m, m->pnames[pi]) : NULL;
+}
+
 /* Does parameter i of m take the argument written at index i, ahead of the
    first splat, however many values the splats hold? A required leading
    positional always does. An optional one does when the arguments written
@@ -13910,7 +13895,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   }
   int blk_tmp = -1;
   if (want_blk) blk_node = resolve_forwarded_block(c, blk_node);
-  if (want_blk && blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
+  if (want_blk && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
   int rtmp = ++g_tmp;
   buf_puts(b, "({ ");
   emit_result_ctype(c, slot, b);
@@ -14044,7 +14029,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
     want_blk = arm_takes_blk(&c->scopes[am]);
   }
   int blk_node = want_blk ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
-  int blk_tmp = blk_node >= 0 ? emit_blk_proc_tmp(c, blk_node) : -1;
+  int blk_tmp = blk_node >= 0 ? hoist_block_proc(c, blk_node) : -1;
   int rtmp = ++g_tmp;
   /* a read that can be nil (an override answering nil, a field with a nil
      bit, whose read the caller passes as the oint) holds the oint */
@@ -14871,7 +14856,7 @@ else {
     int blk0 = blk_node;
     blk_node = resolve_forwarded_block(c, blk0);
     const char *fwd = forwarded_real_proc(blk0, blk_node);
-    if (blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
+    if (blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
     else if (fwd) {
       blk_tmp = ++g_tmp;
       emit_indent(g_pre, g_indent);
@@ -14886,7 +14871,7 @@ else {
        calls it. The plain name was never emitted. */
     int pf_d = m && m->yields ? scope_proc_form_of(c, mi) : -1;
     Scope *callee = pf_d >= 0 ? &c->scopes[pf_d] : m;
-    if (pf_d >= 0 && blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
+    if (pf_d >= 0 && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
     /* the clone answers boxed, whatever this call's type: its value goes
        through the conversion a switch arm's takes (emit_disp_arm_assign) */
     Buf pf_call; memset(&pf_call, 0, sizeof pf_call);
@@ -15109,7 +15094,7 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
     const char *fwd = forwarded_real_proc(blk0, blk_node);
     int wrote_args = m->nparams > 0;
     if (wrote_args) buf_puts(b, ", ");
-    if (blk_node >= 0) buf_printf(b, "_t%d", emit_blk_proc_tmp(c, blk_node));
+    if (blk_node >= 0) buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
     else if (fwd) buf_puts(b, fwd);
     else buf_puts(b, "NULL");
   }

@@ -38174,7 +38174,10 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (a call marked as Kernel's own function, the else of a send's guard that picks a subclass's def of the name
      (desugar_dynamic_send's dsend_kernel_else), reaches no method of the program's whatever it defines) */
   int kfn = nt_ref(nt, id, "receiver") < 0 && nt_int(nt, id, "kernel_recv", 0);
-  int sub = kfn || splat_recv_is_builtin_subclass(c, id, name);
+  /* (...nor a call marked as the builtin's own, a bound Method wrapper's
+     call of Kernel.instance_method(:respond_to?) beside a module's def of
+     the name) */
+  int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
   /* ...nor a reader it declares of the name */
   if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)

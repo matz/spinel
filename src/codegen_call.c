@@ -4672,6 +4672,10 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   /* an arm answering an Integer or Float that may be nil boxes its oint:
      unwrapped first, its nil raised TypeError where the send answers nil */
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
+  /* (...and so does a method of the program's whose answer is its oint, which the call hands on as it is, where the
+     arm's own facts say no nil: a top-level def's on a builtin receiver) */
+  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT;
+  arm_oint |= arm_ret_o;
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));
   /* an arm on self that only subclasses' defs answer (desugar_dynamic_send's dsend_kernel_guard): the def where
@@ -4688,7 +4692,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
       g_pre = sv_kpre;
     }
     else if (self_ret) emit_strbuf_handle_of(c, arm, &body);
-    else if (arm_oint) emit_oint_expr(c, arm, at, &body);
+    else if (arm_oint && !arm_ret_o) emit_oint_expr(c, arm, at, &body);
     else if (arm_str) emit_boxed(c, arm, &body);
     else emit_expr(c, arm, &body);
     ok = 1;
@@ -9593,10 +9597,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
       int ex = nt_ref(nt, argv[a], "expression");
-      if (ex >= 0) {
-        view_bind_temp(ex, atmp[a]);
-        view_push(c, ex, spread ? TY_POLY_ARRAY : atmp_ty[a]);
-      }
+      if (ex >= 0) view_bind_typed_temp(c, ex, atmp[a], spread ? TY_POLY_ARRAY : atmp_ty[a]);
       continue;
     }
     /* an argument ahead of such a splat is the value the dispatch read
@@ -15851,12 +15852,20 @@ void emit_guarded_presence(Compiler *c, const CplanCells *cs, Buf *b) {
    (`c == v ? ans : (`: the def's 1, the undef's 0, or `vis == public`), so a live version ahead of one is not
    swallowed by its test; the cells after it are ored. tail is the value of that last operand: the versions at the
    end that answer as it does need no test. How many parentheses the caller closes after its last operand. */
-int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b) {
+static int emit_guarded_cells_test(Compiler *c, const CplanCells *cs, const int *prepend, int tail, Buf *b) {
   int open = 0, last = -1, n = cs->n;
   while (n > 0 && !cs->vis[n - 1][0] && cs->ans[n - 1] == tail) n--;
   for (int i = 0; i < n; i++) if (!cs->ans[i] || cs->vis[i][0]) last = i;
   for (int i = 0; i < n; i++) {
+    if (prepend && prepend[i]) {
+      char gate[32];
+      buf_puts(b, "(");
+      ver_prepend_cell_name(prepend[i], gate);
+      emit_cell_match(c, gate, 1, b);
+      buf_puts(b, " && ");
+    }
     emit_cell_match(c, cs->cell[i], cs->val[i], b);
+    if (prepend && prepend[i]) buf_puts(b, ")");
     if (i > last) buf_puts(b, " || ");
     else if (cs->vis[i][0]) {
       buf_puts(b, " ? (");
@@ -15870,6 +15879,9 @@ int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b) {
     }
   }
   return open;
+}
+int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b) {
+  return emit_guarded_cells_test(c, cs, NULL, tail, b);
 }
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
   const char *selector = undefined ? NULL : cplan_conditional_entry_selector(c, mi);
@@ -15893,17 +15905,20 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
 }
 
 /* See codegen_call_arms.h. */
-int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b) {
+static int emit_guarded_cells_answer(Compiler *c, const CplanCells *cs, const int *prepend, Buf *b) {
   int fixed = cplan_cells_fixed(cs);
   if (!fixed && !cplan_cells_testable(c, cs)) return 0;
   if (!b) return 1;
   /* (every version answers as none live: no cell to read) */
   if (fixed) { buf_printf(b, "%d", cs->els); return 1; }
   buf_puts(b, "(");
-  int open = emit_cells_test(c, cs, cs->els, b);
+  int open = emit_guarded_cells_test(c, cs, prepend, cs->els, b);
   buf_printf(b, "%d", cs->els);
   while (open-- >= 0) buf_puts(b, ")");
   return 1;
+}
+int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b) {
+  return emit_guarded_cells_answer(c, cs, NULL, b);
 }
 /* See codegen_call_arms.h. Each cell holds an Integer as the entries' arms
    read it (emit_cells_test) */
@@ -16105,20 +16120,23 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
     : (step->cls >= 0 ? c->classes[step->cls].name : "");
   if (!expr) emit_indent(b, indent);
   buf_puts(b, "if (!(");
-  emit_cells_answer(c, &step->present, b);
-  buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
+  emit_guarded_cells_answer(c, &step->present, step->prepend, b);
   if (step->is_remove) {
+    buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
     buf_puts(b, "method '");
     emit_c_escaped(b, step->name);
     buf_puts(b, step->sg ? "' not defined in #<Class:" : "' not defined in ");
     emit_c_escaped(b, cn);
     buf_puts(b, step->sg ? ">\");" : "\");");
   } else {
-    buf_puts(b, "undefined method '");
-    emit_c_escaped(b, step->name);
-    buf_puts(b, step->sg ? "' for class '#<Class:" : "' for class '");
+    buf_printf(b, step->sg ? ")) sp_raise_undef_absent(sp_box_class((sp_Class){sp_sclass_id(%d)}), "
+                           : ")) sp_raise_undef_absent(sp_box_class((sp_Class){%d}), ", step->cls);
+    emit_str_literal(b, step->name);
+    buf_puts(b, !step->sg && step->cls >= 0 && comp_class_is_module(c, &c->classes[step->cls])
+                 ? ", \"module\", \"" : ", \"class\", \"");
+    if (step->sg) buf_puts(b, "#<Class:");
     emit_c_escaped(b, cn);
-    buf_puts(b, step->sg ? ">'\");" : "'\");");
+    buf_puts(b, step->sg ? ">\");" : "\");");
   }
   buf_puts(b, expr ? " " : "\n");
   for (int i = 0; i < 2; i++) {
@@ -21667,10 +21685,9 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
 
 /* Stage a list whose final count depends on a splat or keywords. The
    receiver and arguments must survive a conversion of the block argument. */
-static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
-                                          int argc, const int *argv, Buf *b) {
-  int tr = ++g_tmp, ta = ++g_tmp;
-  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
+static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, int tr,
+                                       int argc, const int *argv, Buf *b) {
+  int ta = ++g_tmp;
   emit_gather_call_args(c, argv, argc, ta, b);
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
@@ -21678,7 +21695,15 @@ static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, i
     emit_block_arg_check_staged(c, id, b);
     cg_pre_leave(sv);
   }
-  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data); })", c_lit_text(nm), tr, ta, ta);
+  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data)", c_lit_text(nm), tr, ta, ta);
+}
+
+static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
+                                          int argc, const int *argv, Buf *b) {
+  int tr = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
+  emit_gathered_missing_args(c, id, nm, tr, argc, argv, b);
+  buf_puts(b, "; })");
 }
 
 /* Runtime class names come from the boxed receiver. Size the result slot
@@ -24626,16 +24651,22 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    sp_blank_slate_rt table so blank-slate instances without that method (and
    without Kernel or method_missing) raise NoMethodError, while every other
    value proceeds unchanged through normal dispatch. */
-/* The NoMethodError of a blank slate that lacks `name`, for call id on the
+/* Raise NoMethodError when no method answers call id on the
    receiver held in _t<tr>: the call's arguments run first, in source order
    (emit_raise_operands), and are staged on the exception (#args), behind the
    method's own name where the call was rewritten from a literal send
    (`send_sym`), as CRuby's send passes them -- `public_send(:peak, 9)`
    raises with args [:peak, 9], `public_send("peak", 9)` with ["peak", 9]. */
-void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
+void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   int staged = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  if (!staged && !send_sym && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    buf_puts(b, "sp_raise_nomethod(({ ");
+    emit_gathered_missing_args(c, id, name, tr, argc, argv, b);
+    buf_puts(b, "; }));");
+    return;
+  }
   int t0 = g_tmp + 1;
   g_tmp += argc;
   emit_raise_operands(c, id, staged, t0, b);
@@ -24720,7 +24751,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   {
     CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
-    emit_blank_slate_nomethod(c, id, name, via_send, tr, &raise_ops);
+    emit_held_receiver_nomethod(c, id, name, via_send, tr, &raise_ops);
     cg_pre_leave(sv_pre);
   }
   {

@@ -1,0 +1,16 @@
+:saved
+:before
+:before
+#<struct Row value=3>
+#<struct Row value=4>
+#<struct Row value=4>
+:[]
+:hidden
+[:saved, [5, 6]]
+[:saved, [5]]
+7
+#<data Entry value=6>
+#<data Entry value=5>
+#<data Entry value=4>
+#<data Entry value=5>
+5

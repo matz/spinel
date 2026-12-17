@@ -6042,6 +6042,46 @@ static int tap_param_recv(Compiler *c, int recv) {
    reading, except a variable's read or write, which fills that variable:
    `(a)[1] += 0.5` as `a[1] += 0.5`, and `(r = b)[1] += 0.5` as
    `r[1] += 0.5`, through which b widens as it does for a local alias. */
+/* The argument a receiverless call hands back as its answer: the call reaches one method of the program, which takes
+   required parameters alone, as many as the call passes plainly, and whose body is the read of one of them
+   (`def id(v) = v`); -1 otherwise */
+static int identity_call_arg(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0 || nt_ref(nt, call, "block") >= 0) return -1;
+  const char *nm = nt_str(nt, call, "name");
+  int ac = 0;
+  const int *av = nt_call_args(nt, call, &ac);
+  if (!nm || ac < 1) return -1;
+  for (int k = 0; k < ac; k++)
+    if (nt_kind(nt, av[k]) == NK_SplatNode || nt_kind(nt, av[k]) == NK_KeywordHashNode || nt_kind(nt, av[k]) == NK_BlockArgumentNode)
+      return -1;
+  int mi = -1;
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (!s->name || !sp_streq(s->name, nm) || s->def_node < 0) continue;
+    if (mi >= 0) return -1;
+    mi = si;
+  }
+  if (mi < 0) return -1;
+  const Scope *s = &c->scopes[mi];
+  if (s->entry != ENTRY_NONE || s->is_cmethod || s->class_id >= 0 || nt_ref(nt, s->def_node, "receiver") >= 0) return -1;
+  int ps = nt_ref(nt, s->def_node, "parameters"), nreq = 0;
+  if (ps < 0) return -1;
+  static const char *const other[] = { "optionals", "posts", "keywords" };
+  for (int k = 0; k < 3; k++) { int n = 0; nt_arr(nt, ps, other[k], &n); if (n) return -1; }
+  if (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0) return -1;
+  const int *req = nt_arr(nt, ps, "requireds", &nreq);
+  int body = nt_ref(nt, s->def_node, "body"), bn = 0;
+  const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (nreq != ac || bn != 1 || nt_kind(nt, bs[0]) != NK_LocalVariableReadNode) return -1;
+  const char *ln = nt_str(nt, bs[0], "name");
+  for (int k = 0; ln && k < nreq; k++)
+    if (nt_kind(nt, req[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, req[k], "name"), ln))
+      /* (a variable's read: the store fills that variable. A value the argument makes there (`id("a b".split)`)
+         is no variable's, and the method's boxed answer lifts it where the call boxes it) */
+      return nt_kind(nt, av[k]) == NK_LocalVariableReadNode || nt_kind(nt, av[k]) == NK_InstanceVariableReadNode ? av[k] : -1;
+  return -1;
+}
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   /* (a sequence's leaf is read again: a tap's block parameter there, `(0; x).push(:b)`, names the receiver too) */
@@ -6049,6 +6089,8 @@ static int store_recv_target(Compiler *c, int recv) {
   for (int hop = 0; hop < 8; hop++) {
     NodeKind k = nt_kind(nt, recv);
     int r = k == NK_LocalVariableReadNode ? tap_param_recv(c, recv) : -1;
+    /* (`id(a) << x` stores into a: the method answers its argument) */
+    if (k == NK_CallNode && r < 0) r = identity_call_arg(c, recv);
     /* (`h.tap { }["s"] = 2` stores into h: tap answers its receiver) */
     if (k == NK_CallNode && store_recv_passes_value(c, recv) && nt_name_is(nt, recv, SYM_TAP) &&
         !cplan_object_method_named(c, "tap"))
@@ -31854,7 +31896,7 @@ static int cr_recv_builtin_class(Compiler *c, const NodeTable *nt, int id, const
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) return 0;
   const char *cn = key_name(c, r);
-  return cn && const_node_class_index(c, r) < 0 && is_builtin_class_name(cn);
+  return cn && is_builtin_class_name(cn) && const_node_class_index(c, r) < 0 && !const_recv_is_value(c, r);
 }
 
 /* How many positional arguments the call at `id` passes, or -1 when the

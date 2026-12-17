@@ -12,6 +12,11 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Resolve a literal Struct dig to its final member, or -1 for a runtime
+   step. On success owner names the leaf's class. path, if supplied, takes
+   the member index for each of the count keys. */
+int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count, int *path);
+
 /* The item projection in the compiler's Enumerable definition. */
 int an_builtin_enum_item_call(const NodeTable *nt, int id);
 

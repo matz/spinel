@@ -57,8 +57,7 @@ int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b) {
       tn = ++g_tmp;
       if (dplain) { buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b); buf_puts(b, "; "); }
       else {
-        buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn);
+        emit_root_boxed_node(c, argv[0], tn, " ", b);
       }
     }
     /* only #round takes a tie-break mode. CRuby's words for a Rational
@@ -483,7 +482,7 @@ int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b) {
     int tdb = ++g_tmp;
     buf_printf(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
     buf_printf(b, "); if ((%s) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", r);
-    buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", tdb, tdb);
+    buf_puts(b, " "); emit_root_new(b, "sp_IntArray", tdb, "");
     buf_printf(b, " sp_IntArray_push(_t%d, %s); _t%d; })", tdb, r, tdb);
   } else {
     buf_printf(b, "sp_int_digits(%s, ", r); emit_to_int_expr(c, argv[0], b); buf_puts(b, ")");
@@ -1044,7 +1043,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          62, or past the word) is no character, its RangeError (the receiver
          and the encoding evaluated first). */
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, r, t);
+      buf_puts(b, "({ "); emit_root_ptr(b, "sp_Bigint", t, r, " ");
       /* NULL is the slot's nil, whose #chr is CRuby's NoMethodError (after
          the encoding is evaluated) */
       buf_printf(b, "if (!_t%d) { ", t);
@@ -1075,7 +1074,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, " if (_t%d < 2) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"invalid radix %%lld\", (long long)_t%d));", tb2, tb2);
       buf_printf(b, " sp_int *_t%d = NULL; sp_int _t%d = sp_bigint_digits_buf(_t%d, _t%d, &_t%d);", ti2, tn2, tr2, tb2, ti2);
       buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", tn2);
-      buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", td, td);
+      buf_puts(b, " "); emit_root_new(b, "sp_IntArray", td, "");
       buf_printf(b, " for (sp_int _i = 0; _i < _t%d; _i++) sp_IntArray_push(_t%d, _t%d[_i]);", tn2, td, ti2);
       buf_printf(b, " free(_t%d); _t%d; })", ti2, td);
       break;
@@ -1477,8 +1476,8 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         /* a boxed or Bignum limit is labeled as it is, and bounds the walk by
            its kind */
         int tv = ++g_tmp;
-        buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_int_step_lim(_t%d, %d)", tv, tl, tv, up);
+        emit_root_boxed_node(c, argv[0], tv, " ", b);
+        buf_printf(b, "sp_int _t%d = sp_int_step_lim(_t%d, %d)", tl, tv, up);
         if (up) buf_printf(b, "; sp_int_step_enum((sp_Range){ .first = _t%d, .last = _t%d, .excl = 0 }", tr, tl);
         else buf_printf(b, "; sp_int_step_enum(sp_range_new_step(_t%d, _t%d, 0, -1LL)", tr, tl);
         buf_printf(b, ", _t%d, \"%s\", _t%d); })", tr, name, tv);

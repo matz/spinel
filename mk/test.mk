@@ -546,6 +546,11 @@ share-strings-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS
 	   grep -q '^static .*sp_pd_[0-9a-f_]*(.*switch (_t' "$$tmp/stat.c"; then \
 	  echo "share-strings-test: FAIL (Class calls of Stat field names add a dispatch)"; ok=0; \
 	fi; \
+	f=test/share/frozen_literal_retention.rb; \
+	if ! $(SPINEL) "$$f" -c --no-line-map -o "$$tmp/literals.c" >"$$tmp/out" 2>&1 || \
+	   grep -Fq "$$f" "$$tmp/literals.c"; then \
+	  echo "share-strings-test: FAIL (a discarded arm retained its file name)"; ok=0; \
+	fi; \
 	if ! $(SPINEL) test/share/share_strings_literal_queries.rb -c --no-line-map -o "$$tmp/queries.c" >"$$tmp/out" 2>&1 || \
 	   grep -q 'sp_String_new_shared' "$$tmp/queries.c"; then \
 	  echo "share-strings-test: FAIL (a literal query unnecessarily shares its Strings)"; ok=0; \
@@ -647,6 +652,15 @@ call-chain-stack-test: $(SPINEL)
 	@SPINEL="$(SPINEL)" sh tools/call_chain_stack_test.sh
 
 test-run: call-chain-stack-test
+
+# main_body_split cuts a large top level even when a file required in a
+# dropped branch has a method with a `return`, and keeps it whole for a real
+# top-level return. One of test-run's legs.
+.PHONY: main-split-required-return-test
+main-split-required-return-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/main_split_required_return_test.sh
+
+test-run: main-split-required-return-test
 
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \

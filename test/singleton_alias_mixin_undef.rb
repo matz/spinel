@@ -14,14 +14,10 @@ rescue NameError => e
   p [e.class, e.name]
 end
 
-module Front
-  def try_convert(value) = value
-  undef try_convert
-end
 begin
   class String
     class << self
-      prepend Front
+      prepend Mask
       alias wrapped try_convert
     end
   end

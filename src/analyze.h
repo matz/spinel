@@ -1625,6 +1625,8 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
 int an_indexed_each_source(const NodeTable *nt, int recv);
+/* Whether a library path built from literals and __dir__ names path. */
+int an_library_path_is(Compiler *c, int nid, const char *path);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
 
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen

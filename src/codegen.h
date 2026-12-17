@@ -31,6 +31,8 @@ extern int g_opt_level;
 extern const char *g_ruby_description;
 extern int g_inline_hot;
 extern int g_no_write_barrier;
+/* One data file selected by --embed-file for whole-file library reads. */
+int codegen_embed_file(const char *path);
 extern const char *g_ext_init_name;
 extern const char *g_ext_entries;
 extern const char *g_ext_classes;

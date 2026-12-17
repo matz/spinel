@@ -10,6 +10,41 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Snapshot only the file the caller named, never a path taken from Ruby
+   source. Read once so repeated uses all see the same bytes. */
+static const char *embed_path;
+static char *embed_data;
+static size_t embed_size;
+
+int codegen_embed_file(const char *path) {
+  if (embed_path || !path || path[0] != '/') return 0;
+  int flags = O_RDONLY;
+#ifdef O_NONBLOCK
+  flags |= O_NONBLOCK;
+#endif
+#ifdef O_BINARY
+  flags |= O_BINARY;
+#endif
+  int fd = open(path, flags);
+  if (fd < 0) return 0;
+  struct stat st;
+  int regular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= 1024 * 1024;
+  FILE *f = regular ? fdopen(fd, "rb") : NULL;
+  if (!f) { close(fd); return 0; }
+  size_t n = (size_t)st.st_size;
+  char *bytes = sp_xmalloc(n + 1);
+  int ok = fread(bytes, 1, n + 1, f) == n && !ferror(f);
+  fclose(f);
+  if (!ok) { free(bytes); return 0; }
+  embed_path = path;
+  embed_data = bytes;
+  embed_size = n;
+  return 1;
+}
 
 /* Table-driven module / class-method arm dispatch. Each table entry binds a
    Ruby method name and arity range [min_argc, max_argc] (max_argc < 0 for
@@ -447,6 +482,16 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (argc == 1) {
           /* binread answers BYTES (CRuby names them ASCII-8BIT); read answers text */
           int bin_r = is_bin || read_bin;
+          if (embed_path && an_library_path_is(c, argv[0], embed_path)) {
+            /* Each read returns a fresh String, including for empty files. */
+            buf_puts(b, "({ const char *_data = sp_str_from_bytes(\"");
+            emit_c_escaped_n(b, embed_data, embed_size);
+            buf_printf(b, "\", %zu); ", embed_size);
+            if (bin_r) buf_puts(b, "sp_str_as_binary(_data); })");
+            else if (read_utf8) buf_puts(b, "_data; })");
+            else buf_puts(b, "sp_enc_default_ext_bin ? sp_str_as_binary(_data) : _data; })");
+            return 1;
+          }
           /* an encoding: of UTF-8 is that whatever Encoding.default_external is */
           if (bin_r) buf_puts(b, "sp_str_as_binary(");
           else if (read_utf8) buf_puts(b, "sp_str_as_text(");

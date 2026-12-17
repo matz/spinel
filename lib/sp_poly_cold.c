@@ -3113,10 +3113,12 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
   /* Validate the default before changing any entries. A Ruby Proc can
      move between the three layouts with a default callback. A compiled
      callback needs the table layout it was compiled against. */
+  sp_poly_hash_detached_dproc_ctx *saved = NULL;
   if (with_default) {
     int typed_proc = orig.cls_id == SP_BUILTIN_SYM_POLY_HASH || orig.cls_id == SP_BUILTIN_STR_POLY_HASH;
+    if (work->dproc == sp_poly_hash_detached_dproc_bridge) saved = work->dproc_self;
     if (work->dproc && !(typed_proc && (work->dproc == sp_dyn_hash_dproc ||
-                                        work->dproc == sp_poly_hash_detached_dproc_bridge)))
+                                        (saved && saved->source.cls_id == orig.cls_id))))
       sp_raise_cls("TypeError", sp_sprintf("can't store a default proc in a %s through a boxed receiver",
                                            sp_poly_class_name(orig)));
     switch (orig.cls_id) {
@@ -3172,10 +3174,8 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
-        if (work->dproc != sp_poly_hash_detached_dproc_bridge) {
-          h->dproc = work->dproc ? sp_dyn_str_hash_dproc : NULL;
-          h->dproc_self = work->dproc_self;
-        }
+        h->dproc = saved ? saved->fn.str_fn : work->dproc ? sp_dyn_str_hash_dproc : NULL;
+        h->dproc_self = saved ? saved->env : work->dproc_self;
       }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
@@ -3189,10 +3189,8 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
-        if (work->dproc != sp_poly_hash_detached_dproc_bridge) {
-          h->dproc = work->dproc ? sp_dyn_sym_hash_dproc : NULL;
-          h->dproc_self = work->dproc_self;
-        }
+        h->dproc = saved ? saved->fn.sym_fn : work->dproc ? sp_dyn_sym_hash_dproc : NULL;
+        h->dproc_self = saved ? saved->env : work->dproc_self;
       }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];

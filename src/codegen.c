@@ -12225,10 +12225,12 @@ void emit_proc_literal(Compiler *c, int create, Buf *b) {
   g_nren = sv_nren;
 }
 
-void emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb) {
-  if (!lv || repr_of_slot(c, lv).kind != RK_BOXED ||
-      !repr_local_may_hold_string(c, lv)) return;
+/* Report the root we actually emitted. The reassignment path can then
+   reuse it without repeating the representation and holder queries. */
+int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb) {
+  if (!lv || repr_of_slot(c, lv).kind != RK_BOXED || !repr_local_may_hold_string(c, lv)) return 0;
   buf_printf(pb, "    SP_GC_ROOT_RBVAL(lv_%s);\n", name);
+  return 1;
 }
 /* A rest binds each argument into a fresh container. Its element holder,
    rather than the Array holder itself, decides whether Strings share. */
@@ -12247,10 +12249,10 @@ static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int ar
   else
     buf_printf(pb, "      for (; __k < __hi; __k++) sp_PolyArray_push(lv_%s, sp_proc_arg(__k)); }\n", name);
 }
-static void emit_proc_poly_arg(Compiler *c, LocalVar *lv, const char *name, int k, Buf *pb) {
+static int emit_proc_poly_arg(Compiler *c, LocalVar *lv, const char *name, int k, Buf *pb) {
   char ref[48];
   buf_printf(pb, "(argc > %d) ? %s : sp_box_nil();\n", k, proc_arg_ref(k, ref, sizeof ref));
-  emit_boxed_param_root(c, lv, name, pb);
+  return emit_boxed_param_root(c, lv, name, pb);
 }
 /* A proc's keyword hash: the trailing argument, when the call site passed
    it as keywords (_sp_kwpos 2) or, unless the proc takes none (no_kw), a
@@ -12504,6 +12506,80 @@ static void emit_proc_ie_self(Compiler *c, int ie_mark, int ie_cls, int rself, i
   buf_printf(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound(); (void)_sp_rself_bound;\n    sp_RbVal _sp_rself = sp_ie_rself(%s); (void)_sp_rself;\n", rb.p ? rb.p : "sp_box_nil()");
   free(rb.p);
   g_ie_rself_on = 1;
+}
+
+/* Leading parameters may use the raw argument carrier, the boxed
+   channel or a String handle, as selected by the settled slot. */
+static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p, int k, Buf *pb) {
+  LocalVar *lv = scope_local(bs, p);
+  TyKind pt = lv ? lv->type : TY_INT; int pt_h = lv && repr_of_slot(c, lv).handle;
+  int rooted = 0;
+  buf_puts(pb, "    "); emit_local_slot_ctype(c, lv, pt, proc_local_needs_volatile(c, create, lv), pb);
+  buf_printf(pb, " lv_%s = ", p);
+  if (pt != TY_POLY && pt != TY_FLOAT && proc_slot_via_poly(c, pt)) {
+    /* a by-value struct rides the boxed side channel and unboxes here */
+    g_needs_proc_poly_argslot = 1;
+    buf_printf(pb, "(argc > %d) ? ", k);
+    char slotx[48];
+    emit_unbox_text(c, pt, proc_arg_ref(k, slotx, sizeof slotx), pb);
+    buf_printf(pb, " : %s;\n", default_value_from_compiler(c, pt));
+  }
+  else if (pt == TY_POLY || pt == TY_FLOAT) {
+    /* A poly param doesn't fit the sp_int slot, so it rides the
+       _sp_proc_poly_args side-channel the call site published. A float rides
+       it too: a raw sp_float in the slot is value-truncated (0.7 -> 0), so
+       read the boxed value back, unboxing a float with sp_poly_to_f_or_nil:
+       a nil passed is the slot's own nil, as a missing one is, where
+       sp_poly_to_f read it as 0.0. Past the channel's slots it is read
+       from the call's wide store. */
+    g_needs_proc_poly_argslot = 1;  /* channel array now lives in spinel_rt.h */
+    if (pt == TY_FLOAT) emit_proc_float_param_bind(pb, k, slot_is_oint(lv));
+    else
+      rooted = emit_proc_poly_arg(c, lv, p, k, pb);
+  }
+  else if (pt_h) {
+    /* A String parameter the body appends to is the shared handle (#6179):
+       it reads the boxed channel every call publishes, which carries the
+       caller's handle when the caller's String is one, and a plain String
+       otherwise, wrapped in a handle of its own (sp_poly_as_strbuf). The
+       sp_int slot holds bytes, never a handle. */
+    char ref[48];
+    g_needs_proc_poly_argslot = 1;
+    buf_printf(pb, "(argc > %d) ? sp_poly_as_strbuf(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    rooted = 1;
+    buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", p);
+  }
+  else if (proc_slot_is_ptr(pt)) {
+    buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);
+    buf_printf(pb, ")(uintptr_t)args[%d] : NULL;\n", k);
+  }
+  else emit_proc_scalar_param_bind(pb, pt, k, slot_is_oint(lv));
+  emit_proc_param_reassigned_root(c, create, lv, p, rooted, pb);
+  if (lv && lv->is_cell) emit_proc_param_cell(c, bs, p, pb);
+}
+
+/* Allocate cells owned by this invocation before any default runs.
+   The enclosing frame supplied captured cells through the environment. */
+static void emit_proc_local_cells(Compiler *c, Scope *bs, int create, int body,
+                                  NameSet *params, NameSet *locals, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  int nbl = 0;
+  const char *const *blocs = nt_scope_locals(nt, create, &nbl);
+  int parameters = nt_ref(nt, create, "parameters");
+  for (int i = 0; i < nbl; i++) {
+    const char *name = blocs[i];
+    LocalVar *lv = scope_local(bs, name);
+    if (lv && lv->is_cell && !subtree_has_param_named_pub(c, parameters, name))
+      emit_proc_owned_cell(c, pb, lv, name);
+  }
+  /* An inlined block resets its locals on each iteration. */
+  for (int i = 0; i < locals->n; i++) {
+    const char *name = locals->v[i];
+    LocalVar *lv = scope_local(bs, name);
+    if (!lv || !lv->is_cell || nameset_has(params, name)) continue;
+    if (!proc_owns_local(c, create, name) && nested_block_declares(c, body, name))
+      emit_proc_owned_cell(c, pb, lv, name);
+  }
 }
 
 /* A lambda's count check, ahead of its parameters' binding. Symbol#to_proc's
@@ -13091,93 +13167,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (nkw) emit_block_keyword_check(c, kwn, nkw, has_kwrest, "_sp_kwh", pb);
   for (int k = 0; k < arity; k++) {
     const char *p = proc_param_name(c, create, k);
-    LocalVar *lv = scope_local(bs, p);
-    TyKind pt = lv ? lv->type : TY_INT; int pt_h = lv && repr_of_slot(c, lv).handle;
-    /* a missing or nil argument binds nil: an Integer or Float parameter
-       holds that nil beside its value (slot_is_oint; the analysis marks it,
-       mark_nullable_int_locals) */
-    buf_puts(pb, "    "); emit_local_slot_ctype(c, lv, pt, proc_local_needs_volatile(c, create, lv), pb);
-    buf_printf(pb, " lv_%s = ", p);
-    /* a heap-pointer param is laundered back from the sp_int slot; a TY_POLY
-       (sp_RbVal) param doesn't fit the slot, so it rides the _sp_proc_poly_args
-       side-channel the call site published before the call. */
-    /* A param past the supplied argument count binds nil, not the typed zero
-       (CRuby fills missing block/proc params with nil). The body is already
-       nil-aware for these slots; supply the slot's own nil. */
-    if (pt != TY_POLY && pt != TY_FLOAT && proc_slot_via_poly(c, pt)) {
-      /* a by-value struct rides the boxed side channel and unboxes here */
-      g_needs_proc_poly_argslot = 1;
-      buf_printf(pb, "(argc > %d) ? ", k);
-      char slotx[48];
-      emit_unbox_text(c, pt, proc_arg_ref(k, slotx, sizeof slotx), pb);
-      buf_printf(pb, " : %s;\n", default_value_from_compiler(c, pt));
-    }
-    else if (pt == TY_POLY || pt == TY_FLOAT) {
-      /* A poly param doesn't fit the sp_int slot, so it rides the
-         _sp_proc_poly_args side-channel the call site published. A float rides
-         it too: a raw sp_float in the slot is value-truncated (0.7 -> 0), so
-         read the boxed value back, unboxing a float with sp_poly_to_f_or_nil:
-         a nil passed is the slot's own nil, as a missing one is, where
-         sp_poly_to_f read it as 0.0. Past the channel's slots it is read
-         from the call's wide store. */
-      g_needs_proc_poly_argslot = 1;  /* channel array now lives in spinel_rt.h */
-      if (pt == TY_FLOAT) emit_proc_float_param_bind(pb, k, slot_is_oint(lv));
-      else
-        emit_proc_poly_arg(c, lv, p, k, pb);
-    }
-    else if (pt_h) {
-      /* A String parameter the body appends to is the shared handle (#6179):
-         it reads the boxed channel every call publishes, which carries the
-         caller's handle when the caller's String is one, and a plain String
-         otherwise, wrapped in a handle of its own (sp_poly_as_strbuf). The
-         sp_int slot holds bytes, never a handle. */
-      char ref[48];
-      g_needs_proc_poly_argslot = 1;
-      buf_printf(pb, "(argc > %d) ? sp_poly_as_strbuf(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
-      /* the handle made for a plain String is held by nothing else */
-      buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", p);
-    }
-    else if (proc_slot_is_ptr(pt)) {
-      buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);
-      buf_printf(pb, ")(uintptr_t)args[%d] : NULL;\n", k);
-    }
-    else emit_proc_scalar_param_bind(pb, pt, k, slot_is_oint(lv));
-    emit_proc_param_reassigned_root(c, create, lv, p, pt_h || (pt == TY_POLY && lv && repr_of_slot(c, lv).kind == RK_BOXED &&
-                                                         repr_local_may_hold_string(c, lv)), pb);
+    emit_proc_required(c, bs, create, p, k, pb);
   }
-  /* each celled param gets its cell (emit_proc_param_cell) */
-  for (int k = 0; k < arity; k++) emit_proc_param_cell(c, bs, proc_param_name(c, create, k), pb);
-  /* A celled BODY-local: the block declares the name and an inner proc
-     captures it, so this frame owns the cell. Declare it here and let the
-     block-local reset at the top of the body allocate a fresh one per
-     invocation -- that reset assigns `_cell_x`, and with the declaration in
-     the CALLER (the capture path this local no longer takes) there was
-     nothing here to assign to (#4087). */
-  int nbl = 0;
-  const char *const *blocs = nt_scope_locals(nt, create, &nbl);
-  for (int li = 0; li < nbl; li++) {
-    const char *nbuf = blocs[li];
-    LocalVar *lv = scope_local(bs, nbuf);
-    if (lv && lv->is_cell && !subtree_has_param_named_pub(c, nt_ref(nt, create, "parameters"), nbuf)) {
-      /* Allocate here, not just declare: the block-local reset that would
-         otherwise fill it runs only where emit_stmts sees this body as a
-         BlockNode, and a proc reached through the poly enumerator never
-         gets there -- the body then dereferenced a NULL cell. Each proc
-         invocation is a fresh frame, so allocating in the prologue IS the
-         per-invocation freshness; a reset that does run re-allocates on
-         top, which stays correct. */
-      emit_proc_owned_cell(c, pb, lv, nbuf);
-    }
-  }
-  /* A celled local a block nested in the body declares: this frame owns it
-     too (nested_block_declares), and the block-local reset at the top of
-     each run of that block gives it a fresh cell. */
-  for (int i = 0; i < locals.n; i++) {
-    LocalVar *lv = scope_local(bs, locals.v[i]);
-    if (!lv || !lv->is_cell || nameset_has(&params, locals.v[i])) continue;
-    if (proc_owns_local(c, create, locals.v[i]) || !nested_block_declares(c, body, locals.v[i])) continue;
-    emit_proc_owned_cell(c, pb, lv, locals.v[i]);
-  }
+  emit_proc_local_cells(c, bs, create, body, &params, &locals, pb);
   /* Splat rest and trailing post params. Both read the boxed side-channel:
      every call path now publishes all args boxed (yield's lean ABI was
      retired for this), so any position is recoverable regardless of the

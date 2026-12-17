@@ -1296,6 +1296,17 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  echo new > "$$root/live" && echo changed > "$$root/data" && \
 	  [ "$$("$$tmp/snapshot" | tr '\n' ' ')" = "3 610062 ASCII-8BIT new changed changed " ] || \
 	  { echo "cli-opts-test: FAIL (--embed-file must affect only the selected library read)"; sed -n 1,3p "$$tmp/snapshot.out"; ok=0; }; \
+	mkdir -p "$$tmp/vgem2/lib"; root2=$$(cd "$$tmp/vgem2" && pwd -P); \
+	echo one > "$$root2/one"; echo two > "$$root2/two"; echo info > "$$root2/info"; echo spare > "$$root2/spare"; \
+	printf 'module VGem2\n  ONE = File.read(File.expand_path("../one", __dir__))\n  INFO = File.read(File.expand_path("../info", __dir__))\n  TWO = File.read("%s/two")\nend\n' "$$root2" > "$$root2/lib/vgem2.rb"; \
+	printf 'require "vgem2"\nputs VGem2::ONE, VGem2::INFO, VGem2::TWO\n' > "$$root2/main.rb"; \
+	$(SPINEL) --embed-file="$$root2/one" --embed-file="$$root2/two" --embed-file="$$root2/spare" -I "$$root2/lib" "$$root2/main.rb" -o "$$tmp/snapshot2" >"$$tmp/snapshot2.out" 2>&1 && \
+	  echo changed > "$$root2/one" && echo changed > "$$root2/two" && echo changed > "$$root2/info" && \
+	  [ "$$("$$tmp/snapshot2" | tr '\n' ' ')" = "one changed two " ] && \
+	  grep -qxF "spinel: warning: $$root2/lib/vgem2.rb:3 reads $$root2/info at run time; --embed-file=$$root2/info would embed it" "$$tmp/snapshot2.out" && \
+	  grep -qxF "spinel: warning: --embed-file=$$root2/spare: no whole-file read in a required library names it; it is not embedded" "$$tmp/snapshot2.out" && \
+	  [ "$$(grep -c 'warning:.*embed' "$$tmp/snapshot2.out")" = 2 ] || \
+	  { echo "cli-opts-test: FAIL (--embed-file given several times, or its warnings of an unselected read and an unused file)"; sed -n 1,5p "$$tmp/snapshot2.out"; ok=0; }; \
 	mkdir -p "$$tmp/shadow/openssl"; printf 'module OpenSSL\n  def self.whoami = "project"\nend\n' > "$$tmp/shadow/openssl/openssl.rb"; \
 	printf 'require "openssl"\nputs OpenSSL.whoami\n' > "$$tmp/shadow.rb"; \
 	$(SPINEL) -I "$$tmp/shadow" "$$tmp/shadow.rb" -o "$$tmp/shadowbin" >"$$tmp/shadow.out" 2>&1 && [ "$$("$$tmp/shadowbin")" = "project" ] || \

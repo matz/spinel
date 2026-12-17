@@ -7382,34 +7382,37 @@ static char *ffi_fold_str(Compiler *c, int nid) {
   return NULL;
 }
 
-/* Only a literal or File.expand_path("...", __dir__) in a required
-   library. In particular a relative path resolved against the working
-   directory must still use the working directory of the running program. */
-int an_library_path_is(Compiler *c, int nid, const char *path) {
+/* The absolute path a whole-file read in a required library names, built
+   only from an absolute literal or File.expand_path("...", __dir__)
+   (malloc'd), or NULL. In particular a relative path resolved against the
+   working directory must still use the working directory of the running
+   program. */
+char *an_library_read_path(Compiler *c, int nid) {
   const NodeTable *nt = c->nt;
   /* File zero is the entry program. A require_relative child has no
      library tier, but still has its own root in the load graph. */
-  if (nid < 0) return 0;
+  if (nid < 0) return NULL;
   /* A source marker changes the displayed file, not where the read runs. */
   long long fid = nt_int(nt, nid, "node_src_file", -1);
   if (fid < 0) fid = nt_int(nt, nid, "node_file", -1);
-  if (fid <= 0 || fid >= nt->nfile_roots) return 0;
-  if (nt_kind(nt, nid) == NK_StringNode) return nt_str_is(nt, nid, "content", path);
-  if (nt_kind(nt, nid) != NK_CallNode || !nt_str_is(nt, nid, "name", "expand_path")) return 0;
+  if (fid <= 0 || fid >= nt->nfile_roots) return NULL;
+  if (nt_kind(nt, nid) == NK_StringNode) {
+    const char *lit = nt_str(nt, nid, "content");
+    if (!lit || lit[0] != '/' || strlen(lit) != nt_str_len(nt, nid, "content")) return NULL;
+    return sp_xstrdup(lit);
+  }
+  if (nt_kind(nt, nid) != NK_CallNode || !nt_str_is(nt, nid, "name", "expand_path")) return NULL;
   int n, recv = nt_ref(nt, nid, "receiver");
   const int *args = nt_call_args(nt, nid, &n);
   if (n != 2 || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nt_name_is(nt, recv, SYM_FILE) ||
       nt_kind(nt, args[0]) != NK_StringNode || nt_kind(nt, args[1]) != NK_CallNode ||
-      nt_ref(nt, args[1], "receiver") >= 0 || !nt_str_is(nt, args[1], "name", "__dir__")) return 0;
+      nt_ref(nt, args[1], "receiver") >= 0 || !nt_str_is(nt, args[1], "name", "__dir__")) return NULL;
   const char *rel = nt_str(nt, args[0], "content");
-  if (!rel || strlen(rel) != nt_str_len(nt, args[0], "content") || rel[0] == '~') return 0;
+  if (!rel || strlen(rel) != nt_str_len(nt, args[0], "content") || rel[0] == '~') return NULL;
   char dir[1024];
   an_node_dir(nt, args[1], dir, sizeof dir);
-  if (strlen(dir) + strlen(rel) + 2 > sizeof dir) return 0;
-  char *name = ffi_fold_str(c, nid);
-  int match = name && sp_streq(name, path);
-  free(name);
-  return match;
+  if (strlen(dir) + strlen(rel) + 2 > sizeof dir) return NULL;
+  return ffi_fold_str(c, nid);
 }
 
 /* Append `add` to a semicolon-joined per-module list, allocating the string or

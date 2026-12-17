@@ -375,7 +375,7 @@ static int emit_cmp_reopen_arm(Compiler *c, int id, int recv, const int *argv, B
   char rtest[640], rv[32];
   int rt0 = ++g_tmp;
   snprintf(rv, sizeof rv, "_t%d", rt0);
-  if (g_cmp_reopen_id == id || g_n_argov >= MAX_ARG_OVERRIDE ||
+  if (g_cmp_reopen_id == id || g_argov.n >= MAX_ARG_OVERRIDE ||
       !poly_cmp_reopen_test(c, id, recv, rv, rtest, sizeof rtest))
     return 0;
   int mk = view_bind_temp(recv, rt0);
@@ -569,7 +569,7 @@ static int kind_query_overridden(Compiler *c, int id, const char *name) {
    builtin test -- by emitting this same call again as its builtin arm
    (g_pd_skip), which the tests below are then for. */
 static int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt) {
-  return rt == TY_POLY && g_pd_skip != id && kind_query_overridden(c, id, name);
+  return rt == TY_POLY && g_arm.pd_skip != id && kind_query_overridden(c, id, name);
 }
 
 /* Does `<`, `<=`, `>` or `>=` (`name`) find no method on a receiver of the
@@ -1746,7 +1746,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int nil_rt = nilyes < 0 && kcls >= 0 && !inst_of &&
                    builtin_reopen_includes_module(c, kcls);
       if (nilyes < 0) nilyes = 0;
-      if (nil_rt) g_needs_class_machinery = 1;
+      if (nil_rt) g_cgp.needs_class_machinery = 1;
       int tq = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", oint_ctype(eff_rt), tq); emit_oint_expr(c, recv, eff_rt, b);
       if (nil_rt)
@@ -1760,7 +1760,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         eff_rt != TY_CLASS && eff_rt != TY_EXCEPTION && eff_rt != TY_IO &&
         eff_rt != TY_UNKNOWN && eff_rt != TY_VOID &&
         !inst_of && builtin_reopen_includes_module(c, kcls)) {
-      g_needs_class_machinery = 1;
+      g_cgp.needs_class_machinery = 1;
       int t = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
       buf_printf(b, "; sp_poly_is_a(_t%d, ((sp_Class){%d, NULL})); })", t, kcls);
@@ -2266,7 +2266,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      such a class, takes this arm back. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && mutator0_block_droppable(c, id) &&
       is_array_self_mutator0(name) &&
-      (g_poly_builtin_arm || (!an_user_defines_method(c, name) && !comp_name_reader_any(c, name)))) {
+      (g_arm.builtin_arm || (!an_user_defines_method(c, name) && !comp_name_reader_any(c, name)))) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
     if (ok == OPK_PUSH) buf_printf(b, "; if (!sp_poly_queue_push_n(_t%d, 0, (sp_RbVal[]){sp_box_nil()}) &&", t);
@@ -2347,7 +2347,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              next): the value is boxed by the site it runs at, and asked. */
           int ry = nt_paren_single(c->nt, recv);
           if (ry >= 0 && nt_kind(c->nt, ry) == NK_YieldNode && !ty_is_object(rt) &&
-              (g_poly_builtin_arm || !user_defines_or_reads(c, "!"))) {
+              (g_arm.builtin_arm || !user_defines_or_reads(c, "!"))) {
             buf_puts(b, "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
             return 1;
           }
@@ -2359,7 +2359,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
             else { buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)"); }
           }
           else if (rt == TY_POLY) {
-            if (!g_poly_builtin_arm && user_defines_or_reads(c, "!")) return 0;
+            if (!g_arm.builtin_arm && user_defines_or_reads(c, "!")) return 0;
             buf_puts(b, "(!sp_poly_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");
           }
           else if (oint_kind(rt)) { buf_puts(b, "(!"); emit_oint_truthy(c, recv, rt, b); buf_puts(b, ")"); }

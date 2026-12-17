@@ -748,7 +748,7 @@ static int cf_string_node(CF *f, int x) {
     static const char *const always[] = { "to_s", "to_str", "inspect", "join", "format", "sprintf", NULL };
     for (int i = 0; always[i]; i++) if (sp_streq(nm, always[i])) return 1;
     int r = nt_ref(nt, x, "receiver");
-    if (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "String")) return 1;
+    if (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_STRING)) return 1;
     static const char *const of_string[] = { "+@", "-@", "dup", "clone", "freeze", "itself", "upcase", "downcase", "capitalize", "swapcase",
       "strip", "lstrip", "rstrip", "chomp", "chop", "squeeze", "tr", "tr_s", "gsub", "sub", "center", "ljust", "rjust", "succ", "next",
       "encode", "force_encoding", "unicode_normalize", "b", "scrub", "delete_prefix", "delete_suffix", "*", "+", "%", NULL };
@@ -2194,7 +2194,7 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
   const char *vn = nt_str(nt, v, "name");
   int vr = nt_ref(nt, v, "receiver"), vb = nt_ref(nt, v, "block");
   int maker = vn && ((vr < 0 && (sp_streq(vn, "proc") || sp_streq(vn, "lambda"))) ||
-                     (vr >= 0 && sp_streq(vn, "new") && nt_kind(nt, vr) == NK_ConstantReadNode && sp_streq(nt_str(nt, vr, "name"), "Proc")));
+                     (vr >= 0 && sp_streq(vn, "new") && nt_kind(nt, vr) == NK_ConstantReadNode && nt_name_is(nt, vr, SYM_PROC)));
   if (!maker || nt_ref(nt, v, "arguments") >= 0 || vb < 0 || nt_kind(nt, vb) != NK_BlockNode) return -1;
   if (vr < 0 && cf_byname(f, vn)->n) return -1;   /* (a `proc` or `lambda` of the program's) */
   out[0] = nt_ref(nt, vb, "body");
@@ -4881,7 +4881,7 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   }
   int kernel_fn = r < 0 || ((nt_kind(nt, r) == NK_ConstantReadNode ||
                              (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) &&
-                            sp_streq(nt_str(nt, r, "name"), "Kernel"));
+                            nt_name_is(nt, r, SYM_KERNEL));
   if (kernel_fn && f->throw_el >= 0 && sp_streq(nm, "catch") && !an_user_defines_method(f->c, nm)) {
     /* (an `it` or `_1` block reads the tag through no element: its value is every class, as before) */
     int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
@@ -6456,7 +6456,7 @@ static int cf_lit_proc_called(CF *f, int v, int blk) {
     return -1;
   int p = f->par[v];
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != v || nt_ref(nt, p, "block") >= 0 ||
-      !cf_blk_call_name(nt_str(nt, p, "name")) || sp_streq(nt_str(nt, p, "name"), "==="))
+      !cf_blk_call_name(nt_str(nt, p, "name")) || nt_name_is(nt, p, SYM_CASE_EQ))
     return -1;
   const char *names[CF_YARGS], *rest = NULL;
   int plain = 1, np = cf_block_params(f, blk, names, CF_YARGS, &plain, &rest);

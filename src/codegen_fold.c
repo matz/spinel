@@ -3542,7 +3542,7 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
   if (recv < 0) return 0;
   /* allow an intervening .to_a */
   if (nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "to_a"))
+      nt_name_is(nt, recv, SYM_TO_A))
     recv = nt_ref(nt, recv, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
@@ -6905,7 +6905,7 @@ int with_index_each_array(Compiler *c, int id) {
   if (!name || !sp_streq(name, "with_index") || call_chain_safe_nav(nt, id)) return -1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0 ||
-      nt_ref(nt, recv, "arguments") >= 0 || !nt_str(nt, recv, "name") || !sp_streq(nt_str(nt, recv, "name"), "each"))
+      nt_ref(nt, recv, "arguments") >= 0 || !nt_name_is(nt, recv, SYM_EACH))
     return -1;
   return nt_ref(nt, recv, "receiver");
 }

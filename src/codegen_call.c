@@ -4379,8 +4379,7 @@ static void emit_str_eq_ordered(Compiler *c, int recv, int arg, int eq, Buf *b) 
 int poly_shl_root_slot(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   int slot = recv;
-  while (nt_kind(nt, slot) == NK_CallNode && nt_str(nt, slot, "name") &&
-         sp_streq(nt_str(nt, slot, "name"), "<<") && nt_ref(nt, slot, "receiver") >= 0) {
+  while (nt_kind(nt, slot) == NK_CallNode && nt_name_is(nt, slot, SYM_LSHIFT) && nt_ref(nt, slot, "receiver") >= 0) {
     int sac = 0; call_args(nt, slot, &sac);
     if (sac != 1) break;
     slot = nt_ref(nt, slot, "receiver");
@@ -4891,7 +4890,7 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
     free(e.p); memset(&e, 0, sizeof e);
   }
   free(pre.p);
-  int po = sp_streq(nt_str(nt, id, "name"), "public_send");
+  int po = nt_name_is(nt, id, SYM_PUBLIC_SEND);
   buf_printf(b, "_r%d = sp_dsend_dyn(_t%d, _t%d, %s, %s, %s, %s, %d); } } _r%d; })", t, tr, t, cnt, vec, blk, kwp, po, t);
   dsend_table_note_use(c);
 }
@@ -5064,7 +5063,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     int rn = recv >= 0 ? recv : narm > 0 ? nt_ref(nt, arms[0], "receiver") : -1;
     TyKind gt = rn >= 0 ? repr_as_ty(c, rn) : TY_UNKNOWN;
     int mod_ok = rn < 0 || gt == TY_CLASS || gt == TY_POLY || ty_is_unknown_or_void(gt);
-    int po = sp_streq(nt_str(nt, id, "name"), "public_send"), splat = (int)nt_int(nt, id, "dsend_splat_name", 0);
+    int po = nt_name_is(nt, id, SYM_PUBLIC_SEND), splat = (int)nt_int(nt, id, "dsend_splat_name", 0);
     for (int j = 0; j < argc && !splat; j++) {
       NodeKind k = nt_kind(nt, argv[j]);
       splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
@@ -15054,7 +15053,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
          (clang folded its extension into the overflow-checked add there) */
       NodeKind rk0 = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
       NodeKind ak0 = nt_kind(c->nt, argv[0]);
-      if (rk0 == NK_CallNode && nt_str(c->nt, recv, "name") && sp_streq(nt_str(c->nt, recv, "name"), "[]") &&
+      if (rk0 == NK_CallNode && nt_name_is(c->nt, recv, SYM_AREF) &&
           repr_as_ty(c, nt_ref(c->nt, recv, "receiver")) == TY_INT_ARRAY &&
           ak0 != NK_IntegerNode && ak0 != NK_LocalVariableReadNode &&
           !subtree_has_side_effect(c, argv[0]) &&
@@ -16663,7 +16662,7 @@ static const char *empty_container_class(Compiler *c, int node) {
   if (k == NK_ArrayNode) return "Array";
   if (k != NK_CallNode) return "Hash";
   int r = nt_ref(c->nt, node, "receiver");
-  return sp_streq(nt_str(c->nt, r, "name"), "Array") ? "Array" : "Hash";
+  return nt_name_is(c->nt, r, SYM_ARRAY) ? "Array" : "Hash";
 }
 
 static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
@@ -18653,7 +18652,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
       }
     }
   }
-  if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "step") &&
+  if (nt_name_is(nt, id, SYM_STEP) &&
       emit_num_step_bad_step(c, id, b))
     return 1;
   /* A literal `nil` where a number is wanted: CRuby raises rather than
@@ -19170,7 +19169,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 &&
       (is_each_window(name)) &&
       nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_hop") &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "to_a") &&
+      nt_name_is(nt, recv, SYM_TO_A) &&
       nt_ref(nt, recv, "receiver") >= 0 &&
       repr_as_ty(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR) {
     int te = ++g_tmp;
@@ -19186,7 +19185,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
      CRuby's #<Enumerator: {a: 1}:each_slice(1)> */
   if (recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 && is_each_window(name) &&
       nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "to_a") &&
+      nt_name_is(nt, recv, SYM_TO_A) &&
       nt_ref(nt, recv, "receiver") >= 0 && ty_is_hash(repr_as_ty(c, nt_ref(nt, recv, "receiver")))) {
     int th = ++g_tmp, te = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, nt_ref(nt, recv, "receiver"), b);
@@ -21265,7 +21264,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     /* to_hash on a boxed value: a Hash answers itself, anything else has
        no such method */
     if ((ty_is_untyped(grt)) && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "to_hash")) {
+        nt_name_is(nt, id, SYM_TO_HASH)) {
       int th = ++g_tmp;
       Repr tretr = repr_of(c, id);
       TyKind tret = tretr.as_ty;
@@ -23530,10 +23529,8 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      `outer[k]` is one too, read through them: the dispatch calls the method
      on the element Ruby selected, though v put another in outer's slot. */
   int recv_outer = -1, recv_key = -1, recv_elem = 0;
-  if (recv >= 0 && argc == 3 && !nt_safe_nav(nt, id) && nt_str(nt, id, "name") &&
-      sp_streq(nt_str(nt, id, "name"), "[]=") && repr_as_ty(c, recv) == TY_POLY &&
-      nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "[]") && nt_ref(nt, recv, "block") < 0 &&
+  if (recv >= 0 && argc == 3 && !nt_safe_nav(nt, id) && nt_name_is(nt, id, SYM_ASET) && repr_as_ty(c, recv) == TY_POLY &&
+      nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_AREF) && nt_ref(nt, recv, "block") < 0 &&
       nt_ref(nt, recv, "receiver") >= 0 && !nt_safe_nav(nt, recv)) {
     int ra = 0;
     const int *rav = call_args(nt, recv, &ra);
@@ -24338,12 +24335,12 @@ int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *
   const NodeTable *nt = c->nt;
   NodeKind ak0 = nt_kind(nt, a0n);
   int lit = ak0 == NK_ArrayNode;
-  if (!lit && ak0 == NK_CallNode && sp_streq(nt_str(nt, a0n, "name"), "new") &&
+  if (!lit && ak0 == NK_CallNode && nt_name_is(nt, a0n, SYM_NEW) &&
       nt_ref(nt, a0n, "block") < 0) {
     int nr = nt_ref(nt, a0n, "receiver"), nac = 0;
     call_args(nt, a0n, &nac);
     lit = nr >= 0 && nt_kind(nt, nr) == NK_ConstantReadNode &&
-          sp_streq(nt_str(nt, nr, "name"), "Array") && nac == 0;
+          nt_name_is(nt, nr, SYM_ARRAY) && nac == 0;
   }
   if (!lit) return 0;
   const char *fend = emit_str_format_held(c, recv, a0n, fck, b);
@@ -25333,7 +25330,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
   if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
-  if (sp_streq(nt_str(c->nt, id, "name"), "===") &&
+  if (nt_name_is(c->nt, id, SYM_CASE_EQ) &&
       emit_undefined_const_test(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), b)) return;
   /* a String, Integer or Float that may be nil, for a name the program's
      NilClass has (cplan_nil_scalar_reach): boxed, the poly dispatch runs
@@ -25654,7 +25651,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
   { const char *cn = nt_str(c->nt, id, "name");
     int chain[16], nch = 0, r = nt_ref(c->nt, id, "receiver");
     while (cn && sp_streq(cn, "<<") && r >= 0 && nt_kind(c->nt, r) == NK_CallNode && nch < 16 &&
-           nt_str(c->nt, r, "name") && sp_streq(nt_str(c->nt, r, "name"), "<<") &&
+           nt_name_is(c->nt, r, SYM_LSHIFT) &&
            comp_ntype_settled(c, r) == TY_STRING) {
       chain[nch++] = r;
       r = nt_ref(c->nt, r, "receiver");

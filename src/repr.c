@@ -406,7 +406,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     }
     /* `obj.class.m`: the switch over obj's class and the classes below it
        (emit_call_class_method_arms) */
-    else if (nt_kind(nt, r) == NK_CallNode && sp_streq(nt_str(nt, r, "name"), "class") &&
+    else if (nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS) &&
              nt_ref(nt, r, "arguments") < 0) {
       int x = nt_ref(nt, r, "receiver");
       TyKind xt = x >= 0 ? comp_ntype(c, x) : TY_UNKNOWN;

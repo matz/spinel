@@ -266,7 +266,7 @@ int require_is_computed(const NodeTable *nt, int id) {
   if (nt_kind(nt, id) != NK_CallNode || !cn || !is_require_name(cn)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv >= 0 &&
-      !(nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Kernel")))
+      !(nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL)))
     return 0;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode;
@@ -1796,7 +1796,7 @@ static int prog_class_initialize(const NodeTable *nt, int cls) {
   int body = nt_ref(nt, cls, "body"), n = 0, found = -1;
   const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   for (int i = 0; i < n; i++)
-    if (nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") < 0 && sp_streq(nt_str(nt, b[i], "name"), "initialize")) {
+    if (nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") < 0 && nt_name_is(nt, b[i], SYM_INITIALIZE)) {
       /* (not one of two: the later is the one `new` runs) */
       if (found >= 0) return -1;
       found = b[i];
@@ -1928,12 +1928,12 @@ static int prog_class_defines_new(const NodeTable *nt, int cls) {
   const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, b[i]);
-    if (k == NK_DefNode && nt_ref(nt, b[i], "receiver") >= 0 && sp_streq(nt_str(nt, b[i], "name"), "new")) return 1;
+    if (k == NK_DefNode && nt_ref(nt, b[i], "receiver") >= 0 && nt_name_is(nt, b[i], SYM_NEW)) return 1;
     if (k == NK_SingletonClassNode) {
       int sb = nt_ref(nt, b[i], "body"), sn = 0;
       const int *sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
       for (int j = 0; j < sn; j++)
-        if (nt_kind(nt, sv[j]) == NK_DefNode && sp_streq(nt_str(nt, sv[j], "name"), "new")) return 1;
+        if (nt_kind(nt, sv[j]) == NK_DefNode && nt_name_is(nt, sv[j], SYM_NEW)) return 1;
     }
   }
   return 0;

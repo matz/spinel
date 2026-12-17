@@ -2214,7 +2214,7 @@ void bigl_int_text(Compiler *c, int lit, char out[32]) {
 }
 int bigl_shift_text(Compiler *c, int call, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !sp_streq(nt_str(nt, call, "name"), "<<")) return 0;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_LSHIFT)) return 0;
   int recv = nt_ref(nt, call, "receiver"), argc = 0;
   const int *argv = call_args(nt, call, &argc);
   if (recv < 0 || argc != 1 || nt_kind(nt, recv) != NK_IntegerNode || nt_kind(nt, argv[0]) != NK_IntegerNode) return 0;

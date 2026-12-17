@@ -20965,7 +20965,7 @@ static int lr_feat_blk_def(Compiler *c, int d, int w, int *nilform) {
   *nilform = 0;
   if (n == 1 && nt_kind(nt, st[0]) == NK_IfNode) {
     int pr = nt_ref(nt, st[0], "predicate"), l = nt_ref(nt, st[0], "statements");
-    int rc = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "name") && sp_streq(nt_str(nt, pr, "name"), "nil?") &&
+    int rc = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_name_is(nt, pr, SYM_NIL_P) &&
              nt_ref(nt, pr, "block") < 0 ? nt_ref(nt, pr, "receiver") : -1;
     const char *q = rc >= 0 && nt_kind(nt, rc) == NK_LocalVariableReadNode ? nt_str(nt, rc, "name") : NULL;
     int opt = 0;
@@ -21632,7 +21632,7 @@ static int lr_feat_dep_base(Compiler *c, int cls, const char *iv, LoadPoint p, i
    the hook's parameter, with strictly one plain required block parameter?
    *iv the ivar, *inner the block's call */
 static int lr_feat_dep_each(const NodeTable *nt, int s, const char *param, const char **iv, int *inner) {
-  if (s < 0 || !param || nt_kind(nt, s) != NK_CallNode || !nt_str(nt, s, "name") || !sp_streq(nt_str(nt, s, "name"), "each")) return 0;
+  if (s < 0 || !param || nt_kind(nt, s) != NK_CallNode || !nt_name_is(nt, s, SYM_EACH)) return 0;
   int rc = nt_ref(nt, s, "receiver"), blk = nt_ref(nt, s, "block"), ac = 0, rn = 0, bn = 0, mc = 0;
   nt_call_args(nt, s, &ac);
   if (ac || rc < 0 || nt_kind(nt, rc) != NK_InstanceVariableReadNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
@@ -22101,14 +22101,14 @@ static const char *lr_cmod_def_read(const NodeTable *nt, int d, const char **eva
   }
   if (!got || !sp_streq(got, name)) return NULL;
   const int *ev = es >= 0 ? nt_arr(nt, es, "body", &m) : NULL;
-  if (!ev || m != 1 || nt_kind(nt, ev[0]) != NK_CallNode || !sp_streq(nt_str(nt, ev[0], "name"), "const_set") ||
+  if (!ev || m != 1 || nt_kind(nt, ev[0]) != NK_CallNode || !nt_name_is(nt, ev[0], SYM_CONST_SET) ||
       nt_ref(nt, ev[0], "block") >= 0) return NULL;
   int sr = nt_ref(nt, ev[0], "receiver");
   av = nt_call_args(nt, ev[0], &ac);
   const char *sname = ac == 2 ? lr_feat_lit_name(nt, av[0]) : NULL;
   if ((sr >= 0 && nt_kind(nt, sr) != NK_SelfNode) || ac != 2 || !sname || !sp_streq(sname, name)) return NULL;
   int mn = av[1], mr = nt_kind(nt, mn) == NK_CallNode ? nt_ref(nt, mn, "receiver") : -1;
-  if (mr < 0 || !sp_streq(nt_str(nt, mn, "name"), "new") || nt_ref(nt, mn, "arguments") >= 0 || nt_ref(nt, mn, "block") >= 0 ||
+  if (mr < 0 || !nt_name_is(nt, mn, SYM_NEW) || nt_ref(nt, mn, "arguments") >= 0 || nt_ref(nt, mn, "block") >= 0 ||
       nt_kind(nt, mr) != NK_ConstantReadNode || !sp_streq(lr_written_name(nt, mr), "Module")) return NULL;
   /* the block run as the module's body */
   int er = nt_ref(nt, st[1], "receiver"), eb = nt_ref(nt, st[1], "block");

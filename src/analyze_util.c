@@ -2095,7 +2095,7 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
     if (!kn || !sp_streq(kn, nm)) continue;
     int v = nt_ref(nt, k, "value");
     if (v >= 0 && nt_kind(nt, v) == NK_CallNode &&
-        nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "freeze"))
+        nt_name_is(nt, v, SYM_FREEZE))
       v = nt_ref(nt, v, "receiver");
     if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode)
       return nt_str(nt, v, "unescaped");
@@ -6782,7 +6782,7 @@ static int is_hash_new_block(const NodeTable *nt, int id) {
   int recv = nt_ref(nt, id, "receiver");
   return name && sp_streq(name, "new") && recv >= 0 &&
          nt_kind(nt, recv) == NK_ConstantReadNode &&
-         nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
+         nt_name_is(nt, recv, SYM_HASH_CLS);
 }
 typedef struct { Compiler *c; const char *hp, *kp; } HashNewFrameCtx;
 static NtWalkAction hash_new_body_needs_frame_cb(const NodeTable *nt, int id, int depth, void *ud) {
@@ -7562,7 +7562,7 @@ int method_obj_target_mi(Compiler *c, int node) {
 int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const NodeTable *nt = c->nt;
   *cls_out = NULL; *mi_out = NULL;
-  if (node < 0 || nt_kind(nt, node) != NK_CallNode || !sp_streq(nt_str(nt, node, "name"), "method")) return 0;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode || !nt_name_is(nt, node, SYM_METHOD)) return 0;
   const char *sym = method_sym_arg(c, node);
   if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
   /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
@@ -7849,8 +7849,8 @@ int method_recv_node(Compiler *c, int recv) {
      dup/clone of a method are identity copies: see through them too (#3247). */
   if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
       (sp_streq(nt_str(nt, recv, "name"), "bind") ||
-       sp_streq(nt_str(nt, recv, "name"), "dup") ||
-       sp_streq(nt_str(nt, recv, "name"), "clone") ||
+       nt_name_is(nt, recv, SYM_DUP) ||
+       nt_name_is(nt, recv, SYM_CLONE) ||
        /* #unbind names the same target with the receiver dropped, so the
           UnboundMethod it answers resolves like the Method it came from
           (#3658) */
@@ -8491,7 +8491,7 @@ static int container_read_holds_computed(Compiler *c, int arg) {
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 static int node_builds_unnamed_object(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
-  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !sp_streq(nt_str(nt, n, "name"), "new")) return 0;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_NEW)) return 0;
   int r = nt_ref(nt, n, "receiver");
   if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return 0;
   int k = const_node_class_index(c, r);
@@ -8723,7 +8723,7 @@ int an_indexed_each_source(const NodeTable *nt, int recv) {
   if (!rn || !sp_streq(rn, "with_index")) return -1;
   int wir = nt_ref(nt, recv, "receiver");
   if (wir >= 0 && nt_kind(nt, wir) == NK_CallNode &&
-      nt_str(nt, wir, "name") && sp_streq(nt_str(nt, wir, "name"), "each") &&
+      nt_name_is(nt, wir, SYM_EACH) &&
       nt_ref(nt, wir, "block") < 0)
     return nt_ref(nt, wir, "receiver");
   return -1;
@@ -9327,7 +9327,7 @@ static int si_raise_may_stop(Compiler *c, int id) {
   NodeKind ak = nt_kind(nt, a);
   if (ak == NK_StringNode || ak == NK_InterpolatedStringNode) return 0;
   if (ak == NK_CallNode && nt_ref(nt, a, "receiver") >= 0 && nt_str(nt, a, "name") &&
-      (sp_streq(nt_str(nt, a, "name"), "new") || sp_streq(nt_str(nt, a, "name"), "exception")))
+      (nt_name_is(nt, a, SYM_NEW) || sp_streq(nt_str(nt, a, "name"), "exception")))
     a = nt_ref(nt, a, "receiver"), ak = nt_kind(nt, a);
   if (!nt_is_const_ref_kind(ak)) return 1;
   return si_class_may_stop(c, a, 0);
@@ -10797,7 +10797,7 @@ static int md_hook_param_owner(const NodeTable *nt, const int *par, int rd) {
    `class << self` body is not folded); what it may run besides, an
    extended hook or an extend_object, is a method body this scan reads too. */
 static int md_extend_of_hook_param(const NodeTable *nt, const int *par, int call) {
-  return sp_streq(nt_str(nt, call, "name"), "extend") &&
+  return nt_name_is(nt, call, SYM_EXTEND) &&
          md_hook_param_owner(nt, par, nt_ref(nt, call, "receiver")) >= 0;
 }
 
@@ -11197,7 +11197,7 @@ static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoin
         int blk = par[id];
         while (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_DefNode && nt_kind(nt, blk) != NK_LambdaNode) blk = par[blk];
         int ec = par[blk >= 0 ? blk : id], rcv = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && ec >= 0 && nt_kind(nt, ec) == NK_CallNode ? nt_ref(nt, ec, "receiver") : -1;
-        const char *pn = rcv >= 0 && sp_streq(nt_str(nt, ec, "name"), "each") ? block_param_name(c, blk, 0) : NULL;
+        const char *pn = rcv >= 0 && nt_name_is(nt, ec, SYM_EACH) ? block_param_name(c, blk, 0) : NULL;
         int en = 0, ok = pn && !block_param_name(c, blk, 1) && sp_streq(pn, nt_str(nt, av[0], "name")) && nt_kind(nt, rcv) == NK_ArrayNode &&
                          !lr_local_written(nt, nt_ref(nt, blk, "body"), pn);
         const int *el = ok ? nt_arr(nt, rcv, "elements", &en) : NULL;
@@ -11239,7 +11239,7 @@ static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoin
       int up = par[id], ac = 0;
       if (up >= 0 && nt_kind(nt, up) == NK_AliasMethodNode) continue;
       int ac_call = up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode ? par[up] : -1;
-      const int *av = ac_call >= 0 && nt_kind(nt, ac_call) == NK_CallNode && sp_streq(nt_str(nt, ac_call, "name"), "alias_method")
+      const int *av = ac_call >= 0 && nt_kind(nt, ac_call) == NK_CallNode && nt_name_is(nt, ac_call, SYM_ALIAS_METHOD)
                       ? nt_call_args(nt, ac_call, &ac) : NULL;
       if (av && ac == 2 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode) &&
           (nt_kind(nt, av[1]) == NK_SymbolNode || nt_kind(nt, av[1]) == NK_StringNode))

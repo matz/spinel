@@ -1429,7 +1429,7 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
 
 int is_class_const(const NodeTable *nt, int id) {
   return id >= 0 && nt_kind(nt, id) == NK_ConstantReadNode &&
-         nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Class");
+         nt_name_is(nt, id, SYM_CLASS_CLS);
 }
 
 /* A `class Module` reopening (the builtin's, not a module of the program's own named so), or -1 */
@@ -7044,7 +7044,7 @@ void register_globals_consts(Compiler *c) {
          precompiled pattern, not stored as a runtime value */
       int rv = nt_ref(nt, id, "value");
       if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode &&
-          nt_str(nt, rv, "name") && sp_streq(nt_str(nt, rv, "name"), "freeze"))
+          nt_name_is(nt, rv, SYM_FREEZE))
         rv = nt_ref(nt, rv, "receiver");
       int is_regex_const = rv >= 0 && nt_kind(nt, rv) == NK_RegularExpressionNode;
       /* regex constants: store with type TY_REGEX so call-type inference works */
@@ -7064,8 +7064,7 @@ void register_globals_consts(Compiler *c) {
            NameError, since CONST is not yet bound. */
         int v = nt_ref(nt, id, "value");
         NodeKind vk = nt_kind(nt, v);
-        if (vk == NK_CallNode && nt_str(nt, v, "name") &&
-            sp_streq(nt_str(nt, v, "name"), "new")) {
+        if (vk == NK_CallNode && nt_name_is(nt, v, SYM_NEW)) {
           int vr = nt_ref(nt, v, "receiver");
           if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
               key_name(c, vr) && const_node_class_index(c, vr) >= 0)
@@ -7338,7 +7337,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
     }
     if (nm && sp_streq(nm, "expand_path") && rcv >= 0 && (an == 1 || an == 2) &&
         nt_kind(nt, rcv) == NK_ConstantReadNode &&
-        nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), "File")) {
+        nt_name_is(nt, rcv, SYM_FILE)) {
       char *rel = ffi_fold_str(c, av[0]);
       if (!rel) return NULL;
       char *base = NULL;
@@ -16235,7 +16234,7 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
       int site = -1, cnew = cplan_class_new(c, v, &site);
       if ((cnew == CNEW_RUNTIME || cnew == CNEW_STATIC) && pivs_note_class(c, site, CV_SITE)) return 1;
       if (sp_streq(un, "new") && (nt_is_const_ref_kind(nt_kind(nt, r)))) {
-        if (c->pivs->hash_mode && sp_streq(nt_str(nt, r, "name"), "Hash")) return 0;
+        if (c->pivs->hash_mode && nt_name_is(nt, r, SYM_HASH_CLS)) return 0;
         int ci = const_node_class_index(c, r);
         if (ci < 0) {
           pivs_note_builtin(c);
@@ -16988,7 +16987,7 @@ int struct_aset_receiver(Compiler *c, int id, int *cls) {
   int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), an = 0;
   *cls = -1;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
-  if (recv < 0 || an != 2 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "[]=")) return 0;
+  if (recv < 0 || an != 2 || nt_ref(nt, id, "block") >= 0 || !nt_name_is(nt, id, SYM_ASET)) return 0;
   TyKind rt = infer_type(c, recv);
   if (ty_is_object(rt)) { *cls = ty_object_class(rt); return 1; }
   return rt == TY_POLY ? 2 : 0;
@@ -17538,7 +17537,7 @@ int infer_ivar_types(Compiler *c) {
       continue;
     }
     else if (ty_k == NK_CallNode) {
-      if (sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) {
+      if (nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
         if (infer_ivar_set_call(c, id, &nilw)) changed = 1;
         continue;
       }

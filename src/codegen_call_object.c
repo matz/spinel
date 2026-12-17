@@ -104,7 +104,7 @@ static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
   if (!m->name || !sp_streq(m->name, "initialize_clone") || !m->pnames[k] || !sp_streq(m->pnames[k], "freeze")) return 0;
   int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
   int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
-  for (int i = 0; i < kn; i++) if (sp_streq(nt_str(nt, kws[i], "name"), "freeze")) return 1;
+  for (int i = 0; i < kn; i++) if (nt_name_is(nt, kws[i], SYM_FREEZE)) return 1;
   return 0;
 }
 /* The hook receives the original plus any explicit freeze: keyword.

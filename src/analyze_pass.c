@@ -1853,7 +1853,7 @@ static int rest_elem_arg(Compiler *c, Scope *sc, int a) {
   if (!rest) return -1;
   int ex = -1, k = 0;
   if (nt_kind(nt, a) == NK_SplatNode) ex = nt_ref(nt, a, "expression");
-  else if (nt_kind(nt, a) == NK_CallNode && sp_streq(nt_str(nt, a, "name"), "[]")) {
+  else if (nt_kind(nt, a) == NK_CallNode && nt_name_is(nt, a, SYM_AREF)) {
     int in; const int *iv = nt_call_args(nt, a, &in);
     if (in != 1 || nt_kind(nt, iv[0]) != NK_IntegerNode) return -1;
     k = (int)nt_int(nt, iv[0], "value", -1);
@@ -4846,7 +4846,7 @@ static void vk_stores_build(Compiler *c) {
     int d = 0;
     r = r >= 0 ? nt_paren_single(c->nt, r) : -1;
     while (r >= 0 && d < 3 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
-           nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "[]")) {
+           nt_name_is(nt, r, SYM_AREF)) {
       r = nt_paren_single(c->nt, nt_ref(nt, r, "receiver"));
       d++;
     }
@@ -4958,7 +4958,7 @@ static int vk_spelled_by_method_objects(Compiler *c, const char *name) {
     if (!t || !sp_streq(t, name)) continue;
     int args = par[v[i]], call = args >= 0 ? par[args] : -1;
     if (args < 0 || nt_kind(nt, args) != NK_ArgumentsNode || call < 0 || nt_kind(nt, call) != NK_CallNode ||
-        !nt_str(nt, call, "name") || !sp_streq(nt_str(nt, call, "name"), "method") ||
+        !nt_name_is(nt, call, SYM_METHOD) ||
         nt_ref(nt, call, "arguments") != args)
       return 0;
   }
@@ -5533,7 +5533,7 @@ static int vk_call(Compiler *c, int n, int depth) {
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
       ((recv >= 0 && (sp_streq(nm, "map") || sp_streq(nm, "collect"))) ||
        (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-        sp_streq(nt_str(nt, recv, "name"), "Array") && an == 1))) {
+        nt_name_is(nt, recv, SYM_ARRAY) && an == 1))) {
     int body = nt_ref(nt, blk, "body");
     if (body < 0) return VK_ANY;
     if (block_next_value_ty(c, body) != TY_UNKNOWN) return VK_ANY;
@@ -5544,7 +5544,7 @@ static int vk_call(Compiler *c, int n, int depth) {
     return vk_wrap(k, 0);
   }
   if (blk < 0 && sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-      sp_streq(nt_str(nt, recv, "name"), "Array") && an == 2)
+      nt_name_is(nt, recv, SYM_ARRAY) && an == 2)
     return vk_wrap(value_kind_1(c, av[1], depth + 1), 0);
   if (blk >= 0) return VK_ANY;
   /* a conversion answers its class whatever the receiver, unless the
@@ -5966,7 +5966,7 @@ static int store_recv_target(Compiler *c, int recv) {
     NodeKind k = nt_kind(nt, recv);
     int r = k == NK_LocalVariableReadNode ? tap_param_recv(c, recv) : -1;
     /* (`h.tap { }["s"] = 2` stores into h: tap answers its receiver) */
-    if (k == NK_CallNode && store_recv_passes_value(c, recv) && sp_streq(nt_str(nt, recv, "name"), "tap") &&
+    if (k == NK_CallNode && store_recv_passes_value(c, recv) && nt_name_is(nt, recv, SYM_TAP) &&
         !cplan_object_method_named(c, "tap"))
       r = nt_ref(nt, recv, "receiver");
     if (r < 0) break;
@@ -6591,7 +6591,7 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   return name && sp_streq(name, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-         nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
+         nt_name_is(nt, recv, SYM_HASH_CLS);
 }
 /* A run-time-name send's arm (`o.__send__(m, *a)` lowered to `o.insert(*a)`
    and its siblings) is a store's evidence only where its receiver is a local
@@ -9961,8 +9961,7 @@ int class_value_escapes(Compiler *c, int cid) {
       int rc = nt_ref(nt, u, "receiver");
       int from = -1;
       if (un && rc >= 0 && sp_streq(un, "class")) {
-        if (nt_kind(nt, rc) == NK_CallNode && nt_str(nt, rc, "name") &&
-            sp_streq(nt_str(nt, rc, "name"), "new")) {
+        if (nt_kind(nt, rc) == NK_CallNode && nt_name_is(nt, rc, SYM_NEW)) {
           int rr = nt_ref(nt, rc, "receiver");
           if (rr >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rr))))
             from = const_node_class_index(c, rr);
@@ -10175,14 +10174,14 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
       return cid == s->class_id || (is_descendant(c, cid, s->class_id) && cplan_cmethod_may_run_on(c, s, cid));
   }
   else if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
-           (sp_streq(nt_str(nt, recv, "name"), "class") ||
+           (nt_name_is(nt, recv, SYM_CLASS) ||
             sp_streq(nt_str(nt, recv, "name"), "superclass"))) {
     int of = nt_ref(nt, recv, "receiver");
-    if (sp_streq(nt_str(nt, recv, "name"), "class") &&
+    if (nt_name_is(nt, recv, SYM_CLASS) &&
         (of < 0 || nt_kind(nt, of) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0)
       self_cid = s->class_id;
     /* `x.class.new` with x of a known class: that class or a subclass */
-    else if (sp_streq(nt_str(nt, recv, "name"), "class") && of >= 0 && ty_is_object(infer_type(c, of)))
+    else if (nt_name_is(nt, recv, SYM_CLASS) && of >= 0 && ty_is_object(infer_type(c, of)))
       self_cid = ty_object_class(infer_type(c, of));
     /* `K.superclass.new`: an ancestor of K (#5271) */
     else if (sp_streq(nt_str(nt, recv, "name"), "superclass") && of >= 0 &&
@@ -10405,9 +10404,9 @@ static int is_fresh_hash(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   if (nt_is_hash_kind(nt_kind(nt, v))) return 1;
-  if (nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "new")) return 0;
+  if (nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) return 0;
   int r = nt_ref(nt, v, "receiver");
-  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Hash");
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_HASH_CLS);
 }
 
 /* Marks hash literal (or `Hash.new`) `v` the poly-keyed variant; 1 on a change. */
@@ -11905,7 +11904,7 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    (`t.each { |pair| b = pair[0]; b["k"] = v }`), read as call `rd` (`pair[0]`) asks. Answers 1 when rd is such a read. */
 static int container_row_index_literals(Compiler *c, int rd, ContainerLiterals *out) {
   const NodeTable *nt = c->nt;
-  if (rd < 0 || nt_kind(nt, rd) != NK_CallNode || nt_ref(nt, rd, "block") >= 0 || !sp_streq(nt_str(nt, rd, "name"), "[]")) return 0;
+  if (rd < 0 || nt_kind(nt, rd) != NK_CallNode || nt_ref(nt, rd, "block") >= 0 || !nt_name_is(nt, rd, SYM_AREF)) return 0;
   int ir = nt_ref(nt, rd, "receiver"), ian = 0;
   const int *iav = ir >= 0 ? nt_call_args(nt, rd, &ian) : NULL;
   if (ir < 0 || ian != 1 || nt_kind(nt, ir) != NK_LocalVariableReadNode || nt_kind(nt, iav[0]) != NK_IntegerNode) return 0;
@@ -13363,7 +13362,7 @@ static int literal_proc_called(Compiler *c, int v, int *body) {
     int pr = nt_ref(nt, r, "receiver"), pb = nt_ref(nt, r, "block");
     if (pb < 0 || nt_kind(nt, pb) != NK_BlockNode || !pn) return -1;
     if (pr < 0 ? !(sp_streq(pn, "proc") || sp_streq(pn, "lambda")) || an_user_defines_method(c, pn)
-               : !(sp_streq(pn, "new") && nt_kind(nt, pr) == NK_ConstantReadNode && sp_streq(nt_str(nt, pr, "name"), "Proc")))
+               : !(sp_streq(pn, "new") && nt_kind(nt, pr) == NK_ConstantReadNode && nt_name_is(nt, pr, SYM_PROC)))
       return -1;
     fn = pb;
   }
@@ -14015,7 +14014,7 @@ static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out, in
   }
   /* (a Hash's reverse_each iterates its pairs as `h.to_a.reverse_each`) */
   if (cn && r >= 0 && sp_streq(cn, "reverse_each") && nt_kind(nt, r) == NK_CallNode &&
-      sp_streq(nt_str(nt, r, "name"), "to_a") && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 &&
+      nt_name_is(nt, r, SYM_TO_A) && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 &&
       nt_ref(nt, r, "receiver") >= 0) {
     if (used_ty) *used_ty = 1;
     if (ty_is_hash(infer_type(c, nt_ref(nt, r, "receiver"))))
@@ -17863,7 +17862,7 @@ static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *
   int recv = nt_ref(nt, node, "receiver");
   if (nm && recv >= 0) {
     if (want_hash && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nm, "new") &&
-        sp_streq(nt_str(nt, recv, "name"), "Hash") && cplan_const_user(c, node, recv, 1).mi < 0)
+        nt_name_is(nt, recv, SYM_HASH_CLS) && cplan_const_user(c, node, recv, 1).mi < 0)
       return 1;
     TyKind rt = infer_type(c, recv);
     if ((want_hash ? ty_is_hash(rt) : ty_is_array(rt)) &&
@@ -25321,8 +25320,7 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, ref);
   if (k == NK_NONE) return 0;
-  if (k == NK_CallNode && nt_str(nt, ref, "name") &&
-      sp_streq(nt_str(nt, ref, "name"), "method")) {
+  if (k == NK_CallNode && nt_name_is(nt, ref, SYM_METHOD)) {
     int mi = method_obj_target_mi(c, ref);
     if (mi < 0) return 0;
     int dn = c->scopes[mi].def_node;
@@ -25333,8 +25331,7 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
   /* `<callable>.to_proc` is the callable itself (Method#to_proc / Proc#to_proc
      are identity for these purposes): resolve through the receiver so a curried
      `method(:m).to_proc.curry` sees the target's arity and return type (#3183). */
-  if (k == NK_CallNode && nt_str(nt, ref, "name") &&
-      sp_streq(nt_str(nt, ref, "name"), "to_proc")) {
+  if (k == NK_CallNode && nt_name_is(nt, ref, SYM_TO_PROC)) {
     int r = nt_ref(nt, ref, "receiver");
     return r >= 0 ? fwd_callable_def(c, r, out_body, out_pn) : 0;
   }
@@ -25649,7 +25646,7 @@ TyKind ewo_memo_elem_type(Compiler *c, int callid) {
   if (bn != 1 || !bb) return TY_UNKNOWN;
   int call = bb[0];
   if (nt_kind(nt, call) != NK_CallNode) return TY_UNKNOWN;
-  if (!nt_str(nt, call, "name") || !sp_streq(nt_str(nt, call, "name"), "call")) return TY_UNKNOWN;
+  if (!nt_name_is(nt, call, SYM_CALL)) return TY_UNKNOWN;
   int rcv = nt_ref(nt, call, "receiver");
   int cn; const int *cargv = nt_call_args(nt, call, &cn);
   if (rcv < 0 || cn < 1 || !cargv) return TY_UNKNOWN;
@@ -27728,7 +27725,7 @@ static const char *call_assigns_const(Compiler *c, int id) {
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
     int v = nt_ref(nt, w, "value");
     if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 &&
-        nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "freeze"))
+        nt_name_is(nt, v, SYM_FREEZE))
       v = nt_ref(nt, v, "receiver");
     if (v == id) return nt_str(nt, w, "name");
   }
@@ -28325,8 +28322,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     int bx = nt_ref(nt, block, "expression");
     /* `&method(:m)` handed to a method that keeps its block arrives as
        `method(:m).to_proc` */
-    if (bx >= 0 && nt_kind(nt, bx) == NK_CallNode && nt_str(nt, bx, "name") &&
-        sp_streq(nt_str(nt, bx, "name"), "to_proc") && nt_ref(nt, bx, "arguments") < 0)
+    if (bx >= 0 && nt_kind(nt, bx) == NK_CallNode && nt_name_is(nt, bx, SYM_TO_PROC) && nt_ref(nt, bx, "arguments") < 0)
       bx = nt_ref(nt, bx, "receiver");
     /* ... and `rd = method(:m); run(s, &rd)` names it through the local,
        one target per method a local written more than once holds */
@@ -28376,8 +28372,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
 
   /* Array.new(n) { |i| ... }: i is the integer index */
   if (recv >= 0 && sp_streq(name, "new") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "Array")) {
+      nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ARRAY)) {
     const char *p0 = block_param_name(c, block, 0);
     if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
               if (l->type != TY_INT) { lv_set_type(l, TY_INT); changed = 1; } }
@@ -28393,9 +28388,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
      typed TY_IO reaches #gets directly instead of through the runtime's
      sp_poly_as_io. */
   if (recv >= 0 && sp_streq(name, "open") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
-      (sp_streq(nt_str(nt, recv, "name"), "File") ||
-       sp_streq(nt_str(nt, recv, "name"), "IO")) &&
+      nt_kind(nt, recv) == NK_ConstantReadNode &&
+      (nt_name_is(nt, recv, SYM_FILE) ||
+       nt_name_is(nt, recv, SYM_IO)) &&
       cplan_const_user(c, id, recv, 1).mi < 0) {
     const char *p0 = block_param_name(c, block, 0);
     if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
@@ -32113,8 +32108,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   char inst_name[300];
   if (k0 == NK_CallNode && nm && names[0] == nm) {
     int r = nt_ref(nt, id, "receiver");
-    if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_str(nt, r, "name") &&
-        sp_streq(nt_str(nt, r, "name"), "new")) {
+    if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_NEW)) {
       int rr = nt_ref(nt, r, "receiver");
       NodeKind rrk = rr >= 0 ? nt_kind(nt, rr) : NK_NONE;
       const char *kn = (nt_is_const_ref_kind(rrk)) ? key_name(c, rr) : NULL;
@@ -32792,7 +32786,7 @@ static int bi_radix_loop_bounded(Compiler *c, int loop, int bits, const char *ac
     if (steps != 1 || cw != 1 || jumps) return 0;
     if (!bi_counter_enters_nonneg(c, loop, body, ctr)) return 0;
   }
-  else if (lk == NK_CallNode && sp_streq(nt_str(nt, loop, "name"), "times")) {
+  else if (lk == NK_CallNode && nt_name_is(nt, loop, SYM_TIMES)) {
     if (!bi_int_lit(nt, nt_ref(nt, loop, "receiver"), &trips)) return 0;
     int blk = nt_ref(nt, loop, "block");
     body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;

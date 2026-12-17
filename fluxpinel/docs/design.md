@@ -562,7 +562,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     reads `gems/NAME-VERSION/lib` of each directory, and takes the newest
     version that has the file. The lib directory joins `$LOAD_PATH`, so
     the other files of the gem load from it. The search reads no gemspec
-    and no Gemfile. A binary of `xpin compile` does not search.
+    and no Gemfile. A binary of `xpin compile` does not search: the
+    build finds the gems, and the binary has their files (section
+    3.3.21).
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
@@ -597,8 +599,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     paragraph mode leaves the newlines at the start of the file out. A
     `read` with a length answers a binary String, and so does `foreach`
     with a binary `mode:`. A read of the disk gives the same answers.
-  - The table has no open file and no listing. `File.open`, `File.stat`
-    and `Dir.glob` ask the disk, which has no such path.
+  - `File.open` and `File.new` open a file of the table for a read (mode
+    `r` or `rb`). The File reads a copy of the bytes in a file with no
+    name. Any other mode asks the disk, which has no such path.
+  - The table has no listing. `File.stat` and `Dir.glob` ask the disk,
+    which has no such path.
   - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
     other file that a program names are files of the disk in each mode.
     A binary of `xpin compile --with-irb` is the exception: its table
@@ -1377,6 +1382,27 @@ option `--select`.
     command fails.
   - Any other failure of spinel is the failure of the command. A syntax
     error and a failure of the C compiler are such failures.
+- **A gem of RubyGems.** The command finds the gems that the program
+  requires before the run of spinel (`lib/fluxpinel/xpin/gems.rb`).
+  - The load graph of spinel names each `require` that spinel does not
+    resolve. The command looks for such a name as the interpreter does
+    (section 3.3.6): the gem directories, and the newest version that
+    has the file.
+  - spinel takes the lib directory of each gem with `-I`. The graph then
+    has the names that the gem requires, and the search goes on until it
+    finds no new directory.
+  - A program whose gems spinel compiles is a binary of spinel. The gems
+    are a part of that binary.
+  - A gem can load a file by a path that it makes when it runs: an
+    `autoload` whose path is no string literal. spinel compiles the
+    line, and its binary fails there. For such a gem, the command shows
+    the line, and the interpreter runs all of the program.
+  - The table of a binary with the interpreter has each file of the
+    directory of a gem, under `/@fluxpinel/gems/GEM-VERSION`. The lib
+    directories are in the `$LOAD_PATH` of the binary. `File.open` reads
+    a file of the table, so a gem reads a data file of its own.
+  - With `--select`, a program that requires a gem has no choice of
+    places: the interpreter runs all of the program.
 - **The name of the binary.** With no `-o`, it is the name of the file
   with no `.rb`. The command fails before it runs spinel when the binary
   is the Ruby file itself: the binary replaces a file of its name. The
@@ -1454,8 +1480,7 @@ option `--select`.
     such a program has no interpreter, and IRB needs one. The command
     checks this with a compile of spinel in the temporary directory.
   - `irb --help` fails in such a binary. The help text of irb is not a
-    Ruby file, so the table does not have it, and `File.open` opens no
-    file of the table.
+    Ruby file, so the table does not have it.
 - **The check.** `test/xpin.rb` compiles the programs of
   `test/xpin/compile`, removes the project, and runs each binary in
   another directory. The output of each binary is the output of CRuby.

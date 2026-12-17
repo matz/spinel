@@ -441,6 +441,26 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   }
   sp_oint p = sp_poly_arg_perm(perm);
   sp_File *f;
+  /* A file in the binary (the table of FX_EMBED), for a read: a gem opens
+     a data file of its own by a path from __dir__. The File reads a copy
+     of the bytes in a file with no name. Any other mode goes to the
+     runtime, which raises Errno::ENOENT for the path. */
+  size_t elen;
+  const char *bytes = fx_path_embedded(path) ? fx_embed_bytes(path, &elen) : NULL;
+  const char *m = mode.tag == SP_TAG_NIL ? "r" : sp_rbval_is_string(mode) ? sp_poly_arg_str_chk(mode) : NULL;
+  if (bytes && m && m[0] == 'r' && !strchr(m, '+')) {
+    FILE *t = tmpfile();
+    int fd = -1;
+    if (t) {
+      if (fwrite(bytes, 1, elen, t) == elen && !fflush(t)) fd = dup(fileno(t));
+      fclose(t);
+    }
+    if (fd < 0) sp_raise_cls("Errno::ENOENT", sp_sprintf("No such file or directory @ rb_sysopen - %s", path));
+    lseek(fd, 0, SEEK_SET);
+    f = sp_File_for_fd_path(fd, m, 1, path);
+    if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+    return f;
+  }
   FX_UNLOCKED_ROOT(f = sp_File_open_val(path, mode, p), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
   if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
   return f;

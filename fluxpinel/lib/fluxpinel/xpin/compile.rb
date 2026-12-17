@@ -35,6 +35,12 @@
 # program that spinel compiles has no interpreter for IRB, and the command
 # fails for it.
 #
+# A program can require a gem of RubyGems (gems.rb). The command finds the
+# lib directory of each gem, and spinel takes it with -I. A gem with an
+# autoload of a path of the run time makes a binary in which the
+# interpreter runs all of the program, and the files of the gems are in
+# the table.
+#
 # The steps of the binary with the interpreter:
 #
 #   1. spinel names each file that the program requires
@@ -95,6 +101,19 @@ module Fluxpinel
         Dir.mktmpdir("xpin-compile") do |work|
           @work = work
           @log = File.join(work, "build.log")
+          # the gems of RubyGems that the program requires (gems.rb)
+          @gems = Gems.new(@kit.spinel, @root, file)
+          place = @gems.deferred.first
+          if place
+            # spinel compiles the line, and its binary fails there
+            say "#{place.file}:#{place.line}: the interpreter runs the #{place.what}"
+            say "the interpreter runs all of the program"
+            return 0 if dry
+            start = now
+            with_interpreter(file, out, libs)
+            say "built #{out} with the interpreter#{' and IRB' if libs} in #{format('%.1f s', now - start)}"
+            return 0
+          end
           # with IRB or --dry-run, the output of spinel alone is not the
           # result: it stays in the directory of the work
           said = libs || dry ? native(file, File.join(work, "native"), show: false) : native(file, out)
@@ -210,7 +229,7 @@ module Fluxpinel
       # same places, and the C compiler does not run.
       def alone(file, out, *options)
         text = File.join(@work, "spinel.out")
-        line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, file, "-o", out].shelljoin
+        line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, *@gems.options, file, "-o", out].shelljoin
         ok = system("cd #{@root.shellescape} && #{line} > #{text.shellescape} 2>&1")
         Select::Refusals.new(ok, File.readlines(text, chomp: true))
       end
@@ -228,15 +247,23 @@ module Fluxpinel
       def with_interpreter(file, out, libs)
         File.write(@log, "")
         program = program_of(file)
-        tool("embed_gen.rb", *program.table, *libs&.pairs, to: "embed.inc")
+        tool("embed_gen.rb", *program.table, *libs&.pairs, *@gems.pairs, to: "embed.inc")
         fresh(out) { |path| link(program, file, path, libs) }
       end
 
       # the files of the program, from its load graph
       def program_of(file)
         graph = File.join(@work, "load.graph")
-        sh([@kit.spinel, file, "--dump-load-graph"].shelljoin + " > #{graph.shellescape}")
-        Program.new(@kit, File.realpath(at(file)), File.read(graph))
+        sh([@kit.spinel, file, "--dump-load-graph", *@gems.options].shelljoin + " > #{graph.shellescape}")
+        Program.new(@kit, File.realpath(at(file)), File.read(graph), gems: @gems.dirs)
+      end
+
+      # The flag of the C compiler for the lib directories of the gems:
+      # their paths in the binary are in its $LOAD_PATH, so a require of
+      # a gem finds its file in the table.
+      def gem_path
+        return [] unless @gems.any?
+        ["-DFX_XPIN_LOAD_PATH=#{@gems.load_path.join(':').inspect}".shellescape]
       end
 
       # --select: the choice of the places that the interpreter runs
@@ -256,6 +283,8 @@ module Fluxpinel
         unless !file.start_with?("/") && !file.split("/").include?("..") && File.expand_path(file, @root) == main
           return Select.none("#{file} is not a path from this directory with no link")
         end
+        # the choice has the files under the directory of the user only
+        return Select.none("the program requires a gem of RubyGems") if @gems.any?
         program = program_of(file)
         dir = rewritten ? at(rewritten) : File.join(@work, "stage")
         begin
@@ -290,7 +319,7 @@ module Fluxpinel
       # C file of a library. Its output goes in the log.
       def trial(dir, file, kernel_c)
         text = File.join(@work, "spinel.out")
-        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit)].shelljoin
+        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit), *@gems.options].shelljoin
         ok = system("cd #{dir.shellescape} && #{line} > #{text.shellescape} 2>&1")
         File.write(@log, "$ #{line}\n#{File.read(text)}", mode: "a")
         Select::Refusals.new(ok, File.readlines(text, chomp: true))
@@ -324,6 +353,7 @@ module Fluxpinel
         line = [
           *env.map { |key, value| "#{key}=#{value.shellescape}" },
           @kit.cc, "-I#{work}", @kit.cflags, *program.defines(name, native: !kernel.nil?), *libs&.define, *native,
+          *(kernel ? [] : gem_path),
           @kit.flags_of(@kit.off_flags), "-o #{binary.shellescape}", "#{@kit.src.shellescape}/main.c",
           @kit.flags_of(@kit.native_flags), @kit.libs, kernel ? NativePart.links(kernel) : ""
         ]

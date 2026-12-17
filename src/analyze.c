@@ -17325,6 +17325,10 @@ typedef struct {
   int ici, iiv;
   int row_cls, row_escape, odd_elem, printed, row_mut;
   int seeded, last_member;
+  /* an element boxed with class facts that leave it open (oa_boxed_class_of's
+     -1): it may be a builtin value, which oa_elem_call_evidence must not
+     narrow the slot over */
+  int open_elem;
   OaInput *rows, *sources;
 } OAS;
 #define OA_CONST (-2)
@@ -17560,17 +17564,20 @@ static int oa_frozen_literal(const NodeTable *nt, int v) {
 /* Element evidence taken from another slot's last decision (oa_elem_evidence):
    slot T took class K from an element of slot A, which holds only if A
    narrows to K again this round (checked at resolution). Cleared with the
-   two lists above. */
-static int *g_oa_efrom_tgt, *g_oa_efrom_src, *g_oa_efrom_cls, g_oa_efrom_n, g_oa_efrom_cap;
-static void oa_note_elem_from(int T, int A, int K) {
+   two lists above. `call`: the evidence is a call's answer on such an element
+   (oa_elem_call_evidence). */
+static int *g_oa_efrom_tgt, *g_oa_efrom_src, *g_oa_efrom_cls, *g_oa_efrom_call, g_oa_efrom_n, g_oa_efrom_cap;
+static void oa_note_elem_from(int T, int A, int K, int call) {
   if (g_oa_efrom_n >= g_oa_efrom_cap) {
     g_oa_efrom_cap = g_oa_efrom_cap ? g_oa_efrom_cap * 2 : 32;
     g_oa_efrom_tgt = (int *)sp_xrealloc(g_oa_efrom_tgt, sizeof(int) * (size_t)g_oa_efrom_cap);
     g_oa_efrom_src = (int *)sp_xrealloc(g_oa_efrom_src, sizeof(int) * (size_t)g_oa_efrom_cap);
     g_oa_efrom_cls = (int *)sp_xrealloc(g_oa_efrom_cls, sizeof(int) * (size_t)g_oa_efrom_cap);
-    if (!g_oa_efrom_tgt || !g_oa_efrom_src || !g_oa_efrom_cls) { fprintf(stderr, "oom\n"); exit(1); }
+    g_oa_efrom_call = (int *)sp_xrealloc(g_oa_efrom_call, sizeof(int) * (size_t)g_oa_efrom_cap);
+    if (!g_oa_efrom_tgt || !g_oa_efrom_src || !g_oa_efrom_cls || !g_oa_efrom_call) { fprintf(stderr, "oom\n"); exit(1); }
   }
-  g_oa_efrom_tgt[g_oa_efrom_n] = T; g_oa_efrom_src[g_oa_efrom_n] = A; g_oa_efrom_cls[g_oa_efrom_n] = K; g_oa_efrom_n++;
+  g_oa_efrom_tgt[g_oa_efrom_n] = T; g_oa_efrom_src[g_oa_efrom_n] = A; g_oa_efrom_cls[g_oa_efrom_n] = K;
+  g_oa_efrom_call[g_oa_efrom_n] = call; g_oa_efrom_n++;
 }
 static void oa_note_empty(Compiler *c, int S, int node) {
   if (!is_empty_array_literal(c->nt, node, c->node_cap)) return;
@@ -17606,6 +17613,25 @@ static int oa_local_write_evidence(Compiler *c, int node) {
 }
 static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const int *par, int nc,
                              LocalVar **wlv, int nwlv);
+/* oa_elem_evidence's case of a call whose receiver is an element of another
+   slot A that narrowed to class K last round: *ec becomes the program class
+   the call answers on a K, noted to hold only if A narrows to K again. Left
+   as it is for any other answer. */
+static void oa_elem_call_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot, int *ec) {
+  int recv = nt_ref(c->nt, node, "receiver");
+  if (recv < 0 || recv >= c->nt->count || face_of(recv) != TY_UNKNOWN || an_face_pinned(recv)) return;
+  int A = oa_elem_recv_slot(c, recv, read_slot, comp_parent_map(c), c->nt->count, NULL, 0);
+  if (A < 0 || A == S || !ty_is_obj_array(sl[A].old_pin)) return;
+  int K = ty_obj_array_class(sl[A].old_pin);
+  an_pure_read_begin();
+  an_face_push(recv, ty_object(K));
+  TyKind r = infer_call(c, node);
+  an_face_pop();
+  an_pure_read_end();
+  if (!ty_is_object(r) || comp_ty_ary_root(c, r) >= 0) return;
+  *ec = ty_object_class(r);
+  oa_note_elem_from(S, A, K, 1);
+}
 /* element evidence from one value flowing into slot S, noting an empty
    literal for the stamp above and a boxed element for the row check at
    resolution. An element of another slot (`node.links << nodes[j]`) reads
@@ -17615,9 +17641,9 @@ static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const 
    type of last round), noted to hold only if the slot narrows to it again */
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
   oa_note_empty(c, S, node);
-  int ec;
+  int ec, boxed = 0;
   if (node >= 0 && infer_type(c, node) == TY_POLY) {
-    sl[S].poly_elem = 1;
+    sl[S].poly_elem = 1; boxed = 1;
     ec = nt_kind(c->nt, node) == NK_LocalVariableReadNode ? oa_local_write_evidence(c, node) : oa_obj_class_of(c, node);
   }
   else ec = oa_obj_class_of(c, node);
@@ -17625,12 +17651,18 @@ static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *re
     int A = oa_elem_recv_slot(c, node, read_slot, comp_parent_map(c), c->nt->count, NULL, 0);
     if (A >= 0 && A != S && ty_is_obj_array(sl[A].old_pin)) {
       ec = ty_obj_array_class(sl[A].old_pin);
-      oa_note_elem_from(S, A, ec);
+      oa_note_elem_from(S, A, ec, 0);
     }
+    /* A call on such an element (`bt << @fits[0].encode(n)`) reads boxed for
+       the same reason: its answer is the one the call has on the class A
+       narrowed to last round, asked with the receiver pinned to it (as
+       widen_hashsub_copy_answer asks), and holds only as that does */
+    else oa_elem_call_evidence(c, sl, S, node, read_slot, &ec);
   }
   /* a neutral element that is no empty row (a nil, a value with no type
      yet): the rows' own pushes cannot decide such a table (oa_row_use) */
   if (ec == -1 && !is_empty_array_literal(c->nt, node, c->node_cap)) sl[S].odd_elem = 1;
+  if (ec == -1 && boxed) sl[S].open_elem = 1;
   return ec;
 }
 /* `[A.new, A.new]` or `[[5, 6], [7, 8]]` passed straight to a method: a
@@ -22303,12 +22335,18 @@ static int oa_component_narrows(Compiler *c, const OAS *s) {
 /* A class taken from another slot's last decision (oa_note_elem_from) holds
    only if that slot narrows to it again; otherwise the slot that took it
    keeps its elements boxed this round, and the next round decides it again.
-   Answers whether it kept one boxed. */
+   A call's answer (oa_elem_call_evidence) holds besides only where no element
+   of the slot is a box its facts leave open: such a box joins as no evidence,
+   and narrowed over the call's class it would go in by sp_poly_obj_ptr, a
+   builtin value read as an object of that class. Answers whether it kept one
+   boxed. */
 static int oa_elem_from_undo(Compiler *c, OAS *sl) {
   int undone = 0;
   for (int e = 0; e < g_oa_efrom_n; e++) {
     int ra = oa_uf_find(sl, g_oa_efrom_src[e]), rt = oa_uf_find(sl, g_oa_efrom_tgt[e]);
-    if (!sl[rt].alive || (sl[ra].cls == g_oa_efrom_cls[e] && oa_component_narrows(c, &sl[ra]))) continue;
+    if (!sl[rt].alive) continue;
+    if (!(g_oa_efrom_call[e] && sl[rt].open_elem) &&
+        sl[ra].cls == g_oa_efrom_cls[e] && oa_component_narrows(c, &sl[ra])) continue;
     sl[rt].alive = 0; undone = 1;
   }
   return undone;
@@ -24420,6 +24458,7 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
     if (sl[i].needs_cmp) sl[r].needs_cmp = 1;
     if (sl[i].removes) sl[r].removes = 1;
     if (sl[i].poly_elem) sl[r].poly_elem = 1;
+    sl[r].open_elem |= sl[i].open_elem;
     sl[r].row_iter |= sl[i].row_iter;
     if (!sl[i].alive) sl[r].alive = 0;
     sl[r].row_cls = oa_cls_join(sl[r].row_cls, sl[i].row_cls);
@@ -55440,8 +55479,8 @@ void analyze_caches_free(Compiler *c) {
   free(g_oa_src.v); g_oa_src = (OaInputs){0};
   free(g_oa_carg_slot); free(g_oa_carg_node);
   g_oa_carg_slot = g_oa_carg_node = NULL; g_oa_carg_n = g_oa_carg_cap = 0;
-  free(g_oa_efrom_tgt); free(g_oa_efrom_src); free(g_oa_efrom_cls);
-  g_oa_efrom_tgt = g_oa_efrom_src = g_oa_efrom_cls = NULL; g_oa_efrom_n = g_oa_efrom_cap = 0;
+  free(g_oa_efrom_tgt); free(g_oa_efrom_src); free(g_oa_efrom_cls); free(g_oa_efrom_call);
+  g_oa_efrom_tgt = g_oa_efrom_src = g_oa_efrom_cls = g_oa_efrom_call = NULL; g_oa_efrom_n = g_oa_efrom_cap = 0;
   free(hlm_key); free(hlm_off); free(hlm_pool);
   hlm_key = hlm_off = hlm_pool = NULL;
   hlm_hcap = hlm_used = hlm_pn = hlm_pcap = 0;

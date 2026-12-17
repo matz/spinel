@@ -4701,15 +4701,14 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
    the temps aptmp and published (pubs). The direct casts a Method takes
    without a block cannot hand one over. */
 static void emit_poly_callable_blk_call(Compiler *c, int t, int argc, const int *argv, const int *aptmp,
-                                        const char *pubs, int kwpos, int tblk, Buf *b) {
+                                        const TyKind *aptys, const char *pubs, int kwpos, int tblk, Buf *b) {
   if (pubs) { buf_puts(b, "("); buf_puts(b, pubs); }
   buf_printf(b, "sp_poly_callable_call_blk(_t%d, %d, (sp_int[%d]){", t, argc, argc > 16 ? argc : 16);
   for (int k = 0; k < argc; k++) {
-    Repr ar = repr_of(c, argv[k]);
-    TyKind at = ar.as_ty;
+    TyKind at = aptys ? aptys[k] : repr_as_ty(c, argv[k]);
     if (k) buf_puts(b, ", ");
     if (!aptmp) emit_expr(c, argv[k], b);
-    else if (ar.kind == RK_BOXED) buf_printf(b, "sp_poly_slot_arg(_t%d)", aptmp[k]);
+    else if (at == TY_POLY) buf_printf(b, "sp_poly_slot_arg(_t%d)", aptmp[k]);
     else if (proc_slot_is_ptr(at) || at == TY_PROC) buf_printf(b, "(sp_int)(uintptr_t)_t%d", aptmp[k]);
     else if (at == TY_FLOAT || proc_slot_via_poly(c, at)) buf_puts(b, "0");
     else buf_printf(b, "_t%d", aptmp[k]);
@@ -4997,8 +4996,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_needs_proc_poly_argslot = 1;
         if (argc > SP_PROC_ARG_SLOTS) buf_printf(&pubs, "sp_proc_wide_open(%d), ", argc);
         for (int k = 0; k < argc; k++) {
-          Repr ar = repr_of(c, argv[k]);
-          TyKind at = ar.as_ty;
+          TyKind at = repr_as_ty(c, argv[k]);
+          /* Reading a nullable number into a plain numeric temporary
+             would coerce nil before the Proc or Method sees it. */
+          int boxed_num = repr_nil_scalar(c, argv[k], at);
+          if (boxed_num) at = TY_POLY;
           /* (an untyped empty `[]` is built as an Integer Array,
              emit_array_hash_literal_expr) */
           if (!ty_is_object(at) && !c_type_name(at) && nt_kind(nt, argv[k]) == NK_ArrayNode) at = TY_INT_ARRAY;
@@ -5009,17 +5011,18 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
              first so it lands ahead of the temp declaration, not mid-line. */
           Buf inner = {0}, valb = {0};
           Buf *saved_pre = g_pre; g_pre = &inner;
-          emit_expr(c, argv[k], &valb);
+          if (boxed_num) emit_boxed(c, argv[k], &valb);
+          else emit_expr(c, argv[k], &valb);
           g_pre = saved_pre;
           if (inner.p) buf_puts(g_pre, inner.p);
           /* one the nil arm's head ran is its temp already, rooted ahead of the call */
-          int held = storable ? head_held_read(c, argv[k], valb.p) : -1;
+          int held = storable && !boxed_num ? head_held_read(c, argv[k], valb.p) : -1;
           if (held >= 0) aptmp[k] = held;
           else {
             emit_indent(g_pre, g_indent);
             if (storable) emit_ctype(c, at, g_pre); else buf_puts(g_pre, "sp_int");
             buf_printf(g_pre, " _t%d = %s;\n", aptmp[k], valb.p ? valb.p : "0");
-            if (ar.kind == RK_BOXED) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
+            if (at == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
             else if (proc_slot_is_ptr(at) || at == TY_PROC) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", aptmp[k]); }
           }
           int hold = proc_arg_box_hold(c, at, g_pre, g_indent);
@@ -5092,7 +5095,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          arg -- which would shift every real argument by one (#3231). */
       int tblk = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
       if (tblk >= 0) {
-        emit_poly_callable_blk_call(c, t, argc, argv, aptmp, pubs.p, argc == 0 ? 0 :
+        emit_poly_callable_blk_call(c, t, argc, argv, aptmp, aptys, pubs.p, argc == 0 ? 0 :
                                     nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? 2 : 1, tblk, b);
         buf_puts(b, yelse);
         free(pubs.p); free(aptmp); free(aptys); free(yb.p);

@@ -24198,6 +24198,12 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
       "<=", ">=", "<=>", "===", "=~", "[]", "divmod", NULL };
     int op = 0;
     for (int i = 0; nm && ops[i] && !op; i++) op = sp_streq(nm, ops[i]);
+    /* The one-key Hash dig row uses the same lookup as []. A later
+       write to the local must leave that lookup on the original hash. */
+    if (!op && ty_is_hash(t) && nm && sp_streq(nm, "dig")) {
+      const BuiltinOp *row = cplan_builtin_op_row(c, id, t, nm, 0, NULL);
+      op = row && row->emit == BOPE_HASH_AREF;
+    }
     if (!op) return 0;
     if (op_order_visited(c, id) ? !(slot && slot->at == OPA_HOLD && !arg_ran_first(recv, 0)) : !read_rebound_by(c, recv, args))
       return 0;

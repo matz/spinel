@@ -201,35 +201,23 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
   return 0;
 }
 
-/* `recv.new` (call id) with recv naming a class: 1, with the initialize it
-   runs there in *init (cplan_hook_target; -1 for none). 0 for any other
-   receiver. */
-static int an_const_new_init(Compiler *c, int id, int recv, int *init) {
-  int rk = recv >= 0 ? nt_kind(c->nt, recv) : -1;
-  if (!nt_is_const_ref_kind(rk)) return 0;
-  int ci = const_node_class_index(c, recv);
-  if (ci < 0) return 0;
-  *init = cplan_hook_target(c, id, ci, "initialize", NULL);
-  return 1;
+/* The method proc form `s` was cloned from, or -1. */
+int proc_form_source(Compiler *c, int s) {
+  const Scope *pf = &c->scopes[s];
+  return pf->is_proc_form ? pf->pf_source - 1 : -1;
+}
+/* Is `new` call `id`, which runs yielding initialize `initm`, a step of a
+   cycle of constructors (mark_ctor_cycles)? Its own scope, or the method a
+   clone holding it was made from, is on the same cycle as initm. */
+int ctor_site_on_cycle(Compiler *c, int id, int initm) {
+  if (initm < 0 || initm >= c->nscopes || !c->scopes[initm].ctor_cycle) return 0;
+  int s = id >= 0 && id < c->nt->count ? c->nscope[id] : -1;
+  if (s >= 0 && s < c->nscopes && c->scopes[s].is_proc_form) s = proc_form_source(c, s);
+  return s >= 0 && s < c->nscopes && c->scopes[s].ctor_cycle == c->scopes[initm].ctor_cycle;
 }
 
-/* A block forwarded (`&blk`, `&`) to a `new` on a cycle of constructors
-   reaches the clone as a proc (ctor_site_on_cycle), and so does the
-   literal block it was given, which has to be lifted for that */
-static int ctor_new_forwards_to_cycle(Compiler *c, int nid, const char *tn) {
-  int init = -1;
-  return is_new_name(tn) && an_const_new_init(c, nid, nt_ref(c->nt, nid, "receiver"), &init) &&
-         ctor_site_on_cycle(c, nid, init);
-}
-/* Does initialize `init` forward its block to such a `new`? */
-static int ctor_init_forwards_to_cycle(Compiler *c, int init) {
-  Scope *m = &c->scopes[init];
-  if (!m->blk_param || !m->blk_param[0]) return 0;
-  for (int nid = an_calls_named_first(c, "new"); nid >= 0; nid = an_calls_named_next(nid))
-    if (c->nscope[nid] == init && nt_kind(c->nt, nid) == NK_CallNode &&
-        a_call_forwards_blk_param(c->nt, nid, m) && ctor_new_forwards_to_cycle(c, nid, "new")) return 1;
-  return 0;
-}
+static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv,
+                               int *have_rt, TyKind *rt_out);
 
 /* A merge block handed to the runtime sees every source, including
    the values it stored at earlier conflicts. */
@@ -275,23 +263,23 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
       if (!tn) continue;
       /* The forwarder's caller owns the conflict Proc's captures and return. */
       if (a_hash_lifts_conflict(c, nid)) { lifted = 1; break; }
-      if (ctor_new_forwards_to_cycle(c, nid, tn)) { lifted = 1; break; }
-      int recv = nt_ref(nt, nid, "receiver");
+      /* Resolve the same target as a literal block, including class
+         methods and user-defined new. A boxed send chooses at run time. */
       int tmi = -1;
-      /* The initializer may pass the block on to a constructor cycle. */
-      if (is_new_name(tn) && an_const_new_init(c, nid, recv, &tmi)) {
-        if (tmi >= 0 && tmi != mi && ctor_init_forwards_to_cycle(c, tmi)) { lifted = 1; break; }
-        continue;
+      int recv = nt_ref(nt, nid, "receiver");
+      if (is_new_name(tn) && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+        /* A custom new can hand the block to initialize via super.
+           Use the same target set as block parameter inference. */
+        int several;
+        tmi = an_new_block_target(c, nid, &several);
+        if (several || ctor_site_on_cycle(c, nid, tmi)) { lifted = 1; break; }
       }
-      if (recv < 0) tmi = comp_self_call_mi(c, nid, tn);
-      else {
-        TyKind rt = infer_type(c, recv);
-        if (ty_is_object(rt)) tmi = call_target(c, nid, ty_object_class(rt), tn, 0, NULL);
-        /* a boxed receiver is dispatched on its class at run time, and the
-           dispatch hands the block on as a proc (`k.walk(&blk)` over a mixed
-           Array): it is a block that does not stop here whichever class owns
-           the method */
-        else if (rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
+      /* A constant may also hold an instance whose method is named new. */
+      if (tmi < 0) {
+        int cls, have_rt;
+        TyKind rt = TY_UNKNOWN;
+        tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
+        if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }

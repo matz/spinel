@@ -2616,8 +2616,6 @@ int  bsub_op_call(Compiler *c, int id, const char *name);
 /* pf, an op-assign's sp_poly_<op> for `op`, or its sp_poly_bsub_<op> where a
    subclass of String, Array or Hash defines op (bsub_op_call) */
 const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
-int  proc_form_source(Compiler *c, int s);
-int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);
 /* codegen_call.c: a Struct's yielding initialize given a proc it splices (see there) */
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
@@ -3532,7 +3530,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b);
-void ensure_hash_dproc_set_tramp(TyKind hrt);
+const char *hash_proc_callback(TyKind rt);
 int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);
@@ -3540,6 +3538,7 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b);
@@ -3856,6 +3855,7 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
 void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
                       Buf *b, int indent, int as_expr, BiRen *bi);
 int block_binds_gathered(Compiler *c, int blk);
+int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b);
 int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);

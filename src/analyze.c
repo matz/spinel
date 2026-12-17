@@ -7287,8 +7287,8 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
   int inner = nt_new_node(nt, "CallNode");
   int rargs = nt_new_node(nt, "ArgumentsNode");
   if (inner >= 0 && rargs >= 0) {
-    nt_node_set_str(nt, inner, "name",
-                    sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values");
+    const char *transform = sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values";
+    nt_node_set_str(nt, inner, "name", transform);
     nt_node_set_ref(nt, inner, "receiver", recv);
     nt_node_set_ref(nt, inner, "block", blk);
     /* (a mapping the lowering above left, a rest's splat, goes along) */
@@ -7297,7 +7297,7 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
     nt_node_set_str(nt, id, "name", "replace");
     /* both calls name the receiver node: the poly replace arm reads this
        to bind it once (codegen_call_recv.c) */
-    nt_node_set_str(nt, id, "bang_splice", "1");
+    nt_node_set_str(nt, id, "bang_splice", transform);
     /* both are Hash's own, as CRuby's bang form is: a class deriving from
        Hash answers neither with its own replace or transform_values
        (rack's Headers#transform_values is `dup.transform_values!`) */

@@ -3628,6 +3628,7 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
 }
 /* An ENV argument uses the original String or its implicit conversion. */
 sp_RbVal sp_env_store_arg(sp_RbVal value);
+sp_PolyArray *sp_env_values_at(sp_PolyArray *keys);
 
 /* Convert both operands before borrowing the key's potentially moved bytes.
    The method returns the converted String. Assignment returns its operand. */

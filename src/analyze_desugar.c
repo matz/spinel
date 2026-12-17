@@ -6183,7 +6183,7 @@ static int env_enum_method(const char *n) {
     "all?", "none?", "one?", "find", "detect", "find_all", "min_by", "max_by",
     "sort", "sort_by", "map", "collect", "flat_map", "filter_map", "group_by",
     "partition", "sum", "reduce", "inject", "invert", "key", "rassoc",
-    "assoc", "slice", "except", "values_at", "count", "inspect", "hash",
+    "assoc", "slice", "except", "count", "inspect", "hash",
     "empty?",
     /* the wider Enumerable/query surface (#2832) */
     "to_hash", "entries", "first", "min", "max", "minmax", "tally", "uniq",
@@ -6346,8 +6346,7 @@ int desugar_env_enum(Compiler *c) {
     /* ENV keys are Strings at the C level: a statically non-String argument to
        the string-keyed queries is CRuby's TypeError, not a silent miss (#3000).
        Rewrite the call into the raise before the snapshot desugar. */
-    if (sp_streq(nm, "assoc") || sp_streq(nm, "key") || sp_streq(nm, "slice") ||
-        sp_streq(nm, "values_at")) {
+    if (sp_streq(nm, "assoc") || sp_streq(nm, "key") || sp_streq(nm, "slice")) {
       int qargs = nt_ref(nt, id, "arguments");
       int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
       const char *badc = NULL;
@@ -6402,7 +6401,7 @@ int desugar_env_enum(Compiler *c) {
     if (!lit) nt_node_set_int(nt, id, "env_value_recv", recv + 1);
     /* the reads that take variable names check them as ENV[] does: an
        embedded NUL raises (emit_hash_key reads the mark) */
-    if (sp_streq(nm, "assoc") || sp_streq(nm, "slice") || sp_streq(nm, "values_at") || sp_streq(nm, "fetch")) {
+    if (sp_streq(nm, "assoc") || sp_streq(nm, "slice") || sp_streq(nm, "fetch")) {
       int qn; const int *qav = nt_call_args(nt, id, &qn);
       for (int k = 0; k < qn && (k == 0 || !sp_streq(nm, "fetch")); k++) {
         nt_node_set_int(nt, qav[k], "env_key", 1);

@@ -21903,8 +21903,7 @@ static int cmethod_visible_as(Compiler *c, int id, int ci, int owner, int vis) {
   if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {
     if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
         nt_int(c->nt, id, "self_call", 0)) return 1;
-    Scope *s = comp_scope_of(c, id);
-    int caller = s && s->is_cmethod ? s->class_id : -1;
+    int caller = ie_caller_class_value(c, id);
     for (int d = 0; owner >= 0 && caller >= 0 && d < c->nclasses; d++, caller = other_super(c, caller))
       if (caller == owner) return 1;
   }

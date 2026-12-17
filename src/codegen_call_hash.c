@@ -840,34 +840,6 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "; })"); return 1;
 }
 
-/* merge!/update with several hash arguments: fold each one in, in
-   order (#2431). Blockless, same-variant arguments only; a PolyPoly
-   receiver, which folds any variant in, is left to the arms after the
-   lookup. */
-int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
-  int recv = x->recv;
-  TyKind rt = x->rt;
-  int argc;
-  const int *argv = call_args(c->nt, x->id, &argc);
-  if (rt == TY_POLY_POLY_HASH) return 0;
-  TyKind kt = ty_hash_key(rt);
-  for (int ai = 0; ai < argc; ai++)
-    if (!repr_hash_is(repr_of(c, argv[ai]), ty_hash_key(rt), ty_hash_val(rt))) return 0;
-  int tr = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_puts(b, ";");
-  buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));   /* (#3001) */
-  for (int ai = 0; ai < argc; ai++) {
-    int to = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
-    buf_printf(b, " %s _t%d = ", c_type_name(rt), to); emit_expr(c, argv[ai], b); buf_puts(b, ";");
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
-    buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_bytes_type_name(kt), tk, to, ti);
-    int mvn = ty_hash_val(rt) == TY_INT && hash_vals_nullable(c, recv);   /* with its nil (D3b-ii) */
-    buf_puts(b, " "); emit_hash_entry_copy(rt, mvn, tr, to, tk, b); buf_puts(b, " }");
-  }
-  buf_printf(b, " _t%d; })", tr);
-  return 1;
-}
-
 /* Hash#shift: remove and return the first-inserted [key, value] pair, or
    nil when empty. */
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {

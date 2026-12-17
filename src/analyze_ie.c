@@ -1914,9 +1914,85 @@ static unsigned char *ie_live_nodes(const NodeTable *nt) {
   return live;
 }
 
+/* A builtin that runs a block it is handed and keeps none of it: a block
+   forwarded to one (`@body.each(&block)`) still runs on its maker's self. */
+static int ie_blk_iter_name(const char *nm) {
+  static const char *const names[] = { "each", "each_with_index", "each_with_object", "each_pair", "each_key",
+    "each_value", "each_char", "each_byte", "each_line", "each_slice", "each_cons", "each_entry", "reverse_each",
+    "map", "map!", "collect", "flat_map", "filter_map", "select", "select!", "filter", "reject", "reject!",
+    "find", "detect", "find_index", "index", "any?", "all?", "none?", "one?", "count", "sum", "min_by",
+    "max_by", "sort_by", "sort", "group_by", "partition", "inject", "reduce", "times", "upto", "downto", "step",
+    "tap", "then", "yield_self", "take_while", "drop_while", "uniq", "zip", "delete_if", "keep_if",
+    "chunk_while", "slice_when", "each_index", NULL };
+  for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* The uses of method si's `&block` parameter in node n (parent p, its
+   parent gp): 1 where it may leave as a value -- kept, returned, handed to
+   a rebinding call or to a method that may keep it (esc) -- else 0. Calling
+   it, asking after it and forwarding it to an iterator that only runs it
+   keep it in the method. */
+static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, int gp, const unsigned char *esc) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (k == NK_LocalVariableReadNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), bp)) {
+    NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+    if (pk == NK_BlockArgumentNode && gp >= 0 && nt_kind(nt, gp) == NK_CallNode) {
+      const char *gn = nt_str(nt, gp, "name");
+      if (!gn || is_instance_eval_family(gn) || sp_streq(gn, "class_eval") || sp_streq(gn, "module_eval") ||
+          sp_streq(gn, "class_exec") || sp_streq(gn, "module_exec") || sp_streq(gn, "define_method") ||
+          sp_streq(gn, "define_singleton_method")) return 1;
+      int user = 0;
+      for (int s = 0; s < c->nscopes; s++)
+        if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, gn)) {
+          user = 1;
+          if (s != si && esc[s]) return 1;
+        }
+      return user ? 0 : !ie_blk_iter_name(gn);
+    }
+    if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) {
+      const char *pn = nt_str(nt, p, "name");
+      return !(pn && (sp_streq(pn, "call") || sp_streq(pn, "()") || sp_streq(pn, "yield") || sp_streq(pn, "[]") ||
+                      sp_streq(pn, "arity") || sp_streq(pn, "lambda?") || sp_streq(pn, "parameters") ||
+                      sp_streq(pn, "nil?") || sp_streq(pn, "!")));
+    }
+    if ((pk == NK_IfNode || pk == NK_UnlessNode) && nt_ref(nt, p, "predicate") == n) return 0;
+    if (pk == NK_AndNode && nt_ref(nt, p, "left") == n) return 0;
+    return 1;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (ie_blk_escapes_in(c, si, bp, nt_ref_at(nt, n, i), n, p, esc)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) if (ie_blk_escapes_in(c, si, bp, ids[j], n, p, esc)) return 1;
+  }
+  return 0;
+}
+/* Per scope: may its `&block` parameter leave it (ie_blk_escapes_in), to a
+   fixpoint over the methods it is forwarded to. A parameter with no name
+   (`&`, forwarded where the walk does not follow it) may. */
+static unsigned char *ie_blk_escape_table(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  unsigned char *esc = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  for (int round = 0, more = 1; more && round < 16; round++) {
+    more = 0;
+    for (int s = 0; s < c->nscopes; s++) {
+      Scope *sc = &c->scopes[s];
+      if (esc[s] || !sc->blk_param) continue;
+      int body = sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "body") : -1;
+      int e = !sc->blk_param[0] || sc->def_node < 0 || ie_blk_escapes_in(c, s, sc->blk_param, body, -1, -1, esc);
+      if (e) { esc[s] = 1; more = 1; }
+    }
+  }
+  return esc;
+}
+
 static void ie_rself_mark_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (c->an.ie_rself_done++) return;
+  unsigned char *esc = ie_blk_escape_table(c);
   /* the live tree's literals only: through a detached container's
      `class_eval do ... end` (its statements now a class body's own) the
      body's ivar write became another self's reflective set */
@@ -1935,11 +2011,13 @@ static void ie_rself_mark_literals(Compiler *c) {
       if (sci >= 0 && call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0) known = 0;
     }
     if (known >= 0) take = known;
+    /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
-      take = c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, sp_streq(nm, "new") ? "initialize" : nm);
+      take = c->scopes[s].name && c->scopes[s].blk_param && esc[s] && sp_streq(c->scopes[s].name, sp_streq(nm, "new") ? "initialize" : nm);
     if (take) ie_rself_literal(c, blk);
   }
   free(live);
+  free(esc);
 }
 
 /* See analyze_internal.h. */

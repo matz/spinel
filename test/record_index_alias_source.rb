@@ -20,3 +20,15 @@ begin
 rescue NameError => e
   p [e.class, e.name]
 end
+
+# Removal exposes the include. A prior alias keeps its original source.
+Pair = Struct.new(:x)
+class << Pair
+  include Index
+  alias original []
+  remove_method :[]
+  alias saved []
+end
+p Pair.original(1)
+p Pair.saved(1)
+p via(Pair)

@@ -6028,6 +6028,12 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
   return 0;
 }
 
+static int record_index_at(Compiler *c, int ci, int at) {
+  LoadPoint p = elab_point_of(c, at);
+  return elab_original_cmethod_at(c, ci, "[]", p) &&
+         elab_own_cmethod_at(c, ci, "[]", p) == ELAB_NO;
+}
+
 /* Only lower a direct call when [] still meant the constructor at the
    alias. Leave the class method table intact for dynamic receivers. */
 int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
@@ -6053,7 +6059,7 @@ int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
          !elab_history_vis_word(c, ci, 1, name) && !elab_history_vis_word(c, ci, 1, "[]") &&
          !elab_history_unplaced(c, ci, 1, name, 1) &&
          !elab_point_may(c, at) && !elab_point_partial(c, at) &&
-         !alias_target_defined_before(c, cl, ci, "[]", at, 1);
+         record_index_at(c, ci, at);
 }
 
 /* The class or module body node `n` stands in, innermost first, or -1 at the
@@ -6711,7 +6717,7 @@ void register_aliases(Compiler *c) {
        singleton include sits behind it, so do not copy that module's
        implementation into the alias. A prepend still comes first. */
     int record = a[i].sg && c->classes[a[i].cls].is_struct && is_aref_name(a[i].target) &&
-                 elab_own_cmethod_at(c, a[i].cls, a[i].target, elab_point_of(c, a[i].node)) == ELAB_NO;
+                 record_index_at(c, a[i].cls, a[i].node);
     int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i]);
     /* (the def is kept on the alias for register_alias_methods, which makes
        its copy: asked again there, a method made since, an accessor alias's

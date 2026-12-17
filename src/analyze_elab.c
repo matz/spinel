@@ -13948,6 +13948,7 @@ int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
     const LrDef *v = NULL;
     int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
     if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }
+    if (lr_builtin_singleton_ends(c, cls, 1, name)) break;
     cls = lr_super(c, cls);
   }
   lr_memo_free(&memo);
@@ -15096,6 +15097,15 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
      (lr_may_dominates: that run has made it) */
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
+}
+/* An original singleton entry survives only if no program version
+   displaced it. lr_own also returns ELAB_NO for a removal, but leaves
+   the removal in v: lookup must then continue into the ancestors. */
+int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name || p.region < 0) return 0;
+  const LrDef *v = NULL;
+  int o = lr_own(c, lr_hist(c->lrec, cls, 1, name, 0), NULL, p, 0, 0, &v);
+  return o == ELAB_NO && !v;
 }
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;

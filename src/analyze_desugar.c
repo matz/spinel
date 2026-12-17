@@ -6627,6 +6627,9 @@ static int chain_operand_ok(Compiler *c, int id, int n) {
      user-defined #chain is excluded by the caller, so an untyped operand is
      taken at its word; if it turns out to have no #to_a, that call reports it. */
   if (t == TY_UNKNOWN) return 1;
+  /* (...as is a local nil and that empty literal reach: `a = []` beside a later `a = nil` reads as nil while the
+     literal is untyped) */
+  if (t == TY_NIL && nt_kind(c->nt, n) == NK_LocalVariableReadNode) return 1;
   if (ty_is_object(t)) {
     int ci = ty_object_class(t);
     return ci >= 0 && call_target(c, id, ci, "each", CT_METHODS, NULL) >= 0;
@@ -14814,7 +14817,9 @@ int desugar_array_first_last(Compiler *c) {
            (K-028, kilau docs/CATALOG.md) */
         cplan_method_vis(c, -1, k, "first", 0, NULL) != SP_VIS_PUBLIC ||
         cplan_method_vis(c, -1, k, "last", 0, NULL) != SP_VIS_PUBLIC) user_fl = 1;
-  if (user_fl) return 0;
+  /* Array's endpoints read a slot directly. A rewritten [] would
+     instead dispatch to the program's replacement. */
+  if (user_fl || elab_reopen_answers(c, "Array", "[]")) return 0;
   static const char *const calls_of[] = { "first", "last", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
   int inference_may_rewrite_receiver = c->has_cm_builtin_alias;
@@ -15201,7 +15206,7 @@ int desugar_array_at(Compiler *c) {
         /* a bare `private :at` reopening with no redefinition (K-028,
            kilau docs/CATALOG.md), same reason as desugar_array_first_last */
         cplan_method_vis(c, -1, k, "at", 0, NULL) != SP_VIS_PUBLIC) user_at = 1;
-  if (user_at) return 0;
+  if (user_at || elab_reopen_answers(c, "Array", "[]")) return 0;
   /* a class method `at` of the program's own (Stamp.at): a receiver that
      is boxed, or not typed yet, may hold that Class at run time */
   int user_cat = 0;
@@ -29090,6 +29095,8 @@ int desugar_stored_enum_each_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_ref(nt, par, "body", st);
     nt_node_set_ref(nt, w, "value", par);
     nt_node_set_int(nt, w, "enum_src", v);
+    /* (the call the held local's Enumerator came from: a row that walks only some sources asks it) */
+    nt_node_set_int(nt, v, "enum_held_src", nt_ref(nt, hw, "value"));
   }
   int sr = nt_new_node(nt, "LocalVariableReadNode");
   if (sr < 0) return 0;
@@ -29100,6 +29107,7 @@ int desugar_stored_enum_each_at(Compiler *c, LowerCtx *lc, int id) {
   { const char *vm = nt_str(nt, v, "name");
     nt_node_set_str(nt, id, "name", vm && sp_streq(vm, "each_with_index") ? "with_index" : vm); }
   nt_node_set_int(nt, id, "enum_copy", nt_int(nt, v, "enum_copy", -1));
+  nt_node_set_int(nt, id, "enum_held_src", nt_int(nt, v, "enum_held_src", -1));
   if (an) {
     int ar = nt_new_node(nt, "ArgumentsNode"), pr = nt_new_node(nt, "LocalVariableReadNode");
     if (ar < 0 || pr < 0) return 0;
@@ -38059,9 +38067,23 @@ int desugar_core_initialize_calls(Compiler *c) {
         else { fa[fn++] = ac == 2 ? av[1] : nt_new_node(nt, "NilNode"); fa[fn++] = ast_int(nt, 0); fa[fn++] = av[0]; }
         int fargs = ast_args(nt, fa, fn);
         nt_node_set_int(nt, clr, "node_line", line);
-        nt_node_set_ref(nt, id, "receiver", clr);
-        nt_node_set_ref(nt, id, "arguments", fargs);
-        nt_node_set_str(nt, id, "name", "fill");
+        /* (a receiver read again without running code, a local, an ivar or self: `(a.clear; a.fill(0, n) { })`,
+           whose fill is a store into the receiver itself, which the block's values widen as a store's do) */
+        int again = blk >= 0 ? core_init_recv_copy(c, recv, id) : -1;
+        if (again >= 0) {
+          int fc = ast_call(nt, again, "fill", fargs);
+          nt_node_set_ref(nt, fc, "block", blk);
+          nt_node_set_int(nt, fc, "node_line", line);
+          int body[2] = { clr, fc };
+          int st = ast_stmts(nt, body, 2);
+          nt_node_reset(nt, id, "ParenthesesNode");
+          nt_node_set_ref(nt, id, "body", st);
+        }
+        else {
+          nt_node_set_ref(nt, id, "receiver", clr);
+          nt_node_set_ref(nt, id, "arguments", fargs);
+          nt_node_set_str(nt, id, "name", "fill");
+        }
       }
       else continue;
     }

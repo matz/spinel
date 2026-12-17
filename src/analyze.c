@@ -34849,11 +34849,10 @@ static int obj_nil_arg(Compiler *c, int a) {
   LocalVar *al = as && an ? scope_local(as, an) : NULL;
   return al && al->is_param && al->obj_nilable;
 }
-static int mark_nullable_params_of_call(Compiler *c, int id, int mi) {
+int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   Scope *m = &c->scopes[mi];
-  int an; const int *av = nt_call_args(nt, id, &an);
   ArgLayout L;
   call_layout(c, m, av, an, &L);
   for (int k = 0; k < m->nparams; k++) {
@@ -34915,6 +34914,11 @@ static int mark_nullable_params_of_call(Compiler *c, int id, int mi) {
   }
   arg_layout_free(&L);
   return changed;
+}
+
+static int mark_nullable_params_of_call(Compiler *c, int id, int mi) {
+  int an; const int *av = nt_call_args(c->nt, id, &an);
+  return mark_nullable_params_of_args(c, av, an, mi);
 }
 
 /* Can an argument of call id, or a keyword's value, be nil, as
@@ -36952,6 +36956,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   /* ... and a Thread.new block's Integer or Float parameter takes the nil
      its argument can be */
   changed |= mark_nullable_thread_params(c);
+  bind_case_callable_subjects(c, 1, &changed);
   /* ... and a `super` with arguments binds the method it reaches */
   NT_FOREACH_KIND(nt, NK_SuperNode, id) {
     Scope *ss = comp_scope_of(c, id);

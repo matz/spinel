@@ -20622,6 +20622,88 @@ static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, int nargs, 
     return struct_new_types_members_at(c, id, k, 1);
   return 0;
 }
+/* The slot reached by the single case subject. A builtin wrapper
+   already has a receiver in slot zero. */
+static LocalVar *case_subject_param(Compiler *c, Scope *m, int shift) {
+  int pi = shift ? shift : arm_arg_param(c, m);
+  if (pi < 0 || pi >= m->nparams || pi == m->rest_idx || !m->pnames[pi]) return NULL;
+  LocalVar *p = scope_local(m, m->pnames[pi]);
+  return p && !p->rbs_seeded ? p : NULL;
+}
+
+static TyKind case_subject_type(Compiler *c, int pred) {
+  TyKind at = infer_type(c, pred);
+  if (ty_is_nil_void_or_unknown(at)) return TY_POLY;
+  return at;
+}
+
+/* A boxed when operand may invoke any escaped Method. A builtin wrapper
+   already has a receiver in slot zero and takes its operand boxed. */
+static int bind_boxed_case_subject(Compiler *c, int pred, const int *caps, int n) {
+  if (!n) return 0;
+  TyKind at = case_subject_type(c, pred);
+  int changed = 0;
+  for (int j = 0; j < n; j++) {
+    int mi = method_obj_target_mi(c, caps[j]);
+    if (mi < 0) continue;
+    int shift = method_call_param_shift(c, caps[j], mi);
+    LocalVar *p = case_subject_param(c, &c->scopes[mi], shift);
+    if (p && p->type != TY_METHOD) changed |= lv_widen(p, shift ? TY_POLY : at);
+  }
+  return changed;
+}
+
+/* `case x when m` invokes m.===(x), including when m was converted
+   from a Method to a Proc. A subject is a single positional argument. */
+void bind_case_callable_subjects(Compiler *c, int nullable, int *changed) {
+  const NodeTable *nt = c->nt;
+  int *caps = NULL, ncaps = -1;
+  NT_FOREACH_KIND(nt, NK_CaseNode, cs) {
+    int pred = nt_ref(nt, cs, "predicate");
+    if (pred < 0 || (nullable && !nullable_int_value(c, pred))) continue;
+    int nw = 0; const int *whens = nt_arr(nt, cs, "conditions", &nw);
+    for (int w = 0; w < nw; w++) {
+      int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
+      for (int k = 0; k < wc; k++) {
+        int cond = conds[k];
+        TyKind ct = infer_type(c, cond);
+        if (!nullable && ct == TY_POLY && nt_kind(nt, cond) != NK_SplatNode) {
+          if (ncaps < 0) caps = method_caps_boxed(c, &ncaps);
+          *changed |= bind_boxed_case_subject(c, pred, caps, ncaps);
+        }
+        else if (!nullable && ct == TY_MATCHDATA) {
+          int mi = cplan_matchdata_target(c, cs, "===");
+          if (mi < 0) continue;
+          LocalVar *p = case_subject_param(c, &c->scopes[mi], 0);
+          if (p) *changed |= lv_widen(p, TY_POLY);
+          *changed |= bind_args_params(c, cs, mi, &pred, 1);
+        }
+        else if (ct == TY_METHOD || ct == TY_PROC) {
+          int *nodes;
+          int n = ct == TY_METHOD ? method_recv_nodes(c, cond, &nodes) : proc_to_proc_method_nodes(c, cond, &nodes);
+          for (int j = 0; j < n; j++) {
+            int mi = method_obj_target_mi(c, nodes[j]);
+            if (mi < 0) continue;
+            int shift = method_call_param_shift(c, nodes[j], mi);
+            if (nullable) {
+              if (!shift) *changed |= mark_nullable_params_of_args(c, &pred, 1, mi);
+              continue;
+            }
+            TyKind at = case_subject_type(c, pred);
+            if (shift || at == TY_POLY) {
+              LocalVar *p = case_subject_param(c, &c->scopes[mi], shift);
+              if (p) *changed |= lv_widen(p, TY_POLY);
+            }
+            if (!shift) *changed |= bind_args_params(c, cs, mi, &pred, 1);
+          }
+          free(nodes);
+        }
+      }
+    }
+  }
+  free(caps);
+}
+
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -21360,80 +21442,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       else if (omb < 0) changed |= bind_call_params(c, id, plan_top_def_target(c, id));
     }
   }
-  /* `case x when m` with m a Method calls m with x, as `m === x` does */
-  int *boxed_caps = NULL, nboxed_caps = -1;
-  NT_FOREACH_KIND(nt, NK_CaseNode, cs) {
-    int pred = nt_ref(nt, cs, "predicate");
-    if (pred < 0) continue;
-    int nw = 0; const int *whens = nt_arr(nt, cs, "conditions", &nw);
-    for (int w = 0; w < nw; w++) {
-      int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
-      for (int k = 0; k < wc; k++) {
-        TyKind ct = infer_type(c, conds[k]);
-        /* a boxed operand can hold any Method the program captures: each
-           captured target takes the subject in the parameter one argument binds
-           to, as a
-           boxed call's argument reaches the captures */
-        if (ct == TY_POLY && nt_kind(nt, conds[k]) != NK_SplatNode) {
-          if (nboxed_caps < 0) boxed_caps = method_caps_boxed(c, &nboxed_caps);
-          if (nboxed_caps == 0) continue;
-          TyKind at = infer_type(c, pred);
-          if (ty_is_nil_void_or_unknown(at)) at = TY_POLY;
-          for (int bi = 0; bi < nboxed_caps; bi++) {
-            /* (only a capture whose value can be boxed: one held in a
-               Method local and only called keeps its typed parameter) */
-            int mn = boxed_caps[bi];
-            int tmi = method_obj_target_mi(c, mn);
-            if (tmi < 0) continue;
-            Scope *tm = &c->scopes[tmi];
-            int shift = method_call_param_shift(c, mn, tmi), pi = shift;
-            /* (the parameter one argument binds to: `def m(a = 0, b)` binds it to b) */
-            if (!shift) {
-              ArgLayout L;
-              call_layout(c, tm, &pred, 1, &L);
-              pi = -1;
-              for (int i = 0; i < L.n; i++) if (L.from[i] == ARG_NODE && L.arg[i] == 0) { pi = i; break; }
-              arg_layout_free(&L);
-            }
-            LocalVar *p0 = pi >= 0 && pi < tm->nparams && pi != tm->rest_idx && tm->pnames[pi] ? scope_local(tm, tm->pnames[pi]) : NULL;
-            /* (a builtin's wrapper takes it boxed: the boxed call reaches a
-               wrapper through its poly ABI, which a pointer slot has not) */
-            if (p0 && !p0->rbs_seeded && p0->type != TY_METHOD && lv_widen(p0, shift ? TY_POLY : at)) changed = 1;
-          }
-          continue;
-        }
-        if (ct == TY_MATCHDATA) {
-          int tmi = cplan_matchdata_target(c, cs, "===");
-          if (tmi >= 0) {
-            int pix = arm_arg_param(c, &c->scopes[tmi]);
-            LocalVar *plv = pix >= 0 && pix != c->scopes[tmi].rest_idx && c->scopes[tmi].pnames[pix]
-                            ? scope_local(&c->scopes[tmi], c->scopes[tmi].pnames[pix]) : NULL;
-            if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
-            changed |= bind_args_params(c, cs, tmi, &pred, 1);
-          }
-          continue;
-        }
-        if (ct != TY_METHOD) continue;
-        int *mns; int nmn = method_recv_nodes(c, conds[k], &mns);
-        for (int j = 0; j < nmn; j++) {
-          int tmi = method_obj_target_mi(c, mns[j]);
-          if (tmi < 0) continue;
-          int shift = method_call_param_shift(c, mns[j], tmi);
-          if (!shift) { changed |= bind_args_params(c, cs, tmi, &pred, 1); continue; }
-          /* a bound builtin's wrapper: the subject is its first operand */
-          Scope *tm = &c->scopes[tmi];
-          LocalVar *p0 = shift < tm->nparams && shift != tm->rest_idx ? scope_local(tm, tm->pnames[shift]) : NULL;
-          if (p0 && !p0->rbs_seeded) {
-            TyKind at = infer_type(c, pred);
-            if (ty_is_nil_or_void(at)) at = TY_POLY;
-            if (lv_widen(p0, at)) changed = 1;
-          }
-        }
-        free(mns);
-      }
-    }
-  }
-  free(boxed_caps);
+  bind_case_callable_subjects(c, 0, &changed);
   mtab_pop(c, mt_pass);
   if (!settle || !ipt_work_next(c, &w, &ids, &nids)) break;
   }

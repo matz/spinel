@@ -272,6 +272,9 @@ int elem_block_params(Compiler *c, int call, int *recv_out);
 int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo **out);
 int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out);
 void mark_array_or_nil_slots(Compiler *c);
+int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi);
+void bind_case_callable_subjects(Compiler *c, int nullable, int *changed);
+
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);
    id >= 0; id = an_calls_named_next(id)). Check each node as before. */
 int an_calls_named_first(Compiler *c, const char *name);

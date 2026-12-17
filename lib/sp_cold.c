@@ -6645,6 +6645,8 @@ static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int 
 }
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
   if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");
+  /* (Enumerable#take and #first make their Array of n before the walk, enum_take, enum_first) */
+  if (n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   if (n == 0) return r;

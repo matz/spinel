@@ -262,6 +262,8 @@ typedef struct {
   sp_BoundMethod bm;
   sp_RbVal recv;          /* nil when unbound */
   const FxMethod *m;
+  const struct FxEntry *at; /* the entry of the ancestors where method() found m:
+                               a super in m goes on after it; NULL for none */
   sp_sym name;
   const FxClass *klass;   /* unbound: the class or module that gave it */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
@@ -779,6 +781,7 @@ static void fx_require_exact(const char *path);
 
 /* responds.c */
 static int fx_rs_responds(sp_RbVal r, const char *mn);
+static int fx_rs_singleton(const char *cls, const char *mn);
 static int fx_rs_known(sp_RbVal r, const char *mn);
 static int fx_rs_lacks(sp_RbVal r, const char *mn);
 static int fx_rs_errno_name(const char *name);

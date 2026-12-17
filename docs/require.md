@@ -238,6 +238,42 @@ warning (or refused, under the gate). Working out which roots and which objects
 a dependency set implies is what [`spin flags`](spin.md#building-outside-spin)
 does for you.
 
+### Shipping a data file with a library
+
+A library can read its version with
+`File.read(File.expand_path("../VERSION", __dir__))`. To keep the binary
+working after the library directory is removed, select the file at build time.
+
+```sh
+spinel -I example/lib --embed-file="$(cd example && pwd -P)/VERSION" app.rb
+```
+
+Each `--embed-file` takes one regular file of at most 1 MiB; give the option
+once for each file to embed. Give its absolute path with a leading slash. Its
+contents become part of the binary, so use it only for public data and rebuild
+when the file changes.
+
+Only whole-file `File.read` and `File.binread` calls in files loaded by
+`require` or `require_relative` can use the snapshot. The path must match
+exactly as an absolute literal or resolve to it through
+`File.expand_path("...", __dir__)`. Reads in the main program, computed paths
+and reads with a length or offset still run normally.
+Without the option all reads take place at runtime.
+
+The build tells you about both sides. Each such read whose file was not
+selected is warned once, with the option that would embed it:
+
+```
+spinel: warning: /path/lib/example.rb:3 reads /path/VERSION at run time; --embed-file=/path/VERSION would embed it
+```
+
+and a selected file that no such read names is warned too, since the option
+then embeds nothing:
+
+```
+spinel: warning: --embed-file=/path/DATA: no whole-file read in a required library names it; it is not embedded
+```
+
 ### Planned
 
 - C in a feature is reached through [FFI](FFI.md) today (wrapping an existing

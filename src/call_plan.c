@@ -27142,7 +27142,7 @@ int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
    own history's versions. The writes are placed list by list, one rebuild
    of each list's statements: ahead of a statement in the order made, after
    it in the reverse order, as one insertion at a time placed them. */
-typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class */
+typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls, from; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class; from: a visibility cell's write of the value of visibility cell from - 1 (an alias of an original whose visibility the run tells, elab_alias_vis_source) */
 static void ver_write_add(VerWrite **w, int *nw, VerWrite x) {
   if (!(*nw & (*nw - 1))) *w = sp_xrealloc(*w, sizeof **w * (size_t)(*nw ? 2 * *nw : 1));
   (*w)[(*nw)++] = x;
@@ -27753,6 +27753,8 @@ static int ver_io_class_remove(Compiler *c, const int *par, const ElabVersion *v
    before), into *w; *nh past the cells written. After the statement, but
    ahead of one that runs no code (ver_stmt_runs_no_code) or whose value is
    read, `r = def self.m = 1` ending a body, which the write would answer */
+static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerWrite **w, int *nw, int *nh,
+                            const ElabVersion *vs, int nv, int pass);
 static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCellsAt *cells, const ElabVersion *v, int rt, int pass, VerWrite **wp, int *nwp, int *nh) {
   /* (a body remove_method / undef_method / undef checks presence and writes
      its cell in order at emission time, emit_body_remove_undef) */
@@ -27767,13 +27769,26 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, node, -2 - v->cell);
   int cw = ver_cell_once(cells, node, v->cell);
   if (!cw && !vw) return;
+  /* (an alias whose original's visibility the run tells takes that original's visibility cell as it runs: the
+     original's cells are written as well, its versions' and its words') */
+  int from = 0;
+  if (vw) {
+    ElabVersion src[VER_MAX_ARMS];
+    int si = elab_alias_vis_source(c, v, src, VER_MAX_ARMS);
+    if (si > 0) {
+      from = src[si - 1].cell + 1;
+      ver_word_writes(c, par, cells, wp, nwp, nh, src, si, pass);
+      for (int j = 0; j < si; j++) ver_write_version(c, nt, par, cells, &src[j], 1, pass, wp, nwp, nh);
+    }
+  }
   if (pass) {
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
     int only = elab_version_by_class(c, v);
     VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
     if (cw) ver_write_add(wp, nwp, x);
-    if (vw) x.n = v->v->vis, x.vis = 1, ver_write_add(wp, nwp, x);
+    if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
     if (v->cell >= *nh) *nh = v->cell + 1;
+    if (from > *nh) *nh = from;
   }
   /* Not the lone conditional def's dispatcher alone: it stands after the condition, and the
      method is there as soon as one of its arms (`name#__condN`, cond_disp) runs in its branch */
@@ -28185,6 +28200,17 @@ static int ver_cells_put(Compiler *c) {
     all[nz] = w[k];
     all[nz].k = nz;
     all[nz].g = ver_cell_node(c, cell, w[k].stmt, w[k].n);
+    if (w[k].from > 0) {
+      /* (the original's visibility cell, read where the alias runs) */
+      char src[32];
+      ver_vis_cell_name(w[k].from - 1, src);
+      int rd = nt_new_node(nt, "GlobalVariableReadNode");
+      nt_node_set_str(nt, rd, "name", src);
+      nt_node_set_int(nt, rd, "node_line", nt_int(nt, w[k].stmt, "node_line", 0));
+      comp_grow_node_arrays(c);
+      c->nscope[rd] = c->nscope[w[k].stmt];
+      nt_node_set_ref(nt, all[nz].g, "value", rd);
+    }
     if (w[k].cls > 0) {
       nt_node_set_int(nt, all[nz].g, "ver_cell_cls", w[k].cls);
       c->has_ver_cell_cls = 1;

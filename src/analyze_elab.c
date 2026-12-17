@@ -12221,6 +12221,7 @@ int elab_method_vis_unplaced(Compiler *c, const char *name) {
   free(ids);
   return seen;
 }
+static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped);
 /* See analyze.h. */
 int elab_method_vis_varies(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
@@ -12234,6 +12235,9 @@ int elab_method_vis_varies(Compiler *c, const char *name) {
         /* (an undef or remove gives no method to have one) */
         if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
         if (v->kind == LR_VIS || (vis >= 0 && v->vis != vis)) vary = 1;
+        /* (an alias that takes its original's visibility as the run has it, lr_alias_vis_source) */
+        { const LrHist *oh = NULL; int unm = 0;
+          if (!vary && v->kind == LR_ALIAS && lr_alias_vis_source(c, &r->hist[i], v, &oh, &unm)) vary = 1; }
         vis = v->vis;
       }
     x->visvar = vary ? 2 : 1;
@@ -14660,6 +14664,23 @@ static const LrDef *lr_kernel_copy(Compiler *c, const LrHist *h, const LrDef *v,
     if ((*oh)->v[j].node == cp) return &(*oh)->v[j];
   return NULL;
 }
+static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unmapped, int physical);
+/* The version of an alias v's original in the class's own history that v copies, where that original's visibility
+   only the run tells (a word under a condition, `private :orig if c`, ahead of `alias copy orig`): the alias takes
+   the visibility it has when the alias runs, which its cell then holds. NULL for any other v; *oh its history. */
+static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped) {
+  if (v->kind != LR_ALIAS || !v->target || v->body || v->unplaced || v->absent || sp_streq(v->target, h->name)) return NULL;
+  LoadPoint pv = elab_point_of(c, v->node);
+  if (pv.region < 0) return NULL;
+  const LrHist *sh = lr_hist(c->lrec, h->a, h->b, v->target, 0);
+  if (!sh) return NULL;
+  const LrHist *st = lr_table_twin(c, sh);
+  const LrDef *at = NULL;
+  if (lr_own(c, sh, st, pv, 0, 0, &at) != ELAB_YES || !at || at->kind == LR_ALIAS) return NULL;
+  if (lr_version_vis(c, sh, at, unmapped, 0) >= 0 || !lr_vis_cellable(c, sh, st)) return NULL;
+  *oh = sh;
+  return at;
+}
 static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unmapped, int physical) {
   const NodeTable *nt = c->nt;
   const LrHist *kh = NULL;
@@ -14669,6 +14690,8 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
   LoadPoint pv = elab_point_of(c, v->node), pw = { -1, -1, -1 };
   int vis = v->vis, changed = 0;
   if ((pv.region < 0 && !v->body) || v->unplaced) return v->vis;
+  { const LrHist *oh = NULL;
+    if (lr_alias_vis_source(c, h, v, &oh, unmapped)) return -1; }
   for (int k = 0; k < 2; k++)
     for (int i = 0, n = k ? (t ? t->n : 0) : h->n; i < n; i++) {
       const LrDef *w = k ? &t->v[i] : &h->v[i], *at = NULL;
@@ -14707,6 +14730,29 @@ int elab_version_vis(Compiler *c, const ElabVersion *ev) {
   int unmapped = 0, vis = lr_version_vis(c, h, v, &unmapped, 0);
   if (!unmapped) v->arm_vis = (unsigned char)(vis + 2);
   return vis;
+}
+/* See analyze.h. */
+int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL, *oh = NULL;
+  int unmapped = 0;
+  for (int i = 0; h && i < h->n; i++)
+    if (h->v[i].node == node && h->v[i].kind == LR_ALIAS) return lr_alias_vis_source(c, h, &h->v[i], &oh, &unmapped) != NULL;
+  return 0;
+}
+/* See analyze.h. */
+int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && ev->hist >= 0 && ev->hist < r->nhist ? &r->hist[ev->hist] : NULL;
+  if (!h || ev->v < h->v || ev->v >= h->v + h->n) return 0;
+  const LrHist *oh = NULL;
+  int unmapped = 0;
+  const LrDef *at = lr_alias_vis_source(c, h, ev->v, &oh, &unmapped);
+  if (!at) return 0;
+  int n = elab_history_versions(c, oh->a, oh->b, oh->name, src, cap), found = -1;
+  for (int i = 0; i < n && found < 0; i++) if (src[i].v == at) found = i;
+  if (found < 0) return 0;
+  return found + 1;
 }
 /* Reflection can observe a visibility word even with no call of the name. */
 int elab_physical_version_vis(Compiler *c, const ElabVersion *ev) {
@@ -23089,6 +23135,26 @@ void elab_tag_feature_parent(NodeTable *nt, int id, int parent) {
     if (ch != skip) elab_tag_feature_parent(nt, ch, parent);
 }
 
+/* The one def of hook on module mod's singleton where the record cannot tell it ran only because the module's one
+   opening may not run (`if c; module M; def self.append_features(b) ... end; end`): a statement of that body with only
+   defs, classes and modules ahead of it. A mixin that names mod runs after the opening did (the constant is made
+   there), so the def has run too. NULL for any other. */
+static const LrDef *lr_feat_sole_opening_def(Compiler *c, int mod, const char *hook) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  const LrClass *k = mod >= 0 ? lr_class(r, mod) : NULL;
+  if (!k || k->nopen != 1) return NULL;
+  const LrHist *h = lr_hist(r, mod, 1, hook, 0);
+  if (!h || h->n != 1 || h->v[0].kind != LR_DEF || h->v[0].node < 0) return NULL;
+  int dn = h->v[0].node, body = class_def_body(nt, k->open[0].node), bn = 0;
+  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (bv[i] == dn) return &h->v[0];
+    NodeKind bk = nt_kind(nt, bv[i]);
+    if (bk != NK_DefNode && !nt_is_class_or_mod_kind(bk)) return NULL;
+  }
+  return NULL;
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -23134,6 +23200,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   }
   if (v->mod < 0) return 0;
   if (!lr_hook_live(c, v->mod, v->name, p, &d)) return 0;
+  /* (the module's one opening may not run, and the mixin that names it runs after it did) */
+  const LrDef *sole = !d && feat ? lr_feat_sole_opening_def(c, v->mod, v->name) : NULL;
+  if (sole) d = sole;
   int dn = d ? d->node : -1;
   /* spliced: the module's own `def self.<hook>(base)` or `class << self` /
      `class << M` `def <hook>(base)`, one required parameter (a keyword or a
@@ -23190,7 +23259,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     for (int q = 0, m = ps >= 0 ? nt_num_arrs(nt, ps) : 0; q < m; q++) { nt_arr_at(nt, ps, q, &na); total += na; }
     r->feat.mod = v->mod; r->feat.cls = target_cls; r->feat.p = p; r->feat.hdr = hdr;
     r->feat.biv = NULL; r->feat.param = param; r->feat.note = node; r->feat.anc_dirty = 0; r->feat.const_dirty = 0;
-    if (mn0 != 1 || elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES ||
+    if (mn0 != 1 || (!sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES) ||
         (mxn && lr_defines(c->lrec, mxn)) || (mcn && lr_defines(c->lrec, mcn)) ||
         (ext_hook && v->cls == v->mod) ||
         !param || !lone || total != 1 || !(self_hook || sclass_hook || ext_hook) || nt_int(nt, dn, "cond_lone_disp", 0) ||
@@ -24627,6 +24696,12 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
     }
   }
   int v = lr_vis_last(c, cls, name, sg, p, &d);
+  /* (an alias of an original whose visibility the run tells takes the original's as it runs: its cell's) */
+  if (!sg && d && d->kind == LR_ALIAS) {
+    const LrHist *ah = lr_hist(c->lrec, cls, 0, name, 0), *oh = NULL;
+    int unm = 0;
+    if (ah && d >= ah->v && d < ah->v + ah->n && lr_alias_vis_source(c, ah, d, &oh, &unm)) return -1;
+  }
   return !sg && d && lr_word_gated(c, d) && elab_method_vis_gated(c, name) ? -1 : v;
 }
 
@@ -24691,6 +24766,19 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name) {
   return core_bit_of_vis(v);
 }
 
+/* See analyze.h. */
+int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node) {
+  LoadRecord *r = c->lrec;
+  LoadPoint p = elab_point_of(c, node);
+  if (!r || !r->recorded || cls < 0 || !name || p.region < 0 || !lr_ready(c, p)) return 0;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  if (!h || h->n == 0) return 0;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->unplaced || v->body || elab_cmp(elab_point_of(c, v->node), p) != PROG_AFTER) return 0;
+  }
+  return 1;
+}
 int elab_main_def_live_at(Compiler *c, int node, const char *name) {
   LoadPoint p = elab_point_of(c, node);
   const LrDef *md = NULL, *od = NULL;

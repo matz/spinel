@@ -8638,6 +8638,119 @@ static int bsm_root_name(const char *n) {
    the builtin's wrapper whose call binds the builtin's own method, whatever
    the program defines in front of it. A Method of an entry over late layers
    and a class method's are left as they were. */
+/* The builtin class whose method is behind method mi's, for super_method call id to answer (the checks below), or
+   NULL where the step is the program's own, a layer's, or none. */
+static const char *bsm_builtin_parent(Compiler *c, int id, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return NULL;
+  const Scope *m = &c->scopes[mi];
+  if (m->is_cmethod || m->class_id < 0 || m->entry != ENTRY_NONE) return NULL;
+  const char *sym = comp_scope_user_name(m);
+  const char *bo = sym ? comp_super_bowner(c, m, sym) : NULL;
+  if (!bo) return NULL;
+  /* a method of the program behind it is the super_method's, unless it is
+     an Object, Kernel or BasicObject reopening's and the builtin answers
+     ahead of those (String#concat before an Object#concat), as the super
+     call's own lookup takes it */
+  int t = cplan_super_target(c, -1, m, NULL);
+  if (t < 0) t = cplan_super_method_target(c, mi);
+  if (t >= 0) {
+    int tk = c->scopes[t].class_id;
+    const char *tn = tk >= 0 ? c->classes[tk].name : "Object";
+    if (!bsm_root_name(tn) || bsm_root_name(bo)) return NULL;
+  }
+  /* an undef_method of the name in a class between them that has run
+     where the super_method is asked stops the lookup: none, nil (one above
+     the builtin's class is behind it, and does not) */
+  int par = c->classes[m->class_id].parent;
+  if (par >= 0 && c->classes[par].name && !builtin_table_known(c->classes[par].name)) {
+    int u = cplan_undef_at(c, id, par, sym);   /* (the record's answer at the call, else the table's) */
+    if (u > 0 || (u < 0 && cplan_undef_stops(c, id, par, sym))) return NULL;
+  }
+  return bo;
+}
+/* `o.method(s).super_method`, the capture by a name the run gives (its arms, dyn_send_arms, each a capture by a
+   literal name): where some arm's method has a builtin's behind it, the call becomes
+   `(r = o; t = r.method(s); t.name == :sym && t.owner == K ? r.method(:sym) : ... : t.super_method)`, each such
+   arm's the builtin's Method as desugar_builtin_super_method makes it for a literal name, the rest the super_method
+   it was. 1 when it rewrote id. */
+static int bsm_dynamic_name(Compiler *c, int id, int x) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int narm = 0;
+  const char *xn = nt_kind(nt, x) == NK_CallNode ? nt_str(nt, x, "name") : NULL;
+  const int *arms = xn && sp_streq(xn, "method") ? nt_arr(nt, x, "dyn_send_arms", &narm) : NULL;
+  if (!arms || narm <= 0) return 0;
+  enum { BSD_CAP = 32 };
+  int mis[BSD_CAP], n = 0;
+  const char *bos[BSD_CAP];
+  for (int k = 0; k < narm; k++) {
+    if (!is_method_obj_call(c, arms[k])) return 0;
+    int mi = method_obj_target_mi(c, arms[k]);
+    const char *bo = bsm_builtin_parent(c, id, mi);
+    if (!bo) continue;
+    int dup = 0;
+    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi;
+    if (dup) continue;
+    if (n == BSD_CAP) return 0;
+    mis[n] = mi; bos[n] = bo; n++;
+  }
+  if (!n) return 0;
+  /* (the builtin's Method binds the receiver as its type has it: a boxed one would call the program's method again) */
+  int recv = nt_ref(nt, x, "receiver");
+  if (recv >= 0 && infer_type(c, recv) == TY_POLY) return 0;
+  char tn[96], rn[96];
+  snprintf(tn, sizeof tn, "__bsd_%s", comp_node_tag(c, id));
+  snprintf(rn, sizeof rn, "__bsr_%s", comp_node_tag(c, id));
+  int base = nt->count;
+  /* the receiver, read once into rn, which the send and each of its arms read */
+  if (recv >= 0) {
+    nt_node_set_ref(nt, x, "receiver", ast_lvar_read(nt, rn));
+    for (int k = 0; k < narm; k++)
+      if (nt_ref(nt, arms[k], "receiver") == recv) nt_node_set_ref(nt, arms[k], "receiver", ast_lvar_read(nt, rn));
+  }
+  int fb = te_call(nt, ast_lvar_read(nt, tn), "super_method", -1, -1);
+  nt_node_set_int(nt, fb, "bsm_dyn_done", 1);
+  int tail = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, fb));
+  for (int i = n - 1; i >= 0; i--) {
+    const Scope *m = &c->scopes[mis[i]];
+    const char *sym = comp_scope_user_name(m);
+    int s1 = ast_sym(nt, sym), s2 = ast_sym(nt, sym);
+    nt_node_set_str(nt, s1, "unescaped", sym);
+    nt_node_set_str(nt, s2, "unescaped", sym);
+    int same_name = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "name", -1, -1), "==", te_args1(nt, s1), -1);
+    int same_owner = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "owner", -1, -1), "==",
+                             te_args1(nt, te_const(nt, c->classes[m->class_id].name)), -1);
+    int both = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, both, "left", same_name);
+    nt_node_set_ref(nt, both, "right", same_owner);
+    int cap = te_call(nt, recv >= 0 ? ast_lvar_read(nt, rn) : nt_new_node(nt, "SelfNode"), "method", te_args1(nt, s2), -1);
+    nt_node_set_str(nt, cap, "bsm_owner", bos[i]);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", both);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
+    nt_node_set_ref(nt, ifn, "subsequent", tail);
+    if (i > 0) {
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
+      tail = els;
+    }
+    else tail = ifn;
+  }
+  int st[3], ns = 0;
+  if (recv >= 0) st[ns++] = ast_lvar_write(nt, rn, recv);
+  st[ns++] = ast_lvar_write(nt, tn, x);
+  st[ns++] = tail;
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, ns));
+  nt_node_set_int(nt, id, "bsm_dyn_of", x + 1);   /* (the super_method of x it is, for a Method it holds: boxed_method_held) */
+  comp_stamp_scope_from(c, base, id);
+  Scope *ss = comp_scope_of(c, id);
+  if (ss) {
+    scope_local_intern(ss, tn);
+    if (recv >= 0) scope_local_intern(ss, rn);
+  }
+  return 1;
+}
 static int desugar_builtin_super_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "super_method", NULL };
@@ -8648,40 +8761,19 @@ static int desugar_builtin_super_method(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
     int an = 0; nt_call_args(nt, id, &an);
     int x = nt_ref(nt, id, "receiver");
-    if (an || x < 0) continue;
+    if (an || x < 0 || nt_int(nt, id, "bsm_dyn_done", 0)) continue;
     /* the capture itself, or a local that holds that one capture alone */
     int mn = method_recv_node(c, x);
-    if (mn < 0 || (mn != x && nt_kind(nt, x) != NK_LocalVariableReadNode)) continue;
+    if (mn < 0) { changed |= bsm_dynamic_name(c, id, x); continue; }
+    if (mn != x && nt_kind(nt, x) != NK_LocalVariableReadNode) continue;
     const char *xn = nt_str(nt, mn, "name");
     if (!xn || !sp_streq(xn, "method")) continue;
     /* (a capture this pass made is the builtin's Method: its super_method is the builtin's own, below) */
     if (nt_str(nt, mn, "bsm_owner")) continue;
     int mi = method_obj_target_mi(c, mn);
-    if (mi < 0 || mi >= c->nscopes) continue;
-    const Scope *m = &c->scopes[mi];
-    if (m->is_cmethod || m->class_id < 0 || m->entry != ENTRY_NONE) continue;
-    const char *sym = comp_scope_user_name(m);
-    const char *bo = sym ? comp_super_bowner(c, m, sym) : NULL;
+    const char *bo = bsm_builtin_parent(c, id, mi);
     if (!bo) continue;
-    /* a method of the program behind it is the super_method's, unless it is
-       an Object, Kernel or BasicObject reopening's and the builtin answers
-       ahead of those (String#concat before an Object#concat), as the super
-       call's own lookup takes it */
-    int t = cplan_super_target(c, -1, m, NULL);
-    if (t < 0) t = cplan_super_method_target(c, mi);
-    if (t >= 0) {
-      int tk = c->scopes[t].class_id;
-      const char *tn = tk >= 0 ? c->classes[tk].name : "Object";
-      if (!bsm_root_name(tn) || bsm_root_name(bo)) continue;
-    }
-    /* an undef_method of the name in a class between them that has run
-       where the super_method is asked stops the lookup: none, nil (one above
-       the builtin's class is behind it, and does not) */
-    int par = c->classes[m->class_id].parent;
-    if (par >= 0 && c->classes[par].name && !builtin_table_known(c->classes[par].name)) {
-      int u = cplan_undef_at(c, id, par, sym);   /* (the record's answer at the call, else the table's) */
-      if (u > 0 || (u < 0 && cplan_undef_stops(c, id, par, sym))) continue;
-    }
+    const char *sym = comp_scope_user_name(&c->scopes[mi]);
     /* id becomes `recv.method(:sym)`: the capture's receiver (self where it
        has none), or a local's Method's own (`m.receiver`), which the local
        is read once for */
@@ -46902,6 +46994,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_kernel_fn_aliases", desugar_kernel_fn_aliases(c));   /* alias pp2 puts; pp2 x -> puts x, after the alias */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
+  AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
   AN_STEP_V("desugar_class_eval_value_tail", desugar_class_eval_value_tail(c));   /* x = K.class_eval do def a = 1; :v end -> x = (K.class_eval do def a = 1 end; K.class_eval do :v end) */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */

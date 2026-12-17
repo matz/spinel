@@ -9517,7 +9517,22 @@ static int desugar_builtin_method_obj(Compiler *c) {
           kcls = c->scopes[ks].class_id;
         if (kcls < 0) continue;
       }
-      else if (!kknown) continue;
+      else if (!kknown) {
+        /* Object's own builtin method captured on an implicit self that is not main's top level (a lambda's, a
+           def's: `-> { method(:inspect) }`) is self's: the capture is given its receiver, whose class's chain
+           the receiver's capture then reads (where a def of the program's answers the name, that def) */
+        if (builtin_object_method_known(ksym) && !an_user_defines_method(c, nm) &&
+            call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
+          int sn = nt_new_node(nt, "SelfNode");
+          if (sn < 0) continue;
+          comp_grow_node_arrays(c);
+          c->nscope[sn] = c->nscope[id];
+          c->node_cbody[sn] = c->node_cbody[id];
+          nt_set_self_receiver(nt, id, sn);
+          changed = 1;
+        }
+        continue;
+      }
       /* a user def wins where main has it at the capture; one that main defines only later (or removed) is not the
          Method's: it binds Kernel's, whose wrapper calls it through Kernel, not through main (CRuby's lookup at the
          capture) */
@@ -9637,6 +9652,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
         int bp = class_builtin_parent(c, ocid);
         for (int i = 0; bp != -116 && builtin_class_at(i); i++)
           if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) { sub_bcls = builtin_class_at(i)->name; break; }
+        /* (Object's own builtin method, `Foo.new.method(:inspect)`, where no def of the program's answers it) */
+        if (!sub_bcls && builtin_object_method_known(sym) && cplan_root_method(c, id, "Object", sym, NULL) < 0)
+          sub_bcls = "Object";
       }
       if (!obj_accessor && !sub_bcls) continue;       /* real def / non-accessor: handled elsewhere */
       if (obj_accessor) {

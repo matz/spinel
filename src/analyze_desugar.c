@@ -37263,6 +37263,96 @@ int desugar_send_aliases(Compiler *c) {
   return changed;
 }
 
+/* `alias orig respond_to?` (or alias_method) in a class of the program, of an Object / Kernel method no class of
+   the program defines: the class answers orig with the builtin's method, and a typed receiver's call reaches it, but
+   a value of more than one type reaches it only by the dispatch on its class, which has no method of the name and
+   raised NoMethodError. Where every call of the alias hands the same count of positionals the builtin takes, and
+   no other code names the alias (a send, a method object), the alias becomes `def orig(a0, &b) = respond_to?(a0,
+   &b)`: with no method of the old name in the program, the forwarder's call is the builtin's, as the alias's is. */
+static int oma_arity(const char *od, int *lo, int *hi) {
+  static const struct { const char *n; int lo, hi; } t[] = {
+    {"dup", 0, 0}, {"clone", 0, 0}, {"inspect", 0, 0}, {"to_s", 0, 0}, {"hash", 0, 0}, {"freeze", 0, 0},
+    {"frozen?", 0, 0}, {"object_id", 0, 0}, {"itself", 0, 0}, {"==", 1, 1}, {"!=", 1, 1}, {"eql?", 1, 1},
+    {"equal?", 1, 1}, {"is_a?", 1, 1}, {"kind_of?", 1, 1}, {"instance_of?", 1, 1}, {"respond_to?", 1, 2} };
+  for (size_t i = 0; od && i < sizeof t / sizeof t[0]; i++)
+    if (sp_streq(od, t[i].n)) { *lo = t[i].lo; *hi = t[i].hi; return 1; }
+  return 0;
+}
+/* Does the program name method nm other than by statement `skip`: a def, an alias to it, a symbol of it (a send,
+   define_method, method(:nm))? */
+static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, int n0, int syms, const char *same_od) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) { const char *dn = nt_str(nt, id, "name"); if (dn && sp_streq(dn, nm)) return 1; }
+    else if (id != skip && (k == NK_AliasMethodNode || (k == NK_CallNode && nt_str(nt, id, "name") &&
+                                                       sp_streq(nt_str(nt, id, "name"), "alias_method")))) {
+      const char *a = NULL, *b = NULL;
+      alias_pair_names(nt, id, &a, &b);
+      /* (another class's alias of the name to the same Object method is one of these too) */
+      if (a && sp_streq(a, nm) && !(same_od && b && sp_streq(b, same_od))) return 1;
+    }
+    else if (syms && k == NK_SymbolNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (v && sp_streq(v, nm)) {
+        /* (the alias statement's own names) */
+        int own = 0;
+        if (nt_kind(nt, skip) == NK_AliasMethodNode) own = nt_ref(nt, skip, "new_name") == id || nt_ref(nt, skip, "old_name") == id;
+        else { int an = 0; const int *av = nt_call_args(nt, skip, &an); for (int i = 0; i < an; i++) own |= av[i] == id; }
+        if (!own) return 1;
+      }
+    }
+  }
+  return 0;
+}
+int desugar_object_method_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m) || !class_def_is_class(nt, m)) continue;
+    const char *cls = class_def_key(c, m);
+    if (!cls || builtin_class_id(cls)) continue;
+    int body = class_def_body(nt, m);
+    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      int s = st[k], lo = 0, hi = 0;
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, s, &nw, &od);
+      if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#') || !oma_arity(od, &lo, &hi)) continue;
+      if (oma_named_elsewhere(nt, od, s, n0, 0, NULL) || oma_named_elsewhere(nt, nw, s, n0, 1, od)) continue;
+      int argc = -1, ok = 1;
+      for (int id = 0; id < n0 && ok; id++) {
+        if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
+        int an = 0; const int *av = nt_call_args(nt, id, &an);
+        if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+            (argc >= 0 && an != argc)) ok = 0;
+        argc = an;
+      }
+      if (!ok || argc < lo || argc > hi) continue;
+      char nwc[256], odc[256];
+      snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
+      int fd = alias_forwarder_like(nt, s, nwc, odc, argc);
+      if (fd < 0) continue;
+      /* (an operator's call has self for its receiver: `self == a0`) */
+      if (!isalpha((unsigned char)odc[0]) && odc[0] != '_') {
+        int fb = nt_ref(nt, fd, "body"), fbn = 0;
+        const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
+        if (fbn == 1) { int sf = fwd_new_node_like(nt, s, "SelfNode"); nt_node_set_ref(nt, fbb[0], "receiver", sf); }
+      }
+      st = nt_arr(nt, body, "body", &n);
+      int *out = malloc(sizeof(int) * (size_t)n);
+      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memcpy(out, st, sizeof(int) * (size_t)n);
+      out[k] = fd;
+      nt_node_set_arr(nt, body, "body", out, n);
+      free(out);
+      st = nt_arr(nt, body, "body", &n);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* --ext-class: the table of a class holds methods of fixed positional
    parameters only (ext_method_shape). A method with optional or rest
    parameters gets forwarders of that shape beside it, one for each count

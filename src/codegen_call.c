@@ -21036,22 +21036,16 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   refuse_setter_sym_block(c, id);
   TyKind rt = recv >= 0 ? comp_recv_type(c, recv) : TY_UNKNOWN;
-  /* chr(Encoding::UTF_8) on a boxed Integer: the codepoint, encoded */
-  if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "chr") && argc == 1 && !user_defines_or_reads(c, "chr") &&
-      nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
-    const char *enm = nt_str(nt, argv[0], "name");
-    int par = nt_ref(nt, argv[0], "parent");
-    const char *parnm = (par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode)
-                        ? nt_str(nt, par, "name") : NULL;
-    int utf8 = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "UTF_8");
-    int ascii = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "US_ASCII");
-    int bytes = parnm && sp_streq(parnm, "Encoding") && enm &&
-                (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"));
-    if (utf8 || ascii || bytes) {
-      int tvC = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tvC); emit_boxed(c, recv, b);
-      buf_printf(b, "; sp_box_str_fresh(%s(sp_poly_recv_i(\"chr\", _t%d))); })",
-                 utf8 ? "sp_int_chr_utf8" : ascii ? "sp_int_chr_ascii" : "sp_int_chr_binary", tvC);
+  if (rt == TY_POLY && name && sp_streq(name, "chr") && argc == 1 &&
+      nt_kind(nt, argv[0]) == NK_ConstantPathNode && !user_defines_or_reads(c, name)) {
+    ChrEncKind kind = cplan_chr_enc_kind(nt, argv[0]);
+    if (kind != CHR_ENC_UNSUP && kind != CHR_ENC_RUNTIME) {
+      /* Read the constant at its lexical site. A nested Encoding
+         module can bind the same name to a different encoding. */
+      /* A real Encoding, including an alias, is boxed and needs no
+         conversion. Only a known non-Encoding implies a to_str here. */
+      if (!ty_is_untyped(comp_ntype(c, argv[0]))) refuse_conv_hook_at(c, argv[0], argv[0], "to_str");
+      emit_poly_call2_ordered(c, "sp_poly_chr_enc", "", recv, argv[0], b);
       return 1;
     }
   }

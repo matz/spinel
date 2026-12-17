@@ -7720,12 +7720,25 @@ static void sp_int_chr_byte_check(sp_int n,sp_int max,const char*en){
 }
 const char*sp_int_chr_ascii(sp_int n){sp_int_chr_byte_check(n,127,"US-ASCII");return sp_plain_char((unsigned char)n);}
 const char*sp_int_chr_binary(sp_int n){sp_int_chr_byte_check(n,255,"ASCII-8BIT");return sp_bin_char((unsigned char)n);}
+const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 /* Integer#chr(enc) with an encoding known only at run time (an Encoding
    or a name, resolved as Encoding.find does: an unknown name is its
    ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another
    encoding has no String to answer. */
 const char*sp_int_chr_enc(sp_int n,sp_RbVal enc){
+  /* Ruby validates the integer before calling the name's to_str. */
+  if (sp_int_bit_length(n) > 62) sp_raise_cls("RangeError", "bignum out of char range");
+  if (n < 0 || (int64_t)n > 0xFFFFFFFFLL)
+    sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
+  if (enc.tag != SP_TAG_ENCODING && !sp_rbval_is_string(enc)) {
+    SP_GC_ROOT_RBVAL(enc);
+    const char *name = sp_poly_arg_str_chk_slow(enc);
+    SP_GC_ROOT(name);
+    enc = sp_box_str_new(name);
+  }
   sp_RbVal e=sp_encoding_find(enc);
+  /* Encoding.find("internal") is nil without a default internal encoding. */
+  if (e.tag == SP_TAG_NIL) return sp_int_chr_binary(n);
   const char*en=e.v.s;
   if(!strcmp(en,"UTF-8"))return sp_int_chr_utf8(n);
   if(!strcmp(en,"ASCII-8BIT"))return sp_int_chr_binary(n);

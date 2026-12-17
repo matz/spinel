@@ -18753,6 +18753,23 @@ sp_int sp_poly_int_recv(sp_RbVal v, const char *m) {
   sp_raise_nomethod(sp_nomethod_msg(m, v));
   return 0;  /* unreachable: sp_raise_nomethod does not return */
 }
+/* A boxed Integer answers chr with its encoding. String also has chr,
+   but takes no argument. Other receivers get the argument on the error. */
+sp_RbVal sp_poly_chr_enc(sp_RbVal v, sp_RbVal enc) {
+  if (v.tag == SP_TAG_INT) return sp_box_str_fresh(sp_int_chr_enc(v.v.i, enc));
+  if (v.tag == SP_TAG_BIGINT) {
+    sp_Bigint *n = (sp_Bigint *)v.v.p;
+    if (sp_bigint_bit_length(n) > 62 || !sp_bigint_fits_int(n))
+      sp_raise_cls("RangeError", "bignum out of char range");
+    return sp_box_str_fresh(sp_int_chr_enc((sp_int)sp_bigint_to_int(n), enc));
+  }
+  if (sp_rbval_is_string(v))
+    sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(enc);
+  sp_raise_nomethod(sp_nomethod_msg_args("chr", v, 1, &enc));
+  return sp_box_nil();
+}
 sp_int sp_poly_upto_recv(sp_RbVal v, const char *lim_cls) {
   if (sp_rbval_is_string(v))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", lim_cls));

@@ -360,6 +360,14 @@ spinel: 1 refusal, nothing written
 == test/reject/bind_call_class_value_block_target.rb [promote] rc=1
 spinel: test/reject/bind_call_class_value_block_target.rb:12: unsupported call: node N (CallNode `bind_call`) recv=CallNode/ty0 argc=1 arg0ty1001
 spinel: 1 refusal, nothing written
+== test/reject/block_extend_builtin_module.rb [default] rc=1
+spinel: test/reject/block_extend_builtin_module.rb:6: extend of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; extend it unconditionally (see docs/limitations.md)
+== test/reject/block_extend_builtin_module.rb [promote] rc=1
+spinel: test/reject/block_extend_builtin_module.rb:6: extend of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; extend it unconditionally (see docs/limitations.md)
+== test/reject/block_include_builtin_module.rb [default] rc=1
+spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
+== test/reject/block_include_builtin_module.rb [promote] rc=1
+spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/body_bar_names_current_parent_map.rb [default] rc=1
 spinel: test/reject/body_bar_names_current_parent_map.rb:17: Module#attr_accessor in a method body is not supported where a method_added or singleton_method_added hook of the program may observe it: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/body_bar_names_current_parent_map.rb [promote] rc=1
@@ -2378,6 +2386,10 @@ spinel: test/reject/load_path_alias_from.rb:3: unsupported alias of `$LOAD_PATH`
 spinel: test/reject/load_path_assign.rb:3: unsupported assignment to `$LOAD_PATH`: it is a read-only variable (CRuby raises NameError); change its Array in place instead
 == test/reject/load_path_assign.rb [promote] rc=1
 spinel: test/reject/load_path_assign.rb:3: unsupported assignment to `$LOAD_PATH`: it is a read-only variable (CRuby raises NameError); change its Array in place instead
+== test/reject/loop_include_builtin_module.rb [default] rc=1
+spinel: test/reject/loop_include_builtin_module.rb:9: include of the builtin module Comparable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
+== test/reject/loop_include_builtin_module.rb [promote] rc=1
+spinel: test/reject/loop_include_builtin_module.rb:9: include of the builtin module Comparable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/macro_block_write.rb [default] rc=1
 spinel: test/reject/macro_block_write.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_block_write.rb [promote] rc=1
@@ -2387,13 +2399,9 @@ spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime
 == test/reject/macro_const_added_hook.rb [promote] rc=1
 spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_extend_in_branch.rb [default] rc=1
-spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty49
-spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
+spinel: test/reject/macro_extend_in_branch.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_extend_in_branch.rb [promote] rc=1
-spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty49
-spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
+spinel: test/reject/macro_extend_in_branch.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_call.rb [default] rc=1
 spinel: test/reject/macro_generated_call.rb:13: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_call.rb [promote] rc=1
@@ -2874,6 +2882,10 @@ spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitiali
 spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitialized constant B_VALUE: defined nowhere in the program (raises NameError when reached)
 == test/reject/require_relative_literal_expression.rb [default] rc=0
 == test/reject/require_relative_literal_expression.rb [promote] rc=0
+== test/reject/rescue_include_builtin_module.rb [default] rc=1
+spinel: test/reject/rescue_include_builtin_module.rb:8: include of the builtin module Comparable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
+== test/reject/rescue_include_builtin_module.rb [promote] rc=1
+spinel: test/reject/rescue_include_builtin_module.rb:8: include of the builtin module Comparable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/respond_to_missing_blank_slate_kernel_below.rb [default] rc=1
 spinel: test/reject/respond_to_missing_blank_slate_kernel_below.rb:13: a def under a condition only the run time decides, in a class without Kernel, called on a subclass that includes Kernel, is not supported: Kernel's method answers in front of the def whether the branch ran or not, and the def's entry stands for the def; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -3040,6 +3052,10 @@ spinel: test/reject/runtime_condition_include_builtin_module.rb:7: include of th
 spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include of the builtin module Kernel under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Kernel's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/runtime_condition_include_kernel_blank_slate.rb [promote] rc=1
 spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include of the builtin module Kernel under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Kernel's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_prepend_builtin_module.rb [default] rc=1
+spinel: test/reject/runtime_condition_prepend_builtin_module.rb:5: prepend of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; prepend it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_prepend_builtin_module.rb [promote] rc=1
+spinel: test/reject/runtime_condition_prepend_builtin_module.rb:5: prepend of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; prepend it unconditionally (see docs/limitations.md)
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

@@ -355,19 +355,18 @@ int emit_strbuf_io_read(Compiler *c, int id, Buf *b) {
   buf_puts(b, "({ ");
   Buf *saved_pre = g_pre;
   g_pre = b;
-  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b), marks[3], views[3];
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
   int held[3];
   for (int i = 0; i < argc; i++)
     held[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
   g_pre = saved_pre;
-  for (int i = 0; i < argc; i++) {
-    marks[i] = view_bind_temp(argv[i], held[i]);
-    views[i] = view_push(c, argv[i], TY_POLY);
-  }
+  ViewMark args = view_mark();
+  for (int i = 0; i < argc; i++)
+    view_bind_typed_temp(c, argv[i], held[i], TY_POLY);
   char r[128];
   snprintf(r, sizeof r, "sp_poly_as_io(_t%d, \"%s\")", tr, name);
   emit_io_read_buffer(c, name, r, argv, ob, argv[ob], rest, 1, b);
-  for (int i = argc - 1; i >= 0; i--) { view_pop(c, views[i]); view_unbind(marks[i]); }
+  view_unwind(args);
   buf_puts(b, "; })");
   return 1;
 }
@@ -1162,7 +1161,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
   Buf *saved_pre = g_pre;
   g_pre = &hb;
   ViewMark vmark = view_mark();
-  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &hb), held[8], marks[8], views[8];
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &hb), held[8];
   /* (an argument is held as its own kind, which both arms read it as; one that may be nil as its oint is held
      boxed and read boxed) */
   int boxed[8];
@@ -1172,10 +1171,10 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
     held[i] = hold_operand(c, argv[i], boxed[i] ? TY_POLY : at, boxed[i], ++g_tmp, 1, " ", &hb);
   }
   g_pre = saved_pre;
-  int rmark = view_bind_temp(recv, tr), rview = view_push(c, recv, TY_POLY);
+  ViewMark bindings = view_bind_typed_temp(c, recv, tr, TY_POLY);
   for (int i = 0; i < argc; i++) {
-    marks[i] = view_bind_temp(argv[i], held[i]);
-    views[i] = boxed[i] ? view_push(c, argv[i], TY_POLY) : -1;
+    if (boxed[i]) view_bind_typed_temp(c, argv[i], held[i], TY_POLY);
+    else view_bind_temp(argv[i], held[i]);
   }
   Buf iob, kb; memset(&iob, 0, sizeof iob); memset(&kb, 0, sizeof kb);
   int sv = g_io_split_skip; g_io_split_skip = id;
@@ -1184,9 +1183,9 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
   int sk = g_kernel_send_arm; g_kernel_send_arm = id;
   if (ok) ok = emit_call_kernel_arms(c, id, &kb, nt, name, recv, argc, argv);
   g_kernel_send_arm = sk;
-  for (int i = argc - 1; i >= 0; i--) { if (views[i] >= 0) view_pop(c, views[i]); view_unbind(marks[i]); }
-  view_pop(c, rview); view_unbind(rmark);
-  if (!ok) view_unwind(vmark);
+  /* Drop both arms' bindings. A declined split also discards the views
+     opened while holding its operands. */
+  view_unwind(ok ? bindings : vmark);
   if (ok) {
     buf_printf(b, "({ %s", hb.p ? hb.p : "");
     /* (an instance of a class without Kernel's function, a blank slate, raises NoMethodError as the call would) */

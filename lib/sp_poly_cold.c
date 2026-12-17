@@ -7573,6 +7573,17 @@ sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   return c <= 0;
 }
 
+/* Regexp.linear_time? of a boxed value: a Regexp's pattern, or a String's
+   (#to_str's) as the source it compiles, inspected for what defeats a linear
+   match; any other value is the TypeError of its conversion to a String */
+sp_bool sp_poly_re_linear_time(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return sp_re_src_linear_time(sp_re_source(v.v.p));
+  SP_GC_ROOT_RBVAL(v);
+  const char *s = sp_rbval_is_string(v) ? sp_rbval_string_bytes(v) : sp_poly_check_str(v);
+  if (!s) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(v)));
+  return sp_re_src_linear_time(s);
+}
+
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
@@ -14508,8 +14519,12 @@ void sp_File_puts_val(sp_File *f, sp_RbVal v) { v = sp_arr_res(v);
   SP_GC_ROOT_RBVAL(v);
   v = sp_poly_puts_operand(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
+    /* an Array inside itself is "[...]", as in sp_puts_elems */
+    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_puts_bin(f, SPL("[...]")); return; }
+    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
     sp_int n = sp_poly_length(v);
     for (sp_int i = 0; i < n; i++) sp_File_puts_val(f, sp_poly_arr_get(v, i));
+    sp_poly_recur_pop(pmark);
     return;
   }
   /* a String keeps its byte length: an embedded NUL is a byte of the line */

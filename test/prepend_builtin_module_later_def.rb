@@ -39,17 +39,6 @@ class K
 end
 p K.new.tag
 
-# a prepend that never runs changes nothing either
-class C
-  prepend Comparable if ARGV.size > 99
-  def tag = "c1"
-end
-p C.new.tag
-class C
-  def tag = "c2"
-end
-p C.new.tag
-
 # Comparable's own methods still answer ahead of the class's
 class V
   prepend Comparable

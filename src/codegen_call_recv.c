@@ -16641,6 +16641,11 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_bind_temp_read(recv, "sp_poly_unbox_s", tvb);
   view_push(c, recv, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
+  /* gsub!/sub! answer nil only where nothing matched, which the text comparison below cannot tell from a match
+     that wrote the same bytes: the runtime's matched flag says, cleared ahead of the transform (a block form's
+     loop is hoisted into the prelude) */
+  int subm = sp_streq(bang, "gsub!") || sp_streq(bang, "sub!");
+  if (subm && nil_nc) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_re_sub_matched = 0;\n"); }
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
   /* the transform read the receiver's bytes and sp_poly_str_become hands the
@@ -16666,7 +16671,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   if (nil_nc) {
     tchg = ++g_tmp;
     buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
-               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
+               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : subm ? " || sp_re_sub_matched" : "");
   }
   /* The box's String takes the new contents in place (sp_poly_str_become
      answers the box it was given), and the box is the answer, below. The

@@ -7157,6 +7157,14 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
   return 1;
 }
 
+/* A native walk keeps a generator's feed and takes each_with_object's
+   pair as one item. The proc path would spread the pair into two args. */
+static void emit_collector_test(Buf *b, int op, int walk) {
+  buf_printf(b, "if (_t%d != -1", op);
+  if (walk) buf_printf(b, " && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP", op, op);
+  buf_puts(b, ") ");
+}
+
 /* emit_iteration_stmt_body's Array#each_with_index, zip with a block, and
    each / each_pair on a poly value dispatched at run time (answers 1
    emitted, 0 declined, -1 to go on) */
@@ -7479,6 +7487,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     /* inside an Enumerable definition the walk of its own receiver reports
        the method called (enum_walk_name) */
     const char *wn = enum_walk_name(c, id, recv, name);
+    int memo_walk = is_with_object_alias(wn);
     emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
     emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
     emit_walk_arity_raise(c, id, recv, name, ta, indent, b);
@@ -7493,13 +7502,14 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        takes the block as a proc, run by the collector on the Enumerator's
        source (sp_enum_collector_each). Only a program that makes one has
        the arm, and analysis celled the block's captures for it. */
-    int coll = is_each_name(wn) && an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
+    int coll = an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
     if (coll) {
       int top = ++g_tmp, tproc = ++g_tmp;
       Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
       emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
       emit_indent(b, indent);
-      buf_printf(b, "if (_t%d != -1) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", top, tproc, pb.p ? pb.p : "NULL", tproc);
+      emit_collector_test(b, top, memo_walk);
+      buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
       if (twres) buf_printf(b, "_t%d = ", twres);
       buf_printf(b, "sp_enum_collector_each(_t%d, _t%d, _t%d); }\n", ta, top, tproc);
       emit_indent(b, indent); buf_puts(b, "else {\n");
@@ -8296,8 +8306,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent + 1);
         buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
         emit_indent(b, indent + 1);
-        buf_printf(b, "if (_t%d != -1 && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ",
-                   top, top, top, tproc, pb.p ? pb.p : "NULL", tproc);
+        emit_collector_test(b, top, 1);
+        buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
         if (tres) buf_printf(b, "_t%d = ", tres);
         buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);
         emit_indent(b, indent + 1); buf_puts(b, "else {\n");

@@ -15395,6 +15395,9 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (sym_proc_poly_pair_view(c, id)) changed = 1;
     }
     if (rt == TY_ENUMERATOR) {
+      /* each_with_object delegates to each, which feeds each block result
+         to a collector such as map! or gsub!. A snapshot loses that link. */
+      if (blk >= 0 && is_with_object_alias(nm) && an_program_makes_collector_enum(c)) continue;
       /* A materialized Enumerator delegates its block-driven Enumerable methods to
          its element array: `enum.map { }` -> `enum.to_a.map { }`. Only block forms
          need this; the blockless terminals (to_a, next, size, first) are emitted

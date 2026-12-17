@@ -1953,6 +1953,7 @@ int an_program_names_name_error(Compiler *c);   /* the program names NameError o
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
+const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
 int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */

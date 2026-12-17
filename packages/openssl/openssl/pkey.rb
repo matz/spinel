@@ -1,7 +1,7 @@
 # OpenSSL::PKey::EC keeps its curve and key bytes in Ruby, with one-shot
 # libcrypto calls. Group#order exposes a BN with exact Integer conversion;
-# public_key exposes a Point with X9.62 octet encoding. Group and point
-# arithmetic remain outside this subset. The raw-byte accessors and ECDH
+# public_key exposes a Point with X9.62 octet encoding. Group#generator and
+# single-scalar Point#mul use libcrypto. The raw-byte accessors and ECDH
 # interface below retain their existing spellings.
 #
 # A key is its bytes, so nothing on the C side outlives a call: there is no
@@ -82,10 +82,14 @@ module OpenSSL
 
     class EC
       class Group
-        # Curve metadata only; group arithmetic is outside this subset.
         class Error < OpenSSLError; end
         def curve_name = @curve_name.dup
         def order = BN.new(Native.ec_group_order(@curve_name))
+        def generator
+          bytes = Native.ec_point_mul(@curve_name, "".b, "1")
+          raise Error, Native.last_error if bytes.empty?
+          Point.new(self, bytes)
+        end
         def initialize(curve)
           curve = curve.is_a?(Group) ? curve.curve_name : OpenSSL.send(:comparison_string, curve)
           raise ArgumentError, "string contains null byte" if curve.include?("\0")
@@ -119,6 +123,17 @@ module OpenSSL
           @curve_name = String.new(curve)
           @bytes = String.new(bytes)
           self
+        end
+
+        # The single-scalar form. Like #to_octet_string this keeps the
+        # point at infinity as its one-byte X9.62 encoding.
+        def mul(scalar)
+          raise Error, "EC point is not initialized" if @curve_name.nil? || @bytes.nil?
+          number = scalar.is_a?(BN) ? scalar.to_i : scalar
+          raise TypeError, "Cannot convert into OpenSSL::BN" unless number.is_a?(::Integer)
+          bytes = Native.ec_point_mul(@curve_name, @bytes, Native.bn_string(number, 10))
+          raise Error, Native.last_error if bytes.empty?
+          Point.new(Group.new(@curve_name), bytes)
         end
 
         def to_octet_string(form)

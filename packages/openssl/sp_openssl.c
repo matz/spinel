@@ -1753,6 +1753,37 @@ sp_RbVal sp_ec_group_order(const char *curve) {SP_GC_ROOT_STR(curve);
 }
 
 static SP_TLS sp_x509_out sp_ec_octets_out;
+static size_t sp_ec_write_point(const EC_GROUP *group, const EC_POINT *point, sp_int form) {
+  size_t length = EC_POINT_point2oct(group, point, (point_conversion_form_t)form, NULL, 0, NULL);
+  if (!length || length > INT_MAX || !sp_x509_room(&sp_ec_octets_out, length)) return 0;
+  return EC_POINT_point2oct(group, point, (point_conversion_form_t)form,
+                            (unsigned char *)sp_ec_octets_out.p, length, NULL);
+}
+
+/* Empty input selects the generator. The point at infinity is a single
+   zero byte, both as input and as the product of a zero scalar. */
+const char *sp_ec_point_mul(const char *curve, const char *bytes, const char *decimal) {
+  EC_GROUP *group = curve ? EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve)) : NULL;
+  EC_POINT *point = group ? EC_POINT_new(group) : NULL;
+  BIGNUM *k = NULL;
+  size_t length = 0;
+  sp_ssl_errbuf[0] = 0;
+  if (point && bytes && decimal && BN_dec2bn(&k, decimal)) {
+    size_t n = sp_str_byte_len(bytes);
+    int ok = n ? EC_POINT_oct2point(group, point, (const unsigned char *)bytes, n, NULL) &&
+                 EC_POINT_is_on_curve(group, point, NULL) == 1 &&
+                 EC_POINT_mul(group, point, NULL, point, k, NULL)
+               : EC_POINT_mul(group, point, k, NULL, NULL, NULL);
+    if (ok) length = sp_ec_write_point(group, point, POINT_CONVERSION_UNCOMPRESSED);
+  }
+  BN_clear_free(k);
+  EC_POINT_free(point);
+  EC_GROUP_free(group);
+  if (!length) return sp_ec_fail("EC_POINT_mul");
+  sp_ffi_bin_len = (int)length;
+  return sp_ec_octets_out.p;
+}
+
 const char *sp_ec_point_octets(const char *curve, const char *bytes, sp_int form) {
   EC_GROUP *group = curve ? EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve)) : NULL;
   EC_POINT *point = group ? EC_POINT_new(group) : NULL;
@@ -1761,11 +1792,7 @@ const char *sp_ec_point_octets(const char *curve, const char *bytes, sp_int form
   if (point && bytes && (form == 2 || form == 4 || form == 6) &&
       EC_POINT_oct2point(group, point, (const unsigned char *)bytes, sp_str_byte_len(bytes), NULL) &&
       EC_POINT_is_on_curve(group, point, NULL) == 1) {
-    length = EC_POINT_point2oct(group, point, (point_conversion_form_t)form, NULL, 0, NULL);
-    if (length && length <= INT_MAX && sp_x509_room(&sp_ec_octets_out, length))
-      length = EC_POINT_point2oct(group, point, (point_conversion_form_t)form,
-                                (unsigned char *)sp_ec_octets_out.p, length, NULL);
-    else length = 0;
+    length = sp_ec_write_point(group, point, form);
   }
   EC_POINT_free(point);
   EC_GROUP_free(group);

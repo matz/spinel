@@ -2587,6 +2587,21 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
               buf_puts(b, ");");
             }
           }
+          /* the options, read after the arguments: a boxed last argument is
+             the options only where it is a Hash when it runs, and any other
+             value, a String, is one more argument, ahead of the environment's
+             shift below */
+          int tlast = 0;
+          if (last_is_opts) {
+            tlast = ++g_tmp;
+            buf_printf(b, " sp_RbVal _t%d = ", tlast);
+            emit_boxed(c, argv[argc - 1], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tlast);
+            if (!ty_is_hash(repr_as_ty(c, argv[argc - 1])))
+              buf_printf(b, " if (sp_json_kind(_t%d) != 2) { sp_PolyArray_push(_t%d, _t%d);"
+                            " _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH); }",
+                         tlast, targs, tlast, tlast);
+          }
           /* a leading Hash is the child's environment and the command follows
              it; through a splat or a boxed value it is told apart only at run
              time, so the test is made there */
@@ -2618,9 +2633,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
             int tth = ++g_tmp;
             int tkv = ++g_tmp;
             int tfd = ++g_tmp;
-            buf_printf(b, " sp_RbVal _t%d = ", tth);
-            emit_boxed(c, argv[argc - 1], b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tth);
+            buf_printf(b, " sp_RbVal _t%d = _t%d; SP_GC_ROOT_RBVAL(_t%d);", tth, tlast, tth);
             /* The descriptors past 2 (`3 => w`), read from the options at run
                time, before a slot below opens a file: a raise here leaves none
                open. */

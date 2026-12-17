@@ -5675,7 +5675,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   TyKind cmp_ty = TY_NIL;
   int cmp_boxed = 0, nil_cmp = 0;
   if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
-  int trv = ++g_tmp, tn = ++g_tmp, tmin = ++g_tmp, tmax = ++g_tmp, ti = ++g_tmp, te = ++g_tmp;
+  int trv = ++g_tmp, tn = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, te = ++g_tmp;
   ArmBinding binding = comparator_binding(c, block, et);
   LocalVar *lv_p0 = binding.slot[0], *lv_p1 = binding.slot[1];
   /* an element parameter holding its nil (an Integer array with nils):
@@ -5685,40 +5685,34 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   Buf ect; memset(&ect, 0, sizeof ect);
   if (ono) buf_puts(&ect, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, et, hold), &ect);
   const char *ecs = ect.p ? ect.p : "sp_int";
-  /* the length is hoisted once, but every turn takes its element out of this
-     temp after the comparator has run, and the comparator is user code that
-     allocates: rooted. A range or hash receiver arrives here already rooted
-     by the arm above that materialized it, and takes a second slot. */
+  /* Evaluate the receiver once. The initial length decides only whether
+     there is a first element and hence a result. */
   emit_pre_rooted_recv(c, recv, rt, trv);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = sp_%sArray_length(_t%d);\n", tn, k, trv);
   /* An empty comparator reduction returns nil: a number's answer below
      carries that case beside the value. */
   emit_indent(g_pre, g_indent);
   char first_rd[96]; fold_elem_getf(first_rd, sizeof first_rd, ono, hold, rt, k, trv, "0");
-  buf_printf(g_pre, "%s _t%d = _t%d > 0 ? %s : %s;\n", ecs, tmin, tn, first_rd,
+  buf_printf(g_pre, "%s _t%d = _t%d > 0 ? %s : %s;", ecs, tacc, tn, first_rd,
              ono ? oint_nil(et) : et == TY_INT ? "0" : et == TY_FLOAT ? "0.0" :
              et == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, et));
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s _t%d = _t%d;\n", ecs, tmax, tmin);
-  /* an object or String-handle element is held by these alone while the
-     comparator runs, and the comparator may take it out of the array: rooted */
-  if (objs || hold) {
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d); SP_GC_ROOT(_t%d);\n", tmin, tmax);
-    /* (and the element being compared, in a slot rooted once for the walk) */
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s _t%d = NULL; SP_GC_ROOT(_t%d);\n", ecs, te, te);
+  /* The comparator can remove either operand before allocating.
+     Root both in the enclosing frame, once for the whole walk. */
+  int rooted = emit_operand_root(c, et, hold, tacc, g_pre);
+  if (rooted) {
+    buf_printf(g_pre, " %s _t%d = _t%d;", ecs, te, tacc);
+    emit_operand_root(c, et, hold, te, g_pre);
   }
-  /* an object array's walk reads its length at every step, as CRuby's
-     does: a comparator that takes elements out ends the walk there, where
-     a read past the end would bind no element */
+  buf_puts(g_pre, "\n");
+  /* As in Array#each, the next index is tested against the live length. */
   emit_indent(g_pre, g_indent);
-  if (objs) buf_printf(g_pre, "for (sp_int _t%d = 1; _t%d < sp_PtrArray_length(_t%d); _t%d++) {\n", ti, ti, trv, ti);
-  else buf_printf(g_pre, "for (sp_int _t%d = 1; _t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
-  { char rd[96]; fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, trv, "_t%d", ti);
-    emit_indent(g_pre, g_indent + 1);
-    if (objs || hold) buf_printf(g_pre, "_t%d = %s;\n", te, rd);
-    else buf_printf(g_pre, "%s _t%d = %s;\n", ecs, te, rd); }
+  buf_printf(g_pre, "for (sp_int _t%d = 1; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trv, ti);
+  char rd[96]; fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, trv, "_t%d", ti);
+  emit_indent(g_pre, g_indent + 1);
+  if (!rooted) buf_printf(g_pre, "%s ", ecs);
+  buf_printf(g_pre, "_t%d = %s;\n", te, rd);
   int fold_view = view_push_binding(c, block, &binding, bb, bn);
   int save = g_indent; g_indent++;
-  int tacc = is_min ? tmin : tmax;
   /* Open C shadow scope with et-typed block param vars */
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n"); g_indent++;
   emit_indent(g_pre, g_indent);
@@ -5772,7 +5766,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   free(ect.p);
   if (ono) buf_printf(b, repr_opt_producer(c, id) ? "%s_t%d" : "%s(_t%d)", repr_opt_producer(c, id) ? "" : oint_arg(et), tacc);
   else if (hold && !native_handle_wanted(c, id)) buf_printf(b, "sp_strbuf_read(_t%d)", tacc);
-  else if (objs || hold) emit_rooted_pre_result(b, tacc);
+  else if (rooted) emit_rooted_pre_result(b, tacc);
   else emit_seedless_fold_answer(c, id, oint_kind(et) ? et : TY_UNKNOWN, tn, tacc, b);
   return 1;
 }

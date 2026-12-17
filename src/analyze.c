@@ -17582,15 +17582,7 @@ static int oa_filter_call(Compiler *c, int id) {
    answer nil: their value is the receiver itself, the same edge to the slot
    as a copy's. Killed with the nil-answering bangs, `def drop(n) =
    @items.delete_if { ... }` left @items a poly array wherever drop's value
-   was read, an --ext-entry's return among them. Where the program defines
-   the filter's name on Array (cplan_builtin_overridden, which a module put
-   ahead of any class answers too), its value is the program's method's,
-   neither the receiver nor a copy of its elements: no edge, and the slot
-   dies, its value read or thrown away, as the walk arm's does under a
-   program's own each. (The edge typed the method that returns it an
-   sp_PtrArray over a body inferred boxed, a refusal; and thrown away, the
-   narrowed receiver went into a body that may store any element in it --
-   `self << "x"` raised TypeError where CRuby appends.) */
+   was read, an --ext-entry's return among them. */
 /* Per-round state for narrow_object_arrays and its static helpers:
    flags[id] packs walk_disc state (bits 0..1: 0 uncomputed, 1 yes, 2 no),
    OA_VOK_NONRET_TAIL (bit 2: last statement of a method body without a return
@@ -17768,9 +17760,8 @@ static int oa_filter_arm(Compiler *c, OaCtx *ctx, int id, int recv, int S) {
   int disc = oa_is_walk_disc(c, ctx, id);
   const char *fnm = nt_str(c->nt, id, "name");
   int self_ans = fk == 1 && fnm && !is_select_reject_bang(fnm);
-  int own = fnm && cplan_builtin_overridden(c, "Array", fnm);
-  if (own || (fk == 1 && !self_ans && !disc)) ctx->sl[S].alive = 0;
-  if ((fk == 2 || self_ans) && !own && id < ctx->nc) {
+  if (fk == 1 && !self_ans && !disc) ctx->sl[S].alive = 0;
+  if ((fk == 2 || self_ans) && id < ctx->nc) {
     oa_set_call_ret(ctx, id, S);
     if (!disc) ctx->flags[id] |= OA_VOK_FORBID;
   }
@@ -20395,7 +20386,8 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
                      sp_streq(un, "pop") || sp_streq(un, "shift") ||
                      sp_streq(un, "clear") || sp_streq(un, "delete_at") ||
                      sp_streq(un, "concat") || oa_search_name(un))) { used = 0; break; }
-          if (!oa_recv_op_ok(un, uan, nt_ref(nt, u, "block") >= 0)) { used = 0; break; }
+          if (!oa_recv_op_ok(un, uan, nt_ref(nt, u, "block") >= 0) ||
+              elab_reopen_answers(c, "Array", un)) { used = 0; break; }
           /* what a store puts in the table is a row: a boxed value or another
              kind would be taken as a bare sp_IntArray *. A value not typed
              yet waits for a later round, since a pinned table is not vetted
@@ -22605,6 +22597,13 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
   const char *name = nt_str(nt, id, "name");
   int has_block = nt_ref(nt, id, "block") >= 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
+  /* Only the builtin has the element and return guarantees below.
+     An override can store another kind even when its result is dropped,
+     and a filter need not return the receiver or a copy of it. */
+  if (elab_reopen_answers(c, "Array", name)) {
+    sl[S].alive = 0;
+    return;
+  }
   if (oa_recv_op_ok(name, argc, has_block)) {
     claimed[recv] = 1;
     /* an element read answers a row: what is done with it (oa_row_use) */
@@ -22722,7 +22721,6 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
     claimed[recv] = 1;
     sl[S].removes = 1;
     sl[S].row_iter |= 1;
-    if (cplan_builtin_overridden(c, "Array", name)) sl[S].alive = 0;
   }
   else if (!oa_walk_arm(c, ctx, id, recv, S) &&
            !oa_filter_arm(c, ctx, id, recv, S)) sl[S].alive = 0;

@@ -2608,7 +2608,9 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
     int call = parent[id];
     if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") != id) { saw = 0; break; }
     const char *cn = nt_str(nt, call, "name");
-    if (!cn) { saw = 0; break; }
+    /* A program method can replace a row even through a query. Its
+       receiver must keep its boxed element type as well as its layout. */
+    if (!cn || elab_reopen_answers(c, "Array", cn)) return 0;
     static const char *const answers_other[] = {
       "[]", "at", "fetch", "dig", "first", "last", "size", "length", "count",
       "empty?", "any?", "include?", "index", "map", "collect", "sum", "min", "max",

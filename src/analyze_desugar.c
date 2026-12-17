@@ -54471,3 +54471,83 @@ int desugar_const_picked_value_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, h, f, t);
   return 1;
 }
+
+/* A bare visibility word (`private`, `module_function`: no receiver, argument or block) in a class or module body
+   whose value a statement reads (`x = private`, `[(private)]`): it sets the default for the defs after it as the
+   statement does, so it runs as a statement of its own just ahead, and its place reads nil, the bare word's value.
+   Only through nodes that evaluate every operand once and in order, and in a statement that holds no def (whose
+   order against the word would change). */
+static int bvw_bare(const NodeTable *nt, int n) {
+  return nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "arguments") < 0 &&
+         nt_ref(nt, n, "block") < 0 && visibility_of_name(nt_str(nt, n, "name"));
+}
+static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
+  if (n < 0 || depth > 32) return -1;
+  if (par >= 0 && bvw_bare(nt, n)) { *wpar = par; return n; }
+  switch (nt_kind(nt, n)) {
+    case NK_CallNode:
+      if (nt_ref(nt, n, "block") >= 0) return -1;
+      /* fallthrough */
+    case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableWriteNode: case NK_ConstantWriteNode: case NK_ParenthesesNode: case NK_StatementsNode:
+      break;
+    default:
+      return -1;
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++) {
+    int f = bvw_find(nt, nt_ref_at(nt, n, j), n, wpar, depth + 1);
+    if (f >= 0) return f;
+  }
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++) {
+      int f = bvw_find(nt, ids[q], n, wpar, depth + 1);
+      if (f >= 0) return f;
+    }
+  }
+  return -1;
+}
+static int bvw_has_def(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_DefNode) return 1;
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (bvw_has_def(nt, nt_ref_at(nt, n, j))) return 1;
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++)
+      if (bvw_has_def(nt, ids[q])) return 1;
+  }
+  return 0;
+}
+int desugar_body_word_value(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, grown = 0, n0 = nt->count;
+  for (int d = 0; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode) continue;
+    int body = class_def_body(nt, d), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i], wpar = -1;
+      int w = bvw_find(nt, st, -1, &wpar, 0);
+      if (w < 0 || bvw_has_def(nt, st)) continue;
+      int nil = nt_new_node(nt, "NilNode");
+      if (nil < 0) continue;
+      nt_copy_loc(nt, nil, w);
+      grown = 1;
+      nt_replace_child(nt, wpar, w, nil);
+      int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
+      if (!nb) continue;
+      memcpy(nb, bb, sizeof(int) * (size_t)i);
+      nb[i] = w;
+      memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
+      nt_node_set_arr(nt, body, "body", nb, bn + 1);
+      free(nb);
+      bb = nt_arr(nt, body, "body", &bn);
+      changed = 1;   /* (st is next, one further on: another word in it is taken then) */
+    }
+  }
+  if (grown) comp_grow_node_arrays(c);
+  return changed;
+}

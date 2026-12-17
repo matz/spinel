@@ -818,7 +818,7 @@ int frozen_literal_id(Compiler *c, int v) {
 int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
   int id = frozen_literal_id(c, v);
   if (id < 0) return 0;
-  buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
+  emit_frozen_literal_object(b, id);
   return 1;
 }
 

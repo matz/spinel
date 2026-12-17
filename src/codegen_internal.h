@@ -2519,11 +2519,17 @@ int frozen_literal_id(Compiler *c, int v);
 int emit_frozen_literal_handle(Compiler *c, int v, Buf *b);
 int fzl_intern_raw(const char *content, size_t len);
 void emit_frozen_literal_bytes(Buf *b, int id);
+void emit_frozen_literal_object(Buf *b, int id);
 int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t);
-const char *fzl_id_name(int id);
-void fzl_emit_defs(const char *t, Buf *out);
+/* Save literal uses with a speculative emission. Unwind discarded output,
+   or publish the uses of an independently retained file-scope body. */
+int fzl_mark(void);
+void fzl_unwind(int mark);
+void fzl_publish(int mark);
+void fzl_emit_defs(Buf *out);
+void repr_check_frozen_handles(const char *t);
 /* Emit a Ruby string literal. len is the true byte count (may exceed strlen
    when the string contains embedded NUL bytes). */
 /* What a `round`-family call's trailing keyword hash says, as far as it can

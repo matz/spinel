@@ -24313,7 +24313,9 @@ int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Bu
   Buf *pre = g_pre;
   size_t pre_mark = pre ? pre->len : 0, out_mark = b->len;
   int argov_mark = g_n_argov;
+  int lit = fzl_mark();
   if (fn(c, id, b)) return 1;
+  fzl_unwind(lit);
   if (pre && g_pre == pre && pre->len > pre_mark) { pre->len = pre_mark; pre->p[pre_mark] = '\0'; }
   if (b->len > out_mark) { b->len = out_mark; b->p[out_mark] = '\0'; }
   if (g_n_argov > argov_mark) view_unbind(argov_mark);

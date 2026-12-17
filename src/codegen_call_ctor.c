@@ -5504,6 +5504,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      proc literal's function is: a nested default block's function
      written straight into g_procs landed in the middle of this one. */
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  int literals = fzl_mark();
   Buf *pb = &dproc_buf;
   /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
      in a Hash subclass's) has its self in a temporary of the caller's
@@ -5573,6 +5574,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   cg_pre_leave(sv_pre); g_self = sv_self;
   buf_puts(pb, "}\n");
   buf_drain_to(&dproc_buf, &g_procs);
+  fzl_publish(literals);
   if (dp_val) {
     /* (the copy is rooted across the hash's own allocation, which runs
        before the constructor stores it) */

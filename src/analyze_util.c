@@ -7239,12 +7239,14 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__to_enum_<m>`, the Enumerator generator for `to_enum(:m)`
      (synth_to_enum_generators): it shares the DefNode of the method it
      wraps, which a user method of that name never does */
-  if (strncmp(m, "__to_enum_", 10) == 0) {
+  const char *wrapped = sp_streq(m, "__to_range_map_each") ? "each" :
+                        strncmp(m, "__to_enum_", 10) == 0 ? m + 10 : NULL;
+  if (wrapped) {
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
       if (!s->name || !sp_streq(s->name, m) || s->def_node < 0) continue;
       for (int sj = 0; sj < c->nscopes; sj++)
-        if (c->scopes[sj].name && sp_streq(c->scopes[sj].name, m + 10) &&
+        if (c->scopes[sj].name && sp_streq(c->scopes[sj].name, wrapped) &&
             c->scopes[sj].def_node == s->def_node) return 1;
     }
     return 0;

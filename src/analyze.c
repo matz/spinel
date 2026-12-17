@@ -6155,7 +6155,8 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!cn) continue;
     if (sp_streq(cn, "first") || sp_streq(cn, "take") || sp_streq(cn, "find") ||
         sp_streq(cn, "detect") || sp_streq(cn, "take_while") || sp_streq(cn, "lazy") ||
-        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn))
+        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn) ||
+        (comp_core_class(c, CORE_RANGE) >= 0 && is_map_alias(cn) && nt_ref(nt, id, "block") < 0))
       names[nnames++] = sp_xstrdup("each");
   }
   /* "each" seeded only for those calls serves a class whose objects they
@@ -6216,8 +6217,8 @@ static void synth_to_enum_generators(Compiler *c) {
     tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
 
-  for (int kk = 0; kk < 2 * ntr; kk++) {
-    int k = kk / 2, sized = kk % 2;
+  for (int kk = 0; kk < 3 * ntr; kk++) {
+    int k = kk / 3, sized = kk % 3 == 1, range_map = kk % 3 == 2;
     int ci = tc[k];
     const char *m = tm[k];   /* stable strdup: survives nt_new_node reallocs */
     /* the second helper, `__to_sized_enum_m(..., __sz)`, for a call with a
@@ -6230,8 +6231,12 @@ static void synth_to_enum_generators(Compiler *c) {
       for (int j = 0; j < nsz && !want; j++) want = sp_streq(szn[j], m);
       if (!want) continue;
     }
-    char hname[160]; snprintf(hname, sizeof hname, sized ? "__to_sized_enum_%s" : "__to_enum_%s", m);
-    if (sized && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
+    /* The Enumerator from Range#map has the receiver's size. An explicit
+       to_enum(:each) on the same Range has no size callback. */
+    if (range_map && (ci != comp_core_class(c, CORE_RANGE) || !sp_streq(m, "each"))) continue;
+    char hname[160]; snprintf(hname, sizeof hname, range_map ? "__to_range_map_%s" :
+                              sized ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+    if ((sized || range_map) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
 
     int fyield = te_yield_step(nt);
     /* inner block: m { |*__ev| __ey.yield(*__ev) } */
@@ -6273,7 +6278,9 @@ static void synth_to_enum_generators(Compiler *c) {
     int outer_blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
-    int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", sized ? te_args1(nt, te_lvread(nt, szp)) : -1, outer_blk);
+    int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
+    if (range_map) size_arg = te_args1(nt, te_call(nt, nt_new_node(nt, "SelfNode"), "size", -1, -1));
+    int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     int mbody = te_stmts1(nt, enumnew);
 
     Scope *ms = comp_scope_new(c, hname, tdef[k]);
@@ -13675,6 +13682,16 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      the blockless map answered the member Array's Enumerator) */
   if (rac == 0 && rrecv >= 0 && demr_recv_ty(c, rty) == TY_RANGE &&
       an_reopen_owner(c, id, CORE_RANGE) < 0) {
+    /* The blockless map itself is the Enumerator. Materializing the
+       receiver here would run a reopened each before the first read. */
+    if (is_map_alias(nt_str(nt, id, "name")) && cplan_range_each(c, id) != RANGE_EACH_NATIVE) {
+      int ci = comp_core_class(c, CORE_RANGE);
+      if (call_target(c, id, ci, "__to_range_map_each", CT_METHODS, NULL) < 0 ||
+          !name_is_synth_method(c, "__to_range_map_each")) return 0;
+      nt_node_set_str(nt, id, "name", "__to_range_map_each");
+      *changed = 1;
+      return 1;
+    }
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) return 0;
     nt_node_set_int(nt, toa, "made_to_a", 1);

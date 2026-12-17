@@ -219,6 +219,16 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
 static inline void sp_range_first_n_capa(sp_int n){
   if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();
 }
+/* first(n) rejects a beginless receiver before converting the count,
+   even when Ruby code supplies the walk. */
+static inline void sp_range_first_check(sp_Range r){
+  if(r.nobeg)sp_raise_cls("RangeError","cannot get the first element of beginless range");
+}
+static inline sp_int sp_range_first_count(sp_int n){
+  if(n<0)sp_raise_cls("ArgumentError","negative array size (or size too big)");
+  sp_range_first_n_capa(n);
+  return n;
+}
 static inline sp_IntArray *sp_range_first_n(sp_Range r, sp_int n){
   sp_range_first_n_capa(n);
   sp_int s=sp_range_step(r), cnt=sp_range_count(r);

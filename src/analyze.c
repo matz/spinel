@@ -5772,10 +5772,18 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     if (kind == ES_RANGE_FIRST) {
       /* CRuby's Range#first(n) checks the count at the start of the
          block. Unlike take(n), it observes the next yield, even at zero. */
-      st[nst++] = es_size_check(nt, "<", "negative array size (or size too big)");
+      /* Reuse the native first(n) preflight. It checks the receiver,
+         coerces n once and checks capacity before entering Ruby each. */
+      int operands[2] = { nt_new_node(nt, "SelfNode"), te_lvread(nt, "__enum_n") };
+      int check = te_call(nt, -1, "__range_first_count", ast_args(nt, operands, 2), -1);
+      nt_mark_builtin_call(nt, check);
+      st[nst++] = te_lvwrite(nt, "__enum_limit", check);
       int stop = nt_new_node(nt, "BreakNode");
-      bst[nbst++] = es_if(nt, es_acc_size_is(nt, ">=", te_lvread(nt, "__enum_n")), &stop, 1);
-      bst[nbst++] = es_push(nt, "__enum_acc", es_elem(nt, yarity, packed, 0));
+      bst[nbst++] = es_if(nt, es_acc_size_is(nt, ">=", te_lvread(nt, "__enum_limit")), &stop, 1);
+      /* Range's callback takes only the first value of a multi-yield. */
+      int first = te_lvread(nt, "__enum_e");
+      if (packed) first = te_call(nt, first, "[]", te_args1(nt, nt_new_int(nt, 0)), -1);
+      bst[nbst++] = es_push(nt, "__enum_acc", first);
     }
     else if (kind == ES_SELECT || kind == ES_REJECT) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));

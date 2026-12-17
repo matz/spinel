@@ -15304,20 +15304,11 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
             oint_lift_close(c, id, b);
           } else if (argc == 1) {
             /* first(n): the first n elements from `first`, walking by step. */
-            int tf = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tc = ++g_tmp;
-            /* range_first refuses a beginless Range before it reads the count */
-            buf_printf(b, "({ if (_t%d.nobeg) sp_raise_cls(\"RangeError\", \"cannot get the first element of beginless range\");"
-                          " sp_int _t%d = ", t, tn);
-            emit_int_expr(c, argv[0], b);   /* first(nil) is CRuby's TypeError */
-            buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size (or size too big)\");", tn);
-            /* the Array of n is made before the walk (range_first); an
-               endless range walked past the word raises there, or under
-               promote, where the call is typed an Array of any Integer,
-               answers the Bignums */
-            buf_printf(b, " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();", tn);
-            buf_printf(b, " %s(_t%d, _t%d); })",
+            int tn = ++g_tmp;
+            buf_printf(b, "({ sp_range_first_check(_t%d); sp_int _t%d = sp_range_first_count(", t, tn);
+            emit_int_expr(c, argv[0], b);
+            buf_printf(b, "); %s(_t%d, _t%d); })",
                        repr_as_ty(c, id) == TY_POLY_ARRAY ? "sp_range_first_n_v" : "sp_range_first_n", t, tn);
-            (void)tf; (void)ti; (void)tc;
           } else {
             /* #begin: nil for a beginless range, with its nil where the
                consumer takes the oint (node_is_oint) */

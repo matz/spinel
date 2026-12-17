@@ -8337,9 +8337,13 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
   return 0;
 }
 
+/* (ud: an EmptyHashWalk; with nil_ok a nil may be written too, and saw_hash tells an empty Hash was) */
+typedef struct { Compiler *c; int nil_ok, saw_hash; } EmptyHashWalk;
 static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
-  Compiler *c = ud;
+  EmptyHashWalk *en = ud;
+  Compiler *c = en->c;
   const NodeTable *nt = c->nt;
+  if (en->nil_ok && nt_kind(nt, node) == NK_NilNode) return VO_STOP_1;
   if (nt_kind(nt, node) == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, node, "name");
     Scope *sc = vn ? comp_scope_of(c, node) : NULL;
@@ -8361,10 +8365,24 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
   }
-  return node_is_direct_empty_hash(c, node) ? VO_STOP_1 : VO_STOP_0;
+  if (!node_is_direct_empty_hash(c, node)) return VO_STOP_0;
+  en->saw_hash = 1;
+  return VO_STOP_1;
 }
 
+static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en);
 static int node_is_empty_hash_producer(Compiler *c, int node) {
+  EmptyHashWalk en = { c, 0, 0 };
+  return empty_hash_walk(c, node, &en);
+}
+/* ...or, nil_ok, a local every write of which is such a value or nil, one of them an empty Hash (`h = Hash.new(0)`
+   with `h = nil if c` later) */
+static int node_is_empty_hash_or_nil_local(Compiler *c, int node) {
+  EmptyHashWalk en = { c, 1, 0 };
+  return node >= 0 && node < c->nt->count && nt_kind(c->nt, node) == NK_LocalVariableReadNode &&
+         empty_hash_walk(c, node, &en) && en.saw_hash;
+}
+static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en) {
   if (node < 0 || node >= c->nt->count) return 0;
   if (nt_kind(c->nt, node) != NK_LocalVariableReadNode)
     return node_is_direct_empty_hash(c, node);
@@ -8378,7 +8396,7 @@ static int node_is_empty_hash_producer(Compiler *c, int node) {
     .on_node = empty_hash_producer_node,
     .on_vp_special = NULL
   };
-  return vo_walk_run(c, &cfg, node, c);
+  return vo_walk_run(c, &cfg, node, en);
 }
 
 /* The type a write of `vt` from `vnode` brings to a slot now typed `slot`. An
@@ -8552,6 +8570,9 @@ static TyKind gvar_write_value_type(Compiler *c, const char *rn, LocalVar *lv, i
       if (ty_is_hash(hv)) vt = hv;
     }
   }
+  /* (...and one that may also hold nil, `h = nil if c` written later: the global is boxed, the Hash it is given
+     keeping its default, where the read's own type was the nil's) */
+  else if (!ty_is_hash(vt) && rn && node_is_empty_hash_or_nil_local(c, vnode)) vt = TY_POLY;
   if (rn) {
     TyKind hv = fallback_hash_variant(c, vnode, NK_GlobalVariableReadNode, rn, changed);
     if (ty_is_hash(hv)) vt = hv;
@@ -8726,6 +8747,8 @@ int infer_global_const_types(Compiler *c) {
           if (ty_is_hash(hv)) vt = hv;
         }
       }
+      /* (one that may also hold nil: boxed, as the global's, gvar_write_value_type) */
+      else if (!ty_is_hash(vt) && nm && node_is_empty_hash_or_nil_local(c, vnode)) vt = TY_POLY;
       vt = lit_takes_general_hash(c, lv, vnode, vt, &changed);
     }
     else if (ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantAndWriteNode ||

@@ -23442,6 +23442,19 @@ int elab_fire_after(Compiler *c, int list, int j) {
         nt_node_set_int(nt, calls[n], "self_call", 1);
         nt_set_ignore_visibility(nt, calls[n], 1);
       }
+      /* A multi-name undef fires each hook before trying the next
+         name. Remember where that name takes effect, even if an
+         earlier hook raises and the later call never runs. */
+      if (n && v->kind == LR_UNDEF) {
+        LrHist *hist = lr_hist(r, v->cls, v->sg, v->name, 0);
+        for (int j = hist ? hist->n - 1 : -1; j >= 0; j--) {
+          LrDef *def = &hist->v[j];
+          if (def->node == v->node && def->kind == LR_UNDEF) {
+            def->undef_hook = calls[n];
+            break;
+          }
+        }
+      }
       nt_pass_flag_set(nt, calls[n++], NT_PF_EVENT_HOOK);
     }
   }

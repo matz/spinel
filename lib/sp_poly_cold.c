@@ -8584,6 +8584,10 @@ void sp_MatchData_values_at_push(sp_PolyArray *out, sp_MatchData *m, sp_RbVal k)
 }
 
 sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
+  /* The caller stages a private key list. ENV converts each name at
+     its live lookup, just as on a statically known ENV receiver. */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENV)
+    return sp_box_poly_array(sp_env_values_at(idx));
   /* MatchData#values_at: each group by index or name (it took the Array
      path, which reads no MatchData, and answered nils) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) {
@@ -13872,7 +13876,7 @@ sp_RbVal sp_poly_values_at_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) { re
   for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&keys[i] | (uintptr_t)1));
   /* an Array selects by offset, a Range the run it covers (sp_poly_arr_values_at):
      read as `[]`, a Range answered the slice inside the result */
-  if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
+  if (recv.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(recv.cls_id) || recv.cls_id == SP_BUILTIN_ENV)) {
     sp_PolyArray *ix = sp_PolyArray_new(); SP_GC_ROOT(ix);
     for (sp_int i = 0; i < n; i++) sp_PolyArray_push(ix, keys[i]);
     return sp_poly_arr_values_at(recv, ix);

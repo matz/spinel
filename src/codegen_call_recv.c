@@ -25,7 +25,7 @@
    where the call's consumer takes the oint, raise_tail_value_c's otherwise */
 static const char *raise_tail_c(Compiler *c, int id, TyKind t) { return oint_kind(t) && repr_opt_producer(c, id) ? oint_nil(t) : raise_tail_value_c(c, t); }
 
-static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, Buf *b);
+static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, Buf *b);
 /* The value of the block blk a `fetch` or `delete` runs when it finds
    nothing, as `({ bind; leading statements; setup; value; })`, in a slot of
    kind vt (nil, or vt's default, for an empty body; `boxed` boxes the
@@ -34,7 +34,7 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, 
    it builds its elements in `setup`, which lands in g_pre, ahead of the
    whole call, unless it is captured here -- there the parameter was still
    unset, so `{ |k| [k] }` held nil. A body with a `next` of its own answers
-   through the slot emit_blk_value_via_next keeps, the whole body run:
+   through the slot emit_blk_value_in_frame keeps, the whole body run:
    spliced here, that `next` would be a C `continue`, which is not a
    loop's. */
 static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, int boxed, TyKind vt, Buf *b) {
@@ -43,7 +43,7 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
   const char *empty = vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt);
   buf_puts(b, "({ ");
   if (bind) buf_puts(b, bind);
-  if (emit_blk_value_via_next(c, blk, vt, 0, b)) {
+  if (emit_blk_value_in_frame(c, blk, vt, 0, b)) {
     buf_puts(b, "; })");
     return;
   }
@@ -187,11 +187,8 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
      Integer#chr does (BG_CHR). NULL is the slot's nil. */
   if (repr_as_ty(c, arg) == TY_BIGINT) {
     int t = ++g_tmp;
-    buf_printf(b, "({ sp_Bigint *_t%d = ", t); emit_expr(c, arg, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"TypeError\", "
-                  "\"no implicit conversion of nil into String\"); "
-                  "sp_bigint_bit_length(_t%d) <= 62 && sp_bigint_fits_int(_t%d) ? ",
-               t, t, t, t);
+    buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Bigint", arg, t, " ", b);
+    buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into String\"); sp_bigint_bit_length(_t%d) <= 62 && sp_bigint_fits_int(_t%d) ? ", t, t, t);
     if (rtext) buf_printf(b, "sp_int_codepoint_to_str_in(%s, ", rtext);
     else buf_puts(b, "sp_int_codepoint_to_str(");
     buf_printf(b, "(sp_int)sp_bigint_to_int(_t%d)) : (sp_raise_cls(\"RangeError\", "
@@ -262,7 +259,7 @@ static void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, 
 void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *recv, Buf *b) {
   int t = ++g_tmp, r = ++g_tmp;
   if (sp_streq(name, "members")) {
-    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", r, r);
+    buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", r, "");
     for (int i = 0; i < sc->nmembers; i++)
       buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", r, comp_sym_intern(c, sc->ivars[i] + 1));
     buf_printf(b, " _t%d; })", r);
@@ -1004,7 +1001,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
    can mutate the source array before the last key is read. */
 static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
   int tk = ++g_tmp;
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tk, tk);
+  emit_root_new(b, "sp_PolyArray", tk, " ");
   for (int a = 0; a < argc; a++) {
     /* Keep argument hoists at their evaluation point, after earlier keys. */
     Buf pre = {0}, value = {0};
@@ -1014,10 +1011,10 @@ static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
     if (pre.p) buf_puts(b, pre.p);
     if (splat) {
       int ts = ++g_tmp;
-      buf_printf(b, "{ sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);"
-                    " for (sp_int _i = 0; _i < _t%d->len; _i++)"
-                    " sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
-                 ts, value.p, ts, ts, tk, ts);
+      buf_puts(b, "{ ");
+      emit_root_ptr(b, "sp_PolyArray", ts, value.p, " ");
+      buf_printf(b, "for (sp_int _i = 0; _i < _t%d->len; _i++)"
+                    " sp_PolyArray_push(_t%d, _t%d->data[_i]); }", ts, tk, ts);
     }
     else buf_printf(b, " sp_PolyArray_push(_t%d, %s);", tk, value.p);
     free(pre.p); free(value.p);
@@ -1030,6 +1027,11 @@ int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   buf_puts(b, "({ (void)("); emit_expr(c, x->recv, b); buf_puts(b, "); ");
   int keys = emit_splat_keys(c, argc, argv, b);
+  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode) {
+    CgPre saved = cg_pre_enter(b, 0);
+    emit_block_arg_check_staged(c, x->id, b);
+    cg_pre_leave(saved);
+  }
   buf_printf(b, "sp_env_values_at(_t%d); })", keys);
   return 1;
 }
@@ -1389,7 +1391,7 @@ void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
    needs emit_anon_rest_ref to have answered for it. */
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b) {
   const NodeTable *nt = c->nt;
-  buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+  emit_root_new(b, "sp_PolyArray", ta, "");
   for (int a = 0; a < argc; a++) {
     Buf arg_pre = {0}, arg_val = {0};
     Buf *sv_pre = g_pre; int sv_ind = g_indent;
@@ -1413,9 +1415,8 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
     }
     else if (nt_kwh_splats_only(nt, argv[a])) {
       int tk = ++g_tmp;
-      buf_printf(&arg_val, " sp_RbVal _t%d = ", tk);
-      emit_boxed(c, argv[a], &arg_val);
-      buf_printf(&arg_val, "; SP_GC_ROOT_RBVAL(_t%d); if (sp_poly_length(_t%d) != 0) sp_PolyArray_push(_t%d, _t%d);", tk, tk, ta, tk);
+      buf_puts(&arg_val, " "); emit_root_boxed_node(c, argv[a], tk, " ", &arg_val);
+      buf_printf(&arg_val, "if (sp_poly_length(_t%d) != 0) sp_PolyArray_push(_t%d, _t%d);", tk, ta, tk);
     }
     else {
       buf_printf(&arg_val, " sp_PolyArray_push(_t%d, ", ta);
@@ -1842,8 +1843,8 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        the only reference to what it holds. */
     int ta = ++g_tmp, tv = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
     Buf ra = expr_buf(c, recv);
-    buf_printf(b, "({ sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);", ta, ra.p ? ra.p : "NULL", ta); free(ra.p);
-    buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tv);
+    buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, ra.p, ""); free(ra.p);
+    buf_puts(b, " "); emit_root_boxed_node(c, argv[0], tv, "", b);
     buf_printf(b, " sp_int _t%d = 0;", tc);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)", ti, ti, ta, ti);
     /* #count is the exception: it counts elements EQUAL to its argument,
@@ -1947,7 +1948,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(b, " SP_GC_ROOT(_t%d);", ta);   /* see the typed arm; the loop re-reads this length every turn and allocates inside it */
     char rlen[64]; snprintf(rlen, sizeof rlen, "sp_PolyArray_length(_t%d)", ta);
     emit_zip_args(c, id, argv, nargs, tb, at, rlen, b);
-    buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);
+    buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tr, "");
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
     buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new();", tpair);
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_PolyArray_get(_t%d, _t%d));", tpair, ta, ti);
@@ -1990,7 +1991,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(b, "({ sp_PolyArray *_t%d = %s; sp_PolyArray *_t%d = %s;",
                ta, ra.p ? ra.p : "NULL", tb, rb2.p ? rb2.p : "NULL");
     free(ra.p); free(rb2.p);
-    buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);
+    buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tr, "");
     buf_printf(b, " sp_PolyArray *_t%d = NULL;", tpair);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {", tj, tj, tb, tj);
@@ -2132,14 +2133,14 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       int trecv = ++g_tmp, ti = ++g_tmp, th = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", trecv, rb.p ? rb.p : "NULL", trecv); free(rb.p);
+      emit_root_ptr(g_pre, "sp_PolyArray", trecv, rb.p, "\n"); free(rb.p);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);\n", hn, th, hn, th);
+      emit_root_new_kind(g_pre, hn, "Hash", th, "\n");
       /* (the element's shadow is no rooted local of the function's: each
          element passes through one temp rooted for the whole walk, as the
          block or a trap its step's poll runs may take it out of the array) */
       int tel = bp ? ++g_tmp : -1;
-      if (bp) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tel, tel); }
+      if (bp) { emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tel, NULL, "\n"); }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
                  ti, ti, trecv, ti);
@@ -2207,7 +2208,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
                      tfn, nb.p ? nb.p : "NULL", tfn, tfn);
         free(nb.p); }
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tres, tres);
+      emit_root_rbval(g_pre, tres, NULL, "\n");
       emit_find_loop_head(c, id, k, ti, trecv);
       int tkeep = bp ? emit_find_elem_decl(c, block, block_param_name(c, block, 0), bp, rt, k, et, trecv, ti) : 0;
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
@@ -2645,8 +2646,8 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     /* promote typed the sum poly: the total can leave the word */
     if (rt == TY_INT_ARRAY && init_t == TY_INT && repr_of(c, id).kind == RK_BOXED) {
       int tf = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tf); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_IntArray_fold_v(", tf); emit_expr(c, recv, b);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tf, " ", b);
+      buf_puts(b, "sp_IntArray_fold_v("); emit_expr(c, recv, b);
       buf_printf(b, ", _t%d, 0); })", tf);
       { *out = 1; return 1; }
     }
@@ -2907,10 +2908,8 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
        tags and misses every other, where a to-f coercion made false hits */
     int ta = ++g_tmp, tv = ++g_tmp;
     buf_printf(b, "({ sp_FloatArray *_t%d = ", ta); emit_recv_rooted(c, recv, ta, rt, b);
-    buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_NIL)"
-                  " ? sp_FloatArray_%s(_t%d, _t%d) : ", tv, tv, tv, tv,
-               is_rindex_name(name) ? "rindex_key" : "index_key", ta, tv);
+    emit_root_boxed_node(c, argv[0], tv, " ", b);
+    buf_printf(b, "(_t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_NIL) ? sp_FloatArray_%s(_t%d, _t%d) : ", tv, tv, tv, is_rindex_name(name) ? "rindex_key" : "index_key", ta, tv);
     emit_typed_arr_scan(c, id, rt, ta, tv, 0, is_rindex_name(name), b);
     buf_puts(b, "; })");
     return 1;
@@ -3277,7 +3276,7 @@ else {
     char rlen[64]; snprintf(rlen, sizeof rlen, "sp_%sArray_length(_t%d)", ka, ta);
     emit_zip_args(c, id, argv, nargs, tb, at, rlen, b);
     int tnf; const char *rbox = typed_elem_box_or_null(c, recv, rt, ta, &tnf, b);
-    buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);
+    buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tr, "");
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {",
                ti, ti, ka, ta, ti);
     buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new();", tpair);
@@ -3658,8 +3657,7 @@ else {
     int ta = ++g_tmp, tv = ++g_tmp;
     Buf nb; memset(&nb, 0, sizeof nb);
     buf_printf(&nb, "({ sp_%sArray *_t%d = ", k, ta); emit_recv_rooted(c, recv, ta, rt, &nb);
-    buf_printf(&nb, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], &nb);
-    buf_printf(&nb, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    emit_root_boxed_node(c, argv[0], tv, " ", &nb);
     emit_typed_arr_scan(c, id, rt, ta, tv, is_membership_alias(name), is_rindex_name(name), &nb);
     buf_puts(&nb, "; })");
     if (is_index_query(name)) emit_index_answer(c, id, nb.p, b);
@@ -3713,9 +3711,8 @@ else {
        the receiver held across the needle as the arm below holds it */
     int ta = ++g_tmp, tv = ++g_tmp;
     buf_printf(b, "({ sp_FloatArray *_t%d = ", ta); emit_recv_rooted(c, recv, ta, rt, b);
-    buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_NIL)"
-                  " ? sp_FloatArray_index_key(_t%d, _t%d).tag != SP_TAG_NIL : ", tv, tv, tv, tv, ta, tv);
+    emit_root_boxed_node(c, argv[0], tv, " ", b);
+    buf_printf(b, "(_t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_NIL) ? sp_FloatArray_index_key(_t%d, _t%d).tag != SP_TAG_NIL : ", tv, tv, tv, ta, tv);
     emit_typed_arr_scan(c, id, rt, ta, tv, 1, 0, b);
     buf_puts(b, "; })");
     { *out = 1; return 1; }
@@ -3867,7 +3864,7 @@ static int emit_array_operand_misfit(Compiler *c, int id, const char *name, int 
     /* an object names its class at run time: a subclass instance its own */
     else if (ai == bad && ty_is_object(at)) buf_printf(b, "sp_RbVal _t%d = %s; ", tb, av.p ? av.p : "sp_box_nil()");
     else if (ai < bad && (ar.kind == RK_BOXED || ty_is_object(at)))
-      buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", t0 + ai, av.p ? av.p : "sp_box_nil()", t0 + ai);
+      emit_root_rbval(b, t0 + ai, av.p, " ");
     else buf_printf(b, "(void)(%s); ", av.p ? av.p : "0");
     free(ap.p); free(av.p);
   }
@@ -4530,8 +4527,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
        left-to-right evaluation independent of the receiver mutations. */
     int base = g_tmp + 1; g_tmp += argc;
     for (int ai = 0; ai < argc; ai++) {
-      buf_printf(b, " sp_RbVal _t%d = ", base + ai); emit_boxed(c, argv[ai], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", base + ai);
+      buf_puts(b, " "); emit_root_boxed_node(c, argv[ai], base + ai, "", b);
     }
     /* a nil receiver raises, under unshift or prepend as written (insert is
        the function's own name), once every element has run */
@@ -4653,7 +4649,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
           buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); int _tf%d = 0;\n",
                      tfn, nb.p ? nb.p : "NULL", tfn, tfn); free(nb.p);
         }
-        emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tres, default_value_from_compiler(c, TY_POLY), tres);
+        emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tres, default_value_from_compiler(c, TY_POLY), "\n");
         emit_find_loop_head(c, id, "Poly", ti, trecv);
         /* Declare the block param in the loop body so the form is self-contained
            when this find is a parameter default hoisted to the call site (whose
@@ -4704,7 +4700,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
       int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", trecv, rb.p ? rb.p : "NULL", trecv); free(rb.p);
+      emit_root_ptr(g_pre, "sp_PolyArray", trecv, rb.p, "\n"); free(rb.p);
       emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", tres);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
@@ -5187,7 +5183,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         int th = ++g_tmp;
         Buf hb; memset(&hb, 0, sizeof hb); emit_expr(c, recv, &hb);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", th, hb.p ? hb.p : "NULL", th);
+        emit_root_cstr(g_pre, th, hb.p, "\n");
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "if (!_t%d) sp_nil_recv(\"%s\");\n", th, sb_bang);
         free(hb.p);
@@ -5369,9 +5365,8 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
           }
           else {
-            buf_printf(b, " sp_RbVal _t%d = ", taR);
-            emit_boxed(c, argv[0], b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", taR, tbR, tbR);
+            buf_puts(b, " "); emit_root_boxed_node(c, argv[0], taR, " ", b);
+            buf_printf(b, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
             buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_poly_arg_str_chk(_t%d)", tbR, taR);
           }
           /* marked to hand out the handle (`r = obj.buf.replace(x)`): the
@@ -5392,9 +5387,8 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "; sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_str_arg_not_nil(_t%d)); ", trc, tn2, ta2);
       }
       else {
-        buf_printf(b, "sp_RbVal _t%d = ", ta2);
-        emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_poly_arg_str_chk(_t%d)); ", ta2, trc, tn2, ta2);
+        emit_root_boxed_node(c, argv[0], ta2, " ", b);
+        buf_printf(b, "sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_poly_arg_str_chk(_t%d)); ", trc, tn2, ta2);
       }
       { char rt2[24]; snprintf(rt2, sizeof rt2, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, rt2, b); }
       buf_printf(b, "_t%d; })", tn2);
@@ -5506,7 +5500,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
          they stopped at the 16th and dropped the rest without a word */
       if (splZ || (sp_streq(nmZ, "zip") && acZ > 16)) {
         int tops = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tops, tops);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tops, "");
         for (int ai = 0; ai < acZ; ai++) {
           if (nt_kind(ntZ, avZ[ai]) == NK_SplatNode) {
             int sx = nt_ref(ntZ, avZ[ai], "expression");
@@ -5939,15 +5933,14 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       int tb = ++g_tmp, ta = ++g_tmp, blk = nt_ref(nt, id, "block") >= 0;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_box_ptr_array_k((void *)(%s), %s); SP_GC_ROOT_RBVAL(_t%d);\n",
-                 tb, rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt), tb);
+      emit_root_rbvalf(g_pre, tb, "\n", "sp_box_ptr_array_k((void *)(%s), %s)", rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt));
       free(rb.p);
       if (blk) view_bind_temp(recv, tb);
       else {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p); SP_GC_ROOT(_t%d);\n", ta, tb, ta);
+        emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p)", tb);
         view_bind_temp(recv, ta);
       }
       int v = view_push(c, recv, blk ? TY_POLY : TY_POLY_ARRAY);
@@ -5985,7 +5978,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                  trecv, rb.p ? rb.p : "sp_box_nil()", trecv, trecv, name, trecv, trecv);
       free(rb.p);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tres, tres);
+      emit_root_rbval(g_pre, tres, NULL, "\n");
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
       char es[64]; snprintf(es, sizeof es, "sp_poly_each_elem(_t%d, _t%d)", trecv, ti);
@@ -6073,8 +6066,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     int ta = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_Enumerator_to_a(%s); SP_GC_ROOT(_t%d);\n",
-               ta, rb.p ? rb.p : "", ta);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
     free(rb.p);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
@@ -6100,8 +6092,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_poly_iter_recv_reject(c, id, name, &rb, g_pre, g_indent);   /* before the conversion through to_a */
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
-               ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"%s\")", rb.p ? rb.p : "sp_box_nil()", name);
     free(rb.p);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
@@ -6135,8 +6126,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
          (#3449). sp_poly_arr_recv renders a hash as its [key, value] pairs, so
          the loop below is the same either way. */
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
-                 tbox, rb.p ? rb.p : "sp_box_nil()", tbox);
+      emit_root_rbval(g_pre, tbox, rb.p, "\n");
       free(rb.p);
       emit_indent(g_pre, g_indent);
       emit_poly_iter_obj_reject(c, id, tbox, name, g_pre);   /* before the conversion through to_a */
@@ -6145,12 +6135,11 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
          one; anything else is the Array sp_poly_arr_recv renders */
       int twalk = ++g_tmp;
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_enum_walker_of(_t%d); SP_GC_ROOT_RBVAL(_t%d);\n", twalk, tbox, twalk);
+      emit_root_rbvalf(g_pre, twalk, "\n", "sp_enum_walker_of(_t%d)", tbox);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = _t%d.tag != SP_TAG_NIL ? sp_PolyArray_new() : sp_poly_arr_recv(_t%d, \"%s\"); SP_GC_ROOT(_t%d);\n",
-                 trecv, twalk, tbox, name, trecv);
+      emit_root_ptrf(g_pre, "sp_PolyArray", trecv, "\n", "_t%d.tag != SP_TAG_NIL ? sp_PolyArray_new() : sp_poly_arr_recv(_t%d, \"%s\")", twalk, tbox, name);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+      emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
       /* Hash#select and Hash#reject yield the key and the value as two
          values (find_all yields the pair whole, as Hash#each does): a lone
          `|k|` takes the key, and a block of any other shape than plain
@@ -6182,8 +6171,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
         buf_printf(g_pre, "sp_RbVal _t%d = _t%d.tag != SP_TAG_NIL ? sp_enum_walk_step(_t%d, _t%d) : sp_PolyArray_get(_t%d, _t%d);\n",
                    raw, twalk, twalk, ti, trecv, ti);
         emit_indent(g_pre, g_indent + 1);
-        buf_printf(g_pre, "sp_RbVal _t%d = sp_enum_step_item(_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d);\n",
-                   item, tpair, raw, item);
+        emit_root_rbvalf(g_pre, item, "\n", "sp_enum_step_item(_t%d, _t%d)", tpair, raw);
         char vals[128];
         if (thash) snprintf(vals, sizeof vals, "sp_yielded_item_args(_t%d, _t%d, _t%d)", thash, raw, item);
         else snprintf(vals, sizeof vals, "sp_yielded_item_args(0, _t%d, _t%d)", raw, item);
@@ -6192,8 +6180,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       }
       else {
         emit_indent(g_pre, g_indent + 1);
-        buf_printf(g_pre, "sp_RbVal _t%d = _t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n",
-                   item, twalk, twalk, ti, item);
+        emit_root_rbvalf(g_pre, item, "\n", "_t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_box_nil()", twalk, twalk, ti);
         splat = emit_iter_autosplat(c, fblock, TY_POLY_ARRAY, es, g_indent + 1);
       }
       if (!splat && bp && thash) {
@@ -6280,16 +6267,14 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       int trecv = ++g_tmp, ti = ++g_tmp, torig = ++g_tmp, tl = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
-                 torig, rb.p ? rb.p : "sp_box_nil()", torig);
+      emit_root_rbval(g_pre, torig, rb.p, "\n");
       /* (written `x.map!.each { }`: its Enumerator's receiver check) */
       if (nt_int(nt, id, "bang_each_recv", 0)) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_poly_bang_recv_check(_t%d, SPL(\"%s\"));\n", torig, name);
       }
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_arr_live_recv(_t%d, \"map!\"); SP_GC_ROOT_RBVAL(_t%d);\n",
-                 tl, torig, tl);
+      emit_root_rbvalf(g_pre, tl, "\n", "sp_poly_arr_live_recv(_t%d, \"map!\")", torig);
       free(rb.p);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) {\n", ti, ti, tl, ti);
@@ -6321,7 +6306,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
         buf_printf(b, "_t%d", tl);
         return 1;
       }
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); SP_GC_ROOT(_t%d);\n", trecv, tl, trecv);
+      emit_root_ptrf(g_pre, "sp_PolyArray", trecv, "\n", "sp_poly_to_poly_array(_t%d)", tl);
       buf_printf(b, "_t%d", trecv);
       return 1;
     }
@@ -6335,8 +6320,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"zip\"); SP_GC_ROOT(_t%d);\n",
-               ta, rb.p ? rb.p : "sp_box_nil()", ta);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"zip\")", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
@@ -6357,13 +6341,11 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     int tself = ++g_tmp, trecv = ++g_tmp, ti = ++g_tmp;
     Buf rb = expr_buf(c, recv);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
-               tself, rb.p ? rb.p : "sp_box_nil()", tself);
+    emit_root_rbval(g_pre, tself, rb.p, "\n");
     free(rb.p);
     emit_indent(g_pre, g_indent);
     /* (an Array's alone: a Hash's pairs are not its receiver) */
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(_t%d, \"each_index\", 0); SP_GC_ROOT(_t%d);\n",
-               trecv, tself, trecv);
+    emit_root_ptrf(g_pre, "sp_PolyArray", trecv, "\n", "sp_poly_array_recv(_t%d, \"each_index\", 0)", tself);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
     if (eilv) {
@@ -6413,8 +6395,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     if (ret_recv) {
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
-                 tbox, rb.p ? rb.p : "sp_box_nil()", tbox);
+      emit_root_rbval(g_pre, tbox, rb.p, "\n");
       free(rb.p); memset(&rb, 0, sizeof rb);
       buf_printf(&rb, "_t%d", tbox);
     }
@@ -6423,11 +6404,9 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
        combination family is Array's alone, which nothing else answers */
     if (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
         sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation"))
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(%s, \"%s\", 0); SP_GC_ROOT(_t%d);\n",
-                 ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_array_recv(%s, \"%s\", 0)", rb.p ? rb.p : "sp_box_nil()", name);
     else
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv_arr(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
-                 ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_enum_recv_arr(%s, \"%s\")", rb.p ? rb.p : "sp_box_nil()", name);
     free(rb.p);
     view_bind_temp(recv, ta);
     int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);
@@ -6490,11 +6469,11 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
   TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d);", th);
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tr, "");
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len", ti, ti, th);
   if (lim) buf_printf(b, " && _t%d < %s", ti, lim);
   buf_printf(b, "; _t%d++) {", ti);
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tp, tp);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tp, "");
   emit_push_hash_key(kt, tp, th, ti, b);
   if (rt == TY_POLY_POLY_HASH)
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[_t%d]]);", tp, th, th, ti);
@@ -6524,13 +6503,13 @@ static int hash_lit_empty(const NodeTable *nt, int n) {
   return en == 0;
 }
 
-/* A block body with a `next` of its own answers through a slot: the next
+/* A block with next or redo runs in a frame after parameter binding. A next
    assigns it and leaves the do{}while(0) emit_block_value_into wraps the
    body in, where a bare `continue` would skip the caller's use of the value.
-   Emits `({ T _tN = nil; ...; _tN; })` and answers 1; 0 for a body with no
-   next, which the caller reads as leading statements and a tail. */
-static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, Buf *b) {
-  if (vp_first_jump(c->nt, nt_ref(c->nt, blk, "body"), VJ_NEXT) < 0) return 0;
+   Emits `({ T _tN = nil; ...; _tN; })` and answers 1; 0 for a body without
+   either jump, which the caller reads as leading statements and a tail. */
+static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, Buf *b) {
+  if (!iter_step_needs_frame(c, blk)) return 0;
   int t = ++g_tmp;
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", t);
   /* (one representation: a String value of either face is held as the handle) */
@@ -6551,7 +6530,7 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, 
 /* (`want_h`: a String value is answered as its handle, not its bytes) */
 static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, int want_h, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (emit_blk_value_via_next(c, blk, vt, want_h, b)) return;
+  if (emit_blk_value_in_frame(c, blk, vt, want_h, b)) return;
   int bbody = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
   int bval = bn > 0 ? bb[bn - 1] : -1;
@@ -6665,7 +6644,7 @@ static void emit_merge_rest_param(Compiler *c, int mblk, const char *k, const ch
   if (!rn || !*rn) return;
   int np = 0; while (np < 3 && block_param_name(c, mblk, np)) np++;
   int ta = ++g_tmp;
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", ta, "");
   if (np < 1) buf_printf(b, " sp_PolyArray_push(_t%d, %s);", ta, k);
   if (np < 2) buf_printf(b, " sp_PolyArray_push(_t%d, %s);", ta, o);
   if (np < 3) buf_printf(b, " sp_PolyArray_push(_t%d, %s);", ta, n);
@@ -6814,7 +6793,7 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
     g_pre = sv_pre;
     if (ap.p) buf_puts(b, ap.p);
     if (i < 0) buf_printf(b, "%s _t%d = %s; SP_GC_ROOT(_t%d); ", c_type_name(rt), tr, av.p ? av.p : "NULL", tr);
-    else buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", t0 + i, av.p ? av.p : "sp_box_nil()", t0 + i);
+    else emit_root_rbval(b, t0 + i, av.p, " ");
     free(ap.p); free(av.p);
   }
   buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", tr, name);
@@ -6879,8 +6858,8 @@ static int emit_hash_nilkey_read(Compiler *c, int id, const char *name, int recv
   if (g_n_argov + 2 > MAX_ARG_OVERRIDE) return 0;
   int tk = ++g_tmp, tr = ++g_tmp;
   if (kbox && kt != TY_NIL) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", tk); emit_boxed(c, key, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_%sHash *_t%d = ", tk, hn, tr); emit_expr(c, recv, b);
+    buf_puts(b, "({ "); emit_root_boxed_node(c, key, tk, " ", b);
+    buf_printf(b, "sp_%sHash *_t%d = ", hn, tr); emit_expr(c, recv, b);
     /* a boxed key of any class but Integer (nil, a Float, a String) is not
        in an Integer-keyed table: the miss; a store keeps its A5 refusal */
     buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d.tag != SP_TAG_INT ? ", tr, tk);
@@ -6956,7 +6935,7 @@ static int emit_merge_bang_boxed_block(Compiler *c, int id, int recv, const int 
      is converted through its #to_hash first when the program defines one
      (Compiler.uses_kw_to_hash), as the other merge! arms convert it */
   buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", tr); emit_expr(c, recv, b); buf_printf(b, "; SP_GC_ROOT(_t%d);", tr);
-  buf_printf(b, " sp_RbVal _t%d = ", to); emit_boxed(c, arg, b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", to);
+  buf_puts(b, " "); emit_root_boxed_node(c, arg, to, "", b);
   buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
   emit_merge_arg_hash_check(c, to, b);
   buf_printf(b, " sp_int _t%d = sp_poly_arr_len_ex(_t%d);"
@@ -7257,7 +7236,7 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
     Buf rb = {0, 0, 0}, ab = {0, 0, 0};
     emit_expr(c, recv, &rb); emit_boxed(c, arg, &ab);
     buf_printf(b, "({ %s _t%d = %s; SP_GC_ROOT(_t%d);", c_type_name(rt), tr, rb.p, tr);
-    buf_printf(b, " sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);", ta, ab.p, ta);
+    buf_puts(b, " "); emit_root_rbval(b, ta, ab.p, "");
     buf_printf(b, " %s _t%d = sp_%sHash_dup(_t%d); SP_GC_ROOT(_t%d);",
                c_type_name(rt), tc, ty_hash_cname(rt), tr, tc);
     buf_printf(b, " sp_PolyPolyHash *_t%d = sp_poly_hash_merge(", td);
@@ -8082,8 +8061,8 @@ void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) 
   }
   int tp = ++g_tmp, tl = ++g_tmp;
   if (ty_is_untyped(t)) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, sep, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = ", tp, tl); emit_int_expr(c, lim, b);
+    buf_puts(b, "({ "); emit_root_boxed_node(c, sep, tp, " ", b);
+    buf_printf(b, "sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
     buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1)"
                   " : sp_str_split_limit(%s, sp_poly_arg_str_or_null(_t%d), _t%d); })",
                tl, r, r, tp, tl);
@@ -8126,7 +8105,7 @@ int emit_op_str_set_n(Compiler *c, const BopCtx *x, Buf *b) {
   if (nt_argv_has_splat(c->nt, argv, argc)) {
     int tr = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp, ts = ++g_tmp;
     int one = sp_streq(x->name, "delete") || sp_streq(x->name, "count");
-    buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, x->rtext, tr);
+    buf_puts(b, "({ "); emit_root_cstr(b, tr, x->rtext, " ");
     emit_gather_call_args(c, argv, argc, ta, b);
     buf_printf(b, " sp_int _t%d = _t%d->len; const char *_t%d[_t%d > 0 ? _t%d : 1]; "
                   "for (sp_int _i = 0; _i < _t%d; _i++) { if (!sp_rbval_is_string(_t%d->data[_i])) "
@@ -8150,7 +8129,7 @@ int emit_op_str_set_n(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   int tr = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, x->rtext, tr);
+  buf_puts(b, "({ "); emit_root_cstr(b, tr, x->rtext, " ");
   int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_STRING, NULL, b);
   buf_printf(b, "sp_str_%s_n(_t%d, (const char *[]){", x->name, tr);
   for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", first + a);
@@ -9122,7 +9101,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int th_ret = ++g_tmp;
     int need_snap = !live && subtree_reads_match_globals(c, body);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_String *_t%d = sp_strface_h_bytes(%s); SP_GC_ROOT(_t%d);\n", th_ret, r, th_ret);
+    emit_root_ptrf(g_pre, "sp_String", th_ret, "\n", "sp_strface_h_bytes(%s)", r);
     emit_indent(g_pre, g_indent);
     if (need_snap) buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", tr, th_ret);
     else buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", tr, th_ret);
@@ -9142,18 +9121,16 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       int tit = ++g_tmp;
       buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th_ret);
       emit_indent(g_pre, g_indent);
-      if (has_cap) buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tm, tm);
-      else buf_printf(g_pre, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tm, tm);
+      if (has_cap) emit_root_ptr(g_pre, "sp_PolyArray", tm, NULL, "\n");
+      else emit_root_cstr(g_pre, tm, NULL, "\n");
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "while ((_t%d = sp_re_scan_next%s(%s, &_t%d)) != NULL) {\n",
                  tm, has_cap ? "_row" : "", re_pat_name(re_idx), tit);
     }
     else if (has_cap)
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_re_scan_poly(%s, _t%d); SP_GC_ROOT(_t%d);\n",
-                 tm, re_pat_name(re_idx), tr, tm);
+      emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(%s, _t%d)", re_pat_name(re_idx), tr);
     else if (re_idx >= 0)
-      buf_printf(g_pre, "sp_StrArray *_t%d = sp_re_scan(%s, _t%d); SP_GC_ROOT(_t%d);\n",
-                 tm, re_pat_name(re_idx), tr, tm);
+      emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_re_scan(%s, _t%d)", re_pat_name(re_idx), tr);
     /* pattern only known at run time (an inline `Regexp.new(s)`, a local
        holding one): the value already IS the mrb_regexp_pattern*. has_cap
        is 0 for such a pattern, so the block param stays a whole-match
@@ -9172,12 +9149,10 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         trx = ++g_tmp;
         buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_re_scan_poly(_t%d, _t%d); SP_GC_ROOT(_t%d);\n",
-                   tm, trx, tr, tm);
+        emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(_t%d, _t%d)", trx, tr);
       }
       else
-        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_re_scan_poly(%s, _t%d); SP_GC_ROOT(_t%d);\n",
-                   tm, eb.p ? eb.p : "NULL", tr, tm);
+        emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(%s, _t%d)", eb.p ? eb.p : "NULL", tr);
       free(eb.p);
     }
     else if (repr_as_ty(c, argv[0]) == TY_POLY) {
@@ -9185,8 +9160,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          String, told apart at run time (sp_scan_boxed) */
       Buf pb2; memset(&pb2, 0, sizeof pb2);
       emit_boxed(c, argv[0], &pb2);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_scan_boxed_poly(_t%d, %s); SP_GC_ROOT(_t%d);\n",
-                 tm, tr, pb2.p ? pb2.p : "sp_box_nil()", tm);
+      emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_scan_boxed_poly(_t%d, %s)", tr, pb2.p ? pb2.p : "sp_box_nil()");
       free(pb2.p);
     }
     /* a String pattern the body walks the subject with (below) is held
@@ -9195,12 +9169,10 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Buf sb; memset(&sb, 0, sizeof sb);
       emit_str_expr(c, argv[0], &sb);
       tpat = ++g_tmp;
-      buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d);\n",
-                 tpat, sb.p ? sb.p : "NULL", tpat);
+      emit_root_cstrf(g_pre, tpat, "\n", "sp_strface_bc_bytes(%s)", sb.p ? sb.p : "NULL");
       free(sb.p);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_StrArray *_t%d = sp_str_scan(_t%d, _t%d); SP_GC_ROOT(_t%d);\n",
-                 tm, tr, tpat, tm);
+      emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_str_scan(_t%d, _t%d)", tr, tpat);
     }
     else {
       buf_printf(g_pre, "sp_StrArray *_t%d = sp_str_scan(_t%d, ", tm, tr);
@@ -9602,7 +9574,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   if (rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?")) &&
       nt_argv_has_splat(nt, argv, argc)) {
     int tr = ++g_tmp, ta = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+    buf_puts(b, "({ "); emit_root_cstr(b, tr, r, " ");
     emit_gather_call_args(c, argv, argc, ta, b);
     buf_printf(b, " sp_poly_str_affix(sp_box_str_new(_t%d), %d, _t%d->len, _t%d->data); })",
                tr, sp_streq(name, "start_with?"), ta, ta);
@@ -10410,7 +10382,7 @@ static int emit_data_with_poly_hash(Compiler *c, int id, int kwh, Buf *b) {
   const NodeTable *nt = c->nt;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   int th = ++g_tmp;
-  buf_printf(b, " sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, th);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyPolyHash", th, "");
   for (int e = 0; e < en; e++) {
     int splat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
     int val = nt_ref(nt, els[e], "value");
@@ -10453,7 +10425,7 @@ static int data_with_el_temp(Compiler *c, int v, Buf *b) {
   Buf pre = {0}, vb = {0}; Buf *saved_pre = g_pre;
   g_pre = &pre; emit_boxed(c, v, &vb); g_pre = saved_pre;
   if (pre.p) buf_printf(b, " %s", pre.p);
-  buf_printf(b, " sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);", t, vb.p ? vb.p : "sp_box_nil()", t);
+  buf_puts(b, " "); emit_root_rbval(b, t, vb.p, "");
   free(pre.p); free(vb.p);
   return t;
 }
@@ -10492,7 +10464,7 @@ int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj,
   int any = kwrest_any_key(c, vm);
   int hm = ++g_tmp;
   const char *hk = any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
-  buf_printf(b, " %s *_t%d = %s_new(); SP_GC_ROOT(_t%d);", hk, hm, hk, hm);
+  buf_puts(b, " "); emit_root_new(b, hk, hm, "");
   char pfx[64];
   snprintf(pfx, sizeof pfx, "%s->", obj);
   for (int i = 0; i < sc->nmembers; i++) {
@@ -10511,7 +10483,7 @@ int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj,
   else buf_printf(b, " if (_k.tag == SP_TAG_SYM) sp_SymPolyHash_set(_t%d, (sp_sym)_k.v.i, _v);"
                      " else sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unknown keyword: %%s\", sp_poly_inspect(_k))); }", hm);
   int ra = ++g_tmp;
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ra, ra);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", ra, " ");
   int tn = ctor_alloc_decl(c, scid, NULL, b);
   char *self = ctor_self_text(c, scid, (int)(vm - c->scopes), tn);
   buf_printf(b, "%s(%s, _t%d, _t%d%s); sp_gc_freeze(_t%d);",
@@ -10589,7 +10561,7 @@ static void emit_data_with_entry(Compiler *c, int id, int recv, ClassInfo *sc, i
   int scid = (int)(sc - c->classes);
   int t = ++g_tmp;
   Buf rb = expr_buf(c, recv);
-  buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
+  buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", t, rb.p ? rb.p : "", ""); free(rb.p);
   int ov = emit_data_with_poly_hash(c, id, kwh, b);
   int res = ++g_tmp;
   buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, t, ov);
@@ -10674,7 +10646,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
      declaration order, into GC-rooted temporaries inside the allocation scope. */
   int t = ++g_tmp;
   Buf rb = expr_buf(c, recv);
-  buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
+  buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", t, rb.p ? rb.p : "", ""); free(rb.p);
   int *agiven = m->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)m->nparams) : NULL;
   for (int j = 0; j < m->nparams; j++) {
     const char *pn = m->pnames[j];
@@ -10995,7 +10967,7 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b) {
     else {
       /* the named keywords, then the `**rest`, as a bare super passes them */
       int hp = ++g_tmp;
-      buf_printf(&v, "({ sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", hp, hp);
+      buf_puts(&v, "({ "); emit_root_new(&v, "sp_PolyPolyHash", hp, "");
       for (int j = 0; j < s->nparams; j++) {
         if (j == s->kwrest_idx) continue;
         LocalVar *p = scope_local(s, s->pnames[j]);
@@ -11137,7 +11109,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     Buf rb = expr_buf(c, recv);
     buf_printf(b, "({ sp_%s *_t%d = %s;", sc->c_name, t, rb.p ? rb.p : "");
     emit_struct_recv_root(c, recv, t, b);
-    buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", rt2, rt2);
+    buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", rt2, "");
     for (int i = 0; i < sc->nmembers; i++) {
       buf_printf(b, " sp_PolyArray_push(_t%d, ", rt2);
       Buf fb; memset(&fb, 0, sizeof fb); buf_printf(&fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
@@ -11217,7 +11189,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     Buf *b4 = &lit4;
     buf_printf(b4, "({ sp_%s *_t%d = %s;", sc->c_name, tv4, rb4.p ? rb4.p : "");
     emit_struct_recv_root(c, recv, tv4, b4);
-    buf_printf(b4, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", to4, to4);
+    buf_puts(b4, " "); emit_root_new(b4, "sp_PolyArray", to4, "");
     int ok4 = 1;
     for (int a4 = 0; a4 < argc && ok4; a4++) {
       NodeKind aty4_k = nt_kind(nt, argv[a4]);
@@ -11364,7 +11336,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       Buf rb = expr_buf(c, recv);
       buf_printf(b, "({ sp_%s *_t%d = %s;", sc->c_name, t, rb.p ? rb.p : "");
       emit_struct_recv_root(c, recv, t, b);
-      buf_printf(b, " sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d);", rh, rh);
+      buf_puts(b, " "); emit_root_new(b, "sp_SymPolyHash", rh, "");
       free(rb.p);
       for (int e = 0; e < nkey; e++) {
         int i = keyed[e];
@@ -11431,7 +11403,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       if (raw_alloc) {
         int tr = ++g_tmp;
         Buf rb = expr_buf(c, recv);
-        buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, tr, rb.p ? rb.p : "", tr); free(rb.p);
+        buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", tr, rb.p ? rb.p : "", ""); free(rb.p);
         int th = emit_data_with_poly_hash(c, id, wkwh, b);
         int res = ++g_tmp;
         buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, tr, th);
@@ -11442,8 +11414,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
       } else {
         int tr = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tr);
+        buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, "", b);
         int th = emit_data_with_poly_hash(c, id, wkwh, b);
         buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })",
                    sc->c_name, tr, th);
@@ -11482,7 +11453,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     int t = ++g_tmp;
     Buf rb = expr_buf(c, recv);
-    buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
+    buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", t, rb.p ? rb.p : "", ""); free(rb.p);
     /* a `**hash` carries member overrides only known at run time, so each
        member looks itself up in each (#2972) */
     if (wkwh >= 0) {
@@ -13981,7 +13952,7 @@ TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
   /* a Rational step collects the boxed walk's values */
   if (repr_as_ty(c, recv) == TY_RANGE && an_range_step_rat(c, id, 0)) {
     int ta = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ta, ta);
+    buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, " ");
     int tc = emit_range_rat_step_for(c, recv, bare ? -1 : argv[0], 1, b);
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d); _t%d; })", ta, tc, ta);
     return TY_POLY_ARRAY;
@@ -14386,7 +14357,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           free(rb8.p);
           emit_indent(g_pre, g_indent);
           if (want_take)
-            buf_printf(g_pre, "sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);\n", to8, to8);
+            emit_root_new(g_pre, "sp_IntArray", to8, "\n");
           else
             buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", to8);
           emit_indent(g_pre, g_indent);
@@ -14662,7 +14633,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, " if (_t%d.noend) sp_raise_cls(\"RangeError\","
                         " \"cannot get the maximum of endless range\");", trr);
         buf_printf(b, " sp_int _t%d = sp_range_walk_lim(_t%d, 1);", thi, trr);
-        buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", too, too);
+        buf_puts(b, " "); emit_root_new(b, "sp_IntArray", too, "");
         if (want_min)
           buf_printf(b, " if (!sp_range_none(_t%d, 1)) for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
                         " sp_int _v = _t%d.first + _t%d;"
@@ -14780,7 +14751,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
                         " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();"
                         " if (_t%d > 0 && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", tn, tn, tn, t);
-          buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", tf, tf);
+          buf_puts(b, " "); emit_root_new(b, "sp_IntArray", tf, "");
           buf_printf(b, " sp_int _t%d = _t%d > 0 ? sp_range_count(_t%d) : 0; sp_int _t%d = sp_range_step(_t%d);"
                         " for (sp_int _i%d = 0; _i%d < _t%d && _i%d < _t%d; _i%d++)"
                         " sp_IntArray_push(_t%d, _t%d.first + _i%d * _t%d); _t%d; })",
@@ -14956,8 +14927,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     int ta = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_boxed(c, recv, &rb);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n",
-               ta, rb.p ? rb.p : "sp_box_nil()", ta);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_enum_items_from(%s)", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     /* find_all on the pair array is Enumerable select (a hash receiver only
@@ -15005,9 +14975,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           /* (a blockless cycle(n) is an Enumerator over the Range itself, which its
              members repeat and its inspect names: `#<Enumerator: 1..3:cycle(2)>`) */
           int tr = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", tr);
-          emit_boxed(c, recv, b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator_new_cycle(_t%d, ", tr, tr);
+          buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
+          buf_printf(b, "sp_Enumerator_new_cycle(_t%d, ", tr);
           emit_int_expr(c, argv[0], b);
           buf_puts(b, "); })");
           return 1;
@@ -15245,11 +15214,9 @@ static void emit_poly_aset_rebound(Compiler *c, int recv, const int *argv, Buf *
   else if (at == TY_RANGE) { buf_printf(b, "sp_Range _t%d = ", tk); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
   else if (at == TY_SYMBOL) { buf_printf(b, "sp_sym _t%d = ", tk); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
   else {
-    buf_printf(b, "sp_RbVal _t%d = ", tk); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tk);
+    emit_root_boxed_node(c, argv[0], tk, " ", b);
   }
-  buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  emit_root_boxed_node(c, argv[1], tv, " ", b);
   const char *store = at == TY_INT ? "sp_poly_arr_widen_and_set"
                     : at == TY_RANGE ? "sp_poly_splice_range"
                     : at == TY_STRING || at == TY_REGEX || at == TY_POLY ? "sp_poly_str_aset_key" : NULL;
@@ -15359,7 +15326,7 @@ static const char *emit_face_accept(const char *ok, const char *name, const char
   if (hold) {
     int th = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", th, rs, th);
+    emit_root_rbval(g_pre, th, rs, "\n");
     snprintf(bx, n, "_t%d", th);
     rs = bx;
   }
@@ -15437,11 +15404,10 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
     int argc = 0;
     const int *argv = call_args(nt, id, &argc);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", t, rs, t);
+    emit_root_rbval(g_pre, t, rs, "\n");
     int tv = ++g_tmp;
-    buf_printf(val, "({ sp_RbVal _t%d = ", tv);
-    emit_boxed(c, argv[0], val);
-    buf_printf(val, "; SP_GC_ROOT_RBVAL(_t%d); sp_oint _s = ", tv);
+    buf_puts(val, "({ "); emit_root_boxed_node(c, argv[0], tv, " ", val);
+    buf_puts(val, "sp_oint _s = ");
     if (argc >= 2) emit_fill_offset(c, argv[1], val); else buf_puts(val, "sp_oint_nil()");
     buf_puts(val, "; sp_oint _l = ");
     if (argc == 3) emit_fill_offset(c, argv[2], val); else buf_puts(val, "sp_oint_nil()");
@@ -15908,7 +15874,7 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "else sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, _t%d));\n", down ? "downto" : "upto", tr, argc, tl);
   int tc = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = _t%d; SP_GC_ROOT_RBVAL(_t%d);\n", tc, tr, tc);
+  emit_root_rbvalf(g_pre, tc, "\n", "_t%d", tr);
   if (block < 0) {
     /* the Enumerator over the String's, the Integer's or the Bignum's
        members, labeled with the call; an Integer's walks as far as it is
@@ -15916,7 +15882,7 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
        laid out ahead */
     int tb = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tb, tb);
+    emit_root_ptr(g_pre, "sp_PolyArray", tb, NULL, "\n");
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d == 3 && _t%d.tag == SP_TAG_BIGINT) { _t%d = sp_PolyArray_new(); while (sp_poly_cmp_ck(_t%d, _t%d[0]) %s 0)"
                       " { sp_PolyArray_push(_t%d, _t%d); _t%d = %s(_t%d, sp_box_int(1)); } }\n",
@@ -15993,7 +15959,7 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
   if (box) {
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", box, rb.p ? rb.p : "sp_box_nil()", box);
+    emit_root_rbval(g_pre, box, rb.p, "\n");
     free(rb.p);
   }
   buf_drain_to(&pre, g_pre);
@@ -16101,7 +16067,7 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
          prelude (a literal built in place) ran ahead of the ones before it */
       Buf *sv_pre = g_pre; g_pre = &pre;
       int tm = ++g_tmp;
-      buf_printf(&pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ", tm, tm);
+      emit_root_rbval(&pre, tm, NULL, " ");
       for (int i = 0; i < argc; i++) {
         Buf ab = {0, 0, 0};
         emit_boxed(c, argv[i], &ab);
@@ -16149,7 +16115,7 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
      but whether any survived to need it is known only after they are built. */
   Buf rb; memset(&rb, 0, sizeof rb); emit_boxed(c, recv, &rb);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", box, rb.p ? rb.p : "sp_box_nil()", box);
+  emit_root_rbval(g_pre, box, rb.p, "\n");
   free(rb.p);
   buf_printf(b, "({ %s _t%d = %s; ", c_bytes_type_name(slot), tr, default_value_from_compiler(c, slot));
   buf_puts(b, arms.p);
@@ -16196,7 +16162,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   int tvb = ++g_tmp, tob = ++g_tmp, tnb = ++g_tmp;
   Buf rbb; memset(&rbb, 0, sizeof rbb); emit_expr(c, recv, &rbb);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);", tvb, rbb.p ? rbb.p : "sp_box_nil()", tvb);
+  emit_root_rbval(g_pre, tvb, rbb.p, "");
   size_t tob_at = g_pre->len;
   buf_puts(g_pre, "\n");
   free(rbb.p);
@@ -16895,10 +16861,10 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (graph) name = "each_grapheme_cluster";
         if (an_program_makes_io(c) && !graph) {
           int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tv, tio, tv, name);
+          buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+          buf_printf(b, "sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tio, tv, name);
           buf_printf(b, " const char *_t%d = _t%d ? NULL : sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);", ts, tio, tv, name, ts);
-          buf_printf(b, " sp_StrArray *_t%d = _t%d ? NULL : sp_str_chars(_t%d); SP_GC_ROOT(_t%d);", ta, tio, ts, ta);
+          buf_puts(b, " "); emit_root_ptrf(b, "sp_StrArray", ta, "", "_t%d ? NULL : sp_str_chars(_t%d)", tio, ts);
           buf_printf(b, " for (sp_int _t%d = 0; ; _t%d++) { sp_strelem _t%d;", ti, ti, te);
           buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_String_new_shared(_c); }", tio, tio, te);
           buf_printf(b, " else { if (_t%d >= sp_StrArray_length(_t%d)) break; _t%d = sp_StrArray_get%s(_t%d, _t%d); }",
@@ -16916,8 +16882,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         buf_printf(b, "({ const char *_t%d = sp_poly_recv_s(", ts); emit_expr(c, recv, b);
         buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d);", name, ts);
-        buf_printf(b, " sp_StrArray *_t%d = %s(_t%d); SP_GC_ROOT(_t%d);", ta,
-                   graph ? "sp_str_gclusters" : "sp_str_chars", ts, ta);
+        buf_puts(b, " "); emit_root_ptrf(b, "sp_StrArray", ta, "", "%s(_t%d)", graph ? "sp_str_gclusters" : "sp_str_chars", ts);
         buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
         if (ebpn) {
           char element[96];
@@ -16933,10 +16898,10 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (an_program_makes_io(c)) {
         int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
         int bytes = (arm->flag == 1);
-        buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tv, tio, tv, name);
+        buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+        buf_printf(b, "sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tio, tv, name);
         buf_printf(b, " const char *_t%d = _t%d ? NULL : sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);", ts, tio, tv, name, ts);
-        buf_printf(b, " sp_IntArray *_t%d = _t%d ? NULL : %s(_t%d); SP_GC_ROOT(_t%d);", ta, tio, fn, ts, ta);
+        buf_puts(b, " "); emit_root_ptrf(b, "sp_IntArray", ta, "", "_t%d ? NULL : %s(_t%d)", tio, fn, ts);
         buf_printf(b, " for (sp_int _t%d = 0; ; _t%d++) { sp_int _t%d;", ti, ti, te);
         if (bytes) buf_printf(b, " if (_t%d) { sp_oint _o = sp_File_getbyte(_t%d); if (_o.nil) break; _t%d = _o.v; }", tio, tio, te);
         else buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_str_ord(_c); }", tio, tio, te);
@@ -16955,7 +16920,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       buf_printf(b, "({ const char *_t%d = sp_poly_recv_s(", ts); emit_expr(c, recv, b);
       buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d);", name, ts);
-      buf_printf(b, " sp_IntArray *_t%d = %s(_t%d); SP_GC_ROOT(_t%d);", ta, fn, ts, ta);
+      buf_puts(b, " "); emit_root_ptrf(b, "sp_IntArray", ta, "", "%s(_t%d)", fn, ts);
       buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
       if (ebpn) {
         Scope *ebs = comp_scope_of(c, eblk);
@@ -18947,9 +18912,8 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
            keyword values run: a Rational receiver raises CRuby's "not an
            integer" for it (sp_poly_round_digits) */
         tq = ++g_tmp; tn = ++g_tmp;
-        buf_printf(b, "sp_RbVal _t%d = ", tq);
-        emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = 0; ", tq, tn);
+        emit_root_boxed_node(c, argv[0], tq, " ", b);
+        buf_printf(b, "sp_int _t%d = 0; ", tn);
       }
       else if (argc == 2) {
         tn = ++g_tmp;
@@ -19096,7 +19060,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
     char sm[64];
     if (live) {
       buf_printf(b, " sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);", ti, ti, th_ret);
-      buf_printf(b, " const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);", tm, tm);
+      buf_puts(b, " "); emit_root_cstr(b, tm, NULL, "");
       buf_printf(b, " while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {", tm, re_pat_name(re_i), ti);
       snprintf(sm, sizeof sm, "_t%d", tm);
     }
@@ -19532,7 +19496,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
              it passed the whole array as ONE key, and as the wrong C type at that,
              since the splat expression is an unboxed sp_PolyArray * (#4164). */
           tkeys = ++g_tmp;
-          buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tkeys, tkeys);
+          emit_root_new(b, "sp_PolyArray", tkeys, "");
           for (int i = 0; i < argc; i++) {
             if (nt_kind(nt, argv[i]) == NK_SplatNode) {
               int sx = nt_ref(nt, argv[i], "expression");
@@ -20724,7 +20688,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       int tbx = ++g_tmp, trx = ++g_tmp;
       Buf rbx; memset(&rbx, 0, sizeof rbx); emit_expr(c, recv, &rbx);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tbx, rbx.p ? rbx.p : "sp_box_nil()", tbx);
+      emit_root_rbval(g_pre, tbx, rbx.p, "\n");
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "mrb_regexp_pattern *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)_t%d.v.p : NULL;\n",
                  trx, tbx, tbx, tbx);
@@ -21001,9 +20965,8 @@ int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_r
   TyKind ct = repr_as_ty(c, cond);
   if (ct == TY_MATCHDATA && cplan_matchdata_target(c, cond, "===") >= 0) {
     int tc = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tc);
-    emit_boxed(c, cond, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, ", tc, tc);
+    buf_puts(b, "({ "); emit_root_boxed_node(c, cond, tc, " ", b);
+    buf_printf(b, "sp_poly_case_eq(_t%d, ", tc);
     if (subj_t == TY_REGEX) buf_printf(b, "sp_box_regexp(%s)", subj_ref);
     else emit_boxed_text(c, subj_t, subj_ref, b);
     buf_puts(b, "); })");

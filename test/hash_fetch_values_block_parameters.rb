@@ -12,3 +12,17 @@ class Key
   end
 end
 p({1 => 2}.fetch_values(Key.new) { |a, b| [a, b] })
+
+p h.fetch_values(2) { |k| p k; k = []; k << 3 }
+seen = 0
+p h.fetch_values(2) { |k|
+  seen += 1
+  if seen == 1
+    k += 1
+    redo
+  end
+  next k
+}
+p h.fetch_values(2**65) { |*keys| keys }
+seen = 0
+p h.fetch_values(2) { |k| seen += 1; redo if seen == 1; k }

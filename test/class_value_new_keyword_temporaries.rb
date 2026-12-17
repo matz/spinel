@@ -46,3 +46,53 @@ end
   opts = {in: "+01:00"}
   p k.new(2020, **opts, &(opts.clear; proc { 0 })).utc_offset
 end
+
+# A conversion can change an earlier read. A later keyword can change
+# a hash whose entries have already been passed.
+$zone = "+01:00"
+class ZoneOptions
+  def to_hash
+    $zone = "+02:00"
+    {}
+  end
+end
+extra = [ZoneOptions.new, 0].first
+blk = proc { 0 }
+[Time].each do |k|
+  p k.new(2020, in: $zone, **extra, &blk).utc_offset
+  p $zone
+  opts = {in: "+01:00"}
+  p k.new(2020, **opts, precision: (opts[:in] = "+02:00"; 0), &blk).utc_offset
+  p opts
+end
+
+class ZoneHash < Hash
+  def initialize_copy(other)
+    p :copy
+    self
+  end
+end
+zones = ZoneHash.new
+zones[:in] = "+01:00"
+zones.dup
+boxed = [zones, nil].first
+[Time].each do |k|
+  p k.new(2020, **boxed, precision: step(0), &make_block).utc_offset
+end
+
+# Spreading the entries calls hash before the next keyword, once.
+class Key
+  def hash
+    p :hash
+    100
+  end
+end
+bad = [{Key.new => 7}, 0].first
+p :before
+[Time].each do |k|
+  begin
+    k.new(2020, **bad, precision: step(0), &blk)
+  rescue ArgumentError
+    p :rejected
+  end
+end

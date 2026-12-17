@@ -4314,14 +4314,15 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
 /* Emit the match condition for a pattern into buf as a C boolean expression.
    Returns 1 if a condition was emitted (requires a runtime check),
    0 if the pattern always matches (no condition needed). */
-/* Emit `_t<scrut> == <value-node>` as a C boolean, dispatching on the
-   scrutinee's static type (poly: sp_poly_eq with the value boxed). */
+/* Emit `<value-node> === _t<scrut>`, for a value whose === is ==, as a C
+   boolean, dispatching on the scrutinee's static type (poly: sp_poly_eq with
+   the value boxed). The value is the receiver, so it is the left operand. */
 static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
   if (pt == TY_POLY) {
-    buf_printf(b, "sp_poly_eq(_t%d, ", t);
+    buf_puts(b, "sp_poly_eq(");
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
     else emit_expr(c, valnode, b);
-    buf_puts(b, ")");
+    buf_printf(b, ", _t%d)", t);
   }
   else if (pt == TY_STRING) {
     if (!emit_str_eq_lit_tmp(c, t, valnode, b)) {
@@ -4337,9 +4338,9 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tp);
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
     else emit_expr(c, valnode, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_eq(", tp);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_eq(_t%d, ", tp, tp);
     emit_boxed_text(c, pt, sn, b);
-    buf_printf(b, ", _t%d); })", tp);
+    buf_puts(b, "); })");
   }
   /* an Integer scrutinee against a Float value, or the reverse, is equal
      exactly, as == is (#7505); a literal within 2^53 keeps the plain C
@@ -8979,7 +8980,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
           else if (emit_when_user_eq(c, conds[j], t, pt, b)) { }
           else if (pt == TY_POLY) {
-            buf_printf(b, "sp_poly_eq(_t%d, ", t); emit_boxed(c, conds[j], b); buf_puts(b, ")");
+            buf_puts(b, "sp_poly_eq("); emit_boxed(c, conds[j], b); buf_printf(b, ", _t%d)", t);
           }
           else {
             /* `when <obj>` is `<obj> === scrutinee`, which for a plain object
@@ -9394,7 +9395,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         }
         else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
         else if (emit_when_user_eq(c, conds[j], t, pt, b)) { }
-        else if (pt == TY_POLY) { buf_printf(b, "sp_poly_eq(_t%d, ", t); emit_boxed(c, conds[j], b); buf_puts(b, ")"); }
+        else if (pt == TY_POLY) { buf_puts(b, "sp_poly_eq("); emit_boxed(c, conds[j], b); buf_printf(b, ", _t%d)", t); }
         else emit_case_obj_eq(c, conds[j], t, pt, b);
         } /* close non-ConstantReadNode else */
         if (effect) buf_puts(b, ")");

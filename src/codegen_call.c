@@ -21004,6 +21004,56 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   free(apre.p); free(ab.p);
 }
 
+/* Stage a list whose final count depends on a splat or keywords. The
+   receiver and arguments must survive a conversion of the block argument. */
+static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
+                                          int argc, const int *argv, Buf *b) {
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr);
+  emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  emit_gather_call_args(c, argv, argc, ta, b);
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
+    CgPre sv = cg_pre_enter(b, 0);
+    emit_block_arg_check_staged(c, id, b);
+    cg_pre_leave(sv);
+  }
+  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data); })", c_lit_text(nm), tr, ta, ta);
+}
+
+/* Runtime class names come from the boxed receiver. Size the result slot
+   for the call, including an unresolved call flowing to a scalar slot. */
+static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const char *name,
+                               const char *dflt, Buf *b) {
+  Repr rr = repr_of(c, id);
+  TyKind ret = rr.as_ty;
+  int scalar = is_scalar_ret(ret) && ret != TY_UNKNOWN && rr.kind != RK_BOXED && !ty_is_nil_or_void(ret);
+  int boxed = !scalar && sp_streq(dflt, "sp_box_nil()");
+  const NodeTable *nt = c->nt;
+  int argc;
+  const int *argv = call_args(nt, id, &argc);
+  int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
+  /* A desugared method_missing carries the original name as an argument. */
+  const char *nm = cls_value_raise_name(nt, id, name);
+  if (nm != name && argc > 0) { argv++; argc--; }
+  else nm = name;
+
+  /* A boxed Integer or Float can still answer from its kind's row. Keep
+     sp_raise_nomethod at the front for coercions that recognize the token. */
+  PolyKindArms psa = {0};
+  if (boxed && plain && rt == TY_POLY && rr.kind == RK_BOXED) poly_kind_arms_open(c, id, &psa, b);
+  buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
+  if (rt == TY_METHOD && (!plain || comp_super_blockarg_effect(nt, id) >= 0))
+    emit_gathered_missing_message(c, id, nm, recv, argc, argv, b);
+  else emit_gate_msg_args(c, nm, recv, plain, argc, argv, b);
+  if (boxed) {
+    buf_puts(b, ")");
+    poly_kind_arms_close(&psa, b);
+  }
+  else buf_printf(b, "), %s)", scalar ? default_value_from_compiler(c, ret) : dflt);
+}
+
 int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -21588,12 +21638,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        abort makes unwritable (#3811). A user object joins them: the method is
        genuinely missing, and saying so at run time with the receiver named is
        what CRuby does. */
-    /* (a Time, a Regexp or an Exception, for a name none of the three nor Object has: the branch of a case on
-       Numeric that such a value never takes; one CRuby's class answers is a gap of the compiler's, left to the
-       refusal. The error names the class the value has at run time, as a boxed one's) */
-    const char *vcls = grt == TY_TIME ? "Time" : grt == TY_REGEX ? "Regexp" : grt == TY_EXCEPTION ? "Exception" : NULL;
-    const char *vnm = vcls ? nt_str(nt, id, "name") : NULL;
-    int value_gap = vnm && !builtin_method_known(vcls, vnm) && !builtin_object_method_known(vnm);
+    int value_gap = cplan_missing_value_method(c, id, grt, name);
     if (grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
         grt == TY_STRING || grt == TY_FLOAT || grt == TY_BOOL ||
         grt == TY_COMPLEX || grt == TY_RATIONAL || grt_builtin_cls ||
@@ -22153,40 +22198,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
               anon_ci = -1; }
         }
         if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named) {
-          /* The RESULT slot is sized by the call's own type (ret), not the
-             receiver's: a poly receiver whose unresolved call is typed to a
-             concrete scalar (`poly.strftime` -> String) must yield that scalar,
-             not the sp_RbVal token, or the token lands unconverted in a typed
-             slot (#2451). Only a genuinely poly/unknown result keeps the bare
-             token so the recognized-token coercion sites can still see it. */
-          int ret_scalar = is_scalar_ret(ret) && ret != TY_UNKNOWN &&
-                           rr.kind != RK_BOXED && !ty_is_nil_or_void(ret);
-          /* stage the call's positional args for NoMethodError#args (#2837);
-             a splat/block/kwarg shape keeps the plain message */
-          int gac = 0; const int *gav = call_args(nt, id, &gac);
-          int gstage = !nt_argv_has(nt, gav, gac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
-          /* (a call the desugar sent to method_missing raises for the name as written, with the arguments
-             written after it: BasicObject's hook's error) */
-          const char *gnm = cls_value_raise_name(nt, id, nm);
-          if (gnm != nm && gac > 0) { gav++; gac--; nm = gnm; }
-          if (sp_streq(dflt, "sp_box_nil()") && !ret_scalar) {
-            /* a boxed Integer or Float answers from its kind's row first,
-               into a slot that holds a boxed value: the raise token below
-               is what a typed slot's coercion recognizes at the front */
-            PolyKindArms psa;
-            if (gstage && grt == TY_POLY && rr.kind == RK_BOXED)
-              poly_kind_arms_open(c, id, &psa, b);
-            else memset(&psa, 0, sizeof psa);
-            buf_puts(b, "sp_raise_nomethod(");
-            emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
-            buf_puts(b, ")");
-            poly_kind_arms_close(&psa, b);
-          }
-          else {
-            buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");
-            emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
-            buf_printf(b, "), %s)", ret_scalar ? default_value_from_compiler(c, ret) : dflt);
-          }
+          emit_missing_value(c, id, recv, grt, nm, dflt, b);
           return 1;
         }
         {

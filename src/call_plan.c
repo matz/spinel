@@ -5521,6 +5521,28 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
   if (framed) elab_plan_leave(c);
   return r;
 }
+/* TY_METHOD carries both Method and UnboundMethod. Only a name
+   missing from both surfaces can raise unconditionally. A reopening
+   or a program method_missing may still answer it. */
+int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name) {
+  if (!name) return 0;
+  if (rt == TY_METHOD) {
+    /* Top-level definitions join Object's methods at the call site. */
+    if (cplan_root_method(c, id, "Object", name, NULL) >= 0 ||
+        cplan_root_method(c, id, "Object", METHOD_MISSING_NAME, NULL) >= 0) return 0;
+    const char *classes[] = { "Method", "UnboundMethod" };
+    for (int i = 0; i < 2; i++) {
+      const char *cls = classes[i];
+      if (core_method_vis(cls, name, 1, NULL) != 0 ||
+          cplan_builtin_reopen_def(c, id, cls, name, NULL) != -1 ||
+          cplan_builtin_reopen_def(c, id, cls, METHOD_MISSING_NAME, NULL) != -1) return 0;
+    }
+    return 1;
+  }
+  const char *cls = rt == TY_TIME ? "Time" : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? "Exception" : NULL;
+  return cls && !builtin_method_known(cls, name) && !builtin_object_method_known(name);
+}
+
 /* See call_plan.h. */
 int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym) {
   /* Walk in Ruby lookup order. A word can change the visibility of an

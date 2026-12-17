@@ -11149,6 +11149,8 @@ static ArmArgEffect emit_poly_arm_param(Compiler *c, Scope *ms, int a, const Arg
       /* the general Array the arm rebuilds (emit_poly_temp_as) is a copy */
       if (pt == TY_POLY_ARRAY && ty_is_prim_array(at))
         refuse_copied_array_arg(c, ms, a, A->argv[k], at);
+      if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt, at))
+        refuse_copied_poly_array_arg(c, ms, a, A->argv[k], pt);
       emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[k], at, at_h, read_root, pa);
       return arm_conversion_effect(c, at, at_h, pt, pt_h);
     }

@@ -8301,7 +8301,7 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
    `idx` of `m`, an Array[Integer] / [String] / [Float] its RBS seed
    declares, takes as a copy of its kind, which the method mutates: the
    mutation would not reach the caller's array (#825). */
-static void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
+void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
   int direct = 0;
   if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
     const char *k = pt == TY_INT_ARRAY ? "Integer" : pt == TY_STR_ARRAY ? "String" : "Float";

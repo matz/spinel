@@ -1471,8 +1471,8 @@ static int local_range_held(Compiler *c, int node) {
   return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
-/* Can the Array `recv` names hold a Range, by its own sources: a literal
-   with an element that may be one, a local written such a literal in its
+/* Can the Array (or the Hash) `recv` names hold a Range, by its own sources: a literal
+   with an element (a pair's value) that may be one, a local written such a literal in its
    scope, or a rest parameter a call passed one (range_held) -- a builtin's
    Method wrapper's rest takes the Method's calls, which no site shows, so
    any argument. Memoized on VoWalk's VOK_ELEM / VOK_LOCAL keys so a local
@@ -1489,6 +1489,19 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     const int *el = nt_arr(nt, recv, "elements", &ne);
     for (int k = 0; k < ne && !r; k++)
       r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  /* (a Hash literal: a value of one of its pairs, `{ k: 0..1, j: 2 }[:k]`) */
+  if (rk == NK_HashNode) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0, ne = 0;
+    const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++) {
+      int v = nt_kind(nt, el[k]) == NK_AssocNode ? nt_ref(nt, el[k], "value") : -1;
+      r = v >= 0 && vo_walk_node(w, v, depth + 1);
+    }
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   if (rk == NK_LocalVariableReadNode) {
@@ -1508,7 +1521,7 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
       const char *wn = nt_str(nt, wi, "name");
       int v = nt_ref(nt, wi, "value");
       if (wn && sp_streq(wn, vn) && v >= 0 &&
-          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
+          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
           array_src_holds_range(w, c, v, depth + 1))
         r = 1;
     }
@@ -1940,58 +1953,6 @@ const char *comp_class_ref_name(const Compiler *c, int ref) {
   if (ref >= 0 && ref < c->nclasses) return c->classes[ref].name;
   if (CLASS_REF_IS_CORE(ref)) return core_class_name(CLASS_REF_TO_CORE(ref));
   return NULL;
-}
-
-int comp_class_ref_is_module(Compiler *c, int ref) {
-  if (ref >= 0 && ref < c->nclasses) return comp_class_is_module(c, &c->classes[ref]);
-  if (CLASS_REF_IS_CORE(ref)) return builtin_core_is_module(CLASS_REF_TO_CORE(ref));
-  return 0;
-}
-
-int comp_class_ref_enclosing(const Compiler *c, int ref) {
-  if (ref >= 0 && ref < c->nclasses) {
-    int e = c->classes[ref].enclosing_class;
-    if (e >= 0) return e;
-    int core = c->classes[ref].core_slot;
-    return core >= 0 ? comp_class_ref_from_core(c, builtin_core_enclosing(core)) : CLASS_REF_NONE;
-  }
-  if (CLASS_REF_IS_CORE(ref)) {
-    int enc = builtin_core_enclosing(CLASS_REF_TO_CORE(ref));
-    return enc >= 0 ? comp_class_ref_from_core(c, enc) : CLASS_REF_NONE;
-  }
-  return CLASS_REF_NONE;
-}
-
-int comp_class_ref_parent(Compiler *c, int ref) {
-  if (ref >= 0 && ref < c->nclasses) {
-    if (c->classes[ref].parent >= 0) return c->classes[ref].parent;
-    if (c->classes[ref].core_slot >= 0) {
-      int pc = builtin_core_parent(c->classes[ref].core_slot);
-      return pc >= 0 ? comp_class_ref_from_core(c, pc) : CLASS_REF_NONE;
-    }
-    if (comp_class_is_module(c, &c->classes[ref])) return CLASS_REF_NONE;
-    return comp_class_ref_from_core(c, CORE_OBJECT);
-  }
-  if (CLASS_REF_IS_CORE(ref)) {
-    int pc = builtin_core_parent(CLASS_REF_TO_CORE(ref));
-    return pc >= 0 ? comp_class_ref_from_core(c, pc) : CLASS_REF_NONE;
-  }
-  return CLASS_REF_NONE;
-}
-
-int comp_class_ref_is_a(Compiler *c, int sub, int anc) {
-  if (sub == CLASS_REF_NONE || anc == CLASS_REF_NONE) return 0;
-  if (sub == anc) return 1;
-  int sc = comp_class_ref_core(c, sub), ac = comp_class_ref_core(c, anc);
-  if (sc >= 0 && ac >= 0) return builtin_core_is_a(sc, ac);
-  if (sub >= 0 && anc >= 0 && is_descendant(c, sub, anc)) return 1;
-  if (sub >= 0 && ac >= 0 && !comp_class_is_module(c, &c->classes[sub])) {
-    int top = sub;
-    for (int d = 0; d <= c->nclasses && c->classes[top].parent >= 0; d++) top = c->classes[top].parent;
-    int tc = c->classes[top].core_slot >= 0 ? c->classes[top].core_slot : CORE_OBJECT;
-    return builtin_core_is_a(tc, ac);
-  }
-  return 0;
 }
 
 void comp_class_nested(Compiler *c, int k, int encl) {
@@ -6415,37 +6376,6 @@ int comp_lvw_any_sc(Compiler *c, int scope_idx, const char *name) {
   }
   return 0;
 }
-/* Collect ArrayNode literals that expression `x` directly denotes, either as
-   an inline ArrayNode or via writes to a local variable in its scope.
-   mode == 0: gather all plain LocalVariableWriteNode writes with ArrayNode RHS.
-   mode == 1: require every plain LocalVariableWriteNode write to have an ArrayNode RHS.
-   mode == 2: require every write in the lvw chain to be a plain write with an ArrayNode RHS. */
-int comp_collect_array_lits(Compiler *c, int x, int *out, int cap, int mode, int *inline_lit) {
-  const NodeTable *nt = c->nt;
-  if (inline_lit) *inline_lit = 0;
-  if (x < 0) return 0;
-  if (nt_kind(nt, x) == NK_ArrayNode) {
-    if (inline_lit) *inline_lit = 1;
-    if (cap > 0) { out[0] = x; return 1; }
-    return 0;
-  }
-  if (nt_kind(nt, x) != NK_LocalVariableReadNode) return 0;
-  const char *xn = nt_str(nt, x, "name");
-  Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-  if (!xs) return 0;
-  int nl = 0;
-  for (int w = comp_lvw_first_sc(c, (int)(xs - c->scopes), xn); w >= 0 && nl < cap;
-       w = comp_lvw_next_sc(c, w)) {
-    const char *wn = nt_str(nt, w, "name");
-    if (comp_scope_of(c, w) != xs || !wn || !sp_streq(wn, xn)) continue;
-    int is_lvw = nt_kind(nt, w) == NK_LocalVariableWriteNode;
-    if (mode != 2 && !is_lvw) continue;
-    int wv = is_lvw ? nt_ref(nt, w, "value") : -1;
-    if (wv >= 0 && nt_kind(nt, wv) == NK_ArrayNode) out[nl++] = wv;
-    else if (mode != 0) return 0;
-  }
-  return nl;
-}
 
 /* Every CallNode in a scope, chained. The strbuf shape checks walked the
    whole node table per candidate local to find the calls of one scope; this
@@ -6516,9 +6446,6 @@ int comp_bcall_first(Compiler *c, int scope_idx) {
       c->bcall.nscopes < c->nscopes) bcall_build(c);
   if (!c->bcall.built || scope_idx < 0 || scope_idx >= c->bcall.nscopes) return -1;
   return c->bcall.head[scope_idx];
-}
-int comp_bcall_next(const Compiler *c, int u) {
-  return (u >= 0 && u < c->bcall.count) ? c->bcall.next[u] : -1;
 }
 
 /* Every ReturnNode, chained by the scope it is in (comp_scope_of), in node

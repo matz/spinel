@@ -23,7 +23,7 @@
 #include "sp_alloc.h"   /* sp_PolyArray, sp_box_sym, sp_box_poly_array, sp_raise_cls */
 #include "sp_string.h"  /* sp_box_str_new */
 
-typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ sp_bool self_set; /* 0: no block of the program made it */ } sp_Proc;
+typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ sp_bool self_set; /* 0: no block of the program made it */ struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */ } sp_Proc;
 /* arity: the count this accumulator realizes at -- Proc#curry(n)'s n, else
    the target's required-parameter count (CRuby's min arity, so a variadic
    base realizes on its first call). Carried here so a curry that travels
@@ -53,6 +53,16 @@ extern SP_TLS sp_ProcWide *_sp_proc_poly_wide;                   /* defined in t
 /* The lineage root of a proc: dups/clones of one proc share it, so Proc#== /
    #eql? compare roots (a dup == its original) while distinct literals differ. */
 static inline sp_Proc *sp_proc_root(sp_Proc *p) { return (p && p->origin) ? (sp_Proc *)p->origin : p; }
+/* The proc whose shape p answers for: p itself, or the end of its shape_of
+   chain (a generator's trampoline over a forward over the block given). */
+static inline sp_Proc *sp_proc_shape_root(sp_Proc *p) { while (p && p->shape_of) p = p->shape_of; return p; }
+/* A forward's shape source: `&v` forwarded as `{ |*r| v.call(*r) }`
+   (analyze_desugar's fwd_made) remembers v when it is a Proc or a Method,
+   for #parameters and for a generator's trampoline (sp_proc_take_shape); its
+   own fields stay, so the spreading of a yield to it does not change. A
+   Method's is a call-less proc carrying the Method, which
+   sp_proc_parameters_of reads as a Method proc's. Anything else: no source. */
+sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v);
 
 void sp_Proc_scan(void *p);
 sp_Proc *sp_proc_new_meta(void *fn, void *cap, void (*cap_scan)(void *), sp_int arity, sp_bool lambda_p, sp_int param_count, const sp_sym *param_kinds, const sp_sym *param_names);

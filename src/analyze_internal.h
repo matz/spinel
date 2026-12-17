@@ -59,6 +59,7 @@ int ffi_find_writer(Compiler *c, const char *mod, const char *name);
    -1 = no override; set to the receiver's class_id while inferring
    the block body so that InstanceVariableReadNode uses the right class. */
 extern int an_ie_class_id;
+extern int an_ie_usite_ver; /* bumped on each ie_usite mark, which adds no node */
 
 
 /* method(:sym) helpers (defined in analyze_util.c, shared with codegen) */
@@ -70,8 +71,11 @@ int method_obj_self_family(Compiler *c, int node, int **cls, int **mi);
 int method_obj_alias_owner(Compiler *c, int node, int *sg);
 int method_recv_node(Compiler *c, int recv);
 int local_takes_unwritten_value(Compiler *c, Scope *sc, const char *vn);
+int sb_proc_only_literal(Compiler *c, int v, int depth);
+int *method_caps_boxed(Compiler *c, int *out_n);
+int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 int method_recv_nodes(Compiler *c, int recv, int **out);
-int proc_to_proc_method_nodes(Compiler *c, int recv, int **out);
+int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
@@ -268,6 +272,9 @@ int elem_block_params(Compiler *c, int call, int *recv_out);
 int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo **out);
 int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out);
 void mark_array_or_nil_slots(Compiler *c);
+int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi);
+void bind_case_callable_subjects(Compiler *c, int nullable, int *changed);
+
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);
    id >= 0; id = an_calls_named_next(id)). Check each node as before. */
 int an_calls_named_first(Compiler *c, const char *name);
@@ -764,6 +771,10 @@ int widen_arg_array(Compiler *c, int arg);
 /* Can every array value `v` can be be the general Array (analyze_pass.c)? */
 int array_sources_widenable(Compiler *c, int v);
 int infer_param_hash_value(Compiler *c);
+/* Apply a parameter pass to each initialize that super in self.new can
+   reach. Only the type pass marks a newly reached version entry. */
+int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
+                                 int (*visit)(Compiler *, int, int));
 int bind_call_params(Compiler *c, int call_id, int mi);
 int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv,
                       const ArgLayout *L);
@@ -776,7 +787,6 @@ int param_rest_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int 
 int opt_before_required(Compiler *c, Scope *m);                 /* codegen_fold.c */
 int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc); /* codegen_fold.c */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen_fold.c */
-int arm_arg_param(Compiler *c, Scope *m);                        /* codegen_fold.c */
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
 int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
@@ -1276,7 +1286,7 @@ void sce_facts_free(struct SceFacts *f);
 int sce_graft_text(Compiler *c, HostStep *h, int owner, const char *text, int site, LoadPoint at, int **out, int *n);   /* a macro's computed class_eval text, grafted, not placed */
 int an_temp_node(NodeTable *nt, Scope *sc, const char *nm, int value);   /* analyze_desugar.c: a local temp's write of value, or (value < 0) its read */
 int bo_shallow_copy(NodeTable *nt, int id);   /* analyze.c: a copy of a call's fields in a fresh node, for the parentheses that run it in the call's place */
-int bo_may_act(Compiler *c, int e);   /* analyze.c: can evaluating e do anything observable (a call may; a read of a local, an instance variable or a constant, a literal cannot) */
+int bo_may_act(Compiler *c, int e);   /* Can evaluating e have an observable effect, including a constant read that may raise? */
 int host_prewalk_shape(NodeTable *nt, const int *ids, int n);   /* a node of the span a pre-walk step reads, or -1 */
 enum { HPS_WALK = 1, HPS_NO_ALIAS = 2 };
 int host_prewalk_shape_at(NodeTable *nt, const int *ids, int n, int flags);
@@ -1910,5 +1920,9 @@ int ie_nonobj_node(Compiler *c, int node);
 int ie_recv_mark(Compiler *c, int id, TyKind rt);
 void proc_binding_selves(Compiler *c);
 void mark_ie_rebindable_literals(Compiler *c);
+/* After the rewrites that turn a call no method answers into `recv.method_missing(:m, ..., &blk)`, which run
+   after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
+   which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
+void ie_rself_mark_mm_literals(Compiler *c);
 int register_ie_block_ivars(Compiler *c);
 #endif

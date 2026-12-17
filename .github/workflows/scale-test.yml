@@ -1,0 +1,59 @@
+name: Scale test
+
+# make scale-test, once a day on master: how the compiler's work grows with
+# the program, as ratios of counted work. A change that makes a pass rescan
+# the program per node still prints the right answers, so no other job sees
+# it. The test is part of `make gate-nightly`, not of `make gate`, and ci.yml
+# does not run it.
+#
+# Nothing waits on it: it is a workflow of its own and not a required check,
+# and it never runs on a push or a pull request, so it adds nothing to their
+# queue. The count depends on neither the machine's speed nor the C compiler,
+# so one Linux job is enough.
+
+on:
+  schedule:
+    # 03:17 in Japan; on the hour GitHub delays or drops scheduled runs
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scale-test-${{ github.ref }}
+
+jobs:
+  scale-test:
+    name: ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # The build runs Ruby to generate some of its headers.
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Fetch libprism sources
+        run: make deps
+
+      - name: Build the counting compiler
+        run: make -j$(getconf _NPROCESSORS_ONLN) build/spinel-work
+
+      # scale-test stops at the first check over its limit. Its last two
+      # lines, the ratio with its limit and the reason, go on the run's page
+      # too, so the check is named without opening the log.
+      - name: make scale-test
+        run: |
+          set -o pipefail
+          status=0
+          make scale-test 2>&1 | tee scale-test.log || status=$?
+          if [ $status -ne 0 ]; then
+            grep '^scale-test:' scale-test.log | tail -n 2 | sed 's/^/::error::/'
+          fi
+          exit $status

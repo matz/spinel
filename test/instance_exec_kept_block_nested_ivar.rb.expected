@@ -1,0 +1,7 @@
+6
+[:@items, :@total, :@seen, :@deep]
+30
+2
+NoMethodError
+["instance-variable"]
+[5, [5]]

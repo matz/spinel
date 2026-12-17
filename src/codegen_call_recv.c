@@ -11789,12 +11789,17 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     }
   }
   /* #hash: combine the boxed member hashes so equal-valued structs agree.
-     A member literally named `hash` shadows this with its reader (#2975). */
+     A member literally named `hash` shadows this with its reader (#2975).
+     The struct is marked while its members hash, as the runtime's hook path
+     marks a boxed one (sp_rbval_hash_key): a member that holds the struct
+     itself hashes as the fixed recursion value at the same depth either way. */
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
-    int tv5 = ++g_tmp, th5 = ++g_tmp;
+    int tv5 = ++g_tmp, th5 = ++g_tmp, tm5 = ++g_tmp, tr5 = ++g_tmp;
     Buf rb5 = expr_buf(c, recv);
-    buf_printf(b, "({ sp_%s *_t%d = %s; uint64_t _t%d = 1469598103934665603ULL;",
-               sc->c_name, tv5, rb5.p ? rb5.p : "", th5);
+    buf_printf(b, "({ sp_%s *_t%d = %s; sp_int _t%d;"
+               " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, _t%d, NULL)) { sp_poly_recur_hash_cycles++; _t%d = SP_POLY_RECUR_HASH_VALUE; }"
+               " else { int _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH, _t%d, NULL); uint64_t _t%d = 1469598103934665603ULL;",
+               sc->c_name, tv5, rb5.p ? rb5.p : "", tr5, tv5, tr5, tm5, tv5, th5);
     free(rb5.p);
     for (int i5 = 0; i5 < sc->nmembers; i5++) {
       char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
@@ -11802,7 +11807,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       emit_member_box(c, sc, i5, fb5, b);
       buf_puts(b, ")) * 1099511628211ULL;");
     }
-    buf_printf(b, " (sp_int)(_t%d >> 1); })", th5);
+    buf_printf(b, " sp_poly_recur_pop(_t%d); _t%d = (sp_int)(_t%d >> 1); } _t%d; })", tm5, tr5, th5, tr5);
     { *out = 1; return 1; }
   }
   if (is_len_alias(name) && argc == 0 && !sc->is_data) {
@@ -12815,6 +12820,18 @@ static void emit_obj_builtin_text(Compiler *c, int id, int recv, int cid, int wa
   free(obj.p);
 }
 
+/* Is class id k in the "iof_skip" list skip (",3,7") a method_missing split wrote on its instance_of? test? */
+static int iof_skip_has(const char *skip, int k) {
+  for (const char *p = skip; p && *p; ) {
+    if (*p == ',') p++;
+    char *e;
+    long v = strtol(p, &e, 10);
+    if (e == p) break;
+    if (v == k) return 1;
+    p = e;
+  }
+  return 0;
+}
 int emit_object_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -12989,8 +13006,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
             buf_printf(b, "({ sp_int _t%d = (", t9); emit_expr(c, recv, b);
             buf_printf(b, ")->cls_id; ");
             int first = 1;
+            /* (a method_missing split's test leaves out the singleton classes whose own method answers its name:
+               iof_skip, mm_iof_skip_mark) */
+            const char *skip = nt_str(nt, id, "iof_skip");
             for (int k = 0; k < c->nclasses; k++) {
               if (!visible_as_target(c, k, target)) continue;
+              if (skip && iof_skip_has(skip, k)) continue;
               buf_printf(b, "%s_t%d == %d", first ? "" : " || ", t9, k);
               first = 0;
             }
@@ -15450,6 +15471,12 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       static const RecvArm range_enum_arms[] = {
         { "cycle",        RE_CYCLE,      1, 1, NULL, 0 },
         { "each_entry",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "select",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "filter",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "find_all",     RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "reject",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "sort_by",      RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "find_index",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
         { "reverse_each", RE_REV_EACH,   0, 0, NULL, 0 },
       };
       const RecvArm *earm = RECV_ARM_FIND(range_enum_arms, nt_str(c->nt, id, "name"), argc);
@@ -15467,12 +15494,15 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           return 1;
         }
         case RE_EACH_ENTRY:
-          /* (...and so is a blockless each_entry: `#<Enumerator: 1..3:each_entry>`) */
+          /* (...and so is a blockless each_entry, select, reject, sort_by or find_index:
+             `#<Enumerator: 1..3:each_entry>`, its members taken as it is walked) */
           if (nt_ref(c->nt, id, "arguments") < 0) {
             int te = ++g_tmp;
             buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
             emit_boxed(c, recv, b);
-            buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
+            /* (find_all, renamed select, keeps its name: enum_label) */
+            const char *lab = nt_str(c->nt, id, "enum_label");
+            buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : earm->method, te);
             return 1;
           }
           break;
@@ -16620,17 +16650,6 @@ int sb_block_hoists(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   return g_pre && nt_ref(c->nt, id, "block") >= 0 && name && is_substitution_bang(name);
 }
-/* Is call id scan's block form on a String receiver, whose loop runs ahead
-   of the statement too (the value-form scan arm above)? */
-int scan_block_hoists(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (!g_pre || !name || !is_scan_name(name) || argc != 1 || nt_ref(nt, id, "block") < 0) return 0;
-  TyKind at = repr_as_ty(c, argv[0]);
-  return re_lit_index(c, argv[0]) >= 0 || at == TY_STRING || at == TY_REGEX || at == TY_POLY;
-}
 
 /* A String value-form mutator on a boxed receiver: compute the non-bang
    transform against the unboxed contents, then write the result back
@@ -17628,9 +17647,11 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
      member) on a poly receiver, in value position: the statement form's
      cls_id switch over the writer arms, yielding the assigned value the way
      `[]=` below does. A name some class defines as a method instead takes
-     the user-method dispatch, which yields the value itself. */
+     the user-method dispatch, which yields the value itself; so does one
+     a class method has, where the receiver may be a Class that has it. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && name_is_plain_setter(name) &&
-      nt_ref(nt, id, "block") < 0 && !recv_user_defines(c, name)) {
+      nt_ref(nt, id, "block") < 0 && !recv_user_defines_instance(c, name) &&
+      (!recv_user_defines(c, name) || !cplan_boxed_cmethod(c, id, name))) {
     char base[256];
     int ncand = 0;
     if (setter_base_name(name, base, sizeof base))

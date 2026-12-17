@@ -2532,15 +2532,22 @@ static int hook_base_eval_block(Compiler *c, int b) {
   return pn && rn && sp_streq(pn, rn) && hook_always_copied(c, d, pn);
 }
 
-static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
-  if (id < 0 || id >= c->nt->count) return;
+/* What the scope walk does at node id before its children: 1 with the context
+   they are walked in (*kids), where the load phase stands after it (wp->pos)
+   and a builder's block (*bblk, -1 for none), or 0 where it walked them
+   itself. A function of its own, done before walk_scope_in goes down, so that
+   its large frame is not kept at each level of a deep tree: a chain of 4600
+   calls overflowed an 8 MiB stack on Linux. */
+__attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
+  WalkCtx w = *wp;
+  if (id < 0 || id >= c->nt->count) return 0;
   int scope_idx = w.scope, class_id = w.cls, proc = w.proc, dead = w.dead;
   /* (the hook's own `base.class_eval` block: its copies in the mixing
      classes' bodies are the methods; this one, filed under a scope nothing
      calls, defines none of the module's) */
   if (hook_base_eval_block(c, id)) {
     file_detached(c, id, detached_scope(c), 0);
-    return;
+    return 0;
   }
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
@@ -2623,21 +2630,21 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         c->nscope[id] = scope_idx;
         c->nscope[sbody] = scope_idx;
       }
-      return;
+      return 0;
     }
     /* Unsupported receiver: fall through to the generic walk below. */
   }
 
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
     walk_scope_in(c, id, w);   /* the raise the header became */
-    return;
+    return 0;
   }
   if (nt_is_class_or_mod_kind(ty_k)) {
     int cp = nt_ref(c->nt, id, "constant_path");
     int alias = elab_header_entity(c, id, &w.pos);
     if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
       walk_scope_in(c, id, w);   /* the raise the header became */
-      return;
+      return 0;
     }
     const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
     int cls_toplevel = class_id < 0 && cp >= 0 &&
@@ -2748,8 +2755,8 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        walked next, or at its file's end (handle_attr_form) */
     {
       int first = handle_attr_form(c, id, w.slot ? w.pos.list : -1, w.slot - 1, w.slot && !dead, w.pos.file >= 0 ? w.pos.file : 0);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
-      if (first == -2) return;
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
+      if (first == -2) return 0;
     }
     /* Top-level explicit-receiver mixin on a builtin class/module
        (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
@@ -2771,10 +2778,10 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        place, walked from the first statement on */
     if (w.slot && class_id >= 0 && !dead) {
       int first = ct_macro_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
       /* and a table loop that makes no class (#10791) */
       first = ct_table_loop_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
     }
     /* a block the call hands to a method that drops it never runs
        (elab_block_never_runs): what it holds defines nothing, as the dead
@@ -2799,7 +2806,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
        method per element. Handled wholesale; skip the generic recursion so
        the inner define_method isn't also processed as a normal call. */
-    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
+    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return 0; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
        init/dump/set methods (the metaprogramming is native, not define_method).
        Only direct class/module body statements placed in the load record
@@ -2808,7 +2815,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
         !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
-      return;
+      return 0;
     }
     /* define_method(:literal_name) { ... }: register as a method scope.
        At class scope it becomes an instance method; at top level a free
@@ -2982,13 +2989,13 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
            (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
            !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
     int first = elab_fold_md_guard(c, id, w.pos.list, w.slot - 1, w.direct);
-    if (first >= 0) { walk_scope_in(c, first, w); return; }
+    if (first >= 0) { walk_scope_in(c, first, w); return 0; }
   }
 
   WalkCtx cw = { .scope = child, .cls = child_class, .proc = proc, .dead = dead,
                  .cbody = w.cbody, .direct = w.direct, .hdr = w.hdr,
                  .bclass1 = builder_class + 1 };
-  int bblk = ty_k == NK_CallNode && w.bclass1 ? nt_ref(c->nt, id, "block") : -1;   /* the builder's block */
+  *bblk = ty_k == NK_CallNode && w.bclass1 ? nt_ref(c->nt, id, "block") : -1;
   int hc = nt_is_class_or_mod_kind(ty_k) ? elab_header_class(c, id, NULL, NULL) : -1;
   if (hc >= 0) cw.hdr = hc;
   if (child_class >= 0) cw.cbody = child_class;
@@ -3000,7 +3007,16 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
      so clear it. ClassNode/ModuleNode leave child == scope_idx. */
   if (child != scope_idx) cw.direct = -1;
   else if (child_class >= 0) cw.direct = child_class;
+  wp->pos = w.pos;
+  *kids = cw;
+  return 1;
+}
 
+static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
+  WalkCtx cw;
+  int bblk;
+  if (!walk_scope_enter(c, id, &w, &cw, &bblk)) return;
+  int dead = w.dead;
   int pred = -1, then_body = -1, else_body = -1;
   NodeKind kind = nt_kind(c->nt, id);
   if (nt_is_cond_kind(kind)) {
@@ -4788,6 +4804,7 @@ static int sg_binding(Compiler *c, int id, int recv, int *bk, const char **rn, S
   return recv;
 }
 
+static void ensure_module_attr_defs(Compiler *c, int mod_id);
 static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nincluded_mods; m++)
@@ -8336,9 +8353,13 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
   return 0;
 }
 
+/* (ud: an EmptyHashWalk; with nil_ok a nil may be written too, and saw_hash tells an empty Hash was) */
+typedef struct { Compiler *c; int nil_ok, saw_hash; } EmptyHashWalk;
 static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
-  Compiler *c = ud;
+  EmptyHashWalk *en = ud;
+  Compiler *c = en->c;
   const NodeTable *nt = c->nt;
+  if (en->nil_ok && nt_kind(nt, node) == NK_NilNode) return VO_STOP_1;
   if (nt_kind(nt, node) == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, node, "name");
     Scope *sc = vn ? comp_scope_of(c, node) : NULL;
@@ -8360,10 +8381,24 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
   }
-  return node_is_direct_empty_hash(c, node) ? VO_STOP_1 : VO_STOP_0;
+  if (!node_is_direct_empty_hash(c, node)) return VO_STOP_0;
+  en->saw_hash = 1;
+  return VO_STOP_1;
 }
 
+static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en);
 static int node_is_empty_hash_producer(Compiler *c, int node) {
+  EmptyHashWalk en = { c, 0, 0 };
+  return empty_hash_walk(c, node, &en);
+}
+/* ...or, nil_ok, a local every write of which is such a value or nil, one of them an empty Hash (`h = Hash.new(0)`
+   with `h = nil if c` later) */
+static int node_is_empty_hash_or_nil_local(Compiler *c, int node) {
+  EmptyHashWalk en = { c, 1, 0 };
+  return node >= 0 && node < c->nt->count && nt_kind(c->nt, node) == NK_LocalVariableReadNode &&
+         empty_hash_walk(c, node, &en) && en.saw_hash;
+}
+static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en) {
   if (node < 0 || node >= c->nt->count) return 0;
   if (nt_kind(c->nt, node) != NK_LocalVariableReadNode)
     return node_is_direct_empty_hash(c, node);
@@ -8377,7 +8412,7 @@ static int node_is_empty_hash_producer(Compiler *c, int node) {
     .on_node = empty_hash_producer_node,
     .on_vp_special = NULL
   };
-  return vo_walk_run(c, &cfg, node, c);
+  return vo_walk_run(c, &cfg, node, en);
 }
 
 /* The type a write of `vt` from `vnode` brings to a slot now typed `slot`. An
@@ -8551,6 +8586,9 @@ static TyKind gvar_write_value_type(Compiler *c, const char *rn, LocalVar *lv, i
       if (ty_is_hash(hv)) vt = hv;
     }
   }
+  /* (...and one that may also hold nil, `h = nil if c` written later: the global is boxed, the Hash it is given
+     keeping its default, where the read's own type was the nil's) */
+  else if (!ty_is_hash(vt) && rn && node_is_empty_hash_or_nil_local(c, vnode)) vt = TY_POLY;
   if (rn) {
     TyKind hv = fallback_hash_variant(c, vnode, NK_GlobalVariableReadNode, rn, changed);
     if (ty_is_hash(hv)) vt = hv;
@@ -8725,6 +8763,8 @@ int infer_global_const_types(Compiler *c) {
           if (ty_is_hash(hv)) vt = hv;
         }
       }
+      /* (one that may also hold nil: boxed, as the global's, gvar_write_value_type) */
+      else if (!ty_is_hash(vt) && nm && node_is_empty_hash_or_nil_local(c, vnode)) vt = TY_POLY;
       vt = lit_takes_general_hash(c, lv, vnode, vt, &changed);
     }
     else if (ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantAndWriteNode ||
@@ -9983,6 +10023,9 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1, self = 0;
     const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
     int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
+    /* (BasicObject#initialize, which the facts do not list, takes no arguments: `new` with the module's is the
+       ArgumentError it raises, and `new` with none runs it) */
+    if (bp == -2 && bo && sp_streq(bo, "BasicObject") && sp_streq(name, "initialize")) bp = -1;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
     /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
     def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
@@ -11108,6 +11151,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
       continue;
     }
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
+    /* (a conditional include's copies are the module's method scopes, guarded by the include's cell: its attributes
+       are no member of the class's table, register_include_attrs, but methods of the module to copy, as an extend's) */
+    if (mx[j].conditional) ensure_module_attr_defs(c, mod_id);
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);
@@ -16469,11 +16515,62 @@ static int struct_ivar_table_under(Compiler *c, int k) {
   }
   return changed;
 }
+/* Can the runtime self of a literal an untraced `o.instance_exec(&p)` may run (ie_rself_literal) be an instance of
+   class k: its maker's self, or the receiver of such a site, each bounded by its type. -1 where a site's receiver
+   has none that bounds it (a boxed value, a site with no receiver). A receiver not typed yet bounds nothing until
+   it is: the slot is laid out in the sweep that types it, as the walk's answers grow. */
+static int ie_rself_set_reaches(Compiler *c, int self_node, int k) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, self_node);
+  /* (a top-level def's maker: its self is whichever object calls it, as an Object method's is; main's is main) */
+  if (s && s != &c->scopes[0] && !s->is_cmethod && s->class_id < 0) return -1;
+  if (s && !s->is_cmethod && s->class_id >= 0) {
+    /* (a maker of Object's or a module's: its self is any object the method runs on, which no parent chain bounds) */
+    const ClassInfo *mk = &c->classes[s->class_id];
+    if (is_object_root(mk->name) || comp_class_is_module(c, mk)) return -1;
+    if (k == s->class_id || is_descendant(c, k, s->class_id)) return 1;
+  }
+  static int *sites, nsites, csites, at_count = -1, at_ver = -1;
+  static const NodeTable *at_nt;
+  if (at_nt != nt || at_count != nt->count || at_ver != an_ie_usite_ver) {
+    nsites = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (!nt_int(nt, id, "ie_usite", 0)) continue;
+      SP_VEC_ENSURE(sites, csites, nsites + 1, 16);
+      sites[nsites++] = id;
+    }
+    at_nt = nt; at_count = nt->count; at_ver = an_ie_usite_ver;
+  }
+  int hit = 0;
+  for (int si = 0; si < nsites; si++) {
+    int id = sites[si];
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0) return -1;
+    TyKind rt = infer_type(c, r);
+    if (rt == TY_UNKNOWN) continue;
+    if (ty_is_object(rt)) {
+      int rk = ty_object_class(rt);
+      if (k == rk || is_descendant(c, k, rk)) hit = 1;
+      continue;
+    }
+    /* (a boxed receiver: the classes its value can hold, where the class pass bounds them, an `is_a?` guard's) */
+    const ClsSet *cs = cls_fact_node(c, r);
+    if (!cs || cs->all) return -1;
+    if (!cls_fact_excludes(c, r, k)) hit = 1;
+  }
+  return hit;
+}
 /* Can the boxed receiver of instance_variable_set call `call` be an
    instance of class k (one poly_ivar_set_class takes)? Every class can
    when the analysis cannot bound them. */
 int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (call < 0 || call >= c->nt->count) return 0;   /* no receiver: no class */
+  int sr = nt_ref(c->nt, call, "receiver");
+  if (sr >= 0 && k >= 0 && k < c->nclasses && nt_kind(c->nt, sr) == NK_SelfNode && nt_int(c->nt, sr, "ie_rself", 0) &&
+      !ie_rebound_node(c, sr)) {
+    int b = ie_rself_set_reaches(c, sr, k);
+    if (b >= 0) return b;
+  }
   const char *set = pivs_call_set(c, call, NULL, NULL, 0);
   if (k < 0 || k >= c->nclasses) return 0;
   if (set) return set[k];

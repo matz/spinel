@@ -438,6 +438,13 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   buf_printf(b, "; sp_int _k%d = ", tv);
   emit_poly_dispatch_key(c, tv, 1, 1, 0, b);
   buf_puts(b, "; ");
+  /* ...and a rescued exception, boxed under SP_BUILTIN_EXCEPTION, is keyed by
+     its class of the program (sp_user_exc_class), whose names it answers */
+  { int nxs = 0;
+    if (g_needs_class_machinery && comp_exc_subclasses(c, &nxs) && nxs > 0)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) {"
+                    " sp_Class _u%d = sp_user_exc_class(sp_exc_class_name((sp_Exception *)_t%d.v.p));"
+                    " if (_u%d.cls_id >= 0) _k%d = _u%d.cls_id; } ", tv, tv, tv, tv, tv, tv, tv, tv); }
   /* a name that is a private method of the value's class (a private to_s):
      _h is set, and sp_poly_responds_builtin below is not called for it */
   int hides = 0;

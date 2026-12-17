@@ -224,32 +224,11 @@ int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b) {
   return 1;
 }
 
-static int emit_blk_proc_tmp(Compiler *c, int blk_node) {
-  int blk_tmp = ++g_tmp;
-  Buf pb; memset(&pb, 0, sizeof pb);
-  if (!emit_forwarded_proc_arg(c, blk_node, &pb))
-    emit_proc_literal(c, blk_node, &pb);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_Proc *_t%d = %s;\n", blk_tmp, pb.p ? pb.p : "NULL");
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", blk_tmp);
-  free(pb.p);
-  return blk_tmp;
-}
-
 /* `, <proc>` after a call's receiver and arguments, when its callee `m`
    takes its block as a proc parameter: the block the call site gives, or
    NULL. A callee that yields takes none. */
 void emit_callee_block_arg(Compiler *c, int id, const Scope *m, Buf *b) {
-  if (!m || !m->blk_param || !m->blk_param[0] || m->yields) return;
-  int blk0 = nt_ref(c->nt, id, "block");
-  int blk_node = resolve_forwarded_block(c, blk0);
-  /* a `&blk` / `&` forwarding the block of an inlined body that was handed
-     a real proc (`fw(&pr)`) passes that proc; it passed NULL */
-  const char *fwd = forwarded_real_proc(blk0, blk_node);
-  if (blk_node >= 0) buf_printf(b, ", _t%d", emit_blk_proc_tmp(c, blk_node));
-  else if (fwd) buf_printf(b, ", %s", fwd);
-  else buf_puts(b, ", NULL");
+  if (m) emit_trailing_blk_arg(c, m, id, -1, b);
 }
 
 static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *plp) {
@@ -303,7 +282,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     int wrote_args = m->nparams > 0;
     if (wrote_args) buf_puts(b, ", ");
     if (blk_node >= 0) {
-      buf_printf(b, "_t%d", emit_blk_proc_tmp(c, blk_node));
+      buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
     }
     else if (fwd) buf_puts(b, fwd);
     else {
@@ -3519,7 +3498,7 @@ int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
     if (nt_safe_nav(c->nt, id) && g_sn_skip != id) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
-    int proc = emit_blk_proc_tmp(c, nt_ref(c->nt, id, "block"));
+    int proc = hoist_block_proc(c, nt_ref(c->nt, id, "block"));
     buf_printf(b, "sp_adjacent_enumerator(_t%d, _t%d, \"%s\")", source, proc, nt_str(c->nt, id, "name"));
     return 1;
   }
@@ -12194,19 +12173,42 @@ void arg_layout_free(ArgLayout *L) {
   L->from = NULL; L->arg = NULL;
 }
 
+static int positional_layout_is_identity(Compiler *c, Scope *m) {
+  scope_param_shape(c, m);
+  return m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m);
+}
+
 /* The argument parameter i takes among `pos_argc` plain positional ones, by
    the layout (arg_layout), or -1 when none reaches it: what inference reads
    to type a parameter from a bare `super`'s forwarded positionals. */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i) {
   if (!m || i < 0 || i >= m->nparams) return -1;
-  scope_param_shape(c, m);
-  if (m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m))
-    return i < pos_argc ? i : -1;
+  if (positional_layout_is_identity(c, m)) return i < pos_argc ? i : -1;
   ArgLayout L;
   arg_layout(c, m, NULL, pos_argc, -1, 0, &L);
   int a = i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
   arg_layout_free(&L);
   return a;
+}
+
+/* The inverse query for a call with one positional operand. A post
+   parameter may follow many defaults. Build that layout only once. */
+int arm_arg_param(Compiler *c, Scope *m) {
+  if (!m || m->nparams == 0) return -1;
+  if (positional_layout_is_identity(c, m)) return 0;
+  ArgLayout L;
+  arg_layout(c, m, NULL, 1, -1, 0, &L);
+  int pi = -1;
+  for (int i = 0; i < L.n; i++)
+    if (L.from[i] == ARG_NODE && L.arg[i] == 0) { pi = i; break; }
+  arg_layout_free(&L);
+  return pi;
+}
+
+LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index) {
+  int pi = arm_arg_param(c, m);
+  if (index) *index = pi;
+  return pi >= 0 && m->pnames[pi] ? scope_local(m, m->pnames[pi]) : NULL;
 }
 
 /* Does parameter i of m take the argument written at index i, ahead of the
@@ -13684,13 +13686,6 @@ static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *sel
 }
 
 /* See codegen_internal.h. */
-int arm_arg_param(Compiler *c, Scope *m) {
-  for (int i = 0; i < m->nparams; i++)
-    if (arg_layout_plain_arg(c, m, 1, i) == 0) return i;
-  return -1;
-}
-
-/* See codegen_internal.h. */
 static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
                                 const char *rest_arr, Buf *pre, Buf *out, int *builds, char *raise, size_t rn);
 int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
@@ -13892,7 +13887,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   }
   int blk_tmp = -1;
   if (want_blk) blk_node = resolve_forwarded_block(c, blk_node);
-  if (want_blk && blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
+  if (want_blk && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
   int rtmp = ++g_tmp;
   buf_puts(b, "({ ");
   emit_result_ctype(c, slot, b);
@@ -14026,7 +14021,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
     want_blk = arm_takes_blk(&c->scopes[am]);
   }
   int blk_node = want_blk ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
-  int blk_tmp = blk_node >= 0 ? emit_blk_proc_tmp(c, blk_node) : -1;
+  int blk_tmp = blk_node >= 0 ? hoist_block_proc(c, blk_node) : -1;
   int rtmp = ++g_tmp;
   /* a read that can be nil (an override answering nil, a field with a nil
      bit, whose read the caller passes as the oint) holds the oint */
@@ -14853,7 +14848,7 @@ else {
     int blk0 = blk_node;
     blk_node = resolve_forwarded_block(c, blk0);
     const char *fwd = forwarded_real_proc(blk0, blk_node);
-    if (blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
+    if (blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
     else if (fwd) {
       blk_tmp = ++g_tmp;
       emit_indent(g_pre, g_indent);
@@ -14868,7 +14863,7 @@ else {
        calls it. The plain name was never emitted. */
     int pf_d = m && m->yields ? scope_proc_form_of(c, mi) : -1;
     Scope *callee = pf_d >= 0 ? &c->scopes[pf_d] : m;
-    if (pf_d >= 0 && blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
+    if (pf_d >= 0 && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
     /* the clone answers boxed, whatever this call's type: its value goes
        through the conversion a switch arm's takes (emit_disp_arm_assign) */
     Buf pf_call; memset(&pf_call, 0, sizeof pf_call);
@@ -15091,7 +15086,7 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
     const char *fwd = forwarded_real_proc(blk0, blk_node);
     int wrote_args = m->nparams > 0;
     if (wrote_args) buf_puts(b, ", ");
-    if (blk_node >= 0) buf_printf(b, "_t%d", emit_blk_proc_tmp(c, blk_node));
+    if (blk_node >= 0) buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
     else if (fwd) buf_puts(b, fwd);
     else buf_puts(b, "NULL");
   }

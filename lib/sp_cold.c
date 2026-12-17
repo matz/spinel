@@ -5406,6 +5406,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped);
 sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
+void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -7202,6 +7203,19 @@ sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e) {
                      strcmp(e->meth, "drop_while") == 0 ||
                      strncmp(e->meth, "gsub(", 5) == 0 || strncmp(e->meth, "gsub!(", 6) == 0);
 }
+/* whether e walks a beginless Range, directly or through the Enumerators it
+   was made over (a reverse_each walks it from its end) */
+static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
+  for (int depth = 0; e && depth < 64; depth++) {
+    if (e->meth && !strncmp(e->meth, "reverse_each", 12)) return FALSE;
+    sp_RbVal s = e->source;
+    if (s.tag != SP_TAG_OBJ || !s.v.p) return FALSE;
+    if (s.cls_id == SP_BUILTIN_RANGE) return ((sp_Range *)s.v.p)->nobeg;
+    if (s.cls_id != SP_BUILTIN_ENUMERATOR) return FALSE;
+    e = (sp_Enumerator *)s.v.p;
+  }
+  return FALSE;
+}
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -7209,6 +7223,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  /* a beginless Range's has no size, nor has one made over it, however deep
+     (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */
+  if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))
+    sp_raise_cls("TypeError", "can't iterate from NilClass");
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
@@ -8213,8 +8231,9 @@ sp_StrArray *sp_srange_first_n(sp_RbVal box, sp_int n, int take) {
   const char *cur = sp_srange_first(r), *last = sp_srange_last(r);
   SP_GC_ROOT_STR(cur); SP_GC_ROOT_STR(last);
   if (n < 0) sp_raise_cls("ArgumentError", take ? "attempt to take negative size" : "negative array size (or size too big)");
-  /* first(n) makes its Array of n before it walks (range_first) */
-  if (!take && n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
+  /* first(n) makes its Array of n before it walks (range_first), and so
+     does Enumerable#take (enum_take) */
+  if (n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
   if (!cur) {
     if (take) sp_raise_cls("TypeError", "can't iterate from NilClass");
     sp_raise_cls("RangeError", "cannot get the first element of beginless range");

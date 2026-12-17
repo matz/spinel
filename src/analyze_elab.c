@@ -2950,10 +2950,11 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
   }
-  /* (...and so where it is an alias's write, `Base = BasicObject if c`, and every write of the name in the program
-     names that one class: lr_one_alias_class) */
-  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
-      nt_kind(nt, d->node) == NK_ConstantWriteNode && elab_point_may(c, d->node)) {
+  /* (...and so where it is an alias's write, `Base = BasicObject if c` or one in an iterator's block,
+     `1.times { RM = Math }`, which may not have run or not yet, and every write of the name in the program names that
+     one class: lr_one_alias_class; a read in a method body too, which runs at a call the record does not order) */
+  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && d && d->node >= 0 &&
+      nt_kind(nt, d->node) == NK_ConstantWriteNode && (elab_point_may(c, d->node) || elab_point_partial(c, d->node))) {
     int one;
     if (lr_one_alias_class(c, nm, d, &one, core)) return one;
   }
@@ -9025,7 +9026,7 @@ static int lr_quiet_ahead(const NodeTable *nt, const int *par, int node, int top
 }
 /* A class or module body in a value (`z = [(class K; def m = 1; end; 0)]`, `f && (class K; def m = 1; end; 0)`)
    runs where its statement does, as a top-level body's statements do: where every enclosing edge within the
-   statement is a value expression (lr_nested_up_to: no block, lambda, def, defined? or begin between), its forms
+   statement is a value expression (lr_nested_up_to: no block, lambda, def or defined? between), its forms
    are recorded placed at the statement, in the order lr_run_order gives against the calls the statement holds, up
    to the first that may leave the body early (the rest stays unplaced, lr_body_defs: LrNbody.placed counts the
    recorded, LrNbody.vs is the visibility they left). A body held (lr_nested_hold: LrNbody.held) and any other
@@ -12140,16 +12141,6 @@ int elab_method_reflected(Compiler *c, const char *name, int sg) {
          lr_refl_cell_table(c, name, sg);
 }
 
-/* Does a reader name `name`: a Method's maker, a respond_to? the cells answer, any other reader by it; or one name
-   any, or a method list the cells answer (refl_cell_list: a class-side list, bit 1, a class's own instance-method
-   list, bit 2, a chain's, bit 4), which may name any method of its side */
-int elab_method_asked(Compiler *c, const char *name) {
-  const LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || !name) return 0;
-  return r->refl_any || r->refl_sg_any || r->refl_cell_list || lr_refl_has(r->refl, r->nrefl, name) || lr_refl_has(r->refl_cell, r->nrefl_cell, name) ||
-         lr_refl_has(r->refl_capt, r->nrefl_capt, name);
-}
-
 int elab_method_replaced(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
@@ -13060,9 +13051,9 @@ static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, i
 }
 /* Like lr_runs_up_to, but also accepts conditional value edges inside statement
    `top` (short-circuit `&&`/`||`, ternary/value `if`/`unless`/`case`, op-write
-   values, safe-navigation arguments, `rescue` modifiers, string interpolation),
-   setting `*cond = 1` whenever an edge may skip `node`. Still rejects blocks,
-   lambdas, defs, `defined?`, and `begin` expressions. */
+   values, safe-navigation arguments, `rescue` modifiers, `begin` expressions and
+   their clauses, string interpolation), setting `*cond = 1` whenever an edge may
+   skip `node`. Still rejects blocks, lambdas, defs and `defined?`. */
 static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond) {
   *cond = 0;
   for (int v = node; v != top; v = par[v]) {
@@ -13083,9 +13074,12 @@ static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node,
       *cond = 1;
       continue;
     }
+    /* (a `begin` in a value: its statements may be cut short by a raise its rescue clause takes, and its clauses
+       may not run) */
     if (k == NK_AndNode || k == NK_OrNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
         k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_WhenNode || k == NK_InNode ||
-        k == NK_RescueModifierNode || k == NK_EmbeddedStatementsNode || k == NK_InterpolatedStringNode) {
+        k == NK_RescueModifierNode || k == NK_EmbeddedStatementsNode || k == NK_InterpolatedStringNode ||
+        k == NK_BeginNode || k == NK_RescueNode || k == NK_EnsureNode) {
       *cond = 1;
       continue;
     }
@@ -13584,6 +13578,7 @@ static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod
 }
 
 static int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
+static int lr_may_not_have_run_in_file(Compiler *c, const LrDef *v, LoadPoint p);
 static int lr_ready(Compiler *c, LoadPoint p);
 static int lr_opaque_may_define(Compiler *c, int k);
 /* Does alias node an, which makes `made` from `old`, copy a method of the
@@ -13626,7 +13621,15 @@ static int lr_alias_copies_program(Compiler *c, int an, const char *made, const 
   if (elab_opaque_before(c, cls, ap) != ELAB_NO && lr_opaque_may_define(c, cls)) return 0;
   const LrDef *d = NULL;
   int unsure = 0, o = lr_search_one(c, cls, sg, old, -1, ap, ap.region < 0, 0, &d, 0, &unsure, LR_SHADOW);
-  if (unsure || o != ELAB_YES || !d || lr_may_not_have_run(c, d, ap)) return 0;
+  if (unsure || o != ELAB_YES || !d) return 0;
+  /* (a boot library's file counts as one whose load may not run, as its
+     LoadNode stands in no file. It has run, so for a def of the alias's own
+     boot file only the conditions inside the file count) */
+  elab_fresh(c);
+  LrStmt af, df;
+  const LrStmt *as = lr_form_stmt(c, an, &af), *ds = lr_form_stmt(c, d->node, &df);
+  int boots = as && ds && as->file == ds->file && prog_file_boots(c, ds->file);
+  if (boots ? lr_may_not_have_run_in_file(c, d, ap) : lr_may_not_have_run(c, d, ap)) return 0;
   return d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS;
 }
 
@@ -15073,6 +15076,13 @@ static int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p) {
   /* a def a file defines is made where the file's require runs: the file's root carries whether that require may not
      run where it stands (prog_load_deferred), the one stamp for a file at any depth below such a require */
   if (st && prog_load_deferred(c, st->file)) return 1;
+  return lr_may_not_have_run_in_file(c, v, p);
+}
+/* ...the same, where v's file is known to have run (the caller has called
+   elab_fresh) */
+static int lr_may_not_have_run_in_file(Compiler *c, const LrDef *v, LoadPoint p) {
+  LrStmt f;
+  const LrStmt *st = lr_form_stmt(c, v->node, &f);
   return nt_int(c->nt, v->node, "cond_lone_disp", 0) ||
          ((v->may || (st && (st->may || st->fmay || st->fpartial))) && !lr_may_dominates(c->lrec, v, p));
 }
@@ -25567,25 +25577,6 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
        i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
     if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
-}
-
-/* The statement lists of the frames whose mixins of cls the record takes
-   (mixin_by_record) that are a singleton's (a `class << self` body), each
-   once, in the order they run; *n of them; the caller frees */
-int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n) {
-  int nmx = 0, nb = 0, k = 0;
-  const LrMixin *mx = elab_class_mixins(c, cls, &nmx);
-  const LrOpen *ob = nmx ? elab_class_bodies(c, cls, &nb) : NULL;
-  int *v = sp_xmalloc(sizeof(int) * (size_t)(nmx ? nmx : 1));
-  for (int i = 0; i < nmx; i++) {
-    if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND)) continue;
-    int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
-    for (int b = 0; b < nb && !seen; b++) seen = ob[b].body == fb;
-    for (int q = 0; q < k && !seen; q++) seen = v[q] == fb;
-    if (fb >= 0 && !seen) v[k++] = fb;
-  }
-  *n = k;
-  return v;
 }
 
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {

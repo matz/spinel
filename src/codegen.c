@@ -22617,6 +22617,13 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     /* ... and, where a Class.new class exists, the table that prints it */
     if (c->has_anonymous_classes)
       buf_puts(b, "  sp_class_display_fn = sp_class_display;\n");
+    /* ... and the inspect table, where a keyword_init Struct class prints
+       `K(keyword_init: true)` (sp_class_inspect_name) */
+    for (int i = 0; i < c->nclasses; i++)
+      if (!is_builtin_reopen(c->classes[i].name) && comp_class_kw_init(c, i)) {
+        buf_puts(b, "  sp_class_inspect_name_fn = sp_class_inspect_name;\n");
+        break;
+      }
   }
   if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");

@@ -30886,6 +30886,7 @@ static int self_mutator_call(const char *nm) {
    such a write can still leave is not lost: the runtime sets the array's
    may_nil where it fills one (sp_IntArray_set_slow), and the whole-array
    reads ask that flag, so this mark only types the elements read out. */
+static int index_gap_past_len(Compiler *c, int recv, long long k, int depth);
 static int index_write_gaps(Compiler *c, int call, int ix) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call, "receiver");
@@ -30905,18 +30906,64 @@ static int index_write_gaps(Compiler *c, int call, int ix) {
     const char *a = nt_str(nt, lr, "name"), *b = nt_str(nt, recv, "name");
     return a && b && sp_streq(a, b);
   }
-  if (nt_kind(nt, ix) != NK_IntegerNode || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  if (nt_kind(nt, ix) != NK_IntegerNode) return 0;
   long long k = nt_int(nt, ix, "value", 0);
+  return k >= 1 && index_gap_past_len(c, recv, k, 0);
+}
+/* Can the array `recv` names be shorter than k+1 elements, by its sources?
+   A local's array literals (the shortest one), another name it was
+   assigned or bound from, and the array a reader's instance variable holds
+   (`Box.new(b).v[2] = v`), followed while they are names of an array;
+   any other value is taken as long enough. */
+static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || depth > 6) return 0;
+  recv = nt_paren_single(nt, recv);
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_ArrayNode) { int en = 0; nt_arr(nt, recv, "elements", &en); return k > en; }
+  if (rk == NK_InstanceVariableReadNode) {
+    const char *iv = nt_str(nt, recv, "name");
+    int nw = 0; const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw && iv; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (wn && sp_streq(wn, iv) && index_gap_past_len(c, nt_ref(nt, ws[i], "value"), k, depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (rk == NK_CallNode) {
+    /* (a reader: `def v = @v`) */
+    int rr = nt_ref(nt, recv, "receiver");
+    if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
+    int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
+    int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
+    return b >= 0 && nt_kind(nt, b) == NK_InstanceVariableReadNode && index_gap_past_len(c, b, k, depth + 1);
+  }
+  if (rk != NK_LocalVariableReadNode) return 0;
   Scope *sc = comp_scope_of(c, recv);
   const char *nm = nt_str(nt, recv, "name");
   if (k < 1 || !sc || !nm) return 0;
   for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
     int wv = nt_ref(nt, id, "value");
-    if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) continue;
-    int en = 0; nt_arr(nt, wv, "elements", &en);
-    if (k > en) return 1;
+    if (wv < 0) continue;
+    NodeKind wk = nt_kind(nt, nt_paren_single(nt, wv));
+    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode) &&
+        index_gap_past_len(c, wv, k, depth + 1)) return 1;
   }
+  /* (a positional parameter: the arguments its calls pass, an initialize's
+     those of new) */
+  LocalVar *lv = scope_local(sc, nm);
+  int pi = -1;
+  if (lv && lv->is_param && sc->name && sc->def_node >= 0)
+    for (int q = 0; q < sc->nparams; q++)
+      if (sc->pnames[q] && sp_streq(sc->pnames[q], nm)) { pi = q; break; }
+  if (pi < 0 || (sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 0;
+  const char *cnames[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+  for (int ci = 0; ci < 2 && cnames[ci]; ci++)
+    for (int id = an_calls_named_first(c, cnames[ci]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (pi < an && !nt_is_nonpos_arg_kind(nt_kind(nt, av[pi])) && index_gap_past_len(c, av[pi], k, depth + 1)) return 1;
+    }
   return 0;
 }
 
@@ -31081,6 +31128,20 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
 }
 static int nullable_elem_mutation(Compiler *c, int call) {
   return nullable_elem_mutation_w(c, NULL, call, 0);
+}
+/* ...one that is shown to leave a nil: a nil-able value stored, or a write
+   index_write_gaps shows lands past the end (array_mutation_stores, not
+   strict), where a write the in-range proof only fails to cover is not */
+static int nullable_elem_gap_shown(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  int from, to, elems;
+  int g = array_mutation_stores(c, call, 0, &from, &to, &elems);
+  if (g) return g > 0;
+  int ca = nt_ref(nt, call, "arguments"); int an = 0;
+  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+  for (int k = from; k < to; k++)
+    if (elems ? nullable_int_elem_expr_at(c, av[k], 1) : nullable_int_value(c, av[k])) return 1;
+  return 0;
 }
 
 /* The array a mutation lands in, past the calls chained before it that
@@ -31415,6 +31476,16 @@ static int mark_slot_fn(Compiler *c, int *bits, int node, int tail, void *ud) {
   return 1;
 }
 static int mark_elem_slot(Compiler *c, int v, int bits) { return elem_slots_d(c, v, 0, 0, mark_slot_fn, &bits); }
+/* What a name a nil was stored through hands the array it is another name
+   of (a local assigned from it, a parameter bound to it, an ivar a reader
+   hands out): the nil can be in that array (NIE_STORED | NIE_REACH). When
+   the store shown leaves one (NIE_GAP: `c = b; c[2] = 1`), that array's own
+   reads are typed for it too (NIE_MARKED), as the store through its own name
+   types them; a write the in-range proof only fails to cover does not type
+   them, which the proved loop read answers (NIE_REACH). */
+static int nie_alias_bits(int name_bits) {
+  return NIE_STORED | NIE_REACH | ((name_bits & NIE_GAP) ? NIE_MARKED | NIE_GAP : 0);
+}
 
 /* Can a nil be in the array `v` denotes at run time, through any name of it
    (NIE_REACH, or the typing mark itself)? */
@@ -35281,7 +35352,7 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
        the method stores into it (`def add(x, k) = x << h[k]`) is in the
        argument's array too */
     if ((ty_is_num_array(p->type)) && (p->nullable_int_elem & NIE_STORED))
-      changed |= mark_elem_slot(c, a, NIE_STORED | NIE_REACH);
+      changed |= mark_elem_slot(c, a, nie_alias_bits(p->nullable_int_elem));
     /* a mixed parameter boxes the argument's array (mark_boxed_arrays) */
     if (p->type == TY_POLY && nie_boxed_store) changed |= mark_boxed_value(c, a);
     if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
@@ -36533,7 +36604,7 @@ static int mark_block_param_arrays(Compiler *c) {
       const char *pnm = src >= 0 ? block_param_name(c, blk, pk) : NULL;
       LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
       if (!plv || (!ty_is_num_array(plv->type))) continue;
-      if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, src, NIE_STORED | NIE_REACH);
+      if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, src, nie_alias_bits(plv->nullable_int_elem));
       if (!(plv->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, src)) { plv->nullable_int_elem |= NIE_REACH; changed = 1; }
     }
   }
@@ -36578,7 +36649,7 @@ static int mark_block_param_arrays(Compiler *c) {
           /* a mixed parameter boxes the argument's array (mark_boxed_arrays) */
           if (plv->type == TY_POLY && nie_boxed_store) changed |= mark_boxed_value(c, av);
           if (!typed) continue;
-          if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, av, NIE_STORED | NIE_REACH);
+          if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, av, nie_alias_bits(plv->nullable_int_elem));
           if (!(plv->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, av)) { plv->nullable_int_elem |= NIE_REACH; changed = 1; }
         }
       }
@@ -37746,7 +37817,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *ws = comp_scope_of(c, id);
       LocalVar *wl = ws && nt_str(nt, id, "name") ? scope_local(ws, nt_str(nt, id, "name")) : NULL;
       if (wl && (ty_is_num_array(wl->type))) {
-        if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, NIE_STORED | NIE_REACH);
+        if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(wl->nullable_int_elem));
         if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
       }
     }
@@ -37759,7 +37830,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (iv < 0) continue;
       if (!ty_is_num_array(ci->ivar_types[iv])) continue;
       /* (a marked ivar marks the array it was assigned from, as a local does) */
-      if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, NIE_STORED | NIE_REACH);
+      if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(ci->ivar_nullable_int_elem[iv]));
       if (!(ci->ivar_nullable_int_elem[iv] & NIE_REACH) && elem_nil_reach_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_REACH; changed = 1; }
       if (!(ci->ivar_nullable_int_elem[iv] & NIE_MARKED) && nullable_int_elem_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_MARKED; changed = 1; }
     }
@@ -37768,7 +37839,8 @@ static void mark_nullable_int_locals(Compiler *c) {
        ivar or the ivar an object call hands out (`k.arr << v`, `k.arr[i] = v`). */
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int recv = nt_ref(nt, id, "receiver");
-      if (recv >= 0 && nullable_elem_mutation(c, id)) changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH);
+      if (recv >= 0 && nullable_elem_mutation(c, id))
+        changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | (nullable_elem_gap_shown(c, id) ? NIE_GAP : 0));
     }
     changed |= mark_boxed_arrays(c);
     /* `ks.each { |k| h[k] = ... }`: the block parameter IS the element

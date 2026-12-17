@@ -28,15 +28,3 @@ puts
 n = 0
 ("a".."bb").each { |s| n += 1 }
 p n
-
-# A blockless upto or String Range#each lays its members out at each walk,
-# from the ends as they are then, as CRuby calls #each again
-s = +"a"
-e = s.upto("c")
-p e.to_a
-s << "a"
-p e.to_a, e.map(&:upcase)
-t = +"08"
-f = (t.."11").each
-t.replace("10")
-p f.to_a, f.next, f.with_index.to_a

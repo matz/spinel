@@ -14900,9 +14900,12 @@ static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items,
 }
 
 int sp_frange_enum_p(const sp_Enumerator *e);
+static void sp_srange_each_gen(sp_Fiber *f);
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   /* a Float Range's (sp_frange_enum_named): the same walk under the name */
   if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
+  /* ...and a bounded String Range's (sp_srange_each) */
+  if (e && e->gen == sp_srange_each_gen) return sp_srange_enum_named(e->source, m);
   if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
   sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
   n->meth = m; n->cursor = 0; n->peeked = FALSE;

@@ -2047,7 +2047,7 @@ typedef struct {
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
   int lazy_hoist_n;
-  int has_cm_builtin_alias;   /* a singleton alias captured a builtin's class method (alias_builtin 2) */
+  int has_cm_builtin_alias;   /* check singleton aliases of builtin methods and record constructors */
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */
   int proc_arg_src;
@@ -3336,6 +3336,11 @@ int cls_fact_bounded(Compiler *c, int k);
    known, k is bounded, and k is not in it? A call on recv then never
    reaches k's method, so the binding and the dispatch may leave it out. */
 int cls_fact_excludes(Compiler *c, int recv, int k);
+/* ...or, for a native class (a package's native_struct, whose instances the
+   pass follows from their native_new and their bindings' answers), the set
+   names its classes and holds no builtin the core table lacks: an object a
+   binding hands back as a C value is in such a set as one (cf_bv_set). */
+int cls_fact_excludes_instance(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
@@ -3372,8 +3377,13 @@ int cls_fact_join(Compiler *c, int a, int b);
    what a block takes from one: the facts hold the classes beside the
    builtins'), is checked as cls_fact_join's walk checks a joined value;
    a use the join does not hold denies it. 1 when a join was denied (the
-   fixpoint then runs again, the slots it typed widening to a box). */
+   fixpoint then runs again, the slots it typed widening to a box). A write
+   whose value or container is still typed as a box there is held, as the
+   re-narrow may settle it. */
 int cls_fact_join_verify(Compiler *c);
+/* After the re-narrow: the writes cls_fact_join_verify held, asked on the
+   settled types. 1 when a join was denied (the fixpoint runs again). */
+int cls_fact_join_settle(Compiler *c);
 
 typedef struct { int cls; int mi; int rdcls; int native; } PolyCand;
 const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n);

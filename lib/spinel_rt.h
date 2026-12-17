@@ -13313,6 +13313,7 @@ static void sp_raise_exc(volatile sp_Exception *ve) {
    some are heap values nothing else holds (an interpolated message, a
    temporary receiver), so each is rooted on entry, before the first
    allocation here. */
+SP_NORETURN SP_COLD void sp_raise_undef_missing(sp_RbVal owner, sp_RbVal name);
 SP_NORETURN SP_COLD void sp_raise_nomethod_obj(const char *msg, sp_RbVal name, sp_RbVal recv, sp_PolyArray *a);
 /* A class method's super that finds no method: the NoMethodError naming the
    receiving class cls and the method name, whose message is built when it is

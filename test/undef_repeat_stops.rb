@@ -24,5 +24,6 @@ begin
   end
 rescue NameError => e
   p e.name
+  p e.receiver == Ordered
 end
 Ordered.new.run

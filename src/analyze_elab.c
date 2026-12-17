@@ -9150,6 +9150,8 @@ static void lr_value_write(Compiler *c, int e) {
   }
 }
 
+static int lr_prepend_answers_undef(Compiler *c, int cls, const char *name, LoadPoint p);
+
 /* An alias or undef statement's entries, on class side (cls, sg) */
 static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int may) {
   const NodeTable *nt = x->c->nt;
@@ -9159,12 +9161,13 @@ static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int 
   const int *v = nt_kind(nt, node) == NK_UndefNode ? nt_arr(nt, node, "names", &n) : NULL;
   for (int i = 0; i < n; i++) {
     const char *name = vis_arg_name(nt, v[i]);
-    /* A repeated literal raises before the rest of the statement. Only
-       the prefix contributes versions, including when rebuilding the record. */
+    /* A prior undef blocks the class and its includes, but not a
+       prepend. Only an actual miss cuts off later names and hooks. */
     if (name && cls >= 0 && !sg && !x->body && class_ruby_name(x->c, cls)) {
       for (int j = 0; j < i; j++) if (sp_streq(name, vis_arg_name(nt, v[j]))) {
+        LoadPoint p = elab_point_of(x->c, node);
+        if (lr_prepend_answers_undef(x->c, cls, name, p)) break;
         nt_node_set_str((NodeTable *)nt, node, "undef_repeat", name);
-        nt_node_set_int((NodeTable *)nt, node, "undef_owner", cls + 1);
         return;
       }
     }
@@ -13822,6 +13825,25 @@ static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const 
   lr_memo_free(&memo);
   return o;
 }
+
+/* Replay only the portion of the lookup ahead of the class's own
+   undef. Unreopened builtin modules have no Ruby history to search. */
+static int lr_prepend_answers_undef(Compiler *c, int cls, const char *name, LoadPoint p) {
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = k ? k->nmix - 1 : -1; i >= 0; i--) {
+    LrMixin *m = &k->mix[i];
+    if (m->kind != LR_PREPEND) continue;
+    const char *bn = lr_unreopened_builtin_mixin_ref(c, m->ref);
+    if (bn && !lr_builtin_mixin_lacks(bn, name) &&
+        lr_mixed_before(c, m, p, 0, elab_mixin_may(c, m)) == ELAB_YES) return 1;
+    int unsure = 0;
+    int answer = lr_search_mix(c, cls, 0, k, i, name, -1, p, 0, 0, NULL, 0, &unsure, LR_MIXIN_STOPS);
+    if (answer == LR_STOP) return 0;
+    if (answer == ELAB_YES) return 1;
+  }
+  return 0;
+}
+
 
 /* Where a singleton's chain ends, the search goes on into instance
    methods: a class's singleton into Class's, then Module's, Object's
@@ -23523,7 +23545,8 @@ int elab_fire_after(Compiler *c, int list, int j) {
     if (live && v->kind == LR_UNDEF) {
       LoadPoint before = { p.region, e, -1 };
       int unsure = 0;
-      live = !dead && !lr_event_repeats(r, first, i, e) &&
+      live = !dead && (!lr_event_repeats(r, first, i, e) ||
+                       (!v->sg && lr_prepend_answers_undef(c, v->cls, v->name, before))) &&
              lr_search_one(c, v->cls, v->sg, v->name, -1, before, p.region < 0, 0, NULL, 0, &unsure, LR_SHADOW) != LR_STOP &&
              (elab_method_at(c, v->cls, v->name, v->sg, before, NULL) != ELAB_NO || lr_core_method(v->sg, v->name));
       dead |= !live;
@@ -23557,16 +23580,8 @@ int elab_fire_after(Compiler *c, int list, int j) {
   /* The failure follows the hooks of the completed prefix, so a hook
      raising first still interrupts the operation in the right place. */
   if (repeat && body) {
-    int cls = nt_int(nt, node, "undef_owner", 0) - 1;
-    const char *owner = class_ruby_name(c, cls);
-    size_t len = strlen(owner) + strlen(repeat) + 48;
-    char *msg = sp_xmalloc(len);
-    snprintf(msg, len, "undefined method '%s' for %s '%s'", repeat,
-             comp_class_is_module(c, &c->classes[cls]) ? "module" : "class", owner);
-    int av[2] = { ast_str(nt, msg), ast_str(nt, repeat) };
-    free(msg);
-    int err = ast_call_args(nt, ast_const_read(nt, "NameError"), "new", av, 2);
-    calls[n] = ast_call_args(nt, -1, "raise", &err, 1);
+    int av[2] = { lr_made(nt, node, "SelfNode"), ast_str(nt, repeat) };
+    calls[n] = ast_call_args(nt, -1, "__undef_missing", av, 2);
     nt_mark_builtin_call(nt, calls[n++]);
   }
   for (int i = first; i < r->nev; i++) free(r->ev[i].name);

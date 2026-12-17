@@ -664,6 +664,9 @@ static int prog_body_unread_definer(const NodeTable *nt, int def) {
 /* Does a bare call that is a statement of class ci's body run where it
    stands, not as a declaration? */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {
+  /* Calls pinned to a builtin by lowering are executable even when no
+     Ruby method by that name exists in the program. */
+  if (cplan_builtin_call(c, id)) return 1;
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, id, "name");
   int is_user = cn && call_target(c, id, -1, cn, CT_TOP, NULL) >= 0;

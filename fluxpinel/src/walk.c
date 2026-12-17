@@ -2229,9 +2229,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return f->self;
   }
   /* the hooks of Class and Module do nothing by default: a super from the
-     hook of the program answers nil */
+     hook of the program answers nil. inherited is a hook of Class, which
+     a module does not have. */
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      (!strcmp(name, "inherited") || !strcmp(name, "included") || !strcmp(name, "extended") ||
+      ((!strcmp(name, "inherited") && !fx_class_value(f->self)->is_module) || !strcmp(name, "included") ||
+       !strcmp(name, "extended") ||
        !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
        !strcmp(name, "const_added")))
     return sp_box_nil();

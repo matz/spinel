@@ -494,6 +494,9 @@ const char *call_sent_name(const NodeTable *nt, int id, int *used);
    arguments the send took ahead of the names. NULL for none: one a receiver other than self cannot call
    (`K.private :m`), or a send of a send. */
 const char *vis_word_call(const NodeTable *nt, int id, int *skip);
+/* A visibility word taking exactly one literal Symbol or String.
+   When requested, *arg receives the argument node past any send. */
+const char *vis_word_literal(const NodeTable *nt, int id, int *arg);
 /* What call_target answers besides the scope. kind: ML_METHOD, a method the
    record proves (a placed version, or a name with one version that no call
    runs ahead of); ML_ENTRY, the scope of an entry (or the copies' entry)
@@ -1555,8 +1558,9 @@ typedef struct {
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
-/* Would this call have access to the saved constructor once live? */
-int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name);
+/* Once the alias is live, -1 for no access, SP_VIS_PUBLIC for access,
+   or the visibility to enforce in the closed arm of a runtime test. */
+int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);

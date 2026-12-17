@@ -3795,7 +3795,8 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       else emit_stmt(c, id, ab, indent + 1);
     }
     else ok = 0;
-    emit_state_release(c, sv_state, !ok);
+    int keep = ok && ab->p && !gap && !builtin_arm_raises_name(ab->p, name);
+    emit_state_release(c, sv_state, !keep);
     memcpy(g_unsup_recover, sv_jb, sizeof(jmp_buf));
     g_conv_hold = sv_hold; g_open_defaults = sv_open_defaults;
     g_nren = sv_nren; g_block_id = sv_block;
@@ -3803,7 +3804,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     view_pop(c, gw);
     view_pop(c, va);
     view_unbind(slot);
-    if (ok && ab->p && !gap && !builtin_arm_raises_name(ab->p, name)) {
+    if (keep) {
       emit_indent(&sw, indent); buf_puts(&sw, "default: {\n");
       buf_puts(&sw, ab->p);
       emit_indent(&sw, indent + 1); buf_puts(&sw, "break;\n");

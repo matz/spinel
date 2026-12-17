@@ -11008,6 +11008,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      definition to g_procs first; we append ours after it (both at file
      scope). */
   Buf body_buf = {0};
+  int literals = fzl_mark();
   Buf *pb = &body_buf;
   ahead_body_enter(c);
   buf_printf(pb, "static void %s(sp_Fiber *_fb) {\n", fname);
@@ -11304,6 +11305,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      while building body_buf already appended themselves to g_procs, so they
      precede this definition there; both sit at file scope. */
   buf_drain_to(&body_buf, &g_procs);
+  fzl_publish(literals);
   ahead_body_leave(c);
 
   /* Restore emission state */
@@ -12928,6 +12930,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* Append the complete function after any nested definitions. */
   (void)proc_lost_yield_enter(c, frame.outer.yield.block_id, bs);
   Buf proc_body_buf = {0};
+  int literals = fzl_mark();
   Buf *pb = &proc_body_buf;
   buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pid);
   buf_puts(pb, "    SP_GC_SAVE();\n");
@@ -13095,6 +13098,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
   buf_drain_to(&proc_body_buf, &g_procs);
+  fzl_publish(literals);
   g_conv_hold = sv_conv_hold;
   leave_proc_frame(&frame);
   if (bs_moved) {
@@ -25603,6 +25607,7 @@ static void scan_prologue_features(Compiler *c) {
    each global's "between units" value ought to be. Scalars are left alone:
    a stale int is wrong, not undefined, and the next unit assigns its own. */
 typedef struct EmitUnitState {
+  int literals;
   CgEmitState cg;
   Buf *pre;
   int indent, nren;
@@ -25630,6 +25635,7 @@ typedef struct EmitUnitState {
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
+  s->literals = fzl_mark();
   s->mt = mtab_mark(c);
   hc_state_save(&s->hc);
   s->move_depth = comp_scope_move_depth();
@@ -25646,6 +25652,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
 }
 
 static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
+  fzl_unwind(s->literals);
   mtab_unwind(c, s->mt);
   hc_state_restore(&s->hc);
   comp_scope_move_unwind(s->move_depth);
@@ -31182,8 +31189,9 @@ char *codegen_program(const NodeTable *nt) {
   tcg = cg_phase(tcg, "cg_assemble");
   gc_wb_insert(c, &b, 0);
   tcg = cg_phase(tcg, "cg_write_barriers");
+  if (g_repr_check) repr_check_frozen_handles(b.p);
   { Buf fz; memset(&fz, 0, sizeof fz);
-    fzl_emit_defs(b.p ? b.p : "", &fz);
+    fzl_emit_defs(&fz);
     if (fz.len) buf_insert_at(&b, fzl_at, fz.p);
     free(fz.p); }
   /* String#% without its float arm (str_format_fn) only pays where every

@@ -24097,7 +24097,9 @@ int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Bu
   Buf *pre = g_pre;
   size_t pre_mark = pre ? pre->len : 0, out_mark = b->len;
   int argov_mark = g_n_argov;
+  int lit = fzl_mark();
   if (fn(c, id, b)) return 1;
+  fzl_unwind(lit);
   if (pre && g_pre == pre && pre->len > pre_mark) { pre->len = pre_mark; pre->p[pre_mark] = '\0'; }
   if (b->len > out_mark) { b->len = out_mark; b->p[out_mark] = '\0'; }
   if (g_n_argov > argov_mark) view_unbind(argov_mark);
@@ -26780,6 +26782,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      complete definition to g_procs first; we append the trampoline after
      it (both at file scope -- the same reason emit_fiber_new and the proc
      literal emitter keep their bodies local). */
+  int literals = fzl_mark();
   Buf mtp_body; memset(&mtp_body, 0, sizeof mtp_body);
   Buf *pb = &mtp_body;
   buf_printf(pb, src->sig, fname);
@@ -27212,7 +27215,14 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      definition emitted while building it (see mtp_body above). A thunk that
      would only raise is worth nothing: drop it. */
   int binds = (bind || (boxed_src && bam_is_wrapper(c, tm->idx))) && !tramp_declines;
-  if (boxed_src && !binds) { free(mtp_body.p); return 0; }
+  if (boxed_src && !binds) {
+    fzl_unwind(literals);
+    free(mtp_body.p);
+    return 0;
+  }
+  /* The thunk and its defaults survive an enclosing call trial. A
+     later Method cache hit will not emit their operands again. */
+  fzl_publish(literals);
   buf_puts(&g_procs, mtp_body.p ? mtp_body.p : "");
   free(mtp_body.p);
   if (binds) {

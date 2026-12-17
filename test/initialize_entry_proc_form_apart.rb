@@ -7,6 +7,8 @@ class Bag
     xs.each { |x| @xs << (block_given? ? yield(x) : x) } if xs
   end
   def xs = @xs
+  # spelled as the clone of initialize's replaced version is: the clash resolver must move one
+  def initialize_pf_redef1 = :own
 end
 
 if ARGV.size > 5
@@ -28,3 +30,4 @@ end
 p m([1, 2]) { :outer }
 p [1].map { |y| fw([y]).xs }
 p fw([3]) { |e| e + 1 }.xs
+p Bag.new.initialize_pf_redef1

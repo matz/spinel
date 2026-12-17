@@ -6392,6 +6392,26 @@ static char *mc_version_name(const Scope *s) {
   else memcpy(v, s->name, (size_t)n + 1);
   return v;
 }
+/* The name mc_method spells s from, which mc_resolve_clashes renames: a
+   proc-form clone is spelled from the method it clones, as its own name
+   is the plain `m#pf` -- the clones of two versions of m (an entry beside
+   the table's method) were one C function, the second definition never
+   written, and a constructor that ran one clone passed the other's
+   arguments. */
+static char *mc_spelled_name(Compiler *c, const Scope *s) {
+  char *name = mc_version_name(s);
+  if (!s->is_proc_form || s->pf_source <= 0 || s->pf_source > c->nscopes || s->version_n || s->entry || s->main_n)
+    return name;
+  const Scope *src = &c->scopes[s->pf_source - 1];
+  if (!src->version_n && !src->entry && !src->main_n) return name;
+  char *sn = mc_version_name(src);
+  size_t n = strlen(sn) + 4;
+  free(name);
+  name = sp_xmalloc(n);
+  snprintf(name, n, "%s#pf", sn);
+  free(sn);
+  return name;
+}
 /* A replaced version no call marked reachable has no number and no
    function: spelled from its name it would be the table's method */
 int mc_version_unkept(const Scope *s) {
@@ -6404,23 +6424,7 @@ const char *mc_method(Compiler *c, const Scope *s) {
             s->class_id >= 0 ? c->classes[s->class_id].name : "main", s->name ? s->name : "?");
     exit(1);
   }
-  char *name = mc_version_name(s);
-  /* A proc-form clone is spelled from the method it clones: its own name
-     is the plain `m#pf`, so the clones of two versions of m (an entry
-     beside the table's method) were one C function, and the second
-     definition never written -- a constructor that ran one clone passed
-     the other's arguments. */
-  if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes && !s->version_n && !s->entry && !s->main_n) {
-    const Scope *src = &c->scopes[s->pf_source - 1];
-    if (src->version_n || src->entry || src->main_n) {
-      char *sn = mc_version_name(src);
-      size_t n = strlen(sn) + 4;
-      free(name);
-      name = sp_xmalloc(n);
-      snprintf(name, n, "%s#pf", sn);
-      free(sn);
-    }
-  }
+  char *name = mc_spelled_name(c, s);
   const char *out;
   if (s->c_name) out = mc_ring_setf(c, "sp_%s", s->c_name);
   else if (s->class_id < 0) out = mc_ring_setf(c, "sp_%s", mc_top(c, name));
@@ -6623,9 +6627,9 @@ void mc_resolve_clashes(Compiler *c) {
       c->class_cname_n = 0;
       continue;
     }
-    /* the name each is spelled from, a replaced version's with its number
+    /* the name each is spelled from (mc_spelled_name), a replaced version's with its number
        (`f#redef1` meets a method `f_redef1`): renaming `f` would not move it */
-    char *nb = mc_version_name(&c->scopes[b]), *na = NULL;
+    char *nb = mc_spelled_name(c, &c->scopes[b]), *na = NULL;
     int stop = 0;
     if (a < 0) {
       if (mc_name_fixed(nb)) stop = 1;
@@ -6633,7 +6637,7 @@ void mc_resolve_clashes(Compiler *c) {
     }
     else {
       const Scope *sa = &c->scopes[a], *sb = &c->scopes[b];
-      na = mc_version_name(sa);
+      na = mc_spelled_name(c, sa);
       if (!sp_streq(na, nb) && !mc_name_fixed(nb)) mc_rename(nb, n);
       else if (!sp_streq(na, nb) && !mc_name_fixed(na)) mc_rename(na, n);
       else {

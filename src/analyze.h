@@ -2031,6 +2031,9 @@ const char *class_value_instance_method_sym(Compiler *c, int node); /* instance_
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless);
 int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
+/* Capture sites that can supply an UnboundMethod. Caller frees *out. */
+int an_unbound_method_captures(Compiler *c, int **out);
+int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
@@ -2149,6 +2152,12 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
 void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh,
                         ArgLayout *L);
 void arg_layout_free(ArgLayout *L);
+/* The parameter of user method `m` that its one positional argument binds
+   to (not always the first: an optional may come before a required one),
+   or -1 when none does. (codegen_fold.c) */
+int arm_arg_param(Compiler *c, Scope *m);
+/* The corresponding local, with its index if requested. */
+LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index);
 /* May source `s` of a gathered call (argument s, or at pos_argc the hash
    the gather carries by gather_kwh) land in parameter i (analyze_pass.c)? */
 int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gather_kwh, int s, int i);

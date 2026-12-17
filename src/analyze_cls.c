@@ -3547,10 +3547,17 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
   if (f->directed && cf_object_container_class(c, x)) { cf_ptop_set(f, v); }
   ClassInfo *k = &c->classes[x];
   int cn = sp_streq(nm, "new") ? cf_new_cm_cached(f, x) : -1;
+  int forwarded = 0;
   if (cn >= 0) {
     int hit = ut_mi ? cf_user_target_once(f, v, cn, argv, argc, blk, ut_mi, ut_r, nut)
                     : cf_user_target(f, v, cn, argv, argc, blk);
-    if (hit) return;
+    /* The synthetic rest of a self.new(...) forwarding to super loses
+       the classes of nested elements. Also flow the caller's arguments
+       directly to the initializers this construction may reach. */
+    if (hit) {
+      forwarded = nt_int(nt, c->scopes[cn].def_node, "fwd_new_super", 0);
+      if (!forwarded) return;
+    }
   }
   if (sp_streq(nm, "allocate")) return;
   const int *ms = NULL;
@@ -3563,6 +3570,7 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
       if (dup) continue;
       if (*ninit_seen < 256) init_seen[(*ninit_seen)++] = m;
     }
+    if (forwarded == 2) cf_all_params(f, m);
     cf_user_target(f, -1, m, argv, argc, blk);
   }
   if (ni > 0) return;
@@ -5054,15 +5062,22 @@ static void cf_call(CF *f, int v) {
     if (r >= 0) cf_load(f, r, f->dynarg);
     for (int i = 0; i < argc; i++) if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode && nt_kind(nt, argv[i]) != NK_SymbolNode) cf_flow(f, argv[i], f->dynarg);
   }
-  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm))) {
-    int first = is_send_family(nm);
+  /* bind_call passes its first argument as self. Its other arguments
+     flow to captured methods just as for Method#call. */
+  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm) || is_bind_call(nm))) {
+    int first = is_send_family(nm) || is_bind_call(nm);
     for (int i = first; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
       if (ak == NK_BlockArgumentNode) continue;
       /* (a forwarded `...` hands on values its node does not carry: catch reads fwd_el for them) */
       if (ak == NK_ForwardingArgumentsNode && f->fwd_el >= 0) cf_all(f, f->fwd_el);
       if (ak == NK_SplatNode) cf_load(f, nt_ref(nt, argv[i], "expression"), f->dynarg);
-      else cf_flow(f, argv[i], f->dynarg);
+      else {
+        cf_flow(f, argv[i], f->dynarg);
+        /* A keyword hash can supply either a positional Hash or its
+           individual values, depending on the captured signature. */
+        if (ak == NK_KeywordHashNode) cf_load(f, argv[i], f->dynarg);
+      }
     }
   }
   if (cf_opaque_name(nm) && CF_CLOSED(f) && f->rtc >= 0 && f->dynarg >= 0) {
@@ -7269,8 +7284,6 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
       /* a C extension's method answers whatever VALUE its C returns (a
          stored object handed back by `get`) */
       if (c->n_cext_extensions && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0)) cf_all(&f, f.ret_el[mi]);
-      /* a copy's initialize_copy / initialize_dup / initialize_clone takes
-         the original: an instance of the class, or of a subclass */
       /* a class's `inherited` hears of a subclass as it is defined: the
          runtime hands it that subclass, never another value it has seen. As a
          protocol name its parameter held every value the runtime had seen, so
@@ -7286,12 +7299,17 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
         if (cf_dyn_by_send(&f, s->name)) cf_push_int(&f.dsend_pend, &f.ndsend_pend, &f.cdsend_pend, mi);
         continue;
       }
+      /* a copy's initialize_copy / initialize_dup / initialize_clone takes
+         the original: an instance of the class, or of a subclass */
       if (s->def_node >= 0 && s->class_id >= 0 && !s->is_cmethod && s->nparams >= 1 &&
           (sp_streq(s->name, "initialize_copy") || sp_streq(s->name, "initialize_dup") || sp_streq(s->name, "initialize_clone")) &&
           !cf_opaque_name(s->name) && !cf_is_dyn(&f, s->name)) {
-        int pe = cf_param_el(&f, mi, 0);
-        if (pe >= 0) cf_add_set(&f, pe, f.desc[s->class_id]);
-        for (int i = 1; i < s->nparams; i++) cf_all(&f, cf_param_el(&f, mi, i));
+        int pi = arm_arg_param(c, s);
+        for (int i = 0; i < s->nparams; i++) {
+          int pe = cf_param_el(&f, mi, i);
+          if (i != pi) cf_all(&f, pe);
+          else if (pe >= 0) cf_add_set(&f, pe, f.desc[s->class_id]);
+        }
         if (s->blk_param && s->blk_param[0]) cf_all(&f, cf_lv_in(&f, mi, s->blk_param));
         continue;
       }

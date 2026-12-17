@@ -6,7 +6,7 @@ const char *sp_sym_inspect_name(const char *name);   /* lib/sp_str_cold.c */
 /* A dup or clone keeps its lineage root (origin) for Proc#== and the hash,
    which compare roots by address: the root must live as long as any copy of
    it, or a new Proc allocated at the freed address would equal the copy. */
-void sp_Proc_scan(void *p) { sp_Proc *pr = (sp_Proc *)p; if (pr->cap && pr->cap_scan) pr->cap_scan(pr->cap); if (pr->origin) sp_gc_mark(pr->origin); if (pr->self_set) sp_mark_rbval(pr->self_rb); }
+void sp_Proc_scan(void *p) { sp_Proc *pr = (sp_Proc *)p; if (pr->cap && pr->cap_scan) pr->cap_scan(pr->cap); if (pr->origin) sp_gc_mark(pr->origin); if (pr->self_set) sp_mark_rbval(pr->self_rb); if (pr->shape_of) sp_gc_mark(pr->shape_of); }
 sp_Proc *sp_proc_new_meta(void *fn, void *cap, void (*cap_scan)(void *), sp_int arity, sp_bool lambda_p, sp_int param_count, const sp_sym *param_kinds, const sp_sym *param_names) { sp_Proc *p = (sp_Proc *)sp_gc_alloc(sizeof(sp_Proc), NULL, sp_Proc_scan); p->fn = fn; p->cap = cap; p->cap_scan = cap_scan; p->arity = arity; p->lambda_p = lambda_p; p->param_count = param_count; p->param_kinds = param_kinds; p->param_names = param_names; return p; }
 /* Proc#dup / #clone: a fresh shallow copy (distinct identity; the capture
    environment is shared, like CRuby). dup drops the frozen flag, clone keeps
@@ -21,6 +21,17 @@ sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen) {
   return r;
 }
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_proc_new_meta(fn, cap, cap_scan, 0, FALSE, 0, NULL, NULL); }
+sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
+  if (!p || v.tag != SP_TAG_OBJ || !v.v.p) return p;
+  if (v.cls_id == SP_BUILTIN_PROC) { p->shape_of = (sp_Proc *)v.v.p; sp_gc_wb((void *)p); return p; }
+  if (v.cls_id != SP_BUILTIN_METHOD) return p;
+  SP_GC_ROOT(p);
+  sp_BoundMethod *m = (sp_BoundMethod *)v.v.p; SP_GC_ROOT(m);
+  /* (p is held by nothing but the caller's temp while this allocates) */
+  p->shape_of = sp_proc_new_meta(NULL, m, sp_method_proc_scan, m->arity, TRUE, 0, NULL, NULL);
+  sp_gc_wb((void *)p);
+  return p;
+}
 sp_int sp_proc_arity(sp_Proc *p) { return p ? p->arity : 0; }
 sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
 /* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file

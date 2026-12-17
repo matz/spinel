@@ -11,7 +11,10 @@
 #define SPINEL_BUILTIN_NAMES_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include "types.h"
+
+typedef struct { uint64_t w[3]; } BnTraits;
 
 enum {
   BN_ROUND_FAMILY = 0, BN_BASIC_ARITH, BN_METHOD_NAME_REFLECTION, BN_CODE_EVAL_NAME,
@@ -58,6 +61,7 @@ enum {
   BN_TRAIT_COUNT
 };
 _Static_assert(BN_TRAIT_COUNT <= 192, "bn trait bitset fits in three uint64_t words");
+BnTraits bn_traits_of(const char *s);
 int bn_has(const char *s, unsigned bit);
 
 static inline int is_zip_name(const char *n) { return n && sp_streq(n, "zip"); }       /* zip: tuple-yielding iteration */
@@ -65,7 +69,7 @@ static inline int is_dig_name(const char *n) { return n && sp_streq(n, "dig"); }
 extern const char *const class_ivar_accessor_fmt[4];   /* the name of each kind of a class ivar accessor, `%s` its ivar */
 int is_class_ivar_accessor_name(const char *n);   /* __spinel_civget_x and its kin */
 static inline int is_call_alias(const char *n) { return bn_has(n, BN_P_IS_CALL_ALIAS); }     /* call () []: a Proc/Method's invocation */
-int is_method_invoke(const char *n);  /* call () [] ===: Method invocation */
+static inline int is_method_invoke(const char *n) { return is_call_alias(n) || sp_streq(n, "==="); }  /* call () [] ===: Method invocation */
 static inline int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }  /* bind_call: an UnboundMethod bound and called in one */
 static inline int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }  /* bind: an UnboundMethod's Method bound to its argument */
 static inline int is_kind_query(const char *n) { return bn_has(n, BN_P_IS_KIND_QUERY); }     /* is_a? kind_of? instance_of? */
@@ -76,7 +80,7 @@ static inline int is_push_alias(const char *n) { return bn_has(n, BN_P_IS_PUSH_A
 static inline int fresh_array_builtin_name(const char *nm) { return bn_has(nm, BN_FRESH_ARRAY_BUILTIN_NAME); }   /* map sort split divmod ...: a new Array where it answers one */
 static inline int is_bit_op(const char *n) { return bn_has(n, BN_P_IS_BIT_OP); }         /* & | ^ */
 static inline int is_basic_arith(const char *n) { return bn_has(n, BN_BASIC_ARITH); }    /* + - * / (is_arith_op adds % and **) */
-int is_int_arith_op(const char *n);   /* + - * / %: an Integer's arithmetic that answers an Integer */
+static inline int is_int_arith_op(const char *n) { return is_basic_arith(n) || sp_streq(n, "%"); }   /* + - * / %: an Integer's arithmetic that answers an Integer */
 static inline int is_add_sub_mul(const char *n) { return bn_has(n, BN_P_IS_ADD_SUB_MUL); }    /* + - * */
 static inline int is_int_bit_op(const char *n) { return bn_has(n, BN_INT_BIT_OP); }     /* & | ^ << >>: Integer's bitwise operators */
 static inline int is_embedding_builtin(const char *nm) { return bn_has(nm, BN_EMBEDDING_BUILTIN); } /* Array Hash String Time Range: subclass instances embed the builtin */
@@ -194,7 +198,6 @@ int is_builtin_helper_name(const char *n); /* __x but not __x__: a builtins/ fil
 int is_compiler_call_name(const char *n);  /* a desugar's own call: a helper's name or ORPHANED_CALL_NAME */
 int is_opaque_reaching_call(const char *n); /* send family, call, new, lambda/proc, freeze, eval, instance_/class_/module_*, *method* */
 int is_async_code_entry(const char *recv, const char *n); /* Thread.new/start/fork, Fiber.new, trap, Signal.trap */
-static inline int is_at_exit_name(const char *n) { return n && sp_streq(n, "at_exit"); }   /* at_exit: its block runs once the load phase is over, when the program exits */
 int is_deferred_block_call(const char *recv, const char *n); /* proc, Proc.new, define_method, at_exit, Enumerator.new, ...: the block runs later */
 static inline int is_name_reader(const char *n) { return bn_has(n, BN_P_IS_NAME_READER); }    /* name to_s inspect: a Class's or Module's name */
 static inline int is_plain_builtin_reader(const char *n) { return n && sp_streq(n, "name"); } /* name: every builtin with it reads a value */
@@ -219,7 +222,7 @@ static inline int is_each_walk(const char *n) { return bn_has(n, BN_P_IS_EACH_WA
 static inline int is_index_query(const char *n) { return bn_has(n, BN_P_IS_INDEX_QUERY); }    /* find_index index rindex */
 static inline int is_itself_name(const char *n) { return n && sp_streq(n, "itself"); }    /* itself */
 
-int is_run_grouping(const char *n);   /* chunk_while slice_when slice_before slice_after chunk */
+static inline int is_run_grouping(const char *n) { return n && (sp_streq(n, "chunk_while") || sp_streq(n, "slice_when") || sp_streq(n, "slice_before") || sp_streq(n, "slice_after") || sp_streq(n, "chunk")); }   /* chunk_while slice_when slice_before slice_after chunk */
 static inline int is_self_copy(const char *n) { return bn_has(n, BN_SELF_COPY); }      /* freeze dup clone itself: the receiver, or a copy of it */
 static inline int is_step_call(const char *n) { return n && sp_streq(n, "step"); }       /* step: Numeric#step and Range#step */
 static inline int is_int_step(const char *n) { return bn_has(n, BN_P_IS_INT_STEP); }       /* times upto downto: Integer's counting iterators */
@@ -230,16 +233,15 @@ static inline int is_class_eval_family(const char *n) { return bn_has(n, BN_CLAS
 static inline int is_class_exec_name(const char *n) { return n && (sp_streq(n, "class_exec") || sp_streq(n, "module_exec")); }    /* class_exec module_exec */
 static inline int is_class_eval_text_name(const char *n) { return n && (sp_streq(n, "class_eval") || sp_streq(n, "module_eval")); }  /* class_eval module_eval: run a String as the body's code */
 int is_eval_frame_reader(const char *n);  /* eval and exec forms, binding, __dir__: read an eval's frame */
-int is_eval_exec_family(const char *n);   /* class/module/instance eval and exec */
+static inline int is_eval_exec_family(const char *n) { return is_class_eval_family(n) || sp_streq(n, "instance_eval") || sp_streq(n, "instance_exec"); }   /* class/module/instance eval and exec */
 static inline int is_key_query(const char *n) { return bn_has(n, BN_KEY_QUERY); }      /* key? has_key? include? member?: Hash/ENV membership aliases */
-static inline int is_receiver_conversion(const char *n) { return bn_has(n, BN_P_IS_RECEIVER_CONVERSION); } /* to_s to_str itself: conversions a String answers with itself */
 static inline int is_rebinding_reach_call(const char *n) { return bn_has(n, BN_REBINDING_REACH_CALL); } /* call () send instance_variable_set instance_eval yield...: code the walk cannot see */
 static inline int is_to_s_name(const char *n) { return n && sp_streq(n, "to_s"); }
 static inline int is_message_name(const char *n) { return n && sp_streq(n, "message"); }
 static inline int is_range_membership(const char *n) { return bn_has(n, BN_RANGE_MEMBERSHIP); } /* cover? include? member? ===: Range membership predicates */
 static inline int is_each_walk_or_with_index(const char *n) { return bn_has(n, BN_EACH_WALK_OR_WITH_INDEX); } /* each each_entry reverse_each each_with_index */
 static inline int is_call_or_yield(const char *n) { return bn_has(n, BN_CALL_OR_YIELD); }  /* call () [] yield: is_call_alias's names and yield */
-int is_proc_invoke(const char *n);    /* call () [] yield ===: every name that invokes a Proc */
+static inline int is_proc_invoke(const char *n) { return is_call_or_yield(n) || sp_streq(n, "==="); }    /* call () [] yield ===: every name that invokes a Proc */
 static inline int is_quantifier_or_count(const char *n) { return bn_has(n, BN_QUANTIFIER_OR_COUNT); }  /* all? any? none? one? count: is_quantifier's names and count */
 static inline int is_array_self_mutator0(const char *n) { return bn_has(n, BN_P_IS_ARRAY_SELF_MUTATOR0); }   /* push append unshift: a bare call answering the Array itself */
 static inline int is_push_unshift(const char *n) { return bn_has(n, BN_PUSH_UNSHIFT); }   /* << push append unshift: is_push_alias's names and unshift */
@@ -287,16 +289,15 @@ int is_object_reach_reflection(const char *n); /* the ivar reflections, sends an
 int is_name_checked_call(const char *n); /* CRuby's answer turns on the name given: a NameError for one not allowed or not there */
 static inline int is_reflective_listing(const char *n) { return bn_has(n, BN_P_IS_REFLECTIVE_LISTING); } /* instance_variables class_variables constants */
 static inline int is_local_reflection(const char *n) { return bn_has(n, BN_LOCAL_REFLECTION); } /* eval binding local_variable_get/set local_variables */
-static inline int is_block_given_name(const char *n) { return n && sp_streq(n, "block_given?"); } /* block_given? */
 static inline int is_find_alias(const char *n) { return n && (sp_streq(n, "find") || sp_streq(n, "detect")); } /* find detect: Enumerable search aliases */
 
 static inline int is_text_conversion(const char *n) { return n && (sp_streq(n, "to_s") || sp_streq(n, "inspect")); } /* inspect to_s */
 static inline int is_slice_alias(const char *n) { return n && (sp_streq(n, "[]") || sp_streq(n, "slice")); } /* [] slice */
-int is_seq_index_call(const char *n); /* [] []= slice slice! byteslice: an Array or String index */
+static inline int is_seq_index_call(const char *n) { return is_slice_alias(n) || sp_streq(n, "[]=") || sp_streq(n, "slice!") || sp_streq(n, "byteslice"); } /* [] []= slice slice! byteslice: an Array or String index */
 static inline int is_shift_op(const char *n) { return n && (sp_streq(n, "<<") || sp_streq(n, ">>")); } /* << >> */
 static inline int is_hash_merge_bang(const char *n) { return n && (sp_streq(n, "merge!") || sp_streq(n, "update")); } /* merge! update */
 static inline int is_membership_alias(const char *n) { return n && (sp_streq(n, "include?") || sp_streq(n, "member?")); } /* include? member? */
-int is_each_gen_reader(const char *n);  /* each_slice each_cons each_with_index find_index */
+static inline int is_each_gen_reader(const char *n) { return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index")); }  /* each_slice each_cons each_with_index find_index */
 static inline int is_eql_or_equal(const char *n) { return n && (sp_streq(n, "equal?") || sp_streq(n, "eql?")); } /* eql? equal? */
 static inline int is_equal_name(const char *n) { return n && sp_streq(n, "equal?"); }   /* equal? */
 static inline int is_eqeq_name(const char *n) { return n && sp_streq(n, "=="); }    /* == */
@@ -359,7 +360,7 @@ int is_marshal_dump(const char *recv, const char *meth); /* Marshal.dump */
 int is_marshal_load(const char *recv, const char *meth); /* Marshal.load */
 int is_marshal_load_hook(const char *n, int cmethod); /* marshal_load (instance), _load (class method): what rebuilds an object from a stream */
 int is_object_loader(const char *recv, const char *meth, int argc); /* Marshal.load/restore, YAML/Psych.load family, JSON.load, JSON.parse with options, ObjectSpace._id2ref */
-int is_method_bind_name(const char *n); /* bind bind_call */
+static inline int is_method_bind_name(const char *n) { return is_bind_name(n) || is_bind_call(n); } /* bind bind_call */
 static inline int is_source_location_name(const char *n) { return n && sp_streq(n, "source_location"); } /* source_location */
 int is_timeout_call(const char *recv, const char *meth); /* Timeout.timeout(sec, klass) */
 static inline int is_exception_ctor_name(const char *n) { return n && sp_streq(n, "exception"); } /* exception */
@@ -374,7 +375,7 @@ static inline int is_allocate_name(const char *n) { return n && sp_streq(n, "all
 static inline int is_ivar_remove_name(const char *n) { return n && sp_streq(n, "remove_instance_variable"); } /* remove_instance_variable */
 static inline int is_ivar_list_name(const char *n) { return n && sp_streq(n, "instance_variables"); } /* instance_variables */
 int is_format_call_name(const char *n); /* format sprintf printf: formats its operands, %p among them (String#% too: is_mod_operator on a String receiver) */
-int is_ivar_presence_read(const char *n); /* instance_variables instance_variable_defined? remove_instance_variable inspect p pp */
+static inline int is_ivar_presence_read(const char *n) { return is_ivar_list_name(n) || sp_streq(n, "instance_variable_defined?") || is_ivar_remove_name(n) || is_inspect_name(n) || is_inspect_print(n); } /* instance_variables instance_variable_defined? remove_instance_variable inspect p pp */
 int is_bivar_keyed_class(const char *n);  /* Array Hash Random */
 static inline int is_string_class_name(const char *n) { return n && sp_streq(n, "String"); }   /* String */
 const char *handle_attr_store(const char *n, int write); /* Thread Fiber: thread_variable_get/_set, __storage_get/_set */
@@ -388,7 +389,7 @@ static inline int is_mul_or_pow(const char *n) { return n && (sp_streq(n, "*") |
 static inline int is_unary_sign(const char *n) { return n && (sp_streq(n, "-@") || sp_streq(n, "+@")); } /* +@ -@ */
 static inline int is_unary_minus(const char *n) { return n && sp_streq(n, "-@"); } /* -@ */
 static inline int is_casecmp_predicate(const char *n) { return n && sp_streq(n, "casecmp?"); }
-int is_casecmp_family(const char *n); /* casecmp casecmp? */
+static inline int is_casecmp_family(const char *n) { return sp_streq(n, "casecmp") || is_casecmp_predicate(n); } /* casecmp casecmp? */
 /* String#to_i([base]), #hex, #oct: the parses promote mode reads as a
    Bignum past sp_int */
 int str_int_promotes(const char *n, int argc);
@@ -396,9 +397,9 @@ static inline int is_hash_key_value_each(const char *n) { return n && (sp_streq(
 static inline int is_encoding_mutator(const char *n) { return n && (sp_streq(n, "force_encoding") || sp_streq(n, "encode!")); } /* encode! force_encoding */
 /* the most arguments the arms serve: force_encoding's one (two read as a
    refusal), encode!'s two encodings and its option hash */
-int encoding_mutator_max_argc(const char *n);
+static inline int encoding_mutator_max_argc(const char *n) { return sp_streq(n, "encode!") ? 3 : 2; }
 static inline int is_range_end_reader(const char *n) { return n && (sp_streq(n, "end") || sp_streq(n, "last")); } /* end last */
-int is_range_end_value(const char *n); /* end last max, without a count */
+static inline int is_range_end_value(const char *n) { return is_range_end_reader(n) || sp_streq(n, "max"); } /* end last max, without a count */
 static inline int is_raise_alias(const char *n) { return n && (sp_streq(n, "raise") || sp_streq(n, "fail")); } /* fail raise */
 static inline int is_unary_plus(const char *n) { return n && sp_streq(n, "+@"); } /* +@ */
 static inline int is_loop_name(const char *n) { return n && sp_streq(n, "loop"); } /* loop */
@@ -422,7 +423,7 @@ static inline int is_hash_transform(const char *n) { return n && (sp_streq(n, "t
 static inline int is_fallback_block_call(const char *n) { return bn_has(n, BN_P_IS_FALLBACK_BLOCK_CALL); } /* fetch delete fetch_values: the block is the fallback */
 static inline int is_delete_name(const char *n) { return n && sp_streq(n, "delete"); }       /* delete: removal by key (ENV's missing-key block answers) */
 static inline int is_io_syswrite(const char *n) { return n && sp_streq(n, "syswrite"); }
-int is_io_write(const char *n); /* syswrite write */
+static inline int is_io_write(const char *n) { return sp_streq(n, "write") || is_io_syswrite(n); } /* syswrite write */
 static inline int is_to_integer(const char *n) { return n && (sp_streq(n, "to_i") || sp_streq(n, "to_int")); } /* to_i to_int */
 static inline int is_match_operator(const char *n) { return n && (sp_streq(n, "=~") || sp_streq(n, "!~")); } /* !~ =~ */
 int is_identifier_method_name(const char *n); /* a method name written as an identifier: no setter, operator or `[]` */
@@ -457,12 +458,12 @@ static inline int is_format_alias(const char *n) { return n && (sp_streq(n, "for
 static inline int is_initialize_name(const char *n) { return n && sp_streq(n, "initialize"); } /* initialize */
 int is_initialize_family(const char *n); /* initialize initialize_copy */
 static inline int is_initialize_copy_name(const char *n) { return n && sp_streq(n, "initialize_copy"); } /* initialize_copy */
-int is_initialize_hook_name(const char *n); /* initialize initialize_copy initialize_clone initialize_dup: private on every class, defined or not */
+static inline int is_initialize_hook_name(const char *n) { return is_initialize_family(n) || sp_streq(n, "initialize_clone") || sp_streq(n, "initialize_dup"); } /* initialize initialize_copy initialize_clone initialize_dup: private on every class, defined or not */
 
 static inline int is_iso8601_alias(const char *n) { return n && (sp_streq(n, "iso8601") || sp_streq(n, "xmlschema")); } /* iso8601 xmlschema */
 static inline int is_rfc2822_alias(const char *n) { return n && (sp_streq(n, "rfc2822") || sp_streq(n, "rfc822")); }   /* rfc2822 rfc822 */
-int is_time_native_format(const char *n);   /* iso8601 xmlschema httpdate rfc2822 rfc822: Time#x and Time.x the runtime answers once "time" is required */
-int is_time_parser_name(const char *n);   /* parse strptime and the native formats: Time's class-method parsers */
+static inline int is_time_native_format(const char *n) { return is_iso8601_alias(n) || sp_streq(n, "httpdate") || is_rfc2822_alias(n); }   /* iso8601 xmlschema httpdate rfc2822 rfc822: Time#x and Time.x the runtime answers once "time" is required */
+static inline int is_time_parser_name(const char *n) { return sp_streq(n, "parse") || sp_streq(n, "strptime") || is_time_native_format(n); }   /* parse strptime and the native formats: Time's class-method parsers */
 static inline int sock_const_always(const char *n) { return bn_has(n, BN_SOCK_CONST_ALWAYS); } /* Socket constants every platform defines */
 static inline int is_exception_message(const char *n) { return n && (sp_streq(n, "message") || sp_streq(n, "to_s")); } /* message to_s */
 static inline int is_socket_pair_alias(const char *n) { return n && (sp_streq(n, "pair") || sp_streq(n, "socketpair")); } /* pair socketpair */
@@ -473,7 +474,7 @@ static inline int is_numeric_conversion(const char *n) { return n && (sp_streq(n
 static inline int is_remainder_family(const char *n) { return bn_has(n, BN_P_IS_REMAINDER_FAMILY); } /* % modulo remainder */
 static inline int is_select_reject(const char *n) { return bn_has(n, BN_P_IS_SELECT_REJECT); } /* filter reject select */
 static inline int is_bit_set_operator(const char *n) { return bn_has(n, BN_P_IS_BIT_SET_OPERATOR); } /* & - | */
-int is_find_or_take_while(const char *n); /* detect find take_while */
+static inline int is_find_or_take_while(const char *n) { return sp_streq(n, "find") || sp_streq(n, "detect") || sp_streq(n, "take_while"); } /* detect find take_while */
 static inline int is_named_set_operator(const char *n) { return bn_has(n, BN_P_IS_NAMED_SET_OPERATOR); } /* difference intersection union */
 
 static inline int is_select_reject_bang(const char *n) { return bn_has(n, BN_P_IS_SELECT_REJECT_BANG); } /* filter! reject! select! */
@@ -489,15 +490,15 @@ static inline int is_mixin_call(const char *n) { return bn_has(n, BN_P_IS_MIXIN_
    prepend, private_constant, private_class_method and public_class_method:
    those answer their receiver. */
 static inline int is_class_compare(const char *n) { return bn_has(n, BN_CLASS_COMPARE); }         /* == != equal? eql? */
-int is_eq_or_eqq_name(const char *n);        /* == != === eql? equal? */
+static inline int is_eq_or_eqq_name(const char *n) { return is_class_compare(n) || sp_streq(n, "==="); }        /* == != === eql? equal? */
 static inline int is_print_display_name(const char *n) { return bn_has(n, BN_PRINT_DISPLAY_NAME); }    /* p pp print puts */
 static inline int is_socket_class_name(const char *n) { return bn_has(n, BN_SOCKET_CLASS_NAME); }     /* Socket TCPServer TCPSocket UDPSocket UNIXServer UNIXSocket */
 static inline int is_time_ctor_name(const char *n) { return bn_has(n, BN_TIME_CTOR_NAME); }        /* at gm local mktime now utc */
 static inline int is_exc_receiver_kw_class(const char *n) { return bn_has(n, BN_EXC_RECEIVER_KW_CLASS); } /* FrozenError KeyError NameError NoMethodError */
-int is_send_or_method(const char *n);        /* send __send__ public_send method */
+static inline int is_send_or_method(const char *n) { return is_send_family(n) || sp_streq(n, "method"); }        /* send __send__ public_send method */
 static inline int is_class_plain_query(const char *n) { return bn_has(n, BN_CLASS_PLAIN_QUERY); }
 static inline int is_class_self_answer(const char *n) { return bn_has(n, BN_CLASS_SELF_ANSWER); } /* include extend prepend private_class_method public_class_method private_constant public_constant remove_method undef_method: answer their receiver */
-int is_self_rebinding_call(const char *n); /* instance_/class_/module_ eval and exec, define_singleton_method */
+static inline int is_self_rebinding_call(const char *n) { return is_eval_exec_family(n) || sp_streq(n, "define_singleton_method"); } /* instance_/class_/module_ eval and exec, define_singleton_method */
 int is_block_self_call(const char *recv, const char *n); /* those, define_method, a class builder: the block's self is another object */
 static inline int is_class_relatives_query(const char *n) { return bn_has(n, BN_CLASS_RELATIVES_QUERY); } /* ancestors superclass subclasses descendants included_modules */
 static inline int is_ancestry_list_name(const char *n) { return n && (sp_streq(n, "ancestors") || sp_streq(n, "included_modules")); }     /* ancestors included_modules: the lists a class's mixins are in */
@@ -518,7 +519,7 @@ static inline int is_constant_or_object_reflection(const char *n) { return bn_ha
 int is_const_reaching_name(const char *n);
 static inline int is_const_set_name(const char *n) { return n && sp_streq(n, "const_set"); } /* const_set */
 static inline int is_const_defined_name(const char *n) { return n && sp_streq(n, "const_defined?"); } /* const_defined? */
-int is_const_query_name(const char *n); /* const_get const_defined? const_source_location */
+static inline int is_const_query_name(const char *n) { return sp_streq(n, "const_get") || is_const_defined_name(n) || sp_streq(n, "const_source_location"); } /* const_get const_defined? const_source_location */
 static inline int is_constants_list_name(const char *n) { return n && sp_streq(n, "constants"); } /* constants */
 static inline int is_autoload_query_name(const char *n) { return n && sp_streq(n, "autoload?"); } /* autoload? */
 static inline int is_stmt_output_name(const char *n) { return bn_has(n, BN_P_IS_STMT_OUTPUT_NAME); } /* puts print p */
@@ -572,11 +573,11 @@ int builtin_core_parent(int core);       /* direct builtin superclass CORE_* slo
 int builtin_core_enclosing(int core);    /* enclosing builtin namespace CORE_* slot (e.g. Enumerator::Lazy -> Enumerator), or -1 */
 int builtin_core_is_module(int core);    /* 1 if CORE_* is a builtin module (Kernel, Enumerable, Comparable, ...), else 0 */
 static inline int is_runtime_gvar_name(const char *n) { return bn_has(n, BN_RUNTIME_GVAR_NAME); }   /* a global the runtime sets (stdout, PROGRAM_NAME, ...), by its name without the $ */
-int is_numbered_param_name(const char *n);   /* `_1`..`_9`, the names a block's numbered parameters are written with */
+static inline int is_numbered_param_name(const char *n) { return n && n[0] == '_' && n[1] >= '1' && n[1] <= '9' && !n[2]; }   /* `_1`..`_9`, the names a block's numbered parameters are written with */
 int is_runtime_const_name(const char *n);   /* a constant the runtime defines that is no class (STDERR, ARGV, ENV, RUBY_VERSION) */
 int core_reopen_calls_proc_form(int core);   /* a reopened builtin's yielding method goes through its proc form */
 const char *core_class_name(int k);
-int is_builtin_method_host_name(const char *n); /* Object BasicObject Kernel Comparable Enumerable Module */
+static inline int is_builtin_method_host_name(const char *n) { return is_object_root(n) || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || sp_streq(n, "Module"); } /* Object BasicObject Kernel Comparable Enumerable Module */
 static inline int is_boolean_class_name(const char *n) { return n && (sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass")); } /* FalseClass TrueClass */
 static inline int is_numeric_literal_tag(const char *n) { return n && (sp_streq(n, "Int") || sp_streq(n, "Float")); } /* Float Int */
 static inline int is_standard_output_global(const char *n) { return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr")); } /* $stderr $stdout */
@@ -584,21 +585,21 @@ static inline int is_program_name_global(const char *n) { return n && (sp_streq(
 static inline int is_loaded_features_global(const char *n) { return n && (sp_streq(n, "$\"") || sp_streq(n, "$LOADED_FEATURES")); } /* $" $LOADED_FEATURES */
 static inline int is_load_path_global(const char *n) { return bn_has(n, BN_P_IS_LOAD_PATH_GLOBAL); } /* $: $-I $LOAD_PATH */
 int gvar_name_runtime_owned(const char *n); /* bare name (without '$'): runtime-owned global */
-int gvar_runtime_owned(const char *gn);     /* '$'-prefixed runtime-owned global */
+static inline int gvar_runtime_owned(const char *gn) { return gn && gn[0] == '$' && gvar_name_runtime_owned(gn + 1); }     /* '$'-prefixed runtime-owned global */
 static inline int is_range_or_time_class(const char *n) { return n && (sp_streq(n, "Time") || sp_streq(n, "Range")); } /* Range Time */
 static inline int is_numeric_class_name(const char *n) { return n && (sp_streq(n, "Integer") || sp_streq(n, "Float")); } /* Float Integer */
 static inline int is_queue_class_name(const char *n) { return n && (sp_streq(n, "Queue") || sp_streq(n, "SizedQueue")); } /* Queue SizedQueue */
-int is_thread_class_name(const char *n); /* Queue SizedQueue Mutex ConditionVariable */
+static inline int is_thread_class_name(const char *n) { return is_queue_class_name(n) || sp_streq(n, "Mutex") || sp_streq(n, "ConditionVariable"); } /* Queue SizedQueue Mutex ConditionVariable */
 static inline int is_thread_const_name(const char *n) { return n && sp_streq(n, "Thread"); } /* Thread */
-int is_threading_name(const char *n); /* Thread Monitor and is_thread_class_name's */
+static inline int is_threading_name(const char *n) { return is_thread_const_name(n) || sp_streq(n, "Monitor") || is_thread_class_name(n); } /* Thread Monitor and is_thread_class_name's */
 
 static inline int is_integer_class_name(const char *n) { return n && (sp_streq(n, "Integer") || sp_streq(n, "Fixnum")); } /* Fixnum Integer */
 static inline int is_rational_class_name(const char *n) { return n && sp_streq(n, "Rational"); } /* Rational */
 
-int is_ivar_access(const char *n);   /* instance_variable_get instance_variable_set */
+static inline int is_ivar_access(const char *n) { return sp_streq(n, "instance_variable_get") || is_ivar_set_name(n); }   /* instance_variable_get instance_variable_set */
 static inline int is_plus_op(const char *n) { return n && sp_streq(n, "+"); }       /* +: the operator `+=` writes through */
 
-int is_string_append_or_prepend(const char *n); /* << concat prepend */
+static inline int is_string_append_or_prepend(const char *n) { return is_append_concat(n) || sp_streq(n, "prepend"); } /* << concat prepend */
 
 static inline int is_string_byte_mutator(const char *n) { return n && (sp_streq(n, "bytesplice") || sp_streq(n, "append_as_bytes")); } /* bytesplice append_as_bytes: byte-level mutators answering the receiver */
 static inline int is_replace_name(const char *n) { return n && sp_streq(n, "replace"); } /* replace: a String's, Array's or Hash's contents swapped for another's, which ignores a block */
@@ -637,7 +638,7 @@ static inline int is_stdlib_const_name(const char *n) { return bn_has(n, BN_STDL
 int is_toplevel_const_name(const char *n);     /* a constant CRuby, or a library spinel provides, answers at the top level */
 int is_constless_builtin_name(const char *n);  /* a builtin class or module with no constants of its own */
 static inline int is_autoload_name(const char *n) { return n && sp_streq(n, "autoload"); }
-int is_file_load_name(const char *n);    /* require require_relative load autoload: a call that runs a file's text */
+static inline int is_file_load_name(const char *n) { return n && (is_require_name(n) || is_load_name(n) || is_autoload_name(n)); }    /* require require_relative load autoload: a call that runs a file's text */
 static inline int is_load_error_catch_name(const char *n) { return bn_has(n, BN_P_IS_LOAD_ERROR_CATCH_NAME); }   /* LoadError ScriptError Exception */
 static inline int is_load_error_name(const char *n) { return n && sp_streq(n, "LoadError"); }         /* LoadError alone */
 static inline int is_script_error_name(const char *n) { return bn_has(n, BN_SCRIPT_ERROR_NAME); }       /* ScriptError LoadError NotImplementedError SyntaxError */
@@ -663,7 +664,7 @@ int builtin_class_val_id(const char *name);   /* ...-1 for none: the cls_id of i
 int builtin_class_id_lowest(void);            /* the lowest cls_id a builtin's class value carries (below zero) */
 static inline int is_comparable_module_method(const char *name) { return bn_has(name, BN_COMPARABLE_MODULE_METHOD); } /* < <= == > >= between? clamp: Comparable's own */
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
-int builtin_comparable_arity(const char *name);
+static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1; }
 int builtin_enumerable_owns(const char *cls, const char *name); /* Enumerable's, on Array or Hash, not the class's own */
 int builtin_enumerable_arity(const char *name, int *out);
 int builtin_numeric_owns(const char *cls, const char *name); /* Numeric's, on Integer or Float */
@@ -715,7 +716,7 @@ static inline int is_env_const(const char *n) { return n && sp_streq(n, "ENV"); 
 static inline int is_argv_const(const char *n) { return n && sp_streq(n, "ARGV"); }        /* ARGV */
 int is_engine_string_const(const char *n); /* RUBY_DESCRIPTION RUBY_VERSION ...: a frozen String */
 static inline int is_to_proc_name(const char *n) { return n && sp_streq(n, "to_proc"); } /* to_proc */
-int is_proc_conversion_name(const char *n); /* to_proc curry: makes a proc */
+static inline int is_proc_conversion_name(const char *n) { return is_to_proc_name(n) || (n && sp_streq(n, "curry")); } /* to_proc curry: makes a proc */
 static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
 static inline int is_fetch_name(const char *n) { return n && sp_streq(n, "fetch"); }        /* fetch: an element read with a fallback */
 static inline int is_shovel_name(const char *n) { return n && sp_streq(n, "<<"); }       /* <<: an append, a chain's link */
@@ -790,7 +791,7 @@ static inline int is_instance_method_list(const char *n) { return bn_has(n, BN_I
 int method_list_vis_mask(const char *n); /* the visibilities a method list shows, 1 << SP_VIS_* each: public and protected for instance_methods, methods, singleton_methods; the prefixed forms one; 0 for no list */
 int is_method_list(const char *n);   /* any method list, whatever visibilities it shows */
 int is_chain_method_list(const char *n); /* methods, public_methods and the instance-method lists: lists of a chain's methods (not singleton_methods) */
-int is_instance_method_table_read(const char *n); /* is_instance_method_list names, instance_method */
+static inline int is_instance_method_table_read(const char *n) { return n && (is_instance_method_list(n) || sp_streq(n, "instance_method")); } /* is_instance_method_list names, instance_method */
 int is_class_value_reflection(const char *n); /* a listing, const_defined?, class_variable_get/set/defined?: from the receiver's class */
 extern const char SINGLETON_METHODS_NAME[];   /* "singleton_methods", the name a lookup of the class-side lists goes by */
 extern const char PUBLIC_METHOD_NAME[];   /* "public_method", the name a lookup of the captures of public methods goes by until desugared */
@@ -858,7 +859,7 @@ int builtin_self_method_known(const char *name, int kind);
 static inline int main_singleton_method(const char *m) { return m && (sp_streq(m, "to_s") || sp_streq(m, "inspect")); }
 /* Is `m` one of main's own methods, beside Object's (its to_s and inspect, the
    private ones a top-level body calls as a class body would)? */
-int main_self_method(const char *m);
+static inline int main_self_method(const char *m) { return main_singleton_method(m) || bn_has(m, BN_MAIN_SELF_METHOD); }
 int is_builtin_module_const_name(const char *n);
 int is_untabled_native_class_name(const char *n);
 
@@ -871,7 +872,7 @@ extern const char ORPHANED_CALL_NAME[];   /* the name a desugar gives a call nod
 static inline int is_define_singleton_method_name(const char *n) { return n && sp_streq(n, "define_singleton_method"); } /* define_singleton_method */
 extern const char *const block_return_binder_names[];   /* lambda define_method define_singleton_method: a builtin's
                                                           literal block's `return` leaves only the block, NULL-terminated */
-int is_block_return_binder_name(const char *n);   /* a name in block_return_binder_names */
+static inline int is_block_return_binder_name(const char *n) { return n && (is_lambda_constructor(n) || is_define_method_name(n) || is_define_singleton_method_name(n)); }   /* a name in block_return_binder_names */
 static inline int is_singleton_class_name(const char *n) { return n && sp_streq(n, "singleton_class"); } /* singleton_class */
 static inline int is_reopen_self_name(const char *n) { return n && sp_streq(n, "__self"); }       /* __self: the receiver of a method a builtin's reopening defines */
 static inline int is_math_fn_name(const char *n) { return bn_has(n, BN_MATH_FN_NAME); }         /* sqrt sin log ...: Math's module functions */
@@ -880,12 +881,12 @@ static inline int is_native_decl_name(const char *n) { return bn_has(n, BN_NATIV
 static inline int is_ffi_decl_name(const char *n) { return bn_has(n, BN_FFI_DECL_NAME); }        /* ffi_lib attach_function attach_variable callback native_func ...: declarations made methods before the walk */
 int is_method_defined_query(const char *n); /* method_defined? public_/private_/protected_method_defined? */
 int method_defined_vis_mask(const char *n); /* the visibilities that query counts: 1 public, 2 protected, 4 private; 0 for any other name */
-int is_method_presence_name_query(const char *n);   /* respond_to? or a method_defined? query above */
-int is_method_presence_reader(const char *n);   /* a presence query above or a method list: reads whether a method of a name is there, runs it not */
+static inline int is_method_presence_name_query(const char *n) { return is_respond_to_name(n) || is_method_defined_query(n); }   /* respond_to? or a method_defined? query above */
+static inline int is_method_presence_reader(const char *n) { return is_method_presence_name_query(n) || is_method_list(n); }   /* a presence query above or a method list: reads whether a method of a name is there, runs it not */
 static inline int is_undef_method_name(const char *n) { return n && sp_streq(n, "undef_method"); }  /* undef_method */
 static inline int is_remove_method_name(const char *n) { return n && sp_streq(n, "remove_method"); } /* remove_method */
 static inline int is_check_funcall_name(const char *n) { return bn_has(n, BN_P_IS_CHECK_FUNCALL_NAME); }   /* respond_to? respond_to_missing? method_missing: what rb_check_funcall asks */
-int is_implicitly_private_name(const char *n); /* initialize initialize_copy/_clone/_dup respond_to_missing? */
+static inline int is_implicitly_private_name(const char *n) { return n && (is_initialize_hook_name(n) || sp_streq(n, "respond_to_missing?")); } /* initialize initialize_copy/_clone/_dup respond_to_missing? */
 static inline int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }  /* alias_method */
 int is_class_declaration_call(const char *n);  /* visibility, attr_*, include/extend/prepend, alias_method, undef/remove_method */
 /* The operations on a String Array (whose elements are handles) that answer
@@ -919,12 +920,12 @@ static inline int is_flatten_name(const char *n) { return n && sp_streq(n, "flat
 static inline int is_hash_name(const char *n) { return n && sp_streq(n, "hash"); } /* hash */
 static inline int is_object_id_name(const char *n) { return n && (sp_streq(n, "object_id") || sp_streq(n, "__id__")); } /* object_id __id__ */
 /* Object's identity values of its receiver: hash object_id __id__. */
-int is_identity_value_name(const char *n);
+static inline int is_identity_value_name(const char *n) { return is_hash_name(n) || is_object_id_name(n); }
 /* A builtin call that reads its receiver's identity: Object's comparisons (== != === equal? eql?, the address)
    and its identity values (is_identity_value_name). A by-value layout has no identity to read. */
-int builtin_call_reads_identity(const char *n);
+static inline int builtin_call_reads_identity(const char *n) { return n && (is_class_compare(n) || is_case_eq(n) || is_identity_value_name(n)); }
 static inline int is_spaceship_name(const char *n) { return n && sp_streq(n, "<=>"); } /* <=> */
-int is_object_hook_name(const char *n); /* hash eql? <=>: what the runtime's hash-key and sort hooks call on a program object, with no block */
+static inline int is_object_hook_name(const char *n) { return is_hash_name(n) || (n && sp_streq(n, "eql?")) || is_spaceship_name(n); } /* hash eql? <=>: what the runtime's hash-key and sort hooks call on a program object, with no block */
 static inline int is_puts_name(const char *n) { return n && sp_streq(n, "puts"); } /* puts */
 static inline int is_to_f_name(const char *n) { return n && sp_streq(n, "to_f"); } /* to_f */
 static inline int is_to_i_name(const char *n) { return n && sp_streq(n, "to_i"); } /* to_i */
@@ -933,7 +934,7 @@ static inline int is_compare_by_identity_name(const char *n) { return n && sp_st
 /* File::Stat's names, as the TY_IO arms answer them for a stat's handle */
 int boxed_stat_pred(const char *n);   /* a mode predicate's sp_stat_pred kind, a type predicate's sp_stat_type_pred kind + 100, else -1 */
 int stat_field_slot(const char *n);   /* a numeric field's sp_stat_field slot, else -1 */
-int boxed_stat_name(const char *n);   /* mode or a numeric field */
+static inline int boxed_stat_name(const char *name) { return sp_streq(name, "mode") || stat_field_slot(name) >= 0; }   /* mode or a numeric field */
 static inline int boxed_stat_reader(const char *n) { return bn_has(n, BN_P_BOXED_STAT_READER); } /* mtime, atime, ftype */
 /* ---- Lowerings onto a library's method: the shared shape rows ----
    A call of one of these shapes is lowered by the analysis onto a method or
@@ -1060,13 +1061,13 @@ static inline int is_hash_read_only(const char *n) { return bn_has(n, BN_HASH_RE
 static inline int is_to_a_name(const char *n) { return n && sp_streq(n, "to_a"); }           /* to_a: the receiver's own Array, for an Array */
 static inline int is_hash_self_answer(const char *n) { return bn_has(n, BN_HASH_SELF_ANSWER); }    /* each each_pair each_key each_value freeze to_h: answer the Hash itself */
 static inline int is_core_change_call(const char *n) { return bn_has(n, BN_CORE_CHANGE_CALL); }    /* class_eval .. module_exec include prepend define_method send family alias_method remove_method undef_method: may change a class's methods */
-int is_singleton_reach_call(const char *n);/* define_singleton_method extend singleton_class instance_eval instance_exec: give an object methods of its own */
+static inline int is_singleton_reach_call(const char *n) { return n && (sp_streq(n, "define_singleton_method") || sp_streq(n, "extend") || sp_streq(n, "singleton_class") || is_instance_eval_family(n)); }/* define_singleton_method extend singleton_class instance_eval instance_exec: give an object methods of its own */
 int is_singleton_class_maker(const char *n, int argc); /* singleton_class extend define_singleton_method instance_variable_set class_variable_set private_class_method public_class_method refine, module_function with names: make a module's singleton class */
 static inline int is_method_naming_call(const char *n) { return bn_has(n, BN_METHOD_NAMING_CALL); }  /* define_method define_singleton_method alias_method remove_method undef_method attr*: give or take a method its argument names */
-int is_attr_name(const char *n);           /* attr attr_reader attr_writer attr_accessor: the Module methods that define accessors */
+static inline int is_attr_name(const char *n) { return n && (sp_streq(n, "attr") || is_attr_reader_family(n) || is_attr_writer_family(n)); }           /* attr attr_reader attr_writer attr_accessor: the Module methods that define accessors */
 int is_attr_decl_reader(const char *n);    /* attr attr_reader attr_accessor, and Spinel's class-body attribute attributes: declare a reader of each name */
 int is_attr_decl_writer(const char *n);    /* attr_writer attr_accessor attribute attributes: declare a writer of each name */
-int is_attr_may_write(const char *n);
+static inline int is_attr_may_write(const char *n) { return n && (is_attr_decl_writer(n) || sp_streq(n, "attr")); }
 void attr_synonyms_set(int on);         /* whether attribute and attributes are is_attr_decl_reader and _writer names */      /* is_attr_decl_writer's, and attr (`attr :x, true`) */
 int class_method_vis_of_name(const char *n); /* private_class_method public_class_method: BVIS_PRIVATE / BVIS_PUBLIC, else 0 */
 static inline int is_refine_name(const char *n) { return n && sp_streq(n, "refine"); }         /* refine */
@@ -1096,7 +1097,7 @@ int is_checked_gvar_name(const char *n);   /* a global whose write CRuby checks 
    calls nothing), so it answers for each, to_a and deconstruct. */
 int synth_stands_for(const char *name, int i, const char **proto);
 static inline int is_noarg_display_name(const char *n) { return n && (sp_streq(n, "to_s") || sp_streq(n, "inspect")); }   /* to_s inspect: a def of one with all-optional parameters gets a `__noarg` sibling */
-int is_method_list_call(const char *n);    /* attr attr_reader attr_writer attr_accessor remove_method undef_method: every argument names a method */
+static inline int is_method_list_call(const char *n) { return n && (sp_streq(n, "attr") || is_attr_reader_family(n) || is_attr_writer_family(n) || sp_streq(n, "remove_method") || sp_streq(n, "undef_method")); }    /* attr attr_reader attr_writer attr_accessor remove_method undef_method: every argument names a method */
 /* The builtin classes whose `allocate` raises TypeError "allocator undefined for K" in CRuby: the predicate, and the i-th name (NULL past the end) for a
    caller that emits one compare each. */
 static inline int is_allocator_undefined_class(const char *n) { return bn_has(n, BN_ALLOCATOR_UNDEFINED_CLASS); }

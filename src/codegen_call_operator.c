@@ -298,7 +298,7 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
        below the nil-free length the slot itself is compared with the
        literal, which no nil equals; the rest reads it with its nil */
     const NodeTable *nt = c->nt;
-    int er = nt_kind(nt, recv) == NK_CallNode && is_aref_name(nt_str(nt, recv, "name"))
+    int er = nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_AREF)
              && nt_ref(nt, recv, "block") < 0 ? nt_ref(nt, recv, "receiver") : -1;
     int ea = nt_ref(nt, recv, "arguments"), ean = 0;
     const int *eav = er >= 0 && ea >= 0 ? nt_arr(nt, ea, "arguments", &ean) : NULL;
@@ -1711,10 +1711,10 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (eff_rt == TY_UNKNOWN) {
       NodeKind rvk = nt_kind(nt, recv);
       if (rvk == NK_ArrayNode) eff_rt = TY_POLY_ARRAY;
-      else if (rvk == NK_CallNode && is_new_name(nt_str(nt, recv, "name"))) {
+      else if (rvk == NK_CallNode && nt_name_is(nt, recv, SYM_NEW)) {
         int rr = nt_ref(nt, recv, "receiver");
         if (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode &&
-            is_array_class_name(nt_str(nt, rr, "name"))) eff_rt = TY_POLY_ARRAY;
+            nt_name_is(nt, rr, SYM_ARRAY)) eff_rt = TY_POLY_ARRAY;
       }
     }
     /* a bool receiver's class depends on its VALUE: true is a TrueClass,

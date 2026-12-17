@@ -1,0 +1,11 @@
+[:brush, 4]
+[:brush, "red"]
+[:tint, "blue"]
+[:tint, "green"]
+[:paint, "white"]
+TypeError
+[:child, 4]
+[:child, "override"]
+[4, "last"]
+[4, "body"]
+[:label, "text"]

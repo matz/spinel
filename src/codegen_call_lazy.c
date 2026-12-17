@@ -6,6 +6,51 @@
 #include "call_plan.h"
 #include "value_pos.h"
 
+/* A Lazy has no materialized value. Diagnose the stage that blocked
+   fusion, or a chain held somewhere the compiler cannot splice (#9160). */
+void refuse_unfused_lazy(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") < 0 || nt_ref(nt, id, "block") >= 0 ||
+      nt_ref(nt, id, "arguments") >= 0 || diag_user_defines(c, id, "lazy")) return;
+  if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
+        rt == TY_STR_RANGE || rt == TY_ENUMERATOR)) return;
+  int made = 0;
+  for (int up = id, d = 0; d < 16; d++) {
+    int nx = an_lazy_next_call(nt, up);
+    if (nx < 0) break;
+    const char *xn = nt_str(nt, nx, "name");
+    int xwin = is_each_window(xn);
+    if (xwin && nt_ref(nt, nx, "block") < 0) {
+      if (an_lazy_past_window(nt, nx))
+        unsupported(c, nx, "a lazy stage after each_slice or each_cons over a source that may not "
+                           "end (an endless Range, an Enumerator) is not supported yet: put the "
+                           "stage ahead of each_slice, or take a finite part of the source first "
+                           "(see docs/limitations.md)");
+      break;
+    }
+    /* (a chain written in place forced by a call the pipeline does
+       not fuse is held nowhere: refused naming that call, past a
+       to_a the compiler added) */
+    if (xn && (!lazy_stage_name(xn) || xwin) && !(is_with_index_alias(xn) && nt_ref(nt, nx, "block") < 0) &&
+        !nt_int(nt, nx, "made_to_a", 0)) {
+      char lmsg[320];
+      snprintf(lmsg, sizeof lmsg, "a lazy chain forced by `%s` (an Enumerator::Lazy is fused into "
+                                  "the call that forces it: first, to_a, force, or each { } or "
+                                  "each_with_index { } after a stage such as map or select)", xn);
+      unsupported(c, nx, lmsg);
+    }
+    made |= nt_int(nt, nx, "made_to_a", 0);
+    up = nx;
+  }
+  if (made)
+    unsupported(c, id, "a lazy chain forced by a call it is not fused into (an Enumerator::Lazy is "
+                       "fused into the call that forces it: first, to_a, force, or each { } or "
+                       "each_with_index { } after a stage such as map or select)");
+  unsupported(c, id, "a lazy chain held in an instance, class or global variable or a "
+                     "constant (an Enumerator::Lazy is fused into the call that forces it; "
+                     "keep the chain in a local or force it where it is built)");
+}
+
 /* Returns 1 if `id` is a `Float::INFINITY` / `nil` / absent range endpoint. */
 int lazy_endpoint_is_infinite(Compiler *c, int right) {
   const NodeTable *nt = c->nt;
@@ -83,9 +128,7 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
        the OUTERMOST call is a fusion-capable terminal (#3012). */
     int forced = 0, node = r;
     for (int depth = 0; depth < 16; depth++) {
-      int call = -1;
-      for (int k = 0; k < nt->count; k++)
-        if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == node) { call = k; break; }
+      int call = an_lazy_next_call(nt, node);
       if (call < 0) break;
       const char *cn = nt_str(nt, call, "name");
       if (!cn) break;
@@ -138,7 +181,7 @@ static int lazy_src_view(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, n) != NK_CallNode || cplan_user(c, n).dispatch != CP_NONE) return 0;
   if (nt_ref(nt, n, "receiver") < 0) return 0;
-  return repr_as_ty(c, n) == TY_ENUMERATOR || (is_to_array_alias(nt_str(nt, n, "name")) && nt_int(nt, n, "made_to_a", 0));
+  return repr_as_ty(c, n) == TY_ENUMERATOR || (nt_name_is2(nt, n, SYM_TO_A, SYM_ENTRIES) && nt_int(nt, n, "made_to_a", 0));
 }
 /* Is call n a String iterator's Enumerator over a String, or a String
    iterator on a boxed receiver? */
@@ -148,7 +191,7 @@ static int lazy_src_str_iter(Compiler *c, int n) {
   if (r < 0) return 0;
   TyKind rt = repr_as_ty(c, r);
   return ((ty_is_string(rt)) && repr_as_ty(c, n) == TY_ENUMERATOR) ||
-         (rt == TY_POLY && is_str_each_iter(nt_str(nt, n, "name")));
+         (rt == TY_POLY && nt_name_has(nt, n, BN_STR_EACH_ITER));
 }
 /* Is n a read of a local of write's scope that no write of it can rebind
    between `write` and the force: every write of it comes before `write` in

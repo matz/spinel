@@ -854,6 +854,10 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k);
 int cplan_as_new(Compiler *c, int id, int k);
 /* Does call `id`, which has no receiver, take the BOP_KERNEL row of its name: an internal row for a call the compiler made, any other where no method of the program's own (a top-level function or the enclosing class's) answers the name? */
 int cplan_kernel_row(Compiler *c, int id, const char *name);
+/* 1 when call id, on a boxed receiver, has the class value's arm of a
+   reflection that answers an Array (ancestors, included_modules,
+   subclasses: poly_class_reflect_arm) */
+int cplan_poly_reflect_array_arm(Compiler *c, int id);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method's

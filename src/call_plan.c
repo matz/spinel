@@ -30670,3 +30670,14 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
   return call_target(c, -1, k, name, 0, NULL) >= 0 ||
          call_attr_target(c, -1, k, name, CT_ATTR, NULL);
 }
+
+/* See call_plan.h. */
+int cplan_poly_reflect_array_arm(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  const char *nm = nt_str(c->nt, id, "name");
+  int ac = 0;
+  nt_call_args(c->nt, id, &ac);
+  if (recv < 0 || !nm || ac != 0 || comp_ntype(c, recv) != TY_POLY) return 0;
+  if (!sp_streq(nm, "ancestors") && !sp_streq(nm, "included_modules") && !sp_streq(nm, "subclasses")) return 0;
+  return poly_class_reflect_arm(c, id, nm, NULL);
+}

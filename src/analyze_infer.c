@@ -4387,6 +4387,9 @@ TyKind infer_call(Compiler *c, int id) {
   if (!an_builtin_only && !ty_is_untyped(t) && cplan_cls_value_arm(c, id))
     t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
   if (t == TY_UNKNOWN && boxed_struct_aref_may_construct(c, id)) return TY_POLY;
+  /* a boxed receiver's ancestors, included_modules or subclasses has the class value's arm beside the program's
+     (poly_class_reflect_arm), an Array: an answer of another type, the program's Array subclass, is boxed with it */
+  if (!an_builtin_only && !ty_is_untyped(t) && t != TY_POLY && t != TY_POLY_ARRAY && cplan_poly_reflect_array_arm(c, id)) return TY_POLY;
   int av = t == TY_UNKNOWN ? builtin_arity_violation(c, id, 0) : 0;
   if (av) return av == 2 ? TY_POLY : TY_NIL;
   /* a count every builtin refuses where a method_missing may answer the

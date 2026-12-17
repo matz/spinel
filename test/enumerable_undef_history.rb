@@ -21,6 +21,7 @@ class C
     reduce()
   rescue StandardError => e
     p e.class
+    p e.name
   end
 end
 c = C.new

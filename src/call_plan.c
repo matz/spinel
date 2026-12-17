@@ -10866,7 +10866,7 @@ int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name) {
 }
 
 /* See call_plan.h. */
-int cplan_enum_missing_each(Compiler *c, int id, int ci) {
+static int enum_missing_each(Compiler *c, int id, int ci, int descendants) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name || ci < 0 || ci >= c->nclasses) return 0;
   const ClassInfo *k = &c->classes[ci];
@@ -10876,8 +10876,8 @@ int cplan_enum_missing_each(Compiler *c, int id, int ci) {
      Its each and method_missing must be provably absent. */
   const char *const names[] = { name, "each", "method_missing" };
   LoadPoint lp = elab_point_of(c, id);
-  int nd;
-  const int *ds = comp_descendants(c, ci, &nd);
+  int nd = 0;
+  const int *ds = descendants ? comp_descendants(c, ci, &nd) : NULL;
   for (int i = -1; i < nd; i++) {
     int j = i < 0 ? ci : ds[i];
     if (i >= 0 && c->classes[j].unreferenced) continue;
@@ -10888,6 +10888,13 @@ int cplan_enum_missing_each(Compiler *c, int id, int ci) {
     }
   }
   return 1;
+}
+
+int cplan_enum_missing_each(Compiler *c, int id, int ci) {
+  return enum_missing_each(c, id, ci, 1);
+}
+int cplan_enum_missing_each_exact(Compiler *c, int id, int ci) {
+  return enum_missing_each(c, id, ci, 0);
 }
 
 /* See call_plan.h. */

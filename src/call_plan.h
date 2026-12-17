@@ -2945,6 +2945,8 @@ int cplan_program_missing(Compiler *c);
 /* The class mixes in Enumerable, and neither it nor a reachable
    subclass supplies the requested method, each or method_missing. */
 int cplan_enum_missing_each(Compiler *c, int id, int ci);
+/* Only valid behind an exact-class guard. A subclass may provide each. */
+int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);

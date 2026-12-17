@@ -1698,10 +1698,12 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
      even when a class of the program defines a method of its name: give_self
      leaves it receiverless, and a body whose only such call is one of these
      would be marked as running on a runtime self yet hold no self to read. */
-  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-      !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) return nested ? 2 : 1;
-  if (ie_rself_cmethod_call(c, n)) return nested ? 2 : 1;
-  int r0 = !nested && k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+  /* (its arguments are classified too: a block among them may hold a use of its own) */
+  int selfish = (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+                 !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
+                ie_rself_cmethod_call(c, n);
+  int r0 = selfish ? (nested ? 2 : 1) :
+           !nested && k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
            !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
   int in = nested ? nested : k == NK_LambdaNode ? 2 : nt_is_block_kind(k) ? 1 : 0, r = r0;
   /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
@@ -1787,6 +1789,8 @@ static void ie_rself_ivars(Compiler *c, int n) {
   nt_node_set_ref(nt, n, "arguments", args);
   nt_node_set_ref(nt, n, "block", -1);
   nt_set_vcall(nt, n, 0);
+  /* (the ivar itself, as `@x` is: a class's own instance_variable_get or _set is not what it reaches) */
+  nt_mark_builtin_call(nt, n);
   free(name);
 }
 
@@ -1834,6 +1838,7 @@ static void ie_rself_nested_ivars(Compiler *c, int n, int in_nested, const char 
   nt_node_set_ref(nt, n, "arguments", args);
   nt_node_set_ref(nt, n, "block", -1);
   nt_set_vcall(nt, n, 0);
+  nt_mark_builtin_call(nt, n);
   free(name);
 }
 

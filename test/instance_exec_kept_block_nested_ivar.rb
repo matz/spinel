@@ -50,3 +50,11 @@ class Asker
 end
 Asker.new.build(hooks)
 p hooks[:ask].call
+
+# the ivar itself, not a class's own instance_variable_get
+class Guarded
+  def initialize = (@x = 5)
+  def instance_variable_get(name) = :overridden
+end
+hooks.on(:peek) { [@x, [1].map { @x }] }
+p Runner.new(hooks[:peek]).run(Guarded.new)

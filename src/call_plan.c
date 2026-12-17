@@ -3745,6 +3745,7 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
+static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name);
 /* A constructor alias is inherited until an intervening singleton
    method or undef shadows it. Its caller supplies the constructed class. */
 int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name) {
@@ -3752,7 +3753,7 @@ int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name)
     int an = cplan_record_index_alias_node(c, k, name);
     if (an >= 0) return an;
     if (cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
-        cplan_undefined(c, k, 1, name) || c->classes[k].parent == k) break;
+        ver_chain_undef(c, k, 1, name) != 0 || c->classes[k].parent == k) break;
   }
   return -1;
 }

@@ -13292,7 +13292,7 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     /* An inherited alias of Struct.[] constructs the calling class,
        just as a bare new does. Keep self on the specialized copy. */
     if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
-        cplan_record_index_alias_node(c, def_cls, cls_call_name(c, id)) >= 0) {
+        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) {
       if (has_new) *has_new = 1;
       need = 1;
     }

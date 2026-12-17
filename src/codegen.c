@@ -2795,7 +2795,7 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
   int tr = g_pre ? ++g_tmp : -1;
   if (tr >= 0) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
+    emit_root_ptr(g_pre, "sp_PolyArray", tr, NULL, "\n");
   }
   buf_printf(b, "({ %s%s = ", t == TY_INT_ARRAY ? "sp_IntArray *" : t == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *", ln);
   emit_expr(c, node, b);
@@ -3428,7 +3428,7 @@ void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, in
   int handle = lr.handle;
   Buf cty; memset(&cty, 0, sizeof cty);
   const char *init = "0";
-  int ptr = 0, root = handle || needs_root(t);
+  int ptr = 0;
   int oint = slot_is_oint(lv);
   switch (t) {
     case TY_INT:    buf_puts(&cty, oint ? "sp_oint" : "sp_int"); init = oint ? "sp_oint_of(0)" : "0"; break;
@@ -3471,28 +3471,10 @@ void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, in
   buf_puts(b, cty.p ? cty.p : "");
   if (vol && ptr) buf_puts(b, "volatile ");  /* cty ends with "* "; -> "* volatile " */
   buf_printf(b, " lv_%s = %s;\n", name, init);
-  if (t == TY_POLY) buf_printf(b, "    SP_GC_ROOT_RBVAL(lv_%s);\n", name);
-  else if (t == TY_STR_RANGE) buf_printf(b, "    SP_GC_ROOT_SRANGE(lv_%s);\n", name);
-  /* A String slot takes the STRING root form, not the object one. Both reach
-     an ordinary heap string, but a mutable String's PAYLOAD (marker 0xfd) is
-     owned by the handle in front of it, and only sp_mark_string -- which the
-     tagged form runs -- follows the payload back to that handle. Through the
-     object form the handle goes unreferenced and its finaliser frees the bytes
-     the slot still names. Making sp_gc_mark follow it instead is not the fix:
-     0xfd is also the guard byte lib/sp_fiber.c lays in front of the static
-     root fiber precisely so that tag test SKIPS it, so the two meanings can
-     only be told apart by knowing the slot holds a string, which is what the
-     tag on the root entry says. */
-  else if (root && t == TY_STRING && !handle) buf_printf(b, "    SP_GC_ROOT_STR(lv_%s);\n", name);
-  else if (root && !comp_ty_value_obj(c, t)) buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", name);
-  else if (comp_ty_value_obj(c, t)) {
-    /* a value-type local lives on the stack; root each heap-pointer (string)
-       field so its referent survives GC. The field slot is a stable root. */
-    ClassInfo *vc = &c->classes[ty_object_class(t)];
-    for (int i = 0; i < vc->nivars; i++)
-      if (comp_ivar_on(vc, i, IVS_INST) && (ty_is_string(vc->ivar_types[i])))
-        buf_printf(b, "    SP_GC_ROOT(lv_%s.iv_%s);\n", name, iv_c(vc->ivars[i] + 1));
-  }
+  /* A String slot takes SP_GC_ROOT_STR (not SP_GC_ROOT) so sp_mark_string
+     follows a mutable payload (marker 0xfd) back to its owning handle; value
+     objects root each String field on its own indented line. */
+  emit_gc_root_lv_lines(c, t, handle, name, "    ", b);
   free(cty.p);
 }
 
@@ -3898,12 +3880,7 @@ static int param_holds_ref(Compiler *c, Scope *s, LocalVar *lv) {
 static void emit_cell_param_root(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
   if (!param_holds_ref(c, s, lv)) return;
   Repr lr = repr_of_slot(c, lv);
-  switch (lr.as_ty) {
-  case TY_POLY: buf_printf(b, "    SP_GC_ROOT_RBVAL(lv_%s);\n", lv->name); break;
-  case TY_STR_RANGE: buf_printf(b, "    SP_GC_ROOT_SRANGE(lv_%s);\n", lv->name); break;
-  case TY_STRING: buf_printf(b, "    %s(lv_%s);\n", lr.handle ? "SP_GC_ROOT" : "SP_GC_ROOT_STR", lv->name); break;
-  default: buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", lv->name); break;
-  }
+  emit_gc_root_lv_lines(c, lr.as_ty, lr.handle, lv->name, "    ", b);
 }
 
 static void emit_cell_decl(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
@@ -4923,14 +4900,8 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
          struct's first word (the tag). */
       Repr lr = repr_of_slot(c, lv);
       TyKind st = lr.as_ty;
-      switch (st) {
-      case TY_POLY: buf_printf(b, "    SP_GC_ROOT_RBVAL(lv_%s);\n", lv->name); break;
-      case TY_STR_RANGE: buf_printf(b, "    SP_GC_ROOT_SRANGE(lv_%s);\n", lv->name); break;
-      case TY_STRING: buf_printf(b, "    %s(lv_%s);\n", lr.handle ? "SP_GC_ROOT" : "SP_GC_ROOT_STR", lv->name); break;   /* see emit_local_decl */
-      default:
-        if (needs_root(st) && !comp_ty_value_obj(c, st)) buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", lv->name);
-        break;
-      }
+      if (!comp_ty_value_obj(c, st))
+        emit_gc_root_lv_lines(c, st, lr.handle, lv->name, "    ", b);
     }
     else {
       int vol = has_begin && (all_vol || name_list_has(volnames, nvol, lv->name));
@@ -5259,7 +5230,7 @@ void emit_poly_iter_recv_reject(Compiler *c, int call, const char *name, Buf *rb
   if (rj.p && rj.p[0]) {
     g_tmp++;
     emit_indent(out, indent);
-    buf_printf(out, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tbox, rb->p ? rb->p : "sp_box_nil()", tbox);
+    emit_root_rbval(out, tbox, rb->p, "\n");
     emit_indent(out, indent);
     buf_puts(out, rj.p);
     free(rb->p); memset(rb, 0, sizeof *rb);
@@ -8234,6 +8205,18 @@ static int main_local_to_static(const char *p, size_t beg, size_t end, const cha
   return 1;
 }
 
+/* Is return node `r` inside a method definition? Such a return leaves its
+   method, never the top level. Scope 0 can still list it: a node no scope
+   claims keeps scope 0, as in a method that is never defined, like one in a
+   file required in a branch that analysis drops (`if defined?(X)`). */
+static int main_return_in_def(Compiler *c, int r) {
+  const int *par = codegen_node_parents(c, r);
+  if (!par) return 0;
+  for (int n = par[r], hops = 0; n >= 0 && hops < c->nt->count; n = par[n], hops++)
+    if (nt_kind(c->nt, n) == NK_DefNode) return 1;
+  return 0;
+}
+
 /* Split the top level (see above). `open` is where `void _sp_main_body` starts,
    `*frame_ins` the body's frame point, the declarations of the scope's first
    nl locals run from `dbeg` to decl_ends[nl-1], and the statements from
@@ -8256,7 +8239,7 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
      epilogue (emit_retf_return) passing such a return on, dead without one. */
   { int nids = 0; const int *ids = cg_scope_nodes(c, 0, &nids);
     for (int k = 0; k < nids; k++)
-      if (nt_kind(c->nt, ids[k]) == NK_ReturnNode) return 0; }
+      if (nt_kind(c->nt, ids[k]) == NK_ReturnNode && !main_return_in_def(c, ids[k])) return 0; }
 
   /* the parts: statements [first, last] each, closed once past the size */
   int *pend = (int *)sp_xmalloc(sizeof(int) * (size_t)ncuts), np = 0;
@@ -11025,6 +11008,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      definition to g_procs first; we append ours after it (both at file
      scope). */
   Buf body_buf = {0};
+  int literals = fzl_mark();
   Buf *pb = &body_buf;
   ahead_body_enter(c);
   buf_printf(pb, "static void %s(sp_Fiber *_fb) {\n", fname);
@@ -11321,6 +11305,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      while building body_buf already appended themselves to g_procs, so they
      precede this definition there; both sit at file scope. */
   buf_drain_to(&body_buf, &g_procs);
+  fzl_publish(literals);
   ahead_body_leave(c);
 
   /* Restore emission state */
@@ -11793,13 +11778,8 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
     emit_indent(b, din);
     emit_local_slot_ctype(c, lv, st, inlined_local_needs_volatile(c, lv), b);
     buf_printf(b, " lv_%s = %s;\n", rn, local_init_value(c, lv));
-    if (st == TY_POLY) { emit_indent(b, din); buf_printf(b, "SP_GC_ROOT_RBVAL(lv_%s);\n", rn); }
-    else if ((lr.handle || needs_root(st)) && !comp_ty_value_obj(c, st)) {
-      emit_indent(b, din); buf_printf(b, "%s(lv_%s);\n", (st == TY_STRING && !lr.handle) ? "SP_GC_ROOT_STR" : "SP_GC_ROOT", rn);
-    }
-    else if (st == TY_STR_RANGE) {
-      emit_indent(b, din); buf_printf(b, "SP_GC_ROOT_SRANGE(lv_%s);\n", rn);
-    }
+    if (!comp_ty_value_obj(c, st))
+      emit_gc_root_lv_lines_n(c, st, lr.handle, rn, din, b);
     return;
   }
   /* a cell over an inlined block's param: the loop binds the plain slot
@@ -12950,6 +12930,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* Append the complete function after any nested definitions. */
   (void)proc_lost_yield_enter(c, frame.outer.yield.block_id, bs);
   Buf proc_body_buf = {0};
+  int literals = fzl_mark();
   Buf *pb = &proc_body_buf;
   buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pid);
   buf_puts(pb, "    SP_GC_SAVE();\n");
@@ -13117,6 +13098,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
   buf_drain_to(&proc_body_buf, &g_procs);
+  fzl_publish(literals);
   g_conv_hold = sv_conv_hold;
   leave_proc_frame(&frame);
   if (bs_moved) {
@@ -13510,9 +13492,7 @@ static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv,
   /* rooted: the arguments run, and the message is built, while the object is its only reference */
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
   if (ta >= 0) {
-    buf_printf(b, "sp_RbVal _t%d = ", ta);
-    emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ta);
+    emit_root_boxed_node(c, argv[0], ta, " ", b);
   }
   for (int i = ta >= 0 ? 1 : 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); "); }
   if (ta >= 0) buf_printf(b, "(_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) ? (%s) : ", tv, ta, tv, ta, same);
@@ -13550,10 +13530,10 @@ int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *
   int done = 0;
   if (p.delegate_cut == BCUT_CLAMP && argc == 2) {
     int tv = ++g_tmp, tl = ++g_tmp, th = ++g_tmp, tr = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, tl); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tl, th); emit_boxed(c, argv[1], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"%s\"); ", th, tr, tv, tl, th, p.delegate);
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+    emit_root_boxed_node(c, argv[0], tl, " ", b);
+    emit_root_boxed_node(c, argv[1], th, " ", b);
+    buf_printf(b, "sp_RbVal _t%d = sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"%s\"); ", tr, tv, tl, th, p.delegate);
     if (r.kind == RK_BOXED) buf_printf(b, "_t%d; })", tr);
     else buf_printf(b, "(%s)_t%d.v.p; })", ct.p ? ct.p : "void *", tr);
     done = 1;
@@ -13561,8 +13541,8 @@ int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *
   else if (p.delegate_cut == BCUT_CLAMP && argc == 1 && repr_range_value(c, argv[0])) {
     /* clamp(range): the same order, the range unpacked as sp_obj_clamp_range does */
     int tv = ++g_tmp, tr = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_obj_clamp_range_gone(_t%d, ", tv, tr, tv);
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+    buf_printf(b, "sp_RbVal _t%d = sp_obj_clamp_range_gone(_t%d, ", tr, tv);
     emit_expr(c, argv[0], b);
     buf_printf(b, ", \"%s\"); ", p.delegate);
     if (r.kind == RK_BOXED) buf_printf(b, "_t%d; })", tr);
@@ -14477,9 +14457,8 @@ static void emit_ctor_param_roots(Compiler *c, int init, Buf *b) {
     LocalVar *plv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
     Repr pr = plv ? repr_of_slot(c, plv) : (Repr){ .as_ty = TY_UNKNOWN };
     TyKind pt = pr.as_ty;
-    if (pt == TY_POLY) buf_printf(b, "  SP_GC_ROOT_RBVAL(lv_%s);\n", s->pnames[i]);
-    else if (pt == TY_STRING && !pr.handle) buf_printf(b, "  SP_GC_ROOT_STR(lv_%s);\n", s->pnames[i]);
-    else if ((pr.handle || needs_root(pt)) && !comp_ty_value_obj(c, pt)) buf_printf(b, "  SP_GC_ROOT(lv_%s);\n", s->pnames[i]);
+    if (s->pnames[i] && ty_gc_rootable(c, pt))
+      emit_gc_root_lv_lines(c, pt, pr.handle, s->pnames[i], "  ", b);
   }
 }
 static void anon_name_expr(char *out, size_t cap, int ci);
@@ -14667,15 +14646,13 @@ static void emit_struct_members_ctor(Compiler *c, ClassInfo *ci, Buf *b) {
      leaving a dangling pointer the collector later reads (use-after-free). */
   for (int i = 0; i < ci->nmembers; i++) {
     TyKind mt = ci->ivar_types[i];
-    /* Gate on needs_root() -- the codebase's authoritative "this type is a
-       heap pointer the GC scans" predicate -- so EVERY heap-backed member
-       (bigint, obj_array, proc/method/exception, io/fiber/etc.) is rooted,
-       not just strings/poly/object/array/hash. A fresh bigint or obj_array
-       temporary is just as sweepable across SP_POOL_NEW's GC as a string. */
-    if (mt == TY_POLY)   buf_printf(b, "  SP_GC_ROOT_RBVAL(a%d);\n", i);
-    /* a String Range by value: what it carries (emit_srange_param_root) */
-    else if (mt == TY_STR_RANGE) { char name[32]; snprintf(name, sizeof name, "a%d", i); emit_srange_param_root(c, name, b); }
-    else if (needs_root(mt))  buf_printf(b, "  SP_GC_ROOT(a%d);\n", i);
+    if (mt == TY_STR_RANGE) { char name[32]; snprintf(name, sizeof name, "a%d", i); emit_srange_param_root(c, name, b); }
+    else if (ty_gc_rootable(c, mt)) {
+      char name[32]; snprintf(name, sizeof name, "a%d", i);
+      buf_puts(b, "  ");
+      emit_gc_root_var_h(c, mt, 1, name, b);
+      buf_puts(b, "\n");
+    }
   }
   buf_printf(b, "  sp_%s *self = SP_POOL_NEW(%s, %s%s%s);\n",
             ci->c_name, ci->c_name,
@@ -14765,10 +14742,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
       for (int i = 0; i < si->nparams; i++) {
         Repr pr = scope_param_repr(c, si, i);
         TyKind pt = pr.as_ty;
-        if (comp_ty_value_obj(c, pt)) continue;
-        if (pt == TY_STRING && !pr.handle) buf_printf(b, "  SP_GC_ROOT_STR(lv_%s);\n", si->pnames[i]);
-        else if (pt == TY_POLY)  buf_printf(b, "  SP_GC_ROOT_RBVAL(lv_%s);\n", si->pnames[i]);
-        else if (needs_root(pt)) buf_printf(b, "  SP_GC_ROOT(lv_%s);\n", si->pnames[i]);
+        if (!si->pnames[i] || !ty_gc_rootable(c, pt)) continue;
+        emit_gc_root_lv_lines(c, pt, pr.handle, si->pnames[i], "  ", b);
       }
       emit_ctor_srange_roots(c, sinit, b);
       buf_printf(b, "  sp_%s *self = SP_POOL_NEW(%s, %s%s%s);\n",
@@ -14885,10 +14860,11 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     for (int i = 0; i < ci->nivars; i++) {
       if (!comp_ivar_on(ci, i, IVS_INST)) continue;
       TyKind it = ci->ivar_types[i];
-      const char *iv = iv_c(ci->ivars[i] + 1);
-      if (it == TY_STRING) buf_printf(b, "  SP_GC_ROOT(v.iv_%s);\n", iv);
-      else if (it == TY_POLY) buf_printf(b, "  SP_GC_ROOT_RBVAL(v.iv_%s);\n", iv);
-      else if (needs_root(it)) buf_printf(b, "  SP_GC_ROOT(v.iv_%s);\n", iv);
+      if (ty_gc_rootable(c, it)) {
+        buf_puts(b, "  ");
+        emit_gc_root_var_pfx_h(c, it, 1, "v.iv_", iv_c(ci->ivars[i] + 1), b);
+        buf_puts(b, "\n");
+      }
     }
     if (class_needs_scan(ci))
       buf_printf(b, "  sp_%s *p = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), NULL, sp_%s__gc_scan);\n",
@@ -15462,17 +15438,16 @@ static void obj_to_json_args(Compiler *c, int mi, Buf *pre, Buf *b) {
     LocalVar *lv = scope_local(m, m->pnames[i]);
     int t = ++g_tmp;
     if (i == m->kwrest_idx)
-      buf_printf(pre, "sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d); ", t, t);
+      emit_root_new(pre, "sp_SymPolyHash", t, " ");
     else if (i == m->rest_idx) {
-      buf_printf(pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", t,
-                 sc >= 0 && !given ? "sp_json_hook_args(w)" : "sp_PolyArray_new()", t);
+      emit_root_ptr(pre, "sp_PolyArray", t, sc >= 0 && !given ? "sp_json_hook_args(w)" : "sp_PolyArray_new()", " ");
       if (opts && !given)
         buf_printf(pre, "{ sp_RbVal _o = sp_json_walk_options(w); if (_o.tag != SP_TAG_NIL) sp_PolyArray_push(_t%d, _o); } ", t);
     }
     else if (opts && lv && lv->type == TY_POLY)
-      buf_printf(pre, "sp_RbVal _t%d = sp_json_walk_options(w); SP_GC_ROOT_RBVAL(_t%d); ", t, t);
+      emit_root_rbval(pre, t, "sp_json_walk_options(w)", " ");
     else if (sc >= 0 && lv && lv->type == TY_POLY)
-      buf_printf(pre, "sp_RbVal _t%d = sp_box_nullable_obj((void *)sp_json_hook_state(w), %d); SP_GC_ROOT_RBVAL(_t%d); ", t, sc, t);
+      emit_root_rbvalf(pre, t, " ", "sp_box_nullable_obj((void *)sp_json_hook_state(w), %d)", sc);
     else if (sc >= 0 && lv && ty_is_object(lv->type) && ty_object_class(lv->type) == sc)
       buf_printf(pre, "sp_%s *_t%d = sp_json_hook_state(w); SP_GC_ROOT(_t%d); ", c->classes[sc].c_name, t, t);
     else t = 0;
@@ -18291,7 +18266,7 @@ static int emit_zsuper_kwrest(Compiler *c, Scope *s, Scope *pm) {
   const char *hk = any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "%s *_t%d = %s_new(); SP_GC_ROOT(_t%d);\n", hk, t, hk, t);
+  emit_root_new(g_pre, hk, t, "\n");
   if (s->kwrest_idx >= 0) {
     LocalVar *kv = scope_local(s, s->pnames[s->kwrest_idx]);
     Buf txt; memset(&txt, 0, sizeof txt); emit_scope_local_ref(c, s, s->pnames[s->kwrest_idx], &txt);
@@ -18594,7 +18569,7 @@ static int zsuper_gather(Compiler *c, Scope *s, int kwpos, Buf *o) {
   if (!rv && !kwpos) return -1;
   int ct = ++g_tmp;
   zsuper_gather_open(o);
-  buf_printf(o, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ct, ct);
+  emit_root_new(o, "sp_PolyArray", ct, "");
   zsuper_gather_close(o);
   for (int i = 0; i < s->nparams && i != s->kwrest_idx &&
                   !callee_param_is_declared_kwarg(c, s, s->pnames[i]); i++) {
@@ -18622,7 +18597,7 @@ static int zsuper_gather(Compiler *c, Scope *s, int kwpos, Buf *o) {
     const char *hk = any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
     int t = ++g_tmp;
     zsuper_gather_open(o);
-    buf_printf(o, "%s *_t%d = %s_new(); SP_GC_ROOT(_t%d);", hk, t, hk, t);
+    emit_root_new(o, hk, t, "");
     zsuper_gather_close(o);
     if (own) {
       LocalVar *kv = scope_local(s, s->pnames[s->kwrest_idx]);
@@ -18694,7 +18669,7 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
   else {
     int n; const int *av = nt_call_args(nt, id, &n);
     ct = ++g_tmp;
-    buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ct, ct);
+    emit_root_new(b, "sp_PolyArray", ct, " ");
     for (int i = 0; i < n; i++) {
       int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
       buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
@@ -19134,7 +19109,7 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   int kwh = nt_argv_kwh(nt, argv, argc);
   int npos = kwh >= 0 ? argc - 1 : argc;
   int ta = ++g_tmp, tl = ++g_tmp, th = ++g_tmp, tk = ++g_tmp;
-  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+  buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
   for (int a = 0; a < npos; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) {
       int op = nt_ref(nt, argv[a], "expression");
@@ -19785,9 +19760,9 @@ static void emit_exc_attrs_zsuper(Compiler *c, int id, Scope *s, const char *sel
                        : "a bare super forwarding named keywords beside a **rest to SystemCallError#initialize");
   if (nkwd > 0 || s->kwrest_idx >= 0) g_uses_symbols = 1;
   int ta = ++g_tmp, tk = ++g_tmp, th = nkwd > 0 ? ++g_tmp : 0;
-  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ta, ta);
-  if (nkwd > 0) buf_printf(b, "sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d); ", th, th);
-  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ", tk, tk);
+  buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, " ");
+  if (nkwd > 0) emit_root_new(b, "sp_SymPolyHash", th, " ");
+  emit_root_rbval(b, tk, NULL, " ");
   for (int k = 0; k < s->nparams; k++) {
     LocalVar *ep = scope_local(s, s->pnames[k]);
     TyKind et = ep && ep->type != TY_UNKNOWN ? ep->type : TY_POLY;
@@ -20232,8 +20207,8 @@ static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc
        the class name's default, and some pass their Hash, as its to_s */
     if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode) {
       int th = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th, th);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], th, " ", b);
+      buf_printf(b, "sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th);
       buf_printf(b, ", sp_gc_wb((void *)%s), %s->msg)", g_self, g_self);
       free(mh.p);
       return;
@@ -20466,7 +20441,7 @@ static void emit_super_json_text(Compiler *c, int id, Scope *s, Buf *b) {
     for (int i = 0; i < n; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) splat = 1;
     if (splat) {
       ct = ++g_tmp;
-      buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ct, ct);
+      emit_root_new(b, "sp_PolyArray", ct, " ");
       for (int i = 0; i < n; i++) {
         int op = nt_kind(c->nt, av[i]) == NK_SplatNode ? nt_ref(c->nt, av[i], "expression") : -1;
         buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
@@ -20477,8 +20452,7 @@ static void emit_super_json_text(Compiler *c, int id, Scope *s, Buf *b) {
     }
     else if (n == 1) {
       at = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = ", at); emit_boxed(c, av[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
+      emit_root_boxed_node(c, av[0], at, " ", b);
     }
   }
   else if (s->rest_idx >= 0 && s->pnames[s->rest_idx]) ct = zsuper_gather(c, s, 0, b);
@@ -25633,6 +25607,7 @@ static void scan_prologue_features(Compiler *c) {
    each global's "between units" value ought to be. Scalars are left alone:
    a stale int is wrong, not undefined, and the next unit assigns its own. */
 typedef struct EmitUnitState {
+  int literals;
   CgEmitState cg;
   Buf *pre;
   int indent, nren;
@@ -25660,6 +25635,7 @@ typedef struct EmitUnitState {
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
+  s->literals = fzl_mark();
   s->mt = mtab_mark(c);
   hc_state_save(&s->hc);
   s->move_depth = comp_scope_move_depth();
@@ -25676,6 +25652,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
 }
 
 static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
+  fzl_unwind(s->literals);
   mtab_unwind(c, s->mt);
   hc_state_restore(&s->hc);
   comp_scope_move_unwind(s->move_depth);
@@ -29576,7 +29553,7 @@ static void emit_exc_new_argc_arm(Compiler *c, int xci, int im, int n, Buf *b) {
   Buf pre = {0}, ab = {0};
   for (int a = 0; a < n; a++) {
     atmp[a] = ++g_tmp;
-    buf_printf(&pre, "sp_RbVal _t%d = av[%d]; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a], a, atmp[a]);
+    emit_root_rbvalf(&pre, atmp[a], " ", "av[%d]", a);
   }
   /* a default reads self as the exception being built (emit_exc_reopen_construct_as) */
   const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
@@ -30743,7 +30720,7 @@ char *codegen_program(const NodeTable *nt) {
         char name[512]; snprintf(name, sizeof name, "civ_%s_%s", ci->name, iv);
         /* (a slot per builtin class, emit_civ_slot_decl: each one's) */
         if (civ_slot_per_builtin(c, i)) {
-          if (civ_slot_shares_module(c, i, ci->ivars[j]) >= 0) continue;   /* (marked as Module's) */
+          if (holder_shared_module_ivar(c, i, ci->ivars[j]) >= 0) continue;   /* (marked as Module's) */
           snprintf(name, sizeof name, "civ_%s_%s__tab[_ci]", ci->name, iv);
           size_t at = mk.len;
           buf_puts(&mk, "  for (int _ci = 0; _ci < SP_CIV_NSLOT; _ci++) {\n");
@@ -31212,18 +31189,18 @@ char *codegen_program(const NodeTable *nt) {
   tcg = cg_phase(tcg, "cg_assemble");
   gc_wb_insert(c, &b, 0);
   tcg = cg_phase(tcg, "cg_write_barriers");
+  if (g_repr_check) repr_check_frozen_handles(b.p);
   { Buf fz; memset(&fz, 0, sizeof fz);
-    fzl_emit_defs(b.p ? b.p : "", &fz);
+    fzl_emit_defs(&fz);
     if (fz.len) buf_insert_at(&b, fzl_at, fz.p);
     free(fz.p); }
-  /* String#% without its float arm (str_format_fn) only pays where every
-     format call can take it: a unit that also formats a Float would link both
-     bodies, so its float-free calls go back to the one body (the "_nf" blanked
-     in place, the name and its "(" then a few spaces apart) */
-  if (b.p && strstr(b.p, "sp_str_format_polyarr(") && strstr(b.p, "sp_str_format_polyarr_nf(")) {
-    for (char *q = b.p; (q = strstr(q, "sp_str_format_polyarr_nf(")) != NULL; q += 21)
-      memset(q + 21, ' ', 3);
-  }
+  /* Bind all format calls once, after the runtime include. A later call
+     can require the full body even if the first used an integer literal.
+     A discarded emission can only select the more general body. */
+  if (g_cgp.format != CG_FORMAT_NONE)
+    buf_insert_at(&b, fzl_at, g_cgp.format == CG_FORMAT_FULL
+        ? "#define SP_TU_FORMAT sp_str_format_polyarr\n"
+        : "#define SP_TU_FORMAT sp_str_format_polyarr_nf\n");
   if (g_emit_sym_rt && !g_tu_poly_values)
     buf_insert_at(&b, no_poly_at, "#define SP_TU_NO_POLY_VALUES 1\n");
   if (g_debug) bt_block_table(&b);

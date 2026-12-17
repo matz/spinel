@@ -1101,38 +1101,29 @@ static inline sp_oint sp_str_getbyte_opt(const char *s, sp_int i) {
   return sp_oint_of((sp_int)(unsigned char)s[i]);
 }
 
-/* String#-@: an already-frozen receiver (or an immutable rodata literal)
-   returns ITSELF -- CRuby's uminus is an interning hint, and `(-a).equal?(a)`
-   is true for a frozen `a`. Only a mutable string takes the freeze-copy. */
 static inline const char *sp_str_uminus_val(const char *s);
 static inline const char *sp_str_freeze_val(const char *s);
-/* Module#name: a frozen String, as in CRuby. The name is a static string;
-   its frozen copy is the interned one (sp_str_uminus_val), so a class reached
-   as a boxed value, whose name the poly dispatch interns directly, answers
-   the same object. It is looked up once per name (per worker) and handed out
-   again, so `k.name` in a loop allocates nothing after the first call. */
+static const char *sp_str_dedup_as(const char *s, int ascii_name);
+/* Module, Symbol and Encoding names are US-ASCII when all bytes are
+   ASCII. A UTF-8 literal with the same bytes is a different fstring.
+   Only static name addresses are stable keys for the worker cache. */
 static const char *sp_str_frozen_name(const char *s) {
   static SP_TLS const char **src = NULL, **frz = NULL;
   static SP_TLS int n = 0, cap = 0;
-  if (!s || sp_str_is_frozen_val(s)) return s;
-  /* A heap copy (an exception's class, named by sp_exc_class_name, or a
-     handle's bytes, 0xfd) is no key: once it is swept another name can take
-     its address, and the cache answered the old name for it. Only a static
-     name is kept; the interning copy roots the heap one across its
-     allocation (sp_str_dedup). */
-  { unsigned char m = ((const unsigned char *)s)[-1];
-    if (m == 0xfe || m == 0xfd) return sp_str_uminus_val(s); }
+  if (!s) return NULL;
+  if (((const unsigned char *)s)[-1] != 0xff)
+    return sp_str_dedup_as(s, sp_str_ascii_only(s));
   for (int i = 0; i < n; i++) if (src[i] == s) return frz[i];
   if (n == cap) {
     int nc = cap ? cap * 2 : 16;
     const char **ns = (const char **)realloc((void *)src, sizeof(char *) * (size_t)nc);
-    if (!ns) return sp_str_uminus_val(s);
+    if (!ns) sp_oom_die();
     src = ns;
     const char **nf = (const char **)realloc((void *)frz, sizeof(char *) * (size_t)nc);
-    if (!nf) return sp_str_uminus_val(s);
+    if (!nf) sp_oom_die();
     frz = nf; cap = nc;
   }
-  const char *f = sp_str_uminus_val(s);
+  const char *f = sp_str_dedup_as(s, sp_str_ascii_only(s));
   src[n] = s; frz[n] = f; n++;
   return f;
 }
@@ -1167,23 +1158,27 @@ static size_t sp_fstr_cap = 0, sp_fstr_len = 0;
 static void sp_mark_fstrings(void) {
   for (size_t i = 0; i < sp_fstr_cap; i++) sp_mark_string(sp_fstr_tab[i]);
 }
-static const char *sp_fstr_lookup(const char *s) {  /* caller holds the heap lock */
+static const char *sp_fstr_lookup_as(const char *s, int ascii_name) {  /* caller holds the heap lock */
   if (!sp_fstr_cap) return NULL;
   size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
   while (sp_fstr_tab[idx]) {
     /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
        String's -@ is no UTF-8 one of the same bytes */
-    if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s))
+    if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s) &&
+        sp_str_ascii_name(sp_fstr_tab[idx]) == ascii_name)
       return sp_fstr_tab[idx];
     idx = (idx + 1) & mask;
   }
   return NULL;
 }
+static const char *sp_fstr_lookup(const char *s) {
+  return sp_fstr_lookup_as(s, sp_str_ascii_name(s));
+}
 static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   if (sp_fstr_cap == 0 || sp_fstr_len * 2 >= sp_fstr_cap) {
     size_t nc = sp_fstr_cap ? sp_fstr_cap * 2 : 64;
     const char **ntab = (const char **)calloc(nc, sizeof(const char *));
-    if (!ntab) return;
+    if (!ntab) sp_oom_die();
     for (size_t i = 0; i < sp_fstr_cap; i++) {
       const char *k = sp_fstr_tab[i];
       if (!k) continue;
@@ -1197,28 +1192,26 @@ static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   while (sp_fstr_tab[idx]) idx = (idx + 1) & mask;
   sp_fstr_tab[idx] = f; sp_fstr_len++;
 }
-/* The program's frozen literals (codegen's sp_fzl_all, which a program that
-   dedups hands over from its constructor): interned at the first dedup, as
-   CRuby's fstring table holds a literal from the program's load on, so `-x`
-   of a content a literal has answers that literal (`(-("ab" + "c"))
-   .equal?("abc")`). A literal never written there was a copy of its own. */
-static const char *const *sp_fzl_lits = NULL;
-static int sp_fzl_nlits = 0;
-static void sp_fzl_intern(void) {  /* caller holds the heap lock */
+/* A generated unit with frozen literals completes this tentative
+   definition after including the runtime. Otherwise it defaults to NULL.
+   The first intern request (including boxed unary minus) seeds the table
+   under the heap lock. */
+static const char *const *sp_fzl_lits;
+static void sp_fzl_intern(void) {
   if (SP_LIKELY(!sp_fzl_lits)) return;
-  const char *const *l = sp_fzl_lits;
-  int n = sp_fzl_nlits;
+  for (const char *const *p = sp_fzl_lits; *p; p++)
+    if (!sp_fstr_lookup(*p)) sp_fstr_insert(*p);
   sp_fzl_lits = NULL;
-  for (int i = 0; i < n; i++) if (!sp_fstr_lookup(l[i])) sp_fstr_insert(l[i]);
 }
-static const char *sp_str_dedup(const char *s) {
+static const char *sp_str_dedup_as(const char *s, int ascii_name) {
   SP_HEAP_LOCK();
   sp_fzl_intern();
-  const char *hit = sp_fstr_lookup(s);
+  const char *hit = sp_fstr_lookup_as(s, ascii_name);
   SP_HEAP_UNLOCK();
   if (hit) return hit;
   SP_GC_ROOT_STR(s);
   sp_String *copy = sp_String_freeze(sp_String_new_unfrozen(s));
+  copy->ascii_name = ascii_name;
   SP_GC_ROOT(copy);
   const char *f = sp_String_cstr(copy);
   SP_HEAP_LOCK();
@@ -1227,6 +1220,9 @@ static const char *sp_str_dedup(const char *s) {
   sp_fstr_insert(f);
   SP_HEAP_UNLOCK();
   return f;
+}
+static const char *sp_str_dedup(const char *s) {
+  return sp_str_dedup_as(s, sp_str_ascii_name(s));
 }
 static inline const char *sp_str_uminus_val(const char *s) {
   if (SP_UNLIKELY(!s)) sp_nil_recv("-@");
@@ -1250,23 +1246,22 @@ static inline const char *sp_str_uminus_val(const char *s) {
 }
 /* Typed Symbol#name keeps one frozen String per Symbol. The generated
    unit owns this cache; the bytes reader preserves its canonical handle's
-   counted payload. Native names share this owner; boxed names retain
-   their existing fstring choice. */
+   counted payload. Native and boxed names share this owner. */
 static sp_String **sp_sym_name_tab = NULL;
 static sp_int sp_sym_name_cap = 0;
 static SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
 {
-  /* Counted static spellings already are frozen Strings. Reuse their
-     literal owner rather than manufacture a second object around them. */
-  sp_String *literal = sp_String_of_literal(sp_sym_to_s(id));
-  if (literal) return literal;
+  /* Even counted static spellings must enter the encoding-aware
+     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
   if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
   SP_HEAP_LOCK();
   sp_String *hit = id < sp_sym_name_cap ? sp_sym_name_tab[id] : NULL;
   SP_HEAP_UNLOCK();
   if (hit) return hit;
   const char *nm = sp_sym_to_s_frozen(id);
-  sp_String *f = sp_String_freeze(sp_String_new_unfrozen(nm));
+  /* The symbol table already caches by id. Do not populate the static
+     address cache for every symbol in the program. */
+  sp_String *f = sp_String_new_shared(sp_str_dedup_as(nm, sp_str_ascii_only(nm)));
   SP_GC_ROOT(f);
   SP_HEAP_LOCK();
   if (id >= sp_sym_name_cap) {
@@ -3009,7 +3004,7 @@ static inline int sp_poly_is_str_subclass(sp_RbVal v) {
 /* ...and the handle a String box's to_s answers: its own, or that new
    String's for a subclass instance */
 static inline sp_String *sp_poly_to_s_strbuf(sp_RbVal v) {
-  if (sp_poly_is_str_subclass(v)) return sp_String_new_fresh(sp_String_cstr((sp_String *)v.v.p));
+  if (sp_poly_is_str_subclass(v)) return sp_String_new_unfrozen(sp_String_cstr((sp_String *)v.v.p));
   return (sp_String *)v.v.p;
 }
 /* A nullable String answers its own box for to_s, or the empty String for nil. */
@@ -3704,6 +3699,15 @@ static const char *sp_re_escape_operand(sp_RbVal v) {
    source and flags as they are, and anything else is quoted as
    Regexp.escape takes it (rb_reg_s_union hands a lone operand to
    rb_reg_s_quote, so a Symbol is its name). */
+/* The last match's group k names, with k boxed: a String or a Symbol names a
+   group of the pattern (Regexp.last_match(name), $~[name]), anything else is
+   the index an Integer conversion gives, 0 for the whole match */
+static inline const char *sp_re_last_group_v(sp_RbVal k) {
+  if (sp_rbval_is_string(k)) return sp_re_named_capture(sp_re_last_pat, sp_rbval_string_bytes(k) ? sp_rbval_string_bytes(k) : sp_str_empty);
+  if (k.tag == SP_TAG_SYM) return sp_re_named_capture(sp_re_last_pat, sp_sym_to_s((sp_sym)k.v.i));
+  sp_int i = sp_re_group_nth(sp_poly_arg_int_chk(k));
+  return i == 0 ? sp_re_match_str : (i >= 1 && i <= 9 ? sp_re_captures[i] : NULL);
+}
 static mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
@@ -7006,7 +7010,7 @@ static sp_RbVal sp_box_rat_exact(sp_Bigint *n, sp_Bigint *d) {
 sp_RbVal sp_rat_mod_v(sp_RbVal a, sp_RbVal b, int trunc, sp_RbVal *qout);
 /* (defined with the Range of objects, below) */
 static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0);
-static sp_RbVal sp_poly_mod_slow(sp_RbVal a, sp_RbVal b) { /* Two plain Integers first, ahead of every other arm, as add/sub/mul already do (#3984): the Range test before it left the Integer path behind a jump */ if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return sp_box_int(sp_imod(a.v.i, b.v.i)); if (a.tag == SP_TAG_OBJ && a.v.p && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE)) return sp_poly_range_pct(a, b); /* a Range of objects (Dates) steps by its begin's own `+ n`, as its step(n) does */ if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_OBJ_RANGE) return sp_orange_send((sp_ObjRange *)a.v.p, "%", 1, b); if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_STR_RANGE) return sp_poly_srange_pct(a, b); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f)); if (sp_rbval_is_string(a)) return sp_poly_str_mod(a, b); /* the user-object arm has to come before the float one: a Float on either side otherwise converted the object to a number (0.0) and answered a division by zero where CRuby coerces. */ if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("%", a, b); /* a Rational by a Float is Numeric#% (sp_rat_fmod_f) */ if (b.tag == SP_TAG_FLT && (sp_poly_is_rational(a) || sp_poly_is_brat(a))) return sp_box_float(sp_rat_fmod_f(sp_poly_to_f_with_rational(a), b.v.f)); if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(sp_poly_to_f(a), sp_poly_to_f(b))); /* two exact numbers with a Rational: sp_rat_mod_v */ if ((sp_poly_is_rat_kind(a) || sp_poly_is_rat_kind(b)) && sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b)) return sp_rat_mod_v(a, b, 0, NULL); if (sp_poly_is_rational(a) || sp_poly_is_rational(b)) return sp_box_rational(sp_rational_mod(sp_poly_as_rational(a), sp_poly_as_rational(b))); if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_mod(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); /* the sibling helpers (div_m, remainder, fdiv, divmod) all refuse a non-numeric RECEIVER; `%` did not, so nil/Array/Hash/Symbol/true/false reaching here (a poly-dispatch collision default, or plain `nil % 1`) fell through to sp_poly_to_i below and answered 0 instead of raising the method they lack (#4816). */ if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); return sp_box_int(sp_imod(sp_poly_to_i(a), sp_poly_to_i(b))); }  /* sp_fmod: CRuby divisor-sign result + zero-divisor raise */
+static sp_RbVal sp_poly_mod_slow(sp_RbVal a, sp_RbVal b) { /* Two plain Integers first, ahead of every other arm, as add/sub/mul already do (#3984): the Range test before it left the Integer path behind a jump */ if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return sp_box_int(sp_imod(a.v.i, b.v.i)); if (a.tag == SP_TAG_OBJ && a.v.p && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE)) return sp_poly_range_pct(a, b); /* a Range of objects (Dates) steps by its begin's own `+ n`, as its step(n) does */ if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_OBJ_RANGE) return sp_orange_send((sp_ObjRange *)a.v.p, "%", 1, b); if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_STR_RANGE) return sp_poly_srange_pct(a, b); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f)); if (sp_rbval_is_string(a)) return sp_poly_str_mod(a, b); /* a receiver with no % of its own (nil, an Array) is NoMethodError ahead of the Float arm, which converted it (nil % 3.0 answered TypeError) */ if (!sp_poly_is_user_obj(a) && !sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); /* the user-object arm has to come before the float one: a Float on either side otherwise converted the object to a number (0.0) and answered a division by zero where CRuby coerces. */ if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("%", a, b); /* a Rational by a Float is Numeric#% (sp_rat_fmod_f) */ if (b.tag == SP_TAG_FLT && (sp_poly_is_rational(a) || sp_poly_is_brat(a))) return sp_box_float(sp_rat_fmod_f(sp_poly_to_f_with_rational(a), b.v.f)); if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(sp_poly_to_f(a), sp_poly_to_f(b))); /* two exact numbers with a Rational: sp_rat_mod_v */ if ((sp_poly_is_rat_kind(a) || sp_poly_is_rat_kind(b)) && sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b)) return sp_rat_mod_v(a, b, 0, NULL); if (sp_poly_is_rational(a) || sp_poly_is_rational(b)) return sp_box_rational(sp_rational_mod(sp_poly_as_rational(a), sp_poly_as_rational(b))); if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_mod(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); /* the sibling helpers (div_m, remainder, fdiv, divmod) all refuse a non-numeric RECEIVER; `%` did not, so nil/Array/Hash/Symbol/true/false reaching here (a poly-dispatch collision default, or plain `nil % 1`) fell through to sp_poly_to_i below and answered 0 instead of raising the method they lack (#4816). */ if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); return sp_box_int(sp_imod(sp_poly_to_i(a), sp_poly_to_i(b))); }  /* sp_fmod: CRuby divisor-sign result + zero-divisor raise */
 /* Numeric#modulo: same computation as `%`, but a receiver with no such
    method spells the message with "modulo" (CRuby distinguishes the two
    call syntaxes) and, unlike `%`, a String has no modulo method at all

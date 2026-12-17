@@ -1,0 +1,2 @@
+[:puts, ["x"], true]
+[:puts, ["y"]]

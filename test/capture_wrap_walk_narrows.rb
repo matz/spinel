@@ -1,11 +1,12 @@
 # spinel: gc-stress
 # A block whose inner block reads its parameter is wrapped in a lambda called
-# at once whenever a class of the program defines a yielding `each` (Bag
-# here; made or not), so a proc that inner block could become captures a fresh
-# cell per pass. The lambda answers the inner walk's value, its receiver: read
-# as handed on, that walked Array stayed boxed. Where the wrapper's value is
-# thrown away (each, times, a statement), it narrows; where something reads
-# it (map, a program's own each), it stays boxed, and every answer is CRuby's.
+# at once when that inner block may become a proc: a proc literal (`procs`),
+# or a walk whose receiver may hold an object of a class of the program with
+# a yielding `each` (Bag here). The wrapper gives the proc a fresh cell per
+# pass. Where a walk's value is thrown away (each, times, a statement, a
+# program's own each that drops its block's value), its Array narrows; where
+# something reads it (map, a program's own each that keeps it), it stays
+# boxed, and every answer is CRuby's.
 
 class Bag
   def initialize(xs) = (@xs = xs)
@@ -81,11 +82,24 @@ class OuterRead
   end
 end
 
-# a program's own each may read what its block answers: @output stays boxed
+# a program's own each that drops what its block answers: @output narrows
 class OwnEach
   def initialize(o) = (@output = Array.new(o) { |i| Neuron.new(i + 0.5) })
   def run = Bag.new([1, 2]).each { |k| @output.each { |d| d.v += k } }
   def values = @output.map(&:v)
+end
+
+# a program's own each that keeps what its block answers, @output itself; a
+# String pushed onto the kept Array is in @output: @output stays boxed
+class Keep
+  attr_reader :last
+  def initialize(xs) = (@xs = xs; @last = nil)
+  def each = (@xs.each { |x| @last = yield x }; self)
+end
+class OwnKeep
+  def initialize(o) = (@output = Array.new(o) { |i| Neuron.new(i + 0.5) })
+  def run = Keep.new([1, 2]).each { |k| @output.each { |d| d.v += k } }
+  def values = @output.map { |d| d.is_a?(Neuron) ? d.v : d }
 end
 
 net = Net.new(4, 3)
@@ -96,6 +110,10 @@ w = mapped.walked
 p w.size, w.all? { |x| x.equal?(mapped.output) }, OuterRead.new(4, 3).outer_value, net.procs
 own = OwnEach.new(3)
 p own.run.class, own.values
+keep = OwnKeep.new(2)
+kept = keep.run.last
+kept << "s"
+p kept.size, keep.values
 
 # many nets, garbage between them
 acc = 0.0

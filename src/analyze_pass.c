@@ -11013,6 +11013,14 @@ static int array_new_fill_call(Compiler *c, int v, ContainerLiterals *out) {
   out->typed = 1;
   return cplan_const_user(c, v, r, 1).mi < 0 && ty_is_array(infer_type(c, v));
 }
+/* The builder answers its Array, or with a block that may break, the
+   break's value beside it (`Array.new(2) { break nil if c; [0, 0] }`,
+   boxed): the rows its block builds are the Array's either way. */
+static int builder_answers_array(Compiler *c, int call) {
+  TyKind t = infer_type(c, call);
+  int blk = nt_ref(c->nt, call, "block");
+  return ty_is_array(t) || (t == TY_POLY && blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode);
+}
 /* A builtin that supplies its elements from a block tail or a fill
    argument. Only its value sources belong to an element write. Where the
    answer reads the types and the plan, out is typed. */
@@ -11029,11 +11037,11 @@ static int container_row_builder(Compiler *c, int call, const char *name, int re
     }
     if (nt_kind(nt, recv) != NK_ConstantReadNode || !is_array_new(nt_str(nt, recv, "name"), name)) return 0;
     out->typed = 1;
-    return ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
+    return builder_answers_array(c, call) && cplan_const_user(c, call, recv, 1).mi < 0;
   }
   if (!is_map_alias(name)) return 0;
   out->typed = 1;
-  return ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
+  return builder_answers_array(c, call) && cplan_user_fresh(c, call).mi < 0;
 }
 
 static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int depth) {

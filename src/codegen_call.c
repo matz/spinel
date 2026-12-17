@@ -2544,7 +2544,8 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
    class-method switch (the program's methods of the name, then the raise)? */
 static int cls_value_answer_raises(const char *t) {
   return strncmp(t, "sp_raise_", 9) == 0 || strstr(t, "sp_raise_nomethod(") ||
-         strstr(t, "sp_raise_poly_nomethod(") || strstr(t, "sp_raise_cls(\"NoMethodError\"");
+         strstr(t, "sp_raise_poly_nomethod(") || strstr(t, "sp_raise_poly_nomethod0(") ||
+         strstr(t, "sp_raise_cls(\"NoMethodError\"");
 }
 /* The default arm of the class-side switch below: a class value whose class
    defines no class method of this name, answered as a Class the compiler

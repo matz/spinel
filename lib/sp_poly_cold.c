@@ -7449,11 +7449,11 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_FLT ||
       sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v) ||
       (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("size")))
-    sp_raise_poly_nomethod("size", v);
+    sp_raise_poly_nomethod0("size", v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) {
     /* a File::Stat rides the handle: its size is the stat's */
     if (sp_poly_io_is_stat(v)) { sp_oint n = sp_stat_size((sp_File *)v.v.p); *none = n.nil; return n.v; }
-    if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod("size", v);
+    if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod0("size", v);
     return sp_File_size((sp_File *)v.v.p);
   }
   if (v.tag == SP_TAG_INT) return (sp_int)sizeof(sp_int);
@@ -15728,7 +15728,7 @@ sp_int sp_poly_length_m(sp_RbVal v) {
                                v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
                                v.cls_id == SP_BUILTIN_OBJ_RANGE ||
                                (v.cls_id == SP_BUILTIN_IO && !sp_poly_root_defines("length")))))
-    sp_raise_poly_nomethod("length", v);
+    sp_raise_poly_nomethod0("length", v);
   /* String#length is CHARACTERS. sp_poly_length answers the byte count, which
      is what its container and iteration callers want and what a boxed string
      reaching THIS entry must not get: the two agree on ASCII and part company
@@ -22401,7 +22401,7 @@ sp_bool sp_poly_range_exclude_end_p(sp_RbVal v) {
     if (v.cls_id == SP_BUILTIN_TIME_RANGE) return ((sp_TimeRange *)v.v.p)->excl != 0;
     if (v.cls_id == SP_BUILTIN_OBJ_RANGE) return ((sp_ObjRange *)v.v.p)->excl != 0;
   }
-  sp_raise_poly_nomethod("exclude_end?", v);
+  sp_raise_poly_nomethod0("exclude_end?", v);
 }
 
 sp_int sp_powmod_arg(sp_int b, sp_int e, sp_RbVal m) {

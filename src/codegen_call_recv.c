@@ -16701,22 +16701,13 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
     buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
                (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
   }
-  /* A shared handle absorbs the new contents; a plain string box cannot,
-     so an lvalue receiver takes the value back the way the typed path
-     does for the same case. */
-  /* (one representation: the box's String is the answer, below) */
+  /* The box's String takes the new contents in place (sp_poly_str_become
+     answers the box it was given), and the box is the answer, below. The
+     variable is not written back: an argument may have rebound it
+     (`@s.chomp!(@s = +"b")`), and the bang changes the String it read,
+     not what the variable holds after. */
   int tbox = ++g_tmp;
-  if (tbox) buf_printf(b, "sp_RbVal _t%d = ", tbox);
-  /* (the variable's own slot: inside a class dispatch's builtin arm the
-     receiver reads as the dispatch's temp, which is not the variable) */
-  { NodeKind rvtb_k = nt_kind(nt, recv);
-    if ((rvtb_k == NK_LocalVariableReadNode ||
-                 rvtb_k == NK_InstanceVariableReadNode)) {
-      emit_recv_slot(c, recv, b);
-      buf_printf(b, " = sp_poly_str_become(_t%d, _t%d); ", tvb, tnb);
-    }
-    else buf_printf(b, "sp_poly_str_become(_t%d, _t%d); ", tvb, tnb);
-  }
+  buf_printf(b, "sp_RbVal _t%d = sp_poly_str_become(_t%d, _t%d); ", tbox, tvb, tnb);
   if (!boxed && nil_nc) buf_printf(b, "_t%d ? sp_poly_unbox_s(_t%d) : NULL; })", tchg, tbox);
   else if (!boxed) buf_printf(b, "sp_poly_unbox_s(_t%d); })", tbox);
   else if (tbox && nil_nc) buf_printf(b, "_t%d ? _t%d : sp_box_nil(); })", tchg, tbox);

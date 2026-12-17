@@ -3451,18 +3451,31 @@ int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, 
    a raw id -- CRuby accepts `Process.clock_gettime(:CLOCK_MONOTONIC)`. Emit
    the platform's own macro for it, exactly as the constant spelling does;
    without this the symbol went into an Integer slot and raised (#4044).
-   Answers 1 when it emitted the id. */
-int emit_clock_id(Compiler *c, int node, Buf *b) {
+   A Symbol or a boxed value the run gives is resolved then
+   (sp_process_clock_arg; res: clock_getres's, for its message). Answers 1
+   when it emitted the id. */
+int emit_clock_id(Compiler *c, int node, int res, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
-  if (k != NK_SymbolNode) return 0;
+  if (k != NK_SymbolNode) {
+    TyKind t = repr_as_ty(c, node);
+    if (t != TY_SYMBOL && !ty_is_untyped(t)) return 0;
+    buf_puts(b, "sp_process_clock_arg(");
+    emit_boxed(c, node, b);
+    buf_printf(b, ", %d)", res);
+    return 1;
+  }
   const char *nm = nt_str(nt, node, "value");
   static const char *const CLK[] = {
     "CLOCK_MONOTONIC", "CLOCK_REALTIME",
     "CLOCK_PROCESS_CPUTIME_ID", "CLOCK_THREAD_CPUTIME_ID", NULL };
   for (int i = 0; nm && CLK[i]; i++)
     if (sp_streq(nm, CLK[i])) { buf_printf(b, "((sp_int)%s)", CLK[i]); return 1; }
-  return 0;
+  /* (any other Symbol is CRuby's EINVAL, raised as the call runs) */
+  buf_puts(b, "sp_process_clock_arg(");
+  emit_boxed(c, node, b);
+  buf_printf(b, ", %d)", res);
+  return 1;
 }
 
 /* A class method of `name` owns a boxed call that may hold a Class value:

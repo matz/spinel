@@ -1756,7 +1756,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         if (argc == 2 && !unit && nt_kind(nt, argv[1]) != NK_NilNode) {
           int t = ++g_tmp;
           buf_printf(b, "({ sp_int _clk%d = ", t);
-          if (!emit_clock_id(c, argv[0], b)) emit_int_expr(c, argv[0], b);
+          if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
           buf_printf(b, "; sp_RbVal _clu%d = ", t);
           emit_boxed(c, argv[1], b);
           buf_printf(b, "; sp_process_clock_dyn(_clk%d, _clu%d, %d); })", t, t, is_res);
@@ -1795,7 +1795,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         if (wide) buf_puts(b, "sp_box_i64(");
         buf_puts(b, div ? "({ int64_t _clock_ticks = " : "(");
         buf_puts(b, is_res ? "sp_process_clock_res_ns(" : "sp_process_clock_units(");
-        if (!emit_clock_id(c, argv[0], b)) emit_int_expr(c, argv[0], b);
+        if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
         if (!is_res) buf_printf(b, ", %d", ns_per_unit);
         buf_puts(b, ")");
         if (div) buf_printf(b, "; _clock_ticks / %d - (_clock_ticks %% %d < 0); })", div / ns_per_unit, div / ns_per_unit);

@@ -9775,6 +9775,22 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   return a;
 }
 
+/* A clock id the run gives (`c = :CLOCK_MONOTONIC; Process.clock_gettime(c)`):
+   an Integer is the id; a Symbol names one of the clocks, as the literal
+   spelling does (emit_clock_id), and any other Symbol is CRuby's EINVAL;
+   another value converts as an Integer argument does */
+sp_int sp_process_clock_arg(sp_RbVal v, int res) {
+  if (v.tag == SP_TAG_SYM) {
+    const char *nm = sp_sym_to_s((sp_sym)v.v.i);
+    if (strcmp(nm, "CLOCK_MONOTONIC") == 0) return (sp_int)CLOCK_MONOTONIC;
+    if (strcmp(nm, "CLOCK_REALTIME") == 0) return (sp_int)CLOCK_REALTIME;
+    if (strcmp(nm, "CLOCK_PROCESS_CPUTIME_ID") == 0) return (sp_int)CLOCK_PROCESS_CPUTIME_ID;
+    if (strcmp(nm, "CLOCK_THREAD_CPUTIME_ID") == 0) return (sp_int)CLOCK_THREAD_CPUTIME_ID;
+    sp_raise_cls("Errno::EINVAL", sp_sprintf("Invalid argument - %s(:%s)", res ? "clock_getres" : "clock_gettime", nm));
+  }
+  return sp_poly_arg_int_chk(v);
+}
+
 sp_RbVal sp_process_clock_dyn(sp_int clock_id, sp_RbVal unit, int res) {
   const char *u = unit.tag == SP_TAG_NIL ? "float_second"
                 : unit.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)unit.v.i) : NULL;

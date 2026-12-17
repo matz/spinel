@@ -5180,6 +5180,13 @@ static SP_INLINE void sp_poly_hash_check_mutable(sp_RbVal v) {
 SP_NORETURN SP_COLD static void sp_raise_poly_nomethod(const char *m, sp_RbVal v) {
   sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
 }
+/* The receiver of a boxed `=~` or `!~`: a number, a boolean or another builtin object has no =~ (Object#=~ is
+   gone, and Object#!~ calls =~), so only a String, a Symbol, a Regexp, nil and a program's object pass */
+static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
+  if (a.tag == SP_TAG_INT || a.tag == SP_TAG_FLT || a.tag == SP_TAG_BIGINT || a.tag == SP_TAG_BOOL ||
+      (a.tag == SP_TAG_OBJ && a.cls_id < 0 && a.cls_id != SP_BUILTIN_REGEX && !sp_rbval_is_string(a)))
+    sp_raise_poly_nomethod("=~", a);
+}
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
    nil/true/false read as themselves, a class or module as "class <Name>" or
    "module <Name>", anything else as "an instance of <Class>". Only builds the

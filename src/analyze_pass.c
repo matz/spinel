@@ -29524,6 +29524,10 @@ int infer_block_params(Compiler *c) {
        int (fill's block form takes the index and returns the value to store). */
     else if ((sp_streq(name, "each_index") || sp_streq(name, "fill")) && ty_is_array(rt))
       pt = TY_INT;
+    /* A Hash yields each missing key unchanged, including keys the
+       table cannot hold. A use such as k << 1 cannot infer an Array. */
+    else if (sp_streq(name, "fetch_values") && ty_is_hash(rt))
+      pt = TY_POLY;
     /* fetch_values yields the missing key as supplied. Conversion to
        an integer is only for the lookup. */
     else if (sp_streq(name, "fetch_values") && ty_is_array(rt)) {

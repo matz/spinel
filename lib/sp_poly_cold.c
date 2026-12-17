@@ -5342,13 +5342,15 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
      key -- so `h[0]` on `{a: 1}` came back as whatever symbol 0 happens to be
      rather than nil (#3509). Those storages cannot hold an Integer key at all,
      so the answer is the Hash's default; the two that can look it up. */
-  if (idx.tag == SP_TAG_INT && recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+  /* A boxed Bignum can still fit the table, notably INTPTR_MIN. */
+  if ((idx.tag == SP_TAG_INT || idx.tag == SP_TAG_BIGINT) &&
+      recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
     /* a miss answers the hash's default, nil for a plain hash (#5544) */
     if (recv.cls_id == SP_BUILTIN_INT_INT_HASH) {
-      return sp_box_oint(sp_IntIntHash_oget((sp_IntIntHash *)recv.v.p, i));
+      return sp_box_oint(sp_IntIntHash_oget_okey((sp_IntIntHash *)recv.v.p, sp_poly_okey(idx)));
     }
     if (recv.cls_id == SP_BUILTIN_INT_STR_HASH)
-      return SP_SEBOX(sp_IntStrHash_get_e((sp_IntStrHash *)recv.v.p, i));
+      return SP_SEBOX(sp_IntStrHash_get_okey_e((sp_IntStrHash *)recv.v.p, sp_poly_okey(idx)));
     return sp_poly_hash_foreign_miss(recv, idx);
   }
   /* Integer#[]: one bit of the receiver, a Bignum's included (#4665) */
@@ -18132,16 +18134,18 @@ sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found) {
     }
     case SP_BUILTIN_INT_STR_HASH: {
       sp_IntStrHash *x = (sp_IntStrHash *)h.v.p;
-      if (k.tag != SP_TAG_INT) return sp_box_nil();
-      sp_int idx = sp_IntStrHash_find_slot(x, k.v.i);
+      sp_oint key = sp_poly_okey(k);
+      if (key.nil) return sp_box_nil();
+      sp_int idx = sp_IntStrHash_find_slot(x, key.v);
       if (idx < 0) return sp_box_nil();
       *found = TRUE;
       return SP_SEBOX(x->vals[idx]);
     }
     case SP_BUILTIN_INT_INT_HASH: {
       sp_IntIntHash *x = (sp_IntIntHash *)h.v.p;
-      if (k.tag != SP_TAG_INT) return sp_box_nil();
-      sp_int idx = sp_IntIntHash_find_slot(x, k.v.i);
+      sp_oint key = sp_poly_okey(k);
+      if (key.nil) return sp_box_nil();
+      sp_int idx = sp_IntIntHash_find_slot(x, key.v);
       if (idx < 0) return sp_box_nil();
       *found = TRUE;
       return (SP_UNLIKELY(x->vnil != NULL) && sp_nilbit_get(x->vnil, idx))

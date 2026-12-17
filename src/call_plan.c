@@ -13373,12 +13373,16 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
 void cplan_record_held_methods(Compiler *c) {
   if (an_calls_named_first(c, "bind") < 0 && an_calls_named_first(c, "bind_call") < 0) return;
   int *ids = NULL;
-  int n = an_calls_named_if(c, is_instance_method_name, c->nt->count, &ids);
+  int n = an_unbound_method_captures(c, &ids);
   if (!n) { free(ids); return; }
   struct CplanMemo *m = cplan_memo(c);
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
   for (int i = 0; i < n; i++) {
     int id = ids[i], mi = method_obj_target_mi(c, id);
+    int *cls, *overrides;
+    int nf = method_obj_self_family(c, id, &cls, &overrides);
+    for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id);
+    free(cls); free(overrides);
     if (mi >= 0) {
       int to[2 * (VER_MAX_ARMS + 1)];
       int count = cplan_method_held(c, mi, id, to);

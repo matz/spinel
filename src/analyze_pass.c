@@ -19989,6 +19989,30 @@ static int opw_bind_operator(Compiler *c, int id, int k, const char *op, int val
   if (!pp || pp->rbs_seeded) return 0;
   return slot_take(c, pp, infer_type(c, val), val);
 }
+/* A held call can run any captured implementation. When there are
+   competing captures, the arguments of another method are no evidence
+   to specialize a Method that escaped through unbind. Keep the affected
+   slots boxed, including a positional Hash supplied as keywords. */
+static int bind_held_params(Compiler *c, int id, int mi, const int *args, int n, int uncertain) {
+  if (!uncertain) return bind_args_params(c, id, mi, args, n);
+  Scope *m = &c->scopes[mi];
+  int changed = 0;
+  ArgLayout layout;
+  call_layout(c, m, args, n, &layout);
+  for (int i = 0; i < m->nparams; i++) {
+    if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i]) continue;
+    LocalVar *p = scope_local(m, m->pnames[i]);
+    if (!p || p->rbs_seeded || p->type == TY_METHOD) continue;
+    if (i >= layout.n || layout.from[i] == ARG_DEFAULT) continue;
+    int a = layout.from[i] == ARG_KWH ? layout.kwh : layout_source_arg(c, m, args, &layout, i);
+    if (layout.from[i] == ARG_BY_NAME && a < 0 && !layout.kw.spread && !layout.kw.computed) continue;
+    changed |= slot_take(c, p, TY_POLY, a);
+    p->poly_dispatch_widened = 1;
+  }
+  arg_layout_free(&layout);
+  return changed | bind_args_params(c, id, mi, args, n);
+}
+
 /* UnboundMethod#bind_call takes its receiver first. User methods keep
    self implicitly, whereas a bound builtin wrapper accepts that slot. */
 static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *name,
@@ -20012,11 +20036,19 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
     /* Share the ordered list of capture sites. Resolve targets against
        the current method table at each call, as for named receivers. */
     if (*ncaptures < 0)
-      *ncaptures = an_calls_named_if(c, is_instance_method_name, c->nt->count, captures);
+      *ncaptures = an_unbound_method_captures(c, captures);
     for (int j = 0; j < *ncaptures; j++) {
+      int uncertain = *ncaptures > 1 && !is_instance_method_name(nt_str(c->nt, (*captures)[j], "name"));
+      /* A Method unbound from self can hold a subclass override. */
+      int *cls, *overrides;
+      int count = method_obj_self_family(c, (*captures)[j], &cls, &overrides);
+      uncertain |= count > 0;
+      for (int k = 0; k < count; k++)
+        *changed |= bind_held_params(c, id, overrides[k], args + 1, n - 1, uncertain);
+      free(cls); free(overrides);
       int mi = method_obj_target_mi(c, (*captures)[j]);
       if (mi >= 0 && c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
-        *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
+        *changed |= bind_held_params(c, id, mi, args + 1, n - 1, uncertain);
     }
     return 1;
   }
@@ -20046,12 +20078,25 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
    before. A method the call's count or keywords cannot enter is no target:
    its ArgumentError comes before a parameter is read. *caps is the program's
    `method(:sym)` nodes, listed on first use (*ncaps -1 until then); *ctmi
-   the method each names, resolved once a round (CAP_UNASKED until a site
-   asks): every boxed site asked every capture again, and resolving a
-   capture (method_obj_target_mi) was most of the backstops phase on a large
-   program. A target a site changes within the round is read fresh by the
-   next round, which the change brings. -1 names no method to bind. */
-#define CAP_UNASKED (-2)
+   is their list of targets, resolved once per round on first use. A
+   capture on self can add several overrides. Keep the list until the next
+   round so each dynamic call need only walk the resolved targets. */
+static int *boxed_capture_targets(Compiler *c, const int *nodes, int count) {
+  int n = 0, cap = count + 1;
+  int *targets = sp_xmalloc(sizeof *targets * (size_t)cap);
+  for (int j = 0; j < count; j++) {
+    int mn = nodes[j], mi = method_obj_target_mi(c, mn);
+    int *cls, *overrides;
+    int nf = method_obj_self_family(c, mn, &cls, &overrides);
+    SP_VEC_ENSURE(targets, cap, n + nf + 2, 8);
+    if (mi >= 0 && !method_call_param_shift(c, mn, mi)) targets[n++] = mi;
+    for (int k = 0; k < nf; k++) targets[n++] = overrides[k];
+    free(cls); free(overrides);
+  }
+  targets[n] = -1;
+  return targets;
+}
+
 static int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
   const NodeTable *nt = c->nt;
@@ -20080,24 +20125,19 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
     int cap = 0;
     *ncaps = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, mn) {
-      if (!is_method_obj_call(c, mn)) continue;
+      /* A Method returned by super_method can escape through bind, too. */
+      if (!is_method_obj_call(c, mn) &&
+          !(is_super_method_name(nt_str(nt, mn, "name")) && method_recv_node(c, mn) == mn)) continue;
       if (*ncaps == cap) {
         cap = cap ? cap * 2 : 8;
         *caps = sp_xrealloc(*caps, sizeof **caps * (size_t)cap);
-        *ctmi = sp_xrealloc(*ctmi, sizeof **ctmi * (size_t)cap);
       }
-      (*ctmi)[*ncaps] = CAP_UNASKED;
       (*caps)[(*ncaps)++] = mn;
     }
   }
-  for (int j = 0; j < *ncaps; j++) {
+  if (!*ctmi) *ctmi = boxed_capture_targets(c, *caps, *ncaps);
+  for (int j = 0; (*ctmi)[j] >= 0; j++) {
     int tmi = (*ctmi)[j];
-    if (tmi == CAP_UNASKED) {
-      tmi = method_obj_target_mi(c, (*caps)[j]);
-      if (tmi >= 0 && method_call_param_shift(c, (*caps)[j], tmi)) tmi = -1;
-      (*ctmi)[j] = tmi;
-    }
-    if (tmi < 0) continue;
     Scope *m = &c->scopes[tmi];
     if (!method_takes_call_args(c, m, id)) continue;
     ArgLayout L;
@@ -20455,7 +20495,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   int nids = ipt_cache.n;
   MtabMark mt_pass = mtab_mark(c);
   for (;;) {
-  for (int j = 0; j < ncaps; j++) ctmi[j] = CAP_UNASKED;   /* (the captures' targets, as this round stands) */
+  free(ctmi); ctmi = NULL;   /* resolve the captures lazily in this round */
   for (int k = 0; k < nids; k++, wbas_share_step(&changed, &any)) {
     mtab_pop(c, mt_pass);
     int id = ids ? ids[k] : k;

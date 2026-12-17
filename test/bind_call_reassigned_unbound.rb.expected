@@ -16,3 +16,5 @@ TypeError
 :mismatch
 :block
 :supplied
+[:left, 1]
+[1, 2]

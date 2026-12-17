@@ -20059,8 +20059,8 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
   const int *hav = argsN >= 0 ? nt_arr(nt, argsN, "arguments", &hargc) : NULL;
   /* the keywords' values too, and a computed key, in source order: each arm
      rendered its own keyword hash, so `z: lit(3)` ran once per candidate
-     class. A `*` or `**` operand takes its place among them (hds marks the
-     `**` one): left to the arm, it ran after every value hoisted here --
+     class. A `*` or `**` operand takes its place among them (kind records the
+     spread): left to the arm, it ran after every value hoisted here --
      `o.m(*lg(a), k: lg(2))` ran lg(2) first -- and a `**true` raised its
      TypeError only once the values written after it had run. */
   int ncap = 0;
@@ -20070,32 +20070,33 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
     ncap += 2 * en;
   }
   int *hn = sp_xmalloc(sizeof(int) * (size_t)(ncap + 1)), nhn = 0;
-  char *hds = sp_xmalloc((size_t)(ncap + 1));
+  enum { ARG_PLAIN, ARG_SPLAT, ARG_KWSPLAT };
+  char *kind = sp_xmalloc((size_t)(ncap + 1));
   for (int a = 0; hav && a < hargc; a++) {
     if (nt_kind(nt, hav[a]) == NK_SplatNode) {
       int x = nt_ref(nt, hav[a], "expression");
-      if (x >= 0) { hds[nhn] = 0; hn[nhn++] = x; }
+      if (x >= 0) { kind[nhn] = ARG_SPLAT; hn[nhn++] = x; }
       continue;
     }
-    if (nt_kind(nt, hav[a]) != NK_KeywordHashNode) { hds[nhn] = 0; hn[nhn++] = hav[a]; continue; }
+    if (nt_kind(nt, hav[a]) != NK_KeywordHashNode) { kind[nhn] = ARG_PLAIN; hn[nhn++] = hav[a]; continue; }
     int en = 0; const int *el = nt_arr(nt, hav[a], "elements", &en);
     for (int e = 0; e < en; e++) {
       int v = nt_ref(nt, el[e], "value");
       if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-        if (v >= 0) { hds[nhn] = 1; hn[nhn++] = v; }
+        if (v >= 0) { kind[nhn] = ARG_KWSPLAT; hn[nhn++] = v; }
         continue;
       }
       if (nt_kind(nt, el[e]) != NK_AssocNode) continue;
       int key = nt_ref(nt, el[e], "key");
-      if (key >= 0) { hds[nhn] = 0; hn[nhn++] = key; }
-      if (v >= 0) { hds[nhn] = 0; hn[nhn++] = v; }
+      if (key >= 0) { kind[nhn] = ARG_PLAIN; hn[nhn++] = key; }
+      if (v >= 0) { kind[nhn] = ARG_PLAIN; hn[nhn++] = v; }
     }
   }
   BoxedTemps *held = NULL;
   for (int a = 0; a < nhn; a++) {
     const char *aty = nt_type(nt, hn[a]);
     NodeKind ak = nt_kind(nt, hn[a]);
-    if (hds[a]) {
+    if (kind[a] == ARG_KWSPLAT) {
       /* A `**` operand runs where it stands, into a temp of its own type --
          the keyword binders judge a `**` by that type, and a boxed one reached
          a hash literal typed for the spread of nothing a `**true` is -- and
@@ -20142,15 +20143,22 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
                 ak == NK_FloatNode || ak == NK_StringNode ||
                 ak == NK_SymbolNode || ak == NK_NilNode ||
                 ak == NK_TrueNode || ak == NK_FalseNode;
-    if (!aty || view_held(hn[a]) || (plain && !hoist_plain) ||
+    /* A later argument or a staged &block can mutate the array before
+       an arm binds its arguments. Expand the splat at its source position. */
+    int snapshot = kind[a] == ARG_SPLAT && (hoist_plain || a + 1 < nhn);
+    if (!aty || view_held(hn[a]) || (plain && !hoist_plain && !snapshot) ||
         ak == NK_SplatNode || ak == NK_KeywordHashNode ||
         ak == NK_BlockArgumentNode || nt_kind(nt, hn[a]) == NK_ForwardingArgumentsNode)
       continue;
     argov_reserve();
     int ht = hoist_boxed_rooted(c, hn[a]);
+    if (snapshot) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "_t%d = sp_splat_snapshot(_t%d);\n", ht, ht);
+    }
     view_hold_boxed_temp(c, hn[a], ht, &held);
   }
-  free(hn); free(hds);
+  free(hn); free(kind);
   return mark;
 }
 

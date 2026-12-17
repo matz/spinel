@@ -5558,13 +5558,13 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
    first. Each is a helper synthesized on the class (synth_enum_stream),
    which the call is renamed onto (desugar_enum_method_recv). */
 enum { ES_SELECT, ES_REJECT, ES_MAP, ES_EACH_SLICE, ES_EACH_CONS, ES_INJECT, ES_SUM, ES_SUM_INIT,
-       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_N };
+       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_RANGE_FIRST, ES_N };
 static const char *const enum_stream_helper_names[ES_N] = {
   "__enum_s_select", "__enum_s_reject", "__enum_s_map", "__enum_s_each_slice", "__enum_s_each_cons",
   "__enum_s_inject", "__enum_s_sum", "__enum_s_sum_init", "__enum_s_sort_by", "__enum_s_each_entry",
-  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max" };
+  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_range_first" };
 /* The arguments the helper of each kind takes */
-static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0 };
+static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1 };
 /* The names served, with their kinds; a name may serve two kinds by its
    argument count (sum, sum(init)). inject and reduce with no argument, and
    the methods builtins/enumerable.rb defines, walk #each there
@@ -5677,8 +5677,8 @@ static int es_acc_size_is(NodeTable *nt, const char *op, int rhs) {
 }
 /* `raise ArgumentError, msg if __enum_n <= 0`: CRuby checks the size before
    it calls #each */
-static int es_size_check(NodeTable *nt, const char *msg) {
-  int le = te_call(nt, te_lvread(nt, "__enum_n"), "<=", te_args1(nt, nt_new_int(nt, 0)), -1);
+static int es_size_check(NodeTable *nt, const char *op, const char *msg) {
+  int le = te_call(nt, te_lvread(nt, "__enum_n"), op, te_args1(nt, nt_new_int(nt, 0)), -1);
   int ra[2] = { te_const(nt, "ArgumentError"), nt_new_str_like(nt, -1, msg) };
   int rargs = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
@@ -5756,7 +5756,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int takes_n = enum_stream_nargs[kind];
     int answers_self = kind == ES_EACH_SLICE || kind == ES_EACH_CONS || kind == ES_EACH_ENTRY;
     if (kind == ES_EACH_SLICE || kind == ES_EACH_CONS)
-      st[nst++] = es_size_check(nt, kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
+      st[nst++] = es_size_check(nt, "<=", kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
     if (kind == ES_INJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
     else if (kind == ES_MIN || kind == ES_MAX) {
       st[nst++] = te_lvwrite(nt, "__enum_f", nt_new_node(nt, "FalseNode"));
@@ -5769,7 +5769,15 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     else if (kind != ES_EACH_ENTRY) st[nst++] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
     if (kind == ES_SORT_BY) st[nst++] = te_lvwrite(nt, "__enum_k", ast_array(nt, NULL, 0));
     if (kind == ES_UNIQ) st[nst++] = te_lvwrite(nt, "__enum_h", nt_new_node(nt, "HashNode"));
-    if (kind == ES_SELECT || kind == ES_REJECT) {
+    if (kind == ES_RANGE_FIRST) {
+      /* CRuby's Range#first(n) checks the count at the start of the
+         block. Unlike take(n), it observes the next yield, even at zero. */
+      st[nst++] = es_size_check(nt, "<", "negative array size (or size too big)");
+      int stop = nt_new_node(nt, "BreakNode");
+      bst[nbst++] = es_if(nt, es_acc_size_is(nt, ">=", te_lvread(nt, "__enum_n")), &stop, 1);
+      bst[nbst++] = es_push(nt, "__enum_acc", es_elem(nt, yarity, packed, 0));
+    }
+    else if (kind == ES_SELECT || kind == ES_REJECT) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
       int test = es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_v")));
       if (kind == ES_REJECT) test = te_call(nt, test, "!", -1, -1);
@@ -5879,7 +5887,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     elab_names_add(c, ms->name);   /* a call of it runs the program's #each */
     { ms->class_id = ci; comp_touch_scope_shape(c, ms->idx); }
     { ms->body = body; comp_touch_scope(ms->idx); }
-    ms->yields = 1;
+    ms->yields = kind != ES_RANGE_FIRST;
     int ms_idx = c->nscopes - 1;
     if (takes_n) collect_def_params(c, def, ms);
     /* (the locals the body writes, as register_locals, which already ran,
@@ -6085,7 +6093,10 @@ static void synth_enum_to_a(Compiler *c) {
       comp_grow_node_arrays(c);
       walk_scope(c, body, ms_idx, cls[k]);
     }
-    synth_enum_stream(c, cls[k], yarity, packed, want);
+    int helpers = want;
+    if (cls[k] == comp_core_class(c, CORE_RANGE) && an_calls_named_first(c, "first") >= 0)
+      helpers |= 1 << ES_RANGE_FIRST;
+    synth_enum_stream(c, cls[k], yarity, packed, helpers);
   }
   free(cls); free(eachdef);
 }
@@ -6187,7 +6198,7 @@ static void synth_to_enum_generators(Compiler *c) {
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], m->name)) { hit = 1; break; }
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
-        (m->class_id < 0 || !an_enum_reaches(c, m->class_id))) continue;
+        (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id)))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum_%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;
@@ -14979,6 +14990,19 @@ static int enum_gen_reads_only(const NodeTable *nt, int id, const char *nm) {
   return is_each_window(nm) || sp_streq(nm, "find_index");
 }
 
+/* A consumer that can stop before #each returns must drive the generator
+   on demand. Share this choice between object and reopened Range calls. */
+static const char *enum_source_helper(Compiler *c, int id, int cid, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if ((sp_streq(nm, "first") || sp_streq(nm, "take") || sp_streq(nm, "lazy") ||
+       (is_find_or_take_while(nm) && nt_ref(nt, id, "block") >= 0) ||
+       (is_membership_alias(nm) && nt_ref(nt, id, "block") < 0) ||
+       (is_each_window(nm) && cid == comp_core_class(c, CORE_RANGE)) || enum_gen_reads_only(nt, id, nm)) &&
+      call_target(c, id, cid, "__to_enum_each", CT_METHODS, NULL) >= 0)
+    return "__to_enum_each";
+  return "__enum_to_a";
+}
+
 /* Does def `def` take a block: a block parameter, `...`, a yield or a bare
    `super` (which hands the block on) outside a nested definition? */
 static int demr_def_body_takes_block(const NodeTable *nt, int node) {
@@ -15067,14 +15091,17 @@ static int enum_stream_serves(Compiler *c, int id, int cid, const char *hname) {
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):
    the call is renamed onto it, receiver, arguments and block as written.
-   Only a literal block and the helper's argument count; 1 if renamed. */
+   Counted Range#first has no block. The other helpers take a literal
+   block. Return 1 on a rename. */
 static int enum_stream_rename(Compiler *c, int id, int cid) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = 0; const int *av = call_args(nt, id, &an);
   int kind = enum_stream_kind(nt_str(nt, id, "name"), an);
+  if (an == 1 && cid == comp_core_class(c, CORE_RANGE) && sp_streq(nt_str(nt, id, "name"), "first"))
+    kind = ES_RANGE_FIRST;
   if (kind < 0) return 0;
   int blk = nt_ref(nt, id, "block");
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  if (kind != ES_RANGE_FIRST && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
   /* (a super lowered onto Enumerable's method keeps its route) */
   if (nt_int(nt, id, "enum_super", 0)) return 0;
   if (nt_argv_has_splat(nt, av, an)) return 0;
@@ -15554,7 +15581,7 @@ static int desugar_enum_method_recv(Compiler *c) {
         /* the block forms of these answer the RECEIVING Enumerator, but the
            redirect makes the call read the materialized array, whose own
            each_cons/each_slice/each_entry/reverse_each answers that array (#3591) */
-        if (blk >= 0 &&
+        if (blk >= 0 && nt_int(nt, id, "enum_self_result", -1) < 0 &&
             (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") ||
              sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each")))
           nt_node_set_int(nt, id, "enum_self_result", recv);
@@ -15641,11 +15668,11 @@ static int desugar_enum_method_recv(Compiler *c) {
           call_target(c, id, rcid, "__enum_to_a", CT_METHODS, NULL) >= 0) {
         if (!is_each_window(nm) && enum_stream_rename(c, id, rcid)) { changed = 1; continue; }
         if (enum_stream_builtin_walk(c, id, rcid)) continue;
-        int is_win = blk >= 0 && is_each_window(nm);
-        if (is_win) nt_node_set_int(nt, id, "enum_self_result", recv);
-        int wrap = an_interpose_recv_call(c, id, "__enum_to_a", -1);
+        int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));
+        if (returns_self) nt_node_set_int(nt, id, "enum_self_result", recv);
+        int wrap = an_interpose_recv_call(c, id, enum_source_helper(c, id, rcid, nm), -1);
         if (wrap >= 0) {
-          if (is_win) nt_node_set_str(nt, wrap, "enum_recv", "1");
+          if (returns_self) nt_node_set_str(nt, wrap, "enum_recv", "1");
           changed = 1;
           continue;
         }
@@ -15733,18 +15760,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (nt_ref(nt, id, "block") >= 0 &&
         (is_each_window(nm) || ewi_mm))
       nt_node_set_int(nt, id, "enum_self_result", recv);
-    /* The short-circuiting Enumerables stop before the source runs out, so
-       they ride the fiber-backed generator rather than the eager element
-       array: a class whose #each never ends materializes forever (#3756). */
-    const char *matn = "__enum_to_a";
-    if (call_target(c, id, cid, "__to_enum_each", CT_METHODS, NULL) >= 0 &&
-        (sp_streq(nm, "first") || sp_streq(nm, "take") || sp_streq(nm, "lazy") ||
-         ((is_find_or_take_while(nm)) &&
-          nt_ref(nt, id, "block") >= 0) ||
-         ((is_membership_alias(nm)) &&
-          nt_ref(nt, id, "block") < 0) ||
-         enum_gen_reads_only(nt, id, nm)))
-      matn = "__to_enum_each";
+    const char *matn = enum_source_helper(c, id, cid, nm);
     if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
   }
   mtab_pop(c, mt_pass);

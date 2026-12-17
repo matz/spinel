@@ -1639,6 +1639,11 @@ int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name);
    then stand aside for the dispatch, whose arm for any other value takes
    them (g_cls_tag_skip), and the call's type joins the method's answer. */
 int cplan_cls_value_arm(Compiler *c, int id);
+/* The non-Class side of a boxed Class dispatch. Only a builtin
+   result needs the type recorded before the class methods joined it. */
+typedef enum { CP_TAG_CALL, CP_TAG_WRITER, CP_TAG_BUILTIN } CplanTagKind;
+typedef struct { CplanTagKind kind; TyKind result; } CplanTagFallback;
+CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id);
 int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_argc);   /* round(half: m) / round(n, half: m) on a poly receiver */
 /* Can class method encl run with descendant class k as its receiving class?
    0 only when k's singleton chain unconditionally shadows encl (and any
@@ -3131,6 +3136,7 @@ typedef struct {
   const char *name;
   int cls, sg, is_remove;
   CplanCells present;
+  int prepend[VER_MAX_ARMS];   /* a module version is visible only after this prepend */
   const LocalVar *write_gvar;
   int write_val;
   const LocalVar *retire_builtin;

@@ -12298,12 +12298,15 @@ static SP_UNUSED sp_RbVal sp_thread_name_arg(sp_RbVal v) {
   if (s && memchr(s, 0, sp_str_byte_len(s))) sp_raise_cls("ArgumentError", "string contains null byte");
   return sp_box_str_new(sp_program_name_of(s));
 }
-/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
-static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
-  sp_int n = sp_poly_arg_int_chk(v);
+/* CRuby's NUM2INT on an Integer: a value outside the C int range raises RangeError. */
+static SP_UNUSED int sp_int_to_cint(sp_int n) {
   if (n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
   if (n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
-  return n;
+  return (int)n;
+}
+/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
+static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
+  return sp_int_to_cint(sp_poly_arg_int_chk(v));
 }
 /* The other Thread methods on a boxed receiver (emit_call_poly_builtin_arms),
    each answering a boxed value: another receiver raises NoMethodError with

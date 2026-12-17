@@ -16642,7 +16642,17 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_push(c, recv, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
+  /* gsub!/sub! answer nil when nothing matched, which the text comparison
+     below cannot tell from a match that wrote the same bytes: the runtime's
+     matched flag (or a block form's local) says, as for a typed receiver */
+  int subm = nil_nc && is_substitution_bang(bang);
+  if (subm) buf_puts(g_pre, "sp_re_sub_matched = 0; ");
+  int sac = 0; const int *sav = call_args(nt, id, &sac);
+  CgSubBang sv_sb = g_sub_bang;
+  g_sub_bang.id = subm && sub_bang_reenters(c, id, recv, sac, sav) ? id : -1;
+  g_sub_bang.tm = 0; g_sub_bang.chk_id = -1;
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
+  int tsm = g_sub_bang.tm; g_sub_bang = sv_sb;
   /* the transform read the receiver's bytes and sp_poly_str_become hands the
      result to its handle below: those reads are no copy. The answer of a bang
      used as a value (`x.strip! || x`) is the transformed bytes, which boxing
@@ -16665,8 +16675,11 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   int tchg = 0;
   if (nil_nc) {
     tchg = ++g_tmp;
-    buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
-               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
+    char hit[40] = "";
+    if (tsm) snprintf(hit, sizeof hit, " || _t%d", tsm);
+    else if (subm) snprintf(hit, sizeof hit, " || sp_re_sub_matched");
+    else if (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) snprintf(hit, sizeof hit, " || sp_str_tr_hit");
+    buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb, hit);
   }
   /* The box's String takes the new contents in place (sp_poly_str_become
      answers the box it was given), and the box is the answer, below. The

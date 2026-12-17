@@ -531,6 +531,9 @@ TyKind infer_map_block_ty(Compiler *c, int id, int block) {
 TyKind hash_merge_block_value_ty(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
+  /* A forwarded Proc can change the value's kind before the next conflict. */
+  if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode && an_hash_merge_source_list(nt, id))
+    return TY_POLY;
   if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return TY_UNKNOWN;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -2392,8 +2395,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      blockless one does; without a type it stayed unresolved. */
   /* a user class's merge can only be the target of a boxed receiver: a
      typed Hash takes this whatever the program defines */
-  if (recv >= 0 && (rt == TY_POLY || ty_is_hash(rt)) && sp_streq(name, "merge") && argc == 1 &&
-      nt_ref(nt, id, "block") >= 0 && (rt != TY_POLY || !an_user_defines_or_reads(c, "merge")))
+  if (recv >= 0 && sp_streq(name, "merge") && nt_ref(nt, id, "block") >= 0 &&
+      ((rt == TY_POLY && argc >= 1 && !an_user_defines_or_reads(c, "merge")) ||
+       (ty_is_hash(rt) && argc == 1)))
     { *out = TY_POLY_POLY_HASH; return 1; }   /* the conflict block decides each value */
   /* `x.to_json` -- CRuby's json defines it on every core class. A user class
      that defines its own wins (the dispatch below sees it); everything else

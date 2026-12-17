@@ -15436,7 +15436,7 @@ int brk_wrapper_light(Compiler *c, int id) {
   }
   if (recv < 0) return 0;
   /* A conflict Proc throws to the whole call, even on a typed Hash. */
-  if (an_hash_merge_splat(nt, id)) return 0;
+  if (an_hash_merge_source_list(nt, id)) return 0;
   if (is_enum_stream_walk(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   return ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||

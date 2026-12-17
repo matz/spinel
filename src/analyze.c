@@ -6415,12 +6415,6 @@ static int def_takes_argc(const NodeTable *nt, int d, int an) {
   if (kn > 0 || nt_ref(nt, pn, "keyword_rest") >= 0) return 1;
   return an >= rn + qn && (nt_ref(nt, pn, "rest") >= 0 || an <= rn + qn + on);
 }
-/* update with a block was not folded before: a def of it of any arity
-   keeps the call, so its own ArgumentError still shows */
-static int merge_def_takes_argc(const NodeTable *nt, const char *nm, int d, int an) {
-  return sp_streq(nm, "update") || def_takes_argc(nt, d, an);
-}
-
 /* Whether the program may give some object its own `nm` that takes `an`
    arguments in one call (an < 0: any number): a def of it on any receiver
    that takes them, an alias to it, an alias_method or define_method of it
@@ -6437,26 +6431,18 @@ int prog_may_own_name(const NodeTable *nt, const char *nm, int an) {
     if (dyn_def_binds_name(nt, call, nm)) return 1;
   return 0;
 }
-/* prog_may_own_name of merge, merge! or update (merge_def_takes_argc) */
-static int hash_merge_name_owned(const NodeTable *nt, const char *nm, int an) {
-  return prog_may_own_name(nt, nm, sp_streq(nm, "update") ? -1 : an);
-}
-
-/* `r.merge(a, b, ...)` folds left into `r.merge(a).merge(b)...`; merge! and
-   update chain the same way because they answer self. `typed`: asked in the
-   inference rounds, so new nodes take the call's scope. Answers 1 when it
-   folded. */
+/* Only blockless merge and merge! fold into one call per source.
+   Inference-time rewrites give the new nodes the call's scope. */
 static int hash_merge_fold(Compiler *c, int id, int typed) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   int an; const int *av0 = nt_call_args(nt, id, &an);
   if (!nm || recv < 0 || an < 2 || an > 64) return 0;
-  const char *mname = sp_streq(nm, "merge!") ? "merge!" : sp_streq(nm, "update") ? "update" : "merge";
+  const char *mname = sp_streq(nm, "merge!") ? "merge!" : "merge";
   int base = nt->count;
   int av[64];
   memcpy(av, av0, (size_t)an * sizeof(int));
-  int mblk = nt_ref(nt, id, "block");
   /* An argument with a side effect after the first runs in order with the
      receiver and the arguments before it: each is held in a local, and
      the whole chain is one parenthesized sequence, since C leaves the
@@ -6487,13 +6473,6 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
     nt_node_set_str(nt, call, "name", mname);
     nt_node_set_ref(nt, call, "receiver", cur);
     nt_node_set_ref(nt, call, "arguments", one);
-    /* a conflict block applies at every merge step; a `break` in it
-       leaves the whole call, so an inner step is no break target of
-       its own (call_breaks) and its break reaches the outer call's */
-    if (mblk >= 0) {
-      nt_node_set_ref(nt, call, "block", mblk);
-      nt_node_set_str(nt, call, "merge_fold_step", "1");
-    }
     cur = call;
   }
   int last = nt_new_node(nt, "ArgumentsNode");
@@ -6504,7 +6483,6 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
     nt_node_set_str(nt, fin, "name", mname);
     nt_node_set_ref(nt, fin, "receiver", cur);
     nt_node_set_ref(nt, fin, "arguments", last);
-    if (mblk >= 0) nt_node_set_ref(nt, fin, "block", mblk);
     seq[ns++] = fin;
     nt_node_set_arr(nt, st, "body", seq, ns);
     /* the call node becomes the sequence: its own operands move into
@@ -6533,16 +6511,11 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
   return 1;
 }
 
-/* Whether method mi, of `nm`, takes `an` arguments in one call
-   (merge_def_takes_argc). */
-static int scope_takes_argc(Compiler *c, int mi, const char *nm, int an) {
-  return merge_def_takes_argc(c->nt, nm, c->scopes[mi].def_node, an);
-}
 /* Whether class k answers `nm` with a method of its own (a Hash subclass's
    or Hash's reopened one included) that takes `an` arguments. */
 static int class_takes_merge_argc(Compiler *c, int id, int k, const char *nm, int an) {
   int mi = call_target(c, id, k, nm, 0, NULL);
-  return mi >= 0 && scope_takes_argc(c, mi, nm, an);
+  return mi >= 0 && def_takes_argc(c->nt, c->scopes[mi].def_node, an);
 }
 
 /* The fold of hash_merge_fold, for a call desugar_enum_chain_shapes left
@@ -6568,7 +6541,7 @@ static int desugar_hash_merge_fold(Compiler *c) {
     if (ty_is_object(t)) own = class_takes_merge_argc(c, id, ty_object_class(t), nm, an);
     else if (ty_is_hash(t)) {
       int mi = comp_builtin_kind_reopen_mi(c, id, t, nm);
-      own = mi >= 0 && scope_takes_argc(c, mi, nm, an);
+      own = mi >= 0 && def_takes_argc(c->nt, c->scopes[mi].def_node, an);
     }
     /* a value of either kind: the dispatch's merge! / update arms take every
        argument, to a Hash and to an object alike (its merge arm reads the
@@ -7533,14 +7506,15 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_str(nt, id, "name", "merge");
     nm = "merge";
   }
-  /* (update without a block keeps its own several-Hash arm) */
-  if ((sp_streq(nm, "merge") || sp_streq(nm, "merge!") ||
-       (sp_streq(nm, "update") && nt_ref(nt, id, "block") >= 0)) && recv >= 0) {
+  /* A conflict block belongs to one call: evaluate the full source
+     list, convert &block once, and let break leave that call. */
+  if (recv >= 0 && (sp_streq(nm, "merge") || is_hash_merge_bang(nm))) {
+    if (nt_ref(nt, id, "block") >= 0 || sp_streq(nm, "update")) return;
     int argsn = nt_ref(nt, id, "arguments"), an = 0;
     if (argsn >= 0) nt_arr(nt, argsn, "arguments", &an);
     /* a receiver that may be the program's own object waits for its type
        (desugar_hash_merge_fold) */
-    if (an >= 2 && hash_merge_name_owned(nt, nm, an)) nt_node_set_int(nt, id, "merge_fold_wait", 1);
+    if (an >= 2 && prog_may_own_name(nt, nm, an)) nt_node_set_int(nt, id, "merge_fold_wait", 1);
     else hash_merge_fold(c, id, 0);
     return;
   }
@@ -7701,7 +7675,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   if (nt_int(nt, id, "tf_wait", 0)) return;
   if ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!") || sp_streq(nm, "transform_values!")) &&
       recv >= 0 && !nt_is_hash_kind(nt_kind(nt, recv)) &&
-      hash_merge_name_owned(nt, nm, tf_call_argc(nt, id))) {
+      prog_may_own_name(nt, nm, tf_call_argc(nt, id))) {
     nt_node_set_int(nt, id, "tf_wait", 1);
     return;
   }

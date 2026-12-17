@@ -6936,13 +6936,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          is left to the store, so the typed arguments beside it are still
          evidence. Into any other receiver, or with an argument of any
          other kind, the call brings none. */
+      int conflict_list = nt_ref(nt, id, "block") >= 0 && an_hash_merge_source_list(nt, id);
       int boxed = 0, other = 0;
       for (int ai = 0; ai < an && !other; ai++) {
         TyKind mai = infer_type(c, argv[ai]);
-        /* A splat can supply any key/value layout, and its conflict
-           result can be the old value for a later source. */
-        if (nt_kind(nt, argv[ai]) == NK_SplatNode && nt_ref(nt, id, "block") >= 0)
-          mai = TY_POLY_POLY_HASH;
+        /* A splat, boxed source or #to_hash can supply any layout.
+           The next conflict reads the value the previous one stored. */
+        if (conflict_list && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }
@@ -7372,13 +7372,16 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an,
                                             splice_store_elem(is_splice, (TyKind)vt));
       }
-      /* A proc or lambda literal's boxed parameter written as a Hash
+      /* A merge through a boxed local (including the receiver held
+         before &expr) writes into the same Hash its caller supplied.
+         So does a proc or lambda literal's boxed parameter
          (`proc { |t| t[:k] = 2 }`): the Hashes its calls hand it take the
          key and value, as a method's boxed parameter's callers do. An
          Integer key (`t[0] = "v"`) too: the write may be an Array's, but
          only a Hash argument widens here (widen_hash_arg_for_store) */
-      if (lv && lv->is_block_param && lv->type == TY_POLY && is_idx_write && !is_push && !is_splice &&
-          !ty_is_untyped(kt) && vt != TY_UNKNOWN && !g_infer_optimistic) {
+      if (lv && lv->type == TY_POLY && (lv->is_block_param || (is_merge && !lv->is_param)) &&
+          is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && (is_merge || !ty_is_untyped(kt)) &&
+          vt != TY_UNKNOWN && !g_infer_optimistic) {
         changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
       }
       if (!lv || lv->is_block_param) continue;
@@ -27395,7 +27398,7 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
   /* hash.merge/merge!/update(other) { |k, v1, v2| } binds key + both values */
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
       ty_is_hash(rt)) {
-    if (an_hash_merge_splat(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
+    if (an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);
@@ -28519,10 +28522,10 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            the NAME -- a poly `each_line` read as an IO's walk bound the
            Integer a user each_line yielded into a String slot. */
         /* the same for a boxed receiver's names whose dispatch default
-           hands the block to the builtin (fetch, delete, merge!, update) */
+           hands the block to the builtin (fetch, delete and Hash merges) */
         int bdflt = rt0 == TY_POLY &&
                     (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
-                     sp_streq(name, "merge!") || sp_streq(name, "update"));
+                     is_hash_merge_bang(name) || sp_streq(name, "merge"));
         /* ...and any other block an Array or a Hash yields to (each_cons,
            each_slice, ...): its dispatch default walks the container, whose
            elements the adopted method's yields do not describe */

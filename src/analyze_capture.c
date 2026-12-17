@@ -231,24 +231,24 @@ static int ctor_init_forwards_to_cycle(Compiler *c, int init) {
   return 0;
 }
 
-/* A splat supplies a list of sources at run time. The conflict
-   block is passed to the runtime as a Proc for the whole call. */
-int an_hash_merge_splat(const NodeTable *nt, int id) {
+/* A merge block handed to the runtime sees every source, including
+   the values it stored at earlier conflicts. */
+int an_hash_merge_source_list(const NodeTable *nt, int id) {
   const char *name = nt_str(nt, id, "name");
-  return name && (is_hash_merge_bang(name) || sp_streq(name, "merge")) &&
-         nt_args_has_splat(nt, nt_ref(nt, id, "arguments"));
+  if (!name || (!is_hash_merge_bang(name) && !sp_streq(name, "merge"))) return 0;
+  int argc;
+  nt_call_args(nt, id, &argc);
+  return argc > 1 || nt_args_has_splat(nt, nt_ref(nt, id, "arguments"));
 }
 
-/* A boxed update or a splatted source list hands the conflict block
-   to the runtime. Its outer locals need capture cells. */
 static int a_hash_lifts_conflict(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int splat = an_hash_merge_splat(nt, id);
-  if (!splat && !is_hash_merge_bang(nt_str(nt, id, "name"))) return 0;
+  int many = an_hash_merge_source_list(nt, id);
+  if (!many && !is_hash_merge_bang(nt_str(nt, id, "name"))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   TyKind rt = infer_type(c, recv);
-  return rt == TY_POLY || (splat && ty_is_hash(rt));
+  return rt == TY_POLY || (many && ty_is_hash(rt));
 }
 
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block

@@ -393,6 +393,15 @@ static inline sp_String*sp_str_born_owner(const char*s){
   sp_String*o=(sp_String*)(void*)h->next;
   return o&&(const char*)(o+1)==(const char*)h?o:NULL;
 }
+/* A copy can be interned before a slot adopts its bytes. Read the
+   name encoding from either form, independently of the ASCII7 cache. */
+static inline int sp_str_ascii_name(const char *s) {
+  if (!s) return 0;
+  unsigned char mk = sp_str_marker_load(s);
+  sp_String *owner = mk == 0xfd ? sp_str_fd_owner(s) :
+    (mk == 0xfe || mk == 0xfa || mk == 0xf1) ? sp_str_born_owner(s) : NULL;
+  return owner && owner->ascii_name;
+}
 /* A slot takes such a String: its handle becomes the String, over the bytes
    where they are (the length and the binary tag from the header, a frozen
    mark into the handle's), and the bytes become its payload (0xfd). No
@@ -468,7 +477,9 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   if (lh) return lh;
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
+  int ascii_name=sp_str_ascii_name(s);
   sp_String*r=sp_String_new_inline_len(s,len);
+  r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
   if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
@@ -480,7 +491,9 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
   int bin=sp_str_is_binary(s);
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
+  int ascii_name=sp_str_ascii_name(s);
   sp_String*r=sp_String_new_inline_len(s,len);
+  r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
   return r;
@@ -493,6 +506,7 @@ static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
+  s->ascii_name=0;
   s->binary=(unsigned)mode;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
   if(mode)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);

@@ -3955,6 +3955,20 @@ void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b) {
   else emit_boxed_text(c, et, src, b);
 }
 
+/* A native String element goes into the block's own slot. A nested write
+   or another dispatch arm can require a box even on the String arm. */
+void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local,
+                         const char *element, Buf *b) {
+  Scope *scope = param ? comp_scope_of(c, block) : NULL;
+  LocalVar *slot = scope ? scope_local(scope, param) : NULL;
+  if (slot && slot->type == TY_POLY)
+    buf_printf(b, " lv_%s = SP_SEBOX(%s);", local, element);
+  else if (elem_param_is_handle(c, slot, TY_STRING))
+    buf_printf(b, " lv_%s = %s;", local, element);
+  else
+    buf_printf(b, " const char *lv_%s = sp_strbuf_read(%s);", local, element);
+}
+
 /* Block iteration lowered to an inline C for-loop. Handles n.times,
    array.each, range.each, n.upto/downto. Returns 1 if handled. */
 /* Emit `lv_<p0> = <expr_src>` boxing if p0 is poly and src is concrete. */
@@ -5862,10 +5876,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int args = nt_ref(nt, id, "arguments");
     int sp_argc = 0; const int *sp_argv = args >= 0 ? nt_arr(nt, args, "arguments", &sp_argc) : NULL;
     if (sp_argc > 2) return 0;
-    TyKind et = TY_STRING;
-    Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    int use_shadow_sp = clv0 && clv0->type != et && et != TY_UNKNOWN;
+    Scope *csc = p0_orig ? comp_scope_of(c, block) : NULL;
+    LocalVar *slot = csc ? scope_local(csc, p0_orig) : NULL;
+    int use_shadow_sp = slot && slot->type != TY_STRING && slot->type != TY_POLY;
     int tm = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     iter_hold_built_str_recv(c, recv, sp_argv, sp_argc, &rb, b, indent);
@@ -5921,13 +5934,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     }
     else {
       if (p0) {
-        LocalVar *splv = (csc && p0_orig) ? scope_local(csc, p0_orig) : clv0;
-        if (!splv) splv = clv0;
+        char elem[64];
+        snprintf(elem, sizeof elem, "sp_StrArray_get_e(_t%d, _t%d)", tm, ti);
         emit_indent(b, spIndent);
-        /* (one representation: the element into the variable's face) */
-        int sph = repr_of_slot(c, splv).handle;
-        buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", p0,
-                   str_handle_face_open(sph), tm, ti, str_handle_face_close(sph));
+        emit_str_elem_param(c, block, p0_orig, p0, elem, b);
+        buf_puts(b, "\n");
       }
       emit_loop_body(c, body, b, spIndent);
     }

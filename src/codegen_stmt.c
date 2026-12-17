@@ -7745,12 +7745,12 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
     int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
     for (int k = 0; k < wc; k++) {
       if (subtree_allocates(c, conds[k])) return 1;
-      /* a boxed or Method operand is called with the subject, and the call
+      /* A boxed, Method or Proc operand is called with the subject. The call
          can run any code (emit_when_boxed_test); so is an object one that
          takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
          its parameter before it collects */
       if (repr_of(c, conds[k]).kind == RK_BOXED || repr_of(c, conds[k]).as_ty == TY_METHOD ||
-          when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
+          repr_of(c, conds[k]).as_ty == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
           (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0)) return 1;
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
@@ -8212,10 +8212,6 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   const NodeTable *nt = c->nt;
   int call = (int)nt_int(nt, cond, "when_method_call", 0) - 1;
   int arg = nt_call_args(nt, call, NULL)[0];
-  /* an Integer or Float subject that can be nil: a nil one matches no live
-     Method, as before the Method was called (the parameter the call binds
-     has no nil to take) */
-  int so = g_case_scrut_oint == t && oint_kind(pt);
   int tm = ++g_tmp;
   Buf mb; memset(&mb, 0, sizeof mb); emit_expr(c, cond, &mb);
   /* (with no prelude, as in a parameter default, the temp is the
@@ -8230,11 +8226,10 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   buf_puts(b, "(");
   ViewMark mark = view_bind_typed_temp(c, arg, t, pt);
   view_bind_temp(cond, tm);
-  buf_printf(b, so ? "_t%d ? (!_o%d.nil && " : "_t%d ? (", tm, t);
+  buf_printf(b, "_t%d ? (", tm);
   emit_cond(c, call, b);
   buf_puts(b, ") : ");
-  if (so) buf_printf(b, "_o%d.nil", t);
-  else if (pt == TY_POLY) buf_printf(b, "_t%d.tag == SP_TAG_NIL", t);
+  if (pt == TY_POLY) buf_printf(b, "_t%d.tag == SP_TAG_NIL", t);
   else if (pt == TY_NIL) buf_puts(b, "1");
   else if (needs_root(pt) && !comp_ty_value_obj(c, pt)) buf_printf(b, "_t%d == NULL", t);
   else buf_puts(b, "0");
@@ -8543,15 +8538,18 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
 static void emit_when_proc_test(Compiler *c, int cond, int typed_t, TyKind typed_pt, Buf *b) {
   g_needs_proc_poly_argslot = 1;
   char subj[32]; snprintf(subj, sizeof subj, "_t%d", typed_t);
-  buf_puts(b, "({ _sp_proc_poly_args[0] = ");
+  /* Evaluating the matcher can call another Proc, which uses the same
+     argument slot. Keep it alive while its body runs. */
+  int fn = ++g_tmp;
+  buf_printf(b, "({ sp_Proc *_t%d = ", fn);
+  emit_expr(c, cond, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); _sp_proc_poly_args[0] = ", fn);
   if (typed_pt == TY_POLY) buf_puts(b, subj);
   else emit_boxed_text(c, typed_pt, subj, b);
-  buf_puts(b, "; sp_poly_truthy(((void)sp_proc_call(");
-  emit_expr(c, cond, b);
-  buf_puts(b, ", 1, (sp_int[16]){");
-  if (typed_pt == TY_POLY) buf_printf(b, "sp_poly_to_i(%s)", subj);
-  else if (proc_slot_is_ptr(typed_pt)) buf_printf(b, "(sp_int)(uintptr_t)%s", subj);
-  else if (typed_pt == TY_FLOAT) buf_puts(b, "0");
+  buf_printf(b, "; sp_poly_truthy(((void)sp_proc_call(_t%d, 1, (sp_int[16]){", fn);
+  if (typed_pt == TY_POLY) buf_printf(b, "sp_poly_slot_arg(%s)", subj);
+  else if (typed_pt == TY_FLOAT || proc_slot_via_poly(c, typed_pt)) buf_puts(b, "0");
+  else if (typed_pt == TY_PROC || proc_slot_is_ptr(typed_pt)) buf_printf(b, "(sp_int)(uintptr_t)%s", subj);
   else buf_puts(b, subj);
   buf_puts(b, "}), _sp_proc_poly_ret)); })");
 }
@@ -8831,8 +8829,8 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           /* a Proc read out of a container arrives boxed: dispatch on the tag
              so it is CALLED and not compared (#3683) */
           else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt, pred >= 0 && repr_of(c, pred).may_nil)) emit_when_boxed_test(c, conds[j], t, pt, b);
-          else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
-          else if (repr_of(c, conds[j]).as_ty == TY_PROC) emit_when_proc_test(c, conds[j], typed_t, typed_pt, b);
+          else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], t, pt, b);
+          else if (repr_of(c, conds[j]).as_ty == TY_PROC) emit_when_proc_test(c, conds[j], t, pt, b);
           /* `when *arr`: membership -- any element of the splatted array
              matching the scrutinee selects this branch (value equality;
              a Class/Regexp element inside a splat is not #===-dispatched). */
@@ -9324,13 +9322,13 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         /* a Proc read out of a container arrives boxed: dispatch on the tag so
            it is CALLED and not compared (#3683) */
         else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt, pred >= 0 && repr_of(c, pred).may_nil)) emit_when_boxed_test(c, conds[j], t, pt, b);
-        else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
+        else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], t, pt, b);
         else if (repr_of(c, conds[j]).as_ty == TY_PROC) {
           /* `when <proc>`: Proc#=== calls the proc with the subject. The
              subject is published both in the sp_int slot (typed callee
              param) and boxed on the side-channel (poly callee param), like
              the force_poly proc-call path. */
-          emit_when_proc_test(c, conds[j], typed_t, typed_pt, b);
+          emit_when_proc_test(c, conds[j], t, pt, b);
         }
         else if (pt == TY_STRING) {
           /* an arm of another type can never be `===` a String (see the sibling

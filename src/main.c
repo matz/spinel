@@ -511,6 +511,7 @@ static void usage(void) {
     "  -I DIR      Add a feature search root for `require \"name\"` (like ruby -I)\n"
     "  -D NAME[=VALUE]  Define a compile-time constant (NAME=true without =VALUE)\n"
     "              for constant-branch pruning before require resolution and inference\n"
+    "  --embed-file=PATH  Compile a library's reads of one absolute path into the binary\n"
     "  --strict-require  Refuse an unresolvable require instead of warning\n"
     "  --emit-rbs  Dump inferred type signatures as RBS (-> app.rbs), no binary\n"
     "  --emit-types Dump per-position inferred types + diagnostics as JSON\n"
@@ -1423,6 +1424,13 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--ext-entry")) { g_ext_entries = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext-class")) { g_ext_classes = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext") && i + 1 < argc) { g_ext_target = argv[i + 1]; i += 2; }
+    else if (!strncmp(a, "--embed-file=", 13)) {
+      if (!codegen_embed_file(a + 13)) {
+        fprintf(stderr, "spinel: --embed-file needs one readable regular file (absolute path, at most 1 MiB)\n");
+        *exit_code = 1; return 1;
+      }
+      i++;
+    }
     else if (parse_flag(a))                { i++; }
     else if (sp_streq(a, "-c"))            { o->c_only = 1; i++; }
     else if (sp_streq(a, "--timing"))      { set_env("SP_TIMING", "1"); i++; }

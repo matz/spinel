@@ -20398,6 +20398,97 @@ static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
   return changed;
 }
 
+/* A bare super in self.new forwards the contents of *args and **kw.
+   Their lengths are dynamic. Keep initialize's own rest containers intact. */
+static int bind_forwarded_initializer(Compiler *c, int id, Scope *s, Scope *im) {
+  if (s->rest_idx < 0 && s->kwrest_idx < 0) return bind_zsuper_params(c, id, s, im);
+  int changed = 0;
+  for (int q = 0; q < im->nparams; q++) {
+    if (q == im->rest_idx || q == im->kwrest_idx) continue;
+    LocalVar *dst = scope_local(im, im->pnames[q]);
+    if (!dst || dst->rbs_seeded) continue;
+    changed |= lv_widen(dst, TY_POLY);
+  }
+  if (s->kwrest_idx >= 0 && im->kwrest_idx >= 0 && s->pnames[s->kwrest_idx] && im->pnames[im->kwrest_idx]) {
+    LocalVar *sk = scope_local(s, s->pnames[s->kwrest_idx]);
+    if (sk && sk->type == TY_POLY_POLY_HASH)
+      changed |= widen_kwrest_any_key(c, im, id);
+  }
+  return changed;
+}
+
+/* Class#new runs initialize for the actual receiver, including subclasses.
+   Include the still-live entry selected at this site among its versions. */
+static void bind_super_new_params(Compiler *c, int id, Scope *s, int forward, int *changed) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, s->class_id, &nd);
+  for (int di = -1; di < nd; di++) {
+    int k = di < 0 ? s->class_id : ds[di];
+    if (di >= 0 && c->classes[k].unreferenced) continue;
+    int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
+    if (site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; *changed = 1; }
+    /* (each initialize a construction of k may run takes them: the
+       super's block and arguments reach whichever it binds) */
+    int ims[VER_MAX_ARMS], whole, nim = cplan_new_initializers(c, k, ims, VER_MAX_ARMS, &whole);
+    if (site_im >= 0 && c->scopes[site_im].entry != ENTRY_NONE && nim < VER_MAX_ARMS) {
+      int has = 0;
+      for (int vi = 0; vi < nim; vi++) if (ims[vi] == site_im) has = 1;
+      if (!has) ims[nim++] = site_im;
+    }
+    for (int vi = 0; vi < nim; vi++) {
+      int imi = ims[vi];
+      *changed |= forward ? bind_forwarded_initializer(c, id, s, &c->scopes[imi])
+                          : bind_call_params(c, id, imi);
+    }
+  }
+}
+
+static void bind_super_site(Compiler *c, int id, Scope *s, NodeKind kind, int *changed) {
+  if (!s || s->class_id < 0 || !s->name) return;
+  int forward = kind == NK_ForwardingSuperNode;
+  if (comp_super_is_class_new(c, id)) {
+    bind_super_new_params(c, id, s, forward, changed);
+    return;
+  }
+  if (c->classes[s->class_id].is_struct && sp_streq(s->name, "initialize")) {
+    *changed |= struct_super_types_members(c, id, s);
+    return;
+  }
+  if (s->is_proc_form) return;
+  int mi = cplan_user(c, id).mi;
+  if (mi < 0) return;
+  *changed |= forward ? bind_zsuper_params(c, id, s, &c->scopes[mi]) : bind_call_params(c, id, mi);
+}
+
+/* A variable op-assignment calls its slot's operator. A boxed slot can
+   reach each receiver class allowed by the class facts. */
+static void bind_write_site(Compiler *c, int id, Scope *s, NodeKind kind, int *changed) {
+  if (kind == NK_CallOrWriteNode || kind == NK_CallAndWriteNode) {
+    *changed |= infer_conditional_writer_param(c, id);
+    return;
+  }
+  if (!s || (kind != NK_LocalVariableOperatorWriteNode && kind != NK_InstanceVariableOperatorWriteNode)) return;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const char *op = nt_str(nt, id, "binary_operator");
+  int val = nt_ref(nt, id, "value");
+  if (!nm || !op || val < 0) return;
+  TyKind slot_t = TY_UNKNOWN;
+  if (kind == NK_LocalVariableOperatorWriteNode) {
+    LocalVar *lv = scope_local(s, nm);
+    if (lv) slot_t = lv->type;
+  }
+  else if (s->class_id >= 0) {
+    ClassInfo *cls = &c->classes[s->class_id];
+    int i = comp_ivar_index(cls, nm);
+    if (i >= 0) slot_t = cls->ivar_types[i];
+  }
+  if (ty_is_object(slot_t)) *changed |= opw_bind_operator(c, id, ty_object_class(slot_t), op, val);
+  else if (slot_t == TY_POLY)
+    for (int k = 0; k < c->nclasses; k++)
+      if (!cls_fact_excludes(c, id, k)) *changed |= opw_bind_operator(c, id, k, op, val);
+}
+
 /* Runtime ancestry can select any reopening. A parameter inferred only
    from a subclass call could otherwise receive an incompatible argument
    from a builtin exception. */
@@ -20465,113 +20556,15 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (ty_k == NK_NONE) continue;
     /* (a call in a method whose every call binds a type clone of it: that
        body no longer runs, so it types no parameter) */
-    { Scope *cs = comp_scope_of(c, id); if (cs && cs->ts_all_cloned) continue; }
+    Scope *site_scope = comp_scope_of(c, id);
+    if (site_scope && site_scope->ts_all_cloned) continue;
+    if (ty_k != NK_CallNode) {
+      if (nt_is_super_kind(ty_k)) bind_super_site(c, id, site_scope, ty_k, &changed);
+      else bind_write_site(c, id, site_scope, ty_k, &changed);
+      continue;
+    }
     /* Rebind only widened inputs after backstops have boxed unbound params. */
-    if (before && ty_k == NK_CallNode && !binding_inputs_changed(c, id, before)) continue;
-    if (nt_is_super_kind(ty_k)) {
-      Scope *s = comp_scope_of(c, id);
-      if (s->class_id < 0 || !s->name) continue;
-      /* super in `self.new` is Class#new: its arguments reach the
-         initialize of whichever class receives it */
-      if (comp_super_is_class_new(c, id)) {
-        int nd = 0;
-        const int *ds = comp_descendants(c, s->class_id, &nd);
-        for (int di = -1; di < nd; di++) {
-          int k = di < 0 ? s->class_id : ds[di];
-          if (di >= 0 && c->classes[k].unreferenced) continue;
-          int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
-          if (site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; changed = 1; }
-          /* (each initialize a construction of k may run takes them: the
-             super's block and arguments reach whichever it binds) */
-          int ims[VER_MAX_ARMS], whole, nim = cplan_new_initializers(c, k, ims, VER_MAX_ARMS, &whole);
-          if (site_im >= 0 && c->scopes[site_im].entry != ENTRY_NONE && nim < VER_MAX_ARMS) {
-            int has = 0;
-            for (int vi = 0; vi < nim; vi++) if (ims[vi] == site_im) has = 1;
-            if (!has) ims[nim++] = site_im;
-          }
-          for (int vi = 0; vi < nim; vi++) {
-            int imi = ims[vi];
-            if (ty_k == NK_SuperNode) { changed |= bind_call_params(c, id, imi); continue; }
-            Scope *im = &c->scopes[imi];
-            /* A forwarder (`def self.new(*a, **k, &blk) ... super end`) passes
-               the CONTENTS of its rest array and keyword-rest hash on, not the
-               containers: mapping parameter q to parameter q typed the
-               constructor's first parameter as the array itself. What arrives
-               is decided at run time, so every parameter takes a boxed value
-               (leaving an ar = -1 entry's own *rest / **kwrest containers intact). */
-            if (s->rest_idx >= 0 || s->kwrest_idx >= 0) {
-              for (int q = 0; q < im->nparams; q++) {
-                if (q == im->rest_idx || q == im->kwrest_idx) continue;
-                LocalVar *dst = scope_local(im, im->pnames[q]);
-                if (!dst || dst->rbs_seeded) continue;
-                if (lv_widen(dst, TY_POLY)) changed = 1;
-              }
-              if (s->kwrest_idx >= 0 && im->kwrest_idx >= 0 && s->pnames[s->kwrest_idx] && im->pnames[im->kwrest_idx]) {
-                LocalVar *sk = scope_local(s, s->pnames[s->kwrest_idx]);
-                if (sk && sk->type == TY_POLY_POLY_HASH)
-                  changed |= widen_kwrest_any_key(c, im, id);
-              }
-              continue;
-            }
-            for (int q = 0; q < s->nparams && q < im->nparams; q++) {
-              if (q == im->rest_idx || q == im->kwrest_idx) continue;
-              LocalVar *src = scope_local(s, s->pnames[q]);
-              LocalVar *dst = scope_local(im, im->pnames[q]);
-              if (!src || !dst || dst->rbs_seeded || src->type == TY_UNKNOWN) continue;
-              if (lv_widen(dst, src->type)) changed = 1;
-            }
-          }
-        }
-        continue;
-      }
-      if (c->classes[s->class_id].is_struct && sp_streq(s->name, "initialize")) {
-        changed |= struct_super_types_members(c, id, s);
-        continue;
-      }
-      if (s->is_proc_form) continue;
-      int pmi = cplan_user(c, id).mi;
-      if (pmi < 0) continue;
-      if (ty_k == NK_ForwardingSuperNode) changed |= bind_zsuper_params(c, id, s, &c->scopes[pmi]);
-      else changed |= bind_call_params(c, id, pmi);
-      continue;
-    }
-    /* op-assign on an object slot: `lv OP= rhs` / `@iv OP= rhs` is an
-       implicit call to `lv.OP(rhs)` -- bind the RHS type to the method param. */
-    if (ty_k == NK_LocalVariableOperatorWriteNode ||
-        ty_k == NK_InstanceVariableOperatorWriteNode) {
-      const char *nm  = nt_str(nt, id, "name");
-      const char *op  = nt_str(nt, id, "binary_operator");
-      int val         = nt_ref(nt, id, "value");
-      if (!op || val < 0) continue;
-      TyKind slot_t = TY_UNKNOWN;
-      if (ty_k == NK_LocalVariableOperatorWriteNode) {
-        Scope *s2 = comp_scope_of(c, id);
-        LocalVar *lv2 = nm ? scope_local(s2, nm) : NULL;
-        slot_t = lv2 ? lv2->type : TY_UNKNOWN;
-      }
-      else {
-        Scope *s2 = comp_scope_of(c, id);
-        if (s2->class_id < 0) continue;
-        int iidx = nm ? comp_ivar_index(&c->classes[s2->class_id], nm) : -1;
-        slot_t = iidx >= 0 ? c->classes[s2->class_id].ivar_types[iidx] : TY_UNKNOWN;
-      }
-      /* An object slot reaches its class's operator; a POLY slot the
-         operator of each class it can hold (the class facts, as a POLY
-         receiver's call does), and no other class's. It took the first
-         program class defining the operator, whatever the slot held: `s +=
-         c.x` on a Float sum typed a Struct's `+` from it, and a slot that
-         held two such classes bound one. */
-      if (ty_is_object(slot_t)) changed |= opw_bind_operator(c, id, ty_object_class(slot_t), op, val);
-      else if (slot_t == TY_POLY)
-        for (int k = 0; k < c->nclasses; k++)
-          if (!cls_fact_excludes(c, id, k)) changed |= opw_bind_operator(c, id, k, op, val);
-      continue;
-    }
-    if (nt_kind(nt, id) == NK_CallOrWriteNode || nt_kind(nt, id) == NK_CallAndWriteNode) {
-      changed |= infer_conditional_writer_param(c, id);
-      continue;
-    }
-    if (ty_k != NK_CallNode) continue;
+    if (before && !binding_inputs_changed(c, id, before)) continue;
     mtab_push_in(c, id);   /* (the call's own binding: what it asks of the tables is the call's) */
     if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe:
        its dummy-argument shape must not type real method params */

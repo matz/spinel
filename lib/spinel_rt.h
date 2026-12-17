@@ -7994,8 +7994,11 @@ static sp_RbVal sp_poly_binop_sym(sp_RbVal a, sp_sym op, sp_RbVal b) {
   const char *s = sp_sym_name_fn ? sp_sym_name_fn(op) : sp_str_empty;
   /* Interned names carry a byte length. An embedded NUL must not
      dispatch its prefix through a builtin or the C-string fallback. */
-  if (s && memchr(s, 0, sp_str_byte_len(s)))
-    return sp_raise_nomethod(sp_nomethod_msg_args(s, a, 1, &b));
+  if (s && memchr(s, 0, sp_str_byte_len(s))) {
+    const char *msg = sp_nomethod_msg_args(s, a, 1, &b);
+    sp_exc_stage_name_id(op);
+    return sp_raise_nomethod(msg);
+  }
   if (s && s[0] && !s[1]) {
     switch (s[0]) {
       case '+': return sp_poly_add(a, b);
@@ -8292,25 +8295,12 @@ sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m);
 static sp_RbVal sp_poly_inject_sym(sp_RbVal v, sp_sym op) {
   sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
   if (!a || a->len == 0) return sp_box_nil();
-  const char *nm = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
-  sp_RbVal (*fn)(sp_RbVal, sp_RbVal) = NULL;
-  if (!strcmp(nm, "+")) fn = sp_poly_add;
-  else if (!strcmp(nm, "-")) fn = sp_poly_sub;
-  else if (!strcmp(nm, "*")) fn = sp_poly_mul;
-  else if (!strcmp(nm, "/")) fn = sp_poly_div;
-  else if (!strcmp(nm, "%")) fn = sp_poly_mod;
-  else if (!strcmp(nm, "**")) fn = sp_poly_pow;
-  else if (!strcmp(nm, "&")) fn = sp_poly_band;
-  else if (!strcmp(nm, "|")) fn = sp_poly_bor;
-  else if (!strcmp(nm, "^")) fn = sp_poly_bxor;
-  else if (!strcmp(nm, "<<")) fn = sp_poly_shl;
-  else if (!strcmp(nm, ">>")) fn = sp_poly_shr;
+  SP_GC_ROOT(a);
   sp_RbVal acc = sp_PolyArray_get(a, 0);
   SP_GC_ROOT_RBVAL(acc);
   for (sp_int i = 1; i < a->len; i++) {
     sp_RbVal e = sp_PolyArray_get(a, i);
-    if (!fn) sp_raise_nomethod(sp_nomethod_msg(nm, acc));
-    acc = fn(acc, e);
+    acc = sp_poly_binop_sym(acc, op, e);
   }
   return acc;
 }
@@ -8320,24 +8310,12 @@ static sp_RbVal sp_poly_inject_init_sym(sp_RbVal v, sp_RbVal init, sp_sym op) {
   sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
   SP_GC_ROOT_RBVAL(init);
   if (!a) return init;
-  const char *nm = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
-  sp_RbVal (*fn)(sp_RbVal, sp_RbVal) = NULL;
-  if (!strcmp(nm, "+")) fn = sp_poly_add;
-  else if (!strcmp(nm, "-")) fn = sp_poly_sub;
-  else if (!strcmp(nm, "*")) fn = sp_poly_mul;
-  else if (!strcmp(nm, "/")) fn = sp_poly_div;
-  else if (!strcmp(nm, "%")) fn = sp_poly_mod;
-  else if (!strcmp(nm, "**")) fn = sp_poly_pow;
-  else if (!strcmp(nm, "&")) fn = sp_poly_band;
-  else if (!strcmp(nm, "|")) fn = sp_poly_bor;
-  else if (!strcmp(nm, "^")) fn = sp_poly_bxor;
-  else if (!strcmp(nm, "<<")) fn = sp_poly_shl;
-  else if (!strcmp(nm, ">>")) fn = sp_poly_shr;
+  SP_GC_ROOT(a);
   sp_RbVal acc = init;
+  SP_GC_ROOT_RBVAL(acc);
   for (sp_int i = 0; i < a->len; i++) {
     sp_RbVal e = sp_PolyArray_get(a, i);
-    if (!fn) sp_raise_nomethod(sp_nomethod_msg(nm, acc));
-    acc = fn(acc, e);
+    acc = sp_poly_binop_sym(acc, op, e);
   }
   return acc;
 }

@@ -3771,7 +3771,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     const char *sop = NULL;
     if (sblk >= 0) {
       int ex = nt_ref(nt, sblk, "expression");
-      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) sop = nt_str(nt, ex, "value");
+      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) sop = sym_static_value(c, ex);
     }
     if (sop && (is_bit_set_operator(sop))) {
       const char *sfn = sp_streq(sop, "&") ? "sp_IntArray_intersect"
@@ -3798,7 +3798,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     }
     int pac; const int *pav = nt_call_args(nt, id, &pac);
     int init_node = -1;
-    if (!pop && pac >= 1 && pav) {
+    if (pblk < 0 && pac >= 1 && pav) {
       /* a symbol literal, or a local statically holding one (s = :+) */
       const char *psv = sym_static_value(c, pav[pac - 1]);
       if (psv) {
@@ -3869,7 +3869,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
   }
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (sym_node >= 0 && argc == 1) init = argv[0];
-  else if (!op && argc >= 1) {
+  else if (block < 0 && !op && argc >= 1) {
     int last = argv[argc - 1];
     /* a symbol literal, or a local that statically holds one (s = :+) */
     const char *sv = sym_static_value(c, last);

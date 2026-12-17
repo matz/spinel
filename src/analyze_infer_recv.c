@@ -180,6 +180,8 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
     }
     if (range_object_face(name)) return 0;
+    /* (its Method, which the boxed wrapper binds as an Integer Range's: infer_method_proc_call) */
+    if (sp_streq(name, "method") || sp_streq(name, "public_method")) return 0;
     /* A name with no row is genuinely undefined: leave it UNKNOWN. The
        respond_to? probe reads that as "not dispatchable" (false), matching
        an ordinary int range, and a real call errors like any unknown method. */

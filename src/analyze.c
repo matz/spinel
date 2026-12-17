@@ -9785,9 +9785,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
        the C did not compile, for any name. A Range of Strings or of Floats
        is one too (sp_StrRange, sp_FloatRange): a String Range's Method
        read the pointer as the struct and crashed, a Float Range's did not
-       compile. */
+       compile. So does a Complex or a Rational. */
     /* (nil is no pointer the self slot carries either: its box rides in the array) */
-    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE || rt == TY_NIL || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
+    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
+                    rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_NIL || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
                     (rt == TY_EXCEPTION && is_gated_exception_accessor(sym));   /* (a class-gated accessor its class may lack) */
     /* A boxed local that may hold an instance of a class whose sym has
        versions (bam_versions_of), its Method only called or asked about

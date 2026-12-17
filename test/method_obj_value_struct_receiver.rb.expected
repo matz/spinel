@@ -1,0 +1,11 @@
+1.0
+[1.0, 2.0]
+[nil, nil]
+1.0
+["a", "b", "c"]
+1
+1
+true
+false
+"cannot exclude non Integer end value"
+"can't iterate from Float"

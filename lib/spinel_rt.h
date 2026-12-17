@@ -7341,6 +7341,7 @@ static const char *sp_poly_cmp_err_repr(sp_RbVal v) {
 }
 sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
+sp_bool sp_poly_re_linear_time(sp_RbVal v);
 /* clamp(lo, hi) where a nil bound is an open (unbounded) side: a nil lo skips
    the lower comparison, a nil hi the upper. Returns the chosen boxed operand so
    its Integer/Float class is preserved. Both bounds present falls back to the
@@ -15438,6 +15439,14 @@ static sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
       (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
     return sp_poly_case_eq_callable(pat, e);
   return sp_box_bool(sp_poly_case_eq(pat, e));
+}
+/* sp_poly_case_eq_val for an explicit `pat === e` the program wrote: a
+   Regexp's sets $~, as CRuby's Regexp#=== does (the builtins' own, grep's,
+   leave it alone) */
+static sp_bool sp_poly_case_eq_match(sp_RbVal pat, sp_RbVal e);
+static sp_RbVal sp_poly_case_eq_val_match(sp_RbVal pat, sp_RbVal e) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) return sp_box_bool(sp_poly_case_eq_match(pat, e));
+  return sp_poly_case_eq_val(pat, e);
 }
 /* `pat === e` where CRuby's Regexp#=== sets $~: a `when` arm, an explicit
    ===. Every other pattern answers as sp_poly_case_eq. */

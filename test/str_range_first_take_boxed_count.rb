@@ -1,3 +1,4 @@
+# spinel: int64 -- assumes a 64-bit Integer (values or arithmetic past 2^31); not run on a 32-bit target
 # first(n) and take(n) on a String Range with a count in a boxed value: the
 # Range's own row converts it, and a count too big for an Array raises.
 s = "a".."c"

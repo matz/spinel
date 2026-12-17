@@ -1425,9 +1425,11 @@ static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, 
     }
     return n;
   }
-  int sac = 0;
-  if (nm && is_super_method_name(nm) && (call_args(nt, node, &sac), sac == 0)) {
-    int n = boxed_method_held(c, nt_ref(nt, node, "receiver"), mk, mis, cap, depth + 1), m = 0;
+  int sac = 0, bsm_of = nt_int(nt, node, "bsm_dyn_of", 0) - 1;
+  if (bsm_of >= 0 || (nm && is_super_method_name(nm) && (call_args(nt, node, &sac), sac == 0))) {
+    /* (bsm_dyn_of: a super_method of a capture by a name the run gives, made the builtin's Method where its
+       method's parent is a builtin's, desugar_builtin_super_method; the program's parents are those below) */
+    int n = boxed_method_held(c, bsm_of >= 0 ? bsm_of : nt_ref(nt, node, "receiver"), mk, mis, cap, depth + 1), m = 0;
     for (int k = 0; k < n; k++) {
       /* (a builtin's parent: that super_method raised, and holds nothing on) */
       int st, ok = boxed_super_step(c, mis[k], &st);

@@ -226,6 +226,22 @@ int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int 
   else if (need) *need = names[ask[0]];
   int n = 0, nrc = 0;
   const int *rc = nask == 0 ? poly_recv_classes(c, call, &nrc) : NULL;
+  /* (where the receiver's origins are not followed, `emi_id(st).instance_eval { @w = 1 }` through a method returning its
+     argument, the classes its class facts bound it to: the ivars the block names are theirs, which no class may own
+     yet) */
+  int fk[64];
+  if (nask == 0 && !rc && niv > 0) {
+    int r = nt_ref(c->nt, call, "receiver");
+    const ClsSet *cs = r >= 0 ? cls_fact_node(c, r) : NULL;
+    if (cs && !cs->all && cs->n > 0) {
+      int nf = 0, ok = 1;
+      for (int m = cls_set_next(cs, -1); m >= 0 && ok; m = cls_set_next(cs, m)) {
+        if (m >= c->cls_fact_ncls || nf == 64) ok = 0;
+        else fk[nf++] = m;
+      }
+      if (ok) { rc = fk; nrc = nf; }
+    }
+  }
   if (rc) {
     for (int i = 0; i < nrc && n < max; i++) {
       if (!ie_poly_class_ok(c, rc[i]) || call_target(c, call, rc[i], name, CT_METHODS, NULL) >= 0) continue;

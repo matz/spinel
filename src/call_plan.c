@@ -27767,6 +27767,7 @@ static void ver_else_core_ctor(Compiler *c, int cls, int sg, const char *name, i
 }
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg);
 static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name, int ar);
+static int ver_super_held(Compiler *c, int sg, const char *name, int last);
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els, int why);
 /* Mark closed face arms (dynamic visibility cells and statically closed arms)
@@ -29694,12 +29695,40 @@ static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
 static int ver_basic_mm_eligible(Compiler *c, int cls, int sg);
 static int ver_chain_has_open_mm(Compiler *c, int cls, int sg);
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg);
+/* The entry of `name` on cls's chain (side sg) at count ar that answers for a call meeting none of its versions made
+   (VerEntry.absent 2), made where none is yet from mi, the method the chain's table finds: its scope, or -1 where the
+   chain's answer for none is the table's own (absent 1) */
+static int ver_chain_absent_entry(Compiler *c, int cls, int sg, const char *name, int mi, int ar) {
+  int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, sg, name, ar, VF_NONE);
+  int me = ix >= 0 && c->ver_entries[ix].absent == 2 ? c->ver_entries[ix].scope : -1;
+  if (me >= 0 || (ix >= 0 && c->ver_entries[ix].absent)) return me;
+  int abs = 0, mf = VER_FINDS_NONE, mforms = 0;
+  me = ver_entry_make(c, 1, cls, cls, sg, name, mi, ar, 0, VF_NONE, &abs, &mf, &mforms, -1);
+  if (ix < 0)
+    ver_entry_add(c, me >= 0 ? c->scopes[me].name : name,
+                  (struct VerEntry){ NULL, VER_ENTRY_CHAIN, cls, sg, ar, abs ? me : -1, abs ? 2 : 1, .finds = mf, .face = VF_NONE, .anyform = mforms });
+  else {
+    c->ver_entries[ix].absent = abs ? 2 : 1;
+    c->ver_entries[ix].anyform = mforms;
+    if (abs) { c->ver_entries[ix].scope = me; c->ver_entries[ix].finds = mf; c->ver_scope_face_n = -1; }
+  }
+  return abs ? me : -1;
+}
 static int ver_named_else(Compiler *c, const VerNamed *w) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *name = w->name;
   int cls = w->cls, sg = w->sg;
   switch (w->els) {
-  case VK_SUPER: return disp_super_call(nt, w->ar, w->blk);
+  case VK_SUPER: {
+    /* (only a method_missing's: its chain's else arm, BasicObject's raise, answers every face and needs no receiver's hook) */
+    int t = ver_super_held(c, sg, name, w->last);
+    int se = t >= 0 ? ver_chain_absent_entry(c, c->scopes[t].class_id, sg, name, t, w->ar) : -1;
+    if (se < 0) return disp_super_call(nt, w->ar, w->blk);
+    int call = disp_self_call(nt, name, w->ar, w->blk);
+    nt_set_ignore_visibility(nt, call, 1);
+    ver_pin(c, call, se, 0);
+    return call;
+  }
   case VK_NOOP: return nt_new_node(nt, "NilNode");
   case VK_UNMADE: {
     /* (NTM_KEEP: the value as it is, as a conversion that answers nil leaves it; NTM_RAISE: CRuby's TypeError) */
@@ -29726,22 +29755,7 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     int mm_mi = cplan_mm_owner(c, -1, cls, sg).hook;
     if (mm_mi >= 0 && c->scopes[mm_mi].entry == ENTRY_NONE && ver_chain_has_open_mm(c, cls, sg) &&
         !ver_descendant_has_mm(c, cls, sg) && ver_basic_mm_eligible(c, c->scopes[mm_mi].class_id, sg)) {
-      int mar = w->ar >= 0 ? w->ar + 1 : -1;
-      int mix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, sg, METHOD_MISSING_NAME, mar, VF_NONE);
-      int me = mix >= 0 && c->ver_entries[mix].absent == 2 ? c->ver_entries[mix].scope : -1;
-      if (me < 0 && (mix < 0 || !c->ver_entries[mix].absent)) {
-        int abs = 0, mf = VER_FINDS_NONE, mforms = 0;
-        me = ver_entry_make(c, 1, cls, cls, sg, METHOD_MISSING_NAME, mm_mi, mar, 0, VF_NONE, &abs, &mf, &mforms, -1);
-        if (mix < 0)
-          ver_entry_add(c, me >= 0 ? c->scopes[me].name : METHOD_MISSING_NAME,
-                        (struct VerEntry){ NULL, VER_ENTRY_CHAIN, cls, sg, mar, abs ? me : -1, abs ? 2 : 1, .finds = mf, .face = VF_NONE, .anyform = mforms });
-        else {
-          c->ver_entries[mix].absent = abs ? 2 : 1;
-          c->ver_entries[mix].anyform = mforms;
-          if (abs) { c->ver_entries[mix].scope = me; c->ver_entries[mix].finds = mf; c->ver_scope_face_n = -1; }
-        }
-        if (!abs) me = -1;
-      }
+      int me = ver_chain_absent_entry(c, cls, sg, METHOD_MISSING_NAME, mm_mi, w->ar >= 0 ? w->ar + 1 : -1);
       if (me >= 0) ver_pin(c, call, me, 0);
     }
     return call;
@@ -30131,6 +30145,13 @@ static int ver_behind_target(Compiler *c, int own, int sg, const char *name, int
   }
   return cplan_super_target(c, -1, s, NULL);
 }
+/* The method a method_missing's super behind `last` reaches where its history is held, a call meeting it before any
+   version runs (elab_scope_late), else -1: the else arm calls it through its chain's entry, whose cells tell which
+   version has run and whose else arm answers for none, as CRuby's super finds the method when it runs (ver_named_else) */
+static int ver_super_held(Compiler *c, int sg, const char *name, int last) {
+  int t = cplan_mm_hook_def(name, sg) && last > 0 ? ver_behind_target(c, -1, sg, name, last) : -1;
+  return t >= 0 && elab_scope_late(c, name, t) ? t : -1;
+}
 /* Does the program's method_missing of cls (side sg) answer the calls of an entry whose method_missing bits are mm
    (MmOwner.run): 1 where it is there at every call, or is itself versioned, so its own entry tells (VK_MM); -1 where it
    is there at some calls only; 0 where it is at none, or the program has none */
@@ -30243,6 +30264,8 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name))) return 1;
+  /* (a held method_missing's super is a call of its entry, which takes the block as a proc: ver_super_held) */
+  if (els == VK_SUPER && (t = ver_super_held(c, sg, name, last)) >= 0) return c->scopes[t].blk_param || c->scopes[t].yields ? 1 : 0;
   if (els == VK_SUPER) t = ver_behind_target(c, -1, sg, name, last);
   else if (els == VK_MM || els == VK_MM_UNMADE) t = cplan_mm_owner(c, -1, cls, sg).hook;
   /* (the builtin constructor hands its block to the class's initialize) */
@@ -30266,7 +30289,7 @@ static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *n
   int eb = ver_else_block(c, rcls, sg, to[na - 1], els, name, ar), like = c->scopes[to[na - 1]].def_node;
   *blk |= eb != 0;
   *spliced &= eb != 1;
-  VerNamed w = { .cls = rcls, .sg = sg, .ar = ar, .blk = *blk, .els = els, .vcall = vcall, .name = name };
+  VerNamed w = { .cls = rcls, .sg = sg, .ar = ar, .blk = *blk, .els = els, .vcall = vcall, .last = to[na - 1], .name = name };
   int e = ver_named_else(c, &w);
   for (int i = 0; i < 3; i++) nt_node_set_int((NodeTable *)c->nt, e, at[i], nt_int(c->nt, like, at[i], 0));
   return e;

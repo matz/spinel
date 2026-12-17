@@ -238,61 +238,54 @@ static int ctor_init_forwards_to_cycle(Compiler *c, int init) {
    it cannot splice either. The forwarder is still marked `yields` (forwarding
    is what earns that mark), which is exactly what made a_block_is_lifted call
    the literal block unlifted and leave its captures without cells (#4145). */
-static int a_scope_forwards_block_to_lowered_1(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  if (!m->blk_param) return 0;
-  for (int nid = 0; nid < nt->count; nid++) {
-    if (c->nscope[nid] != mi) continue;
-    NodeKind k = nt_kind(nt, nid);
-    if (k != NK_CallNode) continue;
-    if (!nt_call_has_block_arg(nt, nid)) continue;
-    const char *tn = nt_str(nt, nid, "name");
-    if (!tn || nt_ref(nt, nid, "receiver") >= 0) continue;
-    int tmi = comp_self_call_mi(c, nid, tn);
-    if (tmi >= 0 && tmi != mi && c->scopes[tmi].is_lowered_yield) return 1;
-  }
-  return 0;
-}
-
 static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  if (!m->blk_param) return 0;
-  for (int nid = comp_scall_first(c, mi); nid >= 0; nid = comp_scall_next(c, nid)) {
-    if (c->nscope[nid] != mi) continue;
-    NodeKind ty_k = nt_kind(nt, nid);
-    if (ty_k != NK_CallNode) continue;
-    if (!a_call_forwards_blk_param(nt, nid, m)) continue;
-    const char *tn = nt_str(nt, nid, "name");
-    if (!tn) continue;
-    if (ctor_new_forwards_to_cycle(c, nid, tn)) return 1;
-    int recv = nt_ref(nt, nid, "receiver");
-    int tmi = -1;
-    /* a `new` of a class whose initialize forwards the block on into a
-       cycle of constructors, one link as below */
-    if (is_new_name(tn) && an_const_new_init(c, nid, recv, &tmi)) {
-      if (tmi >= 0 && tmi != mi && ctor_init_forwards_to_cycle(c, tmi)) return 1;
-      continue;
+  if (!c->scopes[mi].blk_param) return 0;
+  /* Visit each forwarding scope once, even in a cycle. Keep short
+     chains local and use the per-scope call index throughout. */
+  int local[8] = {mi}, *work = local, n = 1, lifted = 0;
+  for (int q = 0; q < n && !lifted; q++) {
+    mi = work[q];
+    Scope *m = &c->scopes[mi];
+    for (int nid = comp_scall_first(c, mi); nid >= 0; nid = comp_scall_next(c, nid)) {
+      if (c->nscope[nid] != mi) continue;
+      if (nt_kind(nt, nid) != NK_CallNode) continue;
+      if (!a_call_forwards_blk_param(nt, nid, m)) continue;
+      const char *tn = nt_str(nt, nid, "name");
+      if (!tn) continue;
+      if (ctor_new_forwards_to_cycle(c, nid, tn)) { lifted = 1; break; }
+      int recv = nt_ref(nt, nid, "receiver");
+      int tmi = -1;
+      /* The initializer may pass the block on to a constructor cycle. */
+      if (is_new_name(tn) && an_const_new_init(c, nid, recv, &tmi)) {
+        if (tmi >= 0 && tmi != mi && ctor_init_forwards_to_cycle(c, tmi)) { lifted = 1; break; }
+        continue;
+      }
+      if (recv < 0) tmi = comp_self_call_mi(c, nid, tn);
+      else {
+        TyKind rt = infer_type(c, recv);
+        if (ty_is_object(rt)) tmi = call_target(c, nid, ty_object_class(rt), tn, 0, NULL);
+        /* a boxed receiver is dispatched on its class at run time, and the
+           dispatch hands the block on as a proc (`k.walk(&blk)` over a mixed
+           Array): it is a block that does not stop here whichever class owns
+           the method */
+        else if (rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
+      }
+      if (tmi < 0 || tmi == mi) continue;
+      if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
+      if (!c->scopes[tmi].blk_param) continue;
+      int seen = 0;
+      for (int i = 0; i < n && !seen; i++) seen = work[i] == tmi;
+      if (seen) continue;
+      if (work == local && n == (int)(sizeof local / sizeof *local)) {
+        work = sp_xmalloc((size_t)c->nscopes * sizeof *work);
+        memcpy(work, local, sizeof local);
+      }
+      work[n++] = tmi;
     }
-    if (recv < 0) tmi = comp_self_call_mi(c, nid, tn);
-    else {
-      TyKind rt = infer_type(c, recv);
-      if (ty_is_object(rt)) tmi = call_target(c, nid, ty_object_class(rt), tn, 0, NULL);
-      /* a boxed receiver is dispatched on its class at run time, and the
-         dispatch hands the block on as a proc (`k.walk(&blk)` over a mixed
-         Array): it is a block that does not stop here whichever class owns
-         the method */
-      else if (rt == TY_POLY && an_user_defines_method(c, tn)) return 1;
-    }
-    if (tmi < 0 || tmi == mi) continue;
-    if (c->scopes[tmi].is_lowered_yield) return 1;
-    /* the target is itself a forwarder: follow one link, which is as deep as
-       the shape goes in practice and keeps this terminating */
-    if (c->scopes[tmi].blk_param && c->scopes[tmi].blk_param[0] &&
-        a_scope_forwards_block_to_lowered_1(c, tmi)) return 1;
   }
-  return 0;
+  if (work != local) free(work);
+  return lifted;
 }
 
 /* Is a block handed to a builtin receiver's reopened yielding method run as

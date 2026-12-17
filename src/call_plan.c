@@ -30063,3 +30063,17 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
   return call_target(c, -1, k, name, 0, NULL) >= 0 ||
          call_attr_target(c, -1, k, name, CT_ATTR, NULL);
 }
+
+int cplan_range_each_reopened(Compiler *c, int id) {
+  if (!c || (id >= 0 && cplan_builtin_call(c, id))) return 0;
+  int rcid = comp_core_class(c, CORE_RANGE);
+  if (rcid < 0) return 0;
+  if (id >= 0 && name_list_has(c->classes[rcid].undefs, c->classes[rcid].nundefs, "each") &&
+      cplan_undef_at(c, id, rcid, "each") != 0)
+    return 1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, rcid, "each", CT_METHODS | CT_REACH, &ml);
+  if (mi < 0 || ml.def_class != rcid) return 0;
+  if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) return 0;
+  return 1;
+}

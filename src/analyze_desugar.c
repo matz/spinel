@@ -21934,6 +21934,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (comp_ntype(c, id) != TY_UNKNOWN) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
+    /* a Range with reopened #each routes through __enum_to_a in desugar_enum_method_recv */
+    if (rt == TY_RANGE && cplan_range_each_reopened(c, id)) continue;
     /* so is an Enumerable reopening's method the class has none of
        (desugar_builtin_enum_calls) */
     if (an_enum_prog_method(c, nm) && !builtin_method_known(ty_is_hash(rt) ? "Hash" : "Range", nm)) continue;

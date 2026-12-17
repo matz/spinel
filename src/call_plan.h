@@ -3627,5 +3627,7 @@ int cplan_builtin_inspect_hook(Compiler *c, int core_slot);
 CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message);
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name);
 int cplan_class_answers_universal(Compiler *c, int k, const char *name);
+/* Does Range itself (via reopen, prepend, or undef) alter Range#each at call id? */
+int cplan_range_each_reopened(Compiler *c, int id);
 
 #endif

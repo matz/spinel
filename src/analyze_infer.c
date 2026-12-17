@@ -3153,8 +3153,10 @@ int range_enum_redispatch(Compiler *c, int id) {
   if (!name) return 0;
   /* a Range reopen's own method of the name is the call's target, as the
      inference arm for a Range receiver takes it (`class Range; def sum = 0;
-     end`) */
+     end`), and Enumerable methods on Range dispatch through Range#each when
+     Range#each is overridden. */
   if (an_reopen_owner(c, id, CORE_RANGE) >= 0) return 0;
+  if (!sp_streq(name, "each") && !sp_streq(name, "reverse_each") && cplan_range_each_reopened(c, id)) return 0;
   int block = nt_ref(nt, id, "block");
   int args = nt_ref(nt, id, "arguments"); int argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);

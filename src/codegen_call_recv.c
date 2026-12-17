@@ -6666,8 +6666,8 @@ static void emit_merge_rest_param(Compiler *c, int mblk, const char *k, const ch
   else buf_printf(b, " lv_%s = _t%d;", rename_local(rn), ta);
 }
 
-/* The same for a typed Hash's merge!: each value is boxed from its kind
-   (an oint text, one whose nil is kept, boxes as such) */
+/* Box values as the table holds them, including String handles and
+   the nil flag on optional integers. */
 static void emit_merge_rest_param_typed(Compiler *c, int mblk, TyKind kt, const char *k,
                                         TyKind vt, const char *o, const char *n, int oint, Buf *b) {
   const char *rn = block_rest_name(c, mblk);
@@ -6675,7 +6675,7 @@ static void emit_merge_rest_param_typed(Compiler *c, int mblk, TyKind kt, const 
   Buf bk = {0, 0, 0}, bo = {0, 0, 0}, bn = {0, 0, 0};
   emit_boxed_text(c, kt, k, &bk);
   if (oint) { buf_printf(&bo, "sp_box_oint(%s)", o); buf_printf(&bn, "sp_box_oint(%s)", n); }
-  else { emit_boxed_text(c, vt, o, &bo); emit_boxed_text(c, vt, n, &bn); }
+  else { emit_held_boxed_text(c, vt, o, &bo); emit_held_boxed_text(c, vt, n, &bn); }
   emit_merge_rest_param(c, mblk, bk.p, bo.p, bn.p, b);
   free(bk.p); free(bo.p); free(bn.p);
 }
@@ -7041,12 +7041,13 @@ static void emit_hash_update_widen(Compiler *c, TyKind rt, TyKind at, int blk, i
 /* Both tables have the same layout. A PolyPoly order entry is a slot
    index, all other orders store the key itself. */
 static void emit_hash_update_pairs(Compiler *c, int recv, TyKind rt, int blk, int tr, int to, Buf *b) {
-  TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
+  TyKind kt = ty_hash_key(rt), vt = typed_elem_held(rt);
   const char *hn = ty_hash_cname(rt);
   int ti = ++g_tmp, tk = ++g_tmp;
   /* values that may be nil are read and stored with their nil (D3b-ii) */
   int mvn = oint_kind(vt) && hash_vals_nullable(c, recv);
-  const char *mget = mvn ? "vget" : "get";
+  int handle = typed_elem_is_handle(rt);
+  const char *sfx = typed_elem_store_sfx(rt);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
   if (rt == TY_POLY_POLY_HASH)
     buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[_t%d]];", tk, to, to, ti);
@@ -7059,11 +7060,11 @@ static void emit_hash_update_pairs(Compiler *c, int recv, TyKind rt, int blk, in
     buf_printf(b, " if (sp_%sHash_has_key(_t%d, _t%d)) {", hn, tr, tk);
     char k2[24], v2[96], w2[96];
     snprintf(k2, sizeof k2, "_t%d", tk);
-    snprintf(v2, sizeof v2, "sp_%sHash_%s(_t%d, _t%d)", hn, mget, tr, tk);
-    snprintf(w2, sizeof w2, "sp_%sHash_%s(_t%d, _t%d)", hn, mget, to, tk);
+    snprintf(v2, sizeof v2, "sp_%sHash_%sget%s(_t%d, _t%d)", hn, mvn ? "v" : "", sfx, tr, tk);
+    snprintf(w2, sizeof w2, "sp_%sHash_%sget%s(_t%d, _t%d)", hn, mvn ? "v" : "", sfx, to, tk);
     emit_merge_blk_param(c, blk, bp0, kt, 0, k2, NULL, b);
-    emit_merge_blk_param(c, blk, bp1, vt, 0, v2, mvn ? v2 : NULL, b);
-    emit_merge_blk_param(c, blk, bp2, vt, 0, w2, mvn ? w2 : NULL, b);
+    emit_merge_blk_param(c, blk, bp1, vt, handle, v2, mvn ? v2 : NULL, b);
+    emit_merge_blk_param(c, blk, bp2, vt, handle, w2, mvn ? w2 : NULL, b);
     emit_merge_rest_param_typed(c, blk, kt, k2, vt, v2, w2, mvn, b);
     emit_merge_blk_store(c, blk, rt, hn, mvn, tr, tk, b);
   }

@@ -50015,6 +50015,11 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      gave way) is judged on the settled types in its turn; each round drops
      at least one seed, so the seeds bound the rounds. */
   if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) continue;
+  /* A join's write the fixpoint's check held on a box the re-narrow
+     settled is asked on the settled types; a deny widens the slots the
+     join typed, so derive once more. Each round denies a join for good,
+     so the joins bound the rounds. */
+  if (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c))) continue;
   break;
   }
 }

@@ -4554,6 +4554,11 @@ diff-test: $(SPINEL) bin/spinel-diff
 	@ok=1; \
 	if ! command -v ruby >/dev/null 2>&1; then echo "diff-test: skipped (needs ruby)"; exit 0; fi; \
 	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX"); export TMPDIR; \
+	mkdir -p "$$TMPDIR/work dir"; src="$$TMPDIR/work dir/it's here.rb"; \
+	printf 'puts RUBY_ENGINE\n' > "$$src"; \
+	out=$$(TMPDIR="$$TMPDIR/work dir" $(SPINEL) diff "$$src"); rc=$$?; \
+	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^-ruby$$' && echo "$$out" | grep -q '^+spinel$$' || \
+	  { echo "diff-test: FAIL (paths with spaces and an apostrophe: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/same.rb); rc=$$?; \
 	[ $$rc -eq 0 ] && echo "$$out" | grep -q '^spinel diff: same$$' || { echo "diff-test: FAIL (same.rb: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/frozen_literal.rb); rc=$$?; \

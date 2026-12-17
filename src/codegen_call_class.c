@@ -106,8 +106,7 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   int *atmp = sp_xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
   for (int a = 0; a < argc; a++) {
     atmp[a] = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a]);
+    emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
   }
   if (argc) buf_puts(&av, "}");
@@ -2243,9 +2242,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        a Symbol a TypeError, as CRuby's */
     if (!qm && argc == 2 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
       int tn = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tn);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tn, " ", b);
       emit_expr_for_effect(c, argv[1], b);
       buf_printf(b, "; sp_sock_const_defined_val(_t%d); })", tn);
       return 1;
@@ -3967,7 +3964,12 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
      here left `k.new(v)` on such a class to the NoMethodError default,
      while the splat form (emit_class_value_new_kw) built it. A yielding
      one is spliced at static sites only and has no constructor to call. */
-  if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields) return;
+  if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields) {
+    /* (spliced here as at a static site, where the splice takes the call:
+       emit_ctor_splice_arm) */
+    emit_ctor_splice_arm(c, id, ci, rt2, rtid, b);
+    return;
+  }
   if (c->classes[ci].is_struct && initm < 0) {
     np = nreq = c->classes[ci].nmembers;
     /* a positional Hash standing for every member (keywords take the
@@ -4049,8 +4051,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
     for (int a = 0; a < argc; a++) {
       atmp[a] = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a]);
+      emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     }
     SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 0, &sid, b);
     const char *rtid = sid.text;
@@ -4241,7 +4242,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     /* (a receiver with effects, `[Foo.new, 1][0].new`, runs once, into a temp the three reads below read) */
     int hoist = inst_new && subtree_has_side_effect(c, recv), th = hoist ? ++g_tmp : 0, hv = g_n_argov;
     if (hoist) {
-      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, th, " ", b);
       view_bind_temp(recv, th);
     }
     if (inst_new) {
@@ -6029,23 +6030,6 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
   return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
 int builtin_cmethod_name_any(const char *name);
-static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
-  int n = 0;
-  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
-      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
-      builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
-  comp_cmethod_candidates(c, name, &n);
-  if (n > 0 || cplan_object_method_named(c, name)) return 0;
-  comp_cmethod_candidates(c, "method_missing", &n);
-  if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
-  int argc = 0; nt_call_args(c->nt, id, &argc);
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, k, name, 0)) return 0;
-    if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
-  }
-  return 1;
-}
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
   const char *wn = name && nt_int(nt, id, "mm_split", 0) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
   return wn ? wn : name;
@@ -6614,7 +6598,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           (argc == 0 || nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)) {
         if (rci < 0) { buf_puts(b, "sp_errno_constants()"); return 1; }
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_errno_constants(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, "sp_errno_constants()", "");
         emit_class_constants_push_from(c, rci, inherit, ta, 1, b);
         buf_printf(b, " _t%d; })", ta);
         return 1;
@@ -6630,7 +6614,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
       if (rci >= 0 || self_ci >= 0) {
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
         if (self_ci >= 0) {
           Buf rv = expr_buf(c, recv), rp; memset(&rp, 0, sizeof rp);
           buf_printf(&rp, "(%s)", rv.p ? rv.p : "");
@@ -6717,7 +6701,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int scid = (sck == NK_ConstantReadNode) ? const_node_class_index(c, recv) : -1;
       if (scid >= 0) {
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
         for (int k = 0; k < c->nclasses; k++) {
           if (c->classes[k].parent != scid) continue;   /* defined subclasses, even if never .new'd */
           if (is_builtin_reopen(c->classes[k].name)) continue;
@@ -6752,7 +6736,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int rci9 = rcn9 ? const_node_class_index(c, recv) : -1;
       if (rci9 >= 0) {
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
         for (int k9 = rci9; k9 >= 0; k9 = c->classes[k9].parent)
           for (int q9 = 0; q9 < c->classes[k9].ncvars; q9++) {
             buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
@@ -6989,7 +6973,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       /* (the inference's guard: where Class's own method answers the
          classes without one, the call keeps the dispatch below) */
       if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
-      if (ncand9 == 0 && nwrong9 == 0 && cls_value_call_unanswered(c, id, name)) {
+      if (ncand9 == 0 && nwrong9 == 0 && cplan_cls_value_unanswered(c, id, name)) {
         /* no class value answers it: CRuby's NoMethodError for the value,
            once the receiver and the arguments are evaluated */
         emit_cls_value_nomethod(c, id, recv, NULL, name, argc, argv, b);

@@ -79,9 +79,8 @@ static int emit_exc_bound_send(Compiler *c, int id, int recv, Buf *b) {
   view_unbind(mark);
   g_pre = saved;
   if (ok) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-    emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s", tv, pre.p ? pre.p : "");
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+    buf_puts(b, pre.p ? pre.p : "");
     emit_exc_answer(c, id, call.p, b);
     buf_puts(b, "; })");
   }
@@ -178,7 +177,7 @@ static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, co
   int tr = ++g_tmp;
   Buf rb = {0}; emit_boxed(c, recv, &rb);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p, tr);
+  emit_root_rbval(g_pre, tr, rb.p, "\n");
   free(rb.p);
   int kh = emit_struct_kw_hash(c, argv[0]);
   int te = ++g_tmp, th = ++g_tmp;
@@ -301,8 +300,7 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
     t = ++g_tmp;
     Buf rbm = expr_buf(c, recv);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Exception *_t%d = (sp_Exception *)(%s); SP_GC_ROOT(_t%d);\n",
-               t, rbm.p ? rbm.p : "", t);
+    emit_root_ptrf(g_pre, "sp_Exception", t, "\n", "(sp_Exception *)(%s)", rbm.p ? rbm.p : "");
     free(rbm.p);
   } else {
     t = hoist_exc_recv(c, recv);
@@ -502,9 +500,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
       int sm = argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING;
       if (argc == 1 && !sm) {
-        buf_printf(b, "sp_RbVal _t%d = ", ta);
-        emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ta);
+        emit_root_boxed_node(c, argv[0], ta, " ", b);
       }
       buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION"
                     " || sp_is_exc_subclass_cls(_t%d.cls_id)))) sp_raise_poly_nomethod(\"exception\", _t%d); ",

@@ -421,7 +421,7 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
   /* a splat leaves the count, and so the form, to run time */
   if (!is_new && nt_argv_has_splat(nt, argv, argc) && !nt_argv_has_keywords(nt, argv, argc)) {
     int ta = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+    buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
     for (int i = 0; i < argc; i++) {
       if (nt_kind(nt, argv[i]) == NK_SplatNode) {
         int so = nt_ref(nt, argv[i], "expression");
@@ -706,7 +706,7 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
   int pt_h = pslot.handle;
   if (L->from[j] == ARG_REST) {
     int ra = ++g_tmp;
-    buf_printf(pdpre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ra, ra);
+    emit_root_new(pdpre, "sp_PolyArray", ra, " ");
     for (int a = j; a < L->rest_argc - is->npost_rest; a++)
       buf_printf(pdpre, "sp_PolyArray_push(_t%d, _t%d); ", ra, atmp[a]);
     char rt[24]; snprintf(rt, sizeof rt, "_t%d", ra);
@@ -721,7 +721,7 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
   if (j == is->kwrest_idx) {
     int th = ++g_tmp;
     const char *hk = pt == TY_POLY_POLY_HASH ? "PolyPoly" : "SymPoly";
-    buf_printf(pdpre, "sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d); ", hk, th, hk, th);
+    emit_root_new_kind(pdpre, hk, "Hash", th, " ");
     char ht[24]; snprintf(ht, sizeof ht, "_t%d", th);
     if (pt == TY_POLY) emit_boxed_text(c, TY_SYM_POLY_HASH, ht, out);
     else buf_puts(out, ht);
@@ -762,7 +762,7 @@ void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int a
   TyKind pt = pp && pp->type != TY_UNKNOWN ? pp->type : TY_POLY;
   int any = pt == TY_POLY_POLY_HASH, th = ++g_tmp;
   const char *hk = any ? "PolyPoly" : "SymPoly";
-  buf_printf(pdpre, "sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d); ", hk, th, hk, th);
+  emit_root_new_kind(pdpre, hk, "Hash", th, " ");
   for (int a = 0; a < argc && a < d->nmembers; a++) {
     const char *mn = d->ivars[a] + 1;
     if (callee_param_is_declared_kwarg(c, is, mn)) continue;
@@ -1008,7 +1008,7 @@ static void stage_ctor_block(Compiler *c, int id, Buf *b) {
   Buf pb; memset(&pb, 0, sizeof pb);
   emit_ctor_block_value(c, id, &pb);
   int t = ++g_tmp;
-  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
+  emit_root_ptr(b, "sp_Proc", t, pb.p, " ");
   free(pb.p);
   g_cg.fn.ctor_block = (CgCtorBlock){id, t};
 }
@@ -1341,7 +1341,7 @@ static int emit_struct_mixed_splat_new(Compiler *c, ClassInfo *cls, const int *a
      arguments before it. */
   int ta = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", ta, ta);
+  emit_root_new(g_pre, "sp_PolyArray", ta, "\n");
   for (int a = 0; a < argc; a++) {
     Buf ab; memset(&ab, 0, sizeof ab);
     if (nt_kind(nt, argv[a]) == NK_SplatNode) {
@@ -1715,6 +1715,32 @@ static void emit_ctor_bound_args(Compiler *c, int id, int mi, const char *lead, 
   emit_ctor_block_slot(c, id, mi, c->scopes[mi].nparams ? ", " : lead, b);
 }
 
+/* Does the literal block of call id take class ci's object as its own: each
+   of its parameters, plain required ones only, a local typed boxed or that
+   class? Then the splice of ci's yielding initialize runs it as the arm's
+   (`k.new(1, 2) { |pt| pt.x += 100 }` on a Struct class held in a local). */
+static int ctor_struct_block_fits(Compiler *c, int id, int ci) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 1;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int pp = nt_ref(nt, bp, "parameters");
+  if (pp < 0) return 1;
+  int nr = 0, no = 0, np = 0, nk = 0;
+  const int *rq = nt_arr(nt, pp, "requireds", &nr);
+  nt_arr(nt, pp, "optionals", &no); nt_arr(nt, pp, "posts", &np); nt_arr(nt, pp, "keywords", &nk);
+  if (no || np || nk || nt_ref(nt, pp, "rest") >= 0 || nt_ref(nt, pp, "keyword_rest") >= 0 || nt_ref(nt, pp, "block") >= 0) return 0;
+  Scope *sc = comp_scope_of(c, blk);
+  for (int i = 0; i < nr; i++) {
+    const char *pn = nt_kind(nt, rq[i]) == NK_RequiredParameterNode ? nt_str(nt, rq[i], "name") : NULL;
+    LocalVar *lv = pn && sc ? scope_local(sc, pn) : NULL;
+    if (!lv || !(lv->type == TY_POLY || lv->type == ty_object(ci))) return 0;
+  }
+  return 1;
+}
+
 /* The arm of a dynamic `new` (call id) for class ci that splices the
    yielding initialize the plan answers for the arm (cplan_new_arm_initialize),
    as emit_ctor_yield_inline does at a static one with the site's: 0, for
@@ -1735,7 +1761,7 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
      (ctor_struct_proc_block) is the run's, called with the object as built: the splice takes it too. */
   int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
   int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode) || ctor_block_forwards_none(c, id);
-  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci)) return 0;
+  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci) && !ctor_struct_block_fits(c, id, ci)) return 0;
   int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};
@@ -3060,10 +3086,7 @@ static int emit_struct_member_temp(Compiler *c, ClassInfo *cls, int a, int vnode
   emit_indent(g_pre, g_indent);
   emit_repr_ctype(c, repr_rendered(c, mt, mt_h), g_pre);
   buf_printf(g_pre, " _t%d = %s;", t, lv.p ? lv.p : mt_h ? "NULL" : default_value_from_compiler(c, mt));
-  if (mt == TY_POLY) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", t);
-  else if (mt == TY_STR_RANGE) buf_printf(g_pre, " SP_GC_ROOT_SRANGE(_t%d);", t);
-  else if (comp_ty_value_obj(c, mt)) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, mt, t, g_pre); }
-  else if (needs_root(mt)) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", t);
+  emit_operand_root(c, mt, 1, t, g_pre);
   buf_puts(g_pre, "\n");
   free(lv.p);
   return t;
@@ -3635,10 +3658,8 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
       Buf vb; memset(&vb, 0, sizeof vb); emit_expr(c, v, &vb);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "__typeof__(%s) _t%d = %s;", vb.p ? vb.p : "0", t, vb.p ? vb.p : "0");
-      if (vr.kind == RK_BOXED) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", t);
-      else if (vt == TY_STRING) buf_printf(g_pre, " SP_GC_ROOT_STR(_t%d);", t);
-      else if (comp_ty_value_obj(c, vt)) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, vt, t, g_pre); }
-      else if (needs_root(vt)) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", t);
+      if (vr.kind == RK_BOXED || vt != TY_STR_RANGE)
+        emit_operand_root(c, vr.kind == RK_BOXED ? TY_POLY : vt, 0, t, g_pre);
       buf_puts(g_pre, "\n");
       free(vb.p);
       int sl = view_bind_temp(v, t);
@@ -3789,8 +3810,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
           Buf hv0; memset(&hv0, 0, sizeof hv0); emit_boxed(c, splat_h, &hv0);
           splat_tmp = ++g_tmp;
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
-                     splat_tmp, hv0.p ? hv0.p : "sp_box_nil()", splat_tmp);
+          emit_root_rbval(g_pre, splat_tmp, hv0.p, "\n");
           free(hv0.p);
           char stn[32]; snprintf(stn, sizeof stn, "_t%d", splat_tmp);
           /* the members read the converted operand: a user object's
@@ -4155,7 +4175,7 @@ void emit_exc_reopen_construct_as(Compiler *c, const char *cname, int initm, int
     return;
   }
   int te = ++g_tmp;
-  buf_printf(b, "({ sp_Exception *_t%d = sp_exc_new(\"%s\", (&(\"\\xff\")[1])); SP_GC_ROOT(_t%d); ", te, cname, te);
+  buf_puts(b, "({ "); emit_root_ptrf(b, "sp_Exception", te, " ", "sp_exc_new(\"%s\", (&(\"\\xff\")[1]))", cname);
   /* sp_exc_new marks a receiver and a key as recorded: the native arms clear
      them, so `.key` / `.receiver` raise until an initialize records one */
   if (is_exc_receiver_kw_class(cname))
@@ -4234,8 +4254,8 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   int bm = !class_is_syserr(c, ci) && argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
   const char *rcn = comp_inst_ivar_count(&c->classes[ci]) > 0 ? c->classes[ci].c_name : "Exception";
   if (bm) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((sp_%s *)sp_exc_attach_msg_poly(", bm, rcn);
+    buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], bm, " ", b);
+    buf_printf(b, "((sp_%s *)sp_exc_attach_msg_poly(", rcn);
   }
   if (hm) buf_printf(b, "((sp_%s *)sp_exc_attach_msg(", rcn);
   if (comp_inst_ivar_count(&c->classes[ci]) > 0)
@@ -4510,7 +4530,7 @@ static int emit_array_new_from_value(Compiler *c, int id, int arg, int nb_id, Bu
   if (!array_new_may_copy(c, id, arg)) return 0;
   int tv = array_new_source(c, id, arg, nb_id), tr = ++g_tmp, ti = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
+  emit_root_ptr(g_pre, "sp_PolyArray", tr, NULL, "\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) _t%d = sp_PolyArray_dup(sp_poly_to_poly_array(_t%d));\n",
              tv, tv, tr, tv);
@@ -4620,7 +4640,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
         if (ap.len) buf_puts(b, ap.p);
         if (nt_kind(nt, av[ai]) == NK_KeywordHashNode) {
           thw = ++g_tmp;
-          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, ab.p ? ab.p : "sp_box_nil()", thw);
+          emit_root_rbval(b, thw, ab.p, " ");
         }
         else if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
         free(ap.p); free(ab.p);
@@ -4651,16 +4671,16 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
           g_pre = sp;
           if (ap.len) buf_puts(b, ap.p);
           if (pos == 1 && av[ai] == arg0)
-            buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tv, ab.p ? ab.p : "sp_box_nil()", tv);
+            emit_root_rbval(b, tv, ab.p, " ");
           else if (nt_kind(nt, av[ai]) == NK_KeywordHashNode) {
             thw = ++g_tmp;
-            buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, ab.p ? ab.p : "sp_box_nil()", thw);
+            emit_root_rbval(b, thw, ab.p, " ");
           }
           else if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
           free(ap.p); free(ab.p);
         }
         if (pp.len) buf_puts(b, pp.p);
-        buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, pb.p, tp);
+        emit_root_ptr(b, "sp_Proc", tp, pb.p, " ");
         /* CRuby validates keywords (unknown keys, then capacity: Integer)
            before raising default-beside-block ArgumentError. */
         if (thw >= 0) emit_hash_new_kw_verify(thw, b);
@@ -4916,7 +4936,7 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
   }
   buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
   if (opt.enc)
-    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+    buf_printf(b, "sp_str_apply_encoding(_t%d, _t%d); ", ts, tm);
   buf_printf(b, "_t%d; })", ts);
 }
 
@@ -4952,7 +4972,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
     Buf bv; memset(&bv, 0, sizeof bv);
     emit_boxed(c, argv[0], &bv);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tv, bv.p ? bv.p : "sp_box_nil()", tv);
+    emit_root_rbval(g_pre, tv, bv.p, "\n");
     /* the options are evaluated whatever the pattern is, and converted
        only for a String: a Regexp ignores them, unknown letters and all */
     int to = -1;
@@ -4961,7 +4981,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
       Buf ob; memset(&ob, 0, sizeof ob);
       emit_boxed(c, argv[1], &ob);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", to, ob.p ? ob.p : "sp_box_nil()", to);
+      emit_root_rbval(g_pre, to, ob.p, "\n");
       free(ob.p);
     }
     emit_indent(g_pre, g_indent);
@@ -5205,7 +5225,7 @@ static void emit_array_new_block(Compiler *c, int id, int argc, const int *argv,
   if (copy) {
     int t = array_new_source(c, id, argv[0], -1);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
+    emit_root_ptr(g_pre, "sp_PolyArray", tr, NULL, "\n");
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) "
                       "_t%d = sp_PolyArray_dup(sp_poly_to_poly_array(_t%d)); else {\n", t, t, tr, t);
@@ -5622,6 +5642,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      proc literal's function is: a nested default block's function
      written straight into g_procs landed in the middle of this one. */
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  int literals = fzl_mark();
   Buf *pb = &dproc_buf;
   /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
      in a Hash subclass's) has its self in a temporary of the caller's
@@ -5691,6 +5712,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   cg_pre_leave(sv_pre); g_self = sv_self;
   buf_puts(pb, "}\n");
   buf_drain_to(&dproc_buf, &g_procs);
+  fzl_publish(literals);
   if (dp_val) {
     /* (the copy is rooted across the hash's own allocation, which runs
        before the constructor stores it) */
@@ -6046,7 +6068,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
     if (mci >= 0 && call_target(c, id, mci, name, CT_CMETHOD, NULL) < 0) {
       ClassInfo *mcl = &c->classes[mci];
       int rm = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", rm, rm);
+      buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", rm, "");
       for (int i = 0; i < mcl->nmembers; i++)
         buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", rm, comp_sym_intern(c, mcl->ivars[i] + 1));
       buf_printf(b, " _t%d; })", rm);

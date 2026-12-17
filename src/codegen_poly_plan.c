@@ -1742,7 +1742,15 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     }
     else
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s", tv, tr, cbo);
-    if (cr && cr->fn)
+    /* (a boxed answer taken into a typed result: the slot the program's own arms give, `def allocate = :pool`
+       beside a `def self.allocate`, as the other arms' answers are taken) */
+    if (cr && cr->fn && boxed_ans && ret != TY_POLY) {
+      Buf ans; memset(&ans, 0, sizeof ans);
+      buf_printf(&ans, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
+      plan_put_boxed(c, plan_slot_oint(c, id, ret), ret, ans.p, b);
+      free(ans.p);
+    }
+    else if (cr && cr->fn)
       buf_printf(b, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
     else {
       /* (a module, which is no Class, has no superclass: CRuby's NoMethodError) */

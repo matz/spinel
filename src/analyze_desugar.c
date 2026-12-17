@@ -15617,9 +15617,14 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* (a call that answers what it answers: the each goes into its receiver,
        `(t = recv; a = arg; t.each; t).member?(a)`, and the call stays, with its block,
        typed as it is without the rewrite, never reached) */
-    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0 && ac <= 8;
+    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0;
     int base = nt->count, sc = c->nscope[id];
-    int body[8], nb = 0;
+    /* One effect per argument, a count check, the dispatch and up to
+       two receiver operations. zip accepts an arbitrary argument list. */
+    size_t slots = (size_t)ac + 4;
+    int *body = sp_xmalloc(3 * slots * sizeof *body);
+    int *abody = body + slots, *cargs = abody + slots;
+    int nb = 0, na = 0;
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
@@ -15631,11 +15636,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     /* (an argument with no effect is left out: it changes nothing, and the
        value of a raise the paren ends in is typed when it stands alone) */
-    int abody[8], na = 0;
-    int cargs[8];
-    for (int i = 0; i < ac && i < 8; i++) cargs[i] = av[i];
+    for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
-      int a = i < 8 ? cargs[i] : av[i];
+      int a = cargs[i];
       if (!subtree_has_side_effect(c, a)) continue;
       if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
@@ -15769,6 +15772,7 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_ref(nt, id, "body", stmts);
       }
     }
+    free(body);
     comp_grow_node_arrays(c);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     for (int j = base; j < nt->count; j++) {

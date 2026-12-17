@@ -10864,9 +10864,13 @@ static int desugar_str_range_methods(Compiler *c) {
     if (is_stop_walk(nm) && an == 0 && nt_ref(nt, id, "block") >= 0 &&
         nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) native = 1;
     /* first(n) and take(n) with an Integer count stop at n: their own row, so
-       an endless range answers where the member Array could not be made */
-    if (an == 1 && is_first_or_take(nm) && nt_ref(nt, id, "block") < 0 &&
-        infer_type(c, nt_arr(nt, argn, "arguments", &an)[0]) == TY_INT) native = 1;
+       an endless range answers where the member Array could not be made, and
+       a count too big for an Array raises before the walk; a boxed count is
+       converted as it runs (sp_poly_arg_int_chk) */
+    if (an == 1 && is_first_or_take(nm) && nt_ref(nt, id, "block") < 0) {
+      TyKind ct = infer_type(c, nt_arr(nt, argn, "arguments", &an)[0]);
+      if (ct == TY_INT || ct == TY_POLY) native = 1;
+    }
     /* first/last are the endpoints bare, a prefix/suffix ARRAY with a count */
     if (!native && an == 0 && (is_endpoint_query(nm))) native = 1;
     /* Object's own face answers about the RANGE, not its members (#3619's

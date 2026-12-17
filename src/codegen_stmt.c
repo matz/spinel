@@ -1802,7 +1802,7 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   t = hold_operand(c, x, TY_POLY, 0, t, 1, " ", b);
   int native = repr_native_call_handle(c, v);
   /* (to_s of a String subclass instance is a new String, #9968) */
-  buf_printf(b, nt_name_is(nt, v, SYM_TO_S) && program_has_strsub(c)
+  buf_printf(b, (nt_name_is(nt, v, SYM_TO_S) || sp_streq(nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "", "to_str")) && program_has_strsub(c)
                 ? "sp_rbval_is_string(_t%d) ? sp_poly_to_s_strbuf(_t%d) : "
                 : "sp_rbval_is_string(_t%d) ? sp_poly_as_strbuf(_t%d) : ", t, t);
   int sn = nt_safe_nav(nt, v), sn_skip = g_sn_skip;

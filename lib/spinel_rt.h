@@ -3009,7 +3009,7 @@ static inline int sp_poly_is_str_subclass(sp_RbVal v) {
 /* ...and the handle a String box's to_s answers: its own, or that new
    String's for a subclass instance */
 static inline sp_String *sp_poly_to_s_strbuf(sp_RbVal v) {
-  if (sp_poly_is_str_subclass(v)) return sp_String_new_fresh(sp_String_cstr((sp_String *)v.v.p));
+  if (sp_poly_is_str_subclass(v)) return sp_String_new_unfrozen(sp_String_cstr((sp_String *)v.v.p));
   return (sp_String *)v.v.p;
 }
 /* A nullable String answers its own box for to_s, or the empty String for nil. */

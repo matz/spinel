@@ -114,8 +114,8 @@ jobs:
       # NIST SP 800-38A F.5.1's first block.
       - name: Compile and run a program that requires openssl
         run: |
-          test -f packages/openssl/sp_openssl_pic.o
           make -j$(nproc) packages/openssl/sp_openssl.o
+          test -f packages/openssl/sp_openssl_pic.o
           cat > ossl.rb <<'EOF'
           require "openssl"
           c = OpenSSL::Cipher.new("aes-128-ctr")

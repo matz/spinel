@@ -1,5 +1,8 @@
 # A nested block reading the ENCLOSING block's parameter, where the inner call
 # is one a user class owns and the block is therefore materialized as a proc.
+# The block is lifted only where the inner call's receiver may hold that
+# class (its class facts): the Hashes of Arrays below splice it, and the
+# Hashes holding a Rel lift it.
 #
 # An inlined iterator block's parameter binds in the loop, so there is no cell
 # for a proc to close over. A proc LITERAL there is already handled: the body
@@ -64,6 +67,11 @@ p r.conditions({"t" => ["c"]})
 p r.pairs({"a" => ["x", "y"], "b" => ["z"]})
 p r.firsts([[["p", "q"]], [["s"]]])
 p r.deep({"k" => ["v"]})
+
+# the same walks where the inner receiver may be a Rel: these blocks are lifted
+p r.conditions({"t" => Rel.new})
+p r.pairs({"a" => Rel.new, "b" => ["z"]})
+p r.deep({"k" => Rel.new})
 
 # the user arm is still reached
 p Rel.new.each { |x| x }

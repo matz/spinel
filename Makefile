@@ -4553,7 +4553,15 @@ bisect-test: $(SPINEL) bin/spinel-bisect
 diff-test: $(SPINEL) bin/spinel-diff
 	@ok=1; \
 	if ! command -v ruby >/dev/null 2>&1; then echo "diff-test: skipped (needs ruby)"; exit 0; fi; \
-	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX"); export TMPDIR; \
+	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX") || exit 1; export TMPDIR; \
+	mkdir -p "$$TMPDIR/work dir/bin" && ln -s "work dir/bin" "$$TMPDIR/link" || exit 1; \
+	src="$$TMPDIR/work dir/it's here.rb"; \
+	printf 'puts ENV["SPINEL_DIFF_REF"] || RUBY_ENGINE\n' > "$$src" || exit 1; \
+	printf '#!/bin/sh\nexport SPINEL_DIFF_REF=custom-ruby\nexec ruby "$$@"\n' > "$$TMPDIR/work dir/ref ruby" || exit 1; \
+	chmod +x "$$TMPDIR/work dir/ref ruby" || exit 1; \
+	out=$$(cd "$$TMPDIR" && TMPDIR="$$TMPDIR/work dir" "$(abspath $(SPINEL))" diff "$$src" --ruby "link/../ref ruby"); rc=$$?; \
+	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^-custom-ruby$$' && echo "$$out" | grep -q '^+spinel$$' || \
+	  { echo "diff-test: FAIL (paths with spaces and an apostrophe: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/same.rb); rc=$$?; \
 	[ $$rc -eq 0 ] && echo "$$out" | grep -q '^spinel diff: same$$' || { echo "diff-test: FAIL (same.rb: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/frozen_literal.rb); rc=$$?; \

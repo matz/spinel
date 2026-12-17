@@ -1,3 +1,4 @@
+# spinel: int64
 # frozen_string_literal: true
 
 # A large Hash or Array literal of constants whose keys and values have one

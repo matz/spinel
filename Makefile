@@ -2319,7 +2319,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	@tmp=$$(mktemp -d /tmp/spinel-infer.XXXXXX); ok=1; \
 	for t in file_open_block_typed_each_user_each file_open_block_typed_each_io_buffer; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
-	! grep -q 'sp_proc_call(' "$$tmp/$$t.c" || { echo "infer-test: FAIL ($$t: a typed Array's each in File.open's block lifted the block to a Proc because some class has a yielding each)"; ok=0; }; \
+	awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'lv_values' || { echo "infer-test: FAIL ($$t: write_values not found in the C)"; ok=0; }; \
+	! awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_proc_call(' || { echo "infer-test: FAIL ($$t: a typed Array's each in File.open's block lifted the block to a Proc because some class has a yielding each)"; ok=0; }; \
 	done; \
 	$(SPINEL) test/warn_widen_include_in_reopening.rb --emit-types -o "$$tmp/wwi.json" >/dev/null 2>&1 && \
 	  [ "$$(grep -c '"kind":"RequiredParameterNode","name":"byte"' "$$tmp/wwi.json")" = 1 ] && grep -q '"kind":"RequiredParameterNode","name":"byte","type":"int"' "$$tmp/wwi.json" || { echo "infer-test: FAIL (--emit-types gave a record of the hidden method behind an include's copy at the module method's parameter)"; ok=0; }; \

@@ -2,7 +2,8 @@
 # caller hands it: the Array `[].tap` yields is written as an Array and the
 # Hash `{}.tap` yields as a Hash, where an index write with a key of no
 # settled type had decided the kind. The program's own `each`, yielding
-# from a block, is what makes the inner blocks procs here.
+# from a block, is what makes an inner block a proc, where its receiver may
+# hold a Slice (INDEX2); over Arrays alone the inner blocks are spliced.
 
 class Slice
   def initialize(n) = @n = n
@@ -29,4 +30,10 @@ INDEX = {}.tap do |index|
 end
 
 p INDEX
+
+INDEX2 = {}.tap do |index|
+  [%w[x y], Slice.new(2)].each { |src| src.each { |c| index[c.to_s.ord] = [:sym, c].freeze } }
+end
+
+p INDEX2
 Slice.new(2).each { |i| p i }

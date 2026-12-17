@@ -21460,18 +21460,19 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
 /* The copy hook a dup (clone 0) or a clone (clone 1) of a class k instance
    runs: the program's initialize_dup / initialize_clone, else its
    initialize_copy, which Object's of those names calls, as the typed copy
-   picks it. The parameters after the original take their defaults
+   picks it. The remaining parameters take their defaults
    (emit_init_copy_call); one more required parameter is not run. */
 static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   if (!c->classes[k].instantiated) return -1;
   int mi = cplan_copy_hook_fn(c, -1, k, clone ? "initialize_clone" : "initialize_dup", defcls);
   if (mi < 0) return -1;
   Scope *m = &c->scopes[mi];
-  LocalVar *p = m->nparams >= 1 && m->rest_idx != 0 ? scope_local(m, m->pnames[0]) : NULL;
+  int pi;
+  LocalVar *p = arm_arg_local(c, m, &pi);
   if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || (!m->reachable && !m->is_proc_form) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
-  for (int i = 1; i < m->nparams; i++)
-    if (i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
+  for (int i = 0; i < m->nparams; i++)
+    if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
   return mi;
 }
 
@@ -21481,12 +21482,13 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
 static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char *clone, const char *copy,
                                      const char *orig_box, const char *orig_ptr, Buf *b) {
   Scope *m = &c->scopes[mi];
-  TyKind pt = scope_local(m, m->pnames[0])->type;
+  int pi;
+  TyKind pt = arm_arg_local(c, m, &pi)->type;
   char self[160], a0[160];
   snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
   if (pt == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(pt)].c_name, orig_ptr);
-  emit_init_copy_call(c, -1, m, self, a0, -1, clone, b);
+  emit_init_copy_call(c, -1, m, self, pi, a0, -1, clone, b);
 }
 
 /* class k's copy hooks, a dup's and a clone's, as a statement: one call where

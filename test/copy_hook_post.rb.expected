@@ -1,0 +1,9 @@
+8
+8
+[[], RestPost]
+[[], RestPost]
+[2, 3, [], CombinedPost]
+[2, 3, [], ChildPost]
+[2, 3, [], ChildPost]
+[:dup, SpecificPost]
+[:clone, SpecificPost, true]

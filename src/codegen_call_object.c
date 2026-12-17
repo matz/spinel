@@ -153,7 +153,7 @@ static void emit_copy_hook_arg(Compiler *c, int id, Scope *m, int k, int freeze,
 /* Bind once in parameter order, inside the selected copy arm. A later
    default can read or update any earlier binding. No enclosing block
    belongs to the hook, even when the copy is itself a default. */
-void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const char *arg0,
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b) {
   const char *nb = m->blk_param && *m->blk_param ? ", NULL" : "";
   if (m->nparams == 1) {
@@ -165,8 +165,11 @@ void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const 
   buf_puts(b, "{ ");
   CgPre pre = cg_pre_enter(b, 0);
   ArmDflt saved = arm_dflt_proc_enter(self, m, "((sp_Proc *)NULL)");
-  emit_pd_param_bind(c, m, 0, uid, arg0, names[0], sizeof names[0]);
-  for (int k = 1; k < m->nparams; k++) {
+  for (int k = 0; k < m->nparams; k++) {
+    if (k == pi) {
+      emit_pd_param_bind(c, m, k, uid, arg0, names[k], sizeof names[k]);
+      continue;
+    }
     Buf val = {0};
     emit_copy_hook_arg(c, id, m, k, freeze, mode, &val);
     if (val.p) emit_pd_param_bind(c, m, k, uid, val.p, names[k], sizeof names[k]);
@@ -1665,11 +1668,12 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int ic = cplan_copy_hook_fn(c, id, cid, NULL, &defcls);
       /* the original handed as the parameter's class, or boxed -- as its
          Array or Hash, its class read back off its scan -- to a parameter
-         the program also hands other values; the parameters after it take
+         the program also hands other values; the other parameters take
          their defaults (emit_init_copy_call) */
-      LocalVar *icp = ic >= 0 && c->scopes[ic].nparams >= 1
-        ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
-      TyKind ictp = icp ? icp->type : TY_UNKNOWN;
+      Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
+      int pi;
+      LocalVar *original = arm_arg_local(c, m, &pi);
+      TyKind ictp = original ? original->type : TY_UNKNOWN;
       if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
         unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
                                    "is not typed as the class is not supported yet");
@@ -1684,7 +1688,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         }
         else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
         buf_printf(b, "if (_t%d) ", d);
-        emit_init_copy_call(c, id, &c->scopes[ic], copyself, a0.p, -1, NULL, b);
+        emit_init_copy_call(c, id, m, copyself, pi, a0.p, -1, NULL, b);
         free(a0.p);
       }
       buf_printf(b, "_t%d; })", d);
@@ -1739,9 +1743,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int defcls = -1;
         const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
         int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
-        LocalVar *icp = (ic >= 0 && c->scopes[ic].nparams >= 1)
-          ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
-        TyKind ictp = icp ? icp->type : TY_UNKNOWN;
+        Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
+        int pi;
+        LocalVar *original = arm_arg_local(c, m, &pi);
+        TyKind ictp = original ? original->type : TY_UNKNOWN;
         int to = ++g_tmp, td = ++g_tmp;
         /* A receiver that may be nil is NULL then, and nil's dup and clone
            answer nil itself: the struct copy read through NULL (SIGSEGV).
@@ -1786,7 +1791,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           else if (ty_object_class(ictp) != cid)
             snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
           else snprintf(a0, sizeof a0, "_t%d", to);
-          emit_init_copy_call(c, id, &c->scopes[ic], copyself, a0, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
+          emit_init_copy_call(c, id, m, copyself, pi, a0, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
         }
         /* clone copies the receiver's frozen state (dup never does); an
            explicit `freeze:` overrides (#2625, #2626). A Data instance is

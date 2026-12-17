@@ -2152,6 +2152,12 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
 void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh,
                         ArgLayout *L);
 void arg_layout_free(ArgLayout *L);
+/* The parameter of user method `m` that its one positional argument binds
+   to (not always the first: an optional may come before a required one),
+   or -1 when none does. (codegen_fold.c) */
+int arm_arg_param(Compiler *c, Scope *m);
+/* The corresponding local, with its index if requested. */
+LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index);
 /* May source `s` of a gathered call (argument s, or at pos_argc the hash
    the gather carries by gather_kwh) land in parameter i (analyze_pass.c)? */
 int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gather_kwh, int s, int i);

@@ -826,7 +826,10 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     const char *name = sp_sym_to_s(m->builtin ? m->builtin : m->name);
     sp_RbVal out;
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
+    /* after the methods of a Struct, a method of Enumerable under an
+       alias, over the each of the object */
     if (fx_is_fx_object(self) ? fx_record_core(self, name, argc, argv, blk, &out) ||
+                                    fx_enum_core(self, name, argc, argv, blk, &out) ||
                                     fx_object_core(self, name, argc, argv, &out)
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
       return out;
@@ -955,8 +958,9 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
     return L.ctl_val;
   case FX_CTL_BREAK:
     if (b->lambda) { L.ctl = FX_CTL_NONE; return L.ctl_val; }
-    /* the call that a break leaves is in the home scope */
-    if (!b->site || !live) {
+    /* the call that a break leaves is in the home scope, and it runs:
+       a block that a Proc keeps can run after its call has returned */
+    if (!b->site || !live || b->fs->tr[b->depth].call != b->call) {
       L.ctl = FX_CTL_NONE;
       sp_raise_cls("LocalJumpError", "break from proc-closure");
     }
@@ -1297,7 +1301,10 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
 static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *lit, sp_RbVal *holder) {
   if (!bn) return NULL;
   if (PM_NODE_TYPE_P(bn, PM_BLOCK_NODE)) {
-    *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit };
+    *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit,
+                      .call = ++L.serial };
+    /* the call of f with this block runs from here to fx_catch_break */
+    f->fs->tr[f->depth].call = lit->call;
     return lit;
   }
   const pm_node_t *e = ((const pm_block_argument_node_t *)bn)->expression;
@@ -1485,8 +1492,12 @@ static int fx_args(FxFrame *f, const pm_arguments_node_t *args, int argc, sp_RbV
   return 1;
 }
 
-/* A call that passed the block lit ends here when the block breaks. */
-static sp_RbVal fx_catch_break(const FxBlock *lit, sp_RbVal v) {
+/* A call that passed the block lit ends here when the block breaks. The
+   frame f is back in the call that ran before (outer, read before the
+   block was made): a break of a copy of the block (a Proc) is
+   LocalJumpError from here. */
+static sp_RbVal fx_catch_break(const FxFrame *f, uint64_t outer, const FxBlock *lit, sp_RbVal v) {
+  f->fs->tr[f->depth].call = outer;
   if (L.ctl == FX_CTL_BREAK_BLOCK && L.ctl_target == lit) {
     L.ctl = FX_CTL_NONE;
     return L.ctl_val;
@@ -1712,6 +1723,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   FxBlock lit;
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
+  uint64_t outer = f->fs->tr[f->depth].call;
   const FxBlock *blk = fx_make_block(f, c->block, &lit, &holder);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   if (!c->block && cc->fwd) blk = fx_method_frame(f)->block;
@@ -1741,7 +1753,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = NULL;
-  v = fx_catch_break(&lit, v);
+  v = fx_catch_break(f, outer, &lit, v);
   if (!c->receiver) return v;
   /* `obj.x = v` answers v, whatever x= returns */
   if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && argc > 0) return argv[argc - 1];
@@ -1997,6 +2009,28 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
 
 /* A call with no receiver: a method of self, then Kernel, then a builtin
    method of self. In a class body or a class method, self is the class. */
+static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+
+/* Whether Math is among the ancestors of self, for a call; for a super
+   from the instance method m, among those of the owner of m, as Math is
+   after m then. */
+static int fx_math_in(sp_RbVal self, const FxMethod *m) {
+  if (!fx_math_mixed) return 0;
+  const FxClass *math = fx_builtin("Math");
+  if (!m || m->single) return fx_is_a(self, math);
+  for (const FxEntry *e = m->owner->chain; e; e = fx_entry_up(e))
+    if (e->mod == math && !e->bare) return 1;
+  return 0;
+}
+
+/* A function of Math as a private method of self: sqrt(x) in a class or
+   a module that includes or extends Math, and at the top level after
+   include Math. */
+static int fx_math_self(sp_RbVal self, const FxMethod *m, const char *name, int argc, sp_RbVal *argv,
+                        const FxBlock *blk, sp_RbVal *out) {
+  return !blk && fx_math_in(self, m) && fx_math_fn(name, argc, argv, out);
+}
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
@@ -2032,6 +2066,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* a method of Queue, called on self in a subclass of Thread::Queue */
   if (fx_is_fx_object(self) && fx_class_by_id(self.cls_id)->qkind != 1 && fx_queue_delegate(self, name, argc, argv, blk, &out))
     return out;
+  if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
   if (fx_kernel_block(f, name, argc, argv, blk, &out)) return out;
@@ -2127,9 +2162,10 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
   FxBlock lit;
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
+  uint64_t outer = f->fs->tr[f->depth].call;
   sp_RbVal v = fx_super_call(f, n, args, forward, bnode, &lit, &holder);
   L.kwhash = NULL;
-  return fx_catch_break(&lit, v);
+  return fx_catch_break(f, outer, &lit, v);
 }
 
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
@@ -2185,6 +2221,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv);
     return sp_box_nil();
   }
+  if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
@@ -2219,9 +2256,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return f->self;
   }
   /* the hooks of Class and Module do nothing by default: a super from the
-     hook of the program answers nil */
+     hook of the program answers nil. inherited is a hook of Class, which
+     a module does not have. */
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      (!strcmp(name, "inherited") || !strcmp(name, "included") || !strcmp(name, "extended") ||
+      ((!strcmp(name, "inherited") && !fx_class_value(f->self)->is_module) || !strcmp(name, "included") ||
+       !strcmp(name, "extended") ||
        !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
        !strcmp(name, "const_added")))
     return sp_box_nil();
@@ -4223,6 +4262,10 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
        a private one counts too */
     const char *sn = sp_sym_to_s(m->orig ? m->orig : m->name);
     if (fx_builtin_responds(f->self, sn)) return "super";
+    /* a method of a builtin module that the class includes (clamp of
+       Comparable, map of Enumerable), or a function of Math */
+    if (fx_is_fx_object(f->self) && !m->single && fx_rs_responds(f->self, sn)) return "super";
+    if (fx_math_in(f->self, m) && fx_rs_singleton("Math", sn)) return "super";
     return fx_builtin_private(sk ? fx_builtin(sk->is_module ? "Module" : "Class") : fx_class_of(f->self), m->owner,
                               m->single, sn) ? "super" : NULL;
   }

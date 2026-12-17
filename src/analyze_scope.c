@@ -374,7 +374,7 @@ static int super_modifier_in_expression(const NodeTable *nt, const int *par, int
    drops? */
 static int def_drops_value(Compiler *c, int d) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, d, "receiver") >= 0 || !is_initialize_name(nt_str(nt, d, "name"))) return 0;
+  if (nt_ref(nt, d, "receiver") >= 0 || !nt_name_is(nt, d, SYM_INITIALIZE)) return 0;
   int si = elab_def_scope_of(c, d);
   if (si > 0 && si < c->nscopes) return !c->scopes[si].is_cmethod;
   int body = nt_ref(nt, d, "body");
@@ -2532,15 +2532,22 @@ static int hook_base_eval_block(Compiler *c, int b) {
   return pn && rn && sp_streq(pn, rn) && hook_always_copied(c, d, pn);
 }
 
-static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
-  if (id < 0 || id >= c->nt->count) return;
+/* What the scope walk does at node id before its children: 1 with the context
+   they are walked in (*kids), where the load phase stands after it (wp->pos)
+   and a builder's block (*bblk, -1 for none), or 0 where it walked them
+   itself. A function of its own, done before walk_scope_in goes down, so that
+   its large frame is not kept at each level of a deep tree: a chain of 4600
+   calls overflowed an 8 MiB stack on Linux. */
+__attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
+  WalkCtx w = *wp;
+  if (id < 0 || id >= c->nt->count) return 0;
   int scope_idx = w.scope, class_id = w.cls, proc = w.proc, dead = w.dead;
   /* (the hook's own `base.class_eval` block: its copies in the mixing
      classes' bodies are the methods; this one, filed under a scope nothing
      calls, defines none of the module's) */
   if (hook_base_eval_block(c, id)) {
     file_detached(c, id, detached_scope(c), 0);
-    return;
+    return 0;
   }
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
@@ -2623,21 +2630,21 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         c->nscope[id] = scope_idx;
         c->nscope[sbody] = scope_idx;
       }
-      return;
+      return 0;
     }
     /* Unsupported receiver: fall through to the generic walk below. */
   }
 
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
     walk_scope_in(c, id, w);   /* the raise the header became */
-    return;
+    return 0;
   }
   if (nt_is_class_or_mod_kind(ty_k)) {
     int cp = nt_ref(c->nt, id, "constant_path");
     int alias = elab_header_entity(c, id, &w.pos);
     if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
       walk_scope_in(c, id, w);   /* the raise the header became */
-      return;
+      return 0;
     }
     const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
     int cls_toplevel = class_id < 0 && cp >= 0 &&
@@ -2748,8 +2755,8 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        walked next, or at its file's end (handle_attr_form) */
     {
       int first = handle_attr_form(c, id, w.slot ? w.pos.list : -1, w.slot - 1, w.slot && !dead, w.pos.file >= 0 ? w.pos.file : 0);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
-      if (first == -2) return;
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
+      if (first == -2) return 0;
     }
     /* Top-level explicit-receiver mixin on a builtin class/module
        (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
@@ -2771,10 +2778,10 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        place, walked from the first statement on */
     if (w.slot && class_id >= 0 && !dead) {
       int first = ct_macro_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
       /* and a table loop that makes no class (#10791) */
       first = ct_table_loop_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
     }
     /* a block the call hands to a method that drops it never runs
        (elab_block_never_runs): what it holds defines nothing, as the dead
@@ -2799,7 +2806,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
        method per element. Handled wholesale; skip the generic recursion so
        the inner define_method isn't also processed as a normal call. */
-    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
+    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return 0; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
        init/dump/set methods (the metaprogramming is native, not define_method).
        Only direct class/module body statements placed in the load record
@@ -2808,7 +2815,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
         !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
-      return;
+      return 0;
     }
     /* define_method(:literal_name) { ... }: register as a method scope.
        At class scope it becomes an instance method; at top level a free
@@ -2982,13 +2989,13 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
            (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
            !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
     int first = elab_fold_md_guard(c, id, w.pos.list, w.slot - 1, w.direct);
-    if (first >= 0) { walk_scope_in(c, first, w); return; }
+    if (first >= 0) { walk_scope_in(c, first, w); return 0; }
   }
 
   WalkCtx cw = { .scope = child, .cls = child_class, .proc = proc, .dead = dead,
                  .cbody = w.cbody, .direct = w.direct, .hdr = w.hdr,
                  .bclass1 = builder_class + 1 };
-  int bblk = ty_k == NK_CallNode && w.bclass1 ? nt_ref(c->nt, id, "block") : -1;   /* the builder's block */
+  *bblk = ty_k == NK_CallNode && w.bclass1 ? nt_ref(c->nt, id, "block") : -1;
   int hc = nt_is_class_or_mod_kind(ty_k) ? elab_header_class(c, id, NULL, NULL) : -1;
   if (hc >= 0) cw.hdr = hc;
   if (child_class >= 0) cw.cbody = child_class;
@@ -3000,7 +3007,16 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
      so clear it. ClassNode/ModuleNode leave child == scope_idx. */
   if (child != scope_idx) cw.direct = -1;
   else if (child_class >= 0) cw.direct = child_class;
+  wp->pos = w.pos;
+  *kids = cw;
+  return 1;
+}
 
+static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
+  WalkCtx cw;
+  int bblk;
+  if (!walk_scope_enter(c, id, &w, &cw, &bblk)) return;
+  int dead = w.dead;
   int pred = -1, then_body = -1, else_body = -1;
   NodeKind kind = nt_kind(c->nt, id);
   if (nt_is_cond_kind(kind)) {
@@ -3530,7 +3546,7 @@ static int builder_call(const NodeTable *nt, int def_node, int *module) {
   return b->call[def_node];
 }
 int class_eval_block(const NodeTable *nt, int call) {
-  if (nt_kind(nt, call) != NK_CallNode || !is_class_eval_family(nt_str(nt, call, "name")) || nt_ref(nt, call, "arguments") >= 0) return -1;
+  if (nt_kind(nt, call) != NK_CallNode || !nt_name_has(nt, call, BN_CLASS_EVAL_FAMILY) || nt_ref(nt, call, "arguments") >= 0) return -1;
   int blk = nt_ref(nt, call, "block");
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? blk : -1;
 }
@@ -4788,6 +4804,7 @@ static int sg_binding(Compiler *c, int id, int recv, int *bk, const char **rn, S
   return recv;
 }
 
+static void ensure_module_attr_defs(Compiler *c, int mod_id);
 static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nincluded_mods; m++)
@@ -5803,7 +5820,7 @@ static void bare_new_self(Compiler *c, int n, int *changed) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode || class_def_opens_frame(nt, n) || k == NK_SingletonClassNode) return;
-  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && is_new_name(nt_str(nt, n, "name"))) {
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_name_is(nt, n, SYM_NEW)) {
     int self = nt_new_node(nt, "SelfNode");
     if (self >= 0) {
       comp_grow_node_arrays(c);
@@ -6623,7 +6640,11 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   }
   if (!d || (d->kind != LR_DEF && d->kind != LR_DEFINE_METHOD)) return -1;
   int q = c->node_cbody[d->node], si = elab_def_scope_of(c, d->node);
-  if (q < 0 || si <= 0 || (q == e->cls && !scope_is_initialize(&c->scopes[si])) ||
+  /* (the class's own def is bound by name, but for initialize, and for an alias that takes the original's visibility
+     as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its
+     own cell's) */
+  if (q < 0 || si <= 0 || (q == e->cls && !scope_is_initialize(&c->scopes[si]) &&
+                           (e->sg || !elab_alias_vis_runtime(c, e->cls, e->name, e->node))) ||
       c->scopes[si].class_id != q || c->scopes[si].def_node != d->node) return -1;
   /* the side the alias names: a class method of the ancestor's own, or on the class side an instance method of a
      module the ancestry extends (the class's singleton holds a copy of it, as an extend makes) */
@@ -7359,6 +7380,39 @@ static char *ffi_fold_str(Compiler *c, int nid) {
     }
   }
   return NULL;
+}
+
+/* The absolute path a whole-file read in a required library names, built
+   only from an absolute literal or File.expand_path("...", __dir__)
+   (malloc'd), or NULL. In particular a relative path resolved against the
+   working directory must still use the working directory of the running
+   program. */
+char *an_library_read_path(Compiler *c, int nid) {
+  const NodeTable *nt = c->nt;
+  /* File zero is the entry program. A require_relative child has no
+     library tier, but still has its own root in the load graph. */
+  if (nid < 0) return NULL;
+  /* A source marker changes the displayed file, not where the read runs. */
+  long long fid = nt_int(nt, nid, "node_src_file", -1);
+  if (fid < 0) fid = nt_int(nt, nid, "node_file", -1);
+  if (fid <= 0 || fid >= nt->nfile_roots) return NULL;
+  if (nt_kind(nt, nid) == NK_StringNode) {
+    const char *lit = nt_str(nt, nid, "content");
+    if (!lit || lit[0] != '/' || strlen(lit) != nt_str_len(nt, nid, "content")) return NULL;
+    return sp_xstrdup(lit);
+  }
+  if (nt_kind(nt, nid) != NK_CallNode || !nt_str_is(nt, nid, "name", "expand_path")) return NULL;
+  int n, recv = nt_ref(nt, nid, "receiver");
+  const int *args = nt_call_args(nt, nid, &n);
+  if (n != 2 || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nt_name_is(nt, recv, SYM_FILE) ||
+      nt_kind(nt, args[0]) != NK_StringNode || nt_kind(nt, args[1]) != NK_CallNode ||
+      nt_ref(nt, args[1], "receiver") >= 0 || !nt_str_is(nt, args[1], "name", "__dir__")) return NULL;
+  const char *rel = nt_str(nt, args[0], "content");
+  if (!rel || strlen(rel) != nt_str_len(nt, args[0], "content") || rel[0] == '~') return NULL;
+  char dir[1024];
+  an_node_dir(nt, args[1], dir, sizeof dir);
+  if (strlen(dir) + strlen(rel) + 2 > sizeof dir) return NULL;
+  return ffi_fold_str(c, nid);
 }
 
 /* Append `add` to a semicolon-joined per-module list, allocating the string or
@@ -8336,9 +8390,13 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
   return 0;
 }
 
+/* (ud: an EmptyHashWalk; with nil_ok a nil may be written too, and saw_hash tells an empty Hash was) */
+typedef struct { Compiler *c; int nil_ok, saw_hash; } EmptyHashWalk;
 static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
-  Compiler *c = ud;
+  EmptyHashWalk *en = ud;
+  Compiler *c = en->c;
   const NodeTable *nt = c->nt;
+  if (en->nil_ok && nt_kind(nt, node) == NK_NilNode) return VO_STOP_1;
   if (nt_kind(nt, node) == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, node, "name");
     Scope *sc = vn ? comp_scope_of(c, node) : NULL;
@@ -8360,10 +8418,24 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
   }
-  return node_is_direct_empty_hash(c, node) ? VO_STOP_1 : VO_STOP_0;
+  if (!node_is_direct_empty_hash(c, node)) return VO_STOP_0;
+  en->saw_hash = 1;
+  return VO_STOP_1;
 }
 
+static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en);
 static int node_is_empty_hash_producer(Compiler *c, int node) {
+  EmptyHashWalk en = { c, 0, 0 };
+  return empty_hash_walk(c, node, &en);
+}
+/* ...or, nil_ok, a local every write of which is such a value or nil, one of them an empty Hash (`h = Hash.new(0)`
+   with `h = nil if c` later) */
+static int node_is_empty_hash_or_nil_local(Compiler *c, int node) {
+  EmptyHashWalk en = { c, 1, 0 };
+  return node >= 0 && node < c->nt->count && nt_kind(c->nt, node) == NK_LocalVariableReadNode &&
+         empty_hash_walk(c, node, &en) && en.saw_hash;
+}
+static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en) {
   if (node < 0 || node >= c->nt->count) return 0;
   if (nt_kind(c->nt, node) != NK_LocalVariableReadNode)
     return node_is_direct_empty_hash(c, node);
@@ -8377,7 +8449,7 @@ static int node_is_empty_hash_producer(Compiler *c, int node) {
     .on_node = empty_hash_producer_node,
     .on_vp_special = NULL
   };
-  return vo_walk_run(c, &cfg, node, c);
+  return vo_walk_run(c, &cfg, node, en);
 }
 
 /* The type a write of `vt` from `vnode` brings to a slot now typed `slot`. An
@@ -8551,6 +8623,9 @@ static TyKind gvar_write_value_type(Compiler *c, const char *rn, LocalVar *lv, i
       if (ty_is_hash(hv)) vt = hv;
     }
   }
+  /* (...and one that may also hold nil, `h = nil if c` written later: the global is boxed, the Hash it is given
+     keeping its default, where the read's own type was the nil's) */
+  else if (!ty_is_hash(vt) && rn && node_is_empty_hash_or_nil_local(c, vnode)) vt = TY_POLY;
   if (rn) {
     TyKind hv = fallback_hash_variant(c, vnode, NK_GlobalVariableReadNode, rn, changed);
     if (ty_is_hash(hv)) vt = hv;
@@ -8725,6 +8800,8 @@ int infer_global_const_types(Compiler *c) {
           if (ty_is_hash(hv)) vt = hv;
         }
       }
+      /* (one that may also hold nil: boxed, as the global's, gvar_write_value_type) */
+      else if (!ty_is_hash(vt) && nm && node_is_empty_hash_or_nil_local(c, vnode)) vt = TY_POLY;
       vt = lit_takes_general_hash(c, lv, vnode, vt, &changed);
     }
     else if (ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantAndWriteNode ||
@@ -9983,6 +10060,9 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1, self = 0;
     const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
     int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
+    /* (BasicObject#initialize, which the facts do not list, takes no arguments: `new` with the module's is the
+       ArgumentError it raises, and `new` with none runs it) */
+    if (bp == -2 && bo && sp_streq(bo, "BasicObject") && sp_streq(name, "initialize")) bp = -1;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
     /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
     def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
@@ -11108,6 +11188,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
       continue;
     }
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
+    /* (a conditional include's copies are the module's method scopes, guarded by the include's cell: its attributes
+       are no member of the class's table, register_include_attrs, but methods of the module to copy, as an extend's) */
+    if (mx[j].conditional) ensure_module_attr_defs(c, mod_id);
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);
@@ -13694,7 +13777,7 @@ void specialize_inherited_cls_new(Compiler *c) {
      subclasses. */
   int has_ie = 0;
   for (int id = 0; id < node_count; id++) {
-    if (nt_kind(nt, id) == NK_CallNode && is_instance_eval_family(nt_str(nt, id, "name"))) {
+    if (nt_kind(nt, id) == NK_CallNode && nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) {
       has_ie = 1;
       break;
     }
@@ -15601,7 +15684,7 @@ static int pivs_proc_param(Compiler *c, int lit, const char *pn, char *set, int 
   for (int w = comp_lvw_first_sc(c, (int)(s - c->scopes), pn); w >= 0; w = comp_lvw_next_sc(c, w))
     if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), pn)) return 0;
   for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
-    if (!is_call_or_yield(nt_str(nt, u, "name")) || !proc_lit_carrier(c, nt_ref(nt, u, "receiver"), lit)) continue;
+    if (!nt_name_has(nt, u, BN_CALL_OR_YIELD) || !proc_lit_carrier(c, nt_ref(nt, u, "receiver"), lit)) continue;
     int ac; const int *av = nt_call_args(nt, u, &ac);
     if (nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 0;
     if (at >= ac) return 0;
@@ -16418,7 +16501,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     int recv = nt_ref(c->nt, call, "receiver");
     /* Kernel#String dispatches a conversion on its argument. Keep that
        implicit receiver in the same per-call class memo. */
-    if (recv < 0 && is_string_class_name(nt_str(c->nt, call, "name"))) {
+    if (recv < 0 && nt_name_is(c->nt, call, SYM_STRING)) {
       int ac = 0, a = nt_ref(c->nt, call, "arguments");
       const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &ac) : NULL;
       if (ac == 1) recv = av[0];
@@ -17605,7 +17688,7 @@ int infer_ivar_types(Compiler *c) {
         if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
         continue;
       }
-      if (is_hash_merge_bang(nt_str(nt, id, "name")) || sp_streq(nt_str(nt, id, "name"), "replace")) {
+      if (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace")) {
         if (infer_hash_aset_call(c, id)) changed = 1;
         continue;
       }
@@ -18461,7 +18544,7 @@ static void bc_check_scoped(Bc *b, int v) {
   if (par < 0 || !nm) return;
   if (nt_kind(nt, par) == NK_ConstantPathNode) {
     bc_check_scoped(b, par);
-    if (sp_streq(nt_str(nt, par, "name"), "SpinelNoSuchConstant__")) return;
+    if (nt_name_is(nt, par, SYM_NO_SUCH_CONST)) return;
   }
   char *p = bc_resolve(b, par);
   if (p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, nm) == 0) {
@@ -18656,7 +18739,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         head = nt_ref(nt, head, "parent");
       if (head >= 0 && nt_kind(nt, head) == NK_ConstantReadNode) {
         bc_check(b, head, 1);
-        if (!sp_streq(nt_str(nt, head, "name"), "SpinelNoSuchConstant__")) bc_check_scoped(b, v);
+        if (!nt_name_is(nt, head, SYM_NO_SUCH_CONST)) bc_check_scoped(b, v);
         return;
       }
     }

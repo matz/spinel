@@ -771,6 +771,10 @@ int widen_arg_array(Compiler *c, int arg);
 /* Can every array value `v` can be be the general Array (analyze_pass.c)? */
 int array_sources_widenable(Compiler *c, int v);
 int infer_param_hash_value(Compiler *c);
+/* Apply a parameter pass to each initialize that super in self.new can
+   reach. Only the type pass marks a newly reached version entry. */
+int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
+                                 int (*visit)(Compiler *, int, int));
 int bind_call_params(Compiler *c, int call_id, int mi);
 int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv,
                       const ArgLayout *L);
@@ -783,7 +787,6 @@ int param_rest_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int 
 int opt_before_required(Compiler *c, Scope *m);                 /* codegen_fold.c */
 int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc); /* codegen_fold.c */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen_fold.c */
-int arm_arg_param(Compiler *c, Scope *m);                        /* codegen_fold.c */
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
 int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
@@ -1436,6 +1439,7 @@ int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int desugar_body_word_value(Compiler *c);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);
@@ -1916,5 +1920,9 @@ int ie_nonobj_node(Compiler *c, int node);
 int ie_recv_mark(Compiler *c, int id, TyKind rt);
 void proc_binding_selves(Compiler *c);
 void mark_ie_rebindable_literals(Compiler *c);
+/* After the rewrites that turn a call no method answers into `recv.method_missing(:m, ..., &blk)`, which run
+   after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
+   which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
+void ie_rself_mark_mm_literals(Compiler *c);
 int register_ie_block_ivars(Compiler *c);
 #endif

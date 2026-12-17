@@ -1,0 +1,10 @@
+Float
+Integer
+Integer
+Float
+Float
+Float
+#<Errno::EINVAL: Invalid argument - clock_gettime(:FOO)>
+#<Errno::EINVAL: Invalid argument - clock_getres(:BAR)>
+#<TypeError: no implicit conversion of String into Integer>
+Float

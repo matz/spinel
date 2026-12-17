@@ -132,6 +132,8 @@ static int fx_object_method_name(const char *name);
    builtin method has no entry to copy: the alias is an entry that calls
    the builtin method by its name (FX_M_BUILTIN), private when Kernel
    keeps it private. */
+static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+static FxEntry *fx_entry_up(const FxEntry *e);
 static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   FxMethod *m = singleton ? fx_find_smethod(k, from) : fx_find_method(k, from);
   FxMethod *c;
@@ -145,6 +147,10 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
     c = fx_method_new(FX_M_BUILTIN, to, NULL, 0, k);
     c->builtin = from;
     c->vis = fx_kernel_private(n) ? FX_VIS_PRIVATE : FX_VIS_PUBLIC;
+    /* select of Enumerable, which the class includes, is before the
+       private one of Kernel */
+    for (const FxEntry *e = singleton ? NULL : k->chain; e && c->vis == FX_VIS_PRIVATE; e = fx_entry_up(e))
+      if (!e->bare && fx_builtin_module_has(e->mod, from)) c->vis = FX_VIS_PUBLIC;
   }
   c->name = to;
   c->orig = m && m->orig ? m->orig : from;
@@ -187,6 +193,10 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
    the program, and a class on the way has the undef entry, so the builtin
    method of the name must not answer either. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+/* Set when a class, a module or an object takes Math in (include Math,
+   extend Math): a call of a function of Math with self as the receiver
+   looks for it then (fx_math_self). */
+static int fx_math_mixed;
 static FxClass *fx_meta_of(FxClass *k);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static const FxMethodTable *fx_entry_table(const FxEntry *e);
@@ -355,6 +365,7 @@ static int fx_entry_cyclic(const FxEntry *klass, const FxClass *module) {
 static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int search_super, int check_cyclic) {
   FxEntry *klass_origin = klass->origin;
   if (check_cyclic && fx_entry_cyclic(klass, module)) return -1;
+  if (module->cls_id < 0 && !strcmp(module->name, "Math")) fx_math_mixed = 1;
   /* the bare copies whose origin is not copied yet, each with the entry of
      the module that is its origin */
   int nbare = 0, nheads = 0;
@@ -1468,10 +1479,37 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   k->autoload = strdup(path);
 }
 
-/* autoload?(name): the path of an autoload that has not run, else NULL. */
-static const char *fx_autoload_path(const FxClass *c, sp_sym name) {
+/* The path of the autoload of c for autoload?: NULL for a constant that
+   c does not have as an autoload, and for one whose file is loading or has
+   run. A constant that is defined is not an autoload, and the search goes
+   on past it; *stop is set at an autoload that ends the search. */
+static const char *fx_autoload_entry(const FxClass *c, sp_sym name, int *stop) {
   FxConst *k = fx_const_own(c, name);
-  return k && k->autoload && !k->loading ? k->autoload : NULL;
+  if (!k || !k->autoload) return NULL;
+  *stop = 1;
+  return k->loading || fx_autoload_provided(k->autoload) ? NULL : k->autoload;
+}
+
+/* autoload?(name, inherit = true): the path of an autoload that has not
+   run, else NULL. With inherit, the search follows the constant lookup:
+   each class of the chain of superclasses, then the modules that the class
+   includes or prepends, and it ends at the first autoload. */
+static const char *fx_autoload_path(const FxClass *c, sp_sym name, int inherit) {
+  int stop = 0;
+  const char *path = fx_autoload_entry(c, name, &stop);
+  if (stop || !inherit) return path;
+  for (const FxClass *k = c; k; k = k->super) {
+    if (k != c) {
+      path = fx_autoload_entry(k, name, &stop);
+      if (stop) return path;
+    }
+    for (const FxEntry *e = k->chain; e; e = e->next) {
+      if (e->mod == k || e->bare) continue;
+      path = fx_autoload_entry(e->mod, name, &stop);
+      if (stop) return path;
+    }
+  }
+  return NULL;
 }
 
 /* Loads the file of an autoload constant k of c, and answers the constant
@@ -3786,12 +3824,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                                            argv[1].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[1])));
     const char *path = sp_poly_recv_s(argv[1], name);
     if (!path[0]) sp_raise_cls("ArgumentError", "empty feature name");
-    fx_autoload_set(k, sp_sym_intern(cn), path);
+    fx_autoload_set(kc, sp_sym_intern(cn), path);
     *out = sp_box_nil();
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "autoload?")) {
-    const char *path = fx_autoload_path(k, sp_sym_intern(fx_name_arg(argv[0])));
+  if ((argc == 1 || argc == 2) && !strcmp(name, "autoload?")) {
+    int inherit = argc == 1 || sp_poly_truthy(argv[1]);
+    const char *path = fx_autoload_path(kc, sp_sym_intern(fx_name_arg(argv[0])), inherit);
     *out = path ? fx_new_string((const uint8_t *)path, strlen(path)) : sp_box_nil();
     return 1;
   }

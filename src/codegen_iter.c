@@ -4666,6 +4666,7 @@ int iter_recv_bind_once(Compiler *c, int node) {
    that receives what `e.each { }` answers. */
 static int g_enum_walk_res = 0;
 void set_enum_walk_result(int tmp) { g_enum_walk_res = tmp; }
+int enum_walk_result_pending(void) { return g_enum_walk_res != 0; }
 
 /* A boxed receiver's `each { }` that the run-time dispatch serves because a
    class of the program takes a block for `each` built a proc and called
@@ -4860,7 +4861,7 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   /* a boxed Enumerator's `each { }` answers its walk's result -- the
      collection an `each` Enumerator was made from -- not the Enumerator */
   else if (walked) buf_printf(b, " _t%d; })", twres);
-  else if (rr.kind == RK_BOXED && nt_str(nt, id, "name") && is_each_name(nt_str(nt, id, "name")))
+  else if (rr.kind == RK_BOXED && nt_name_is(nt, id, SYM_EACH))
     buf_printf(b, " sp_poly_each_answer(_t%d); })", ta);
   else buf_printf(b, " _t%d; })", ta);
   if (to) view_unbind(g_n_argov - 1);
@@ -6697,11 +6698,12 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
     if (ewa >= 0 && ty_is_array(repr_as_ty(c, ewa))) return 0;
     /* ...nor `str.gsub(pat).with_index { }` and its gsub!: the expression path sets the match variables to each
        match before its block call and runs the substitution, which a gsub! writes to the receiver
-       (emit_enum_with_index_expr) */
+       (emit_enum_with_index_expr). A boxed receiver too, a String among its kinds */
     if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
       const char *gm = nt_str(nt, recv, "name");
       int gx = nt_ref(nt, recv, "receiver");
-      if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && gx >= 0 && repr_as_ty(c, gx) == TY_STRING) return 0;
+      TyKind gt = gx >= 0 ? repr_as_ty(c, gx) : TY_UNKNOWN;
+      if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && (gt == TY_STRING || gt == TY_POLY)) return 0;
     }
     /* (nor `a.map!.with_index { }`: the block's values change the receiver,
        which the expression path's sp_enum_with_index_kept applies) */

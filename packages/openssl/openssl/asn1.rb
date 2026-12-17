@@ -1,5 +1,6 @@
 # Definite-length, universal decoding. libcrypto owns parsing, encoding and
-# OID interpretation; Ruby builds the four supported node types.
+# OID interpretation; Ruby decodes four node types. OctetString
+# and explicit context-specific ASN1Data encode but are not decoded.
 module OpenSSL
   module Native
     native_lib "openssl"
@@ -113,6 +114,22 @@ module OpenSSL
         @value, @tag, @tag_class = value, tag, tag_class
         self
       end
+
+      # An explicitly tagged node, as CRuby encodes ASN1Data.new([nodes],
+      # tag, :CONTEXT_SPECIFIC): a constructed [tag] around the children's
+      # DER. Low tag numbers only; other classes and implicit tagging are
+      # not offered.
+      def to_der
+        raise NotImplementedError, "ASN.1 #{@tag_class} tagging is unavailable" unless @tag_class == :CONTEXT_SPECIFIC
+        raise ASN1Error, "invalid tag" unless @tag.is_a?(::Integer) && @tag >= 0 && @tag < 31
+        raise NotImplementedError, "implicit ASN.1 tagging is unavailable" unless @value.is_a?(Array)
+        data = "".b
+        @value.each do |child|
+          child = child.to_der if child.respond_to?(:to_der)
+          data << OpenSSL.send(:comparison_string, child)
+        end
+        Native.asn1_der(0xa0 | @tag, data, 0)
+      end
     end
     class Primitive < ASN1Data; end
     class Constructive < ASN1Data
@@ -194,6 +211,16 @@ module OpenSSL
       end
     end
 
+    class OctetString < Primitive
+      def initialize(value, *tagging)
+        raise NoMethodError, "ASN.1 tagging is unavailable" unless tagging.empty?
+        super(value, 4, :UNIVERSAL)
+      end
+      def to_der
+        Native.asn1_der(4, OpenSSL.send(:comparison_string, @value), 0)
+      end
+    end
+
     class Integer < Primitive
       def initialize(value, *tagging)
         raise NoMethodError, "ASN.1 tagging is unavailable" unless tagging.empty?
@@ -213,5 +240,6 @@ module OpenSSL
     def self.ObjectId(value, *tagging) = ObjectId.new(value, *tagging)
     def self.BitString(value, *tagging) = BitString.new(value, *tagging)
     def self.Integer(value, *tagging) = Integer.new(value, *tagging)
+    def self.OctetString(value, *tagging) = OctetString.new(value, *tagging)
   end
 end

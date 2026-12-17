@@ -1,0 +1,16 @@
+"hello"
+[NoMethodError, :yield, Method, ["hello"]]
+[:unknown, UnboundMethod, [1, 2]]
+:receiver
+:first
+:rest
+:kw
+[:unknown, Method, [1, 2, 3, {k: 4}]]
+:arg
+:block
+[5]
+"still callable"
+:argument
+NoMethodError
+:argument
+TypeError

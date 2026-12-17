@@ -1,0 +1,10 @@
+Kernel
+:to_s
+true
+[:to_s, K, :to_s]
+[:inspect, Kernel, :inspect]
+[:hi, K, :hi]
+"K!"
+Kernel
+Kernel
+1

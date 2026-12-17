@@ -191,6 +191,11 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (!k) return 0;
+    /* a builtin module that the class or module extends, or a superclass
+       does: an entry of the singleton class, as fx_find_smethod walks */
+    if (k->cls_id >= FX_CLS_BASE)
+      for (const FxEntry *e = fx_meta_of(k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e))
+        if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
     return b ? fx_rs_singleton(b->name, mn) : fx_rs_instance("Class", mn);
@@ -198,9 +203,9 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
   const char *name = sp_poly_class_name(r);
   if (!fx_is_fx_object(r) && fx_rs_row(name)) return fx_rs_instance(name, mn);
   /* a value of a class of the program (an object, or an exception): the
-     builtin modules that its class includes, then the nearest builtin
-     superclass */
-  for (const FxEntry *e = fx_anc_first(fx_class_of(r)); e; e = fx_anc_next(e))
+     builtin modules that its class includes or the value extends, then
+     the nearest builtin superclass */
+  for (const FxEntry *e = fx_anc_first(fx_lookup_class(r)); e; e = fx_anc_next(e))
     if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(fx_class_of(r));
   return b && fx_rs_instance(b->name, mn);

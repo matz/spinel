@@ -9342,8 +9342,11 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
       if (r->recv_const && !lower_const_is(nt, nt_ref(nt, recv, "receiver"), r->recv_const)) continue;
       if (!lower_args_fit(nt, recv, r->rargc_min, r->rargc_max, r->rflags)) continue;
     }
-    if (r->recv_calls && recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
-      const char *rn = nt_str(nt, recv, "name");
+    /* (an each on a held Enumerator, lowered onto the local that holds its source: that source's call) */
+    int rc = r->recv_calls ? (int)nt_int(nt, id, "enum_held_src", -1) : -1;
+    if (rc < 0) rc = recv;
+    if (r->recv_calls && rc >= 0 && nt_kind(nt, rc) == NK_CallNode && nt_ref(nt, rc, "block") < 0) {
+      const char *rn = nt_str(nt, rc, "name");
       int k = 0;
       while (rn && r->recv_calls[k] && !sp_streq(rn, r->recv_calls[k])) k++;
       if (!rn || !r->recv_calls[k]) continue;

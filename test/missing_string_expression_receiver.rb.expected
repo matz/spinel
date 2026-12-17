@@ -1,0 +1,8 @@
+:read
+:not_found
+"HI"
+["X"]
+"undefined method 'not_found' for an instance of String"
+"HI"
+[1]
+"private method 'say' called for an instance of String"

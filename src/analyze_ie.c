@@ -1944,12 +1944,23 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
       if (!gn || is_instance_eval_family(gn) || sp_streq(gn, "class_eval") || sp_streq(gn, "module_eval") ||
           sp_streq(gn, "class_exec") || sp_streq(gn, "module_exec") || sp_streq(gn, "define_method") ||
           sp_streq(gn, "define_singleton_method")) return 1;
-      /* `Klass.new(&b)` lands in Klass#initialize as well as any user `new`:
-         a same-name match alone would miss the initialize that keeps it */
-      int user = 0, ctor = is_new_name(gn);
+      /* `Klass.new(&b)` runs the constructor of the class the receiver
+         names (ie_new_takes_block's), not every `new` or `initialize` of
+         the program: an unrelated one that only runs its block said
+         nothing of Klass's, and a builtin's (`Proc.new`, `Enumerator.new`)
+         keeps the block. A receiver known only at run time may be any. */
+      if (is_new_name(gn)) {
+        int gr = nt_ref(nt, gp, "receiver");
+        int ci = gr >= 0 && nt_is_const_ref_kind(nt_kind(nt, gr)) ? const_node_class_index(c, gr) : -1;
+        if (ci < 0) return 1;
+        int mi = cplan_user_new(c, gp, ci);
+        if (mi < 0) mi = cplan_hook_target(c, gp, ci, "initialize", NULL);
+        if (mi < 0) return 1;
+        return c->scopes[mi].blk_param ? mi != si && esc[mi] : 0;
+      }
+      int user = 0;
       for (int s = 0; s < c->nscopes; s++)
-        if (c->scopes[s].name && c->scopes[s].blk_param &&
-            (sp_streq(c->scopes[s].name, gn) || (ctor && sp_streq(c->scopes[s].name, "initialize")))) {
+        if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, gn)) {
           user = 1;
           if (s != si && esc[s]) return 1;
         }

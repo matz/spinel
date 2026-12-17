@@ -77,10 +77,22 @@ class Chain
   def go(k) = f0(k) { @chained = true }
 end
 
+# `Proc.new(&b)` keeps the block whatever another class's initialize does.
+class Runner
+  def initialize(&b) = (@v = b.call)
+end
+
+class ProcMaker
+  def keep(&b) = Proc.new(&b)
+  def go = keep { @made = 7 }
+end
+
 Other.new { 1 }
 r2 = Rec.new
 Maker.new.go.run(r2)
 k2 = Keeper.new
 Chain.new.go(k2)
 k2.run(r2)
+Runner.new { 1 }
+r2.instance_exec(&ProcMaker.new.go)
 p r2.instance_variables

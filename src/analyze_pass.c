@@ -20322,6 +20322,80 @@ static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
   return changed;
 }
 
+/* Bind overrides from the defining class, including the siblings of
+   an inheriting receiver. A pinned call has just its selected target. */
+static void bind_param_overrides(Compiler *c, int id, int cls, const char *name,
+                                 int flags, int delegated, int *changed) {
+  int n = 0;
+  const int *ds = comp_descendants(c, cls, &n);
+  for (int i = 0; i < n; i++) {
+    int mi = call_target(c, id, ds[i], name, CT_OWN | flags, NULL);
+    if (mi >= 0) *changed |= delegated ? bind_delegated_params(c, id, mi)
+                                      : bind_call_params(c, id, mi);
+  }
+}
+
+static void bind_bare_call(Compiler *c, int id, const char *name, int *changed) {
+  Scope *self = comp_scope_of(c, id);
+  if (name && is_new_name(name)) {
+    if (self && self->is_cmethod && self->class_id >= 0)
+      *changed |= c->classes[self->class_id].is_struct ? struct_new_types_members(c, id, self->class_id)
+                                                       : bare_new_bind_params(c, id, self);
+    return;
+  }
+  /* instance_eval can supply a different self at this site. */
+  int mi = -1, cls = -1;
+  int iec = ie_class_of(c, id);
+  MethodLookup ml = { .def_class = -1 };
+  if (iec >= 0) {
+    mi = call_target(c, id, iec, name, 0, &ml);
+    if (mi >= 0) cls = ml.def_class >= 0 ? ml.def_class : iec;
+  }
+  int pk[64], n = ie_poly_classes_at(c, id, pk, 64);
+  for (int i = 0; i < n; i++) *changed |= bind_call_params(c, id, call_target(c, id, pk[i], name, 0, NULL));
+
+  /* A class method first looks on the class side. Otherwise look on
+     instances, then in top-level and included methods. */
+  int flags = self && self->is_cmethod ? CT_CMETHOD : 0;
+  if (mi < 0 && self && self->class_id >= 0) {
+    cls = self->class_id;
+    ml.def_class = -1;
+    if (flags) mi = call_target(c, id, cls, name, flags, &ml);
+    if (mi < 0) {
+      ml.def_class = -1;
+      mi = call_target(c, id, cls, name, 0, &ml);
+    }
+    if (mi >= 0 && ml.def_class >= 0) cls = ml.def_class;
+  }
+  else if (mi < 0) mi = comp_cbody_call_mi(c, id, name);
+  if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
+  if (mi < 0) mi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
+  *changed |= bind_call_params(c, id, mi);
+  if (cls >= 0 && !cplan_pinned(c, id)) bind_param_overrides(c, id, cls, name, flags, 0, changed);
+}
+
+static void bind_object_receiver(Compiler *c, int id, int cls, const char *name, int *changed) {
+  int mi = call_target(c, id, cls, name, 0, NULL);
+  /* Comparable and equality protocols can delegate to another method. */
+  const char *target = name;
+  if (mi < 0 && (is_cmp_op(name) || is_eq_op(name))) {
+    const CallPlan p = cplan_user_fresh(c, id);
+    if (p.delegate) { mi = p.mi; target = p.delegate; }
+  }
+  if (mi < 0) {
+    int obj = comp_core_class(c, CORE_OBJECT);
+    if (obj >= 0 && obj != cls) mi = call_target(c, id, obj, name, CT_OWN, NULL);
+  }
+  if (mi < 0) mi = plan_top_def_target(c, id);
+  *changed |= target != name && is_eq_op(name) ? bind_delegated_params(c, id, mi)
+                                               : bind_call_params(c, id, mi);
+  bind_param_overrides(c, id, cls, target, 0, target != name, changed);
+  /* A subclass may provide == even when its parent provides neither
+     equality method. Its != then delegates to that ==. */
+  if (target == name && sp_streq(name, "!=") && call_target(c, id, cls, "==", 0, NULL) < 0)
+    bind_param_overrides(c, id, cls, "==", 0, 1, changed);
+}
+
 /* Runtime ancestry can select any reopening. A parameter inferred only
    from a subclass call could otherwise receive an incompatible argument
    from a builtin exception. */
@@ -20787,76 +20861,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       } }
 
     if (recv < 0) {
-      /* bare `new(args)` inside a class method constructs the enclosing
-         (possibly specialized) class -> bind args to that class's
-         initialize, so the subclass constructor's params get typed. */
-      if (name && sp_streq(name, "new")) {
-        Scope *s = comp_scope_of(c, id);
-        if (s && s->is_cmethod && s->class_id >= 0) {
-          if (c->classes[s->class_id].is_struct)
-            changed |= struct_new_types_members(c, id, s->class_id);
-          else
-            changed |= bare_new_bind_params(c, id, s);
-        }
-        continue;
-      }
-      int mi = -1;
-      int caller_cid = -1;
-      /* bare call inside an instance_eval/exec block: dispatch on the
-         receiver's class so its params get the call-site arg types. */
-      int iec = ie_class_of(c, id);
-      if (iec >= 0) {
-        MethodLookup ml = { .def_class = -1 };
-        mi = call_target(c, id, iec, name, 0, &ml);
-        if (mi >= 0) caller_cid = ml.def_class >= 0 ? ml.def_class : iec;
-      }
-      { int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
-        for (int i = 0; i < npk; i++) changed |= bind_call_params(c, id, call_target(c, id, pk[i], name, 0, NULL)); }
-      /* Otherwise the call is on the enclosing definition's self: a class
-         method resolves against the singleton chain, an instance method
-         against the instance chain. Both come before a top-level def, which
-         is a private method on Object and so sits at the bottom of every
-         ancestry. Asking for the free functions first bound this call's
-         argument types to a same-named top-level method and left the real
-         callee's parameters to be typed by its own body instead (#4106). */
-      if (mi < 0) {
-        Scope *self = comp_scope_of(c, id);
-        if (self->class_id >= 0) {
-          caller_cid = self->class_id;
-          MethodLookup ml = { .def_class = -1 };
-          if (self->is_cmethod) {
-            mi = call_target(c, id, self->class_id, name, CT_CMETHOD, &ml);
-            if (mi >= 0 && ml.def_class >= 0) caller_cid = ml.def_class;
-          }
-          if (mi < 0) {
-            ml.def_class = -1;
-            mi = call_target(c, id, self->class_id, name, 0, &ml);
-            if (mi >= 0 && ml.def_class >= 0) caller_cid = ml.def_class;
-          }
-        }
-        else mi = comp_cbody_call_mi(c, id, name);
-      }
-      if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
-      if (mi < 0) mi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
-      changed |= bind_call_params(c, id, mi);
-      /* Propagate to descendant classes that directly override the same method.
-         When Base#foo calls bar(arg), and Sub overrides bar, Sub#bar must also
-         receive the same arg types so the cls_id-switch dispatch is type-safe.
-         Also handles the case where only descendants define the method (mi < 0
-         from base chain, e.g. Base.find calls adapter_find defined only in
-         Article and Comment descendants). A call the plan pins to one method
-         (cplan_pinned) runs that one on every self: no override takes it. */
-      if (caller_cid >= 0 && !cplan_pinned(c, id)) {
-        Scope *caller_sc = comp_scope_of(c, id);
-        int is_cm = caller_sc ? caller_sc->is_cmethod : 0;
-        int nd = 0; const int *ds = comp_descendants(c, caller_cid, &nd);
-        for (int di = 0; di < nd; di++) {
-          int k = ds[di];
-          int dmi = is_cm ? call_target(c, id, k, name, CT_OWN | CT_CMETHOD, NULL) :
-                            call_target(c, id, k, name, CT_OWN, NULL);
-          if (dmi >= 0) changed |= bind_call_params(c, id, dmi);
-        }
-      }
+      bind_bare_call(c, id, name, &changed);
       continue;
     }
     /* Every class the singleton reader can hold receives these arguments. */
@@ -21187,45 +21192,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (lv5 && !lv5->rbs_seeded) changed |= lv_widen(lv5, TY_STRING);
       }
     }
-    if (ty_is_object(rt)) {
-      int cid3 = ty_object_class(rt);
-      int mi3 = call_target(c, id, cid3, name, 0, NULL);
-      /* Comparable: `a < b` etc. on an object with `<=>` but no direct `<`
-         bind the argument to `<=>` param instead. */
-      /* Equality protocols bind the same delegated target from the plan. */
-      const char *bound_name = name;
-      if (mi3 < 0 && (is_cmp_op(name) || is_eq_op(name))) {
-        const CallPlan p = cplan_user_fresh(c, id);
-        if (p.delegate) { mi3 = p.mi; bound_name = p.delegate; }
-      }
-      /* a method the program adds to Object, which the class's chain stops
-         short of: the call reaches it (codegen's Object fallback), so its
-         arguments type it (#5779) */
-      if (mi3 < 0) {
-        int oci3 = comp_core_class(c, CORE_OBJECT);
-        if (oci3 >= 0 && oci3 != cid3) mi3 = call_target(c, id, oci3, name, CT_OWN, NULL);
-      }
-      /* ...or a top-level def the plan binds to the call (`C.new.m` for a public `def m`) */
-      if (mi3 < 0) mi3 = plan_top_def_target(c, id);
-      changed |= bound_name != name && is_eq_op(name) ? bind_delegated_params(c, id, mi3)
-                                                     : bind_call_params(c, id, mi3);
-      /* Also propagate to descendant overrides: codegen will emit a cls_id
-         switch that calls each override, so each must have the right param
-         types. */
-      int nd3 = 0; const int *ds3 = comp_descendants(c, cid3, &nd3);
-      for (int di = 0; di < nd3; di++) {
-        int dmi3 = call_target(c, id, ds3[di], bound_name, CT_OWN, NULL);
-        if (dmi3 >= 0) changed |= bound_name != name ? bind_delegated_params(c, id, dmi3)
-                                                   : bind_call_params(c, id, dmi3);
-      }
-      /* (a `!=` whose receiver's class has no ==: a class under it that defines == answers for its
-         instances, codegen's boxed arm, and its parameter takes the argument) */
-      if (bound_name == name && sp_streq(name, "!=") && call_target(c, id, cid3, "==", 0, NULL) < 0)
-        for (int di = 0; di < nd3; di++) {
-          int dmi3 = call_target(c, id, ds3[di], "==", CT_OWN, NULL);
-          if (dmi3 >= 0) changed |= bind_delegated_params(c, id, dmi3);
-        }
-    }
+    if (ty_is_object(rt)) bind_object_receiver(c, id, ty_object_class(rt), name, &changed);
     else if (rt == TY_POLY) {
       /* Hash#replace through the box with a Hash that may carry a default
          block: the Hashes the receiver can be are the general one, the only

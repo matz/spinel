@@ -3336,6 +3336,11 @@ int cls_fact_bounded(Compiler *c, int k);
    known, k is bounded, and k is not in it? A call on recv then never
    reaches k's method, so the binding and the dispatch may leave it out. */
 int cls_fact_excludes(Compiler *c, int recv, int k);
+/* ...or, for a native class (a package's native_struct, whose instances the
+   pass follows from their native_new and their bindings' answers), the set
+   names its classes and holds no builtin the core table lacks: an object a
+   binding hands back as a C value is in such a set as one (cf_bv_set). */
+int cls_fact_excludes_instance(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k);

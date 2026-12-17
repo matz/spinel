@@ -1768,7 +1768,7 @@ static inline int sp_rbval_raw_eq(sp_RbVal a, sp_RbVal b)
   }
 }
 
-static sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h)
+sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h)
 {
   SP_GC_ROOT_RBVAL(h);
   if (h.tag != SP_TAG_OBJ || !h.v.p) return sp_PolyArray_new();
@@ -1907,8 +1907,6 @@ typedef struct {
   uint32_t built_gen;
 } sp_raw_key_idx;
 
-static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v);
-
 static int sp_poly_hash_find_live_by_raw_key_cur(sp_RbVal h, sp_int *cursor, sp_raw_key_idx *ridx,
                                                  sp_RbVal raw_k, sp_RbVal *out_v)
 {
@@ -1978,7 +1976,7 @@ static int sp_poly_hash_find_live_by_raw_key_cur(sp_RbVal h, sp_int *cursor, sp_
   return sp_poly_hash_find_live_by_raw_key(h, cursor ? *cursor : 0, raw_k, out_v);
 }
 
-static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v)
+int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v)
 {
   if (h.tag != SP_TAG_OBJ || !h.v.p) return 0;
   switch (h.cls_id) {

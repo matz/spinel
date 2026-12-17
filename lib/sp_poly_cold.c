@@ -1899,31 +1899,24 @@ static inline uint64_t sp_rbval_raw_hash(sp_RbVal a)
   return x;
 }
 
-/* Lazy, GC-managed (unwind-safe) raw-key lookup index for PolyPolyHash
-   snapshot walks so bulk mid-iteration deletions stay O(N) instead of O(N^2). */
-typedef struct {
-  sp_IntArray *tab; /* GC-rooted by caller: stores (order_pos + 1), 0 = empty */
-  sp_int cap;
-  uint32_t built_gen;
-} sp_raw_key_idx;
+static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v);
 
-static int sp_poly_hash_find_live_by_raw_key_cur(sp_RbVal h, sp_int *cursor, sp_raw_key_idx *ridx,
-                                                 sp_RbVal raw_k, sp_RbVal *out_v)
+int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_RbVal *out_v)
 {
   if (h.tag != SP_TAG_OBJ || !h.v.p) return 0;
   if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
     sp_PolyPolyHash *x = (sp_PolyPolyHash *)h.v.p;
     if (x->len == 0) return 0;
-    sp_int cur = cursor ? *cursor : 0;
+    sp_int cur = ridx->pos;
     if (cur >= 0 && cur < x->len) {
       sp_int oi = x->order[cur];
       if (sp_rbval_raw_eq(x->keys[oi], raw_k)) {
         *out_v = x->vals[oi];
-        if (cursor) *cursor = cur + 1;
+        ridx->pos = cur + 1;
         return 1;
       }
     }
-    if (ridx && x->len > 16) {
+    if (x->len > 16) {
       if (!ridx->tab || ridx->built_gen != x->mod_gen) {
         SP_GC_ROOT_RBVAL(h);
         SP_GC_ROOT_RBVAL(raw_k);
@@ -1955,7 +1948,7 @@ static int sp_poly_hash_find_live_by_raw_key_cur(sp_RbVal h, sp_int *cursor, sp_
           sp_int oi = x->order[m];
           if (oi < x->cap && x->occ[oi] && sp_rbval_raw_eq(x->keys[oi], raw_k)) {
             *out_v = x->vals[oi];
-            if (cursor) *cursor = m + 1;
+            ridx->pos = m + 1;
             return 1;
           }
         }
@@ -1967,16 +1960,16 @@ static int sp_poly_hash_find_live_by_raw_key_cur(sp_RbVal h, sp_int *cursor, sp_
       sp_int oi = x->order[m];
       if (sp_rbval_raw_eq(x->keys[oi], raw_k)) {
         *out_v = x->vals[oi];
-        if (cursor) *cursor = m + 1;
+        ridx->pos = m + 1;
         return 1;
       }
     }
     return 0;
   }
-  return sp_poly_hash_find_live_by_raw_key(h, cursor ? *cursor : 0, raw_k, out_v);
+  return sp_poly_hash_find_live_by_raw_key(h, ridx->pos, raw_k, out_v);
 }
 
-int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v)
+static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v)
 {
   if (h.tag != SP_TAG_OBJ || !h.v.p) return 0;
   switch (h.cls_id) {
@@ -2496,12 +2489,15 @@ void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
   if (dst.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(dst.cls_id)) return;
   if (src.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(src.cls_id)) return;
   SP_GC_ROOT_RBVAL(dst); SP_GC_ROOT_RBVAL(src);
+  int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, src.v.p, NULL);
+  sp_hash_cursor cursor = {0};
+  SP_GC_ROOT(cursor.tab);
   sp_PolyArray *ks = sp_poly_hash_snapshot_keys(src);
   SP_GC_ROOT(ks);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   for (sp_int i = 0; i < ks->len; i++) {
-    if (!sp_poly_hash_find_live_by_raw_key(src, i, ks->data[i], &v)) continue;
+    if (!sp_hash_snapshot_value(src, &cursor, ks->data[i], &v)) continue;
     sp_poly_set_poly(dst, ks->data[i], v);
   }
 }
@@ -2960,10 +2956,13 @@ sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b)
   SP_GC_ROOT_RBVAL(v);
   for (int h = start_h; h < 2; h++) {
     if (hs[h].tag != SP_TAG_OBJ || !hs[h].v.p || !sp_poly_is_hash_kind(hs[h].cls_id)) continue;
+    int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, hs[h].v.p, NULL);
+    sp_hash_cursor cursor = {0};
+    SP_GC_ROOT(cursor.tab);
     sp_PolyArray *ks = sp_poly_hash_snapshot_keys(hs[h]);
     SP_GC_ROOT(ks);
     for (sp_int i = 0; i < ks->len; i++) {
-      if (!sp_poly_hash_find_live_by_raw_key(hs[h], i, ks->data[i], &v)) continue;
+      if (!sp_hash_snapshot_value(hs[h], &cursor, ks->data[i], &v)) continue;
       sp_PolyPolyHash_set(r, ks->data[i], v);
     }
   }
@@ -9192,13 +9191,16 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
   if (other.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(other.cls_id))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(other)));
   if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
+  int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, other.v.p, NULL);
+  sp_hash_cursor cursor = {0};
+  SP_GC_ROOT(cursor.tab);
   sp_PolyArray *ks = sp_poly_hash_snapshot_keys(other);
   SP_GC_ROOT(ks);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil(), old = sp_box_nil(), found_k = sp_box_nil();
   SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(old); SP_GC_ROOT_RBVAL(found_k);
   for (sp_int i = 0; i < ks->len; i++) {
     k = ks->data[i];
-    if (!sp_poly_hash_find_live_by_raw_key(other, i, k, &v)) continue;
+    if (!sp_hash_snapshot_value(other, &cursor, k, &v)) continue;
     if (blk && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH && recv.v.p) {
       sp_PolyPolyHash *rh = (sp_PolyPolyHash *)recv.v.p;
       sp_bool ident_before = rh->ident;
@@ -16841,13 +16843,11 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
   }
   sp_PolyArray *ks = sp_poly_hash_snapshot_keys(a);
   SP_GC_ROOT(ks);
-  sp_raw_key_idx raw_idx;
-  memset(&raw_idx, 0, sizeof(raw_idx));
+  sp_hash_cursor raw_idx = {0};
   SP_GC_ROOT(raw_idx.tab);
-  sp_int live_cur = 0;
   for (sp_int i = 0; i < ks->len; i++) {
     k = ks->data[i];
-    if (!sp_poly_hash_find_live_by_raw_key_cur(a, &live_cur, &raw_idx, k, &va)) continue;
+    if (!sp_hash_snapshot_value(a, &raw_idx, k, &va)) continue;
     sp_bool found = FALSE;
     vb = sp_poly_hash_probe(b, k, &found);
     if (!found || !sp_poly_rb_equal(va, vb)) return FALSE;

@@ -11738,7 +11738,8 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
     if (nt_ref(nt, ba, "expression") == id) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
-  if (!psb_may_be_symbol(c, ex)) return 0;
+  int may_sym = psb_may_be_symbol(c, ex);
+  if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
   char vn[48];
@@ -11756,6 +11757,13 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   if (w < 0 || lam < 0) return 0;
   nt_node_set_str(nt, w, "name", vn);
   nt_node_set_ref(nt, w, "value", ex);
+  /* (a Symbol it holds is one of the program's literals, where no Symbol made
+     at run time reaches it: the lambda's send takes the literals' names as its
+     arms, as a send by a local holding a literal does, an_send_name_is_computed,
+     not every method of every class, which reached methods the program never
+     names, `SSLContext#alpn_select_cb=` from json's `as_json` beside a `def []`
+     answering a Symbol) */
+  if (may_sym == 2) nt_node_set_int(nt, w, "svq_literal_names", 1);
   nt_node_set_str(nt, lam, "name", "to_proc");
   nt_node_set_ref(nt, lam, "receiver", rds[0]);
   if (line) nt_node_set_int(nt, lam, "node_line", line);
@@ -41979,11 +41987,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 }
 
 /* A new local read or write of `name`. */
-/* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
+/* Can `node` evaluate to a Symbol: a literal, or one made at run time? 2
+   where only literals were found (no Symbol made at run time), 1 where one
+   may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
   PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
   psb_collect(c, node, 0, &syms, 0);
-  return syms.n > 0 || syms.dyn;
+  return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {

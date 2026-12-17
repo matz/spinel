@@ -350,7 +350,10 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
     int t = ++g_tmp;
     emit_poly_arm_binding_type(c, pv, pre);
     buf_printf(pre, " _t%d = %s; ", t, d.p ? d.p : "");
-    buf_printf(pre, pt == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d); " : "SP_GC_ROOT(_t%d); ", t);
+    if (ty_gc_rootable(c, pt)) {
+      emit_gc_root_tmp_h(c, pt, 1, t, pre);
+      buf_puts(pre, " ");
+    }
     buf_printf(cb, "_t%d", t);
     free(d.p);
   }
@@ -1693,21 +1696,21 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
        before, its display form for to_s and inspect (sp_class_val_display). */
     if ((c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c)) && fzn)
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d)); "
-                    "_t%d = _cn%d ? %ssp_str_uminus_val(_cn%d)%s : %s; } else ",
+                    "_t%d = _cn%d ? %ssp_str_frozen_name(_cn%d)%s : %s; } else ",
                  tv, tv, tv, tr, tv, sbopen, tv, sbclose, ret == TY_POLY ? "sp_box_nil()" : "NULL");
     else if (!fzn && ret == TY_POLY)
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); else ",
                  tv, tr, c->has_anonymous_classes ? "sp_class_val_display" : "sp_class_val_name", tv);
     else
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s(_t%d)%s%s; else ",
-                 tv, tr, sbopen, fzn ? "sp_str_uminus_val(" : "",
+                 tv, tr, sbopen, fzn ? "sp_str_frozen_name(" : "",
                  c->has_anonymous_classes ? "sp_class_val_display" : "sp_class_val_name", tv, fzn ? ")" : "", sbclose);
     /* `name` on an Encoding (always carried boxed) and on a Symbol: a
        frozen String, as CRuby answers and as the typed Symbol#name does */
     if (fzn)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_uminus_val(_t%d.v.s)%s; "
+      buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_frozen_name(_t%d.v.s)%s; "
                     "else if (_t%d.tag == SP_TAG_SYM) "
-                    "_t%d = %ssp_str_uminus_val(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ",
+                    "_t%d = %ssp_sym_name_str((sp_sym)_t%d.v.i)%s; else ",
                  tv, tr, sbopen, tv, sbclose, tv, tr, sbopen, tv, sbclose);
   }
   /* A class of the program defining name declines the arms above, but
@@ -1717,9 +1720,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   else if (pop == P0_NAME && (ret == TY_POLY || ret == TY_STRING)) {
     const char *sbopen = (ret == TY_POLY) ? "sp_box_str_new(" : hopen;
     const char *sbclose = (ret == TY_POLY) ? ")" : hclose;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_uminus_val(_t%d.v.s)%s; "
+    buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_frozen_name(_t%d.v.s)%s; "
                   "else if (_t%d.tag == SP_TAG_SYM) "
-                  "_t%d = %ssp_str_uminus_val(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ",
+                  "_t%d = %ssp_sym_name_str((sp_sym)_t%d.v.i)%s; else ",
                tv, tr, sbopen, tv, sbclose, tv, tr, sbopen, tv, sbclose);
   }
   if (is_class_reflect) {
@@ -3347,7 +3350,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     char ftmp[32];
     if (atmp_ty[0] == TY_POLY) {
       int t = ++g_tmp;
-      buf_printf(b, "const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT_STR(_t%d); ", t, atmp[0], t);
+      emit_root_cstrf(b, t, " ", "sp_poly_arg_str_chk(_t%d)", atmp[0]);
       snprintf(ftmp, sizeof ftmp, "_t%d", t);
       format = ftmp;
     }
@@ -3471,7 +3474,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
                as its bytes is already the text) */
             if (T->atmp_h && T->atmp_h[a]) {
               t = ++g_tmp;
-              buf_printf(b, "const char *_t%d = sp_strbuf_read(_t%d); SP_GC_ROOT_STR(_t%d); ", t, atmp[a], t);
+              emit_root_cstrf(b, t, " ", "sp_strbuf_read(_t%d)", atmp[a]);
             }
           } else {
             char arg[32];
@@ -3752,7 +3755,7 @@ static int poly_case_values_counted_at_run(Compiler *c, const PolyTemps *T, cons
 static int poly_case_value_list(Compiler *c, const PolyTemps *T, const PolyKw *kw, Buf *b) {
   if (T->argc == 1 && nt_kind(c->nt, T->argv[0]) == NK_SplatNode) return T->atmp[0];
   int tl = ++g_tmp;
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tl, tl);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tl, "");
   for (int a = 0; a < T->argc; a++) {
     if (nt_kind(c->nt, T->argv[a]) == NK_SplatNode) {
       int ti = ++g_tmp;
@@ -3915,7 +3918,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
         if (!is_sysread)
           buf_printf(b, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"negative length %%lld given\", (long long)_t%d)); ",
                      tn, tn);
-        buf_printf(b, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, hr.p, th);
+        emit_root_ptr(b, "sp_String", th, hr.p, " ");
         buf_printf(b, "if (_t%d) { if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data); "
                       "sp_str_check_mutable(_t%d->data); } ", th, th, th, th);
         buf_printf(b, "const char *_t%d = _t%d ? sp_File_readpartial_into((sp_File *)_t%d.v.p, _t%d, _t%d)"
@@ -5165,7 +5168,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     int tkl = -1;
     if (splat_n && !is_pdelete) {
       tkl = ++g_tmp;
-      buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tkl, tkl);
+      buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tkl, "");
       for (int a = 0; a < argc; a++) {
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[a]);
         if (nt_kind(nt, argv[a]) == NK_SplatNode) {

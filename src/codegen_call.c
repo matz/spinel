@@ -25790,6 +25790,22 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
     buf_printf(b, "sp_poly_ary_chk(_t%d, \"at\", 0); ", t);
     view_bind_temp(recv, t);
     at_index_convert(c, id, b);
+    /* (past the check the receiver is an Array, whose element the boxed index read answers: the call held as `[]`
+       would go to the program's own `[]` dispatch, which a class nothing constructs leaves with no arm, and raised) */
+    if (argc == 1 && an_user_defines_or_reads(c, "[]") &&
+        !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) {
+      Buf ib = {0};
+      buf_printf(&ib, "sp_poly_index_poly(_t%d, ", t);
+      emit_boxed(c, argv[0], &ib);
+      buf_puts(&ib, ")");
+      Repr ir = repr_of(c, id);
+      if (ir.kind == RK_BOXED) buf_puts(b, ib.p);
+      else emit_unbox_text(c, ir.as_ty, ib.p, b);
+      free(ib.p);
+      view_unbind(sv_n);
+      buf_puts(b, "; })");
+      return 1;
+    }
     int sv_chk = g_at_chk_id; g_at_chk_id = id;
     emit_at_call_held(c, id, b);
     g_at_chk_id = sv_chk;

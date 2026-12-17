@@ -34798,7 +34798,11 @@ int desugar_reduce_splat_args(Compiler *c) {
       }
     if (splat <= 0) continue;
     TyKind rt = infer_type(c, recv);
-    if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
+    /* (a receiver of any class too, where no method of the program's or a
+       native class's takes the name from the builtin: the poly fold emitters
+       read the forms by arity as well) */
+    if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE &&
+        (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
       continue;
     int blk = nt_ref(nt, id, "block");
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

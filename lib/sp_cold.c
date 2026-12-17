@@ -10657,7 +10657,8 @@ static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int ba
   const char *d = !bad && from == 1 ? sp_enc_cp_desc((const unsigned char *)s + i, w)
                 : sp_enc_bytes_desc(s + i, bad && from == 1 ? w : 1);
   SP_GC_ROOT_STR(d);
-  const char *msg;
+  const char *msg = NULL;
+  SP_GC_ROOT_STR(msg);  /* the following byte can allocate after formatting */
   const char *again = NULL;
   int incomplete = 0;
   if (bad && from == 3) msg = sp_sprintf("%s on US-ASCII", d);
@@ -10677,7 +10678,6 @@ static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int ba
     msg = sp_sprintf("%s to UTF-8 in conversion from ASCII-8BIT to UTF-8 to US-ASCII", d);
   } else
     msg = sp_sprintf("%s from %s to %s", d, sn, dn);
-  SP_GC_ROOT_STR(msg);
   SP_GC_ROOT_STR(again);
   sp_enc_stage_info(sn, dn, s + i, from == 1 ? w : 1, bad || from == 2, again, incomplete);
   sp_raise_cls(bad ? "Encoding::InvalidByteSequenceError" : "Encoding::UndefinedConversionError", msg);

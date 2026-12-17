@@ -9047,6 +9047,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
+  /* (each_entry walks as each does, and inspects under its own name) */
+  if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
   return sp_enum_src_size(e, v);
 }
 

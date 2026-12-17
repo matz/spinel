@@ -15476,6 +15476,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         { "find_all",     RE_EACH_ENTRY, 0, 0, NULL, 0 },
         { "reject",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
         { "sort_by",      RE_EACH_ENTRY, 0, 0, NULL, 0 },
+        { "find_index",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
         { "reverse_each", RE_REV_EACH,   0, 0, NULL, 0 },
       };
       const RecvArm *earm = RECV_ARM_FIND(range_enum_arms, nt_str(c->nt, id, "name"), argc);
@@ -15493,7 +15494,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           return 1;
         }
         case RE_EACH_ENTRY:
-          /* (...and so is a blockless each_entry, select, reject or sort_by:
+          /* (...and so is a blockless each_entry, select, reject, sort_by or find_index:
              `#<Enumerator: 1..3:each_entry>`, its members taken as it is walked) */
           if (nt_ref(c->nt, id, "arguments") < 0) {
             int te = ++g_tmp;

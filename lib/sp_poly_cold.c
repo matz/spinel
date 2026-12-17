@@ -6439,6 +6439,7 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   SP_GC_ROOT(w);
   sp_PolyArray *buf = sp_PolyArray_new();
   sp_gc_wb((void *)w); w->walk_buf = buf; w->walk_base = 0;
+  if (w != e) w->walk_of = e;
   return sp_box_obj(w, SP_BUILTIN_ENUMERATOR);
 }
 
@@ -6464,7 +6465,14 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     w->has_feed = FALSE; w->feed = sp_box_nil();
     sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, feed, &it);
     if (step != SP_ENUM_RUN_YIELD) {
-      if (step == SP_ENUM_RUN_RETURN) { sp_gc_wb(w); w->gen_result = it; }
+      if (step == SP_ENUM_RUN_RETURN) {
+        sp_gc_wb(w); w->gen_result = it;
+        /* (the walked Enumerator keeps it: what its each with a block answered, sp_enum_walk_result) */
+        if (w->walk_of) {
+          sp_Enumerator *o = (sp_Enumerator *)w->walk_of;
+          sp_gc_wb((void *)o); o->gen_result = it; o->walk_answered = TRUE;
+        }
+      }
       w->walk_done = TRUE;
       break;
     }
@@ -16550,6 +16558,8 @@ sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
       e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
     return sp_enum_walk_result((sp_Enumerator *)e->source.v.p);
   if (e->has_src || e->source.tag != SP_TAG_NIL) return e->source;
+  /* (a generator a walk ran to its end answers what its body answered) */
+  if (e->gen && e->walk_answered) return e->gen_result;
   return sp_box_poly_array(sp_Enumerator_to_a(e));
 }
 

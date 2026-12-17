@@ -12931,6 +12931,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
+     Enumerator's walk's result, boxed as the receiver is */
+  if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    return sv ? sv->type : TY_UNKNOWN;
+  }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {

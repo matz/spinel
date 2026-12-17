@@ -6660,6 +6660,17 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_printf(b, ", SPL(\"%s\"))", lab);
     return 1;
   }
+  /* __enum_each_answer: what the copy's receiver (__self) answered for its each with a block, itself, but a boxed
+     Enumerator's walk's result (sp_poly_each_answer: the collection an `each` Enumerator was made from, a
+     generator's value), as Enumerator#each_with_index answers */
+  if (recv < 0 && sp_streq(name, "__enum_each_answer") && argc == 0) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    /* (every copy of a Ruby-written builtin has its receiver as __self) */
+    if (!sv) { unsupported_feature(c, id, "__enum_each_answer outside a builtin's copy"); buf_puts(b, "sp_box_nil()"); return 1; }
+    if (sv->type == TY_POLY) buf_printf(b, "sp_poly_each_answer(lv_%s)", rename_local("__self"));
+    else buf_printf(b, "lv_%s", rename_local("__self"));
+    return 1;
+  }
   /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
   if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
     int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;

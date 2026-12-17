@@ -13146,6 +13146,17 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
   int tbs = bself >= 0 ? ++g_tmp : 0;
   if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
+  /* a generator helper's trampoline (synth_to_enum_generators tags it): when
+     Enumerator#each with a block walks the Enumerator, the method the helper
+     runs reads that block's arity, parameters and lambda? off it, as in CRuby,
+     where each hands the block to the method itself (sp_proc_take_shape) */
+  int tblk = (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block");
+  int tramp = tblk >= 0 && nt_str(nt, tblk, "enum_tramp") != NULL;
+  if (tramp) buf_puts(b, "sp_proc_take_shape(");
+  /* a forward's block (fwd_made): the Proc or Method it forwards is its
+     shape source, read where the proc is built (sp_proc_shape_from) */
+  int fsh = tblk >= 0 ? nt_ref(nt, tblk, "fwd_shape") : -1;
+  if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
   if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk &&
       (!re_lex || !g_pre)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
@@ -13197,6 +13208,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
+  if (tramp) buf_puts(b, ")");
+  if (fsh >= 0) { buf_puts(b, ", "); emit_boxed(c, fsh, b); buf_puts(b, ")"); }
   if (bself >= 0) {
     Buf st; memset(&st, 0, sizeof st);
     /* (a value-type self held as a pointer, an initialize body's, is the

@@ -25894,13 +25894,13 @@ static int cdef_call_names(const NodeTable *nt, int id, const char *nm) {
 /* Could a call of `nm` reach a method other than def `own`: another def of
    the name, an accessor, Struct member, define_method or alias of it, or a
    builtin one every object or class has? */
-static int cdef_name_inherited(const NodeTable *nt, const char *nm, int own) {
+static int cdef_name_inherited_at(const NodeTable *nt, const char *nm, int own, int defs) {
   static const char *const makers[] = { "attr", "attr_reader", "attr_writer", "attr_accessor",
     "define_method", "alias_method", NULL };
   if (builtin_every_object_answers(nm, 1)) return 1;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_DefNode && id != own && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+    if (defs && k == NK_DefNode && id != own && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       if (nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), nm)) return 1;
@@ -25912,6 +25912,10 @@ static int cdef_name_inherited(const NodeTable *nt, const char *nm, int own) {
     if (member && cdef_call_names(nt, id, nm)) return 1;
   }
   return 0;
+}
+/* ...the forms other than a def: an accessor, Struct member, define_method or alias of the name, or a builtin */
+static int cdef_name_inherited_forms(const NodeTable *nt, const char *nm) {
+  return cdef_name_inherited_at(nt, nm, -1, 0);
 }
 
 /* `raise NoMethodError.new(msg, :name, [<args>], receiver: self)`, a
@@ -27005,8 +27009,46 @@ static CdefGroup cdef_take_group(const NodeTable *nt, CondDef *v, int n, int i, 
    or module body only; where the class has no Kernel, NoMethodError does, which the record tells once it holds
    the class's chain (ver_named_kind). An instance method of the builtin class the body reopens,
    `class Array; if c; def size`, has Array's own size for its else */
+/* ...is def d, another def of the lone class method g0's name, one no call of the name on g0's class reaches:
+   a `def self.<name>` in the body of another program class, which only that class and its subclasses answer,
+   where g0's class has no superclass but Object (every opening of it names none, and no constant write makes it)?
+   (Object's and BasicObject's own, Module's and Class's are on every class's lookup, and stay answered.) */
+static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, const CondDef *g0, int d) {
+  if (!g0->cm || g0->cls < 0 || nt_kind(nt, g0->cls) != NK_ClassNode) return 0;
+  int dr = nt_ref(nt, d, "receiver");
+  if (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  int x = par[d];
+  while (x >= 0 && (nt_kind(nt, x) == NK_StatementsNode || nt_is_cond_kind(nt_kind(nt, x)) || nt_kind(nt, x) == NK_ElseNode ||
+                    nt_kind(nt, x) == NK_BeginNode))
+    x = par[x];
+  if (x < 0 || nt_kind(nt, x) != NK_ClassNode) return 0;
+  const char *xk = class_def_key(c, x), *ok = class_def_key(c, g0->cls);
+  if (!xk || !ok || sp_streq(xk, ok) || is_object_base_name(xk) || sp_streq(xk, "Module") || sp_streq(xk, "Class")) return 0;
+  const char *last = strrchr(ok, ':');
+  last = last ? last + 1 : ok;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode) {
+      const char *ik = class_def_key(c, id);
+      if (ik && sp_streq(ik, ok) && nt_ref(nt, id, "superclass") >= 0) return 0;
+    }
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_ConstantOrWriteNode) {
+      const char *wn = k == NK_ConstantPathWriteNode ? NULL : nt_str(nt, id, "name");
+      if (!wn || sp_streq(wn, last)) return 0;
+    }
+  }
+  return 1;
+}
 static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g0, const char *base, int d0) {
-  return cdef_name_inherited(nt, base, d0) ||
+  /* (cdef_name_inherited's defs, but those another class side holds that no call on g0's class reaches) */
+  int other = 0;
+  for (int id = 0; id < nt->count && !other; id++)
+    if (nt_kind(nt, id) == NK_DefNode && id != d0 && sp_streq(nt_str(nt, id, "name"), base) &&
+        !cdef_other_class_side_unreached(c, nt, g0, id))
+      other = 1;
+  return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));
 }

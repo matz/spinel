@@ -10339,7 +10339,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* (with the keywords: the call without them where none were given and
          with them where some were, as a written `r.m(*a, **k)` is split, each
          taking the rest by its length; the block lane's clone among them) */
+      int sbase = nt->count;
       split_kwsplat_calls(c, wbase);
+      comp_stamp_new_scope(c, sbase, ws_idx);   /* (its holds and the lanes it builds are the wrapper body, as the walk stamped the rest) */
       expand_static_splat_args(c, wbase, nt->count);
     }
     else if (nfwd == BAM_VARIADIC && kfn_arm) {
@@ -40573,6 +40575,11 @@ static void split_kwsplat_calls(Compiler *c, int from) {
   }
   for (int id = from; id < nt->count; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "kwsplit", 0)) continue;
+    /* a run over a scope that exists (from > 0: a wrapper made after the
+       scopes were, desugar_builtin_method_obj) interns its holds there: register_locals,
+       which finds them for the first run, has run, and an unknown local
+       was an undeclared C name */
+    Scope *hsc = from > 0 ? comp_scope_of(c, id) : NULL;
     int an = nt_ref(nt, id, "arguments"), n = 0;
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     if (!av || n < 1 || n > 24) continue;
@@ -40717,7 +40724,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     }
     if (recv >= 0 && (safe || !splat_leaf_node(nt, recv) || nt_kind(nt, recv) == NK_LocalVariableReadNode ||
                       nt_kind(nt, recv) == NK_InstanceVariableReadNode)) {
-      rhold = sd_hold(c, nt, NULL, id, "kwr", -1, recv, safe ? head : pre, safe ? &nhead : &npre);
+      rhold = sd_hold(c, nt, hsc, id, "kwr", -1, recv, safe ? head : pre, safe ? &nhead : &npre);
       nt_node_set_ref(nt, call, "receiver", rhold);
     }
     int hargs[24];
@@ -40738,13 +40745,13 @@ static void split_kwsplat_calls(Compiler *c, int from) {
         int ary = nt_new_node(nt, "ArrayNode");
         nt_node_set_arr(nt, ary, "elements", &args[i], 1);
         int sp = nt_new_node(nt, "SplatNode");
-        nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, NULL, id, "kws", i, ary, pre, &npre));
+        nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, hsc, id, "kws", i, ary, pre, &npre));
         hargs[i] = sp;
         continue;
       }
       if (ak == NK_SplatNode) { hargs[i] = args[i]; continue; }
       int held = !splat_leaf_node(nt, args[i]) || nt_is_lvar_or_ivar_read_kind(ak);
-      hargs[i] = held ? sd_hold(c, nt, NULL, id, "kwa", i, args[i], pre, &npre) : args[i];
+      hargs[i] = held ? sd_hold(c, nt, hsc, id, "kwa", i, args[i], pre, &npre) : args[i];
     }
     /* With one `**` operand and a `&` operand that is a plain read
        (blockarg_plain_read), CRuby passes the Hash itself (its to_hash
@@ -40759,9 +40766,9 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     int simple = !own_splat && !(lvar_splat && own_blk) && ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
                  nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
     if (simple) {
-      int hc = sd_hold(c, nt, NULL, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);
+      int hc = sd_hold(c, nt, hsc, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);
       nt_node_set_ref(nt, dyn[0], "value", hc);
-      nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, NULL, id, "kwb", -1,
+      nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, hsc, id, "kwb", -1,
                       sd_bcall(nt, "__blk_conv", -1, (int[]){ nt_clone_subtree(nt, bexp) }, 1), pre, &npre));
       nt_subtree_blank(nt, bexp);
       c->uses_blk_conv = 1;
@@ -40769,9 +40776,9 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     /* `{**e1, **e2}` converts as the call would (nil, to_hash, TypeError) */
     int hash = nt_new_node(nt, "HashNode");
     nt_node_set_arr(nt, hash, "elements", dyn, ndyn);
-    int kread = sd_hold(c, nt, NULL, id, "kwk", -1, hash, pre, &npre);
+    int kread = sd_hold(c, nt, hsc, id, "kwk", -1, hash, pre, &npre);
     if (!simple && bexp >= 0 && !splat_leaf_node(nt, bexp))
-      nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, NULL, id, "kwb", -1, bexp, pre, &npre));
+      nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, hsc, id, "kwb", -1, bexp, pre, &npre));
     for (int i = 0; i < ne; i++) {
       int kept = 0;
       for (int j = 0; j < ndyn; j++) if (dyn[j] == el[i]) kept = 1;

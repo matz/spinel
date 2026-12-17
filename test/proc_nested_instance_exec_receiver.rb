@@ -55,3 +55,13 @@ outer = -> { self; maker.make }
 p b.instance_exec(&outer).call.equal?(maker)
 explicit = -> { self; maker.make(-> { self }) }
 p b.instance_exec(&explicit).call.equal?(b)
+
+# The captured receiver and its bare-call lookup survive a later rebind.
+def size = 99
+outer = -> { -> { [self, size] } }
+nested = "abcd".instance_exec(&outer)
+GC.start
+p nested.call
+p "xy".instance_exec(&nested)
+p nested.call
+p outer.call.call[1]

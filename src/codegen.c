@@ -12681,7 +12681,7 @@ static int proc_source_line(const NodeTable *nt, int create, int symbol) {
 typedef struct {
   int ie_mark, ie_cls, own_proc, rself, scls;
   int ie_rb, cap_self, ie_fb, cap_cls;
-  int self_is_value, self_boxed, rself_boxed;
+  int self_is_value, self_boxed, rself_boxed, inherit_rself;
   const char *self_cls, *self_sc;
   Buf rself_src;
 } ProcReceiver;
@@ -12741,7 +12741,7 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     else emit_boxed(c, (int)nt_int(nt, body, "ie_rself_at", 0) - 1, &rself_src);
     g_ie_rself_on = sv_on;
   }
-  int rself_boxed = rself_src.p && (own_proc || (g_self && (sv_rself_on || text_names_ident(rself_src.p, g_self))));
+  int rself_boxed = rself_src.p && (from_boxed || own_proc || (g_self && text_names_ident(rself_src.p, g_self)));
   const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
   /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
      scalar (emit_method_signature): captured by value, with nothing to mark */
@@ -12762,7 +12762,7 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     .ie_mark = ie_mark, .ie_cls = ie_cls, .own_proc = own_proc, .rself = rself, .scls = scls,
     .ie_rb = ie_rb, .cap_self = cap_self, .ie_fb = ie_fb, .cap_cls = cap_cls,
     .self_is_value = self_is_value, .self_boxed = self_boxed, .rself_boxed = rself_boxed,
-    .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
+    .inherit_rself = from_boxed, .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
   };
 }
 
@@ -12773,6 +12773,7 @@ static void emit_proc_self_fields(const ProcReceiver *receiver) {
   else if (receiver->cap_self || receiver->ie_fb) buf_puts(&g_procs, " void *__self;");
   if (receiver->cap_cls) buf_puts(&g_procs, " sp_Class __self_cls;");
   if (receiver->rself_boxed) buf_puts(&g_procs, " sp_RbVal __rself_dflt;");
+  if (receiver->inherit_rself) buf_puts(&g_procs, " sp_bool __rself_bound;");
 }
 
 static void emit_proc_self_marks(Compiler *c, const ProcReceiver *receiver) {
@@ -12810,6 +12811,10 @@ static void emit_proc_ie_self(Compiler *c, const ProcReceiver *receiver, const c
   buf_puts(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound();\n");
   buf_printf(pb, "    sp_RbVal _sp_rself = _sp_rself_bound ? sp_ie_rself(sp_box_nil()) : %s;\n",
              rb.p ? rb.p : "sp_box_nil()");
+  /* Only this invocation can supply a new receiver. A plain call uses
+     the captured one, including its lookup mode for rewritten bare calls. */
+  if (receiver->inherit_rself)
+    buf_printf(pb, "    _sp_rself_bound = _sp_rself_bound || ((_proc_cap_%s *)_cap)->__rself_bound;\n", pid);
   buf_puts(pb, "    SP_GC_ROOT_RBVAL(_sp_rself);\n");
   free(rb.p);
   g_ie_rself_on = 1;
@@ -12867,6 +12872,10 @@ static void emit_proc_self_store(const ProcReceiver *receiver, const char *pid, 
        before its newly allocated fallback is stored. */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "_capv_%s->__rself_dflt = %s; sp_gc_wb(_capv_%s);\n", pid, receiver->rself_src.p, pid);
+    if (receiver->inherit_rself) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "_capv_%s->__rself_bound = _sp_rself_bound;\n", pid);
+    }
   }
 }
 

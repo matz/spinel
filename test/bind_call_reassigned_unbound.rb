@@ -72,3 +72,14 @@ class WithBlock
 end
 m = WithBlock.instance_method(:read)
 p m.bind_call(WithBlock.new, &side)
+
+# *args is expanded before evaluating &block, even for an indirect target.
+def change_args(args)
+  args << 2
+  proc {}
+end
+args = [1]
+fn = Formatter.instance_method(:left)
+fn = Formatter.instance_method(:right) unless ARGV.empty?
+p fn.bind_call(obj, *args, &change_args(args))
+p args

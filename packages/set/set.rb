@@ -45,6 +45,7 @@ class Set
     @hashes = []
     @index = nil
     @ident = false
+    @iter = 0
     if enum
       Set.check_enum(enum)
       # materialize first: the operand may be an Enumerator (or any other
@@ -63,6 +64,8 @@ class Set
   # dup and clone must not share the element array with the original. A copy
   # compares its elements as the original does.
   def initialize_copy(orig)
+    # (dup copies the ivars: a copy taken inside a walk is not under it)
+    @iter = 0
     copy_members_of(orig)
   end
 
@@ -107,6 +110,7 @@ class Set
   def compare_by_identity
     return self if @ident
     check_frozen
+    check_iterating("compare_by_identity during iteration")
     @ident = true
     @index = nil
     @hashes = []
@@ -118,7 +122,9 @@ class Set
   end
 
   # The members of an identity Set are found by equal?, of any other by hash
-  # and then equal? or eql?, as CRuby's Set finds them: through @index past
+  # and then equal? or eql? -- asked of the object looked for, with the
+  # member as its argument, as CRuby's table compares the key it is asked
+  # for against the one it holds -- as CRuby's Set finds them: through @index past
   # eight members, along @data up to eight. Either way a member changed after
   # it joined is looked for under the hash it had then, until reset: @hashes
   # keeps, beside each member of @data, the hash it joined with (a Set that
@@ -139,7 +145,7 @@ class Set
     while _i < n
       if hs[_i] == h
         e = @data[_i]
-        return _i if e.equal?(x) || e.eql?(x)
+        return _i if e.equal?(x) || x.eql?(e)
         # (the walk goes on over the Set as an eql? left it)
         n = @data.size
       end
@@ -257,6 +263,17 @@ class Set
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
   end
 
+  # While #each walks the Set (@iter counts the walks it is inside, as
+  # CRuby's iter_lev does) no member may join, and nothing may replace or
+  # rehash the members: add and add? of a new member, merge, replace, reset
+  # and compare_by_identity raise RuntimeError with CRuby's messages. A
+  # member the Set already holds may be added again, and delete and clear
+  # are allowed, as in CRuby.
+  def check_iterating(what)
+    raise RuntimeError, what if @iter > 0
+  end
+  private :check_iterating
+
   # An unfrozen String joins as a frozen copy, as CRuby's Set (and a Hash, for
   # its keys) takes it: changing the String afterwards changes neither the
   # member nor whether the Set holds it, and the member itself is frozen. A
@@ -302,17 +319,22 @@ class Set
 
   def add(x)
     check_frozen
+    if @iter > 0
+      check_iterating("can't add a new item into set during iteration") unless find_member(x)
+      return self
+    end
     join_member(x)
     self
   end
-
-  def <<(x)
-    add(x)
-  end
+  alias << add
 
   # add? returns nil when the element was already present.
   def add?(x)
     check_frozen
+    if @iter > 0
+      check_iterating("can't add a new item into set during iteration") unless find_member(x)
+      return nil
+    end
     return nil unless join_member(x)
     self
   end
@@ -341,11 +363,19 @@ class Set
     # CRuby's Set#each answers an Enumerator when called without a block; the
     # yield below would raise LocalJumpError instead (#3624).
     return @data.dup.each unless block_given?
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      yield x
-      _i += 1
+    @iter += 1
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        yield x
+        # A member the block deleted (this one or an earlier one) moved what
+        # follows into its place: the walk stays, so that each remaining
+        # member is yielded once, as CRuby's walk of its table yields them.
+        _i += 1 if _i < @data.size && @data[_i].equal?(x)
+      end
+    ensure
+      @iter -= 1
     end
     self
   end
@@ -478,6 +508,7 @@ class Set
 
   def merge(enum)
     check_frozen
+    check_iterating("cannot add to set during iteration")
     Set.check_enum(enum)
     # materialize first: a Range (or any other Enumerable) reaching this poly
     # slot does not dispatch #each through it (#3619)
@@ -489,6 +520,7 @@ class Set
   # CRuby's initialize_copy does.
   def replace(enum)
     check_frozen
+    check_iterating("cannot replace set during iteration")
     Set.check_enum(enum)
     if Set === enum
       copy_members_of(enum)
@@ -506,6 +538,7 @@ class Set
   # have become eql? are one. An identity Set's members do not change.
   def reset
     check_frozen
+    check_iterating("reset during iteration")
     return self if @ident
     t = []
     idx = {}
@@ -735,52 +768,56 @@ class Set
   end
 
   # divide { |x| key } -> Set of member Sets grouped by the block value.
-  # divide { |x, y| rel } -> Set of member Sets, each a strongly connected
-  # component of the relation graph (mutual reachability, matching CRuby's
-  # tsort-based form; a one-way relation does not merge its endpoints).
+  # divide { |x, y| rel } -> Set of member Sets: two members that hold the
+  # relation both ways are in one subset, and so are any two joined by a
+  # chain of such pairs (CRuby's union-find form). Without a block, an
+  # Enumerator whose block's arity picks the form, as CRuby's.
   def divide(&func)
+    return enum_for(:divide) unless block_given?
+    divide_by(func)
+  end
+
+  # The block's arity is read off a Proc parameter: read off divide's own
+  # &func beside the blockless Enumerator return above, the compiler widened
+  # divide's value to untyped, and a `map` on that value had no Set arm
+  # (Set#map was never emitted) and raised NoMethodError.
+  def divide_by(func)
     if func.arity == 2
-      # 2-arity: strongly connected components of the relation graph (mutual
-      # reachability, matching CRuby's tsort-based form; a one-way relation
-      # does not merge its endpoints). reach is a flat n*n boolean closure.
+      # 2-arity: each unordered pair of members is asked once in each
+      # direction, the second only when the first held, and no member
+      # about itself, in the order CRuby's asks them. parent is a
+      # union-find forest over the members' positions.
       a = @data.dup
       n = a.size
-      reach = []
-      n.times do |i|
-        n.times do |j|
-          rel = i == j
-          rel = true if func.call(a[i], a[j])
-          reach.push(rel)
-        end
-      end
-      n.times do |k|
-        n.times do |i|
-          n.times do |j|
-            reach[i * n + j] = true if reach[i * n + k] && reach[k * n + j]
-          end
-        end
-      end
-      rep = []
-      n.times do |i|
-        ri = i
-        j = 0
-        while j < i
-          if reach[i * n + j] && reach[j * n + i]
-            ri = rep[j]
-            break
+      parent = []
+      n.times { |i| parent.push(i) }
+      i = 0
+      while i < n - 1
+        j = i + 1
+        while j < n
+          if func.call(a[i], a[j]) && func.call(a[j], a[i])
+            ri = divide_root(parent, i)
+            rj = divide_root(parent, j)
+            parent[rj] = ri unless ri == rj
           end
           j += 1
         end
-        rep.push(ri)
+        i += 1
       end
+      # Each subset is of this Set's class and compares as it does, and
+      # the result holds them in the order of their first members, as
+      # CRuby's does.
       groups = {}
+      res = Set.new
       n.times do |i|
-        k = rep[i]
-        groups[k] = self.class.new unless groups.key?(k)
+        k = divide_root(parent, i)
+        unless groups.key?(k)
+          s = @ident ? new_identity_set : self.class.new
+          groups[k] = s
+          res.add(s)
+        end
         groups[k].add(a[i])
       end
-      res = Set.new
-      groups.each_value { |s| res.add(s) }
       res
     else
       # 1-arity: group by the block value. The nil pre-write pins k to a
@@ -798,6 +835,26 @@ class Set
       r
     end
   end
+  private :divide_by
+
+  # An empty Set that compares by identity, for divide's subsets of an
+  # identity Set. (A plain Set, as in same_kind_copy: compare_by_identity on
+  # a value of any Set class is no call the compiler takes.)
+  def new_identity_set
+    r = Set.new
+    r.compare_by_identity
+    r
+  end
+  private :new_identity_set
+
+  # The position that stands for i's subset in divide's union-find forest.
+  def divide_root(parent, i)
+    while parent[i] != i
+      i = parent[i]
+    end
+    i
+  end
+  private :divide_root
 
   # flatten recursively merges nested Set elements into a flat Set. A Set that
   # holds itself has no flat form, so CRuby raises rather than looping.

@@ -312,7 +312,8 @@ typedef struct {
   int owner;            /* a write's: the class whose constant it is (LR_MAIN:
                            Object's), below LR_MAIN when not known or not a
                            constant's; for a singleton's constant, the class it
-                           is the singleton of; unused in other versions */
+                           is the singleton of; an alias's or copy's: the class
+                           that captured its target; unused in other versions */
   unsigned char unplaced; /* in a body the walk does not place (a builder's
                              block, lr_body_defs): no version, and no query
                              at a point sees it; LR_UNPLACED_LATER for a
@@ -361,6 +362,8 @@ typedef struct {
                            reach: the word changes the names from that one on only where the names ahead of it are present, so it writes the
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
+  int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
+                           Earlier hooks run before this name's version is written. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
@@ -1069,6 +1072,7 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
 int elab_has_multi_own(Compiler *c, int cls, int sg, const char *name);
@@ -1171,6 +1175,8 @@ int an_written_call(const Compiler *c, int id);
    method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none; at runs 2
    neither is an attribute declaration's or a visibility call's argument, which defines or restricts the method */
 int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
+/* The literal spelling name other than except, -1 if none, -2 if several. */
+int elab_sole_spelling(Compiler *c, const char *name, int except);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
 /* was a non-nil value written to the variable before p: a write that

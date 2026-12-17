@@ -2442,6 +2442,11 @@ void compute_reachable(Compiler *c, int typed) {
       int live = 0;
       if (st->reachable || st->entry || !st->name || st->replaced) continue;
       for (int i = 0; !live && synth_stands_for(st->name, i, &proto); i++) live = cn_live(&cn_set, proto);
+      /* (...and a class's materializer: as live as any Enumerable method a boxed receiver may be sent, whose walk
+         calls it, sp_obj_each_a, where the class's each is only its method_missing's and no call of each keeps it) */
+      if (!live && st->class_id >= 0 && sp_streq(st->name, "__enum_to_a") &&
+          comp_method_in_chain(c, st->class_id, "each", NULL) < 0)
+        for (int i = 0; !live && (proto = extend_enumerable_name(i)) != NULL; i++) live = cn_live(&cn_set, proto);
       if (!live) continue;
       /* a change only when it reached something: a method held for its
          class (cr_live_reach) stays unreached */

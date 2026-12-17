@@ -43367,8 +43367,13 @@ static int mm_builtin_above(Compiler *c, int k) {
 }
 /* Does a method or an accessor of class k's chain answer nm, the writer of an
    attr_writer or attr_accessor included, whatever its visibility? */
+/* Does Enumerable, included in class k's chain, answer nm for it: one of its methods, which a class whose each only
+   method_missing answers has though it has no each (the materializer reaches the hook)? */
+static int mm_enum_answers(Compiler *c, int k, const char *nm) {
+  return extend_enumerable_name_index(nm) >= 0 && comp_enum_reaches(c, k);
+}
 static int mm_defines(Compiler *c, int id, int k, const char *nm) {
-  if (call_answers(c, id, k, nm, 0, NULL)) return 1;
+  if (call_answers(c, id, k, nm, 0, NULL) || mm_enum_answers(c, k, nm)) return 1;
   char base[256];
   return setter_base_name(nm, base, sizeof base) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL);
 }
@@ -43388,6 +43393,8 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
      NoMethodError for it reaches method_missing, cplan_undef_before) */
   if (cplan_undef_before(c, id, k, nm)) return 0;
   if (call_target(c, id, k, nm, 0, &ml) >= 0 || ml.kind == ML_ATTR) return vis == SP_VIS_PUBLIC;
+  /* (Enumerable's method of a class that includes it, public ahead of Kernel's private one of the name, select) */
+  if (mm_enum_answers(c, k, nm)) return 1;
   /* (a writer of an attr_writer or attr_accessor on the chain, at the same visibility) */
   char base[256];
   if (setter_base_name(nm, base, sizeof base) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL) &&

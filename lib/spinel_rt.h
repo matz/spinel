@@ -1101,38 +1101,29 @@ static inline sp_oint sp_str_getbyte_opt(const char *s, sp_int i) {
   return sp_oint_of((sp_int)(unsigned char)s[i]);
 }
 
-/* String#-@: an already-frozen receiver (or an immutable rodata literal)
-   returns ITSELF -- CRuby's uminus is an interning hint, and `(-a).equal?(a)`
-   is true for a frozen `a`. Only a mutable string takes the freeze-copy. */
 static inline const char *sp_str_uminus_val(const char *s);
 static inline const char *sp_str_freeze_val(const char *s);
-/* Module#name: a frozen String, as in CRuby. The name is a static string;
-   its frozen copy is the interned one (sp_str_uminus_val), so a class reached
-   as a boxed value, whose name the poly dispatch interns directly, answers
-   the same object. It is looked up once per name (per worker) and handed out
-   again, so `k.name` in a loop allocates nothing after the first call. */
+static const char *sp_str_dedup_as(const char *s, int ascii_name);
+/* Module, Symbol and Encoding names are US-ASCII when all bytes are
+   ASCII. A UTF-8 literal with the same bytes is a different fstring.
+   Only static name addresses are stable keys for the worker cache. */
 static const char *sp_str_frozen_name(const char *s) {
   static SP_TLS const char **src = NULL, **frz = NULL;
   static SP_TLS int n = 0, cap = 0;
-  if (!s || sp_str_is_frozen_val(s)) return s;
-  /* A heap copy (an exception's class, named by sp_exc_class_name, or a
-     handle's bytes, 0xfd) is no key: once it is swept another name can take
-     its address, and the cache answered the old name for it. Only a static
-     name is kept; the interning copy roots the heap one across its
-     allocation (sp_str_dedup). */
-  { unsigned char m = ((const unsigned char *)s)[-1];
-    if (m == 0xfe || m == 0xfd) return sp_str_uminus_val(s); }
+  if (!s) return NULL;
+  if (((const unsigned char *)s)[-1] != 0xff)
+    return sp_str_dedup_as(s, sp_str_ascii_only(s));
   for (int i = 0; i < n; i++) if (src[i] == s) return frz[i];
   if (n == cap) {
     int nc = cap ? cap * 2 : 16;
     const char **ns = (const char **)realloc((void *)src, sizeof(char *) * (size_t)nc);
-    if (!ns) return sp_str_uminus_val(s);
+    if (!ns) sp_oom_die();
     src = ns;
     const char **nf = (const char **)realloc((void *)frz, sizeof(char *) * (size_t)nc);
-    if (!nf) return sp_str_uminus_val(s);
+    if (!nf) sp_oom_die();
     frz = nf; cap = nc;
   }
-  const char *f = sp_str_uminus_val(s);
+  const char *f = sp_str_dedup_as(s, sp_str_ascii_only(s));
   src[n] = s; frz[n] = f; n++;
   return f;
 }
@@ -1167,17 +1158,25 @@ static size_t sp_fstr_cap = 0, sp_fstr_len = 0;
 static void sp_mark_fstrings(void) {
   for (size_t i = 0; i < sp_fstr_cap; i++) sp_mark_string(sp_fstr_tab[i]);
 }
-static const char *sp_fstr_lookup(const char *s) {  /* caller holds the heap lock */
+static int sp_fstr_ascii_name(const char *s) {
+  sp_String *owner = sp_str_fd_owner(s);
+  return owner && owner->ascii_name;
+}
+static const char *sp_fstr_lookup_as(const char *s, int ascii_name) {  /* caller holds the heap lock */
   if (!sp_fstr_cap) return NULL;
   size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
   while (sp_fstr_tab[idx]) {
     /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
        String's -@ is no UTF-8 one of the same bytes */
-    if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s))
+    if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s) &&
+        sp_fstr_ascii_name(sp_fstr_tab[idx]) == ascii_name)
       return sp_fstr_tab[idx];
     idx = (idx + 1) & mask;
   }
   return NULL;
+}
+static const char *sp_fstr_lookup(const char *s) {
+  return sp_fstr_lookup_as(s, sp_fstr_ascii_name(s));
 }
 static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   if (sp_fstr_cap == 0 || sp_fstr_len * 2 >= sp_fstr_cap) {
@@ -1208,14 +1207,15 @@ static void sp_fzl_intern(void) {
     if (!sp_fstr_lookup(*p)) sp_fstr_insert(*p);
   sp_fzl_lits = NULL;
 }
-static const char *sp_str_dedup(const char *s) {
+static const char *sp_str_dedup_as(const char *s, int ascii_name) {
   SP_HEAP_LOCK();
   sp_fzl_intern();
-  const char *hit = sp_fstr_lookup(s);
+  const char *hit = sp_fstr_lookup_as(s, ascii_name);
   SP_HEAP_UNLOCK();
   if (hit) return hit;
   SP_GC_ROOT_STR(s);
   sp_String *copy = sp_String_freeze(sp_String_new_unfrozen(s));
+  copy->ascii_name = ascii_name;
   SP_GC_ROOT(copy);
   const char *f = sp_String_cstr(copy);
   SP_HEAP_LOCK();
@@ -1224,6 +1224,9 @@ static const char *sp_str_dedup(const char *s) {
   sp_fstr_insert(f);
   SP_HEAP_UNLOCK();
   return f;
+}
+static const char *sp_str_dedup(const char *s) {
+  return sp_str_dedup_as(s, sp_fstr_ascii_name(s));
 }
 static inline const char *sp_str_uminus_val(const char *s) {
   if (SP_UNLIKELY(!s)) sp_nil_recv("-@");
@@ -1247,8 +1250,7 @@ static inline const char *sp_str_uminus_val(const char *s) {
 }
 /* Typed Symbol#name keeps one frozen String per Symbol. The generated
    unit owns this cache; the bytes reader preserves its canonical handle's
-   counted payload. Native names share this owner; boxed names retain
-   their existing fstring choice. */
+   counted payload. Native and boxed names share this owner. */
 static sp_String **sp_sym_name_tab = NULL;
 static sp_int sp_sym_name_cap = 0;
 static SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
@@ -1263,7 +1265,9 @@ static SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
   SP_HEAP_UNLOCK();
   if (hit) return hit;
   const char *nm = sp_sym_to_s_frozen(id);
-  sp_String *f = sp_String_freeze(sp_String_new_unfrozen(nm));
+  /* The symbol table already caches by id. Do not populate the static
+     address cache for every symbol in the program. */
+  sp_String *f = sp_String_new_shared(sp_str_dedup_as(nm, sp_str_ascii_only(nm)));
   SP_GC_ROOT(f);
   SP_HEAP_LOCK();
   if (id >= sp_sym_name_cap) {

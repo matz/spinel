@@ -6238,7 +6238,7 @@ static void synth_to_enum_generators(Compiler *c) {
     /* The Enumerator from Range#map has the receiver's size. An explicit
        to_enum(:each) on the same Range has no size callback. */
     if (range_map && (ci != comp_core_class(c, CORE_RANGE) || !sp_streq(m, "each"))) continue;
-    char hname[160]; snprintf(hname, sizeof hname, range_map ? "__to_range_map_%s" :
+    char hname[160]; snprintf(hname, sizeof hname, range_map ? "__to_range_map#%s" :
                               sized ? "__to_sized_enum_%s" : "__to_enum_%s", m);
     if ((sized || range_map) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
 
@@ -6283,7 +6283,14 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
-    if (range_map) size_arg = te_args1(nt, te_call(nt, nt_new_node(nt, "SelfNode"), "size", -1, -1));
+    if (range_map) {
+      /* As for to_enum with a size block, query the captured receiver
+         on each Enumerator#size, never while building the Enumerator. */
+      int size = te_call(nt, nt_new_node(nt, "SelfNode"), "size", -1, -1);
+      int block = nt_new_node(nt, "BlockNode");
+      nt_node_set_ref(nt, block, "body", te_stmts1(nt, size));
+      size_arg = te_args1(nt, te_call(nt, -1, "lambda", -1, block));
+    }
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     int mbody = te_stmts1(nt, enumnew);
 
@@ -13690,9 +13697,9 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
        receiver here would run a reopened each before the first read. */
     if (is_map_alias(nt_str(nt, id, "name")) && cplan_range_each(c, id) != RANGE_EACH_NATIVE) {
       int ci = comp_core_class(c, CORE_RANGE);
-      if (call_target(c, id, ci, "__to_range_map_each", CT_METHODS, NULL) < 0 ||
-          !name_is_synth_method(c, "__to_range_map_each")) return 0;
-      nt_node_set_str(nt, id, "name", "__to_range_map_each");
+      if (call_target(c, id, ci, "__to_range_map#each", CT_METHODS, NULL) < 0 ||
+          !name_is_synth_method(c, "__to_range_map#each")) return 0;
+      nt_node_set_str(nt, id, "name", "__to_range_map#each");
       *changed = 1;
       return 1;
     }

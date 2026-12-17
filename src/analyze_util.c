@@ -7239,8 +7239,7 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__to_enum_<m>`, the Enumerator generator for `to_enum(:m)`
      (synth_to_enum_generators): it shares the DefNode of the method it
      wraps, which a user method of that name never does */
-  const char *wrapped = sp_streq(m, "__to_range_map_each") ? "each" :
-                        strncmp(m, "__to_enum_", 10) == 0 ? m + 10 : NULL;
+  const char *wrapped = strncmp(m, "__to_enum_", 10) == 0 ? m + 10 : NULL;
   if (wrapped) {
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];

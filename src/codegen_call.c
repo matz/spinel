@@ -28211,6 +28211,29 @@ int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc)
   return nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS);
 }
 
+/* Stage the block once after the arguments and before dispatch. Even an
+   owner mismatch or a method without a block slot must observe its effects. */
+static void stage_method_block(Compiler *c, int id, char *blk, size_t size) {
+  const NodeTable *nt = c->nt;
+  /* a forwarded `&blk` or `&` resolves as emit_method_call_block's does */
+  int bn0 = nt_ref(nt, id, "block"), bn = resolve_forwarded_block(c, bn0);
+  const char *fwd = forwarded_real_proc(bn0, bn);
+  if (block_arg_typed_nil(c, id)) {
+    emit_block_arg_check_staged(c, id, g_pre);
+    return;
+  }
+  if (bn >= 0 || fwd) {
+    Buf pv; memset(&pv, 0, sizeof pv);
+    if (fwd) buf_puts(&pv, fwd);
+    else if (!emit_forwarded_proc_arg(c, bn, &pv)) emit_proc_literal(c, bn, &pv);
+    int tb = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tb, pv.p ? pv.p : "NULL", tb);
+    snprintf(blk, size, "_t%d", tb);
+    free(pv.p);
+  }
+}
+
 /* `m.call(...)` on a Method whose target is known only at run time, with
    the arguments laid out as the site wrote them: the Method first, then
    every argument in source order into one boxed list (each splat spread,
@@ -28228,19 +28251,7 @@ void emit_bm_spread_call(Compiler *c, int id, int recv, const int *argv, int arg
   char kwp[24];
   int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
   char blk[24] = "NULL";
-  /* a forwarded `&blk` or `&` resolves as emit_method_call_block's does */
-  int bn0 = nt_ref(nt, id, "block"), bn = resolve_forwarded_block(c, bn0);
-  const char *fwd = forwarded_real_proc(bn0, bn);
-  if (bn >= 0 || fwd) {
-    Buf pv; memset(&pv, 0, sizeof pv);
-    if (fwd) buf_puts(&pv, fwd);
-    else if (!emit_forwarded_proc_arg(c, bn, &pv)) emit_proc_literal(c, bn, &pv);
-    int tb = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tb, pv.p ? pv.p : "NULL", tb);
-    snprintf(blk, sizeof blk, "_t%d", tb);
-    free(pv.p);
-  }
+  stage_method_block(c, id, blk, sizeof blk);
   buf_printf(b, "sp_bm_call_spread(_t%d, %s, sp_box_poly_array(_t%d), %s)", tr, blk, ta, kwp);
 }
 
@@ -28594,7 +28605,7 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
    bound as emit_bind_call binds them, and its answer goes to `_t<tr>`, a slot
    of `slot`'s type. */
 static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv, int argc,
-                               int to, int tr, TyKind slot, int slot_h, const char *kv, Buf *b) {
+                               int to, int tr, TyKind slot, int slot_h, const char *kv, const char *blk, Buf *b) {
   Scope *tm = &c->scopes[target];
   ScopeAbi tm_abi = repr_scope_abi(c, target);
   int cid = tm->class_id;
@@ -28658,7 +28669,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   int skip = cid >= 0;
   emit_args_filled_argv(c, target, argv + skip, argc - skip, nt_ref(c->nt, id, "arguments"), skip ? ", " : "", &call);
   /* (the call's block, to a method that takes one by its proc form, as emit_bind_call passes it) */
-  emit_method_call_block(c, id, tm, 1, &call);
+  if (tm->blk_param && tm->blk_param[0] && !tm->yields) buf_printf(&call, ", %s", blk);
   g_pre = sv_pre;
   arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
@@ -28726,7 +28737,9 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   }
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
-  ViewMark args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
+  ViewMark args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), nt_call_has_block_arg(c->nt, id));
+  char blk[24] = "NULL";
+  stage_method_block(c, id, blk, sizeof blk);
   g_pre = sv_pre;
   buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);
@@ -28735,14 +28748,14 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   free(ob.p);
   emit_repr_ctype(c, repr_rendered(c, slot, slot_h), b);
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
-  if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, slot_h, kn >= 0 ? tkn : NULL, b);
+  if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, slot_h, kn >= 0 ? tkn : NULL, blk, b);
   else {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
       int tmi = class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL);
       if (tmi < 0) continue;
       buf_printf(b, " case %d: { ", k);
-      emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, slot_h, tkn, b);
+      emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, slot_h, tkn, blk, b);
       buf_puts(b, " } break;");
     }
     buf_puts(b, " } ");
@@ -28775,6 +28788,8 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
   ViewMark args_mark = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 1);
+  char blk[24] = "NULL";
+  stage_method_block(c, id, blk, sizeof blk);
   g_pre = sv_pre;
   buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);
@@ -28788,7 +28803,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   for (int i = 0; i < nheld; i++) {
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
-    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, slot_h, NULL, b);
+    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, slot_h, NULL, blk, b);
     buf_puts(b, " }\nelse ");
   }
   buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");

@@ -5103,6 +5103,12 @@ static void cf_call(CF *f, int v) {
        what it was handed: every call of the function reaches the one twin,
        so what one call hands it was every other call's answer (#10303) */
     int nx = r >= 0 ? cf_is_class_const(f, r) : -1;
+    /* A record's captured [] builds an instance. Keep the written name
+       so cf_construct bypasses a new supplied by the program. */
+    if (nx >= 0 && c->classes[nx].is_struct && nt_int(nt, v, "index_ctor", 0)) {
+      cf_construct(f, v, nx, argv, argc, blk, call_node_own_name(nt, v));
+      return;
+    }
     if (nx >= 0 && comp_native_find(c, key_name(c, r), nm) >= 0) {
       if (f->rvis >= 0) for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
       cf_native_class_answer(f, v, nx, nm, argc);

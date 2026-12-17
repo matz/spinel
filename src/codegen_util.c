@@ -6491,6 +6491,19 @@ void mc_number_versions(Compiler *c) {
        make_yield_proc_forms) is spelled with its source's number: its
        source comes first in the table */
     if (sc->is_proc_form && sc->pf_source && !sc->version_n) sc->version_n = c->scopes[sc->pf_source - 1].version_n;
+    /* a version entry's proc form is spelled from the entry's own name: from
+       the name alone, `m#pf`, it was the last version's clone, which the
+       entry's arm calls, and two functions of one name did not build */
+    {
+      const Scope *src = sc->is_proc_form && sc->pf_source && !sc->c_name ? &c->scopes[sc->pf_source - 1] : NULL;
+      if (src && src->entry == ENTRY_DISPATCH) {
+        const char *en = mc_method(c, src);
+        size_t n = strlen(en) + 4;
+        char *cn = sp_xmalloc(n);
+        snprintf(cn, n, "%s_pf", en + 3);   /* (past its "sp_") */
+        sc->c_name = cn;
+      }
+    }
     if (!sc->replaced || !sc->reachable || sc->version_n || sc->main_n) continue;
     if (sc->class_id < 0) sc->version_n = mc_number_top(c, &dn, sc, "%s__redef%d", &top);
     else sc->version_n = ++cls;

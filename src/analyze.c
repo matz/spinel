@@ -29725,6 +29725,24 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
   anh_free(&yielding);
   return mark;
 }
+/* The yielding versions an arm of a version entry calls, marked in a table
+   of the n0 scopes there are (the caller frees it). An entry that takes its
+   block as a proc (an arm calls a version that takes `&b`, or one that
+   neither yields nor takes a block) is a function of its own, and one that
+   is spliced into a `new` still calls a version no splice runs (a default
+   that reads self keeps it whole): either calls the version, the last one
+   as well as a replaced one, with the block as a proc, by its clone. */
+static char *pf_entry_arm_versions(Compiler *c, int n0) {
+  char *mark = sp_xcalloc(n0 > 0 ? (size_t)n0 : 1, 1);
+  int to[VER_MAX_ARMS + 1];
+  for (int e = 1; e < c->nscopes; e++) {
+    if (!c->scopes[e].entry || c->scopes[e].def_node < 0) continue;
+    int n = ver_entry_targets(c, e, to, NULL);
+    for (int k = 0; k < n; k++)
+      if (to[k] >= 0 && to[k] < n0 && c->scopes[to[k]].yields) mark[to[k]] = 1;
+  }
+  return mark;
+}
 /* The initialize versions that run by a proc form of their own, marked in
    a table of the n0 scopes there are (the caller frees it): a version some
    construction may run in place of the table's (cplan_new_initializers),
@@ -30163,6 +30181,7 @@ int make_yield_proc_forms(Compiler *c) {
   char *init_versions = pf_init_versions(c, n0);
   char *top_recv = pf_top_receiver_versions(c, n0);
   PfImpliedSites implied_sites = { 0 };
+  char *entry_arms = pf_entry_arm_versions(c, n0);
   for (int next = 1; next < c->nscopes; next++) {
     int s = next;
     Scope *src = &c->scopes[s];
@@ -30236,7 +30255,8 @@ int make_yield_proc_forms(Compiler *c) {
        takes its block as a proc (ver_entry_make's spliced is 0): the
        entry's arm passes the proc on to the version's clone */
     int named = pf_scope_named(c, src, src->name);
-    int entry_arm = src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields;
+    int entry_arm = (src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields) ||
+                    (s < n0 && entry_arms[s]);
     if (src->class_id >= 0 && !shadow_clone && !exc_init && !display && !conv && !exc_text && !hook && !case_eqq &&
         !init_version && !entry_arm && !pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) &&
         !pf_alias_wanted(c, src) && !pf_in_class_dispatch(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
@@ -30336,6 +30356,7 @@ int make_yield_proc_forms(Compiler *c) {
     }
   }
   free(init_versions);
+  free(entry_arms);
   free(top_recv);
   free(implied_sites.v);
   free(implied_sites.name);

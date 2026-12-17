@@ -17889,6 +17889,42 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   return r;
 }
 
+/* ...of the singleton class of `k` itself: its own constants and those of
+   the modules it extends */
+static int bc_sg_own(Bc *b, const char *k, const char *n, BcSet *seen, char **hit) {
+  BcMod *m = bc_mod(b, k, 0);
+  int r = 0;
+  if (m) {
+    if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = BC_UNSURE;
+    for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, seen, hit, 1));
+  }
+  char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", k);
+  return bc_merge(r, bc_own_table(b, sc, n, hit));
+}
+
+/* ...and up k's superclasses, whose singleton classes are the ancestors of
+   k's: the program's as written, then a builtin's own, and Object and
+   BasicObject at the end of every class's. A module's has no such chain. */
+static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **hit) {
+  int r = 0;
+  for (int g = 0; *k; g++) {
+    if (g >= 64) return bc_merge(r, BC_UNSURE);
+    r = bc_merge(r, bc_sg_own(b, k, n, seen, hit));
+    BcMod *m = bc_mod(b, k, 0);
+    if (m && m->is_module == 1) return r;
+    if (m && m->super) { k = m->super; continue; }
+    if (is_builtin_module_const_name(k)) return r;
+    if (!m && !builtin_ancestor_at(k, 0)) r = bc_merge(r, BC_UNSURE);   /* not a class the model knows */
+    const char *a;
+    for (int i = 1; (a = builtin_ancestor_at(k, i)) != NULL; i++)
+      if (!is_builtin_module_const_name(a) && !sp_streq(a, "Object") && !sp_streq(a, "BasicObject"))
+        r = bc_merge(r, bc_sg_own(b, a, n, seen, hit));
+    break;
+  }
+  r = bc_merge(r, bc_sg_own(b, "", n, seen, hit));
+  return bc_merge(r, bc_sg_own(b, "BasicObject", n, seen, hit));
+}
+
 /* CRuby's lookup of bare `n` from the current cref. *hit gets the full name
    found (caller frees). */
 static int bc_lookup(Bc *b, const char *n, char **hit) {
@@ -17916,13 +17952,7 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
     if (il && inner[il - 1] == '>') inner[il - 1] = 0;
     if (inner[0] == '?') r = BC_UNSURE;
     if (b->ext_global_unknown) r = bc_merge(r, BC_UNSURE);
-    for (BcMod *m = bc_mod(b, inner, 0); m; ) {
-      if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = bc_merge(r, BC_UNSURE);
-      for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, &seen, hit, 1));
-      char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", m->name);
-      r = bc_merge(r, bc_own_table(b, sc, n, hit));
-      m = m->super ? bc_mod(b, m->super, 0) : NULL;
-    }
+    r = bc_merge(r, bc_sg_chain(b, inner, n, &seen, hit));
     r = bc_merge(r, bc_anc(b, "", n, &seen, hit, 1));
   }
   else {

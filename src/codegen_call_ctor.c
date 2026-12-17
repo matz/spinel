@@ -4916,7 +4916,7 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
   }
   buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
   if (opt.enc)
-    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+    buf_printf(b, "sp_str_apply_encoding(_t%d, _t%d); ", ts, tm);
   buf_printf(b, "_t%d; })", ts);
 }
 

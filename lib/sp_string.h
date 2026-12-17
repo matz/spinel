@@ -244,15 +244,16 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
    operand keeps the receiver's, an ASCII-only receiver takes the operand's
    -- `+"hdr" << png.b` is ASCII-8BIT -- and two runs with high bytes in
    different encodings cannot be joined: Encoding::CompatibilityError, raised
-   before s changes. The bytes are scanned only when the two encodings
-   differ. */
+   before s changes. US-ASCII names also take the operand encoding
+   when the first non-ASCII byte arrives. */
 void sp_str_enc_incompatible(int recv_bin);
 static inline void sp_String_append_enc(sp_String*s,const char*t,size_t tl){
   int tb=sp_str_is_binary(t);
-  if(SP_EXPECT((int)s->binary==tb,1))return;
+  if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
       if(s->len>0&&!sp_fd_is_ascii7(s)&&!sp_str_ascii_only(s->data))sp_str_enc_incompatible((int)s->binary);
+      s->ascii_name=0;
       if(tb)s->binary=1;
       else{s->binary=0;sp_str_as_text(s->data);}
       return;
@@ -365,6 +366,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   if (self_copy && self_copy != self_stack) free(self_copy);
   s->len = (int64_t)new_len;
   s->data[s->len] = 0;
+  if (high) s->ascii_name = 0;
   if (bin != (int)s->binary) {
     s->binary = (unsigned)bin;
     if (!bin) sp_str_as_text(s->data);
@@ -500,20 +502,40 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
 }
 /* force_encoding / encode! on a handle: the ASCII-8BIT tag goes on the
    handle, where every later growth re-stamps it from (sp_fd_publish), and
-   into the bytes now; mode 1 sets it, 0 clears it, -1 (another encoding)
-   leaves it. A frozen String refuses either way, as CRuby does (#3334). */
+   into the bytes now. The two text modes differ for interning.
+   A negative mode leaves the tags alone. A frozen String refuses
+   either way, as CRuby does (#3334). */
+enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
+static inline int sp_str_encoding_mode_of(const char *s) {
+  return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
+}
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  s->ascii_name=0;
-  s->binary=(unsigned)mode;
+  s->ascii_name=mode==SP_STR_US_ASCII;
+  s->binary=mode==SP_STR_BINARY;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
-  if(mode)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
+  if(s->binary)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
   sp_str_hash_word_store(h,0);  /* the BINARY tag feeds the hash of a non-ASCII String; no generation bump: CRuby's gsub does not raise for a force_encoding in its block */
   sp_str_lcache_drop_only(s->data);
   if(a7)sp_fd_mark_ascii7(s);
   return s;
+}
+/* A mutable byte result can be retagged before a slot adopts its
+   handle. Apply the same destination to both forms. */
+static inline const char *sp_str_apply_encoding(const char *s, int mode) {
+  if (!s || mode < 0) return s;
+  sp_String *owner = sp_str_fd_owner(s);
+  if (owner) {
+    sp_String_force_encoding(owner, mode);
+    return s;
+  }
+  if (sp_str_marker_load(s) == 0xfe) {
+    owner = sp_str_born_owner(s);
+    if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
+  }
+  return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
 /* Borrow the current bytes of a nullable handle (NULL for nil). */

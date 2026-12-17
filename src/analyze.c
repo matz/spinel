@@ -41751,6 +41751,36 @@ static int psb_new_may_run(Compiler *c, int call, int cls) {
   if (k >= 0) return cr_class_is_ancestor(c, cls, k);
   return const_node_builtin_name(c, rv) == NULL;
 }
+/* Can a call of sc's name reach sc's def? A call that cannot passes it
+   nothing: one on a receiver of a known class, or on self in an instance
+   method (a receiverless call, such as the `initialize(...)` a `super` of
+   another class's initialize makes), where that class and the def's are
+   unrelated. A splat such a call passes (DateTime.new's
+   `instance.__send__(:initialize, *args)`) made every initialize parameter
+   of the program a Symbol made at run time. A value typed as a class may be
+   an instance of one under it, a def in a module or a reopened builtin
+   (Object) may run for any class, and a block's self may be another object
+   (`other.instance_eval { f(:a) }`). */
+static int psb_any_class(Compiler *c, int cls) {
+  return cls < 0 || comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].core_slot >= 0 ||
+         c->classes[cls].is_singleton_of;
+}
+static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
+  int cls = sc->class_id, rv = nt_ref(c->nt, call, "receiver"), k;
+  if (psb_any_class(c, cls)) return 1;
+  if (rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode) {
+    TyKind rt = infer_type(c, rv);
+    if (!ty_is_object(rt)) return 1;
+    k = ty_object_class(rt);
+  }
+  else {
+    const Scope *s = comp_scope_of(c, call);
+    if (sc->is_cmethod || !s || s->is_cmethod) return 1;
+    if (ie_rebound_node(c, call) || ie_class_of(c, call) != -1 || ie_class_eval_target(c, call) != -2) return 1;
+    k = s->class_id;
+  }
+  return psb_any_class(c, k) || cr_class_is_ancestor(c, cls, k) || cr_class_is_ancestor(c, k, cls);
+}
 /* A method's required parameter vn, read at node, holds what its calls
    pass at that position: `def allow?(opt) = opt.to_proc`, called as
    `allow?(:nil_ok?)`, and an element of what they pass where the read is
@@ -41827,26 +41857,7 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
-    /* A call that cannot reach this def passes it nothing: one on a
-       receiver of a known class reaches that class's method only, and one
-       on self (a receiverless call, such as the `initialize(...)` a `super`
-       of another class's initialize makes) an instance method of its own
-       class chain only. A splat such a call passes (DateTime.new's
-       `instance.__send__(:initialize, *args)`) made every initialize
-       parameter of the program a Symbol made at run time. */
-    {
-      int crv = nt_ref(nt, call, "receiver");
-      int self_recv = crv < 0 || nt_kind(nt, crv) == NK_SelfNode;
-      if (!self_recv && sc->class_id >= 0) {
-        TyKind rt = infer_type(c, crv);
-        if (ty_is_object(rt) && !cr_class_is_ancestor(c, sc->class_id, ty_object_class(rt))) continue;
-      }
-      int csi = c->nscope[call];
-      int ccls = csi >= 0 && csi < c->nscopes && !c->scopes[csi].is_cmethod ? c->scopes[csi].class_id : -1;
-      if (self_recv && ccls >= 0 && sc->class_id >= 0 && !sc->is_cmethod &&
-          !comp_class_is_module(c, &c->classes[ccls]) && !comp_class_is_module(c, &c->classes[sc->class_id]) &&
-          !cr_class_is_ancestor(c, sc->class_id, ccls) && !cr_class_is_ancestor(c, ccls, sc->class_id)) continue;
-    }
+    if (!psb_call_may_reach(c, call, sc)) continue;
     int plain = 1;
     for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
     if (!plain) { if (!s->spec) s->dyn = 1; continue; }

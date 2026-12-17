@@ -170,7 +170,19 @@ module OpenSSL
       # An empty private half means "public only"; the two are never both
       # absent, and the private one wins when both are given, since the public
       # half derives from it.
-      def initialize(curve, private_key_bytes, public_key_bytes = "", point_conversion_form = 4, encoding_flags = 0)
+      # A single argument is a DER or PEM key. Constructing an empty
+      # key from a curve name remains outside this subset.
+      def initialize(curve, private_key_bytes = nil, public_key_bytes = "", point_conversion_form = 4, encoding_flags = 0)
+        if private_key_bytes.nil?
+          key = OpenSSL::PKey.read(curve)
+          raise ECError, "not an EC key" unless key.is_a?(EC)
+          @curve = key.curve
+          @point_conversion_form = key.instance_variable_get(:@point_conversion_form)
+          @encoding_flags = key.instance_variable_get(:@encoding_flags)
+          @private_key_bytes = key.private_key_bytes
+          @public_key_bytes = key.public_key_bytes
+          return
+        end
         @curve = curve
         @point_conversion_form = point_conversion_form
         @encoding_flags = encoding_flags
@@ -320,16 +332,15 @@ module OpenSSL
 
     end
 
-    # CRuby's spelling, for EC and RSA keys. A private EC key in PEM or DER,
+    # CRuby's spelling, for EC, RSA and Ed25519 keys. A private EC key in PEM or DER,
     # SEC1 ("EC PRIVATE KEY") or PKCS#8 ("PRIVATE KEY", the form certbot
     # writes), answers a PKey::EC with both halves; a public key ("PUBLIC
     # KEY") answers one that is public only. The C reads the key and hands
     # back its curve and bytes, so the EC is the same object
     # EC.from_private_bytes builds. An RSA key, PKCS#1 or PKCS#8, private or
-    # public, answers a PKey::RSA the same way.
+    # public, answers a PKey::RSA the same way. Ed25519 keys use PKey.
     #
-    # Any other kind of key raises a PKeyError that names EC and RSA as the
-    # kinds this reads, where CRuby would answer a PKey::DSA or DH. There is
+    # Other key types raise a PKeyError. There is
     # no passphrase argument, so an encrypted PEM is a key that does not
     # parse.
     def self.read(data)

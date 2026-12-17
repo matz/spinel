@@ -3116,6 +3116,12 @@ int range_lit_int_span(Compiler *c, int recv) {
   return nt_range_excl(c->nt, rnode) ? 1 : 0;
 }
 
+static int range_each_array_only(const char *m) {
+  static const char *const names[] = { "join", "last", "at", "flatten", "values_at", "sample", "shuffle",
+    "fetch", "dig", "pack", "rotate", "transpose", "[]", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(m, names[i])) return 1;
+  return 0;
+}
 static int range_each_is_external(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
@@ -3139,7 +3145,10 @@ static int range_each_is_external(Compiler *c, int id) {
                  long to list is pulled only as far as they read) */
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
-              sp_streq(m, "lazy"))) return 1;
+              sp_streq(m, "lazy") ||
+              /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
+                 Enumerator an Array's blockless each answers does) */
+              range_each_array_only(m))) return 1;
     if (nt_int(nt, n, "enum_self_result", -1) == id) return 1;
     /* the drain or window a self-result rewrite interposed: the each stays an
        Enumerator (the call answers it) and the hop reads its elements (#3857) */

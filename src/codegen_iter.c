@@ -3586,7 +3586,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_indent(&sw, indent + 1);
       Buf rs = {0};
       CgPre sv_pre = cg_pre_enter(&rs, 0);
-      emit_held_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
+      emit_held_receiver_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
       cg_pre_leave(sv_pre);
       buf_printf(&sw, "{ %s }\n", rs.p ? rs.p : "");
       free(rs.p);
@@ -8322,6 +8322,19 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent + 1); buf_puts(b, "else {\n");
         free(pb.p);
       }
+      /* a gsub or gsub! Enumerator's substitution, walked match by match with the block's values
+         (sp_enum_gsub_walk_next, as with_index walks it): each's block is the replacement's, where a
+         Ruby-written builtin (each_with_object's) runs it. Only a program that calls gsub has the walk. */
+      int tgw = (an_calls_named_first(c, "gsub") >= 0 || an_calls_named_first(c, "gsub!") >= 0) ? ++g_tmp : 0;
+      int tga = tgw ? ++g_tmp : 0, tgp = tgw ? ++g_tmp : 0, tgd = tgw ? ++g_tmp : 0;
+      if (tgw) {
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_GsubWalk _t%d; sp_enum_gsub_walk_init(&_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d.pat); SP_GC_ROOT_STR(_t%d.s); SP_GC_ROOT(_t%d.out);\n",
+                   tgw, tgw, te, tgw, tgw, tgw);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : NULL; SP_GC_ROOT(_t%d); int _t%d = 0, _t%d = 0;\n",
+                   tga, tgw, tga, tgp, tgd);
+      }
       /* the walk starts here and reads a copy of its own
          (sp_enum_walk) */
       int live_walk = str_enum_h_made(c);
@@ -8391,6 +8404,14 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, li);
       buf_puts(b, "for (;;) {\n");
       emit_indent(b, li + 1);
+      /* (the match before's block value goes in ahead of the next search) */
+      if (tgw) {
+        buf_printf(b, "if (SP_UNLIKELY(_t%d.e != NULL)) { if (_t%d) sp_enum_gsub_walk_put(&_t%d, _t%d); _t%d = 1; "
+                      "if (!sp_enum_gsub_walk_next(&_t%d, _t%d)) { _t%d = 1; break; } _t%d = sp_PolyArray_get(_t%d, sp_PolyArray_length(_t%d) - 1); }\n",
+                   tgw, tgp, tgw, tbv, tgp, tgw, tga, tgd, tv, tga, tga);
+        emit_indent(b, li + 1);
+        buf_puts(b, "else ");
+      }
       /* The live String byte walk and bsearch each have a separate cursor. */
       if (live_walk) {
         buf_printf(b, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
@@ -8457,6 +8478,13 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       emit_indent(b, li);
       buf_puts(b, "}\n");
+      /* (a substitution walked to its end: gsub! changes the receiver, and each answers what gsub answers) */
+      if (tgw) {
+        emit_indent(b, li);
+        buf_printf(b, "if (_t%d) { ", tgd);
+        if (tres) buf_printf(b, "_t%d = ", tres);
+        buf_printf(b, "sp_enum_gsub_walk_finish(&_t%d); }\n", tgw);
+      }
       if (!region) {
         emit_indent(b, indent + 1);
         buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);

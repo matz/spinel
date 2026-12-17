@@ -143,7 +143,7 @@ sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
 #define SP_BM_RET_KIND(r)   ((r) & 0xff)
 #define SP_BM_RET_OBJ_OF(cls) (SP_BM_RET_OBJ | ((sp_int)(cls) << 8))
 typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int arity;
-  const char *desc;   /* compile-time #inspect rendering ("#<Method: Owner#name(params)>"), or NULL */
+  const char *desc;   /* #inspect rendering: a literal, a string formatted at capture, or NULL */
   const char *params; /* compile-time #parameters list, "kind[:name]" entries
                          separated by spaces ("req:a opt:b rest:* req"), or
                          NULL where the bind site knows no target: what

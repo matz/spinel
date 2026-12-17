@@ -97,6 +97,11 @@ ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_m
   ArmBinding b = {0};
   if (p0 && p0_ty != TY_UNKNOWN) arm_slot(&b, sc, 0, p0, p0_ty);
   if (p1 && vt != TY_UNKNOWN) arm_slot(&b, sc, 1, p1, vt);
+  /* (a boxed value parameter the body writes, `|k, v| v = 1 if c`, stays
+     boxed: the write lands in its slot, which takes the value boxed) */
+  if (p1 && b.slot[1] && b.saved[1] == TY_POLY && vt != TY_POLY &&
+      subtree_writes_var(c, block, p1, VW_LOCAL))
+    b.type[1] = TY_POLY;
   return b;
 }
 

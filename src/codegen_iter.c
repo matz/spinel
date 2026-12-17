@@ -624,8 +624,12 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
     /* a class body's own class methods come first (codegen's
        g_class_body_id); the plan asked them first too when the call is that
        body's (comp_cbody_call_mi) */
+    /* (and a call in a top-level method spliced into a class body, a version entry's arm: self is the
+       body's class, whose own class method of the name, where it has one, keeps the plain call) */
     int top_ok = ecls >= 0 || g_class_body_id < 0 ||
-                 (c->node_cbody[id] == g_class_body_id && !(encl && encl->name));
+                 (c->node_cbody[id] == g_class_body_id && !(encl && encl->name)) ||
+                 (encl && encl->name && !encl->is_cmethod &&
+                  call_target(c, id, g_class_body_id, name, CT_CMETHOD, NULL) < 0);
     if (ecls >= 0 && p.via == UC_INST && p.chain && p.owner_ci == ecls) {
       /* a switch whose default is a top-level def or Object's method
          (cplan_self_root_override): the def is the free function the
@@ -1538,14 +1542,10 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      an if over the write, whose value is void, and the block answers the
      variable */
   { NodeKind wk = nt_kind(nt, id);
-    if (wk == NK_LocalVariableOrWriteNode || wk == NK_LocalVariableAndWriteNode || wk == NK_MultiWriteNode ||
-        wk == NK_InstanceVariableOrWriteNode || wk == NK_InstanceVariableAndWriteNode ||
-        wk == NK_InstanceVariableOperatorWriteNode ||
-        wk == NK_GlobalVariableOrWriteNode || wk == NK_GlobalVariableAndWriteNode ||
-        wk == NK_GlobalVariableOperatorWriteNode ||
-        wk == NK_ClassVariableOrWriteNode || wk == NK_ClassVariableAndWriteNode ||
-        wk == NK_ClassVariableOperatorWriteNode ||
-        wk == NK_ConstantOrWriteNode || wk == NK_ConstantAndWriteNode || wk == NK_ConstantOperatorWriteNode)
+    uint32_t wt = nt_kind_traits(wk);
+    if (wk == NK_MultiWriteNode ||
+        ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
+        ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
       return 1; }
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
@@ -8341,10 +8341,10 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
          (sp_enum_bsearch_each_proc): [lo, hi] and the element last given */
       int tlo = ++g_tmp, thi = ++g_tmp, tmid = ++g_tmp, tbs = ++g_tmp, tsat = ++g_tmp, tbf = tres ? ++g_tmp : 0;
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_bool _t%d = _t%d && _t%d->is_bsearch && _t%d->items, _t%d = 0",
+      buf_printf(b, "sp_bool _t%d = _t%d && _t%d->is_bsearch && _t%d->bsearch_src, _t%d = 0",
                  tbs, te, te, te, tsat);
       if (tbf) buf_printf(b, ", _t%d = 0", tbf);
-      buf_printf(b, "; sp_int _t%d = 0, _t%d = _t%d ? _t%d->items->len : 0, _t%d = -1;\n",
+      buf_printf(b, "; sp_int _t%d = 0, _t%d = _t%d ? _t%d->bsearch_src->len : 0, _t%d = -1;\n",
                  tlo, thi, tbs, te, tmid);
       /* the block's value, which the generator's `y.yield` answers when the
          fiber resumes */
@@ -8402,7 +8402,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "if (_t%d) { if (_t%d >= 0 && sp_enum_bsearch_narrow(&_t%d, &_t%d, _t%d, _t%d, &_t%d)) { ",
                  tbs, tmid, tlo, thi, tmid, tbv, tsat);
       if (tbf) buf_printf(b, "_t%d = 1; ", tbf);
-      buf_printf(b, "break; } if (_t%d >= _t%d) break; _t%d = _t%d + (_t%d - _t%d) / 2; _t%d = _t%d->items->data[_t%d]; }\n",
+      buf_printf(b, "break; } if (_t%d >= _t%d) break; _t%d = _t%d + (_t%d - _t%d) / 2; _t%d = _t%d->bsearch_src->data[_t%d]; }\n",
                  tlo, thi, tmid, tlo, thi, tlo, tv, te, tmid);
       emit_indent(b, li + 1);
       if (tres)
@@ -8510,7 +8510,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       if (tres) {
         emit_indent(b, indent + 1);
-        buf_printf(b, "if (_t%d) _t%d = _t%d ? _t%d : (_t%d && _t%d < _t%d->items->len ? _t%d->items->data[_t%d] : sp_box_nil());\n",
+        buf_printf(b, "if (_t%d) _t%d = _t%d ? _t%d : (_t%d && _t%d < _t%d->bsearch_src->len ? _t%d->bsearch_src->data[_t%d] : sp_box_nil());\n",
                    tbs, tres, tbf, tv, tsat, tlo, te, te, tlo);
         emit_indent(b, indent + 1);
         buf_printf(b, "else if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
@@ -8715,7 +8715,34 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     const int *sargv = args >= 0 ? nt_arr(nt, args, "arguments", &sargc) : NULL;
     /* a boxed stride (every Integer under --int-overflow=promote) is read as
        the Integer it holds, as the walk's other strides are */
-    if (sargc > 1 || (sargc == 1 && repr_as_ty(c, sargv[0]) != TY_INT && repr_as_ty(c, sargv[0]) != TY_POLY)) return 0;
+    if (sargc > 1) return 0;
+    /* a stride that is no Integer (a String's adds itself, a Float's raises) walks as the call's Enumerator
+       would (sp_srange_step_open), here where the String Range is a boxed receiver's face, whose call takes
+       no Enumerator's walk */
+    int fnode = -1; TyKind fkind = TY_UNKNOWN;
+    int faced = view_face_top(&fnode, &fkind) && fnode == recv && fkind == TY_STR_RANGE;
+    if (sargc == 1 && repr_as_ty(c, sargv[0]) != TY_INT && repr_as_ty(c, sargv[0]) != TY_POLY) {
+      if (!faced) return 0;
+      int tr = ++g_tmp, ts = ++g_tmp, tc = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "{ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d);\n", tr);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_RbVal _t%d = ", ts); emit_boxed(c, sargv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", ts);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tc, tc);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "for (_t%d = sp_srange_step_open(_t%d, _t%d); _t%d; _t%d = sp_srange_step_after(_t%d, _t%d, _t%d)) {\n",
+                 tc, tr, ts, tc, tc, tr, ts, tc);
+      char elem[32]; snprintf(elem, sizeof elem, "_t%d", tc);
+      g_srange_walk_tr = tr; g_srange_walk_recv = recv;
+      if (p0) emit_srange_member_param(c, block, p0_orig, p0, elem, b, indent + 2);
+      emit_loop_body(c, body, b, indent + 2);
+      emit_indent(b, indent + 1); buf_puts(b, "}\n");
+      emit_indent(b, indent); buf_puts(b, "}\n");
+      return 1;
+    }
     /* promote's boxed Integer receiver reaches here as the face's String
        Range arm, its block param still the sp_int the widen skipped */
     if (g_promote_mode && p0) {

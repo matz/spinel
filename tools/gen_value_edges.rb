@@ -24,8 +24,9 @@
 # arms of the downward step, and the same entries read the other way (is a
 # child one of the value fields) into src/value_pos_edges.inc, the arms of the
 # upward one. The `hand` entries are written in value_pos.c; --check demands a
-# `case NK_<kind>:` for each in the downward dispatch (vp_step and
-# vp_write_kind), and one in vp_up_hand unless the entry says `up: climb` or
+# `case NK_<kind>:` in vp_step for each non-write hand entry, a match in
+# vp_write_kind / nt_nk_traits (src/node_table.c) for each `up: write` entry,
+# and a `case NK_<kind>:` in vp_up_hand unless the entry says `up: climb` or
 # `up: write`. The file's other switches over node kinds (the jump-target
 # fact's) answer other questions and are not read.
 
@@ -38,6 +39,8 @@ CONFIG = ENV["PRISM_CONFIG"] || File.join(ROOT, "vendor/prism/config.yml")
 OUTPUT = File.join(ROOT, "src/value_pos_arms.inc")
 OUTPUT_UP = File.join(ROOT, "src/value_pos_edges.inc")
 ITERATOR = File.join(ROOT, "src/value_pos.c")
+NODE_TABLE_C = File.join(ROOT, "src/node_table.c")
+NODE_TABLE_H = File.join(ROOT, "src/node_table.h")
 
 ROLES = %w[wrapper branch hand].freeze
 GATES = %w[IF UNLESS CASE CASE_IN BEGIN_PLAIN BEGIN_CLAUSES RESCUE_MOD LOGIC].freeze
@@ -264,17 +267,22 @@ def check(nodes, childless)
   errors
 end
 
-# The source of value_pos.c without its comments, and the part of it that is
-# vp_up_hand: what the checks read, so that a rule written only in a comment
-# or outside the function does not count.
-def iterator_code
-  src = File.exist?(ITERATOR) ? File.read(ITERATOR) : ""
-  src.gsub(%r{/\*.*?\*/}m, "").gsub(%r{//[^\n]*}, "")
+# C source without its comments: what the checks read, so that a rule written
+# only in a comment does not count. String and char literals are preserved so
+# `/*` or `//` inside a literal does not swallow code.
+def strip_c_comments(path)
+  src = File.exist?(path) ? File.read(path) : ""
+  src.gsub(%r{"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/\*.*?\*/|//[^\n]*}m) do |m|
+    if m.start_with?("/*") then m.gsub(/[^\n]/, " ")
+    elsif m.start_with?("//") then ""
+    else m
+    end
+  end
 end
 
-# The functions of value_pos.c that dispatch the downward step's hand arms:
-# vp_step's switch, and the write kinds it hands to vp_write_kind
-DOWN_DISPATCH = %w[vp_step vp_write_kind].freeze
+def iterator_code
+  strip_c_comments(ITERATOR)
+end
 
 # The text of function `name` in code, from its definition's first line to
 # its closing brace ("" when there is none)
@@ -286,6 +294,224 @@ end
 
 def up_hand_code(code)
   function_code(code, "vp_up_hand")
+end
+
+# Strip balanced outer parentheses from a C subexpression.
+def strip_outer_parens(expr)
+  s = expr.strip
+  while s.start_with?("(") && s.end_with?(")")
+    depth = 0
+    wraps = true
+    s.each_char.with_index do |ch, i|
+      depth += 1 if ch == "("
+      depth -= 1 if ch == ")"
+      if depth == 0 && i < s.length - 1
+        wraps = false
+        break
+      end
+      return s if depth < 0
+    end
+    break unless wraps && depth == 0
+    s = s[1..-2].strip
+  end
+  s
+end
+
+# Split a C expression on top-level `sep` (outside parentheses), preserving
+# trailing empty fields. Returns nil when parentheses are unbalanced.
+def split_top_level(expr, sep)
+  parts = []
+  depth = 0
+  start = 0
+  i = 0
+  while i < expr.length
+    ch = expr[i]
+    if ch == "("
+      depth += 1
+    elsif ch == ")"
+      depth -= 1
+      return nil if depth < 0
+    elsif depth == 0 && expr[i, sep.length] == sep
+      parts << expr[start...i].strip
+      i += sep.length
+      start = i
+      next
+    end
+    i += 1
+  end
+  return nil if depth != 0
+  parts << expr[start..].strip
+  parts
+end
+
+# Parse a bitwise-OR expression of `NTK_*` names (and optional `0`), rejecting
+# any other operator, unbalanced parens, or empty operands. With
+# `require_atomic: true`, rejects unparenthesized top-level `|` so C `&`/`|`
+# precedence bugs (`t & A | B`, `#define M A | B`) fail closed.
+def parse_ntk_or_expr(expr, require_atomic: false)
+  raw_parts = split_top_level(expr.strip, "|")
+  return nil if raw_parts.nil?
+  return nil if require_atomic && raw_parts.size > 1
+  s = strip_outer_parens(expr)
+  return nil if s.empty?
+  parts = split_top_level(s, "|")
+  return nil if parts.nil?
+  if parts.size > 1
+    names = []
+    parts.each do |part|
+      sub = parse_ntk_or_expr(part)
+      return nil if sub.nil?
+      names.concat(sub)
+    end
+    return names
+  end
+  return [] if s == "0"
+  return [s] if s.match?(/\ANTK_\w+\z/)
+  nil
+end
+
+# Composite NTK_* #define macros in src/node_table.h, validated as atomic or
+# parenthesized pure `|` combinations of NTK_* bits.
+def trait_macro_defs(errors)
+  unless File.exist?(NODE_TABLE_H)
+    errors << "src/node_table.h is missing"
+    return {}
+  end
+  code = strip_c_comments(NODE_TABLE_H).gsub(/\\\r?\n/, " ")
+  defs = {}
+  code.scan(/^\s*#\s*define\s+(NTK_\w+)\s+([^\n]+)/) do |name, rhs|
+    errors << "src/node_table.h repeats #define #{name}" if defs.key?(name)
+    parsed = parse_ntk_or_expr(rhs, require_atomic: true)
+    if parsed.nil? || parsed.empty?
+      errors << "src/node_table.h: #define #{name} is not a parenthesized `|` of NTK_* bits: #{rhs.strip}"
+    else
+      defs[name] = parsed
+    end
+  end
+  defs
+end
+
+def expand_trait_bits(names, defs, seen = {})
+  bits = []
+  names.each do |name|
+    next if seen[name]
+    seen[name] = true
+    if defs.key?(name)
+      bits.concat(expand_trait_bits(defs[name], defs, seen))
+    else
+      bits << name
+    end
+  end
+  bits.uniq
+end
+
+# Parse `nt_nk_traits` in src/node_table.c into `{ kind => [leaf NTK_* bits] }`.
+def load_nk_traits(defs, errors)
+  unless File.exist?(NODE_TABLE_C)
+    errors << "src/node_table.c is missing"
+    return nil
+  end
+  nt_code = strip_c_comments(NODE_TABLE_C)
+  m = nt_code.match(/\bnt_nk_traits\s*\[[^\]]*\]\s*=\s*\{(.*?)\}\s*;/m)
+  unless m
+    errors << "src/node_table.c has no nt_nk_traits table"
+    return nil
+  end
+  body = m[1]
+  if body.include?("#")
+    errors << "src/node_table.c: preprocessor directive inside nt_nk_traits"
+    return nil
+  end
+  table = {}
+  body.split(",").each do |raw|
+    entry = raw.strip
+    next if entry.empty?
+    em = entry.match(/\A\[\s*NK_(\w+)\s*\]\s*=\s*(.+)\z/m)
+    unless em
+      errors << "src/node_table.c: unrecognized nt_nk_traits entry: #{entry}"
+      next
+    end
+    kind, expr = em[1], em[2]
+    errors << "src/node_table.c repeats [NK_#{kind}] in nt_nk_traits" if table.key?(kind)
+    parsed = parse_ntk_or_expr(expr)
+    if parsed.nil?
+      errors << "src/node_table.c: [NK_#{kind}] in nt_nk_traits is not a pure `|` of NTK_* bits: #{expr.strip}"
+      next
+    end
+    table[kind] = expand_trait_bits(parsed, defs)
+  end
+  table
+end
+
+# The NodeKinds matched by vp_write_kind: fail-closed statement parser over
+# `vp_write_kind(NodeKind <param>)` resolving its `NTK_*` masks against
+# `nt_nk_traits` in src/node_table.c and its explicit `<param> == NK_<kind>`
+# comparisons. Each `if (...) return VPW_PLAIN|VPW_LOGICAL;` arm is resolved
+# independently so overlaps between plain and logical writes are caught.
+def write_kinds_from_code(wk_text, errors)
+  if wk_text.empty?
+    errors << "src/value_pos.c has no vp_write_kind, which dispatches the write arms"
+    return []
+  end
+  hm = wk_text.match(/\bvp_write_kind\s*\(\s*NodeKind\s+(\w+)\s*\)\s*\{(.*)\z/m)
+  unless hm
+    errors << "vp_write_kind has an unrecognized signature or body"
+    return []
+  end
+  param, body = hm[1], hm[2]
+  if body.include?("{") || body.include?("}")
+    errors << "vp_write_kind must be flat `if (...) return VPW_*;` statements"
+    return []
+  end
+  stmts = body.split(";").map(&:strip).reject(&:empty?)
+  if stmts.empty? || stmts.last != "return VPW_NONE"
+    errors << "vp_write_kind must end with `return VPW_NONE;`"
+    return []
+  end
+  stmts = stmts[0..-2]
+  trait_var = nil
+  if stmts.first && (vm = stmts.first.match(/\A(?:const\s+)?uint32_t\s+(\w+)\s*=\s*nt_kind_traits\s*\(\s*#{Regexp.escape(param)}\s*\)\z/))
+    trait_var = vm[1]
+    stmts = stmts[1..]
+  end
+  defs = trait_macro_defs(errors)
+  table = :unloaded
+  kinds = []
+  stmts.each do |stmt|
+    im = stmt.match(/\Aif\s*\((.+)\)\s*return\s+(VPW_PLAIN|VPW_LOGICAL)\z/m)
+    unless im
+      errors << "vp_write_kind: unrecognized statement `#{stmt};`"
+      next
+    end
+    cond = strip_outer_parens(im[1])
+    disjuncts = split_top_level(cond, "||")
+    if disjuncts.nil?
+      errors << "vp_write_kind: unbalanced parentheses in `#{im[1].strip}`"
+      next
+    end
+    disjuncts.each do |raw_disj|
+      disj = strip_outer_parens(raw_disj)
+      if (km = disj.match(/\A#{Regexp.escape(param)}\s*==\s*NK_(\w+)\z/) ||
+               disj.match(/\ANK_(\w+)\s*==\s*#{Regexp.escape(param)}\z/))
+        kinds << km[1]
+      elsif (tm = disj.match(/\A(.+?)\s*&\s*(.+)\z/m)) &&
+            (strip_outer_parens(tm[1]) == trait_var ||
+             strip_outer_parens(tm[1]).match?(/\Ant_kind_traits\s*\(\s*#{Regexp.escape(param)}\s*\)\z/))
+        parsed = parse_ntk_or_expr(tm[2], require_atomic: true)
+        if parsed.nil? || parsed.empty?
+          errors << "vp_write_kind: unrecognized trait mask `#{tm[2].strip}`"
+          next
+        end
+        arm_bits = expand_trait_bits(parsed, defs)
+        table = load_nk_traits(defs, errors) if table == :unloaded
+        next unless table
+        table.each { |kind, entry_bits| kinds << kind unless (entry_bits & arm_bits).empty? }
+      else
+        errors << "vp_write_kind: unrecognized condition term `#{disj}`"
+      end
+    end
+  end
+  kinds
 end
 
 def check_field(kind, f, shape, prism, errors)
@@ -324,31 +550,42 @@ def check_node(kind, e, fields, prism, errors)
 end
 
 # A hand entry stands for an arm of the downward dispatch, and an arm there
-# stands for a hand entry: the `case NK_<kind>:` labels of DOWN_DISPATCH's
-# functions (comments left out, the generated arms are a file of their own)
-# are exactly the `hand` kinds. A hand arm for a kind the annotation
-# generates would be a second label for it, and one for a kind the
-# annotation does not call hand an arm nothing checks.
+# stands for a hand entry: `up: write` entries are matched by vp_write_kind
+# through nt_nk_traits (src/node_table.c), and every other `hand` entry has a
+# `case NK_<kind>:` label in vp_step. A hand arm for a kind the annotation
+# generates would be a second label for it, and one for a kind the annotation
+# does not call hand an arm nothing checks.
 def check_hand(nodes)
   code = iterator_code
   errors = []
-  down = DOWN_DISPATCH.map do |f|
-    text = function_code(code, f)
-    errors << "src/value_pos.c has no #{f}, which dispatches the hand arms" if text.empty?
-    text
-  end.join
-  labels = down.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
+  step_text = function_code(code, "vp_step")
+  errors << "src/value_pos.c has no vp_step, which dispatches the hand arms" if step_text.empty?
+  step_labels = step_text.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
+  write_kinds = write_kinds_from_code(function_code(code, "vp_write_kind"), errors)
   # vp_up_hand reads the hand kinds the other way: its labels are checked
   # apart from the downward ones
   up_labels = up_hand_code(code).scan(/\bcase\s+NK_(\w+)\s*:/).flatten
   hand = nodes.select { |_, e| e[:role] == "hand" }.keys
-  (hand - labels).each { |k| errors << "#{k}: role `hand`, but src/value_pos.c has no `case NK_#{k}:`" }
-  (labels - hand).each do |k|
-    role = nodes.dig(k, :role)
-    errors << (role ? "#{k}: has a hand-written `case NK_#{k}:` but its role is `#{role}`" :
-                      "#{k}: has a hand-written `case NK_#{k}:` but is not a `hand` entry")
+  hand_writes = hand.select { |k| nodes[k][:up] == "write" }
+  hand_step = hand - hand_writes
+  (hand_step - step_labels).each { |k| errors << "#{k}: role `hand`, but vp_step has no `case NK_#{k}:`" }
+  (step_labels - hand_step).each do |k|
+    if hand_writes.include?(k)
+      errors << "#{k}: marked `up: write`, but vp_step has a `case NK_#{k}:`"
+    else
+      role = nodes.dig(k, :role)
+      errors << (role ? "#{k}: has a hand-written `case NK_#{k}:` but its role is `#{role}`" :
+                        "#{k}: has a hand-written `case NK_#{k}:` but is not a `hand` entry")
+    end
   end
-  errors << "#{DOWN_DISPATCH.join(' and ')} repeat a case label" if labels.size != labels.uniq.size
+  errors << "vp_step repeats a case label" if step_labels.size != step_labels.uniq.size
+  (hand_writes - write_kinds).each { |k| errors << "#{k}: marked `up: write`, but vp_write_kind / nt_nk_traits does not match it" }
+  (write_kinds - hand_writes).each do |k|
+    role = nodes.dig(k, :role)
+    errors << (role == "hand" ? "#{k}: matched by vp_write_kind / nt_nk_traits, but is not marked `up: write`" :
+                                "#{k}: matched by vp_write_kind / nt_nk_traits, but is not a `hand` (`up: write`) entry")
+  end
+  errors << "vp_write_kind / nt_nk_traits matches a kind more than once" if write_kinds.size != write_kinds.uniq.size
   # the upward arms: one in vp_up_hand for each hand kind, except where the
   # annotation says the climb or the write rule reads it
   by_rule = hand.select { |k| nodes[k][:up] }

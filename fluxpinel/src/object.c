@@ -2637,6 +2637,13 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       else if (fx_is_fx_object(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_EXCEPTION && r.v.p))
         sp_gc_freeze(r.v.p);
       else if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_PROC && r.v.p) ((FxProc *)r.v.p)->p.frozen = 1;
+      /* a Thread, a Fiber, a Mutex and a ConditionVariable keep the bit in
+         the header of the runtime; the main thread and the root fiber are
+         statics with such a header */
+      else if (r.tag == SP_TAG_OBJ && r.v.p &&
+               (r.cls_id == SP_BUILTIN_THREAD || r.cls_id == SP_BUILTIN_FIBER || r.cls_id == SP_BUILTIN_MUTEX ||
+                r.cls_id == SP_BUILTIN_CONDVAR))
+        sp_gc_freeze(r.v.p);
       *out = r;
       return 1;
     }

@@ -104,7 +104,7 @@ static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
   if (!m->name || !sp_streq(m->name, "initialize_clone") || !m->pnames[k] || !sp_streq(m->pnames[k], "freeze")) return 0;
   int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
   int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
-  for (int i = 0; i < kn; i++) if (sp_streq(nt_str(nt, kws[i], "name"), "freeze")) return 1;
+  for (int i = 0; i < kn; i++) if (nt_name_is(nt, kws[i], SYM_FREEZE)) return 1;
   return 0;
 }
 /* The hook receives the original plus any explicit freeze: keyword.
@@ -2131,34 +2131,20 @@ static int sn_builtin_reopened_defines(Compiler *c, const char *nm) {
 static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int *wrote) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
-  switch (nt_kind(nt, n)) {
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
-    case NK_SymbolNode: case NK_StringNode: case NK_SelfNode: case NK_LocalVariableReadNode:
-    case NK_InstanceVariableReadNode: case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
-    case NK_ConstantReadNode:
-      return 1;
+  NodeKind k = nt_kind(nt, n);
+  uint32_t t = nt_kind_traits(k);
+  if (nt_is_read_or_lit_kind(k) && k != NK_ConstantPathNode) return 1;
+  if ((t & NTK_VAR_SLOT) && (t & NTK_ASSIGN_W) && !((t & NTK_AND_W) && !(t & NTK_LOCAL))) {
+    /* (a write of the receiver's own variable: the read is not the String the call has) */
+    const char *wn = nt_str(nt, n, "name");
+    uint32_t rslot = rk == NK_LocalVariableReadNode ? NTK_LOCAL
+                   : rk == NK_InstanceVariableReadNode ? NTK_IVAR
+                   : rk == NK_ClassVariableReadNode ? NTK_CVAR : NTK_GVAR;
+    if ((t & rslot) && (!wn || !nm || sp_streq(wn, nm))) { *wrote = 1; return 0; }
+  } else switch (k) {
     case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode:
     case NK_ElseNode: case NK_AndNode: case NK_OrNode: case NK_ArrayNode:
       break;
-    case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:
-    case NK_LocalVariableAndWriteNode:
-    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
-    case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode:
-    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode: {
-      /* (a write of the receiver's own variable: the read is not the String the call has) */
-      const char *wn = nt_str(nt, n, "name");
-      NodeKind wk = nt_kind(nt, n);
-      int same = rk == NK_LocalVariableReadNode ? (wk == NK_LocalVariableWriteNode || wk == NK_LocalVariableOperatorWriteNode ||
-                                                   wk == NK_LocalVariableOrWriteNode || wk == NK_LocalVariableAndWriteNode)
-               : rk == NK_InstanceVariableReadNode ? (wk == NK_InstanceVariableWriteNode || wk == NK_InstanceVariableOperatorWriteNode ||
-                                                      wk == NK_InstanceVariableOrWriteNode)
-               : rk == NK_ClassVariableReadNode ? (wk == NK_ClassVariableWriteNode || wk == NK_ClassVariableOperatorWriteNode ||
-                                                   wk == NK_ClassVariableOrWriteNode)
-               : (wk == NK_GlobalVariableWriteNode || wk == NK_GlobalVariableOperatorWriteNode ||
-                  wk == NK_GlobalVariableOrWriteNode);
-      if (same && (!wn || !nm || sp_streq(wn, nm))) { *wrote = 1; return 0; }
-      break;
-    }
     case NK_InterpolatedStringNode: {
       int pn = 0; const int *ps = nt_arr(nt, n, "parts", &pn);
       for (int i = 0; i < pn; i++) {

@@ -672,19 +672,12 @@ static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
 /* The writes whose value is placed where the write stands: a plain write's,
    and, with *may set, the value of `||=` and `&&=`, which may not run. */
 int elab_write_value_kind(NodeKind k, int *may) {
+  uint32_t t = nt_kind_traits(k);
   *may = 0;
-  switch (k) {
-    case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode:
-    case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode: case NK_ClassVariableWriteNode:
-      return 1;
-    case NK_ConstantOrWriteNode: case NK_ConstantPathOrWriteNode: case NK_LocalVariableOrWriteNode:
-    case NK_InstanceVariableOrWriteNode: case NK_GlobalVariableOrWriteNode: case NK_ClassVariableOrWriteNode:
-    case NK_ConstantAndWriteNode: case NK_ConstantPathAndWriteNode: case NK_LocalVariableAndWriteNode:
-    case NK_InstanceVariableAndWriteNode: case NK_GlobalVariableAndWriteNode: case NK_ClassVariableAndWriteNode:
-      *may = 1;
-      return 1;
-    default: return 0;
-  }
+  if (!(t & NTK_NAMED_SLOT)) return 0;
+  if (t & NTK_PLAIN_W) return 1;
+  if (t & NTK_LOGICAL_W) { *may = 1; return 1; }
+  return 0;
 }
 
 /* Where the load phase stands at child ch of node p, which stands at pp.
@@ -2877,6 +2870,32 @@ static int lr_one_header_class(Compiler *c, const char *name, int h) {
   }
   return one;
 }
+/* Does every write of `name` in the program, a header or a value's, name the class alias write d names
+   (lr_class_of): that class in *cls, with its core class in *core (a core class the table holds no class of
+   answers LR_UNKNOWN_CLASS and its slot)? Not where the name is one the top level answers without a write (a
+   builtin's) */
+static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int *cls, int *core) {
+  const NodeTable *nt = c->nt;
+  const LoadRecord *r = c->lrec;
+  int dcore = -1, one = name && !is_toplevel_const_name(name) ? lr_class_of(c, d, &dcore) : LR_UNKNOWN_CLASS;
+  if (!((one >= 0 && one < c->nclasses) || (one == LR_UNKNOWN_CLASS && dcore >= 0))) return 0;
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
+    int w = r->srcw[i].node, wcore = -1, wc;
+    NodeKind wk = nt_kind(nt, w);
+    if (nt_is_class_or_mod_kind(wk)) wc = elab_header_class(c, w, NULL, NULL);
+    else if (wk == NK_ConstantWriteNode) {
+      LrDef tw;
+      memset(&tw, 0, sizeof tw);
+      tw.node = w;
+      wc = lr_class_of(c, &tw, &wcore);
+    }
+    else return 0;
+    if (wc != one || wcore != dcore) return 0;
+  }
+  *cls = one;
+  if (core) *core = dcore;
+  return 1;
+}
 static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -2930,6 +2949,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
       nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node)) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
+  }
+  /* (...and so where it is an alias's write, `Base = BasicObject if c`, and every write of the name in the program
+     names that one class: lr_one_alias_class) */
+  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
+      nt_kind(nt, d->node) == NK_ConstantWriteNode && elab_point_may(c, d->node)) {
+    int one;
+    if (lr_one_alias_class(c, nm, d, &one, core)) return one;
   }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
@@ -3804,33 +3830,31 @@ static void lr_const_write(Compiler *c, int node, int e, int fc, int fs, int may
     fc = owner < 0 ? -owner - 2 : owner - 2;
     fs = owner < 0 ? LR_FS_SCLASS : LR_FS_NONE;
   }
-  switch (k) {
-    case NK_ConstantWriteNode: case NK_ConstantTargetNode:
-    case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-      break;
-    case NK_ConstantPathTargetNode: target = node; break;
-    case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
-    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
-      target = nt_ref(nt, node, "target");
-      break;
-    case NK_CallNode: {
-      const char *nm = nt_str(nt, node, "name");
-      int a = nt_ref(nt, node, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-      /* a native binding's class declaration names it at Object, as its
-         class table holds it (register_ffi_decls) */
-      if ((name = lr_native_struct_name(nt, node))) {
-        lr_write(c->lrec, ELAB_CONST, lr_const_owner(LR_MAIN), name, node, 0, may);
-        return;
-      }
-      if (!nm || !is_const_set_name(nm) || an < 2 || !(name = vis_arg_name(nt, av[0]))) return;
-      int rv = nt_ref(nt, node, "receiver");
-      owner = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ?
-        (fs == LR_FS_SCLASS ? lr_sg_const_owner(fc) : lr_const_owner(lr_object_as_main(c, fc))) : lr_path_const_owner(c, node, rv);
-      lr_write(c->lrec, ELAB_CONST, owner, name, node, lr_nil_value(nt, av[1]), may);
+  uint32_t kt = nt_kind_traits(k);
+  if ((kt & NTK_CONST) && (kt & NTK_ANY_WRITE)) {
+    /* bare constant write/target */
+  } else if (k == NK_ConstantPathTargetNode) {
+    target = node;
+  } else if ((kt & NTK_CPATH) && (kt & NTK_ASSIGN_W)) {
+    target = nt_ref(nt, node, "target");
+  } else if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int a = nt_ref(nt, node, "arguments"), an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    /* a native binding's class declaration names it at Object, as its
+       class table holds it (register_ffi_decls) */
+    if ((name = lr_native_struct_name(nt, node))) {
+      lr_write(c->lrec, ELAB_CONST, lr_const_owner(LR_MAIN), name, node, 0, may);
       return;
     }
-    default: return;
+    if (!nm || !is_const_set_name(nm) || an < 2 || !(name = vis_arg_name(nt, av[0]))) return;
+    int rv = nt_ref(nt, node, "receiver");
+    owner = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ?
+      (fs == LR_FS_SCLASS ? lr_sg_const_owner(fc) : lr_const_owner(lr_object_as_main(c, fc))) : lr_path_const_owner(c, node, rv);
+    lr_write(c->lrec, ELAB_CONST, owner, name, node, lr_nil_value(nt, av[1]), may);
+    return;
+  } else {
+    return;
   }
   if (!(name = lr_const_written(nt, node))) return;
   if (target >= 0) {
@@ -5936,12 +5960,10 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       const char *hl = lr_leaf(nt, nt_ref(nt, id, "constant_path"));
       if (hl) ani_add(&x->hkey, hl, id);
     }
-    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-             k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode)
-      anh_add(&x->cw, nt_str(nt, id, "name"));
-    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
-             k == NK_ConstantPathOperatorWriteNode)
-      anh_add(&x->cw, nt_str(nt, nt_ref(nt, id, "target"), "name"));
+    else if ((nt_kind_traits(k) & NTK_CONST_SLOT) && (nt_kind_traits(k) & NTK_ANY_WRITE)) {
+      int cn = ((nt_kind_traits(k) & NTK_CPATH) && !(nt_kind_traits(k) & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+      anh_add(&x->cw, nt_str(nt, cn, "name"));
+    }
     x->copen |= lr_defines_const_missing(nt, id);
     if (k != NK_CallNode) continue;
     const char *cn = nt_str(nt, id, "name");
@@ -7330,14 +7352,8 @@ static int lr_node_dispatches(const NodeTable *nt, int n) {
    back into the program (a global's setter may: $stdout= asks the value
    respond_to?, $0= asks it to_str). */
 static int lr_variable_write(NodeKind k) {
-  switch (k) {
-    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-    case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
-    case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-    case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
-      return 1;
-    default: return 0;
-  }
+  uint32_t t = nt_kind_traits(k);
+  return (t & (NTK_IVAR | NTK_CVAR)) != 0 && (t & NTK_ANY_WRITE) != 0;
 }
 
 /* Does the tree, as it is now, write constant `name` other than by a class
@@ -12996,8 +13012,19 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
 }
 /* ...and has may version v run when p does: its statement has, and v with
    it (no condition inside the statement, LR_MAY_IN)? */
+/* Is p in the body of the class or module header that is node's statement
+   (a frame around p's statement): the header has run, and made its
+   constant, before any statement of its body runs */
+static int lr_frame_holds(const LoadRecord *r, int node, LoadPoint p) {
+  const LrStmt *sv = lr_stmt_of(r, node);
+  if (!sv || sv->region < 0 || p.region != sv->region || p.seq < 0 || p.seq >= r->nst) return 0;
+  int hs = (int)(sv - r->st);
+  for (int g = r->st[p.seq].frame, hops = 0; g >= 0 && hops < 256; g = r->st[g].frame, hops++)
+    if (g == hs) return 1;
+  return 0;
+}
 static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p) {
-  return v->may != LR_MAY_IN && lr_stmt_dominates(r, v->node, p);
+  return v->may != LR_MAY_IN && (lr_stmt_dominates(r, v->node, p) || lr_frame_holds(r, v->node, p));
 }
 
 /* Does child x of node p run before its child y? Two elements of one
@@ -17273,6 +17300,27 @@ static int lr_settled(Compiler *c, int node, LoadPoint p) {
   return s && s->region >= 0 && !s->may && !s->partial && elab_cmp(elab_point_of(c, node), p) == PROG_BEFORE;
 }
 
+/* lr_settled, where a statement's partial run comes only from the
+   iterators' blocks around the class or module bodies that hold it: each
+   body runs its statements whole (fmay, fpartial), and each block runs
+   for sure, and reaches the body's statement for sure, by its row's count
+   (blk without skip or unsure) */
+static int lr_settled_whole(Compiler *c, int node, LoadPoint p) {
+  const LoadRecord *r = c->lrec;
+  const LrStmt *s = node >= 0 ? lr_stmt_of(r, node) : NULL;
+  if (!s || s->region < 0 || s->may || elab_cmp(elab_point_of(c, node), p) != PROG_BEFORE) return 0;
+  for (int d = 0; s->partial; d++) {
+    if (d > 32 || s->fmay || s->fpartial || s->frame < 0) return 0;
+    s = &r->st[s->frame];
+    if (s->may || (s->partial && !(s->blk && !s->skip && !s->unsure))) return 0;
+    if (!s->fpartial) break;
+    /* (a block's partial: the frame around the block's call counts on) */
+    if (!s->blk) return 0;
+    if (s->frame < 0) break;
+  }
+  return 1;
+}
+
 /* Is class k Object, Kernel or BasicObject, whose program methods and
    mixins no Class emitter lists among a class's inherited ones? */
 static int lr_core_owner(Compiler *c, int k) {
@@ -17562,7 +17610,7 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
       /* (an extend or a singleton prepend gives the class object's methods, not the constants its ancestry holds:
          `Model.extend Finder` is a mixin of Model that stays out of the lookup of Finder's const_get) */
       if (elab_mix_on_singleton(kc->mix[j].kind)) continue;
-      if (!lr_settled(c, kc->mix[j].node, from)) return 0;
+      if (!lr_settled(c, kc->mix[j].node, from) && !lr_settled_whole(c, kc->mix[j].node, from)) return 0;
       int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
       if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
       for (int k = 0; k < n && !have; k++) have = seen[k] == m;
@@ -20944,7 +20992,7 @@ static int lr_feat_blk_def(Compiler *c, int d, int w, int *nilform) {
   *nilform = 0;
   if (n == 1 && nt_kind(nt, st[0]) == NK_IfNode) {
     int pr = nt_ref(nt, st[0], "predicate"), l = nt_ref(nt, st[0], "statements");
-    int rc = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "name") && sp_streq(nt_str(nt, pr, "name"), "nil?") &&
+    int rc = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_name_is(nt, pr, SYM_NIL_P) &&
              nt_ref(nt, pr, "block") < 0 ? nt_ref(nt, pr, "receiver") : -1;
     const char *q = rc >= 0 && nt_kind(nt, rc) == NK_LocalVariableReadNode ? nt_str(nt, rc, "name") : NULL;
     int opt = 0;
@@ -21611,7 +21659,7 @@ static int lr_feat_dep_base(Compiler *c, int cls, const char *iv, LoadPoint p, i
    the hook's parameter, with strictly one plain required block parameter?
    *iv the ivar, *inner the block's call */
 static int lr_feat_dep_each(const NodeTable *nt, int s, const char *param, const char **iv, int *inner) {
-  if (s < 0 || !param || nt_kind(nt, s) != NK_CallNode || !nt_str(nt, s, "name") || !sp_streq(nt_str(nt, s, "name"), "each")) return 0;
+  if (s < 0 || !param || nt_kind(nt, s) != NK_CallNode || !nt_name_is(nt, s, SYM_EACH)) return 0;
   int rc = nt_ref(nt, s, "receiver"), blk = nt_ref(nt, s, "block"), ac = 0, rn = 0, bn = 0, mc = 0;
   nt_call_args(nt, s, &ac);
   if (ac || rc < 0 || nt_kind(nt, rc) != NK_InstanceVariableReadNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
@@ -22080,14 +22128,14 @@ static const char *lr_cmod_def_read(const NodeTable *nt, int d, const char **eva
   }
   if (!got || !sp_streq(got, name)) return NULL;
   const int *ev = es >= 0 ? nt_arr(nt, es, "body", &m) : NULL;
-  if (!ev || m != 1 || nt_kind(nt, ev[0]) != NK_CallNode || !sp_streq(nt_str(nt, ev[0], "name"), "const_set") ||
+  if (!ev || m != 1 || nt_kind(nt, ev[0]) != NK_CallNode || !nt_name_is(nt, ev[0], SYM_CONST_SET) ||
       nt_ref(nt, ev[0], "block") >= 0) return NULL;
   int sr = nt_ref(nt, ev[0], "receiver");
   av = nt_call_args(nt, ev[0], &ac);
   const char *sname = ac == 2 ? lr_feat_lit_name(nt, av[0]) : NULL;
   if ((sr >= 0 && nt_kind(nt, sr) != NK_SelfNode) || ac != 2 || !sname || !sp_streq(sname, name)) return NULL;
   int mn = av[1], mr = nt_kind(nt, mn) == NK_CallNode ? nt_ref(nt, mn, "receiver") : -1;
-  if (mr < 0 || !sp_streq(nt_str(nt, mn, "name"), "new") || nt_ref(nt, mn, "arguments") >= 0 || nt_ref(nt, mn, "block") >= 0 ||
+  if (mr < 0 || !nt_name_is(nt, mn, SYM_NEW) || nt_ref(nt, mn, "arguments") >= 0 || nt_ref(nt, mn, "block") >= 0 ||
       nt_kind(nt, mr) != NK_ConstantReadNode || !sp_streq(lr_written_name(nt, mr), "Module")) return NULL;
   /* the block run as the module's body */
   int er = nt_ref(nt, st[1], "receiver"), eb = nt_ref(nt, st[1], "block");

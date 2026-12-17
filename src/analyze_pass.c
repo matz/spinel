@@ -20333,6 +20333,97 @@ static int bind_exc_reopen_params(Compiler *c, int id, const char *name) {
   return changed;
 }
 
+static int bind_cext_box(Compiler *c, int id) {
+  int n; const int *av = nt_call_args(c->nt, id, &n);
+  CextWalk own, *seen = cext_walk_begin(c, &own);
+  int walked = 0;
+  for (int j = 0; j < n; j++) walked |= cext_widen_containers(c, av[j], seen);
+  cext_walk_end(seen, &own, walked);
+  return walked;
+}
+
+/* C invokes a Method passed as a callback with its declared scalar types.
+   A pointer keeps the trampoline's own representation. */
+static int bind_ffi_callbacks(Compiler *c, int id, int recv, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rcmod = key_name(c, recv);
+  int fi = rcmod ? ffi_find_func(c, rcmod, name) : -1;
+  if (fi < 0) return 0;
+  int changed = 0;
+  int fan; const int *fav = nt_call_args(nt, id, &fan);
+  for (int ai = 0; ai < fan && ai < c->ffi_funcs[fi].nargs; ai++) {
+    int cbi = ffi_find_callback(c, rcmod, c->ffi_funcs[fi].args[ai]);
+    if (cbi < 0 || !is_method_obj_call(c, fav[ai])) continue;
+    int tmi = method_obj_target_mi(c, fav[ai]);
+    if (tmi < 0) continue;
+    Scope *ts = &c->scopes[tmi];
+    const FfiCallback *cb = &c->ffi_callbacks[cbi];
+    for (int k = 0; k < cb->nargs && k < ts->nparams; k++) {
+      TyKind st = ffi_spec_to_ty(cb->arg_specs[k]);
+      if (st != TY_INT && st != TY_FLOAT && st != TY_STRING && st != TY_BOOL) continue;
+      LocalVar *pl = ts->pnames[k] ? scope_local(ts, ts->pnames[k]) : NULL;
+      if (pl && !pl->rbs_seeded) changed |= lv_widen(pl, st);
+    }
+  }
+  return changed;
+}
+
+/* raise Cls, message constructs Cls.new(message). A post parameter
+   can take the message past a default. Lay out that call once. */
+static int bind_raise_message(Compiler *c, int mi, int arg, TyKind at) {
+  if (mi < 0 || at == TY_UNKNOWN) return 0;
+  Scope *m = &c->scopes[mi];
+  int changed = 0;
+  ArgLayout layout;
+  call_layout(c, m, &arg, 1, &layout);
+  for (int i = 0; i < m->nparams; i++) {
+    if (layout_plain_arg(c, m, &arg, &layout, i) != arg || !m->pnames[i]) continue;
+    LocalVar *p = scope_local(m, m->pnames[i]);
+    if (p && !p->rbs_seeded) changed |= slot_take(c, p, at, arg);
+  }
+  arg_layout_free(&layout);
+  return changed;
+}
+
+static int bind_raise_params(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n; const int *av = nt_call_args(nt, id, &n);
+  if (n < 2) return 0;
+  if (nt_is_const_ref_kind(nt_kind(nt, av[0]))) {
+    int ci = key_name(c, av[0]) ? const_node_class_index(c, av[0]) : -1;
+    if (ci < 0 || !class_is_exc_subclass(c, ci)) return 0;
+    int mi = cplan_hook_target(c, id, ci, "initialize", NULL);
+    return mi >= 0 ? bind_raise_message(c, mi, av[1], infer_type(c, av[1])) : 0;
+  }
+  if (nt_kind(nt, av[1]) == NK_KeywordHashNode) return 0;
+  TyKind kt = infer_type(c, av[0]);
+  if (kt != TY_CLASS && kt != TY_POLY) return 0;
+  TyKind at = infer_type(c, av[1]);
+  if (at == TY_UNKNOWN) return 0;
+  /* A class value can reach any live version of an escaped exception. */
+  int changed = 0;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    if (!class_is_exc_subclass(c, ci) || !class_value_escapes(c, ci)) continue;
+    int ims[VER_MAX_ARMS], whole;
+    int count = cplan_new_initializers(c, ci, ims, VER_MAX_ARMS, &whole);
+    for (int j = 0; j < count; j++) changed |= bind_raise_message(c, ims[j], av[1], at);
+  }
+  return changed;
+}
+
+/* dup and clone pass the original object to initialize_copy. */
+static int bind_copy_hook(Compiler *c, int id, int recv) {
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return 0;
+  int mi = cplan_hook_target(c, id, ty_object_class(rt), "initialize_copy", NULL);
+  if (mi < 0) return 0;
+  Scope *m = &c->scopes[mi];
+  /* emit_init_copy_call passes the original in slot zero. */
+  LocalVar *p = m->nparams && m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  return p && !p->rbs_seeded && lv_widen(p, rt);
+}
+
 /* Type or widen a Struct/Data class's members for a dynamic splat `new`
    (a sole `*splat`, or a forwarded `(pos, *rest, **kw)` call whose class
    facts positively identify named record classes). */
@@ -20534,113 +20625,14 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
        its dummy-argument shape must not type real method params */
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (c->n_cext_extensions && name && sp_streq(name, "__cext_box") &&
-        nt_int(nt, id, "cext_synthetic", 0)) {
-      int ac = 0, an = nt_ref(nt, id, "arguments");
-      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-      CextWalk own, *seen = cext_walk_begin(c, &own);
-      int walked = 0;
-      for (int j = 0; j < ac; j++) walked |= cext_widen_containers(c, av[j], seen);
-      cext_walk_end(seen, &own, walked);
-      changed |= walked;
+    if (c->n_cext_extensions && name && sp_streq(name, "__cext_box") && nt_int(nt, id, "cext_synthetic", 0)) {
+      changed |= bind_cext_box(c, id);
       continue;
     }
-
-    /* `Mod.fn(..., method(:m), ...)` where Mod declares `ffi_func fn` and the
-       spec at that position is an ffi_callback: C calls m with the callback's
-       declared argument types, as a call site would, so they seed m's
-       parameters. A method reached only through the callback otherwise kept
-       Integer parameters, and the trampoline cast a double argument to
-       sp_int (1.5 arrived as 1). Number, String and boolean specs only; a
-       pointer stays as the trampoline has always passed it. */
-    if (recv >= 0 && name && c->n_ffi_funcs > 0 && c->n_ffi_callbacks > 0) {
-      NodeKind rk_k = nt_kind(nt, recv);
-      const char *rcmod = (nt_is_const_ref_kind(rk_k))
-                          ? key_name(c, recv) : NULL;
-      int fi = -1;
-      for (int k = 0; rcmod && k < c->n_ffi_funcs; k++)
-        if (sp_streq(c->ffi_funcs[k].mod, rcmod) && sp_streq(c->ffi_funcs[k].name, name)) { fi = k; break; }
-      if (fi >= 0) {
-        int fan; const int *fav = nt_call_args(nt, id, &fan);
-        for (int ai = 0; ai < fan && ai < c->ffi_funcs[fi].nargs; ai++) {
-          int cbi = ffi_find_callback(c, rcmod, c->ffi_funcs[fi].args[ai]);
-          if (cbi < 0 || !is_method_obj_call(c, fav[ai])) continue;
-          int tmi = method_obj_target_mi(c, fav[ai]);
-          if (tmi < 0) continue;
-          Scope *ts = &c->scopes[tmi];
-          const FfiCallback *cb = &c->ffi_callbacks[cbi];
-          for (int k = 0; k < cb->nargs && k < ts->nparams; k++) {
-            TyKind st = ffi_spec_to_ty(cb->arg_specs[k]);
-            if (st != TY_INT && st != TY_FLOAT && st != TY_STRING && st != TY_BOOL) continue;
-            LocalVar *pl = ts->pnames[k] ? scope_local(ts, ts->pnames[k]) : NULL;
-            if (pl && !pl->rbs_seeded) changed |= lv_widen(pl, st);
-          }
-        }
-      }
-    }
-
-    /* `raise Cls, arg` constructs `Cls.new(arg)` for a user exception
-       subclass, so seed Cls#initialize's first param from arg's type --
-       without this the param stays TY_UNKNOWN and the constructor gets
-       marked unreachable, dropping the initialize call (#1415). */
-    if (recv < 0 && name && sp_streq(name, "raise")) {
-      int ran; const int *rav = nt_call_args(nt, id, &ran);
-      if (ran >= 2 && nt_type(nt, rav[0]) &&
-          (nt_kind(nt, rav[0]) == NK_ConstantReadNode || nt_kind(nt, rav[0]) == NK_ConstantPathNode)) {
-        const char *rcn = key_name(c, rav[0]);
-        int rci = rcn ? const_node_class_index(c, rav[0]) : -1;
-        if (rci >= 0 && class_is_exc_subclass(c, rci)) {
-          int imi = cplan_hook_target(c, id, rci, "initialize", NULL);
-          /* the message is `Cls.new(arg)`'s one argument, into the
-             parameter its layout funds: `initialize(a = 5, b)` takes it in b */
-          Scope *im = imi >= 0 ? &c->scopes[imi] : NULL;
-          for (int i = 0; im && i < im->nparams; i++) {
-            if (call_param_arg(c, im, &rav[1], 1, i) != rav[1]) continue;
-            LocalVar *ip = scope_local(im, im->pnames[i]);
-            TyKind at = infer_type(c, rav[1]);
-            if (ip && !ip->rbs_seeded && at != TY_UNKNOWN) changed |= slot_take(c, ip, at, rav[1]);
-          }
-        }
-      }
-      /* `raise k, arg` with the class in a variable: every exception class
-         whose value can reach k is constructed from arg the same way */
-      else if (ran >= 2 && nt_kind(nt, rav[1]) != NK_KeywordHashNode) {
-        TyKind kt = infer_type(c, rav[0]);
-        TyKind at = kt == TY_CLASS || kt == TY_POLY ? infer_type(c, rav[1]) : TY_UNKNOWN;
-        for (int rci = 0; at != TY_UNKNOWN && rci < c->nclasses; rci++) {
-          if (!class_is_exc_subclass(c, rci) || !class_value_escapes(c, rci)) continue;
-          /* (the class is any one the value reaches, at any point: every
-             initialize a construction of it may run takes the message) */
-          int ims[VER_MAX_ARMS], whole, nim = cplan_new_initializers(c, rci, ims, VER_MAX_ARMS, &whole);
-          for (int vi = 0; vi < nim; vi++) {
-            Scope *im = &c->scopes[ims[vi]];
-            for (int i = 0; i < im->nparams; i++) {
-              if (call_param_arg(c, im, &rav[1], 1, i) != rav[1]) continue;
-              LocalVar *ip = scope_local(im, im->pnames[i]);
-              if (ip && !ip->rbs_seeded) changed |= slot_take(c, ip, at, rav[1]);
-            }
-          }
-        }
-      }
-    }
-
-    /* `obj.dup` / `obj.clone` for a user object call the class's initialize_copy
-       hook (in codegen) with the original as the sole argument. That call has no
-       Ruby CallNode, so seed the hook's first param to the receiver's class here
-       -- otherwise it stays TY_UNKNOWN and the backstop prunes the method. */
-    if (recv >= 0 && name && is_object_copy(name)) {
-      TyKind drt = infer_type(c, recv);
-      if (ty_is_object(drt)) {
-        int dcid = ty_object_class(drt);
-        int dmi = cplan_hook_target(c, id, dcid, "initialize_copy", NULL);
-        if (dmi >= 0 && c->scopes[dmi].nparams >= 1) {
-          LocalVar *dp = scope_local(&c->scopes[dmi], c->scopes[dmi].pnames[0]);
-          if (dp && !dp->rbs_seeded) {
-            if (lv_widen(dp, ty_object(dcid))) changed = 1;
-          }
-        }
-      }
-    }
+    if (recv >= 0 && name && c->n_ffi_funcs && c->n_ffi_callbacks)
+      changed |= bind_ffi_callbacks(c, id, recv, name);
+    if (recv < 0 && name && sp_streq(name, "raise")) changed |= bind_raise_params(c, id);
+    if (recv >= 0 && name && is_object_copy(name)) changed |= bind_copy_hook(c, id, recv);
 
     /* <method>.call(args): bind the call-site arg types to the target
        method's params (the Method ABI is the only call site for a method

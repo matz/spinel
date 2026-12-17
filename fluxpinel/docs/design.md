@@ -600,8 +600,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     `read` with a length answers a binary String, and so does `foreach`
     with a binary `mode:`. A read of the disk gives the same answers.
   - `File.open` and `File.new` open a file of the table for a read (mode
-    `r` or `rb`). The File reads a copy of the bytes in a file with no
-    name. Any other mode asks the disk, which has no such path.
+    `r` or `rb`, with an encoding or not). The File reads a copy of the
+    bytes in a file of the temporary directory, which has no name after
+    the open. Any other mode asks the disk, which has no such path.
   - The table has no listing. `File.stat` and `Dir.glob` ask the disk,
     which has no such path.
   - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
@@ -1393,10 +1394,12 @@ option `--select`.
     finds no new directory.
   - A program whose gems spinel compiles is a binary of spinel. The gems
     are a part of that binary.
-  - A gem can load a file by a path that it makes when it runs: an
-    `autoload` whose path is no string literal. spinel compiles the
-    line, and its binary fails there. For such a gem, the command shows
-    the line, and the interpreter runs all of the program.
+  - A gem can need its files when the program runs. One sign is an
+    `autoload` whose path is no string literal. The other sign is a read
+    of the place of the file (`__dir__`, `__FILE__`), as for a data file
+    beside lib. spinel compiles such a line, and its binary then needs
+    the gem on the machine. For such a gem, the command shows the line,
+    and the interpreter runs all of the program.
   - The table of a binary with the interpreter has each file of the
     directory of a gem, under `/@fluxpinel/gems/GEM-VERSION`. The lib
     directories are in the `$LOAD_PATH` of the binary. `File.open` reads

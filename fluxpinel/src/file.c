@@ -443,21 +443,41 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   sp_File *f;
   /* A file in the binary (the table of FX_EMBED), for a read: a gem opens
      a data file of its own by a path from __dir__. The File reads a copy
-     of the bytes in a file with no name. Any other mode goes to the
-     runtime, which raises Errno::ENOENT for the path. */
+     of the bytes in a file of the temporary directory, which has no name
+     after the open. The runtime opens the copy, so the mode, its
+     encoding and the flags of the descriptor are those of an open of
+     the disk. Any other mode, and a mode that the runtime refuses, go
+     to the runtime with the path of the table: it raises ArgumentError
+     for the mode, or Errno::ENOENT for the path. */
   size_t elen;
   const char *bytes = fx_path_embedded(path) ? fx_embed_bytes(path, &elen) : NULL;
   const char *m = mode.tag == SP_TAG_NIL ? "r" : sp_rbval_is_string(mode) ? sp_poly_arg_str_chk(mode) : NULL;
-  if (bytes && m && m[0] == 'r' && !strchr(m, '+')) {
-    FILE *t = tmpfile();
+  int fl = bytes && m ? sp_io_mode_open_flags(m) : -1;
+  if (fl >= 0 && (fl & O_ACCMODE) == O_RDONLY && !(fl & (O_CREAT | O_TRUNC | O_APPEND))) {
+    const char *dir = getenv("TMPDIR");
+    char tmp[PATH_MAX];
     int fd = -1;
-    if (t) {
-      if (fwrite(bytes, 1, elen, t) == elen && !fflush(t)) fd = dup(fileno(t));
-      fclose(t);
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s/fluxpinel-XXXXXX", dir && *dir ? dir : "/tmp") < sizeof tmp) fd = mkstemp(tmp);
+    else errno = ENAMETOOLONG;
+    int failed = fd < 0 ? errno : 0;
+    size_t done = 0;
+    while (!failed && done < elen) {
+      ssize_t n = write(fd, bytes + done, elen - done);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) failed = errno ? errno : EIO;
+      else done += (size_t)n;
     }
-    if (fd < 0) sp_raise_cls("Errno::ENOENT", sp_sprintf("No such file or directory @ rb_sysopen - %s", path));
-    lseek(fd, 0, SEEK_SET);
-    f = sp_File_for_fd_path(fd, m, 1, path);
+    if (fd >= 0) close(fd);
+    if (failed) {
+      /* the error of the copy, with the path that the program gave */
+      if (fd >= 0) unlink(tmp);
+      sp_raise_cls(sp_errno_class_name(failed), sp_sprintf("%s @ rb_sysopen - %s", strerror(failed), path));
+    }
+    const char *copy = sp_str_dup_external(tmp);
+    SP_GC_ROOT_STR(copy);
+    FX_UNLOCKED_ROOT(f = sp_File_open_val(copy, mode, p), SP_GC_ROOT(f));
+    unlink(tmp);
+    if (f) f->path = sp_str_keep(path);
     if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
     return f;
   }

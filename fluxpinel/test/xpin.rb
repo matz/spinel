@@ -644,15 +644,19 @@ def section_compile_gems(checks, root, _prefix, _sources)
   away = File.join(root, "compiled-gems")
   FileUtils.mkdir_p(away)
   want, = Open3.capture2("ruby", *libs, "bin/report.rb", chdir: dir)
-  place = "#{File.realpath(home)}/gems/datagem-1.2.0/lib/datagem.rb:7"
-  told = "xpin: #{place}: the interpreter runs the autoload with a path that the gem makes when it runs\n" \
-         "xpin: the interpreter runs all of the program\n"
+  all = "xpin: the interpreter runs all of the program\n"
+  gems = File.join(File.realpath(home), "gems")
+  told = "xpin: #{gems}/datagem-1.2.0/lib/datagem.rb:6: the gem reads its own place on the disk (__dir__)\n#{all}"
   out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/report.rb", chdir: dir)
-  checks << ["gems: --dry-run names the autoload of a gem that the interpreter runs",
+  checks << ["gems: --dry-run names the line of a gem that needs the files of the gem",
              st.success? && out == told && err.empty? && !File.exist?(File.join(dir, "report")), out + err]
+  # a gem that spinel compiles, with a read of a data file by __dir__
+  words = "xpin: #{gems}/wordgem-0.1.0/lib/wordgem.rb:4: the gem reads its own place on the disk (__dir__)\n#{all}"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
+  checks << ["gems: a read of a data file by __dir__ is such a line", st.success? && out == words && err.empty?, out + err]
   _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/report.rb", "-o", "report", chdir: dir)
   built = st.success? && err.start_with?(told) && err.lines.last.start_with?("xpin: built report with the interpreter in ")
-  checks << ["gems: a gem with an autoload of the run time makes the binary with the interpreter", built, err]
+  checks << ["gems: a gem that needs its files makes the binary with the interpreter", built, err]
   FileUtils.mv(File.join(dir, "report"), away) if File.file?(File.join(dir, "report"))
   plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)

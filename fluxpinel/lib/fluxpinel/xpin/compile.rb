@@ -36,10 +36,10 @@
 # fails for it.
 #
 # A program can require a gem of RubyGems (gems.rb). The command finds the
-# lib directory of each gem, and spinel takes it with -I. A gem with an
-# autoload of a path of the run time makes a binary in which the
-# interpreter runs all of the program, and the files of the gems are in
-# the table.
+# lib directory of each gem, and spinel takes it with -I. A gem that needs
+# its files when the program runs (an autoload of a path of the run time,
+# a read of __dir__) makes a binary in which the interpreter runs all of
+# the program, and the files of the gems are in the table.
 #
 # The steps of the binary with the interpreter:
 #
@@ -105,8 +105,9 @@ module Fluxpinel
           @gems = Gems.new(@kit.spinel, @root, file)
           place = @gems.deferred.first
           if place
-            # spinel compiles the line, and its binary fails there
-            say "#{place.file}:#{place.line}: the interpreter runs the #{place.what}"
+            # spinel compiles the line, and its binary needs the files of
+            # the gem on the machine there
+            say "#{place.file}:#{place.line}: #{place.what}"
             say "the interpreter runs all of the program"
             return 0 if dry
             start = now

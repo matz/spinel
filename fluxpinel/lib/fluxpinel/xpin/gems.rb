@@ -21,10 +21,21 @@
 #
 # spinel compiles such a line, and the binary then fails at that line: a
 # binary of spinel alone runs no Ruby file. The interpreter loads the
-# file. So `deferred` names each such line, and a program that has one
-# becomes a binary in which the interpreter runs all of the program. The
-# table of the binary has each file of the directories of the gems
-# (`pairs`), as the path is not known before the run.
+# file.
+#
+# A gem can also read a file of its own by a path from its place on the
+# disk:
+#
+#   File.read(File.join(__dir__, "../data/words.txt"))
+#
+# A binary of spinel alone reads that path of the machine of the build,
+# and fails on a machine with no such gem.
+#
+# So `deferred` names each such line, and a program that has one becomes a
+# binary in which the interpreter runs all of the program. The table of
+# the binary has each file of the directories of the gems (`pairs`), as
+# the path is not known before the run, and __dir__ is then a path of the
+# table.
 
 require "prism"
 require "shellwords"
@@ -79,13 +90,14 @@ module Fluxpinel
         @dirs.map { |lib| "#{Program::ROOT}/#{DIR}/#{File.basename(File.dirname(lib))}/lib" }
       end
 
-      # The places of the gems that load a file by a path of the run time:
-      # an autoload whose path is no string literal. A file that Prism
-      # does not parse has none.
+      # The places of the gems that need the files of the gem when the
+      # program runs: an autoload whose path is no string literal, and a
+      # read of the place of the file (__dir__, __FILE__). A file that
+      # Prism does not parse has none.
       def deferred
         @dirs.flat_map { |d| Dir.glob(File.join(d, "**", "*.rb")).sort }.flat_map do |file|
           result = Prism.parse(File.read(file))
-          result.errors.empty? ? autoloads(result.value, file) : []
+          result.errors.empty? ? places(result.value, file).sort_by(&:line) : []
         end
       end
 
@@ -144,14 +156,20 @@ module Fluxpinel
         ((a + [0] * (size - a.size)) <=> (b + [0] * (size - b.size))) > 0
       end
 
-      def autoloads(node, file, found = [])
+      AUTOLOAD = "the gem loads a file by a path that it makes when it runs (autoload)"
+      OWN_PLACE = "the gem reads its own place on the disk"
+
+      def places(node, file, found = [])
+        line = node.location.start_line
         if node.is_a?(Prism::CallNode) && node.name == :autoload
           args = node.arguments&.arguments || []
-          unless args.size == 2 && args[1].is_a?(Prism::StringNode)
-            found << Place.new(file, node.location.start_line, "autoload with a path that the gem makes when it runs")
-          end
+          found << Place.new(file, line, AUTOLOAD) unless args.size == 2 && args[1].is_a?(Prism::StringNode)
+        elsif node.is_a?(Prism::CallNode) && node.name == :__dir__ && node.receiver.nil?
+          found << Place.new(file, line, "#{OWN_PLACE} (__dir__)")
+        elsif node.is_a?(Prism::SourceFileNode)
+          found << Place.new(file, line, "#{OWN_PLACE} (__FILE__)")
         end
-        node.compact_child_nodes.each { |child| autoloads(child, file, found) }
+        node.compact_child_nodes.each { |child| places(child, file, found) }
         found
       end
     end

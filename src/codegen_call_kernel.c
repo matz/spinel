@@ -78,7 +78,7 @@ static const char *p_inspect_fn(Compiler *c, const char *name) {
 }
 static int emit_p_splat_value(Compiler *c, const char *name, int is_p, int argc, const int *argv, Buf *b) {
   int t = ++g_tmp;
-  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", t, t);
+  buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", t, " ");
   for (int k = 0; k < argc; k++) {
     if (emit_poly_concat_splat(c, t, argv[k], b)) buf_puts(b, " ");
     else {
@@ -616,8 +616,8 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
        only a nil answers a new {} */
     else if (ty_is_object(at) && comp_ary_is_hash(c, ty_object_class(at))) {
       int th = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, av[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : _t%d; })", th, th, th);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, av[0], th, " ", b);
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : _t%d; })", th, th);
     }
     else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, 0, b)) {}
     /* an object answers through its own #to_hash (#3721) */
@@ -685,7 +685,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent);
   /* rooted too: a #to_str's answer lives on the heap, and every arg
      below boxes */
-  buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", tf, fb.p ? fb.p : "", tf);
+  emit_root_cstr(g_pre, tf, fb.p ? fb.p : "", "\n");
   free(fb.p);
   emit_pre_format_args(c, av, ac, ta);
   /* a nil format is CRuby's TypeError. The check sits at the call site, as
@@ -695,7 +695,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
   if (!repr_of(c, av[0]).may_nil)
     buf_printf(b, "%s(_t%d, _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
-    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(_t%d), _t%d)", tf, ta);
+    buf_printf(b, "%s(sp_str_arg_not_nil(_t%d), _t%d)", str_format_fn_lit(NULL), tf, ta);
   return 1;
   return 0;
 }
@@ -1248,7 +1248,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
        argument array. */
     if (argc >= 2) {
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", t, t);
+      buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", t, " ");
       for (int k = 0; k < argc; k++) {
         buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
         emit_boxed(c, argv[k], b);
@@ -1297,7 +1297,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
        the write desugar_std_stream_bare_warn sends it to */
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
-      buf_printf(b, "({ const char *_t%d = sp_str_empty; SP_GC_ROOT_STR(_t%d); ", ta, ta);
+      buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
       for (int k = 0; k < argc; k++) {
         buf_printf(b, "_t%d = sp_str_concat(_t%d, sp_poly_warn_text(", ta, ta);
         emit_boxed(c, argv[k], b);
@@ -1443,9 +1443,11 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
                  bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
       /* rooted like the while form's: a `break <v>` stores it here and then
          runs the ensure bodies it leaves, which may allocate */
-      if (bt == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", t); }
-      else if (comp_ty_value_obj(c, bt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, bt, t, g_pre); buf_puts(g_pre, "\n"); }
-      else if (needs_root(bt)) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t); }
+      if (ty_gc_holds_refs(c, bt) && bt != TY_STR_RANGE) {
+        emit_indent(g_pre, g_indent);
+        emit_gc_root_tmp_refs_h(c, bt, 1, t, g_pre);
+        buf_puts(g_pre, "\n");
+      }
       /* Kernel#loop rescues StopIteration to terminate; wrap in a setjmp,
          unless nothing in the body can raise one (loop_may_stop) */
       int frame = loop_may_stop(c, id), ind = g_indent + (frame ? 1 : 0);
@@ -2183,9 +2185,8 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int boxed = !repr_hash_is(repr_of(c, eav[0]), TY_STRING, TY_STRING);
             int tn = boxed ? ++g_tmp : 0;
             if (boxed) {
-              buf_printf(b, "({ sp_RbVal _t%d = ", tn);
-              emit_boxed(c, eav[0], b);
-              buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_env_update_v_blk(_t%d, ", tn, tn);
+              buf_puts(b, "({ "); emit_root_boxed_node(c, eav[0], tn, " ", b);
+              buf_printf(b, "sp_env_update_v_blk(_t%d, ", tn);
             }
             else {
               buf_puts(b, "sp_env_update_h_blk(");

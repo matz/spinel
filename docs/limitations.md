@@ -407,7 +407,10 @@ not.
 
 The classes one call makes share one set of class-level instance variables
 (`@count` written in a `def self.` method) and the methods `define_method`
-adds to any of them at run time. A `Method` taken from such a class
+adds to any of them at run time, and which branch of a `def` under a
+condition (`def m = 1 if c`) ran: the first evaluation's. An evaluation
+whose condition takes another branch raises NotImplementedError there,
+naming the def. A `Method` taken from such a class
 (`k.method(:new)`) answers its readers (`name`, `arity`, `owner`,
 `parameters`, `source_location`, `receiver`, `inspect`, `to_s`, `==`,
 `hash`, `class`), and is refused at compile time where the program calls any other

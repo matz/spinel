@@ -2618,6 +2618,15 @@ static char *dn_key(const char *s, size_t n, const char *sig) {
   free(mp);
   return k.p ? k.p : sp_xstrdup("");
 }
+/* Is ty (dn_decl_type's `sp_X ` or `sp_X *`) a value type's object held by value? */
+static int dn_value_type(Compiler *c, const char *ty) {
+  size_t n = strlen(ty);
+  if (n < 5 || ty[n - 1] != ' ' || ty[n - 2] == '*' || memcmp(ty, "sp_", 3) != 0) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_value_type && c->classes[k].c_name && strlen(c->classes[k].c_name) == n - 4 &&
+        memcmp(ty + 3, c->classes[k].c_name, n - 4) == 0) return 1;
+  return 0;
+}
 /* b from `start` to its end is a switch writing its answer into `ret`:
    `head` (ret's declaration) ... `} ret; })`. Shared as a function named
    from `fn`, when it reads nothing of its site but temporaries declared
@@ -2708,6 +2717,11 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       memcpy(nm, w, t.n); nm[t.n] = 0;
       if (cap) snprintf(ty, sizeof ty, "void *");
       else if (!dn_decl_type(b->p, start, nm, ty, sizeof ty)) { ok = 0; break; }
+      /* (a site local or self that holds a value type's object by value: a
+         field write through it, `lv_p.iv_x = v`, which dn_written does not
+         see, would write the function's copy. Through a pointer, it reaches
+         the site's object) */
+      else if (site_var && dn_value_type(c, ty)) { ok = 0; break; }
       dn_set_add(&par, t.at, t.n);
       buf_printf(&sig, "%s%s%s", np ? ", " : "", ty, nm);
       buf_printf(&args, "%s%s", np ? ", " : "", nm);
@@ -2782,6 +2796,22 @@ static char *proc_same_key(const char *meta, size_t mn, const char *body, size_t
     const char *s = part ? body : meta;
     size_t n = part ? bn : mn;
     for (size_t i = 0; i < n;) {
+      /* (a #line line goes whole, its newline too: two copies of a block at
+         lines of other lengths read the same, as with --no-line-map) */
+      if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) {
+        while (i < n && s[i] != '\n') i++;
+        if (i < n) i++;
+        continue;
+      }
+      /* (a string or character literal as it is: the id in one is text) */
+      if (s[i] == '"' || s[i] == '\'') {
+        size_t e = i + 1;
+        while (e < n && s[e] != s[i]) e += s[e] == '\\' ? 2 : 1;
+        if (e < n) e++;
+        if (e > n) e = n;
+        buf_putn(&t, s + i, e - i); i = e;
+        continue;
+      }
       if (i && s[i - 1] == '_' && i + pl <= n && memcmp(s + i, pid, pl) == 0 && (i + pl == n || !dn_idch(s[i + pl]))) {
         buf_puts(&t, "@"); i += pl; continue;
       }
@@ -2802,7 +2832,7 @@ const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char
   const char *same = NULL;
   for (int q = 0; q < g_ps_n && !same; q++) {
     const ProcSame *e = &g_ps[q];
-    if (e->h != h || e->meta_n != meta_n || e->body_n != bn) continue;
+    if (e->h != h) continue;   /* (not the lengths: the #line lines in them differ) */
     char *ok = proc_same_key(procs->p + e->meta_at, e->meta_n, procs->p + e->body_at, e->body_n, e->pid);
     if (strcmp(ok, key) == 0) same = e->pid;
     free(ok);

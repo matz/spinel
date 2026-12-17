@@ -6038,7 +6038,7 @@ int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
   const LrMixin *mx = elab_class_mixins(c, ci, &n);
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
-  return elab_public_builtin_alias(c, ci, cl->alias_new[i], "[]", cl->alias_node[i], prior);
+  return elab_public_record_alias(c, ci, cl->alias_new[i], cl->alias_node[i], prior);
 }
 
 /* The class or module body node `n` stands in, innermost first, or -1 at the

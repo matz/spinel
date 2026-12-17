@@ -4513,7 +4513,14 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   Buf mh; memset(&mh, 0, sizeof mh);
   int mk, hm = !class_is_syserr(c, ci) && argc >= 1 && repr_as_ty(c, argv[0]) == TY_STRING &&
                exc_msg_hold(c, argv[0], b, &mh, &mk);
-  if (hm) buf_printf(b, "((sp_%s *)sp_exc_attach_msg(", comp_inst_ivar_count(&c->classes[ci]) > 0 ? c->classes[ci].c_name : "Exception");
+  /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
+  int bm = !class_is_syserr(c, ci) && argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
+  const char *rcn = comp_inst_ivar_count(&c->classes[ci]) > 0 ? c->classes[ci].c_name : "Exception";
+  if (bm) {
+    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((sp_%s *)sp_exc_attach_msg_poly(", bm, rcn);
+  }
+  if (hm) buf_printf(b, "((sp_%s *)sp_exc_attach_msg(", rcn);
   if (comp_inst_ivar_count(&c->classes[ci]) > 0)
     buf_printf(b, "((sp_%s *)sp_exc_new_sub_sized(sizeof(sp_%s), \"%s\", ",
                c->classes[ci].c_name, c->classes[ci].c_name, cn2);
@@ -4530,14 +4537,13 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
       buf_puts(b, "sp_exc_msg_given("); emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
     else {
-      int mt2 = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", mt2); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                    " : sp_exc_msg_given(sp_poly_to_s(_t%d)); })", mt2, mt2);
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
+                    " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
     }
   }
   else buf_puts(b, "(&(\"\\xff\")[1])");
   buf_puts(b, comp_inst_ivar_count(&c->classes[ci]) > 0 ? "))" : ")");
+  if (bm) buf_printf(b, ", _t%d)); })", bm);
   if (hm) buf_printf(b, ", %s))", mh.p);
   if (hm) exc_msg_release(b, mk);
   free(mh.p);
@@ -5913,10 +5919,17 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int clr_recv = is_exc_receiver_kw_class(cn) || pm_key;
       int clr_key = sp_streq(cn, "KeyError") || pm_key;
       int tex = clr_recv || clr_key ? ++g_tmp : 0;
+      /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
+      int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
+      if (bm) {
+        buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
+      }
       if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
       Buf mh; memset(&mh, 0, sizeof mh);
       int mk, hm = argc >= 1 && repr_as_ty(c, argv[0]) == TY_STRING && exc_msg_hold(c, argv[0], b, &mh, &mk);
       if (hm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg(");
+      if (bm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg_poly(");
       buf_printf(b, "sp_exc_new(\"%s\", ", cn);
       if (argc >= 1) {
         /* an explicitly given message stays, even empty; only a message-less
@@ -5927,14 +5940,13 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         else {
           /* nil is not a message: it falls back to the class name like the
              no-argument form, while an empty string stays empty (#3812) */
-          int mt = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", mt); emit_boxed(c, argv[0], b);
-          buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                        " : sp_exc_msg_given(sp_poly_to_s(_t%d)); })", mt, mt);
+          buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
+                        " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
         }
       }
       else buf_puts(b, "(&(\"\\xff\")[1])");
       buf_puts(b, ")");
+      if (bm) buf_printf(b, ", _t%d))", bm);
       if (hm) buf_printf(b, ", %s))", mh.p);
       if (hm) exc_msg_release(b, mk);
       free(mh.p);
@@ -5944,6 +5956,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (clr_key) buf_printf(b, " _t%d->has_key = 0;", tex);
         buf_printf(b, " _t%d; })", tex);
       }
+      if (bm) buf_puts(b, "; })");
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "String")) {

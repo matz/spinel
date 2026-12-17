@@ -13749,6 +13749,13 @@ SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle(const char *cls, sp_Stri
   sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, msg));
   SP_UNREACHABLE();
 }
+/* `C.new(m)` with a boxed m, e the exception built with its text: a String is the message itself, held as its
+   handle, as a typed one is (sp_exc_attach_msg), so `e.message.equal?(m)` and a later `m << x` show it; anything
+   else keeps the text e was built with */
+SP_UNUSED static void *sp_exc_attach_msg_poly(void *e, sp_RbVal m) {
+  if (e && sp_rbval_is_string(m) && m.v.p) sp_exc_attach_msg(e, m.v.p);
+  return e;
+}
 /* Exception#exception(m) with a boxed m that is not the receiver: nil is
    no message; a String is the message itself, held as its handle (as
    `C.new(s)` holds it), so a later `s << x` shows in the copy's message;

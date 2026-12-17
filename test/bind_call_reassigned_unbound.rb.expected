@@ -8,3 +8,11 @@ TypeError
 :token
 [:first, :token]
 [:second, :other]
+:argument
+:block
+[:left, 6]
+:wrong_owner
+:block
+:mismatch
+:block
+:supplied

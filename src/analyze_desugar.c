@@ -2719,6 +2719,11 @@ static int kr_vis_value_find(const NodeTable *nt, int n, int *parent) {
     kids[nk++] = nt_ref(nt, n, "value"); break;
   case NK_ParenthesesNode:
     kids[nk++] = nt_ref(nt, n, "body"); break;
+  /* (a begin's statements run first, in turn, its ensure after them; not one with a rescue, which would take the
+     word's NameError) */
+  case NK_BeginNode:
+    if (nt_ref(nt, n, "rescue_clause") >= 0) return -1;
+    kids[nk++] = nt_ref(nt, n, "statements"); break;
   case NK_StatementsNode: case NK_ArrayNode: case NK_ArgumentsNode: {
     int en = 0; const int *ev = nt_arr(nt, n, k == NK_ArrayNode ? "elements" : k == NK_ArgumentsNode ? "arguments" : "body", &en);
     for (int i = 0; i < en && nk < 64; i++) kids[nk++] = ev[i];

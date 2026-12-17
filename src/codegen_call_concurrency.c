@@ -47,12 +47,10 @@ int emit_op_thread_tls(Compiler *c, const BopCtx *x, Buf *b) {
   if (((sp_streq(name, "[]") || sp_streq(name, "key?") || tv_get || tv_key) && argc == 1) ||
       ((sp_streq(name, "[]=") || tv_set) && argc == 2)) {
     int tt = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
-    buf_printf(b, "({ sp_thread *_t%d = ", tt); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tt, tk); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tk);
+    buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_thread", recv, tt, " ", b);
+    emit_root_boxed_node(c, argv[0], tk, "", b);
     if (argc == 2) {
-      buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tv);
+      buf_puts(b, " "); emit_root_boxed_node(c, argv[1], tv, "", b);
     }
     buf_printf(b, " sp_Thread_tls_%s(_t%d, sp_thread_local_key(_t%d)",
                argc == 2 ? "set" : (sp_streq(name, "[]") || tv_get) ? "get" : "key", tt, tk);
@@ -69,8 +67,7 @@ int emit_op_mutex_sleep(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   TyKind st = argc == 1 ? repr_as_ty(c, argv[0]) : TY_NIL;
   int tm = ++g_tmp;
-  buf_printf(b, "({ sp_mutex *_t%d = ", tm); emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); ", tm);   /* it may be the only reference while we park */
+  buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_mutex", recv, tm, " ", b);   /* it may be the only reference while we park */
   if (argc == 0) buf_printf(b, "sp_Mutex_sleep(_t%d, 0, 0.0); })", tm);
   else if (ty_is_int_or_float(st)) {
     buf_printf(b, "sp_Mutex_sleep(_t%d, 1, (double)(", tm); emit_expr(c, argv[0], b); buf_puts(b, ")); })");
@@ -331,18 +328,14 @@ int emit_poly_queue_timeout(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   int push = !is_pop_shift(name) && !sp_streq(name, "deq");
   int pos = argc - 1, has_nb = pos == (push ? 2 : 1);
   int tr = ++g_tmp, tx = push ? ++g_tmp : -1, tn = has_nb ? ++g_tmp : -1, tt = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
   if (push) {
-    buf_printf(b, "sp_RbVal _t%d = ", tx); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tx);
+    emit_root_boxed_node(c, argv[0], tx, " ", b);
   }
   if (has_nb) {
-    buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[pos - 1], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn);
+    emit_root_boxed_node(c, argv[pos - 1], tn, " ", b);
   }
-  buf_printf(b, "sp_RbVal _t%d = ", tt); emit_boxed(c, kwh >= 0 ? kwh : to_arg, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tt);
+  emit_root_boxed_node(c, kwh >= 0 ? kwh : to_arg, tt, " ", b);
   char nbv[32];
   if (has_nb) snprintf(nbv, sizeof nbv, "_t%d", tn); else snprintf(nbv, sizeof nbv, "sp_box_nil()");
   Buf qv; memset(&qv, 0, sizeof qv);
@@ -393,7 +386,7 @@ static void emit_fiber_pass_rooted(Compiler *c, const char *fn, int recv, int ar
   else {
     int tf = ++g_tmp;
     char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
-    buf_printf(b, "({ sp_Fiber *_t%d = %s; SP_GC_ROOT(_t%d); ", tf, rb.p ? rb.p : "NULL", tf);
+    buf_puts(b, "({ "); emit_root_ptr(b, "sp_Fiber", tf, rb.p, " ");
     emit_fiber_pass_call(c, fn, ft, argc, argv, b);
     buf_puts(b, "; })");
   }

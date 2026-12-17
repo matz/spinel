@@ -597,7 +597,7 @@ void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b) {
     /* y.yield(a, b, ...) yields an array of the values */
     int t = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new_pack(); SP_GC_ROOT(_t%d);\n", t, t);
+    emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
     for (int k = 0; k < ac; k++) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", t); emit_boxed(c, av[k], g_pre); buf_puts(g_pre, ");\n");
@@ -1010,7 +1010,7 @@ static int node_has_side_effect(Compiler *c, int id) {
   if (k == NK_NONE) return 0;
   if (view_const_read_done(c, id)) return 0;
   ConstReadEffect ce = an_const_read_effect(c, id);
-  if (ce.class_presence) return 1;
+  if (ce.class_presence || ce.mixin_guard) return 1;
   if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
   if (nt_is_super_kind(k) ||
       k == NK_YieldNode || nt_is_write_kind(k))
@@ -3059,17 +3059,6 @@ void emit_civ_slot_prelude(Buf *b) {
                 "#define SP_CIV_SLOT(k) (!(k).name && (k).cls_id < 0 && (k).cls_id > -SP_CIV_NB ? -(k).cls_id : sp_class_civ_slot((k), SP_CIV_NB))\n"
                 "static const sp_Class _sp_cls = {0, NULL};\n", 1 - builtin_class_id_lowest());
 }
-/* See codegen_internal.h. */
-int civ_slot_shares_module(Compiler *c, int cid, const char *nm) {
-  int mm = module_reopen_class(c);
-  if (cid < 0 || mm < 0 || cid == mm || cid != comp_core_class(c, CORE_CLASS_REOPEN)) return -1;
-  ClassInfo *ci = &c->classes[cid], *mi = &c->classes[mm];
-  int j = comp_ivar_index(ci, nm), k = comp_ivar_index(mi, nm);
-  if (j < 0 || k < 0 || !comp_ivar_on(mi, k, IVS_CLASS)) return -1;
-  TyKind tj = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
-  TyKind tk = mi->ivar_types[k] == TY_UNKNOWN ? TY_INT : mi->ivar_types[k];
-  return tj == tk && civ_is_oint(c, cid, j) == civ_is_oint(c, mm, k) ? mm : -1;
-}
 void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype, TyKind t,
                         const char *init, Buf *b) {
   /* a method of a `class Class` or `class Module` reopening runs on every
@@ -3080,7 +3069,7 @@ void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype,
     const char *cn = c->classes[cid].name, *iv = iv_c(nm + 1);
     /* (a class is a module: where Module's reopening holds the name too,
        in the same form, the two are one variable of the class) */
-    int mm = civ_slot_shares_module(c, cid, nm);
+    int mm = holder_shared_module_ivar(c, cid, nm);
     if (mm >= 0) buf_printf(b, "#define civ_%s_%s__tab civ_%s_%s__tab\n", cn, iv, c->classes[mm].name, iv);
     else {
       buf_puts(b, "static ");
@@ -3175,7 +3164,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
       g_hash_cap_inner = save;
       if (!ok) { free(in.p); return 0; }
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_%sHash *_t%d = %s; SP_GC_ROOT(_t%d); ", hcn, t, in.p ? in.p : "NULL", t);
+      buf_puts(b, "({ "); emit_root_ptr_kind(b, hcn, "Hash", t, in.p, " ");
       free(in.p);
       emit_hash_new_capacity_check(c, cap, b);
       buf_printf(b, "_t%d; })", t);
@@ -3855,6 +3844,11 @@ static void emit_const_recv_class(Compiler *c, int par, Buf *b) {
 }
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
+  if (ce.mixin_guard) {
+    char nm[256]; const_read_name(c, id, nm, sizeof nm);
+    buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ",
+               ce.mixin_guard - 1, ce.mixin_mod, nm);
+  }
   if (ce.class_presence) {
     char nm[256]; const_read_name(c, id, nm, sizeof nm);
     buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
@@ -3889,6 +3883,7 @@ void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
 static void emit_const_read_close_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   if (ce.presence) buf_puts(b, const_recv_held(c, id) >= 0 ? "; })" : ")");
   if (ce.class_presence) buf_puts(b, ")");
+  if (ce.mixin_guard) buf_puts(b, ")");
 }
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (view_const_read_done(c, id)) return;
@@ -3966,11 +3961,13 @@ static int const_class_slot_held(Compiler *c, int id, int r) {
    class wherever it is set (`CX = Leaf if cond`)? A call on it is planned
    on that class and names it without reading the constant, so the read's
    presence test runs ahead of the call (const_recv_hold); a constant of
-   more than one class is read by its call, which tests it there. */
+   more than one class is read by its call, which tests it there. So does
+   one that names one builtin class (`0.times { RF = Array }`), whose call
+   the builtin's arms take. */
 static int const_unset_alias_recv(Compiler *c, int r) {
   HolderRef ch;
-  if (!holder_const_slot(c, r, const_key_at(c, r), &ch) || !const_has_flag(ch.lv) || const_node_class_index(c, r) < 0)
-    return 0;
+  if (!holder_const_slot(c, r, const_key_at(c, r), &ch) || !const_has_flag(ch.lv)) return 0;
+  if (const_node_class_index(c, r) < 0) return const_node_builtin_name(c, r) != NULL;
   int core = -1;
   return elab_class_ref_at(c, r, &core) >= 0 || elab_class_ref_one(c, r) >= 0;
 }
@@ -4145,8 +4142,16 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int lit = slot ? -1 : const_lit_read(c, lv);
   if (!const_has_flag(lv)) {
+    /* (a constant only an include that may not run brings: asked of the run) */
+    ConstReadEffect g = {0};
+    if (!slot && !view_const_read_done(c, id)) {
+      ConstReadEffect ce = an_const_read_effect(c, id);
+      g.mixin_guard = ce.mixin_guard; g.mixin_mod = ce.mixin_mod;
+    }
+    if (g.mixin_guard) emit_const_read_open_checked(c, id, g, b);
     if (lit >= 0) emit_expr(c, lit, b);
     else buf_printf(b, "%scst_%s", slot ? "&" : "", key);
+    if (g.mixin_guard) emit_const_read_close_checked(c, id, g, b);
     return;
   }
   int again = !own && const_recv_held(c, id) >= 0;
@@ -5364,10 +5369,8 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
    raises FrozenError, as CRuby does). */
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b) {
   int tv = ++g_tmp, tp = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-  emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d);"
-                " if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tv, tp, tv, tv, tp, tp);
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+  buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tp, tv, tv, tp, tp);
 }
 /* The runtime conversion of a typed array to the poly array; NULL for a kind
    that has none. */
@@ -5476,10 +5479,10 @@ const char *c_lit_text(const char *s) {
    read off the escaped text, where a byte from 0x80 up is a `\2xx` or `\3xx`
    escape, so two spellings of the same bytes can never disagree on it.
 
-   A site emits a reference; the definitions are kept here, keyed by the
-   escaped text (emit_c_escaped_n and the interpolation fold escape the same
-   way), and fzl_emit_defs writes the ones the finished unit still names. */
-typedef struct { char *esc; size_t esc_len, raw_len; unsigned hash; uint64_t str_hash; int ascii7; char name[24]; } FzlLit;
+   The pool keys definitions by escaped text. emit_c_escaped_n and the
+   interpolation fold escape the same way. Only retained operands contribute
+   to the definitions and runtime pool. */
+typedef struct { char *esc; size_t esc_len, raw_len; unsigned hash; uint64_t str_hash; int ascii7, refs; char name[24]; } FzlLit;
 static FzlLit *g_fzl;
 static int g_fzl_n, g_fzl_cap;
 static int *g_fzl_slot;            /* open addressing over g_fzl, -1 empty */
@@ -5493,24 +5496,6 @@ static void fzl_name(FzlLit *f, int dup) {
   if (dup) snprintf(f->name, sizeof f->name, "%08x_%d", f->hash, dup);
   else snprintf(f->name, sizeof f->name, "%08x", f->hash);
 }
-/* The literal a `_fzl_<name>` in the text names, or -1. */
-static int fzl_find_name(const char *nm, size_t n) {
-  if (n < 8) return -1;
-  unsigned h = 0;
-  for (size_t i = 0; i < 8; i++) {
-    char ch = nm[i];
-    int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
-    if (d < 0) return -1;
-    h = (h << 4) | (unsigned)d;
-  }
-  if (!g_fzl_slots) return -1;
-  for (int i = (int)(h & (unsigned)(g_fzl_slots - 1)); g_fzl_slot[i] >= 0; i = (i + 1) & (g_fzl_slots - 1)) {
-    FzlLit *f = &g_fzl[g_fzl_slot[i]];
-    if (f->hash == h && strlen(f->name) == n && !memcmp(f->name, nm, n)) return g_fzl_slot[i];
-  }
-  return -1;
-}
-
 static unsigned fzl_hash(const char *s, size_t n) { return sp_strnhash(s, (unsigned)n); }
 static void fzl_rehash(void) {
   int ns = g_fzl_slots ? g_fzl_slots * 2 : 1024;
@@ -5574,14 +5559,36 @@ int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_has
     g_fzl[id].esc[esc_len] = 0;
     g_fzl[id].esc_len = esc_len; g_fzl[id].raw_len = raw_len; g_fzl[id].hash = h;
     g_fzl[id].str_hash = str_hash ? str_hash : 1;
-    g_fzl[id].ascii7 = ascii7;
+    g_fzl[id].ascii7 = ascii7; g_fzl[id].refs = 0;
     fzl_name(&g_fzl[id], dup);
     g_fzl_slot[i] = id;
   }
   return id;
 }
+/* Interning only supplies identity and metadata. Record a use when we
+   emit an operand. A declined trial removes its own uses, including a
+   second reference to a literal that was live before the trial. */
+static int *fzl_uses, fzl_nuses, fzl_cuses;
+int fzl_mark(void) { return fzl_nuses; }
+void fzl_unwind(int mark) {
+  while (fzl_nuses > mark) g_fzl[fzl_uses[--fzl_nuses]].refs--;
+}
+void fzl_publish(int mark) {
+  /* A file-scope body survives even if its enclosing arm is abandoned.
+     Keep its counts and remove its uses from the enclosing undo log. */
+  fzl_nuses = mark;
+}
+static const char *fzl_reference(int id) {
+  SP_VEC_ENSURE(fzl_uses, fzl_cuses, fzl_nuses + 1, 256);
+  fzl_uses[fzl_nuses++] = id;
+  g_fzl[id].refs++;
+  return g_fzl[id].name;
+}
 void emit_frozen_literal_bytes(Buf *b, int id) {
-  buf_printf(b, "((char *)_fzl_%s.d)", g_fzl[id].name);
+  buf_printf(b, "((char *)_fzl_%s.d)", fzl_reference(id));
+}
+void emit_frozen_literal_object(Buf *b, int id) {
+  buf_printf(b, "(&_fzl_%s_o.s)", fzl_reference(id));
 }
 /* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
    bit written in as constants (sp_String_append_lit) */
@@ -5593,10 +5600,6 @@ void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, con
   if (id >= 0) buf_printf(b, "sp_String_append_lit(%s, %s, %zu, %d)", sref, t, g_fzl[id].raw_len, g_fzl[id].ascii7);
   else buf_printf(b, "sp_String_append_bin(%s, %s)", sref, t);
 }
-/* The name a pooled literal goes by after `_fzl_` */
-const char *fzl_id_name(int id) {
-  return id >= 0 && id < g_fzl_n ? g_fzl[id].name : "";
-}
 /* --repr-check, with handles: a frozen literal built into a handle by a
    constructor that copies it. sp_String_new_shared answers the literal's own
    handle (sp_String_of_literal) and sp_String_new_unfrozen is the copy a
@@ -5606,7 +5609,7 @@ const char *fzl_id_name(int id) {
 static int fzl_ctor_is(const char *s, size_t n, const char *name) {
   return strlen(name) == n && strncmp(s, name, n) == 0;
 }
-static void fzl_check_handles(const char *t) {
+void repr_check_frozen_handles(const char *t) {
   static const char lit[] = "((char *)_fzl_";
   for (const char *p = t; p && (p = strstr(p, lit)); p += sizeof lit - 1) {
     if (p == t || p[-1] != '(') continue;
@@ -5621,39 +5624,20 @@ static void fzl_check_handles(const char *t) {
             (int)(ne - nm), nm, (int)n, s);
   }
 }
-/* The definitions of the literals the unit `t` names, in the order they were
-   first met. A literal only a discarded emission named (a speculative arm, an
-   abandoned unit) is left out. Resets the table for the next unit. Each is
-   one String object (sp_StringLiteral, whose layout and GC contract are the
-   runtime's): the handle `_fzl_N_o` is a static whose header links to
-   itself, beside the bytes `_fzl_N`, whose header links to the handle. Two
+/* Emit live literals in first-encounter order and reset the pool.
+   Each is one String object (sp_StringLiteral). The static handle `_fzl_N_o`
+   links to itself. The header of the bytes `_fzl_N` links to the handle. Two
    statics, not one: bytes laid out right after their handle are what a
    handle with its payload inside its own object looks like
    (sp_fd_is_inline), which a literal is not. The bytes are const: what the
    runtime would cache in their header, the hash and the 7-bit bit, is
    written here, and nothing else writes a frozen String's header, so the C
    compiler may read them at compile time (a `putc "|"` is a putchar('|')). */
-void fzl_emit_defs(const char *t, Buf *out) {
-  if (g_repr_check) fzl_check_handles(t);
-  char *used = sp_xcalloc((size_t)g_fzl_n + 1, 1);
-  for (const char *p = t; p && (p = strstr(p, "_fzl_")); ) {
-    p += 5;
-    /* the name, `<hash>` or `<hash>_<n>`, without the handle's `_o` */
-    const char *q = p;
-    while (isxdigit((unsigned char)*q)) q++;
-    if (*q == '_' && isdigit((unsigned char)q[1])) for (q++; isdigit((unsigned char)*q); q++) {}
-    int k = fzl_find_name(p, (size_t)(q - p));
-    if (k >= 0) used[k] = 1;
-    p = q;
-  }
-  /* a program that dedups a String (-@, dedup, Symbol#name) hands its
-     literals to the runtime's fstring table (sp_fzl_intern): `-x` of a
-     literal's content answers the literal. One that does not pays nothing. */
-  int dedups = strstr(t, "sp_str_uminus_val(") || strstr(t, "sp_str_dedup(");
+void fzl_emit_defs(Buf *out) {
   int nlit = 0;
   for (int k = 0; k < g_fzl_n; k++) {
     FzlLit *f = &g_fzl[k];
-    if (!used[k]) continue;
+    if (!f->refs) continue;
     nlit++;
     buf_printf(out, "static sp_StringLiteral _fzl_%s_o;\n"
                     "static const struct { sp_str_hdr h; unsigned char m; char d[%zu]; } _fzl_%s = "
@@ -5663,15 +5647,16 @@ void fzl_emit_defs(const char *t, Buf *out) {
                f->ascii7 ? " | SP_STR_SIZE_ASCII7" : "",
                f->raw_len, (unsigned long long)f->str_hash, f->esc, f->name, f->name, f->name, f->raw_len);
   }
-  if (dedups && nlit) {
+  /* Initialize the runtime's pending pool after the header, so literal
+     presence does not change the precompiled header variant. */
+  if (nlit) {
     buf_puts(out, "static const char *const sp_fzl_all[] = {");
-    for (int k = 0, i = 0; k < g_fzl_n; k++)
-      if (used[k]) buf_printf(out, "%s_fzl_%s.d", i++ ? ", " : " ", g_fzl[k].name);
-    buf_printf(out, " };\nstatic void __attribute__((constructor)) sp_fzl_all_set(void) "
-                    "{ sp_fzl_lits = sp_fzl_all; sp_fzl_nlits = %d; }\n", nlit);
+    for (int k = 0; k < g_fzl_n; k++)
+      if (g_fzl[k].refs) buf_printf(out, " _fzl_%s.d,", g_fzl[k].name);
+    buf_puts(out, " NULL };\nstatic const char *const *sp_fzl_lits = sp_fzl_all;\n");
   }
   for (int k = 0; k < g_fzl_n; k++) free(g_fzl[k].esc);
-  free(used);
+  free(fzl_uses); fzl_uses = NULL; fzl_nuses = fzl_cuses = 0;
   free(g_fzl); g_fzl = NULL; g_fzl_n = g_fzl_cap = 0;
   free(g_fzl_slot); g_fzl_slot = NULL; g_fzl_slots = 0;
 }
@@ -5755,7 +5740,7 @@ int emit_round_kw_binds(Compiler *c, const RoundKw *kw, Buf *b) {
   /* a `**` source is read in its place, so a `half:` on either side of it
      wins by being later, as it does in the hash the call really builds */
   int tm = ++g_tmp;
-  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ", tm, tm);
+  emit_root_rbval(b, tm, NULL, " ");
   for (int e = 0; e < kw->nelem; e++) {
     int is_splat, opaque; int v = round_kw_elem(c, kw, e, &is_splat, &opaque);
     int t = kt[e];
@@ -7428,14 +7413,19 @@ void emit_node_or_tmp(Compiler *c, int node, int tmp, Buf *b) {
    a time, so they go through here; a site that names its variable takes the
    `_var` form, and one that emits around the root asks `ty_gc_rootable`
    first. */
-void emit_gc_root_var_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
-  if (!ty_gc_rootable(c, t)) return;
+void emit_gc_root_var_pfx_h(Compiler *c, TyKind t, int handle, const char *pfx,
+                            const char *name, Buf *b) {
+  if (!name || !ty_gc_rootable(c, t)) return;
+  if (!pfx) pfx = "";
   /* a bytes String slot takes the string form: a builder's buffer (marker 0xfd)
      is kept alive by the handle in front of it, which only sp_mark_string
      reaches; a handle slot (sp_String *) is rooted directly as an object ptr. */
-  if (t == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s);", name);
-  else if (t == TY_STRING && !handle) buf_printf(b, "SP_GC_ROOT_STR(%s);", name);
-  else buf_printf(b, "SP_GC_ROOT(%s);", name);
+  if (t == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s%s);", pfx, name);
+  else if (t == TY_STRING && !handle) buf_printf(b, "SP_GC_ROOT_STR(%s%s);", pfx, name);
+  else buf_printf(b, "SP_GC_ROOT(%s%s);", pfx, name);
+}
+void emit_gc_root_var_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
+  emit_gc_root_var_pfx_h(c, t, handle, "", name, b);
 }
 void emit_gc_root_var(Compiler *c, TyKind t, const char *name, Buf *b) {
   emit_gc_root_var_h(c, t, 0, name, b);
@@ -7562,23 +7552,126 @@ int ty_gc_holds_refs(Compiler *c, TyKind t) {
 void emit_srange_marks(Compiler *c, const char *ref, Buf *b) {
   buf_printf(b, "  sp_gc_mark(%s.first);\n  sp_gc_mark(%s.last);\n", ref, ref);
 }
-void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
+static void emit_gc_root_var_refs_pfx_h(Compiler *c, TyKind t, int handle, const char *pfx,
+                                        const char *name, Buf *b) {
+  if (!name) return;
+  if (!pfx) pfx = "";
   if (t == TY_STR_RANGE) {
-    buf_printf(b, "SP_GC_ROOT_SRANGE(%s);", name);
+    buf_printf(b, "SP_GC_ROOT_SRANGE(%s%s);", pfx, name);
     return;
   }
-  if (!comp_ty_value_obj(c, t)) { emit_gc_root_var_h(c, t, handle, name, b); return; }
+  if (!comp_ty_value_obj(c, t)) { emit_gc_root_var_pfx_h(c, t, handle, pfx, name, b); return; }
   ClassInfo *vc = &c->classes[ty_object_class(t)];
   const char *sep = "";
   for (int i = 0; i < vc->nivars; i++)
     if (comp_ivar_on(vc, i, IVS_INST) && (ty_is_string(vc->ivar_types[i]))) {
-      buf_printf(b, "%sSP_GC_ROOT(%s.iv_%s);", sep, name, iv_c(vc->ivars[i] + 1));
+      buf_printf(b, "%sSP_GC_ROOT(%s%s.iv_%s);", sep, pfx, name, iv_c(vc->ivars[i] + 1));
       sep = " ";
     }
 }
-void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
+void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
+  emit_gc_root_var_refs_pfx_h(c, t, handle, "", name, b);
+}
+void emit_gc_root_tmp_refs_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b) {
   char name[32]; snprintf(name, sizeof name, "_t%d", tmp);
-  emit_gc_root_var_refs_h(c, t, 0, name, b);
+  emit_gc_root_var_refs_pfx_h(c, t, handle, "", name, b);
+}
+void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
+  emit_gc_root_tmp_refs_h(c, t, 0, tmp, b);
+}
+
+static void emit_gc_root_lines_impl(Compiler *c, TyKind t, int handle, const char *pfx,
+                                    const char *name, const char *indent_str, int indent_n, Buf *b) {
+  if (!name || !ty_gc_holds_refs(c, t)) return;
+  if (!pfx) pfx = "";
+  if (comp_ty_value_obj(c, t)) {
+    ClassInfo *vc = &c->classes[ty_object_class(t)];
+    for (int i = 0; i < vc->nivars; i++)
+      if (comp_ivar_on(vc, i, IVS_INST) && ty_is_string(vc->ivar_types[i])) {
+        if (indent_str) buf_puts(b, indent_str); else emit_indent(b, indent_n);
+        buf_printf(b, "SP_GC_ROOT(%s%s.iv_%s);\n", pfx, name, iv_c(vc->ivars[i] + 1));
+      }
+    return;
+  }
+  if (indent_str) buf_puts(b, indent_str); else emit_indent(b, indent_n);
+  emit_gc_root_var_refs_pfx_h(c, t, handle, pfx, name, b);
+  buf_puts(b, "\n");
+}
+void emit_gc_root_lv_lines(Compiler *c, TyKind t, int handle, const char *name,
+                           const char *indent, Buf *b) {
+  emit_gc_root_lines_impl(c, t, handle, "lv_", name, indent, 0, b);
+}
+void emit_gc_root_lv_lines_n(Compiler *c, TyKind t, int handle, const char *name,
+                             int indent, Buf *b) {
+  emit_gc_root_lines_impl(c, t, handle, "lv_", name, NULL, indent, b);
+}
+void emit_gc_root_tmp_lines_h(Compiler *c, TyKind t, int handle, int tmp, int indent, Buf *b) {
+  char name[32]; snprintf(name, sizeof name, "_t%d", tmp);
+  emit_gc_root_lines_impl(c, t, handle, "", name, NULL, indent, b);
+}
+
+void emit_root_new(Buf *b, const char *type, int t, const char *term) {
+  buf_printf(b, "%s *_t%d = %s_new(); SP_GC_ROOT(_t%d);%s",
+             type, t, type, t, term ? term : "");
+}
+void emit_root_new_kind(Buf *b, const char *kind, const char *suffix, int t, const char *term) {
+  const char *suf = suffix ? suffix : "";
+  buf_printf(b, "sp_%s%s *_t%d = sp_%s%s_new(); SP_GC_ROOT(_t%d);%s",
+             kind, suf, t, kind, suf, t, term ? term : "");
+}
+void emit_root_ptr(Buf *b, const char *type, int t, const char *init, const char *term) {
+  buf_printf(b, "%s *_t%d = %s; SP_GC_ROOT(_t%d);%s",
+             type, t, init ? init : "NULL", t, term ? term : "");
+}
+void emit_root_ptr_kind(Buf *b, const char *kind, const char *suffix, int t, const char *init, const char *term) {
+  const char *suf = suffix ? suffix : "";
+  buf_printf(b, "sp_%s%s *_t%d = %s; SP_GC_ROOT(_t%d);%s",
+             kind, suf, t, init ? init : "NULL", t, term ? term : "");
+}
+void emit_root_ptrf(Buf *b, const char *type, int t, const char *term, const char *init_fmt, ...) {
+  buf_printf(b, "%s *_t%d = ", type, t);
+  va_list ap; va_start(ap, init_fmt);
+  buf_vappendf(b, init_fmt, ap);
+  va_end(ap);
+  buf_printf(b, "; SP_GC_ROOT(_t%d);%s", t, term ? term : "");
+}
+void emit_root_rbval(Buf *b, int t, const char *init, const char *term) {
+  buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);%s",
+             t, init ? init : "sp_box_nil()", t, term ? term : "");
+}
+void emit_root_rbvalf(Buf *b, int t, const char *term, const char *init_fmt, ...) {
+  buf_printf(b, "sp_RbVal _t%d = ", t);
+  va_list ap; va_start(ap, init_fmt);
+  buf_vappendf(b, init_fmt, ap);
+  va_end(ap);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);%s", t, term ? term : "");
+}
+void emit_root_cstr(Buf *b, int t, const char *init, const char *term) {
+  buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);%s",
+             t, init ? init : "NULL", t, term ? term : "");
+}
+void emit_root_cstrf(Buf *b, int t, const char *term, const char *init_fmt, ...) {
+  buf_printf(b, "const char *_t%d = ", t);
+  va_list ap; va_start(ap, init_fmt);
+  buf_vappendf(b, init_fmt, ap);
+  va_end(ap);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d);%s", t, term ? term : "");
+}
+void emit_root_boxed_node(Compiler *c, int node, int t, const char *term, Buf *b) {
+  buf_printf(b, "sp_RbVal _t%d = ", t);
+  emit_boxed(c, node, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);%s", t, term ? term : "");
+}
+void emit_root_ptr_node(Compiler *c, const char *type, int node, int t, const char *term, Buf *b) {
+  buf_printf(b, "%s *_t%d = ", type, t);
+  emit_expr(c, node, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d);%s", t, term ? term : "");
+}
+void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term, Buf *b) {
+  buf_printf(b, "const char *_t%d = ", t);
+  if (path) emit_path_expr(c, node, b);
+  else emit_str_expr(c, node, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d);%s", t, term ? term : "");
 }
 
 /* The arm has already declared _tN. Initialize it and keep it live
@@ -7631,7 +7724,8 @@ int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
 void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
                           const int *argv, int argc, Buf *b) {
   int tr = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tr, recv, tr);
+  buf_puts(b, "({ ");
+  emit_root_rbval(b, tr, recv, " ");
   int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
   emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
   buf_printf(b, "%s(_t%d, %d, (sp_RbVal[]){", fn, tr, argc);

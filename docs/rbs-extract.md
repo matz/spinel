@@ -74,6 +74,16 @@ spinel: main.rb:6: --rbs seed contradicted: @v is declared Integer but this assi
   Fix the signature or the assignment.
 ```
 
+A parameter's declared type binds the method's body too: the parameter
+keeps the declared C type, so a value the body assigns to it is judged as a
+return's is (a String parameter assigned an Integer or an object of the
+program is refused, naming the assignment; a typed Array assigned to an
+`Array[untyped]` parameter is converted):
+
+```
+spinel: main.rb:3: inline RBS annotation contradicted: parameter s is declared String at main.rb:1 but this assigns Integer
+```
+
 The rule is deliberately narrow. It fires only when both the seed and the
 value are concretely typed and one is a **flat scalar** (`Integer`,
 `Float`, `bool`, `Symbol`) while the other is a **heap pointer**

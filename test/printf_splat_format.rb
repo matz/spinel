@@ -59,7 +59,6 @@ p((format(*args2, **kw) rescue $!.message))
 a = ["a\0b"]
 printf(*a.reverse)
 puts
-STDOUT.freeze
 
 # the IO printf writes to the receiver as it was before its arguments ran
 io = $stdout

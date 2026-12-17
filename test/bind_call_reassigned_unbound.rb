@@ -54,3 +54,21 @@ r = KeywordReader.instance_method(:first)
 p r.bind_call(reader, x: Token.new)
 r = KeywordReader.instance_method(:second)
 p r.bind_call(reader, **{x: OtherToken.new})
+
+def side
+  p :block
+  proc { :supplied }
+end
+
+p m.bind_call(obj, (p :argument; 6), &side)
+begin
+  m.bind_call(Object.new, (p :wrong_owner; 7), &side)
+rescue TypeError
+  p :mismatch
+end
+
+class WithBlock
+  def read(&b) = b.call
+end
+m = WithBlock.instance_method(:read)
+p m.bind_call(WithBlock.new, &side)

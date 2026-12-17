@@ -19463,6 +19463,170 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
   else if (ivt == TY_POLY_ARRAY && box_lift_marked(c, v, vr.as_ty)) emit_array_lifted(c, v, vr.as_ty, b);
   else emit_expr(c, v, b);
 }
+/* a key naming no member: a literal one is CRuby's ArgumentError where
+   the super runs (Data's wording, `unknown keyword: :z`, a Struct's
+   `unknown keywords: z`), and a `**h` of a local's is checked as it
+   runs (sp_kw_splat_check), the members given literally aside */
+static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh, Buf *b) {
+  int kn = 0; const int *ke = nt_arr(c->nt, kwh, "elements", &kn);
+  char ul[512] = ""; int nu = 0;
+  unsigned char lit[64]; memset(lit, 0, sizeof lit);
+  for (int e = 0; e < kn; e++) {
+    if (nt_kind(c->nt, ke[e]) != NK_AssocNode) continue;
+    int kk = nt_ref(c->nt, ke[e], "key");
+    const char *kname = kk >= 0 && nt_kind(c->nt, kk) == NK_SymbolNode ? nt_str(c->nt, kk, "value") : NULL;
+    if (!kname) continue;
+    int at = -1;
+    for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, kname)) at = a;
+    if (at >= 0) { if (at < 64) lit[at] = 1; continue; }
+    char iv[300]; snprintf(iv, sizeof iv, cls->is_data ? ":%s" : "%s", kname);
+    kw_names_add(ul, sizeof ul, &nu, iv);
+  }
+  if (nu) {
+    char um[700];
+    if (cls->is_data) kw_error_message(um, sizeof um, "unknown", nu, ul);
+    else snprintf(um, sizeof um, "unknown keywords: %s", ul);
+    buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "); ");
+  }
+  for (int e = 0; e < kn && cls->nmembers <= 64; e++) {
+    if (nt_kind(c->nt, ke[e]) != NK_AssocSplatNode) continue;
+    int sv = nt_ref(c->nt, ke[e], "value");
+    if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
+    Buf ml = {0}, lb = {0};
+    for (int a = 0; a < cls->nmembers; a++) {
+      buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+      buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
+    }
+    int tsv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
+    buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }); ",
+               tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
+    free(ml.p); free(lb.p);
+  }
+}
+
+/* `super(...)` inside a Struct's custom `initialize`: Struct's own
+   initialize positionally assigns each member from the args. There is no
+   C `initialize` symbol for it (members are set inline at the .new site),
+   so route super to the same per-member ivar assignment. Without this the
+   members set only via super (e.g. doom's Visplane `super(..., Array.new,
+   Array.new, ...)`) stayed nil and later comparisons hit NilClass. */
+static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
+  NodeKind ty_k = nt_kind(c->nt, id);
+  ClassInfo *cls = &c->classes[s->class_id];
+  /* A bare `super` (ForwardingSuperNode) forwards the current initialize's
+     own params positionally into the members -- exactly what Struct's
+     initialize does with them. An explicit `super(...)` (SuperNode) uses its
+     argument list instead. Without the forwarding arm a bare super assigned
+     nothing and every member stayed nil. */
+  int is_fwd = ty_k == NK_ForwardingSuperNode;
+  int args_id = ty_k == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1;
+  int an = 0;
+  const int *sargv = args_id >= 0 ? nt_arr(c->nt, args_id, "arguments", &an) : NULL;
+  /* Data's `super(x: e, y: e2)` passes a single KeywordHashNode: map each
+     member to the like-named keyword's value. Assigning positionally would
+     drop the whole hash into the first (scalar) member slot. */
+  int kwh = (!is_fwd && an == 1 && sargv &&
+             nt_kind(c->nt, sargv[0]) == NK_KeywordHashNode) ? sargv[0] : -1;
+  if (!is_fwd && struct_super_spreads(c, args_id)) {
+    Buf sb; memset(&sb, 0, sizeof sb);
+    emit_struct_super_spread(c, cls, sargv, an, &sb);
+    buf_printf(b, "((void)%s, %s)", sb.p, default_value_from_compiler(c, repr_as_ty(c, id)));
+    free(sb.p);
+    return;
+  }
+  int cnt = (kwh >= 0 || is_fwd) ? cls->nmembers : an;
+  /* the members a keyword super leaves out, all named in one message */
+  char kmiss[600] = "";
+  if (kwh >= 0) {
+    char ml[512] = ""; int nm = 0;
+    for (int a = 0; a < cls->nmembers; a++)
+      if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0) {
+        char iv[300]; snprintf(iv, sizeof iv, ":%s", cls->ivars[a] + 1);
+        kw_names_add(ml, sizeof ml, &nm, iv);
+      }
+    if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
+  }
+  /* Each member is a complete store. A later allocating value must
+     run after the preceding store and its barrier, even if the first
+     member was a static literal. */
+  buf_puts(b, "({ ");
+  if (kwh >= 0) emit_struct_super_keyword_check(c, cls, kwh, b);
+  for (int a = 0; a < cls->nmembers; a++) {
+    if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
+    if (a >= cnt) continue;
+    TyKind ivt = cls->ivar_types[a];
+    int ivt_h = repr_storage_is_handle(ivt);
+    int roff = -1;
+    int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;
+    if (is_fwd && pk < 0) continue;
+    int v = is_fwd ? -1 : kwh >= 0 ? struct_kwarg_value(c, kwh, cls->ivars[a] + 1) : sargv[a];
+    Buf member = {0};
+    buf_printf(&member, "%s->iv_%s", g_self, iv_c(cls->ivars[a] + 1));
+    if (emit_static_slot_store(c, repr_storage(c, ivt), member.p, v, b)) {
+      free(member.p);
+      buf_puts(b, "; ");
+      continue;
+    }
+    buf_drain_to(&member, b);
+    buf_puts(b, " = ");
+    if (is_fwd && roff >= 0) {
+      LocalVar *rv = scope_local(s, s->pnames[pk]);
+      Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
+      Buf ra; memset(&ra, 0, sizeof ra);
+      emit_boxed_text(c, rv ? rv->type : TY_POLY_ARRAY, src.p, &ra);
+      Buf el; memset(&el, 0, sizeof el);
+      buf_printf(&el, "sp_poly_index_poly(%s, sp_box_int(%d))", ra.p ? ra.p : "sp_box_nil()", roff);
+      emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), el.p, b);
+      free(ra.p); free(el.p); free(src.p);
+    }
+    else if (is_fwd) {
+      LocalVar *pv = scope_local(s, s->pnames[pk]);
+      TyKind at = pv && pv->type != TY_UNKNOWN ? pv->type : TY_POLY;
+      Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
+      int scid = (int)(cls - c->classes);
+      /* a member with a nil bit takes the parameter's nil into it */
+      if (oint_kind(ivt) && ivar_has_nilbit(c, scid, a) && (at == ivt || at == TY_POLY)) {
+        char ot[300], pfx[160];
+        if (at == TY_POLY) snprintf(ot, sizeof ot, "%s(%s)", oint_unbox(ivt), src.p);
+        else if (pv && slot_is_oint(pv)) snprintf(ot, sizeof ot, "%s", src.p);
+        else snprintf(ot, sizeof ot, "%s(%s)", oint_of(ivt), src.p);
+        snprintf(pfx, sizeof pfx, "%s->", g_self);
+        emit_ivar_text_nilbit(c, scid, a, pfx, ot, b);
+      }
+      else if (ivt == TY_POLY && oint_kind(at) && slot_is_oint(pv)) buf_printf(b, "%s(%s)", oint_box(at), src.p);
+      else if (ivt == TY_POLY && at == TY_FLOAT) buf_printf(b, "sp_box_float(%s)", src.p);
+      /* a parameter the initialize appends to is the handle (#6179); a
+         String member holds its bytes, copied, since the handle's next
+         growing append moves them */
+      /* (one representation: the member is the handle itself, as CRuby's member is the String) */
+      else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_repr(c, repr_rendered(c, at, pv && repr_of_slot(c, pv).handle), src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
+      else if (ivt != TY_POLY && at == TY_POLY) emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), src.p, b);
+      else if (ty_is_string(ivt) && ty_is_string(at)) {
+        int src_h = pv && repr_of_slot(c, pv).handle;
+        buf_printf(b, "%s%s%s", str_face_conv_open(src_h, ivt_h), src.p, str_face_conv_close(src_h, ivt_h));
+      }
+      else buf_puts(b, src.p);
+      free(src.p);
+    }
+    else if (v < 0) {
+      /* CRuby raises ArgumentError when a keyword super omits a member.
+         The trailing zero-value is dead (sp_raise_cls is noreturn) but
+         still type-checks against the member slot -- a value-type-object
+         member is an inline struct, so `NULL` won't assign; give it the
+         compound-literal zero instead. */
+      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", kmiss);
+      if (comp_ty_value_obj(c, ivt))
+        buf_printf(b, "(sp_%s){0})", c->classes[ty_object_class(ivt)].c_name);
+      else
+        buf_printf(b, "%s)", default_value_from_compiler(c, ivt));
+    }
+    else emit_super_member_arg(c, cls, a, v, b);
+    buf_puts(b, "; ");
+  }
+  buf_printf(b, "%s; })", default_value_from_compiler(c, repr_as_ty(c, id)));
+}
+
 /* A super's forwarded parameter pi, boxed: an Integer or Float parameter
    that also takes nil boxes as its oint. */
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b) {
@@ -20449,167 +20613,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       buf_puts(b, "((void)0)");
       return;
     }
-    /* `super(...)` inside a Struct's custom `initialize`: Struct's own
-       initialize positionally assigns each member from the args. There is no
-       C `initialize` symbol for it (members are set inline at the .new site),
-       so route super to the same per-member ivar assignment. Without this the
-       members set only via super (e.g. doom's Visplane `super(..., Array.new,
-       Array.new, ...)`) stayed nil and later comparisons hit NilClass. */
-    if (barm == BSUP_STRUCT_INIT) {
-      ClassInfo *cls = &c->classes[s->class_id];
-      /* A bare `super` (ForwardingSuperNode) forwards the current initialize's
-         own params positionally into the members -- exactly what Struct's
-         initialize does with them. An explicit `super(...)` (SuperNode) uses its
-         argument list instead. Without the forwarding arm a bare super assigned
-         nothing and every member stayed nil. */
-      int is_fwd = ty_k == NK_ForwardingSuperNode;
-      int args_id = ty_k == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1;
-      int an = 0;
-      const int *sargv = args_id >= 0 ? nt_arr(c->nt, args_id, "arguments", &an) : NULL;
-      /* Data's `super(x: e, y: e2)` passes a single KeywordHashNode: map each
-         member to the like-named keyword's value. Assigning positionally would
-         drop the whole hash into the first (scalar) member slot. */
-      int kwh = (!is_fwd && an == 1 && sargv &&
-                 nt_kind(c->nt, sargv[0]) == NK_KeywordHashNode) ? sargv[0] : -1;
-      if (!is_fwd && struct_super_spreads(c, args_id)) {
-        Buf sb; memset(&sb, 0, sizeof sb);
-        emit_struct_super_spread(c, cls, sargv, an, &sb);
-        buf_printf(b, "((void)%s, %s)", sb.p, default_value_from_compiler(c, repr_as_ty(c, id)));
-        free(sb.p);
-        return;
-      }
-      int cnt = (kwh >= 0 || is_fwd) ? cls->nmembers : an;
-      /* the members a keyword super leaves out, all named in one message */
-      char kmiss[600] = "";
-      if (kwh >= 0) {
-        char ml[512] = ""; int nm = 0;
-        for (int a = 0; a < cls->nmembers; a++)
-          if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0) {
-            char iv[300]; snprintf(iv, sizeof iv, ":%s", cls->ivars[a] + 1);
-            kw_names_add(ml, sizeof ml, &nm, iv);
-          }
-        if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
-      }
-      /* Each member is a complete store. A later allocating value must
-         run after the preceding store and its barrier, even if the first
-         member was a static literal. */
-      buf_puts(b, "({ ");
-      /* a key naming no member: a literal one is CRuby's ArgumentError where
-         the super runs (Data's wording, `unknown keyword: :z`, a Struct's
-         `unknown keywords: z`), and a `**h` of a local's is checked as it
-         runs (sp_kw_splat_check), the members given literally aside */
-      if (kwh >= 0) {
-        int kn = 0; const int *ke = nt_arr(c->nt, kwh, "elements", &kn);
-        char ul[512] = ""; int nu = 0;
-        unsigned char lit[64]; memset(lit, 0, sizeof lit);
-        for (int e = 0; e < kn; e++) {
-          if (nt_kind(c->nt, ke[e]) != NK_AssocNode) continue;
-          int kk = nt_ref(c->nt, ke[e], "key");
-          const char *kname = kk >= 0 && nt_kind(c->nt, kk) == NK_SymbolNode ? nt_str(c->nt, kk, "value") : NULL;
-          if (!kname) continue;
-          int at = -1;
-          for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, kname)) at = a;
-          if (at >= 0) { if (at < 64) lit[at] = 1; continue; }
-          char iv[300]; snprintf(iv, sizeof iv, cls->is_data ? ":%s" : "%s", kname);
-          kw_names_add(ul, sizeof ul, &nu, iv);
-        }
-        if (nu) {
-          char um[700];
-          if (cls->is_data) kw_error_message(um, sizeof um, "unknown", nu, ul);
-          else snprintf(um, sizeof um, "unknown keywords: %s", ul);
-          buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "); ");
-        }
-        for (int e = 0; e < kn && cls->nmembers <= 64; e++) {
-          if (nt_kind(c->nt, ke[e]) != NK_AssocSplatNode) continue;
-          int sv = nt_ref(c->nt, ke[e], "value");
-          if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
-          Buf ml = {0}, lb = {0};
-          for (int a = 0; a < cls->nmembers; a++) {
-            buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-            buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
-          }
-          int tsv = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
-          buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }); ",
-                     tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
-          free(ml.p); free(lb.p);
-        }
-      }
-      for (int a = 0; a < cls->nmembers; a++) {
-        if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
-        if (a >= cnt) continue;
-        TyKind ivt = cls->ivar_types[a];
-        int ivt_h = repr_storage_is_handle(ivt);
-        int roff = -1;
-        int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;
-        if (is_fwd && pk < 0) continue;
-        int v = is_fwd ? -1 : kwh >= 0 ? struct_kwarg_value(c, kwh, cls->ivars[a] + 1) : sargv[a];
-        Buf member = {0};
-        buf_printf(&member, "%s->iv_%s", g_self, iv_c(cls->ivars[a] + 1));
-        if (emit_static_slot_store(c, repr_storage(c, ivt), member.p, v, b)) {
-          free(member.p);
-          buf_puts(b, "; ");
-          continue;
-        }
-        buf_drain_to(&member, b);
-        buf_puts(b, " = ");
-        if (is_fwd && roff >= 0) {
-          LocalVar *rv = scope_local(s, s->pnames[pk]);
-          Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
-          Buf ra; memset(&ra, 0, sizeof ra);
-          emit_boxed_text(c, rv ? rv->type : TY_POLY_ARRAY, src.p, &ra);
-          Buf el; memset(&el, 0, sizeof el);
-          buf_printf(&el, "sp_poly_index_poly(%s, sp_box_int(%d))", ra.p ? ra.p : "sp_box_nil()", roff);
-          emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), el.p, b);
-          free(ra.p); free(el.p); free(src.p);
-        }
-        else if (is_fwd) {
-          LocalVar *pv = scope_local(s, s->pnames[pk]);
-          TyKind at = pv && pv->type != TY_UNKNOWN ? pv->type : TY_POLY;
-          Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
-          int scid = (int)(cls - c->classes);
-          /* a member with a nil bit takes the parameter's nil into it */
-          if (oint_kind(ivt) && ivar_has_nilbit(c, scid, a) && (at == ivt || at == TY_POLY)) {
-            char ot[300], pfx[160];
-            if (at == TY_POLY) snprintf(ot, sizeof ot, "%s(%s)", oint_unbox(ivt), src.p);
-            else if (pv && slot_is_oint(pv)) snprintf(ot, sizeof ot, "%s", src.p);
-            else snprintf(ot, sizeof ot, "%s(%s)", oint_of(ivt), src.p);
-            snprintf(pfx, sizeof pfx, "%s->", g_self);
-            emit_ivar_text_nilbit(c, scid, a, pfx, ot, b);
-          }
-          else if (ivt == TY_POLY && oint_kind(at) && slot_is_oint(pv)) buf_printf(b, "%s(%s)", oint_box(at), src.p);
-          else if (ivt == TY_POLY && at == TY_FLOAT) buf_printf(b, "sp_box_float(%s)", src.p);
-          /* a parameter the initialize appends to is the handle (#6179); a
-             String member holds its bytes, copied, since the handle's next
-             growing append moves them */
-          /* (one representation: the member is the handle itself, as CRuby's member is the String) */
-          else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_repr(c, repr_rendered(c, at, pv && repr_of_slot(c, pv).handle), src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
-          else if (ivt != TY_POLY && at == TY_POLY) emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), src.p, b);
-          else if (ty_is_string(ivt) && ty_is_string(at)) {
-            int src_h = pv && repr_of_slot(c, pv).handle;
-            buf_printf(b, "%s%s%s", str_face_conv_open(src_h, ivt_h), src.p, str_face_conv_close(src_h, ivt_h));
-          }
-          else buf_puts(b, src.p);
-          free(src.p);
-        }
-        else if (v < 0) {
-          /* CRuby raises ArgumentError when a keyword super omits a member.
-             The trailing zero-value is dead (sp_raise_cls is noreturn) but
-             still type-checks against the member slot -- a value-type-object
-             member is an inline struct, so `NULL` won't assign; give it the
-             compound-literal zero instead. */
-          buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", kmiss);
-          if (comp_ty_value_obj(c, ivt))
-            buf_printf(b, "(sp_%s){0})", c->classes[ty_object_class(ivt)].c_name);
-          else
-            buf_printf(b, "%s)", default_value_from_compiler(c, ivt));
-        }
-        else emit_super_member_arg(c, cls, a, v, b);
-        buf_puts(b, "; ");
-      }
-      buf_printf(b, "%s; })", default_value_from_compiler(c, repr_as_ty(c, id)));
-      return;
-    }
+    if (barm == BSUP_STRUCT_INIT) { emit_super_struct_init(c, id, s, b); return; }
     /* `super()` from an initialize no ancestor defines reaches Object's, which
        takes no arguments and does nothing -- not a NoMethodError. The bare
        form forwards this method's params, so it is only that no-op when there

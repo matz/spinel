@@ -16548,7 +16548,7 @@ static int core_mixin_no_hook(const NodeTable *nt, int cref) {
    `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
    `extend`, `class << self` in a def), whose effect depends on when the method runs? Then a call no class
    method answers now is no proof of CRuby's NoMethodError, and stays refused. */
-static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends, int before_alias) {
+static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends, int guarded_call) {
   static const char *const definers[] = {
     "define_singleton_method", "define_method", "module_function", "extend", "alias_method", "alias",
     "attr_accessor", "attr_reader", "attr_writer", "attr", "public_class_method", "private_class_method",
@@ -16560,7 +16560,16 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
   for (int i = 0; i < n; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
     if (!cn || !str_in(cn, definers)) continue;
-    if (before_alias && nt_int(nt, ids[i], "record_index_alias", 0)) continue;
+    if (guarded_call >= 0) {
+      if (nt_int(nt, ids[i], "record_index_alias", 0)) continue;
+      /* The dispatch containing this arm cannot also define the method
+         before it calls it. Other computed sends remain possible definers. */
+      int na = 0;
+      const int *arms = nt_arr(nt, ids[i], "dyn_send_arms", &na);
+      int own = 0;
+      for (int j = 0; j < na; j++) if (arms[j] == guarded_call) { own = 1; break; }
+      if (own) continue;
+    }
     if (skip_sends && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) continue;
     Scope *sc = comp_scope_of(c, ids[i]);
     if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
@@ -16624,7 +16633,8 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name,
   for (int j = 0; j < c->nclasses; j++)
     if (cls_reopen_answers(c, id, j, name)) return 0;
   if (cplan_sg_cm_absent_at(c, id, k, name, 0)) return 1;
-  return !const_cmethod_may_be_made_at_run(c, name, in_proc, guarded);
+  int call = guarded ? nt_int(c->nt, id, "record_alias_else", 0) - 1 : -1;
+  return !const_cmethod_may_be_made_at_run(c, name, in_proc, call);
 }
 
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {

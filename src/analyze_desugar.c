@@ -401,6 +401,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
       if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
+      /* A known earlier call has no guard to mark its fallback. Preserve
+         that proof when the local becomes a constant. A prior def or a
+         nil guard already kept the original class-value route above. */
+      else if (order == PROG_AFTER) nt_node_set_int(nt, id, "record_alias_else", id + 1);
       changed = 1;
     }
   }
@@ -8155,11 +8159,12 @@ static const char *cvb_builtin_name(int bid) {
 }
 /* `id` becomes a node of `kind` and keeps the marks of a computed send's arm
    (dyn_arm, dyn_name, dyn_arm_below), which the dispatch finds its arms by */
-static void nt_reset_keeping_arm(NodeTable *nt, int id, const char *kind) {
+void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc) {
   int arm = (int)nt_int(nt, id, "dyn_arm", 0);
   const char *dn = nt_str(nt, id, "dyn_name"), *db = nt_str(nt, id, "dyn_arm_below");
   char *name = dn ? sp_xstrdup(dn) : NULL, *below = db ? sp_xstrdup(db) : NULL;
-  nt_node_reset(nt, id, kind);
+  if (keep_loc) nt_node_reset_keep_loc(nt, id, kind);
+  else nt_node_reset(nt, id, kind);
   if (arm) nt_node_set_int(nt, id, "dyn_arm", arm);
   if (name) nt_node_set_str(nt, id, "dyn_name", name);
   if (below) nt_node_set_str(nt, id, "dyn_arm_below", below);
@@ -8534,7 +8539,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       }
   }
   else {
-    nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
     nt_node_set_ref(nt, id, "body", body);
   }
   nt_node_set_int(nt, at, "node_line", line);
@@ -8610,7 +8615,7 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
   int rs = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), ea, 0, 0);
   int body = ast_stmts(nt, &rs, 1);
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
   nt_node_set_ref(nt, id, "body", body);
   nt_node_set_int(nt, id, "node_line", line);
   nt_node_set_int(nt, id, "node_file", file);
@@ -12695,6 +12700,14 @@ static int dsend_kernel_unarmed(Compiler *c, int node, char **arms, int narms, i
 static int dsend_class_names(Compiler *c, int cls, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
+  /* A captured record constructor has a singleton name but no method
+     scope. Its guarded arm decides which definition is live at the send. */
+  const ClassInfo *owner = &c->classes[cls];
+  for (int i = 0; i < owner->naliases; i++) {
+    const char *nm = owner->alias_new[i];
+    if (cplan_record_index_alias_node(c, cls, nm) >= 0)
+      dsend_add_name(&names, &n, &cap, &seen, nm);
+  }
   for (int d = 0; d < c->nclasses; d++) {
     if (d != cls && !is_descendant(c, d, cls)) continue;
     for (int s = 0; s < c->nscopes; s++) {
@@ -13986,7 +13999,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (class_recv >= 0) {
         int whole = !shaped, oc = comp_builtin_class_named(c, "Object");
         for (int k = 0; k < nown && (shaped || whole); k++)
-          if (call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 &&
+          if (cplan_record_index_alias_node(c, class_recv, own[k]) < 0 &&
+              call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 &&
               (!dsend_every_object_name(c, oc, own[k]) || dsend_top_def_reads_self(c, oc, own[k])) &&
               !(self_sub && dsend_subclass_cmethod(c, id, class_recv, own[k])))
             shaped = whole = 0;
@@ -14128,7 +14142,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* A boxed receiver's arm may be a builtin's as well: a name a builtin
          row takes at this count stays, and one only a builtin answers goes
          where no row takes it. */
-      if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name && nprog >= 0) {
+      int record_ctor = class_recv >= 0 && cplan_record_index_alias_node(c, class_recv, use[k]) >= 0;
+      if (!record_ctor && splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name && nprog >= 0) {
         int lo = 0, hi = -1;
         int brow = builtin_recv_arity_span(use[k], &lo, &hi);
         int bfits = brow && nrest >= lo && (hi < 0 || nrest <= hi);
@@ -14137,7 +14152,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           continue;
         }
       }
-      else if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
+      else if (!record_ctor && splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
           dsend_defined_arity_excludes(c, use[k], nrest) && !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, use[k], nrest))) {
         dsend_note_arity_miss(&amiss, use[k]); continue;
       }
@@ -44197,7 +44212,7 @@ static void bare_main_split(Compiler *c, NodeTable *nt, int id) {
   nt_node_set_ref(nt, ifn, "statements", ys);
   nt_node_set_ref(nt, ifn, "subsequent", el);
   nt_node_set_arr(nt, body, "body", &ifn, 1);
-  nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
   nt_node_set_ref(nt, id, "body", body);
   nt_node_set_int(nt, id, "node_line", line);
   nt_node_set_int(nt, id, "node_file", file);
@@ -44354,7 +44369,7 @@ int desugar_bare_kernel_split(Compiler *c) {
     nt_node_set_ref(nt, ifn, "statements", ys);
     nt_node_set_ref(nt, ifn, "subsequent", el);
     nt_node_set_arr(nt, body, "body", &ifn, 1);
-    nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
     nt_node_set_ref(nt, id, "body", body);
     nt_node_set_int(nt, id, "node_line", line);
     nt_node_set_int(nt, id, "node_file", file);

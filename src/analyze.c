@@ -43123,13 +43123,10 @@ static int cm_alias_call_precedes(Compiler *c, int ci, int id, const char *nm) {
 /* The global that says the singleton alias nm of class ci has been made:
    the alias statement sets it (cm_alias_flag_statements), and a call that
    may run ahead of the statement reads it. */
-static void cm_alias_flag_name(Compiler *c, int ci, const char *nm, char *out, size_t cap) {
-  size_t n = (size_t)snprintf(out, cap, "$__spinel_cma_");
-  for (const char *p = c->classes[ci].name; p && *p && n + 4 < cap; p++)
-    n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
-  if (n + 2 < cap) out[n++] = '_', out[n] = 0;
-  for (const char *p = nm; *p && n + 4 < cap; p++)
-    n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
+static void cm_alias_flag_name(Compiler *c, int an, char *out, size_t cap) {
+  /* The statement tag stays distinct even when class and method names
+     share an arbitrarily long prefix. */
+  snprintf(out, cap, "$__spinel_cma_%s", comp_node_tag(c, an));
 }
 static struct { int ci, node; const char *nm; } *g_cm_alias_flagged;
 static int g_ncm_alias_flagged;
@@ -43202,20 +43199,24 @@ static void cm_alias_set_receiver(Compiler *c, int id, int ci) {
 static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   char flag[400];
-  cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
+  int an = cm_alias_flag_node(ci, nm);
+  cm_alias_flag_name(c, an, flag, sizeof flag);
   int base = nt->count;
-  /* Retargeted sends run after scope construction. Evaluate their
-     arguments before the guard and only copy the resulting reads. */
-  int *pre = NULL, np = sent ? sd_hold_call_operands(c, id, &pre, 0) : 0;
-  if (np < 0) { free(pre); return -1; }
+  /* Evaluate the arguments once before asking which definition is live.
+     Copying nested calls into each arm also multiplies the next guard. */
+  int *pre = NULL, np = 0;
+  if (c->classes[ci].is_struct) {
+    np = sd_hold_call_operands(c, id, &pre, SD_HOLD_LEAF_BLOCK);
+    if (np < 0) { free(pre); if (sent) return -1; pre = NULL; np = 0; }
+  }
   int live = cm_alias_copy(nt, id, 1), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
-  int prior = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, -1, early);
+  int prior = cm_alias_prior_arm(c, id, ci, an, flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
   if (pre) pre[np] = ifn;
   int ost = ast_stmts(nt, pre ? pre : &ifn, np + 1);
   free(pre);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", ost);
   comp_stamp_scope_from(c, base, id);
   /* A class-side method_missing needs the class receiver. Otherwise
@@ -43248,8 +43249,10 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if (an >= 0 && !nt_int(nt, id, "cm_alias_checked", 0)) {
     Scope *sc = comp_scope_of(c, id);
     int def = sc ? sc->def_node : -1;
-    /* A call in a later definition cannot run before that definition. */
-    if (index && elab_cmp(elab_point_of(c, an), elab_point_of(c, def >= 0 ? def : id)) == PROG_BEFORE)
+    /* A method written earlier may still run only after the alias.
+       Do not create a missing arm the call window rules out. */
+    if (index && (elab_def_before_call(c, id, an) ||
+                  elab_cmp(elab_point_of(c, an), elab_point_of(c, def >= 0 ? def : id)) == PROG_BEFORE))
       unsure = 0;
     else if (unsure || def >= 0 || nt_int(nt, an, "record_alias_prior", 0)) {
       cm_alias_wrap_checked(c, id, ci, nm, 0);
@@ -43324,11 +43327,12 @@ static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int o
   int same = c->classes[ci].is_struct ? sd_bcall(nt, "equal?", cls, &value, 1)
                                       : sd_bcall(nt, "equal?", value, &cls, 1);
   char flag[400];
-  cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
+  int an = cm_alias_flag_node(ci, nm);
+  cm_alias_flag_name(c, an, flag, sizeof flag);
   int both = nt_new_node(nt, "AndNode");
   nt_node_set_ref(nt, both, "left", ast_gvar_read(nt, flag));
   nt_node_set_ref(nt, both, "right", same);
-  other = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, same, other);
+  other = cm_alias_prior_arm(c, id, ci, an, flag, same, other);
   int arm = sd_if(nt, both, live, other);
   nt_node_set_int(nt, live, "cm_alias_early", 0);
   comp_stamp_scope_from(c, base, id);
@@ -43394,7 +43398,7 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
   }
   int ost = ast_stmts(nt, pre, np);
   free(pre);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", ost);
   comp_stamp_scope_from(c, base, id);
   return 1;
@@ -43521,8 +43525,8 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         if (bi != 2) continue;
       } else if (!is_aref_name(rn) || !an_record_index_alias(c, k, i, &prior)) continue;
       char flag[400];
-      cm_alias_flag_name(c, k, nw, flag, sizeof flag);
       int an = c->classes[k].alias_node[i];
+      cm_alias_flag_name(c, an, flag, sizeof flag);
       if (prior >= 0) {
         int def = c->scopes[prior].def_node;
         if (def < 0 || !cm_alias_mark(c, comp_parent_map(c)[def], def, flag, 0)) continue;

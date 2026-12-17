@@ -15547,6 +15547,13 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     wrecv = nt_ref(nt, wrecv, "receiver");
     enum_walk = repr_of(c, id).kind == RK_BOXED;
   }
+  /* ...as does `e.each { }` on a boxed receiver that may hold an Enumerator (a collector's, `to_enum(:odds)`, answers
+     the method's value): the walk records the answer where it is taken, and where it is not, the receiver's own
+     (sp_poly_each_answer) */
+  int boxed_walk = 0;
+  if (self_ret && !enum_walk && is_each_name(wname) && repr_of(c, wrecv).kind == RK_BOXED &&
+      repr_of(c, id).kind == RK_BOXED && nt_kind(nt, id) == NK_CallNode)
+    enum_walk = boxed_walk = 1;
   /* a redirected walk answers the receiver it was written on, not the one
      it walks (`"a".upto("c")` walks `("a".."c")`) */
   int self_src = enum_walk ? -1 : nt_int(nt, id, "enum_self_result", -1);
@@ -15634,7 +15641,13 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   if (enum_walk) {
     set_enum_walk_result(tR);
     emit_stmt(c, id, g_pre, g_indent);
+    int unwalked = enum_walk_result_pending();
     set_enum_walk_result(0);
+    if (boxed_walk && unwalked) {
+      emit_indent(g_pre, g_indent);
+      if (spill >= 0) buf_printf(g_pre, "_t%d = sp_poly_each_answer(_t%d);\n", tR, spill);
+      else { Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, wrecv, &rb); buf_printf(g_pre, "_t%d = sp_poly_each_answer(%s);\n", tR, rb.p ? rb.p : "sp_box_nil()"); free(rb.p); }
+    }
   }
   else if (stmt_form) {
     emit_stmt(c, id, g_pre, g_indent);

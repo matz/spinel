@@ -19490,6 +19490,95 @@ void emit_super_blockarg_effect(Compiler *c, int id, Buf *b) {
   emit_expr_for_effect(c, e, b);
   buf_puts(b, "); ");
 }
+/* Return -1 if all receivers lack <=>, 0 if all have it, or the
+   temporary holding the runtime test for a mixed family. */
+static int emit_super_comparison_guard(Compiler *c, int id, int cls, int self, Buf *b) {
+  int nd, missing = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  Buf cond = {0};
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if (cplan_super_comparison_missing(c, id, k))
+      buf_printf(&cond, "%s_t%d.cls_id == %d", missing++ ? " || " : "", self, k);
+  }
+  int guard = 0;
+  if (missing == nd + 1) guard = -1;
+  else if (missing) {
+    guard = ++g_tmp;
+    buf_printf(b, "sp_bool _t%d = (%s); ", guard, cond.p);
+  }
+  free(cond.p);
+  return guard;
+}
+
+/* Clamp validates its bounds even when <=> is missing. For a gathered
+   argument list the one-range and two-bound forms share a count check. */
+static void emit_super_clamp_call(int self, int ga, int lo, int hi, int missing, Buf *b) {
+  const char *prefix = missing ? "sp_obj_clamp" : "sp_poly_clamp";
+  const char *suffix = missing ? "_gone" : "";
+  const char *extra = missing ? ", \"<=>\"" : "";
+  if (ga >= 0)
+    buf_printf(b, "_t%d->len == 1 ? %s_val%s(_t%d, _t%d->data[0]%s) : %s%s(_t%d, _t%d->data[0], _t%d->data[1]%s)",
+               ga, prefix, suffix, self, ga, extra, prefix, suffix, self, ga, ga, extra);
+  else if (!hi)
+    buf_printf(b, "%s_val%s(_t%d, _t%d%s)", prefix, suffix, self, lo, extra);
+  else
+    buf_printf(b, "%s%s(_t%d, _t%d, _t%d%s)", prefix, suffix, self, lo, hi, extra);
+}
+
+static void emit_super_comparison_call(int clamp, int self, int ga, const int *args, int missing, Buf *b) {
+  if (clamp) emit_super_clamp_call(self, ga, args[0], args[1], missing, b);
+  else if (missing) buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0)", self);
+  else buf_printf(b, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",
+                  self, args[0], self, args[1]);
+}
+
+static void emit_super_comparable(Compiler *c, int id, Scope *s, BsuperArm arm, Buf *b) {
+  int clamp = arm == BSUP_COMP_CLAMP;
+  Buf rb = {0};
+  buf_puts(&rb, "({ ");
+  int ga = emit_super_gathered_args(c, id, s, 2, &rb);
+  int self = ++g_tmp;
+  buf_printf(&rb, "sp_RbVal _t%d = ", self);
+  emit_boxed_text(c, ty_object(s->class_id), g_self, &rb);
+  buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", self);
+  int guard = emit_super_comparison_guard(c, id, s->class_id, self, &rb);
+
+  int args[2] = {0};
+  if (!clamp || ga < 0) {
+    int fwd = nt_kind(c->nt, id) == NK_ForwardingSuperNode;
+    int n;
+    const int *av = nt_call_args(c->nt, id, &n);
+    if (fwd) n = s->nparams - (ga == -2);
+    int count = clamp && n == 1 ? 1 : 2;
+    for (int i = 0; i < count; i++) {
+      args[i] = ++g_tmp;
+      buf_printf(&rb, "sp_RbVal _t%d = ", args[i]);
+      if (ga >= 0) buf_printf(&rb, "_t%d->data[%d]", ga, i);
+      else if (fwd) emit_boxed_fwd_param(c, s, i, &rb);
+      else emit_boxed(c, av[i], &rb);
+      buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", args[i]);
+    }
+    if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+  }
+
+  if (guard > 0) {
+    int parens = clamp && ga >= 0;
+    buf_printf(&rb, "_t%d ? %s", guard, parens ? "(" : "");
+    emit_super_comparison_call(clamp, self, ga, args, 1, &rb);
+    buf_puts(&rb, parens ? ") : (" : " : ");
+    emit_super_comparison_call(clamp, self, ga, args, 0, &rb);
+    if (parens) buf_puts(&rb, ")");
+  }
+  else emit_super_comparison_call(clamp, self, ga, args, guard < 0, &rb);
+  buf_puts(&rb, "; })");
+  Repr r = repr_of(c, id);
+  if (clamp && r.kind != RK_BOXED) emit_unbox_text(c, r.as_ty, rb.p, b);
+  else if (!clamp && r.kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
+  else buf_puts(b, rb.p);
+  free(rb.p);
+}
+
 /* emit_super's arms BSUP_SAME, BSUP_FALSE, BSUP_FROZEN, BSUP_SELF and BSUP_KERNEL_ROW (comp_super_object_builtin). */
 static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
@@ -20749,115 +20838,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     }
     /* `super` in a Data's own with no ancestor defines is Data#with */
     if (barm == BSUP_DATA_WITH) { emit_super_data_with(c, id, s, b); return; }
-    /* `super` in a Comparable#clamp / #between? override */
     if (barm == BSUP_COMP_CLAMP || barm == BSUP_COMP_BETWEEN) {
-      NodeKind sk = nt_kind(c->nt, id);
-      int fwd = sk == NK_ForwardingSuperNode;
-      int sargs = fwd ? -1 : nt_ref(c->nt, id, "arguments");
-      int sargc = 0; const int *sargv = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &sargc) : NULL;
-      int ngone = 0, nlive = 0;
-      for (int k = 0; k < c->nclasses; k++) {
-        int in_fam = 0;
-        for (int p2 = k; p2 >= 0; p2 = c->classes[p2].parent)
-          if (p2 == s->class_id) { in_fam = 1; break; }
-        if (!in_fam) continue;
-        int cu = cplan_undef_at(c, id, k, "<=>");
-        int gone = cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")) ||
-                   (cplan_class_kernel(c, k) == KERN_LACKS && call_target(c, id, k, "<=>", 0, NULL) < 0);
-        if (gone) ngone++;
-        else nlive++;
-      }
-      int all_gone = ngone > 0 && nlive == 0;
-      int some_gone = ngone > 0 && nlive > 0;
-      Buf rb = {0};
-      buf_puts(&rb, "({ ");
-      int ga = emit_super_gathered_args(c, id, s, 2, &rb);
-      int ts = ++g_tmp;
-      buf_printf(&rb, "sp_RbVal _t%d = ", ts);
-      emit_boxed_text(c, ty_object(s->class_id), g_self, &rb);
-      buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
-      int tcg = 0;
-      if (some_gone) {
-        tcg = ++g_tmp;
-        buf_printf(&rb, "sp_bool _t%d = (", tcg);
-        int em = 0;
-        for (int k = 0; k < c->nclasses; k++) {
-          int in_fam = 0;
-          for (int p2 = k; p2 >= 0; p2 = c->classes[p2].parent)
-            if (p2 == s->class_id) { in_fam = 1; break; }
-          if (!in_fam) continue;
-          int cu = cplan_undef_at(c, id, k, "<=>");
-          int gone = cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")) ||
-                     (cplan_class_kernel(c, k) == KERN_LACKS && call_target(c, id, k, "<=>", 0, NULL) < 0);
-          if (gone)
-            buf_printf(&rb, "%s_t%d.cls_id == %d", em++ ? " || " : "", ts, k);
-        }
-        buf_puts(&rb, "); ");
-      }
-      if (barm == BSUP_COMP_CLAMP) {
-        if (ga >= 0) {
-          if (all_gone)
-            buf_printf(&rb, "_t%d->len == 1 ? sp_obj_clamp_val_gone(_t%d, _t%d->data[0], \"<=>\") : sp_obj_clamp_gone(_t%d, _t%d->data[0], _t%d->data[1], \"<=>\"); })",
-                       ga, ts, ga, ts, ga, ga);
-          else if (some_gone)
-            buf_printf(&rb, "_t%d ? (_t%d->len == 1 ? sp_obj_clamp_val_gone(_t%d, _t%d->data[0], \"<=>\") : sp_obj_clamp_gone(_t%d, _t%d->data[0], _t%d->data[1], \"<=>\"))"
-                            " : (_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1])); })",
-                       tcg, ga, ts, ga, ts, ga, ga, ga, ts, ga, ts, ga, ga);
-          else
-            buf_printf(&rb, "_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1]); })",
-                       ga, ts, ga, ts, ga, ga);
-        }
-        else {
-          int n = fwd ? (ga == -2 ? s->nparams - 1 : s->nparams) : sargc;
-          int t0 = ++g_tmp;
-          buf_printf(&rb, "sp_RbVal _t%d = ", t0);
-          if (fwd) emit_boxed_fwd_param(c, s, 0, &rb);
-          else emit_boxed(c, sargv[0], &rb);
-          buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t0);
-          if (n == 1) {
-            if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-            if (all_gone) buf_printf(&rb, "sp_obj_clamp_val_gone(_t%d, _t%d, \"<=>\"); })", ts, t0);
-            else if (some_gone) buf_printf(&rb, "_t%d ? sp_obj_clamp_val_gone(_t%d, _t%d, \"<=>\") : sp_poly_clamp_val(_t%d, _t%d); })", tcg, ts, t0, ts, t0);
-            else buf_printf(&rb, "sp_poly_clamp_val(_t%d, _t%d); })", ts, t0);
-          }
-          else {
-            int t1 = ++g_tmp;
-            buf_printf(&rb, "sp_RbVal _t%d = ", t1);
-            if (fwd) emit_boxed_fwd_param(c, s, 1, &rb);
-            else emit_boxed(c, sargv[1], &rb);
-            buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
-            if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-            if (all_gone) buf_printf(&rb, "sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"<=>\"); })", ts, t0, t1);
-            else if (some_gone) buf_printf(&rb, "_t%d ? sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"<=>\") : sp_poly_clamp(_t%d, _t%d, _t%d); })", tcg, ts, t0, t1, ts, t0, t1);
-            else buf_printf(&rb, "sp_poly_clamp(_t%d, _t%d, _t%d); })", ts, t0, t1);
-          }
-        }
-        if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, rb.p);
-        else emit_unbox_text(c, repr_of(c, id).as_ty, rb.p, b);
-      }
-      else {
-        int t0 = ++g_tmp, t1 = ++g_tmp;
-        buf_printf(&rb, "sp_RbVal _t%d = ", t0);
-        if (ga >= 0) buf_printf(&rb, "_t%d->data[0]", ga);
-        else if (fwd) emit_boxed_fwd_param(c, s, 0, &rb);
-        else emit_boxed(c, sargv[0], &rb);
-        buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", t0, t1);
-        if (ga >= 0) buf_printf(&rb, "_t%d->data[1]", ga);
-        else if (fwd) emit_boxed_fwd_param(c, s, 1, &rb);
-        else emit_boxed(c, sargv[1], &rb);
-        buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
-        if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-        if (all_gone)
-          buf_printf(&rb, "(sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0); })", ts);
-        else if (some_gone)
-          buf_printf(&rb, "_t%d ? (sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0) : (sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })",
-                     tcg, ts, ts, t0, ts, t1);
-        else
-          buf_printf(&rb, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })", ts, t0, ts, t1);
-        if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
-        else buf_puts(b, rb.p);
-      }
-      free(rb.p);
+      emit_super_comparable(c, id, s, barm, b);
       return;
     }
     /* `super` in a ` override no ancestor defines is Kernel#` */

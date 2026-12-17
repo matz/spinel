@@ -4154,6 +4154,15 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
         cf_construct_ut(f, v, kc, argv, argc, blk, nm, ut_mi, ut_r, &nut, init_seen, &ninit_seen);
         continue;
       }
+      /* Receiver types select the guarded constructor arm after this
+         walk. Include its result and member flow in the class facts now. */
+      int alias_node = blk < 0 ? cplan_record_index_alias_node(c, kc, nm) : -1;
+      if (alias_node >= 0) {
+        cf_construct_ut(f, v, kc, argv, argc, blk, "[]", ut_mi, ut_r, &nut, init_seen, &ninit_seen);
+        /* Before the alias runs, the original method may still answer.
+           Keep that result through the ordinary class-side flow below. */
+        if (elab_def_before_call(c, v, alias_node)) continue;
+      }
       /* a Class value's `exception`, too, as the call is desugared later */
       if (is_exception_ctor_name(nm) && exc_ctor_class(c, v, kc)) {
         cf_exc_ctor_kw(f, argv, argc);
@@ -5110,6 +5119,12 @@ static void cf_call(CF *f, int v) {
        what it was handed: every call of the function reaches the one twin,
        so what one call hands it was every other call's answer (#10303) */
     int nx = r >= 0 ? cf_is_class_const(f, r) : -1;
+    /* A record's captured [] builds an instance. Keep the written name
+       so cf_construct bypasses a new supplied by the program. */
+    if (nx >= 0 && c->classes[nx].is_struct && nt_int(nt, v, "index_ctor", 0)) {
+      cf_construct(f, v, nx, argv, argc, blk, call_node_own_name(nt, v));
+      return;
+    }
     if (nx >= 0 && comp_native_find(c, key_name(c, r), nm) >= 0) {
       if (f->rvis >= 0) for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
       cf_native_class_answer(f, v, nx, nm, argc);

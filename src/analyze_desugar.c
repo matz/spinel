@@ -12711,6 +12711,15 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
       if (!sc->name || !sc->is_cmethod || sc->class_id < 0) continue;
       if (call_target(c, -1, d, sc->name, CT_CMETHOD | CT_SHARED, NULL) >= 0) dsend_add_name(&names, &n, &cap, &seen, sc->name);   /* (a survey of the class side's names: no call's point) */
     }
+    /* (and a singleton alias's name, `class << self; alias b a; end`, of the class or an ancestor: no scope
+       of that name is made) */
+    for (int k = d; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+      const ClassInfo *ki = &c->classes[k];
+      for (int a = 0; a < ki->naliases; a++)
+        if (ki->alias_sg && ki->alias_sg[a] && ki->alias_new[a] &&
+            call_target(c, -1, d, ki->alias_new[a], CT_CMETHOD | CT_SHARED, NULL) >= 0)
+          dsend_add_name(&names, &n, &cap, &seen, ki->alias_new[a]);
+    }
   }
   int nin = 0, owned, n0 = n;
   char **in = dsn_inames(c, &nin, &owned);

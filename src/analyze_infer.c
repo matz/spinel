@@ -9723,6 +9723,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY &&
       sp_streq(name, "owner") && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY; return 1; }
+  /* (and #original_name, a Symbol; a value that is no Method raises) */
+  if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY &&
+      sp_streq(name, "original_name") && !an_user_defines_or_reads(c, name))
+    { *out = TY_SYMBOL; return 1; }
   /* proc << / >> a Proc read out of a container: a composed Proc (#3655) */
   if (recv >= 0 && argc == 1 && (is_shift_op(name))) {
     TyKind crt = infer_type(c, recv), cat = infer_type(c, argv[0]);

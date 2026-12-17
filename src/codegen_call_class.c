@@ -3964,7 +3964,12 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
      here left `k.new(v)` on such a class to the NoMethodError default,
      while the splat form (emit_class_value_new_kw) built it. A yielding
      one is spliced at static sites only and has no constructor to call. */
-  if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields) return;
+  if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields) {
+    /* (spliced here as at a static site, where the splice takes the call:
+       emit_ctor_splice_arm) */
+    emit_ctor_splice_arm(c, id, ci, rt2, rtid, b);
+    return;
+  }
   if (c->classes[ci].is_struct && initm < 0) {
     np = nreq = c->classes[ci].nmembers;
     /* a positional Hash standing for every member (keywords take the

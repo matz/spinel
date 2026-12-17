@@ -33,3 +33,11 @@ rescue NoMethodError => e
   p e.args
 end
 p proc { |x| x }.yield("still callable")
+
+def missing_with_block(m, b)
+  m.unknown((p :argument; 1), &b)
+rescue => e
+  p e.class
+end
+missing_with_block(m, nil)
+missing_with_block(m, 5)

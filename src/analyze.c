@@ -43186,7 +43186,8 @@ static void cm_alias_flag_name(Compiler *c, int ci, const char *nm, char *out, s
   for (const char *p = nm; *p && n + 4 < cap; p++)
     n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
 }
-static struct { int ci, node; const char *nm; } *g_cm_alias_flagged;
+typedef struct { int ci, node; const char *nm; } CmAlias;
+static CmAlias *g_cm_alias_flagged;
 static int g_ncm_alias_flagged;
 static int cm_alias_flag_node(int ci, const char *nm) {
   for (int i = 0; i < g_ncm_alias_flagged; i++)
@@ -43627,30 +43628,42 @@ static int desugar_record_value_aliases(Compiler *c) {
   return changed;
 }
 
-/* nil before the first binding, false for the prior def, true for the
-   capture. A later visibility change leaves a truthy, non-true value. */
-typedef enum { CMA_PRIOR, CMA_CAPTURE, CMA_CLOSED } CmAliasState;
+/* nil before the first binding, false for the prior def, true for a
+   public alias and a truthy integer for a private or protected one. */
+typedef enum { CMA_PRIOR, CMA_PUBLIC, CMA_CLOSED } CmAliasState;
 
-static int cm_alias_mark(Compiler *c, int st, int at, const char *flag, CmAliasState state, const char *name) {
+/* Queue writes against the original statements. after[statement] is
+   its write. after[list] is zero for an untouched list, -1 for a list
+   with writes or the expression restoring its final value. */
+static void cm_alias_mark(Compiler *c, int *after, int st, int at, const char *flag, CmAliasState state, const CmAlias *alias) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
   int base = nt->count;
-  int value = state == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, state == CMA_CAPTURE ? "TrueNode" : "FalseNode");
-  int w = ast_gvar_write(nt, flag, value);
+  int value = state == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, state == CMA_PUBLIC ? "TrueNode" : "FalseNode");
+  after[at] = ast_gvar_write(nt, flag, value);
+  if (!after[st]) after[st] = -1;
   int bn = 0; const int *b = nt_arr(nt, st, "body", &bn);
-  int *nb = sp_xmalloc(sizeof *nb * (size_t)(bn + 2)), m = 0;
-  for (int j = 0; j < bn; j++) { nb[m++] = b[j]; if (b[j] == at) nb[m++] = w; }
-  int found = m == bn + 1;
-  if (found) {
-    /* Preserve the statement value. Only alias returns nil here. */
-    if (b[bn - 1] == at)
-      nb[m++] = nt_kind(nt, at) == NK_AliasMethodNode ? nt_new_node(nt, "NilNode") : ast_sym(nt, name);
-    nt_node_set_arr(nt, st, "body", nb, m);
-    comp_stamp_scope_from(c, base, at);
-    comp_gvar_intern(c, flag + 1);
+  /* Preserve the statement value. Only alias returns nil here. */
+  if (bn && b[bn - 1] == at)
+    after[st] = nt_kind(nt, at) == NK_AliasMethodNode ? nt_new_node(nt, "NilNode") : ast_sym(nt, alias->nm);
+  comp_stamp_scope_from(c, base, at);
+  comp_gvar_intern(c, flag + 1);
+}
+
+/* Rebuild each changed body once, even across many reopenings. */
+static void cm_alias_apply_marks(NodeTable *nt, int n0, const int *after) {
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    if (st >= n0 || !after[st]) continue;
+    int n = 0; const int *b = nt_arr(nt, st, "body", &n);
+    int *out = sp_xmalloc(sizeof *out * (2 * (size_t)n + 1)), m = 0;
+    for (int j = 0; j < n; j++) {
+      out[m++] = b[j];
+      int at = b[j];
+      if (at >= 0 && at < n0 && after[at] > 0 && nt_kind(nt, at) != NK_StatementsNode) out[m++] = after[at];
+    }
+    if (after[st] > 0) out[m++] = after[st];
+    nt_node_set_arr(nt, st, "body", out, m);
+    free(out);
   }
-  free(nb);
-  return found;
 }
 
 static void rewrite_builtin_cm_alias_calls(Compiler *c) {
@@ -43670,77 +43683,73 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
       if (c->classes[k].alias_sg[i] && c->classes[k].alias_node[i] >= 0) {
         als[nal].name = c->classes[k].alias_new[i]; als[nal++].node = c->classes[k].alias_node[i];
       }
-  /* (the calls whose order is unproven are all found with the map first:
-     a rewrite (rewrite_builtin_cm_alias_call's new receiver, nt_new_node,
-     and its renames, nt_node_set_str) changes the table's version, and the
-     next ask for the map after it (comp_parent_map) rebuilds the map and
-     frees the one `par` holds) */
-  unsigned char *unsure = sp_xcalloc((size_t)n0 + 1, 1);
-  const int *par = comp_parent_map(c);
+  /* Keep the original statements across edits. A borrowed parent
+     map can expire as soon as the first flag write is inserted. */
+  int *after = sp_xcalloc((size_t)n0 + 1, sizeof *after);
+  int *par = an_parent_map(nt);
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = call_node_own_name(nt, id);
-    for (int a = 0; nm && a < nal && !unsure[id]; a++)
-      unsure[id] = sp_streq(als[a].name, nm) && cm_alias_order_unproven(c, par, id, als[a].node);
+    for (int a = 0; nm && a < nal; a++)
+      if (sp_streq(als[a].name, nm) && cm_alias_order_unproven(c, par, id, als[a].node)) {
+        nt_node_set_int(nt, id, "cm_alias_unsure", 1);
+        break;
+      }
   }
-  for (int id = 0; id < n0; id++)
-    if (unsure[id]) nt_node_set_int(nt, id, "cm_alias_unsure", 1);
   free(g_cm_alias_flagged); g_cm_alias_flagged = NULL; g_ncm_alias_flagged = 0;
   g_cm_alias_flagged = sp_xcalloc((size_t)(nal ? nal : 1), sizeof *g_cm_alias_flagged);
-  int *stmt_of = sp_xmalloc(sizeof *stmt_of * (size_t)(nal ? nal : 1));
-  for (int a = 0; a < nal; a++) {
-    int p = par[als[a].node];
-    stmt_of[a] = p >= 0 && nt_kind(nt, p) == NK_StatementsNode ? p : -1;
-  }
-  for (int k = 0, a = 0; k < c->nclasses; k++)
+  for (int k = 0; k < c->nclasses; k++)
     for (int i = 0; i < c->classes[k].naliases; i++) {
-      if (!c->classes[k].alias_sg[i] || c->classes[k].alias_node[i] < 0) continue;
-      int at = a++, bi = 0, prior = -1, close = -1;
+      int an = c->classes[k].alias_node[i];
+      if (!c->classes[k].alias_sg[i] || an < 0 || nt_kind(nt, par[an]) != NK_StatementsNode) continue;
+      int bi = 0;
       const char *nw = c->classes[k].alias_new[i];
       const char *rn = comp_resolve_cm_alias_ex(c, k, nw, &bi);
-      if (!rn || stmt_of[at] < 0 || !c->classes[k].name) continue;
-      int an = c->classes[k].alias_node[i];
+      if (!rn || !c->classes[k].name) continue;
+      CmAlias entry = { k, an, nw };
+      char flag[400];
+      cm_alias_flag_name(c, k, nw, flag, sizeof flag);
       if (is_builtin_reopen(c->classes[k].name)) {
         if (bi != 2) continue;
+        cm_alias_mark(c, after, par[an], an, flag, CMA_PUBLIC, &entry);
       } else {
         if (!is_aref_name(rn)) continue;
+        int prior, close;
         if (!an_record_index_alias(c, k, i, &prior, &close)) {
           /* The first capture proved the repeats. A later alias_method
              is also accounted for, but needs no second flag write. */
           if (cm_alias_flag_node(k, nw) >= 0) nt_node_set_int(nt, an, "record_index_alias", 1);
           continue;
         }
+        int def = prior >= 0 ? c->scopes[prior].def_node : -1;
+        if (prior >= 0 && (def < 0 || nt_kind(nt, par[def]) != NK_StatementsNode)) continue;
+        if (close >= 0) {
+          /* Like alias_method, a one-Symbol visibility call returns its name. */
+          int argc;
+          const int *av = nt_call_args(nt, close, &argc);
+          if (argc != 1 || nt_kind(nt, av[0]) != NK_SymbolNode || nt_kind(nt, par[close]) != NK_StatementsNode) continue;
+          cm_alias_mark(c, after, par[close], close, flag, CMA_CLOSED, &entry);
+          nt_node_set_int(nt, an, "record_alias_close", close + 1);
+        }
+        if (def >= 0) {
+          cm_alias_mark(c, after, par[def], def, flag, CMA_PRIOR, &entry);
+          nt_node_set_int(nt, an, "record_alias_prior", prior + 1);
+        }
+        cm_alias_mark(c, after, par[an], an, flag, CMA_PUBLIC, &entry);
+        nt_node_set_int(nt, an, "record_index_alias", 1);
       }
-      char flag[400];
-      cm_alias_flag_name(c, k, nw, flag, sizeof flag);
-      if (close >= 0) {
-        /* Like alias_method, a one-Symbol visibility call returns its name. */
-        int argc;
-        const int *av = nt_call_args(nt, close, &argc);
-        if (argc != 1 || nt_kind(nt, av[0]) != NK_SymbolNode ||
-            !cm_alias_mark(c, comp_parent_map(c)[close], close, flag, CMA_CLOSED, nw)) continue;
-        nt_node_set_int(nt, an, "record_alias_close", close + 1);
-      }
-      if (prior >= 0) {
-        int def = c->scopes[prior].def_node;
-        if (def < 0 || !cm_alias_mark(c, comp_parent_map(c)[def], def, flag, CMA_PRIOR, nw)) continue;
-        nt_node_set_int(nt, an, "record_alias_prior", prior + 1);
-      }
-      if (cm_alias_mark(c, stmt_of[at], an, flag, CMA_CAPTURE, nw)) {
-        if (c->classes[k].is_struct) nt_node_set_int(nt, an, "record_index_alias", 1);
-        g_cm_alias_flagged[g_ncm_alias_flagged].ci = k;
-        g_cm_alias_flagged[g_ncm_alias_flagged].node = an;
-        g_cm_alias_flagged[g_ncm_alias_flagged++].nm = nw;
-      }
+      g_cm_alias_flagged[g_ncm_alias_flagged++] = entry;
     }
-  free(stmt_of);
+  free(par);
+  free(als);
+  cm_alias_apply_marks(nt, n0, after);
+  free(after);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (cm_alias_value_call(c, id, 0)) continue;
     rewrite_builtin_cm_alias_call_in(c, id, 1);
   }
-  free(unsure);
-  free(als);
 }
 /* A class body's call on self the desugar spelled with the class
    (`rand(2)` -> `U.rand(2)`) that runs before the class's own method of its

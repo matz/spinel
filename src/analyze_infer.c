@@ -3477,7 +3477,7 @@ int an_program_builds_methods(Compiler *c) {
   memo_nt = c->nt; memo = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
     const char *n = nt_str(c->nt, id, "name");
-    if (n && (sp_streq(n, "method") || sp_streq(n, "instance_method") ||
+    if (n && (sp_streq(n, "method") || is_instance_method_name(n) ||
               sp_streq(n, "unbind"))) { memo = 1; break; }
   }
   return memo;
@@ -3674,15 +3674,35 @@ static int an_poly_name_live(Compiler *c, const char *name) {
   const PolyCand *pcs = comp_poly_candidates(c, name, &npc);
   return an_poly_cands_live(c, pcs, npc, name);
 }
+/* ...the readers among them, a Struct's or a Data's member or an attr_reader of a class with no method of the name:
+   the instance variable's type, unified into *r (the dispatch's arm reads the slot) */
+static void an_user_attr_read_ty(Compiler *c, int id, const char *name, int argc, TyKind *r, int *found) {
+  if (argc != 0 || !comp_name_reader_any(c, name)) return;
+  int recv = nt_ref(c->nt, id, "receiver");
+  int live = an_poly_name_live(c, name);
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || cls_fact_excludes(c, recv, k) || (live && !an_poly_class_live(c, k))) continue;
+    if (comp_name_responder(c, k, name, 0) >= 0 || !call_attr_target(c, id, k, name, CT_ATTR, NULL)) continue;
+    int ix = comp_attr_ivar_index(ci, name);
+    IMEMO_DEP_CLASS(k);
+    TyKind t = ix >= 0 ? ci->ivar_types[ix] : TY_UNKNOWN;
+    if (t == TY_UNKNOWN) continue;
+    *r = *found ? ty_unify(*r, t) : t;
+    *found = 1;
+  }
+}
 /* The return a user class gives `name` at this arity, unified over every class
    that defines it and the receiver of call `id` can hold (cls_fact_excludes,
    as comp_poly_candidates_at counts the dispatch's arms), or TY_UNKNOWN when
    none does (or none has settled). The poly-dispatch union rules ask this to
    tell a name whose user answer AGREES with the builtin one from a name whose
    answer does not. */
+static void an_user_attr_read_ty(Compiler *c, int id, const char *name, int argc, TyKind *r, int *found);
 static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
   if (an_builtin_only) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN; int found = 0;
+  an_user_attr_read_ty(c, id, name, argc, &r, &found);
   int live = an_poly_name_live(c, name);
   int recv = nt_ref(c->nt, id, "receiver");
   int nr = -1;
@@ -16449,6 +16469,30 @@ static int any_method_named(Compiler *c, const char *name) {
   return sp_strint_get(&names, name, 0);
 }
 
+/* A call's receivers, innermost first. Every link of a chain of calls (`s <<
+   "a" << "b" ...`) asks its receiver's type, about 1.4 KiB of C frames a link
+   by recursion, and a chain of 6000 overflowed an 8 MiB stack. Asked from the
+   chain's root up, each link finds its receiver's answer in the memo. An
+   inference asks this once per INFER_CHAIN_STEP levels, so a shorter chain is
+   inferred by recursion alone. The caller holds an open tree (g_infer_depth)
+   and a usable memo: without one the answers would not be there to find. */
+#define INFER_CHAIN_STEP 64
+static int imemo_answered(int id) {
+  if (id >= g_imemo_cap || !g_imemo_stamp[id]) return 0;
+  return g_imemo_stamp[id] == g_imemo_gen || (g_imemo_mode == IMEMO_ROUND && imemo_deps_hold(id));
+}
+__attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int *links = NULL, n = 0, cap = 0;
+  for (int r = id; nt_kind(nt, r) == NK_CallNode; links[n++] = r) {
+    r = nt_ref(nt, r, "receiver");
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode || imemo_answered(r)) break;
+    SP_VEC_ENSURE(links, cap, n + 1, 256);
+  }
+  while (n > 0) infer_type(c, links[--n]);
+  free(links);
+}
+
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -16537,6 +16581,7 @@ TyKind infer_type(Compiler *c, int id) {
     imemo_rec_add(&g_imemo_rec[rec_i], id < c->node_cap && c->nscope ? c->nscope[id] : -1);
   }
   g_infer_depth++;
+  if (g_infer_depth % INFER_CHAIN_STEP == 0 && memo_ok) infer_recv_chain(c, id);
   MtabMark mt_was = mtab_push(c, id);
 #ifdef SP_EMIT_TRACE
   emit_trace_ask(c, id, 't', g_infer_round, NULL);

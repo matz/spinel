@@ -1278,6 +1278,8 @@ int repr_self_boxed(const Compiler *c, int scope) {
 
 int repr_self_shared(const Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE)) return 0;
+  /* (a self an instance_eval block rebinds is its receiver, not the reopening's handle) */
+  if (ie_rebound_node((Compiler *)c, node)) return 0;
   Scope *s = comp_scope_of((Compiler *)c, node);
   return s && repr_self_handle(c, (int)(s - c->scopes));
 }
@@ -1540,10 +1542,6 @@ static Repr repr_of_plain_cached(const Compiler *c, int node) {
 Repr repr_of(const Compiler *c, int node) {
   if (repr_cg_ctx_is_plain(c, node)) return repr_of_plain_cached(c, node);
   return repr_of_ctx(c, node, repr_ctx_codegen(c));
-}
-
-Repr repr_of_static(const Compiler *c, int node) {
-  return repr_of_plain_cached(c, node);
 }
 
 int repr_elem_nil_reach(const Compiler *c, int node) {

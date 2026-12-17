@@ -1,0 +1,15 @@
+cleanup
+cleanup
+42
+"other"
+[:missing]
+[:alias]
+[:forwarded]
+outer
+cleanup
+"inside"
+[2, "ok"]
+nil
+[:keep]
+:replacement
+nil

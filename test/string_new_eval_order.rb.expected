@@ -1,0 +1,19 @@
+capacity
+TypeError
+encoding
+TypeError
+"unknown keyword: :bad"
+"no implicit conversion of nil into String"
+"ab"
+[97, 0, 98]
+extra
+option
+"wrong number of arguments (given 2, expected 0..1)"
+"abc"
+""
+"wrong number of arguments (given 2, expected 0..1)"
+"x"
+"sec"
+"a"
+""
+TypeError

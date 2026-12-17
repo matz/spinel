@@ -65,3 +65,12 @@ p other
 dst = {a: 1, b: 2}
 from = {a: 3, b: 4}
 p dst.update(from) { |k, l, r| dst.transform_values! { |v| v + 2 }; l + r }
+
+# Each conflict shifts the next entry into the slot just visited.
+moving = {:start => 1, 0 => 2}
+40.times { |i| moving[i] = i }
+result = moving.merge(moving) do |k, old, value|
+  moving.delete(k)
+  old + value
+end
+p moving.empty?, result.size, result[:start], result[39]

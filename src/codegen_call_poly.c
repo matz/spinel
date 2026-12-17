@@ -204,52 +204,6 @@ static int emit_poly_zero_direct(Compiler *c, int id, int recv, int argc, const 
   return 1;
 }
 
-/* values_at takes any number of indices, none too (`s.values_at` answers
-   []; the arm serves a Struct as an Array or a Hash, where the Array and
-   Hash faces alone left a Struct to NoMethodError); collect them into a
-   poly array. */
-static int emit_poly_values_at(Compiler *c, int id, const NodeTable *nt, int recv, int argc, const int *argv, Buf *b) {
-  if (argc < 0) return 0;
-  int ti9 = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  emit_root_new(g_pre, "sp_PolyArray", ti9, "\n");
-  for (int k = 0; k < argc; k++) {
-    /* a splatted index list contributes each of its elements, not itself:
-       pushed whole it became one index and the call answered from that
-       one alone (#4164) */
-    if (nt_kind(nt, argv[k]) == NK_SplatNode) {
-      int sx9 = nt_ref(nt, argv[k], "expression");
-      int ts9 = ++g_tmp, tj9 = ++g_tmp;
-      /* the list first: what it hoists belongs ahead of the line that
-         reads it, not inside that line's call */
-      { Buf sb9; memset(&sb9, 0, sizeof sb9);
-        if (sx9 >= 0) emit_boxed(c, sx9, &sb9);
-        emit_indent(g_pre, g_indent);
-        emit_root_ptrf(g_pre, "sp_PolyArray", ts9, "\n", "sp_poly_to_poly_array(%s)", sb9.p ? sb9.p : "sp_box_nil()");
-        free(sb9.p); }
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
-                        " sp_PolyArray_push(_t%d, sp_PolyArray_get(_t%d, _t%d));\n",
-                 tj9, tj9, ts9, tj9, ti9, ts9, tj9);
-      continue;
-    }
-    /* the index first, for the same reason */
-    Buf ab9; memset(&ab9, 0, sizeof ab9);
-    emit_boxed(c, argv[k], &ab9);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", ti9, ab9.p ? ab9.p : "sp_box_nil()");
-    free(ab9.p);
-  }
-  Buf cv9; memset(&cv9, 0, sizeof cv9);
-  buf_puts(&cv9, "sp_poly_arr_values_at(");
-  { Buf rv9; memset(&rv9, 0, sizeof rv9); emit_expr(c, recv, &rv9);
-    buf_puts(&cv9, rv9.p ? rv9.p : "sp_box_nil()"); free(rv9.p); }
-  buf_printf(&cv9, ", _t%d)", ti9);
-  emit_unbox_text(c, repr_of(c, id).as_ty, cv9.p ? cv9.p : "sp_box_nil()", b);
-  free(cv9.p);
-  return 1;
-}
-
 /* The Queue names no other builtin answers, on a boxed Queue (one taken
    out of an Array or an ivar): #enq, #deq, #num_waiting and SizedQueue#max=.
    Anything else in the slot raises NoMethodError at run time. */
@@ -442,7 +396,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   case PBM_ZERO_DIRECT:
     return emit_poly_zero_direct(c, id, recv, argc, row, b);
   case PBM_VALUES_AT:
-    return emit_poly_values_at(c, id, nt, recv, argc, argv, b);
+    return emit_boxed_key_list_call(c, id, recv, argc, argv, "sp_poly_arr_values_at", b);
   case PBM_THREAD_TLS: {
     /* the thread variables of a boxed Thread (a local the program also writes
        another value): read at run time, a value that is no Thread raising */

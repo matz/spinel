@@ -2220,6 +2220,10 @@ spinel: 1 refusal, nothing written
 == test/reject/fwd_new_class_value_record_tap_splat.rb [promote] rc=1
 spinel: test/reject/fwd_new_class_value_record_tap_splat.rb:11: `...` forwarded to `new` on a class value, where an initialize takes keywords and a Struct or Data class could be constructed
 spinel: 1 refusal, nothing written
+== test/reject/general_array_into_declared_mutated_param.rb [default] rc=1
+spinel: test/reject/general_array_into_declared_mutated_param.rb:13: a general Array is passed to `addz`'s parameter `a`, declared Array[String], which the method mutates: the argument would be copied into an Array[String], so the mutation would not reach the caller's array. Build the argument as an Array[String], or declare the parameter as Array[untyped].
+spinel: 1 refusal, nothing written
+== test/reject/general_array_into_declared_mutated_param.rb [promote] rc=0
 == test/reject/hash_values_obj_array_arg_runs_code.rb [default] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written

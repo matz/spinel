@@ -8104,16 +8104,86 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
   return 0;
 }
 
+/* Does method m's first statement bind parameter `name` to a new Array
+   (`a = a.dup`, `a += [x]`) whose own expression mutates no Array of that
+   name? What the method mutates after it is that Array, not the
+   argument. */
+static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
+  const NodeTable *nt = c->nt;
+  /* (a default runs before the body, and may mutate the argument there) */
+  for (int k = 0; k < m->nparams; k++) {
+    int dv = m->pdefault ? m->pdefault[k] : -1;
+    if (dv < 0) continue;
+    int dn = 0, reads = 0;
+    int *dids = nt_subtree_ids((NodeTable *)nt, &dv, 1, &dn);
+    for (int i = 0; i < dn && !reads; i++) {
+      const char *rn = nt_kind(nt, dids[i]) == NK_LocalVariableReadNode ? nt_str(nt, dids[i], "name") : NULL;
+      if (rn && sp_streq(rn, name)) reads = 1;
+    }
+    free(dids);
+    if (reads) return 0;
+  }
+  int b = m->body;
+  while (b >= 0 && (nt_kind(nt, b) == NK_StatementsNode || nt_kind(nt, b) == NK_ParenthesesNode)) {
+    int cnt = 0;
+    const int *st = nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &cnt)
+                  : (nt_ref(nt, b, "body") >= 0 ? nt_arr(nt, nt_ref(nt, b, "body"), "body", &cnt) : NULL);
+    b = cnt > 0 ? st[0] : -1;
+  }
+  NodeKind k = b >= 0 ? nt_kind(nt, b) : NK_NilNode;
+  if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOperatorWriteNode) return 0;
+  const char *wn = nt_str(nt, b, "name");
+  if (!wn || !sp_streq(wn, name)) return 0;
+  int v = nt_ref(nt, b, "value");
+  if (v < 0) return 0;
+  /* (a new Array: `a = a.to_a`, `a.itself`, `a.tap {}` hand back the same
+     one; an operator write only for the operators that build one) */
+  if (k == NK_LocalVariableWriteNode && !is_fresh_array(c, v)) return 0;
+  if (k == NK_LocalVariableOperatorWriteNode) {
+    const char *op = nt_str(nt, b, "binary_operator");
+    if (!op || !(sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "|") || sp_streq(op, "&"))) return 0;
+  }
+  int n = 0, hit = 0;
+  int *ids = nt_subtree_ids((NodeTable *)nt, &v, 1, &n);
+  for (int i = 0; i < n && !hit; i++) {
+    if (nt_kind(nt, ids[i]) != NK_CallNode) continue;
+    int r = nt_ref(nt, ids[i], "receiver");
+    const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+    if (rn && sp_streq(rn, name) && array_mutator_name(nt_str(nt, ids[i], "name"))) hit = 1;
+    /* (and a call the argument is handed to, which may mutate it) */
+    int aa = nt_ref(nt, ids[i], "arguments"), an = 0;
+    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
+    for (int q = 0; q < an && !hit; q++) {
+      const char *an_ = nt_kind(nt, av[q]) == NK_LocalVariableReadNode ? nt_str(nt, av[q], "name") : NULL;
+      if (an_ && sp_streq(an_, name)) hit = 1;
+    }
+  }
+  free(ids);
+  return !hit;
+}
+
+/* Would parameter `idx` of `m`, taking argument `provided` as a copy of
+   another Array kind, mutate storage the caller still holds? 1 where the
+   method mutates the parameter itself (*direct) or hands it on to where it
+   is (push_widened); 0 for a literal or a new Array, whose copy is the only
+   one there is, and where the method binds the parameter to another value
+   first (param_rebound_first). */
+static int copied_array_arg_mutated(Compiler *c, Scope *m, int idx, int provided, int *direct) {
+  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
+  *direct = 0;
+  return m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
+         (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
+         !param_rebound_first(c, m, m->pnames[idx]) &&
+         ((*direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
+          (p && p->push_widened));
+}
+
 /* Refuse an Array[Integer] / [String] / [Float] argument `provided` that
    parameter `idx` of `m`, a general Array, would take as a copy the method
    mutates (see the binding in emit_arg_or_default_fill). */
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at) {
-  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
   int direct = 0;
-  if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-      (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
-      ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
-       (p && p->push_widened))) {
+  if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
     char msg[512];
     snprintf(msg, sizeof msg,
              "an Array[%s] is passed to `%s`'s parameter `%s`, which the method %s: the "
@@ -8124,6 +8194,25 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
              m->name ? m->name : "?", m->pnames[idx],
              direct ? "mutates" : "hands on to where it is mutated",
              at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float");
+    unsupported_feature(c, provided, msg);
+  }
+}
+
+/* ...and the other way: a general Array argument `provided` that parameter
+   `idx` of `m`, an Array[Integer] / [String] / [Float] its RBS seed
+   declares, takes as a copy of its kind, which the method mutates: the
+   mutation would not reach the caller's array (#825). */
+static void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
+  int direct = 0;
+  if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
+    const char *k = pt == TY_INT_ARRAY ? "Integer" : pt == TY_STR_ARRAY ? "String" : "Float";
+    char msg[512];
+    snprintf(msg, sizeof msg,
+             "a general Array is passed to `%s`'s parameter `%s`, declared Array[%s], which the method %s: "
+             "the argument would be copied into an Array[%s], so the mutation would not reach the caller's "
+             "array. Build the argument as an Array[%s], or declare the parameter as Array[untyped].",
+             m->name ? m->name : "?", m->pnames[idx], k,
+             direct ? "mutates" : "hands on to where it is mutated", k, k);
     unsupported_feature(c, provided, msg);
   }
 }
@@ -8508,6 +8597,12 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          the C did not build (#5147). */
       if ((ty_is_prim_array(pt)) &&
           (ar.elem == TY_POLY || ar.kind == RK_BOXED)) {
+        /* (the conversion of a general Array is a copy, which a method
+           that mutates the parameter must not be handed in the caller's
+           array's place, refuse_copied_poly_array_arg; a parameter only an RBS
+           seed types, as one inference typed is the binding's to widen) */
+        if (ar.elem == TY_POLY && ar.kind != RK_BOXED && p && p->rbs_seeded)
+          refuse_copied_poly_array_arg(c, m, idx, provided, pt);
         Buf ab = {0}, bx = {0};
         emit_expr(c, provided, &ab);
         if (ar.elem == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, ab.p ? ab.p : "NULL", &bx);

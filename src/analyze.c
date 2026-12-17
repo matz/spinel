@@ -41815,6 +41815,26 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
+    /* A call that cannot reach this def passes it nothing: one on a
+       receiver of a known class reaches that class's method only, and one
+       on self (a receiverless call, such as the `initialize(...)` a `super`
+       of another class's initialize makes) an instance method of its own
+       class chain only. A splat such a call passes (DateTime.new's
+       `instance.__send__(:initialize, *args)`) made every initialize
+       parameter of the program a Symbol made at run time. */
+    {
+      int crv = nt_ref(nt, call, "receiver");
+      int self_recv = crv < 0 || nt_kind(nt, crv) == NK_SelfNode;
+      if (!self_recv && sc->class_id >= 0) {
+        TyKind rt = infer_type(c, crv);
+        if (ty_is_object(rt) && !cr_class_is_ancestor(c, sc->class_id, ty_object_class(rt))) continue;
+      }
+      int csi = c->nscope[call];
+      int ccls = csi >= 0 && csi < c->nscopes && !c->scopes[csi].is_cmethod ? c->scopes[csi].class_id : -1;
+      if (self_recv && ccls >= 0 && sc->class_id >= 0 && !sc->is_cmethod &&
+          !comp_class_is_module(c, &c->classes[ccls]) && !comp_class_is_module(c, &c->classes[sc->class_id]) &&
+          !cr_class_is_ancestor(c, sc->class_id, ccls) && !cr_class_is_ancestor(c, ccls, sc->class_id)) continue;
+    }
     int plain = 1;
     for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
     if (!plain) { if (!s->spec) s->dyn = 1; continue; }

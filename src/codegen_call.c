@@ -633,9 +633,19 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      restored per arg; g_emitting_class_id untouched until here), and the
      spliced block body restores the caller's class via the fallback. */
   g_emitting_class_id = ci;
+  /* ... and none of an instance_eval the call sits in: `@x` in it is the
+     constructed object's, at its class's type, where the receiver's class
+     typed it (`Pool.new(@size) { }` in `proxy.instance_eval { }` stored the
+     Integer the Proxy holds into the boxed slot the Pool's @x is). The
+     block it yields to is the caller's, and takes the caller's back. */
+  int sv_ie_cls = g_ie_class_id, sv_ie_fb = g_yield_ie_class_fallback;
+  if (!fwd_block) g_yield_ie_class_fallback = sv_ie_cls;
+  g_ie_class_id = -1;
   int save_ind = g_indent; g_indent = din;
   emit_stmts(c, m->body, b, din);
   g_indent = save_ind;
+  g_ie_class_id = sv_ie_cls;
+  g_yield_ie_class_fallback = sv_ie_fb;
   emit_indent(b, g_indent + 1);
   buf_printf(b, "_t%d;\n", st);
   emit_indent(b, g_indent); buf_puts(b, "})");

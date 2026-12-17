@@ -1558,6 +1558,7 @@ CgEmitState g_cg = {
     .fallback = -1,
     .emitting_class_fallback = -1,
     .emitting_class_fallback2 = -1,
+    .ie_class_fallback = -2,
     .proc_expr = -1,
     .slot_ty = TY_UNKNOWN,
     .slot_ty_fallback = TY_UNKNOWN,

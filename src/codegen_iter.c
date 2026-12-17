@@ -2833,6 +2833,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     g_self_deref = g_yield_self_deref_fallback;
     g_emitting_class_id = g_yield_emitting_class_fallback;
   }
+  if (g_yield_ie_class_fallback != -2 && g_ie_class_id < 0) g_ie_class_id = g_yield_ie_class_fallback;   /* (not over an instance_eval the spliced body runs the block in) */
   /* the block one level out is now g_block_id: its self comes with it */
   g_yield_self_fallback = g_yield_self_fallback2;
   g_yield_self_deref_fallback = g_yield_self_deref_fallback2;
@@ -4149,6 +4150,8 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     g_block_param_name = g_block_owner_param_name;
     g_block_owner_param_name = g_yield_block_fallback_param_name;
     if (g_yield_self_fallback) { g_self = g_yield_self_fallback; g_self_deref = g_yield_self_deref_fallback; g_emitting_class_id = g_yield_emitting_class_fallback; }
+    int sv_ie_cls = g_ie_class_id;
+    if (g_yield_ie_class_fallback != -2 && g_ie_class_id < 0) g_ie_class_id = g_yield_ie_class_fallback;   /* (not over an instance_eval the spliced body runs the block in) */
     g_yield_self_fallback = g_yield_self_fallback2;
     g_yield_self_deref_fallback = g_yield_self_deref_fallback2;
     g_yield_emitting_class_fallback = g_yield_emitting_class_fallback2;
@@ -4173,7 +4176,7 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     emit_loop_body(c, body, b, indent);
     g_cg.loop = svl;
     bi_method_side(&bi); ren_copy_free(&bi.k);
-    inline_block_ctx_restore(&svx); g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls;
+    inline_block_ctx_restore(&svx); g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls; g_ie_class_id = sv_ie_cls;
     g_fwd_splice_body = body;
     return;
   }

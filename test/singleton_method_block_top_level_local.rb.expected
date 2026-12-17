@@ -1,0 +1,26 @@
+[1, 5]
+7
+7
+[2, 10]
+[10, 10]
+"10"
+"v"
+"v!"
+[3, 10, 1]
+[4, "v", 1]
+9
+:body
+9
+:method
+"local-variable"
+"assignment"
+["local-variable", 1]
+"local-variable"
+["local-variable", 1]
+[1, 2]
+1
+2
+2
+1
+["local-variable", 6]
+6

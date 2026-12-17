@@ -17140,6 +17140,19 @@ int cplan_cls_value_arm(Compiler *c, int id) {
   return 0;
 }
 
+CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id) {
+  if (!cplan_cls_value_arm(c, id)) return (CplanTagFallback){ CP_TAG_CALL, TY_UNKNOWN };
+  /* A synthesized writer returns its argument even for public_send.
+     Its representation can change after inference (integer promotion),
+     and an already boxed argument leaves no builtin type to restore. */
+  char base[256];
+  if (setter_base_name(view_call_name(c, id), base, sizeof base) &&
+      nt_ref(c->nt, id, "block") < 0 && call_plain_argc(c, id) == 1 && comp_name_writer_any(c, base))
+    return (CplanTagFallback){ CP_TAG_WRITER, TY_POLY };
+  TyKind bt = c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
+  return (CplanTagFallback){ CP_TAG_BUILTIN, bt };
+}
+
 /* ---- CP_REFUSE ---- */
 
 /* The positional-argument count of a CallNode (0 when it has none). */

@@ -124,6 +124,16 @@ void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *
    leaves out->r zeroed for callers that only need the slot index. */
 int holder_ivar_named(const Compiler *c, int cid, const char *name, int side, HolderRef *out);
 int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, HolderRef *out);
+
+/* Reflection on a class value. Only a declared class ivar fills out
+   (optional) and carries an assignment flag. An independent singleton
+   accessor stores a boxed value. */
+typedef enum { CIV_NONE, CIV_ACCESSOR, CIV_DECLARED } ClassIvarSlot;
+ClassIvarSlot holder_class_ivar(Compiler *c, int cid, const char *name, HolderRef *out);
+/* Builtin class values use Class's reopening first, then Module's. */
+int holder_builtin_class_ivar(Compiler *c, const char *name, HolderRef *out);
+/* Module reopening sharing the same class-level storage, or -1. */
+int holder_shared_module_ivar(Compiler *c, int cid, const char *name);
 /* The ivar holder for bare attribute name `base` (without leading `@`) in
    class cid, on either side. out->name is set to the interned `@base` on hit. */
 int holder_ivar_attr(const Compiler *c, int cid, const char *base, HolderRef *out);

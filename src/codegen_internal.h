@@ -1639,7 +1639,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    _t<back_tv> (-1 for none) to what it stored. */
 /* Does class k's writer `base=` resolve to an attr writer, the field write
    emit_boxed_writer_arms_h gives it an arm for (codegen_stmt.c)? */
-int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
+int boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base);
 /* Does a dispatch over the classes of the writer `name` (a computed send's
    `x=` with one value) give the classes with an attr writer `base=` their
    field-write arms (emit_boxed_writer_arms_h)? base is written to wbase. The

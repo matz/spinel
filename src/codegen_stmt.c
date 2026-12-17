@@ -15794,15 +15794,25 @@ static int boxed_writer_of(Compiler *c, int k, const char *base, int *mi, int *d
   int kmi = call_target(c, g_bw_site, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
   int attr = wml.kind == ML_ATTR;
   if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) {
-    attr = comp_writer_in_chain(c, k, base, &wmdc);
+    /* (the def never runs: the chain's attribute writer, asked of the plan) */
+    MethodLookup al = { .def_class = -1 };
+    call_target(c, g_bw_site, k, base, CT_WRITER | CT_ATTR, &al);
+    attr = al.kind == ML_ATTR;
+    if (attr) wmdc = al.def_class;
     if (!attr) kmi = -1;
   }
   *mi = kmi; *def_class = wmdc;
   return kmi < 0 && !attr ? -1 : attr;
 }
-int boxed_writer_attr_wins(Compiler *c, int k, const char *base) {
-  int mi, dc;
-  return boxed_writer_of(c, k, base, &mi, &dc) == 1;
+/* (site: the call the dispatch stands for, whose writer of its time is asked) */
+int boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base) {
+  int mi, dc, sv = g_bw_site;
+  g_bw_site = site;
+  MtabMark was = mtab_frame_keep(c, site);   /* (the method table's reads are the call's) */
+  int r = boxed_writer_of(c, k, base, &mi, &dc) == 1;
+  mtab_unwind(c, was);
+  g_bw_site = sv;
+  return r;
 }
 /* The arm the boxed writer dispatch (emit_boxed_writer_arms) has for class
    k and a value of kind at: -1 when k has no writer `base=`, 0 when its
@@ -15872,7 +15882,10 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
   int ret_fits = ret == TY_POLY ||
                  (pos_argc == 1 && ret != TY_UNKNOWN && is_scalar_ret(ret) &&
                   (ret == val_ty || (val_ty == TY_POLY && oint_kind(ret) && repr_opt_producer(c, id))));
-  if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || splat_a >= 0 || !(kwh < 0 || wr_kw) ||
+  /* (one splat, `o.send(:x=, *args)`, gives the writer the one element
+     its arm finds, after the arm's own count check: boxed) */
+  int wr_splat = splat_a == 0 && pos_argc == 1 && kwh < 0 && ret == TY_POLY;
+  if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || (splat_a >= 0 && !wr_splat) || !(kwh < 0 || wr_kw) ||
       !ret_fits || nt_ref(c->nt, id, "block") >= 0 || !name_is_plain_setter(name) ||
       !setter_base_name(name, wbase, cap))
     return 0;
@@ -15912,8 +15925,9 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     const int *par = vnode >= 0 ? comp_parent_map(c) : NULL;
     int p = par ? par[vnode] : -1;
     if (p >= 0 && nt_kind(c->nt, p) == NK_ArgumentsNode) p = par[p];
+    /* (or the send that names the writer: `o.send(:x=, *args)`, its splat the value) */
     if (p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_str(c->nt, p, "name") &&
-        sp_streq(nt_str(c->nt, p, "name"), nm))
+        (sp_streq(nt_str(c->nt, p, "name"), nm) || is_send_family(nt_str(c->nt, p, "name"))))
       g_bw_site = p;
   }
   for (int k = 0; k < c->nclasses; k++) {

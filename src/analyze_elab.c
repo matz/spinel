@@ -9188,7 +9188,9 @@ static void lr_record_stmt(ElabRec *x, int e) {
   const NodeTable *nt = x->c->nt;
   LoadRecord *r = x->r;
   const LrStmt *s = &r->st[e];
-  int node = s->node, f = s->frame, may = s->may, wmay = s->may || s->partial;
+  /* (a statement of an iterator's block that surely runs no time, `0.times { private :a }`, or past one that surely
+     leaves it: LrStmt.skip, made as one that may not run) */
+  int node = s->node, f = s->frame, may = s->may || s->skip, wmay = s->may || s->partial || s->skip;
   int fc = f >= 0 ? x->fc[f] : LR_MAIN, fs = f >= 0 ? x->fs[f] : 0;
   unsigned char *vs = f >= 0 ? &x->vs[f] : &x->vmain[s->file];
   NodeKind k = nt_kind(nt, node);

@@ -19865,6 +19865,132 @@ void emit_super(Compiler *c, int id, Buf *b) {
   }
   if (read) buf_puts(b, ")");
 }
+/* A native constructor runs in place on self. Other native methods use
+   the binding selected for the argument count. */
+static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
+  int root = c->classes[s->class_id].nsub_root - 1;
+  int sac; const int *sav = nt_call_args(c->nt, id, &sac);
+  if (barm == BSUP_NATIVE_CTOR) {
+    const char *sv = g_native_into;
+    g_native_into = g_self;
+    Buf ib = {0};
+    (void)emit_native_ctor(c, id, root, sac, sav, &ib);
+    g_native_into = sv;
+    buf_printf(b, "((void)(%s), %s)", ib.p, default_value_from_compiler(c, repr_as_ty(c, id)));
+    free(ib.p);
+    return;
+  }
+  /* (a splat's count is the run's: the bindings by its length) */
+  if (nt_argv_has_splat(c->nt, sav, sac) && emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
+  emit_native_super_call(c, id, cplan_super_native(c, id), sac, sav, b);
+}
+
+static void emit_super_object_init(Compiler *c, int id, Scope *s, int fwd, Buf *b) {
+  /* A named rest or an explicit splat needs a runtime arity check. */
+  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx];
+  int gather = !rest && (fwd ? s->nparams > 0 : nt_ref(c->nt, id, "arguments") >= 0);
+  if (rest) (void)emit_zsuper_gather(c, s, NULL);
+  if (gather) {
+    buf_puts(b, "({ ");
+    (void)emit_super_gathered_args(c, id, s, 0, b);
+  }
+  buf_puts(b, default_value_from_compiler(c, repr_as_ty(c, id)));
+  if (gather) buf_puts(b, "; })");
+}
+
+/* Exception#message dispatches to an overridden to_s. Otherwise both
+   methods read the message stored in the exception. */
+static const char *super_exception_reader(Compiler *c, int id, const char *uname) {
+  int tos[16];
+  if (is_message_name(uname) && exc_message_super_to_s(c, id, tos, 16) && exc_has_user_msg_override(c))
+    return "sp_user_exc_to_s_v";
+  return "sp_exc_message_idbox";
+}
+
+/* A reopening starts at its builtin parent. A subclass starts at its
+   nearest builtin ancestor, including any reopening on that class. */
+static void emit_super_exception(Compiler *c, int id, Scope *s, const char *uname, BsuperArm arm, Buf *b) {
+  int reopen = arm == BSUP_EXC_REOPEN;
+  int text = !reopen || is_exception_message(uname);
+  int unbox = text && repr_of(c, id).kind != RK_BOXED;
+  int xn = 0, pk = -1;
+  CplanExcArm *xr = NULL;
+  if (reopen) {
+    xr = cplan_exc_arms(c, id, uname, EXC_SUPER, s->class_id, &xn);
+    char from[160];
+    if (class_is_exc_reopen(c, s->class_id))
+      snprintf(from, sizeof from, "sp_exc_parent_of_name(\"%s\")", c->classes[s->class_id].name);
+    else
+      snprintf(from, sizeof from, "\"%s\"", exc_builtin_parent(c, s->class_id));
+    buf_puts(b, "({ ");
+    pk = emit_exc_reopen_pick_head(c, xr, xn, from, b);
+  }
+  if (text) {
+    if (unbox) {
+      int handle = native_handle_wanted(c, id) || (reopen && repr_native_call_handle(c, id));
+      buf_puts(b, handle ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
+    }
+    if (reopen) buf_printf(b, "_xi%d < 0 ? ", pk);
+    buf_printf(b, "%s((sp_Exception *)%s)", super_exception_reader(c, id, uname), g_self);
+    if (reopen) buf_puts(b, " : ");
+  }
+  else {
+    const char *scn = class_ruby_name(c, s->class_id);
+    if (!scn) scn = c->classes[s->class_id].name;
+    buf_printf(b, "if (_xi%d < 0) sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"); ",
+               pk, uname, scn);
+  }
+  for (int q = 0; q < xn; q++) {
+    int xm = xr[q].mi;
+    if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
+    emit_exc_reopen_arm(c, id, xm, g_self, s, text, call_reads_ret_bytes(c, id, xm), b);
+    if (q != xn - 1) buf_puts(b, " : ");
+  }
+  free(xr);
+  if (unbox) buf_puts(b, ")");
+  if (reopen) buf_puts(b, "; })");
+}
+
+static void emit_super_freeze(Compiler *c, int id, Scope *s, Buf *b) {
+  Buf fb = {0};
+  buf_printf(&fb, "sp_gc_freeze(%s)", g_self);
+  if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, ty_object(s->class_id), fb.p, b);
+  else buf_printf(b, "((sp_%s *)%s)", c->classes[s->class_id].c_name, fb.p);
+  free(fb.p);
+}
+
+/* The class predicates validate the argument after evaluating the block
+   argument. A value object has no subclasses with distinct runtime IDs. */
+static void emit_super_class_predicate(Compiler *c, int id, Scope *s, BsuperArm barm, Buf *b) {
+  Buf rb = {0};
+  buf_puts(&rb, "({ ");
+  int ga = emit_super_gathered_args(c, id, s, 1, &rb);
+  int tk = ++g_tmp;
+  buf_printf(&rb, "sp_RbVal _t%d = ", tk);
+  if (ga >= 0) buf_printf(&rb, "_t%d->data[0]", ga);
+  else if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_boxed_fwd_param(c, s, 0, &rb);
+  else {
+    int n;
+    const int *av = nt_call_args(c->nt, id, &n);
+    emit_boxed(c, av[0], &rb);
+  }
+  buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", tk);
+  if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+  buf_printf(&rb, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", \"class or module required\"); ", tk);
+  Buf ob = {0};
+  if (c->classes[s->class_id].is_value_type) buf_printf(&ob, "%d", s->class_id);
+  else if (cplan_rt_family(c, s->class_id)) emit_obj_class_id(c, s->class_id, g_self, &ob);
+  else buf_printf(&ob, "%s->cls_id", g_self);
+  if (barm == BSUP_INSTANCE_OF)
+    buf_printf(&rb, "(sp_bool)(sp_unbox_class(_t%d).cls_id == %s); })", tk, ob.p);
+  else
+    buf_printf(&rb, "(sp_bool)sp_class_le((sp_Class){%s}, sp_unbox_class(_t%d)); })", ob.p, tk);
+  free(ob.p);
+  if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
+  else buf_puts(b, rb.p);
+  free(rb.p);
+}
+
 /* `super` in a class method const_missing that reaches Module's: the name
    (the super's argument, or the method's first parameter for a bare super)
    raises CRuby's NameError, naming the class it runs on. 0 when the name
@@ -20266,24 +20392,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   if (g_plan_check && served) cplan_served("super");
   cplan_check_missing(c, id, mi, p, uname, 0, "super");
   if (g_plan_check && mi >= 0) ucall_observe(c, id, mi, defcls, 0);
-  /* a subclass of a native class (#9269): super reaches the native class's
-     constructor, as its in-place twin on self, or its binding on self */
   if (mi < 0 && (barm == BSUP_NATIVE_CTOR || barm == BSUP_NATIVE)) {
-    int root = c->classes[s->class_id].nsub_root - 1;
-    int sac; const int *sav = nt_call_args(c->nt, id, &sac);
-    if (barm == BSUP_NATIVE_CTOR) {
-      const char *sv = g_native_into;
-      g_native_into = g_self;
-      Buf ib; memset(&ib, 0, sizeof ib);
-      (void)emit_native_ctor(c, id, root, sac, sav, &ib);
-      g_native_into = sv;
-      buf_printf(b, "((void)(%s), %s)", ib.p, default_value_from_compiler(c, repr_as_ty(c, id)));
-      free(ib.p);
-      return;
-    }
-    /* (a splat's count is the run's: the bindings by its length) */
-    if (nt_argv_has_splat(c->nt, sav, sac) && emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
-    emit_native_super_call(c, id, cplan_super_native(c, id), sac, sav, b);
+    emit_super_native(c, id, s, uname, barm, b);
     return;
   }
   if (mi < 0) {
@@ -20616,125 +20726,19 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
        are none, or a rest the run counts (gathered as any bare super's); an
        explicit list the run counts is gathered and checked first. */
     if (barm == BSUP_OBJ_INIT) {
-      int rest = s->rest_idx >= 0 && s->pnames[s->rest_idx];
-      if (ty_k == NK_ForwardingSuperNode && rest) (void)emit_zsuper_gather(c, s, NULL);
-      else if (ty_k == NK_ForwardingSuperNode ? s->nparams > 0 : nt_ref(c->nt, id, "arguments") >= 0) {
-        buf_puts(b, "({ ");
-        (void)emit_super_gathered_args(c, id, s, 0, b);
-        buf_printf(b, "%s; })", default_value_from_compiler(c, repr_as_ty(c, id)));
-        return;
-      }
-      buf_puts(b, default_value_from_compiler(c, repr_as_ty(c, id)));
+      emit_super_object_init(c, id, s, ty_k == NK_ForwardingSuperNode, b);
       return;
     }
-    /* `super` from an exception subclass's own #message / #to_s reaches
-       Exception's: the message the exception was raised with. The subclass's
-       struct starts with the builtin exception's, so the stored message reads
-       straight off self (`def message; [super, detail].join; end`). */
-    /* `super` from a reopening of a builtin exception class (`class
-       RuntimeError; def tag = "RT:" + super`), or from a user exception
-       subclass whose parents leave the name to one: the reopening above it
-       that defines the name, picked at run time from the builtin ancestry
-       -- the class's own parent for a reopening, the builtin it descends
-       from (inclusive) for a subclass. */
-    if (barm == BSUP_EXC_REOPEN) {
-      int xn;
-      CplanExcArm *xr = cplan_exc_arms(c, id, uname, EXC_SUPER, s->class_id, &xn);
-      char from[160];
-      if (class_is_exc_reopen(c, s->class_id))
-        snprintf(from, sizeof from, "sp_exc_parent_of_name(\"%s\")", c->classes[s->class_id].name);
-      else
-        snprintf(from, sizeof from, "\"%s\"", exc_builtin_parent(c, s->class_id));
-      const char *scn = class_ruby_name(c, s->class_id);
-      if (!scn) scn = c->classes[s->class_id].name;
-      buf_puts(b, "({ ");
-      int pk = emit_exc_reopen_pick_head(c, xr, xn, from, b);
-      /* none above it: #message / #to_s are Exception's own, the stored
-         message; any other name has no superclass method */
-      Repr r = repr_of(c, id);
-      int text = is_exception_message(uname);
-      if (text) {
-        int tos[16];
-        int dynamic = is_message_name(uname) && exc_message_super_to_s(c, id, tos, 16) != 0 &&
-                      exc_has_user_msg_override(c);
-        if (r.kind != RK_BOXED)
-          buf_puts(b, native_handle_wanted(c, id) || repr_native_call_handle(c, id) ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
-        buf_printf(b, "_xi%d < 0 ? %s((sp_Exception *)%s) : ", pk,
-                   dynamic ? "sp_user_exc_to_s_v" : "sp_exc_message_idbox", g_self);
-      }
-      else
-        buf_printf(b, "if (_xi%d < 0) sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"); ",
-                   pk, uname, scn);
-      for (int q = 0; q < xn; q++) {
-        int xm = xr[q].mi;
-        if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
-        emit_exc_reopen_arm(c, id, xm, g_self, s, text, call_reads_ret_bytes(c, id, xm), b);
-        if (q != xn - 1) buf_puts(b, " : ");
-      }
-      free(xr);
-      if (text && r.kind != RK_BOXED) buf_puts(b, ")");
-      buf_puts(b, "; })");
-      return;
-    }
-    if (barm == BSUP_EXC_TEXT) {
-      int tos[16];
-      int dynamic = is_message_name(uname) && exc_message_super_to_s(c, id, tos, 16) != 0 &&
-                    exc_has_user_msg_override(c);
-      Repr r = repr_of(c, id);
-      if (r.kind != RK_BOXED) buf_puts(b, native_handle_wanted(c, id) ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
-      buf_printf(b, "%s((sp_Exception *)%s)", dynamic ? "sp_user_exc_to_s_v" : "sp_exc_message_idbox", g_self);
-      if (r.kind != RK_BOXED) buf_puts(b, ")");
+    if (barm == BSUP_EXC_REOPEN || barm == BSUP_EXC_TEXT) {
+      emit_super_exception(c, id, s, uname, barm, b);
       return;
     }
     /* `super` in a respond_to? override no ancestor defines is Object's:
        the object's method-table answer for a runtime name */
     if (barm == BSUP_RESPOND_TO) { emit_super_respond_to(c, id, s, b); return; }
-    /* `super` in a freeze override no ancestor defines is Object#freeze: the
-       object frozen, answering itself (Thor's HashWithIndifferentAccess#freeze
-       freezes its hash, then calls super) */
-    if (barm == BSUP_FREEZE) {
-      Buf fb; memset(&fb, 0, sizeof fb);
-      buf_printf(&fb, "sp_gc_freeze(%s)", g_self);
-      if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, ty_object(s->class_id), fb.p, b);
-      else buf_printf(b, "((sp_%s *)%s)", c->classes[s->class_id].c_name, fb.p);
-      free(fb.p);
-      return;
-    }
-    /* `super` in an is_a? / kind_of? / instance_of? override no ancestor
-       defines is Object's answer for this object: its runtime class against
-       the argument (activesupport's TimeWithZone#is_a? says Time, then asks
-       super). Not a class or module is CRuby's TypeError. */
+    if (barm == BSUP_FREEZE) { emit_super_freeze(c, id, s, b); return; }
     if (barm == BSUP_IS_A || barm == BSUP_INSTANCE_OF) {
-      NodeKind sk = nt_kind(c->nt, id);
-      int fwd = sk == NK_ForwardingSuperNode;
-      int sargs = fwd ? -1 : nt_ref(c->nt, id, "arguments");
-      int sargc = 0; const int *sargv = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &sargc) : NULL;
-      Buf rb; memset(&rb, 0, sizeof rb);
-      buf_puts(&rb, "({ ");
-      /* (the first of a list the run counts, gathered and checked first) */
-      int ga = emit_super_gathered_args(c, id, s, 1, &rb);
-      int tk = ++g_tmp;
-      Buf kb; memset(&kb, 0, sizeof kb);
-      if (ga >= 0) buf_printf(&kb, "_t%d->data[0]", ga);
-      else if (fwd) emit_boxed_fwd_param(c, s, 0, &kb);
-      else emit_boxed(c, sargv[0], &kb);
-      buf_printf(&rb, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tk, kb.p ? kb.p : "sp_box_nil()", tk);
-      if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-      buf_printf(&rb, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", \"class or module required\"); ", tk);
-      /* (a by-value object, detect_value_types, is of the method's class: no class below it builds one,
-         and no site class's family is by value; a site class's instance answers its record, emit_obj_class_id) */
-      Buf ob; memset(&ob, 0, sizeof ob);
-      if (c->classes[s->class_id].is_value_type) buf_printf(&ob, "%d", s->class_id);
-      else if (cplan_rt_family(c, s->class_id)) emit_obj_class_id(c, s->class_id, g_self, &ob);
-      else buf_printf(&ob, "%s->cls_id", g_self);
-      if (barm == BSUP_INSTANCE_OF)
-        buf_printf(&rb, "(sp_bool)(sp_unbox_class(_t%d).cls_id == %s); })", tk, ob.p);
-      else
-        buf_printf(&rb, "(sp_bool)sp_class_le((sp_Class){%s}, sp_unbox_class(_t%d)); })", ob.p, tk);
-      free(ob.p);
-      if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
-      else buf_puts(b, rb.p);
-      free(kb.p); free(rb.p);
+      emit_super_class_predicate(c, id, s, barm, b);
       return;
     }
     /* `super` in a Data's own with no ancestor defines is Data#with */

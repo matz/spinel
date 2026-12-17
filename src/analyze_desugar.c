@@ -15504,6 +15504,18 @@ int enum_no_each_call_class(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0) return -1;
   TyKind rt = infer_type(c, recv);
+  /* A Range with #each undefined keeps its own endpoint operations.
+     Inherited Enumerable calls still ask it for #each. */
+  if (rt == TY_RANGE) {
+    const char *name = nt_str(c->nt, id, "name");
+    int ci = comp_core_class(c, CORE_RANGE);
+    if (ci < 0 || !name || cplan_range_each(c, id) != RANGE_EACH_MISSING ||
+        cplan_has_method_missing(c, id, ci, 0)) return -1;
+    if (sp_streq(name, "each")) return ci;
+    return core_method_vis("Range", name, 0, NULL) == 0 &&
+           core_method_vis("Enumerable", name, 0, NULL) == 1 &&
+           an_reopen_owner(c, id, CORE_RANGE) < 0 ? ci : -1;
+  }
   if (!ty_is_object(rt)) return -1;
   int ci = ty_object_class(rt);
   return ene_class_ok(c, id, ci) ? ci : -1;
@@ -15570,7 +15582,8 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY || (form == ENE_ARGERR && nt_ref(nt, id, "block") < 0) ||
                     (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
-    if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
+    int direct = sp_streq(nm, "each") && comp_core_class(c, CORE_RANGE) >= 0 && nt_ref(nt, id, "arguments") < 0;
+    if (!direct && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
@@ -15578,7 +15591,10 @@ int desugar_enum_no_each_call(Compiler *c) {
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, its arguments pure (they are
        left out of K's answer and kept in the call) */
     int q[8], nq = 0;
-    if (enum_no_each_call_class(c, id) < 0) {
+    int missing = enum_no_each_call_class(c, id);
+    int range = missing >= 0 && missing == comp_core_class(c, CORE_RANGE);
+    if (direct && !range) continue;
+    if (missing < 0) {
       /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
          left to it, and so is a library's) */
       if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
@@ -15661,7 +15677,11 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &rz, 1));
         abody[na++] = ifn;
       }
-      each = ast_call_args(nt, r, "each", NULL, 0);
+      /* A synthetic blockless Range#each would take the native Enumerator
+         shortcut. Its missing call has no arguments and retains the range. */
+      if (range)
+        each = disp_raise_parts(c, "each", ast_str(nt, "undefined method 'each' for an instance of Range"), r, -1, 0, 0);
+      else each = ast_call_args(nt, r, "each", NULL, 0);
     }
     if (lazy_enum) {
       /* (blockless: the Enumerator, whose walk runs the each) */
@@ -21934,8 +21954,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (comp_ntype(c, id) != TY_UNKNOWN) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
-    /* a Range with reopened #each routes through __enum_to_a in desugar_enum_method_recv */
-    if (rt == TY_RANGE && cplan_range_each_reopened(c, id)) continue;
+    /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
+    if (rt == TY_RANGE && cplan_range_each(c, id) != RANGE_EACH_NATIVE) continue;
     /* so is an Enumerable reopening's method the class has none of
        (desugar_builtin_enum_calls) */
     if (an_enum_prog_method(c, nm) && !builtin_method_known(ty_is_hash(rt) ? "Hash" : "Range", nm)) continue;

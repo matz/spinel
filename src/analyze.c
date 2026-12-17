@@ -13948,7 +13948,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         if (ert == TY_UNKNOWN) {
         }
         else if (ty_is_array(ert) || ty_is_hash(ert) ||
-                 (ert == TY_RANGE && !cplan_range_each_reopened(c, id)) ||
+                 (ert == TY_RANGE && cplan_range_each(c, id) == RANGE_EACH_NATIVE) ||
                  ert == TY_ENUMERATOR || ert == TY_DIR) {
           /* #each_entry answers the receiver, which #each does not do for an
              Enumerator; record it before the name is gone (#3591). A blockless
@@ -15302,7 +15302,7 @@ static int enum_stream_unrename(Compiler *c) {
       if (!from || recv < 0) continue;
       TyKind rt = infer_type(c, recv);
       if (ty_is_object(rt) && enum_stream_serves(c, id, ty_object_class(rt), hname)) continue;
-      if (rt == TY_RANGE && cplan_range_each_reopened(c, id) &&
+      if (rt == TY_RANGE && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
           enum_stream_serves(c, id, comp_core_class(c, CORE_RANGE), hname)) continue;
       if (nt_int(nt, id, "enum_stream_split", 0) && (rt == TY_POLY || ty_is_unknown_or_void(rt))) continue;
       char orig[32];
@@ -15646,7 +15646,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        Enumerable (not Range's own endpoint methods matching CRuby 4.0 and not
        methods directly overridden on Range) dispatch through Range#each via the
        synthesized streaming / __enum_to_a helpers. */
-    if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each_reopened(c, id)) {
+    if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY) {
       int rcid = comp_core_class(c, CORE_RANGE);
       int ran = 0; const int *rav = call_args(nt, id, &ran);
       int rn_lit = nt_paren_single(nt, recv);
@@ -15655,7 +15655,7 @@ static int desugar_enum_method_recv(Compiler *c) {
         (sp_streq(qn, "sum") && blk < 0 &&
          (ran == 0 || (ran == 1 && infer_type(c, rav[0]) == TY_INT))) ||
         ((sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set")) && endless_lit) ||
-        (builtin_method_known("Range", qn) &&
+        (core_method_vis("Range", qn, 0, NULL) == 1 &&
          !(sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set") ||
            (sp_streq(qn, "first") && ran > 0) ||
            ((sp_streq(qn, "count") || sp_streq(qn, "min")) && (blk >= 0 || ran > 0)) ||

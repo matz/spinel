@@ -30064,16 +30064,17 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
          call_attr_target(c, -1, k, name, CT_ATTR, NULL);
 }
 
-int cplan_range_each_reopened(Compiler *c, int id) {
-  if (!c || (id >= 0 && cplan_builtin_call(c, id))) return 0;
+RangeEachPlan cplan_range_each(Compiler *c, int id) {
+  if (!c || (id >= 0 && cplan_builtin_call(c, id))) return RANGE_EACH_NATIVE;
   int rcid = comp_core_class(c, CORE_RANGE);
-  if (rcid < 0) return 0;
+  if (rcid < 0) return RANGE_EACH_NATIVE;
   if (id >= 0 && name_list_has(c->classes[rcid].undefs, c->classes[rcid].nundefs, "each") &&
-      cplan_undef_at(c, id, rcid, "each") != 0)
-    return 1;
+      (cplan_undef_before(c, id, rcid, "each") ||
+       (cplan_undef_at(c, id, rcid, "each") != 0 && cplan_undef_stops(c, id, rcid, "each"))))
+    return RANGE_EACH_MISSING;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, rcid, "each", CT_METHODS | CT_REACH, &ml);
-  if (mi < 0 || ml.def_class != rcid) return 0;
-  if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) return 0;
-  return 1;
+  if (mi < 0 || ml.def_class != rcid) return RANGE_EACH_NATIVE;
+  if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) return RANGE_EACH_NATIVE;
+  return RANGE_EACH_RUBY;
 }

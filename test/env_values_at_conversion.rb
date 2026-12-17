@@ -26,3 +26,9 @@ begin
 rescue ArgumentError => e
   puts e.message
 end
+
+ENV[name] = "before"
+boxed = [ENV, {}][ARGV.size]
+p boxed.values_at(name, EnvReadName.new, name)
+p ENV.values_at((puts "key"; name), &(puts "block"; nil))
+ENV.delete(name)

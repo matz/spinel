@@ -13,3 +13,8 @@ counts = Hash.new(7)
 counts[1] = 2
 p counts.dig(:other)
 p counts.dig(1)
+
+# A key can replace the local without replacing the receiver of this call.
+original = {1 => 10}
+p original.dig((original = {1 => 20}; 1))
+p original[1]

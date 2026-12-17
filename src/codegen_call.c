@@ -21959,6 +21959,37 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if (!name) return 0;
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
       emit_unresolved_self(c, id, recv, name, argc, argv, rt, b)) return 1;
+  /* `m & 1`, `m | x`, `m ^ x` on a typed receiver that may be nil (a String or nil): its class has no such
+     method, and NilClass's answers for nil (false, and the argument's truth), as CRuby's does */
+  if (recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 && rt == TY_STRING &&
+      (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^")) &&
+      !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])) && !an_user_defines_method(c, name)) {
+    Repr cr = repr_of(c, id);
+    if (cr.kind != RK_BOXED && cr.as_ty == TY_BOOL) {
+      int tr = ++g_tmp, ta = ++g_tmp;
+      char op[64];
+      if (name[0] == '&') snprintf(op, sizeof op, "0");
+      else snprintf(op, sizeof op, "sp_poly_truthy(_t%d)", ta);
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? (sp_bool)(%s) : "
+                    "(sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})), (sp_bool)0); })",
+                 ta, tr, op, name, tr, tr, ta);
+      return 1;
+    }
+    if (cr.kind == RK_BOXED || ty_is_untyped(cr.as_ty)) {
+      int tr = ++g_tmp, ta = ++g_tmp;
+      char op[64];
+      if (name[0] == '&') snprintf(op, sizeof op, "0");
+      else snprintf(op, sizeof op, "sp_poly_truthy(_t%d)", ta);
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_bool(%s) : "
+                    "(sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})), sp_box_nil()); })",
+                 ta, tr, op, name, tr, tr, ta);
+      return 1;
+    }
+  }
   if (recv >= 0) {
     Repr grtr = repr_of(c, recv);
     TyKind grt = grtr.as_ty;

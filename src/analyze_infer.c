@@ -10610,6 +10610,11 @@ static int infer_literal_hash_default(Compiler *c, int id, const NodeTable *nt, 
 
 /* A nil receiver, and an array conversion at the end of a chain: cycle.first or take, chunk_while or slice_when .to_a, to_a over an enumerator (infer_call_inner's rules, in their order) */
 static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, TyKind rt, TyKind *out) {
+  /* (and a String that may be nil: String has no `&`, `|` or `^`, so the call answers NilClass's or raises,
+     emit_unresolved_call) */
+  if (recv >= 0 && rt == TY_STRING && nt_ref(nt, id, "block") < 0 && call_plain_argc(c, id) == 1 &&
+      (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^")) && !an_user_defines_method(c, name))
+    { *out = TY_BOOL; return 1; }
   if (recv >= 0 && rt == TY_NIL) {
     if (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^") ||
         sp_streq(name, "===") || sp_streq(name, "equal?") || sp_streq(name, "eql?") ||

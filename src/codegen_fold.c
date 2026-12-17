@@ -3939,23 +3939,23 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
        under the walk. The poly-array arm above roots its own for this reason;
        this one never did, which the seeded fold now makes reachable from
        `arr.reduce(Rational(1, 2), :+)`. */
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = sp_%sArray_length(_t%d); sp_sym _t%d = ",
-               ta, tn, k, ta, tsy);
-    /* an operand not typed a Symbol is asked at run time: a Symbol's id, a
-       String's, or the TypeError */
+    /* The seed precedes the operator. Its to_str can allocate and mutate
+       the receiver before the first element is read. */
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ta, tacc);
+    if (rinit >= 0) emit_boxed(c, rinit, b);
+    else buf_puts(b, "sp_box_nil()");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _t%d = ", tacc, tsy);
     if (repr_as_ty(c, symarg) == TY_SYMBOL) emit_expr(c, symarg, b);
     else { buf_puts(b, "sp_poly_inject_op("); emit_boxed(c, symarg, b); buf_puts(b, ")"); }
-    buf_printf(b, "; sp_RbVal _t%d = ", tacc);
-    int start;
-    if (rinit >= 0) { emit_boxed(c, rinit, b); start = 0; }
-    else {
-      buf_printf(b, "_t%d > 0 ? ", tn);
-      { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
-        if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
-      buf_puts(b, " : sp_box_nil()"); start = 1;
+    buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d); ", tn, k, ta);
+    if (rinit < 0) {
+      buf_printf(b, "if (_t%d > 0) _t%d = ", tn, tacc);
+      char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
+      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd);
+      buf_puts(b, "; ");
     }
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
-               tacc, ti, start, ti, tn, ti, tacc, tacc, tsy);
+    buf_printf(b, "for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
+               ti, rinit < 0, ti, tn, ti, tacc, tacc, tsy);
     { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", ta, ti);
       if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
     buf_printf(b, "); _t%d; })", tacc);

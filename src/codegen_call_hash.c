@@ -313,6 +313,8 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);
+    /* A foreign key misses, but a Ruby default proc still gets the key. */
+    if (vt == TY_POLY) return emit_op_hash_default(c, x, b);
     int t = ++g_tmp;
     /* (a String value is the default as the Hash holds it, the handle) */
     int rd = typed_elem_read_open(rt, x->id, b);

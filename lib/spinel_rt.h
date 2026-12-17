@@ -14713,10 +14713,6 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v);
 /* Hash#merge on a poly hash (a hash read out of a container, any variant):
    fold both operands' pairs into a general PolyPoly hash, the receiver first
    then the argument overriding (#3162). */
-typedef struct sp_poly_hash_dproc_ctx { sp_RbVal source; } sp_poly_hash_dproc_ctx;
-static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
-void sp_poly_hash_dproc_ctx_scan(void *p);
-sp_RbVal sp_poly_hash_dproc_bridge(sp_PolyPolyHash *h, sp_RbVal key, void *self);
 sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b);
 /* `recv.merge(other)` on a boxed receiver: only a Hash has merge, so nil or
    any other value is CRuby's NoMethodError, with the argument staged as its

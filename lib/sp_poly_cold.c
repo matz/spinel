@@ -4928,9 +4928,14 @@ sp_int sp_poly_for_next(const sp_Range *r, sp_PolyArray *a, sp_int *base) {
   *base += a->len;
   a->len = 0;
   for (sp_int k = 0; k < 64; k++) {
-    sp_int v = r->first + *base + k;
-    if (!r->noend && (r->excl ? v >= r->last : v > r->last)) break;
-    sp_PolyArray_push(a, sp_box_int(v));
+    /* (by the offset from the beginning: a member past an end of 2**63-1 would wrap) */
+    uint64_t off = (uint64_t)(*base + k);
+    if (!r->noend) {
+      if (r->last < r->first) break;
+      uint64_t span = (uint64_t)r->last - (uint64_t)r->first;
+      if (r->excl ? off >= span : off > span) break;
+    }
+    sp_PolyArray_push(a, sp_box_int((sp_int)((uint64_t)r->first + off)));
   }
   return a->len > 0 ? 0 : -1;
 }

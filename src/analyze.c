@@ -17380,8 +17380,14 @@ static int desugar_to_enum(Compiler *c) {
        blockless form, which its own arms answer an Enumerator for, unless
        the program defines the method itself. Left alone, `h[:k].to_enum`
        typed nothing and its `.each { }` raised NoMethodError. */
-    if (rt == TY_POLY && !an_user_defines_or_reads(c, m) &&
-        !program_makes_method(nt, n0, nt_str(nt, id, "name"))) is_builtin = 1;
+    /* (a class of the program with its own enum_for that nothing constructs, nor any class under it, answers no
+       boxed value: an_live_user_defines_or_reads) */
+    if (rt == TY_POLY && !an_user_defines_or_reads(c, m)) {
+      const char *tn = nt_str(nt, id, "name");
+      int made = program_makes_method(nt, n0, tn);
+      if (made && an_user_defines_or_reads(c, tn) && !an_live_user_defines_or_reads(c, tn)) made = 0;
+      if (!made) is_builtin = 1;
+    }
     /* map and the selecting calls, on the receivers whose blockless form
        returns an Enumerator for them (poly_blockless_enum_name) */
     int blockless_enum = extra == 0 && poly_blockless_enum_name(m) &&

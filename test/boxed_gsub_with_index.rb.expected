@@ -1,0 +1,5 @@
+"1:a 2:b 3:c"
+"0X1Y 2Z"
+"a1b3c5"
+[["p", 10], ["q", 11]]
+NoMethodError

@@ -17636,9 +17636,11 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
      member) on a poly receiver, in value position: the statement form's
      cls_id switch over the writer arms, yielding the assigned value the way
      `[]=` below does. A name some class defines as a method instead takes
-     the user-method dispatch, which yields the value itself. */
+     the user-method dispatch, which yields the value itself; so does one
+     a class method has, where the receiver may be a Class that has it. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && name_is_plain_setter(name) &&
-      nt_ref(nt, id, "block") < 0 && !recv_user_defines(c, name)) {
+      nt_ref(nt, id, "block") < 0 && !recv_user_defines_instance(c, name) &&
+      (!recv_user_defines(c, name) || !cplan_boxed_cmethod(c, id, name))) {
     char base[256];
     int ncand = 0;
     if (setter_base_name(name, base, sizeof base))

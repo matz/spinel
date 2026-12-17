@@ -1022,16 +1022,35 @@ static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
   return tk;
 }
 
+static void emit_ignored_key_block(Compiler *c, int id, Buf *b) {
+  if (nt_kind(c->nt, nt_ref(c->nt, id, "block")) == NK_BlockArgumentNode) {
+    CgPre saved = cg_pre_enter(b, 0);
+    emit_block_arg_check_staged(c, id, b);
+    cg_pre_leave(saved);
+  }
+}
+
+/* ENV, Array, Struct and Hash all take the receiver before the first
+   key. A key can reassign the variable from which the receiver came. */
+int emit_poly_values_at(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  if (argc < 0) return 0;
+  buf_puts(b, "({ ");
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int keys = emit_splat_keys(c, argc, argv, b);
+  emit_ignored_key_block(c, id, b);
+  char call[96];
+  snprintf(call, sizeof call, "sp_poly_arr_values_at(_t%d, _t%d)", tr, keys);
+  emit_unbox_text(c, repr_of(c, id).as_ty, call, b);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   buf_puts(b, "({ (void)("); emit_expr(c, x->recv, b); buf_puts(b, "); ");
   int keys = emit_splat_keys(c, argc, argv, b);
-  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode) {
-    CgPre saved = cg_pre_enter(b, 0);
-    emit_block_arg_check_staged(c, x->id, b);
-    cg_pre_leave(saved);
-  }
+  emit_ignored_key_block(c, x->id, b);
   buf_printf(b, "sp_env_values_at(_t%d); })", keys);
   return 1;
 }

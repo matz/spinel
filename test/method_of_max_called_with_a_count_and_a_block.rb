@@ -15,3 +15,19 @@ p v.call(1)
 p v.call
 r = (1..5).method(:min)
 p r.call(2) { |x, y| y <=> x }
+# a negative count raises before the comparator runs, written or through a Method
+begin
+  [1, 3, 2].max(-1) { raise "comparator ran" }
+rescue => e
+  p [e.class, e.message]
+end
+begin
+  mx.call(-1) { raise "comparator ran" }
+rescue => e
+  p [e.class, e.message]
+end
+begin
+  v.call(-2) { raise "comparator ran" }
+rescue => e
+  p [e.class, e.message]
+end

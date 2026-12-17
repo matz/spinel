@@ -4672,6 +4672,10 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   /* an arm answering an Integer or Float that may be nil boxes its oint:
      unwrapped first, its nil raised TypeError where the send answers nil */
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
+  /* (...and so does a method of the program's whose answer is its oint, which the call hands on as it is, where the
+     arm's own facts say no nil: a top-level def's on a builtin receiver) */
+  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT;
+  arm_oint |= arm_ret_o;
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));
   /* an arm on self that only subclasses' defs answer (desugar_dynamic_send's dsend_kernel_guard): the def where
@@ -4688,7 +4692,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
       g_pre = sv_kpre;
     }
     else if (self_ret) emit_strbuf_handle_of(c, arm, &body);
-    else if (arm_oint) emit_oint_expr(c, arm, at, &body);
+    else if (arm_oint && !arm_ret_o) emit_oint_expr(c, arm, at, &body);
     else if (arm_str) emit_boxed(c, arm, &body);
     else emit_expr(c, arm, &body);
     ok = 1;

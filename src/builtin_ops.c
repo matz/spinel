@@ -1398,8 +1398,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_STR_RANGE, "to_s",         1, 127, BF_ANY,      TY_STR_ARRAY,   BOPE_NONE },
   { TY_STR_RANGE, "inspect",      1, 127, BF_ANY,      TY_STR_ARRAY,   BOPE_NONE },
   /* the first n members stop at n, so an endless range answers (first and take with an Integer count) */
-  { TY_STR_RANGE, "first",        1,   1, BF_ANY,      TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_first_n(_t$y, _t$u, 0); })", BOP_K(TY_INT) },
-  { TY_STR_RANGE, "take",         1,   1, BF_ANY,      TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_first_n(_t$y, _t$u, 1); })", BOP_K(TY_INT) },
+  { TY_STR_RANGE, "first",        1,   1, BF_ANY,      TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_first_n(_t$y, _t$u, 0); })", BOP_K(TY_INT) | BOP_K(TY_POLY) },
+  { TY_STR_RANGE, "take",         1,   1, BF_ANY,      TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_first_n(_t$y, _t$u, 1); })", BOP_K(TY_INT) | BOP_K(TY_POLY) },
   { TY_STR_RANGE, "first",        1, 127, BF_ANY,      TY_STR_ARRAY,   BOPE_NONE },
   { TY_STR_RANGE, "take",         1, 127, BF_ANY,      TY_STR_ARRAY,   BOPE_NONE },
   { TY_STR_RANGE, "last",         1, 127, BF_ANY,      TY_STR_ARRAY,   BOPE_NONE },

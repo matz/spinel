@@ -9508,6 +9508,7 @@ static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, co
   }
   return vis < 0 || (core_bit_of_vis(vis) & mask);
 }
+static int class_value_arm_reaches(Compiler *c, int id, int k);
 /* See call_plan.h. */
 int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out) {
   /* (a core class or module's value answers Class's and Module's surface by
@@ -9521,6 +9522,7 @@ int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mas
   for (int k = 0; k < c->nclasses; k++) {
     PresenceKind pk;
     int nb = out->n;
+    if (!class_value_arm_reaches(c, id, k)) continue;
     int priv_bi = all_vis && class_object_private_method(qm, comp_class_is_module(c, &c->classes[k]));
     /* (its version cells, where they answer; their els the builtin's answer where none is live) */
     if (cplan_cmethod_presence(c, id, k, qm, mask ? mask : 1, 0, &cs) && cplan_cells_testable(c, &cs)) {
@@ -11854,6 +11856,15 @@ static int ct_cls_fact_excludes_subtree(Compiler *c, int r, int k, int mode) {
   for (int j = 0; j < nd; j++)
     if (!ct_cls_fact_excludes_one(c, r, ds[j], mode)) return 0;
   return 1;
+}
+/* (may respond_to? id's receiver be class k's Class object, as the keep of its cells asks it
+   (ct_landing_classes, ver_cells_settle): an arm for a class it may not be reads cells no reader kept) */
+static int class_value_arm_reaches(Compiler *c, int id, int k) {
+  int r = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  if (r < 0) return 1;
+  TyKind rt = comp_ntype(c, r);
+  if (ty_is_untyped(rt) && !ct_class_value_lands(c, id, (CtLanding){ CTL_VALUE, r, -1, 0 }, rt, k)) return 0;
+  return !ct_cls_fact_excludes_one(c, r, k, 1);
 }
 /* The classes (and sides) a call of nm that node id makes may run on, landing
    on at (self too where at's node is a SelfNode). Each handed to fn with the

@@ -12609,93 +12609,12 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
   Repr cr = repr_of(c, coll);
   TyKind ct = cr.as_ty;
 
-  if (ct == TY_RANGE && nt_kind(nt, coll) == NK_RangeNode &&
-      nt_ref(nt, coll, "left") >= 0 && nt_ref(nt, coll, "right") >= 0) {
-    /* for v in lo..hi -- a plain counted loop. Under --int-overflow=promote the
-       counter and/or endpoints may be widened to poly, so coerce each endpoint
-       with sp_poly_to_i when its static type is poly/bigint, and when the
-       counter slot is poly drive the loop with a fresh sp_int temp and re-box
-       the counter local each iteration so the body sees a poly value. */
-    int excl = nt_range_excl(nt, coll);
-    int lref = nt_ref(nt, coll, "left");
-    int rref = nt_ref(nt, coll, "right");
-    Repr ltyr = repr_of(c, lref);
-    TyKind lty = ltyr.as_ty;
-    Repr rtyr = repr_of(c, rref);
-    TyKind rty = rtyr.as_ty;
-    int lpoly = (ltyr.kind == RK_BOXED || lty == TY_BIGINT);
-    int rpoly = (rtyr.kind == RK_BOXED || rty == TY_BIGINT);
-    LocalVar *clv = vn ? scope_local(comp_scope_of(c, idx), vn) : NULL;
-    int cpoly = clv && clv->type == TY_POLY;
-    /* A nil end makes an endless range and a nil beginning one that cannot
-       be iterated: an end that may be nil (boxed, or an Integer slot holding
-       nil) reads through sp_for_hi, a beginning through sp_for_lo.
-       Read as a number, the nil end was 0 or INT64_MIN and the loop ran
-       zero times. */
-    int lo_o = repr_opt_kind(c, lref) == TY_INT, hi_o = repr_opt_kind(c, rref) == TY_INT;
-    const char *lconv = lpoly ? "sp_for_lo(" : lo_o ? "sp_for_lo_i(" : NULL;
-    const char *rconv = rpoly ? (excl ? "sp_for_hi_x(" : "sp_for_hi(") : hi_o ? "sp_for_hi_i(" : NULL;
-    int thi = ++g_tmp;
-    /* a Float end keeps its value: `for i in 1...2.5` runs to 2 (the bound
-       truncated to 2 and stopped at 1) */
-    emit_indent(b, indent); buf_puts(b, rty == TY_FLOAT ? "{ sp_float " : "{ sp_int ");
-    buf_printf(b, "_t%d = ", thi);
-    if (rty == TY_NIL) buf_puts(b, "SP_RANGE_NO_END");   /* `lo..nil`: endless */
-    else {
-      if (rconv) buf_puts(b, rconv);
-      if (hi_o) emit_oint_expr(c, rref, TY_INT, b); else emit_expr(c, rref, b);
-      if (rconv) buf_puts(b, ")");
-    }
-    buf_puts(b, ";\n");
-    if (cpoly) {
-      int tc = ++g_tmp;
-      emit_indent(b, indent + 1);
-      buf_printf(b, "for (sp_int _t%d = ", tc);
-      if (lty == TY_NIL) buf_puts(b, "sp_for_lo_i(sp_oint_nil())");   /* `nil..hi` */
-      else {
-        if (lconv) buf_puts(b, lconv);
-        if (lo_o) emit_oint_expr(c, lref, TY_INT, b); else emit_expr(c, lref, b);
-        if (lconv) buf_puts(b, ")");
-      }
-      buf_printf(b, "; _t%d %s _t%d; _t%d++) {\n", tc, excl ? "<" : "<=", thi, tc);
-      emit_indent(b, indent + 2);
-      emit_local_ref(c, idx, vn, b); buf_printf(b, " = sp_box_int(_t%d);\n", tc);
-      emit_for_body(c, body, b, indent + 2, result);
-      emit_indent(b, indent + 1); buf_puts(b, "}\n");
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      return;
-    }
-    /* The counter is a temp, so the local keeps the last value the loop
-       bound rather than the one past the end. */
-    int tc = ++g_tmp;
-    emit_indent(b, indent + 1);
-    buf_printf(b, "for (sp_int _t%d = ", tc);
-    if (lty == TY_NIL) buf_puts(b, "sp_for_lo_i(sp_oint_nil())");   /* `nil..hi` */
-    else {
-      if (lconv) buf_puts(b, lconv);
-      if (lo_o) emit_oint_expr(c, lref, TY_INT, b); else emit_expr(c, lref, b);
-      if (lconv) buf_puts(b, ")");
-    }
-    buf_printf(b, "; _t%d %s _t%d; _t%d++) {\n", tc, excl ? "<" : "<=", thi, tc);
-    if (multi) {
-      char el[32]; snprintf(el, sizeof el, "_t%d", tc);
-      emit_for_multi_scalar(c, idx, TY_INT, el, b, indent + 2);
-    }
-    else {
-      emit_indent(b, indent + 2);
-      emit_local_ref(c, idx, vn, b); buf_printf(b, " = _t%d;\n", tc);
-    }
-    emit_for_body(c, body, b, indent + 2, result);
-    emit_indent(b, indent + 1); buf_puts(b, "}\n");
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return;
-  }
-  /* A range held in a variable or returned by a call: walk its sp_Range the
-     way Range#each does, honoring a step and an exclusive end. */
+  /* Walk literals and held Ranges alike. The guarded step stops at the
+     last value even when it is INTPTR_MAX and the body ends in next. */
   if (ct == TY_RANGE && (vn || multi)) {
     int tr = ++g_tmp, ts = ++g_tmp, te = ++g_tmp, tc = ++g_tmp;
     emit_indent(b, indent);
-    buf_printf(b, "{ sp_Range _t%d = ", tr); emit_expr(c, coll, b); buf_puts(b, ";\n");
+    buf_printf(b, "{ sp_Range _t%d = ", tr); emit_for_int_range(c, coll, b); buf_puts(b, ";\n");
     emit_indent(b, indent + 1);
     buf_printf(b, "if (_t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tr);
     emit_indent(b, indent + 1);

@@ -6698,11 +6698,7 @@ static int emit_range_endpoint(Compiler *c, int end, Buf *b) {
   return t;
 }
 
-static int emit_range_boxed_ends(Compiler *c, int id, int left, int right, int excl, Buf *b) {
-  Repr range = repr_of(c, id);
-  const char *ctor = range.kind == RK_BOXED ? "sp_range_new_box"
-                     : range.range == TY_STRING ? "sp_srange_new_box" : NULL;
-  if (!ctor) return 0;
+static void emit_range_boxed_ends(Compiler *c, const char *ctor, int left, int right, int excl, Buf *b) {
   buf_puts(b, "({ ");
   int first = emit_range_endpoint(c, left, b);
   int last = emit_range_endpoint(c, right, b);
@@ -6711,7 +6707,18 @@ static int emit_range_boxed_ends(Compiler *c, int id, int left, int right, int e
   buf_puts(b, ", ");
   if (last >= 0) buf_printf(b, "_t%d", last); else buf_puts(b, "sp_box_nil()");
   buf_printf(b, ", %d); })", excl);
-  return 1;
+}
+
+/* A walk can reject a Float begin and round a Rational end after both
+   bounds have run. A stored Integer Range cannot hold either one. */
+void emit_for_int_range(Compiler *c, int coll, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int left = nt_kind(nt, coll) == NK_RangeNode ? nt_ref(nt, coll, "left") : -1;
+  int right = nt_kind(nt, coll) == NK_RangeNode ? nt_ref(nt, coll, "right") : -1;
+  if ((left >= 0 && repr_of(c, left).kind == RK_BOXED) ||
+      (right >= 0 && (repr_of(c, right).kind == RK_BOXED || repr_opt_kind(c, right) == TY_FLOAT)))
+    emit_range_boxed_ends(c, "sp_for_range", left, right, nt_range_excl(nt, coll), b);
+  else emit_expr(c, coll, b);
 }
 
 /* A literal end reads the same whenever it runs: the other end's order
@@ -6803,7 +6810,10 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     return 1;
   }
   /* ends decided at run time (`a[0]..a[1]` over a mixed Array) */
-  if (emit_range_boxed_ends(c, id, left, right, excl, b)) return 1;
+  if (r.kind == RK_BOXED || r.range == TY_STRING) {
+    emit_range_boxed_ends(c, r.kind == RK_BOXED ? "sp_range_new_box" : "sp_srange_new_box", left, right, excl, b);
+    return 1;
+  }
   /* (1.0..3.0): the distinct float range, endpoints kept as sp_float.
      A missing bound uses -/+HUGE_VAL as the beginless/endless sentinel. */
   if (r.range == TY_FLOAT) {

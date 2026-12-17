@@ -23317,7 +23317,17 @@ static int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rc
   if (!rcls) return 0;
   int top_mi = call_target(c, call, -1, nm, CT_TOP, NULL);
   if (top_mi < 0 || (c->scopes[top_mi].is_cmethod && c->scopes[top_mi].class_id < 0)) return 0;
-  return !builtin_method_known(rcls, nm) && cplan_builtin_reopen_def(c, call, rcls, nm, NULL) < 0;
+  if (builtin_method_known(rcls, nm) || cplan_builtin_reopen_def(c, call, rcls, nm, NULL) >= 0) return 0;
+  /* (nor where a module the class mixes in, Enumerable or Comparable, has the program's def of the name: it
+     comes ahead of Object's) */
+  static const char *const mix[][2] = { { "Enumerable", "each_slice" }, { "Comparable", "between?" } };
+  for (size_t i = 0; i < sizeof mix / sizeof mix[0]; i++) {
+    const char *own = builtin_method_owner(rcls, mix[i][1]);
+    if (!own || !sp_streq(own, mix[i][0])) continue;
+    int mid = comp_class_at_ruby_path(c, mix[i][0]);
+    if (mid >= 0 && call_target(c, call, mid, nm, CT_OWN, NULL) >= 0) return 0;
+  }
+  return 1;
 }
 static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;

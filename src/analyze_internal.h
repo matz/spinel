@@ -75,7 +75,7 @@ int sb_proc_only_literal(Compiler *c, int v, int depth);
 int *method_caps_boxed(Compiler *c, int *out_n);
 int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 int method_recv_nodes(Compiler *c, int recv, int **out);
-int proc_to_proc_method_nodes(Compiler *c, int recv, int **out);
+int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);

@@ -50575,10 +50575,7 @@ static int an_program_makes_method_procs(Compiler *c, AnMethodHolders *mh) {
    one proc_to_proc_method_nodes resolves had its call bind the target. */
 static int an_proc_may_hold_unnamed_method(Compiler *c, int r) {
   if (sb_proc_only_literal(c, r, 0)) return 0;
-  int *mns = NULL;
-  int n = proc_to_proc_method_nodes(c, r, &mns);
-  free(mns);
-  return n == 0;
+  return !proc_method_targets_known(c, r);
 }
 
 /* Is block argument `&x` a Method whose target the analysis does not name

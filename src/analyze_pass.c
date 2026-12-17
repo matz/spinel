@@ -20245,6 +20245,109 @@ static void fb_scalar_idx_build(Compiler *c, FbScalarIdx *idx) {
 int infer_param_types(Compiler *c) { return infer_param_types_ex(c, 0, NULL); }
 int infer_param_types_settle(Compiler *c) { return infer_param_types_ex(c, 1, NULL); }
 int infer_changed_param_types(Compiler *c, const NodeTypes *before) { return infer_param_types_ex(c, 1, before); }
+/* Distinct classes can inherit the same target. A singleton list needs
+   neither a table nor a generation. Reuse storage across settling rounds. */
+typedef struct {
+  unsigned *seen, stamp;
+  int cap;
+} ParamTargets;
+
+static void param_targets_begin(ParamTargets *t, int n, int nscopes) {
+  if (n < 2) return;
+  if (!t->seen) {
+    t->cap = nscopes;
+    t->seen = sp_xcalloc((size_t)t->cap, sizeof *t->seen);
+  }
+  if (++t->stamp == 0) {
+    memset(t->seen, 0, (size_t)t->cap * sizeof *t->seen);
+    t->stamp = 1;
+  }
+}
+
+static int param_target_new(ParamTargets *t, int n, int mi) {
+  if (mi < 0) return 0;
+  if (n < 2 || mi >= t->cap) return 1;
+  if (t->seen[mi] == t->stamp) return 0;
+  t->seen[mi] = t->stamp;
+  return 1;
+}
+
+/* A delegated comparison can bind a post parameter past a default. */
+static int widen_comparison_operand(Compiler *c, int mi, TyKind type) {
+  Scope *m = &c->scopes[mi];
+  int pi = arm_arg_param(c, m);
+  if (pi < 0 || pi == m->rest_idx || !m->pnames[pi]) return 0;
+  LocalVar *p = scope_local(m, m->pnames[pi]);
+  return p && !p->rbs_seeded && lv_widen(p, type);
+}
+
+/* The runtime handles builtin operands before a user operator. Binding
+   every x + 1 to Set#+ would poison its parameter. Boxed or user operands
+   still need ordinary dispatch. */
+static int scalar_operator_args(Compiler *c, int id, const char *name) {
+  static const char *const ops[] = {
+    "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>",
+    "==", "!=", "eql?", "<=>", "<", "<=", ">", ">=", NULL
+  };
+  if (!name || !str_in(name, ops)) return 0;
+  int n;
+  const int *args = nt_call_args(c->nt, id, &n);
+  for (int i = 0; i < n; i++) {
+    TyKind at = infer_type(c, args[i]);
+    if (ty_is_untyped(at) || ty_is_object(at)) return 0;
+  }
+  return n > 0;
+}
+
+static void bind_param_candidates(Compiler *c, int id, const char *name, int flags,
+                                  const ClsSet *held, ParamTargets *t, int *changed) {
+  int n = 0;
+  const PolyCand *pcs = flags == CT_CMETHOD ? comp_cmethod_candidates_at(c, id, name, &n)
+                                             : comp_poly_candidates_at(c, id, name, &n);
+  param_targets_begin(t, n, c->nscopes);
+  for (int i = 0; i < n; i++) {
+    if (held && (pcs[i].cls < 0 || !cls_set_has(held, pcs[i].cls))) continue;
+    int mi = cplan_cand_target(c, id, name, &pcs[i], flags);
+    if (!param_target_new(t, n, mi)) continue;
+    if (held) *changed |= widen_comparison_operand(c, mi, TY_POLY);
+    else if (method_takes_call_args(c, &c->scopes[mi], id)) {
+      c->scopes[mi].cand_bound = 1;
+      *changed |= bind_call_params(c, id, mi);
+    }
+  }
+}
+
+static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
+                                ParamTargets *targets, int *changed) {
+  const NodeTable *nt = c->nt;
+  /* Hash#replace through the box with a Hash that may carry a default
+     block: the Hashes the receiver can be are the general one, the only
+     variant that keeps the block stored through a box (a method the
+     program gives Hash of the name answers instead) */
+  if (recv >= 0 && name && sp_streq(name, "replace")) {
+    int ran = 0, hci = comp_core_class(c, CORE_HASH);
+    const int *rav = nt_call_args(nt, id, &ran);
+    if (ran == 1 && nt_ref(nt, id, "block") < 0 && (hci < 0 || call_target(c, id, hci, name, 0, NULL) < 0) &&
+        replace_arg_may_carry_dproc(c, rav[0]))
+      *changed |= widen_boxed_hash_sources(c, recv, 0);
+  }
+  if (scalar_operator_args(c, id, name)) {
+    /* Equality reaches a user method with a boxed operand, but only
+       widen methods of classes the receiver is known to hold. */
+    if (recv < 0 || cls_fact_unbounded(c, recv) ||
+        !(sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?"))) return;
+    const ClsSet *held = cls_fact_node(c, recv);
+    if (held && !held->all)
+      bind_param_candidates(c, id, sp_streq(name, "!=") ? "==" : name, 0, held, targets, changed);
+    return;
+  }
+  /* A receiver of no known class gives no parameter a held Range. */
+  c->range_unheld = cls_fact_unbounded(c, recv);
+  bind_param_candidates(c, id, name, 0, NULL, targets, changed);
+  bind_param_candidates(c, id, name, CT_CMETHOD, NULL, targets, changed);
+  c->range_unheld = 0;
+}
+
 /* The positional parameters of the write of an object a program's $stdout or
    $stderr store can hold (std_stream_value_classes; every class with one when
    the stores cannot be bounded): a bare puts or print reaches it through the
@@ -20361,9 +20464,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   wbas_share_begin(&changed, &any);
   IptWork w;
   if (settle) ipt_work_begin(c, &w);
-  int pm_cap = c->nscopes > 0 ? c->nscopes : 1;
-  unsigned *pm_seen = sp_xcalloc((size_t)pm_cap, sizeof(unsigned));
-  unsigned pm_stamp = 0;
+  ParamTargets targets = {0};
   int *caps = NULL, *ctmi = NULL, ncaps = -1;   /* (bind_boxed_args_to_captures) */
   /* A class method `===` of the program's own is called by `when` and `in`
      arms, grep and a class held as a value, with any kind of value: its
@@ -21181,10 +21282,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (call_target(c, id, k, "to_str", 0, NULL) < 0) continue;
         int mi5 = call_target(c, id, k, "==", (any5 || k == k5) ? 0 : CT_OWN, NULL);
         if (mi5 < 0) continue;
-        int pi5 = arm_arg_param(c, &c->scopes[mi5]);
-        if (pi5 < 0 || pi5 == c->scopes[mi5].rest_idx) continue;
-        LocalVar *lv5 = scope_local(&c->scopes[mi5], c->scopes[mi5].pnames[pi5]);
-        if (lv5 && !lv5->rbs_seeded) changed |= lv_widen(lv5, TY_STRING);
+        changed |= widen_comparison_operand(c, mi5, TY_STRING);
       }
     }
     if (ty_is_object(rt)) {
@@ -21226,121 +21324,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
           if (dmi3 >= 0) changed |= bind_delegated_params(c, id, dmi3);
         }
     }
-    else if (rt == TY_POLY) {
-      /* Hash#replace through the box with a Hash that may carry a default
-         block: the Hashes the receiver can be are the general one, the only
-         variant that keeps the block stored through a box (a method the
-         program gives Hash of the name answers instead) */
-      if (recv >= 0 && name && sp_streq(name, "replace")) {
-        int ran = 0, hci = comp_core_class(c, CORE_HASH);
-        const int *rav = nt_call_args(nt, id, &ran);
-        if (ran == 1 && nt_ref(nt, id, "block") < 0 && (hci < 0 || call_target(c, id, hci, name, 0, NULL) < 0) &&
-            replace_arg_may_carry_dproc(c, rav[0]))
-          changed |= widen_boxed_hash_sources(c, recv, 0);
-      }
-      /* poly receiver: the call may dispatch to any user method of this name,
-         so bind every candidate's params (they would otherwise stay UNKNOWN
-         and fail to compile). EXCEPT an operator whose every argument is a
-         builtin scalar: the runtime poly operator serves those tags before
-         any user-class arm, so binding would only poison the user method's
-         params -- a poly block-param's `x + 1` must not widen Set#+'s
-         operand (which then breaks Set#| for every caller). */
-      static const char *const POLY_SCALAR_OPS[] = {
-        "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>",
-        /* Comparisons against a scalar: sp_poly_eq / sp_poly_cmp serve the
-           scalar tags directly, and a user-class receiver reaches its own
-           `==`/`<=>` through the runtime dispatch with a boxed (poly) operand.
-           Binding the scalar arg here would poison a user comparison's param --
-           e.g. `node == :sym` (node poly) widening Set#=='s `other` to Symbol,
-           which then breaks Set#subset?'s `other.include?` (#2877). */
-        "==", "!=", "eql?", "<=>", "<", "<=", ">", ">=", NULL };
-      int op_scalar = 0;
-      if (name)
-        for (int o = 0; POLY_SCALAR_OPS[o]; o++)
-          if (sp_streq(name, POLY_SCALAR_OPS[o])) { op_scalar = 1; break; }
-      if (op_scalar) {
-        int ac2; const int *av2 = nt_call_args(nt, id, &ac2);
-        if (ac2 == 0) op_scalar = 0;
-        for (int a2 = 0; a2 < ac2 && op_scalar; a2++) {
-          TyKind at2 = infer_type(c, av2[a2]);
-          /* Any BUILTIN operand, not just a scalar one: the runtime operator
-             serves every tag it knows before a user-class arm is reached, so
-             binding pins the user method's parameter to something that can
-             never arrive there. `t >= Time.now` on a poly receiver bound
-             Set#superset?'s `other` to Time, and the bundled set.rb then had
-             a `Time#all?` in it and stopped compiling (#3799). A user object
-             on the right IS a real candidate and still binds. */
-          if (ty_is_untyped(at2) || ty_is_object(at2)) op_scalar = 0;
-        }
-      }
-      /* ...but the run-time == does reach a program's == with such an operand: `x == 5` on a boxed x that is
-         a Leaf calls Leaf#==(5). Its parameter takes a box (not the operand's own type, which is what
-         poisoned Set#==), or the dispatch's arm, guarded by the parameter's type, turned the Integer away
-         and the comparison was identity. != asks ==. Only where the facts bound the classes the receiver
-         holds: and only the classes they hold: a receiver of no known class, or one the facts
-         show to be a Symbol (`algo == :sha384`), would box the parameter of each == of the program. */
-      if (op_scalar && name && recv >= 0 && !cls_fact_unbounded(c, recv) &&
-          (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?"))) {
-        const char *eqn = sp_streq(name, "eql?") ? "eql?" : "==";
-        int npc = 0;
-        const PolyCand *pcs = comp_poly_candidates_at(c, id, eqn, &npc);
-        const ClsSet *held = cls_fact_node(c, recv);
-        if (++pm_stamp == 0) { memset(pm_seen, 0, (size_t)pm_cap * sizeof(unsigned)); pm_stamp = 1; }
-        for (int pi = 0; pi < npc; pi++) {
-          /* (a class the receiver's facts do not hold is no candidate here) */
-          if (!held || held->all || pcs[pi].cls < 0 || !cls_set_has(held, pcs[pi].cls)) continue;
-          int pm = cplan_cand_target(c, id, eqn, &pcs[pi], 0);
-          if (pm < 0) continue;
-          if (pm < pm_cap) {
-            if (pm_seen[pm] == pm_stamp) continue;
-            pm_seen[pm] = pm_stamp;
-          }
-          int pix = arm_arg_param(c, &c->scopes[pm]);
-          if (pix < 0 || pix == c->scopes[pm].rest_idx) continue;
-          LocalVar *plv = scope_local(&c->scopes[pm], c->scopes[pm].pnames[pix]);
-          if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
-        }
-      }
-      if (!op_scalar) {
-        int npc = 0;
-        /* less the classes the receiver never holds (#8530): their
-           parameters would take this call's arguments for nothing, and a
-           hot method's Integer parameter was boxed by a call that could
-           not reach it */
-        const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &npc);
-        /* a receiver of no known class: a Range among the arguments makes
-           no candidate's parameter range_held */
-        c->range_unheld = cls_fact_unbounded(c, recv);
-        if (++pm_stamp == 0) { memset(pm_seen, 0, (size_t)pm_cap * sizeof(unsigned)); pm_stamp = 1; }
-        for (int pi = 0; pi < npc; pi++) {
-          int pm = cplan_cand_target(c, id, name, &pcs[pi], 0);
-          if (pm < 0) continue;
-          if (pm < pm_cap) {
-            if (pm_seen[pm] == pm_stamp) continue;
-            pm_seen[pm] = pm_stamp;
-          }
-          if (method_takes_call_args(c, &c->scopes[pm], id)) {
-            c->scopes[pm].cand_bound = 1;
-            changed |= bind_call_params(c, id, pm);
-          }
-        }
-        pcs = comp_cmethod_candidates_at(c, id, name, &npc);
-        if (++pm_stamp == 0) { memset(pm_seen, 0, (size_t)pm_cap * sizeof(unsigned)); pm_stamp = 1; }
-        for (int pi = 0; pi < npc; pi++) {
-          int pm = cplan_cand_target(c, id, name, &pcs[pi], CT_CMETHOD);
-          if (pm < 0) continue;
-          if (pm < pm_cap) {
-            if (pm_seen[pm] == pm_stamp) continue;
-            pm_seen[pm] = pm_stamp;
-          }
-          if (method_takes_call_args(c, &c->scopes[pm], id)) {
-            c->scopes[pm].cand_bound = 1;
-            changed |= bind_call_params(c, id, pm);
-          }
-        }
-        c->range_unheld = 0;
-      }
-    }
+    else if (rt == TY_POLY) bind_boxed_receiver(c, id, recv, name, &targets, &changed);
     /* A builtin receiver's own reopening takes this call's arguments too,
        including non-Symbol keys that widen its keyword-rest hash. */
     else if (!ty_is_unknown_or_void(rt) && name) {
@@ -21360,10 +21344,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (bmi < 0 && bc == CORE_MATCHDATA && bci >= 0 && (sp_streq(name, "!=") || sp_streq(name, "==="))) {
         bmi = call_target(c, id, bci, "==", 0, NULL);
         if (bmi >= 0) {
-          int pix = arm_arg_param(c, &c->scopes[bmi]);
-          LocalVar *plv = pix >= 0 && pix != c->scopes[bmi].rest_idx && c->scopes[bmi].pnames[pix]
-                          ? scope_local(&c->scopes[bmi], c->scopes[bmi].pnames[pix]) : NULL;
-          if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
+          changed |= widen_comparison_operand(c, bmi, TY_POLY);
           changed |= bind_delegated_params(c, id, bmi);
           continue;
         }
@@ -21374,10 +21355,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             "==", "!=", "===", "<=>", "<", "<=", ">", ">=",
             "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", NULL };
           if (str_in(name, md_ops)) {
-            int pix = arm_arg_param(c, &c->scopes[bmi]);
-            LocalVar *plv = pix >= 0 && pix != c->scopes[bmi].rest_idx && c->scopes[bmi].pnames[pix]
-                            ? scope_local(&c->scopes[bmi], c->scopes[bmi].pnames[pix]) : NULL;
-            if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
+            changed |= widen_comparison_operand(c, bmi, TY_POLY);
           }
         }
         changed |= widen_self_replaced_recv(c, recv, rt, bmi);
@@ -21471,7 +21449,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   }
   fb_scalar_idx_free(&fb_idx);
   if (settle) ipt_work_end(&w);
-  free(pm_seen);
+  free(targets.seen);
   free(caps); free(ctmi);
   wbas_share_end();
   return changed | any;

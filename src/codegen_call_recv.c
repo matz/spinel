@@ -1032,15 +1032,18 @@ static void emit_ignored_key_block(Compiler *c, int id, Buf *b) {
 
 /* ENV, Array, Struct and Hash all take the receiver before the first
    key. A key can reassign the variable from which the receiver came. */
-int emit_poly_values_at(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+int emit_boxed_key_list_call(Compiler *c, int id, int recv, int argc, const int *argv, const char *op, Buf *b) {
   if (argc < 0) return 0;
   buf_puts(b, "({ ");
   int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
   int keys = emit_splat_keys(c, argc, argv, b);
   emit_ignored_key_block(c, id, b);
   char call[96];
-  snprintf(call, sizeof call, "sp_poly_arr_values_at(_t%d, _t%d)", tr, keys);
-  emit_unbox_text(c, repr_of(c, id).as_ty, call, b);
+  snprintf(call, sizeof call, "%s(_t%d, _t%d)", op, tr, keys);
+  Repr result = repr_of(c, id);
+  if (oint_kind(result.as_ty) && repr_opt_producer(c, id))
+    buf_printf(b, "%s(%s)", oint_unbox(result.as_ty), call);
+  else emit_unbox_nilable_repr(c, result, call, b);
   buf_puts(b, "; })");
   return 1;
 }
@@ -1092,6 +1095,8 @@ static void emit_dig_keys(Compiler *c, int recv, int argc, const int *argv, Buf 
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode)
+    return emit_boxed_key_list_call(c, x->id, x->recv, argc, argv, "sp_poly_dig_list", b);
   if (nt_argv_has_splat(c->nt, argv, argc))
     return emit_dig_splat(c, x->recv, argc, argv, b);
   emit_dig_keys(c, x->recv, argc, argv, b);
@@ -7427,6 +7432,7 @@ int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "({ ");
   int th = hold_operand(c, x->recv, rt, 0, ++g_tmp, 1, " ", b);
   int n = ++g_tmp, keys = emit_boxed_operand_list(c, argv, argc, n, b);
+  emit_ignored_key_block(c, x->id, b);
   int tr = ++g_tmp, ti = ++g_tmp;
   buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); sp_%sHash *_t%d = ", th, x->name, hn, tr);
   if (slice) {

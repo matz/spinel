@@ -3547,7 +3547,7 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
-int emit_poly_values_at(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b);
+int emit_boxed_key_list_call(Compiler *c, int id, int recv, int argc, const int *argv, const char *op, Buf *b);
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b);

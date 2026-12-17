@@ -257,6 +257,10 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  /* A single-key dig normally shares the getter. A block pass still
+     runs after the key, as it does for longer paths. */
+  if (sp_streq(x->name, "dig") && nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode)
+    return emit_op_hash_dig(c, x, b);
   Repr arg_ktr = repr_of(c, argv[0]);
   TyKind arg_kt = arg_ktr.as_ty;
   TyKind hash_kt = ty_hash_key(rt);

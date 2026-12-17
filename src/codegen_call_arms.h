@@ -458,9 +458,9 @@ void emit_top_recv_effect(Compiler *c, int recv);
    and for a call's answer beside an argument `arg` that runs code: that
    code may append to the String the call answered, which a temp read
    ahead of it would miss. The caller then emits the call as before. */
-/* the String#% entry for a receiver: sp_str_format_polyarr_nf where it is a
-   string literal with no float conversion (no float parser or printer in the
-   link), else sp_str_format_polyarr */
+/* Record the format this call needs and return the unit's formatter.
+   Only a unit whose formats are all known to exclude float conversions
+   can leave the float parser and printer out of the link. */
 const char *str_format_fn(Compiler *c, int recv);
 /* the same for a format string the codegen holds (NULL: the full body) */
 const char *str_format_fn_lit(const char *fmt);

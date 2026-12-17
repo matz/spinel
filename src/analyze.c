@@ -7196,14 +7196,25 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   snprintf(w.n, sizeof w.n, "__tfn_%s", tag); snprintf(w.o, sizeof w.o, "__tfo_%s", tag);
   snprintf(w.v, sizeof w.v, "__tfv_%s", tag); snprintf(w.r, sizeof w.r, "__tfr_%s", tag);
   snprintf(w.i, sizeof w.i, "__tfi_%s", tag);
-  for (int i = 0; i < nx.n; i++) {
+  /* A next can be superseded by ensure. Let the original block finish
+     in its own value frame before applying the step to the receiver. */
+  int framed = nx.n && vp_first_jump(nt, blk, VJ_BREAK) < 0;
+  for (int i = 0; !framed && i < nx.n; i++) {
     int an = 0; const int *av = nt_call_args(nt, nx.ids[i], &an);
     int val = an == 0 ? nt_new_node(nt, "NilNode") : an == 1 ? av[0] : ast_array(nt, av, an);
     nt_node_set_ref(nt, nx.ids[i], "arguments", te_args1(nt, tf_walk_step(nt, &w, val)));
   }
   free(nx.ids);
-  int body = nt_ref(nt, blk, "body");
-  int bval = body >= 0 ? ast_paren(nt, body) : nt_new_node(nt, "NilNode");
+  int bval;
+  if (framed) {
+    param = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, param, "name", w.k);
+    bval = te_call(nt, te_lvread(nt, w.k), "then", -1, blk);
+    nt_mark_builtin_call(nt, bval);
+  } else {
+    int body = nt_ref(nt, blk, "body");
+    bval = body >= 0 ? ast_paren(nt, body) : nt_new_node(nt, "NilNode");
+  }
   int kp = nt_new_node(nt, "RequiredParameterNode");
   nt_node_set_str(nt, kp, "name", w.keys ? w.i : w.k);
   int ps[2] = { w.keys ? param : kp, w.keys ? kp : param };

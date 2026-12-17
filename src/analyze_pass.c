@@ -19658,6 +19658,33 @@ static int ipt_id_cmp(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
+/* Keep source order across the kinds that bind parameters. Renaming a
+   call cannot change its membership. An append extends the same index;
+   a rewrite or a different table starts it over. */
+static const int *ipt_sites(const NodeTable *nt, int *nids) {
+  static struct {
+    const NodeTable *nt;
+    NtStamp stamp;
+    int count, *ids, n, cap;
+  } sites;
+  if (sites.nt != nt || !nt_stamp_holds(nt, sites.stamp, 1) || nt->count < sites.count) {
+    sites.nt = nt;
+    sites.n = sites.count = 0;
+  }
+  for (int id = sites.count; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_CallNode && !nt_is_super_kind(k) &&
+        k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
+        k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
+    SP_VEC_ENSURE(sites.ids, sites.cap, sites.n + 1, 256);
+    sites.ids[sites.n++] = id;
+  }
+  sites.stamp = nt_stamp(nt);
+  sites.count = nt->count;
+  *nids = sites.n;
+  return sites.ids;
+}
+
 /* A parameter takes its type from the arguments its call sites pass, and
    the pass binds every call site once, in node order. A chain whose callers
    come later in the file (`def m1(s) = m2(s)` defined after m2, ... `m0`
@@ -19672,7 +19699,8 @@ static int ipt_id_cmp(const void *a, const void *b) {
 typedef struct {
   TyKind *snap;            /* per scope, its parameters' types, flattened */
   int *off;                /* per scope, its first entry in snap */
-  int *nhead, *nnext;      /* per scope, its nodes (built on first use) */
+  int *nhead;              /* per scope, its calls (built on first use) */
+  struct { int id, next; } *calls;
   int *bhead, *bnext;      /* the scopes by name, hashed into ns buckets
                               (built on first use) */
   int *bseen;              /* per bucket, the pass that last listed it */
@@ -19773,16 +19801,22 @@ static void ipt_work_index(Compiler *c, IptWork *w) {
   const NodeTable *nt = c->nt;
   int ns = w->ns;
   w->nhead = ipt_alloc((size_t)ns, sizeof(int), 0);
-  w->nnext = ipt_alloc((size_t)nt->count, sizeof(int), 0);
-  w->list = ipt_alloc((size_t)nt->count, sizeof(int), 0);
+  /* Only calls can forward parameters. Copy their ids before binding:
+     specialization can append nodes and invalidate the kind index. */
+  int n;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  w->calls = ipt_alloc((size_t)n, sizeof *w->calls, 0);
+  w->list = ipt_alloc((size_t)n, sizeof(int), 0);
   w->bhead = ipt_alloc((size_t)ns, sizeof(int), 0);
   w->bnext = ipt_alloc((size_t)ns, sizeof(int), 0);
   w->bseen = ipt_alloc((size_t)ns, sizeof(int), 1);
   for (int s = 0; s < ns; s++) w->nhead[s] = w->bhead[s] = -1;
-  for (int id = nt->count - 1; id >= 0; id--) {
-    int s = c->nscope[id];
+  for (int i = n - 1; i >= 0; i--) {
+    int id = ids[i], s = c->nscope[id];
     if (s < 0 || s >= ns) continue;
-    w->nnext[id] = w->nhead[s]; w->nhead[s] = id;
+    w->calls[i].id = id;
+    w->calls[i].next = w->nhead[s];
+    w->nhead[s] = i;
   }
   for (int s = ns - 1; s >= 0; s--) {
     const char *nm = c->scopes[s].name;
@@ -19807,8 +19841,10 @@ static int ipt_work_next(Compiler *c, IptWork *w, const int **ids, int *nids) {
   if (!w->nhead) ipt_work_index(c, w);
   w->nlist = 0;
   for (int i = 0; i < w->ndirty; i++)
-    for (int id = w->nhead[w->dirty[i]]; id >= 0; id = w->nnext[id])
+    for (int j = w->nhead[w->dirty[i]]; j >= 0; j = w->calls[j].next) {
+      int id = w->calls[j].id;
       if (ipt_forwards_params(c, id)) w->list[w->nlist++] = id;
+    }
   qsort(w->list, (size_t)w->nlist, sizeof(int), ipt_id_cmp);
   w->budget -= w->nlist;
   /* the scopes these calls may bind: every method of their names, each
@@ -19827,7 +19863,7 @@ static int ipt_work_next(Compiler *c, IptWork *w, const int **ids, int *nids) {
   return w->nlist > 0;
 }
 static void ipt_work_end(IptWork *w) {
-  free(w->snap); free(w->off); free(w->nhead); free(w->nnext); free(w->list);
+  free(w->snap); free(w->off); free(w->nhead); free(w->calls); free(w->list);
   free(w->bhead); free(w->bnext); free(w->bseen); free(w->cand); free(w->dirty);
 }
 
@@ -20399,47 +20435,14 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   changed |= bind_case_eqq_subjects(c, &changed, &any);
   changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);
-  static struct {
-    const NodeTable *nt;
-    NtStamp st;
-    int count;
-    int *ids;
-    int n, cap;
-  } ipt_cache;
-  if (ipt_cache.nt != nt || !nt_stamp_holds(nt, ipt_cache.st, 1) || nt->count < ipt_cache.count) {
-    ipt_cache.n = 0;
-    for (int id = 0; id < nt->count; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k != NK_CallNode && !nt_is_super_kind(k) &&
-          k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
-          k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
-      SP_VEC_ENSURE(ipt_cache.ids, ipt_cache.cap, ipt_cache.n + 1, 256);
-      ipt_cache.ids[ipt_cache.n++] = id;
-    }
-    ipt_cache.nt = nt;
-    ipt_cache.st = nt_stamp(nt);
-    ipt_cache.count = nt->count;
-  }
-  else if (nt->count > ipt_cache.count) {
-    for (int id = ipt_cache.count; id < nt->count; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k != NK_CallNode && !nt_is_super_kind(k) &&
-          k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
-          k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
-      SP_VEC_ENSURE(ipt_cache.ids, ipt_cache.cap, ipt_cache.n + 1, 256);
-      ipt_cache.ids[ipt_cache.n++] = id;
-    }
-    ipt_cache.st = nt_stamp(nt);
-    ipt_cache.count = nt->count;
-  }
-  const int *ids = ipt_cache.ids;
-  int nids = ipt_cache.n;
+  int nids;
+  const int *ids = ipt_sites(nt, &nids);
   MtabMark mt_pass = mtab_mark(c);
   for (;;) {
   for (int j = 0; j < ncaps; j++) ctmi[j] = CAP_UNASKED;   /* (the captures' targets, as this round stands) */
   for (int k = 0; k < nids; k++, wbas_share_step(&changed, &any)) {
     mtab_pop(c, mt_pass);
-    int id = ids ? ids[k] : k;
+    int id = ids[k];
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
     /* (a call in a method whose every call binds a type clone of it: that

@@ -6377,7 +6377,7 @@ static int note_replace_boxed_param(Compiler *c, int id, int recv, int other, Ty
   LocalVar *lv = merge_param_recv(c, recv);
   if (!lv || lv->type != TY_POLY || lv->is_block_param) return 0;
   TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
-  const char *inm = nt_str(nt, id, "bang_splice") && nt_kind(nt, other) == NK_CallNode ? nt_str(nt, other, "name") : NULL;
+  const char *inm = nt_kind(nt, other) == NK_CallNode ? nt_str(nt, id, "bang_splice") : NULL;
   int tk = inm && sp_streq(inm, "transform_keys"), tv = inm && sp_streq(inm, "transform_values");
   if (tk || tv) {
     int blk = nt_ref(nt, other, "block");

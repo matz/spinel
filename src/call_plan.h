@@ -360,6 +360,9 @@ int cplan_bam_string_guard(Compiler *c, int cap, int scope);
    gives it one live at the maker, -1 where none does, -2 where the record
    cannot tell. */
 int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char *sym, const char *own);
+/* An unresolved call on a builtin value with no such method. Keep the
+   compiler refusal for a method the builtin has but we cannot emit. */
+int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name);
 /* Is the def mi (cplan_builtin_reopen_def's answer) of sym public where the
    Method maker node site runs: the visibility the record gives it there, not
    the final one (a `public :sym` that follows does not count)? Not where the

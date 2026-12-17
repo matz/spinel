@@ -373,6 +373,13 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       const char *cn = l >= 0 ? t.fact[l] : NULL;
       if (!cn || cn == dyn) continue;
       if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv)) continue;
+      /* Folding a local to its class can bind an alias that has not run.
+         Use the constructor directly only when the alias is live. */
+      int anode = cplan_record_index_alias_node(c, t.fact_ci[l], nt_str(nt, id, "name"));
+      int order = anode >= 0 ? elab_cmp(elab_point_of(c, anode), elab_point_of(c, id)) : PROG_UNKNOWN;
+      if (anode >= 0 && order != PROG_AFTER &&
+          (order != PROG_BEFORE || hasnil[l] || nt_int(nt, id, "record_alias_else", 0) ||
+           nt_ref(nt, id, "block") >= 0)) continue;
       int cr = nt_new_node(nt, "ConstantReadNode");
       if (cr < 0) continue;
       /* (a `::`-spelled class reads Object's constant, as the write's did) */
@@ -392,6 +399,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
          (`k.new(*args)`) is expanded now, as `Array.new(*args)`'s is */
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
+      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
       changed = 1;
     }
   }

@@ -1077,6 +1077,7 @@ int desugar_public_method(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
 int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
+void an_lower_record_index_alias(Compiler *c, int id, int ci);
 int desugar_builtin_class_var_recv(Compiler *c);
 int desugar_class_body_bare_new(Compiler *c);
 int desugar_bare_spawn(Compiler *c);

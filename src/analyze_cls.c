@@ -4154,6 +4154,12 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
         cf_construct_ut(f, v, kc, argv, argc, blk, nm, ut_mi, ut_r, &nut, init_seen, &ninit_seen);
         continue;
       }
+      /* Receiver types select the guarded constructor arm after this
+         walk. Include its result and member flow in the class facts now. */
+      if (c->has_cm_builtin_alias && blk < 0 && cplan_record_index_alias_node(c, kc, nm) >= 0) {
+        cf_construct_ut(f, v, kc, argv, argc, blk, "[]", ut_mi, ut_r, &nut, init_seen, &ninit_seen);
+        continue;
+      }
       /* a Class value's `exception`, too, as the call is desugared later */
       if (is_exception_ctor_name(nm) && exc_ctor_class(c, v, kc)) {
         cf_exc_ctor_kw(f, argv, argc);

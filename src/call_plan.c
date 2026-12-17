@@ -15594,7 +15594,7 @@ static int bare_family_reader(Compiler *c, int ci, const char *name) {
 BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || builtin_object_method_known(name) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
+  if (!name || (builtin_object_method_known(name) && !cplan_bare_raises(c, id)) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
   int argc;
   nt_call_args(nt, id, &argc);
   if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
@@ -15621,16 +15621,43 @@ const char *cplan_bare_fixed_self_text(Compiler *c, int id, char *buf, size_t ca
   *cls = !t ? -1 : cs >= 0 ? cs : BARE_SELF_MAIN;
   return t;
 }
+/* Every self bare call id may run on explicitly undefs the Kernel function and
+   raises NoMethodError / NameError (so even core Kernel names like `puts` or
+   `rand` must raise instead of falling through to the builtin). Only shapes
+   emit_unresolved_self lowers (no evaluated block argument or raw forwarding) return 1 so
+   inference, call_plan, and codegen stay symmetric. */
+static int bare_all_undef_raise(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || (!kernel_private_method(nm) && !kernel_fn_alias_name(nm))) return 0;
+  if (!cplan_bare_site(c, id)) return 0;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && !nt_int(nt, id, "fwd_forwarded", 0)) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) {
+    if (sel[i] < 0) return 0;
+    if (!cplan_undefined(c, sel[i], 0, nm)) return 0;
+    BareArm a = cplan_bare_arm(c, id, sel[i]);
+    if (a.kind != BA_RAISE || a.priv) return 0;
+  }
+  return 1;
+}
 /* See call_plan.h. */
 int cplan_bare_raises(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  return nm && !core_method_name_any(nm) && !is_compiler_call_name(nm) && cplan_bare_misses(c, id);
+  if (!nm || is_compiler_call_name(nm)) return 0;
+  if (bare_all_undef_raise(c, id)) return 1;
+  return !core_method_name_any(nm) && cplan_bare_misses(c, id);
 }
 /* See call_plan.h. */
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
-  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 && cplan_bare_raises(c, id);
+  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
 }
@@ -15764,9 +15791,21 @@ int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int em
   return cplan_kernel_owned(c, id, iec, emc) || (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0);
 }
 /* See call_plan.h. */
+int cplan_kernel_undef_at(Compiler *c, int id, int iec, int emc) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || nt_ref(nt, id, "receiver") >= 0 || cplan_builtin_call(c, id)) return 0;
+  if (bare_all_undef_raise(c, id)) return 1;
+  int self = cplan_bare_self_at(c, id, iec, emc);
+  if (self < 0 || !cplan_undefined(c, self, 0, nm)) return 0;
+  BareArm a = cplan_bare_arm(c, id, self);
+  return a.kind == BA_MM && !a.priv;
+}
+/* See call_plan.h. */
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc) {
   if (cplan_send_kernel_fn(c, id)) return KF_ALL;
   if (cplan_kernel_owned(c, id, iec, emc)) return KF_NONE;
+  if (cplan_kernel_undef_at(c, id, iec, emc)) return KF_MISS;
   /* (cplan_kernel_shadowed's other half: the owner was asked above) */
   if (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return KF_TOP;
   return kernel_reach(c, id, 1);

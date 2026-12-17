@@ -23747,6 +23747,16 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   const char *name = is_super ? nt_str(nt, def, "name") : nt_str(nt, call, "name");
   if (!name) return -1;
   if (!is_super && !sp_streq(name, "new")) {
+    /* An undef stops lookup before the builtin or a same-named def.
+       The miss receives every argument, including a varying positional count. */
+    if (nt_ref(nt, call, "receiver") < 0 && nt_ref(nt, def, "receiver") < 0 &&
+        (kernel_private_method(name) || kernel_fn_alias_name(name))) {
+      int cls = fwd_enclosing_class(nt, def);
+      if (cls >= 0 && cplan_undef_before(fx->c, call, elab_header_class(fx->c, cls, NULL, NULL), name)) {
+        const char *dname = nt_str(nt, def, "name");
+        return 1 | (any_call_passes_keywords(nt, dname) ? 2 : 0) | (any_call_passes_block(nt, dname) ? 4 : 0);
+      }
+    }
     if (!fwd_any_def_named(fx, name) || fwd_same_name_builtin(fx, def, call, name)) return FWD_BUILTIN;
     int sh = def_shape_union_by_name(fx, name);
     /* a name that takes anything, which a def of the program's has too

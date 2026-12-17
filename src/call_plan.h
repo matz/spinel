@@ -2867,6 +2867,10 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc);
    (ie_class_of), as emission's g_ie_class_id is, so a block an instance_eval runs on another class asks that class's
    chain, not the lexical one; the class being emitted is not known to it (emc -1). */
 int cplan_kernel_owned_in_tree(Compiler *c, int id);
+/* Does the self the code names explicitly undefine receiverless call id on its
+   chain so it raises NoMethodError / hits method_missing instead of reaching
+   Kernel? Shared by cplan_kernel_fn and the output/kernel emitters. */
+int cplan_kernel_undef_at(Compiler *c, int id, int iec, int emc);
 /* Does Kernel's conversion `name` (Integer, Float, ...) answer a call whose receiver has type rt: an object of the
    program whose chain defines no method of the name, or a nil, boxed or untyped receiver where no class of the
    program and no top-level def defines it (for a send, which reaches private methods: no top-level def does)?

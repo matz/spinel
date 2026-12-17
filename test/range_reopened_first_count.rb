@@ -1,3 +1,4 @@
+# spinel: int64
 class Range
   def each
     p :walk

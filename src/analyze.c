@@ -11182,8 +11182,11 @@ static int rrs_hold_operator(Compiler *c, int id, int read) {
   if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) return 0;
   const int *av = nt_call_args(nt, id, &ac);
   int value = ac ? av[0] : recv, base = nt->count;
+  /* Capture lowering can already have moved the operator into a
+     global. Moving the read out of the block changes only local depth. */
   int op = nt_clone_subtree(nt, read);
-  nt_node_set_int(nt, op, "depth", nt_int(nt, read, "depth", 1) - 1);
+  if (nt_kind(nt, op) == NK_LocalVariableReadNode)
+    nt_node_set_int(nt, op, "depth", nt_int(nt, read, "depth", 1) - 1);
   int check = ast_call_args(nt, -1, "__reduce_operator", &op, 1);
   nt_mark_builtin_call(nt, check);
   Scope *sc = comp_scope_of(c, id);
@@ -11196,6 +11199,9 @@ static int rrs_hold_operator(Compiler *c, int id, int read) {
   int staged = ast_paren(nt, ast_stmts(nt, seq, 3));
   if (ac) nt_node_set_ref(nt, id, "arguments", ast_args(nt, &staged, 1));
   else nt_node_set_ref(nt, id, "receiver", staged);
+  /* The converted Symbol belongs to the fold's scope, independently
+     of the storage used for the original operand. */
+  nt_node_reset_keep_loc(nt, read, "LocalVariableReadNode");
   nt_node_set_str(nt, read, "name", sym);
   nt_node_set_int(nt, read, "depth", 1);
   nt_node_set_int(nt, id, "rrs_read", 0);

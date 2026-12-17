@@ -22069,60 +22069,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
         buf_printf(b, "), %s)", dflt);
         return 1;
       }
-      /* A lazy chain has no value of its own: it is fused into the call that
-         forces it, and a local or a method answering it is spliced in there.
-         Held anywhere else (an instance, class or global variable, a
-         constant), its `lazy` reached no method at run time, where CRuby's
-         collection answers one: refused here, naming the line (#9160). */
-      if (nm && sp_streq(nm, "lazy") && recv >= 0 && nt_ref(nt, id, "block") < 0 &&
-          nt_ref(nt, id, "arguments") < 0 && !diag_user_defines(c, id, "lazy") &&
-          (ty_is_array(grt) || ty_is_hash(grt) || grt == TY_RANGE || grt == TY_FLOAT_RANGE ||
-           grt == TY_STR_RANGE || grt == TY_ENUMERATOR)) {
-        /* (a chain written in place whose each_slice or each_cons has a
-           stage after it: those fuse only right ahead of the terminal, and
-           over a finite source desugar_lazy_stateful_stage makes the chain
-           eager; a source that may not end keeps it lazy) */
-        int made = 0;
-        for (int up = id, d = 0; d < 16; d++) {
-          int nx = -1;
-          for (int k = 0; k < nt->count && nx < 0; k++)
-            if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == up) nx = k;
-          if (nx < 0) break;
-          const char *xn = nt_str(nt, nx, "name");
-          int xwin = xn && (sp_streq(xn, "each_slice") || sp_streq(xn, "each_cons"));
-          if (xwin && nt_ref(nt, nx, "block") < 0) {
-            int nn = -1;
-            for (int k = 0; k < nt->count && nn < 0; k++)
-              if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == nx) nn = k;
-            if (nn >= 0 && !an_lazy_terminal_fuses(nt, nn))
-              unsupported(c, nx, "a lazy stage after each_slice or each_cons over a source that may not "
-                                 "end (an endless Range, an Enumerator) is not supported yet: put the "
-                                 "stage ahead of each_slice, or take a finite part of the source first "
-                                 "(see docs/limitations.md)");
-            break;
-          }
-          /* (a chain written in place forced by a call the pipeline does
-             not fuse is held nowhere: refused naming that call, past a
-             to_a the compiler added) */
-          if (xn && (!lazy_stage_name(xn) || xwin) && !(is_with_index_alias(xn) && nt_ref(nt, nx, "block") < 0) &&
-              !nt_int(nt, nx, "made_to_a", 0)) {
-            char lmsg[320];
-            snprintf(lmsg, sizeof lmsg, "a lazy chain forced by `%s` (an Enumerator::Lazy is fused into "
-                                        "the call that forces it: first, to_a, force, or each { } or "
-                                        "each_with_index { } after a stage such as map or select)", xn);
-            unsupported(c, nx, lmsg);
-          }
-          made |= nt_int(nt, nx, "made_to_a", 0);
-          up = nx;
-        }
-        if (made)
-          unsupported(c, id, "a lazy chain forced by a call it is not fused into (an Enumerator::Lazy is "
-                             "fused into the call that forces it: first, to_a, force, or each { } or "
-                             "each_with_index { } after a stage such as map or select)");
-        unsupported(c, id, "a lazy chain held in an instance, class or global variable or a "
-                           "constant (an Enumerator::Lazy is fused into the call that forces it; "
-                           "keep the chain in a local or force it where it is built)");
-      }
+      if (nm && sp_streq(nm, "lazy")) refuse_unfused_lazy(c, id, grt);
       /* Array#permutation with no block makes its Enumerator before it
          counts its arguments: given too many, it answers the Enumerator,
          which raises CRuby's ArgumentError when it is walked */

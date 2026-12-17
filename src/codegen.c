@@ -12970,11 +12970,16 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     const char *bpn = (bpk == NK_BlockParameterNode) ? nt_str(nt, bpar, "name") : NULL;
     if (bpn) {
       g_needs_proc_poly_argslot = 1;
-      buf_printf(pb, "    sp_Proc *lv_%s = _sp_proc_blk; _sp_proc_blk = NULL; (void)lv_%s;%c",
-                 bpn, bpn, 10);
-      /* (one an inner proc captures lives in its cell, as a positional parameter does) */
+      LocalVar *blv = scope_local(bs, bpn);
+      /* The channel is cleared here. Keep the incoming block live while
+         a shared cell is allocated and across any default expressions. */
+      if (blv && blv->type == TY_POLY)
+        buf_printf(pb, "    sp_RbVal lv_%s = _sp_proc_blk ? sp_box_proc(_sp_proc_blk) : sp_box_nil();"
+                       " SP_GC_ROOT_RBVAL(lv_%s);\n", bpn, bpn);
+      else
+        buf_printf(pb, "    sp_Proc *lv_%s = _sp_proc_blk; SP_GC_ROOT(lv_%s);\n", bpn, bpn);
+      buf_printf(pb, "    _sp_proc_blk = NULL; (void)lv_%s;\n", bpn);
       emit_proc_param_cell(c, bs, bpn, pb);
-      emit_proc_param_reassigned_root(c, create, scope_local(bs, bpn), bpn, 0, pb);
     }
   }
   /* Captured instance self, read back from _cap (#1436). (void) guards the

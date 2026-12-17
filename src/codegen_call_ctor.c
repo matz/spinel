@@ -547,7 +547,7 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   return 1;
 }
 
-static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b);
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, int super_id, Buf *b);
 /* The ArgumentError a construction `new` (call id of class ci) raises
    for the count its initialize, as the plan binds it (cplan_hook_target),
    does not take: written into pre after the arguments run; 0 where none
@@ -565,7 +565,7 @@ static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
     if (iml.kind != ML_NONE) return 0;
     Buf ab; memset(&ab, 0, sizeof ab);
-    int r = emit_no_param_arity(c, argv, argc, 0, &ab);
+    int r = emit_no_param_arity(c, argv, argc, 0, -1, &ab);
     if (!r) {
       free(ab.p);
       unsupported_feature(c, id, "construction with an anonymous splat outside a rest method");
@@ -1004,9 +1004,17 @@ void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int sel
    object (no initialize), then run initialize with self bound to it, so the
    default sees the object CRuby would have evaluated it on. Answers the object
    (a pointer, or the struct itself for a value-type class). */
+static void stage_ctor_block(Compiler *c, int id, Buf *b) {
+  Buf pb; memset(&pb, 0, sizeof pb);
+  emit_ctor_block_value(c, id, &pb);
+  int t = ++g_tmp;
+  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
+  free(pb.p);
+  g_cg.fn.ctor_block = (CgCtorBlock){id, t};
+}
+
 static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const int *argv, int argc,
                             int call_id, const char *rtid, Buf *b);
-int ctor_init_takes_block(Compiler *c, int initm);
 void emit_ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, int call_id, const char *rtid, Buf *b) {
   ctor_alloc_init(c, cid, initm, argsNode, NULL, 0, call_id, rtid, b);
 }
@@ -1027,6 +1035,17 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
   int pf = initm >= 0 && c->scopes[initm].yields ? scope_proc_form_of(c, initm) : -1;
   if (pf >= 0) initm = pf;
   buf_puts(b, "({ ");
+  /* Supplied operands run in the caller, before the new self is
+     installed and any initializer defaults are evaluated. A class
+     dispatch may already have staged this block for all its arms. */
+  ViewMark operands = view_mark();
+  CgCtorBlock saved = g_cg.fn.ctor_block;
+  if (call_id >= 0 && ctor_blk_tmp_of(call_id) < 0 && nt_call_has_block_arg(c->nt, call_id)) {
+    CgPre pre = cg_pre_enter(b, 0);
+    hoist_dispatch_args(c, argsNode, 1);
+    stage_ctor_block(c, call_id, b);
+    cg_pre_leave(pre);
+  }
   int t = ctor_alloc_decl(c, cid, rtid, b);
   char *selftxt = ctor_self_text(c, cid, initm, t);
   const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
@@ -1037,17 +1056,23 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
      prelude runs before the object exists. */
   Buf apre = {0}, args = {0};
   CgPre sv_pre = cg_pre_enter(&apre, 0);
-  if (initm >= 0 && argv) emit_args_filled_argv(c, initm, argv, argc, argsNode, ", ", &args);
-  else if (initm >= 0) emit_args_filled(c, initm, argsNode, ", ", &args);
-  /* its `&blk`: the call's block, or none for a construction with no call
-     of its own (`raise Cls, msg`) */
-  if (initm >= 0 && call_id >= 0) emit_ctor_block_slot(c, call_id, initm, ", ", &args);
-  else if (ctor_init_takes_block(c, initm)) buf_puts(&args, ", NULL");
+  if (call_id >= 0 && nt_kind(c->nt, call_id) == NK_ForwardingSuperNode)
+    emit_super_new_args(c, call_id, initm, 0, ", ", &args);
+  else {
+    if (initm >= 0 && argv) emit_args_filled_argv(c, initm, argv, argc, argsNode, ", ", &args);
+    else if (initm >= 0) emit_args_filled(c, initm, argsNode, ", ", &args);
+    /* its `&blk`: the call's block, or none for a construction with no call
+       of its own (`raise Cls, msg`) */
+    if (initm >= 0 && call_id >= 0) emit_ctor_block_slot(c, call_id, initm, ", ", &args);
+    else if (ctor_init_takes_block(c, initm)) buf_puts(&args, ", NULL");
+  }
   cg_pre_leave(sv_pre);
   buf_drain_to(&apre, b);
   ctor_init_call(c, cid, initm, t, args.p ? args.p : "", b);
   free(args.p);
   g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+  ctor_block_leave(saved);
+  view_unwind(operands);
   free(selftxt);
   buf_printf(b, "_t%d; })", t);
 }
@@ -1587,12 +1612,7 @@ CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b) {
     takes = ctor_init_takes_block(c, im) && ctor_init_uses_block(c, im);
   }
   if (!takes && ctor_block_spliceable(c, id) && ctor_block_splices(c, id) && !ctor_recv_may_be_builtin(c, id)) return sv;
-  Buf pb; memset(&pb, 0, sizeof pb);
-  emit_ctor_block_value(c, id, &pb);
-  int t = ++g_tmp;
-  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
-  free(pb.p);
-  g_cg.fn.ctor_block.tmp = t;
+  stage_ctor_block(c, id, b);
   return sv;
 }
 
@@ -1660,6 +1680,17 @@ int ctor_block_arm_refused(Compiler *c, int id, int ci) {
   return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci) && !ctor_struct_proc_block(c, id, ci);
 }
 
+/* A fresh proc has no owner when the constructor allocates the
+   object. Root it in the enclosing frame and assign it in place. */
+void emit_ctor_block_hold_open(Buf *b) {
+  int t = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Proc *_t%d = NULL;\n", t);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+  buf_printf(b, "(_t%d = ", t);
+}
+
 /* The trailing block slot of a class's constructor: an initialize that keeps
    a named `&blk` (and does not yield) takes it as a C parameter. Leaving it
    out put a call with too few arguments into every such arm -- a class the
@@ -1668,24 +1699,11 @@ int ctor_block_arm_refused(Compiler *c, int id, int ci) {
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b) {
   if (!ctor_init_takes_block(c, initm)) return;
   buf_puts(b, lead);
-  if (!ctor_init_uses_block(c, initm)) { buf_puts(b, "NULL"); return; }
-  /* A proc made at the call is held by nothing until initialize roots its
-     `&blk`, and sp_X_new allocates the object first: it goes into a temp
-     declared and rooted in the enclosing frame, assigned in place, as a
-     dispatch's ctor_block_enter holds it. */
-  if (g_pre && ctor_block_fresh(c, id)) {
-    Buf pb; memset(&pb, 0, sizeof pb);
-    emit_ctor_block_value(c, id, &pb);
-    int t = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = NULL;\n", t);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
-    buf_printf(b, "(_t%d = %s)", t, pb.p ? pb.p : "NULL");
-    free(pb.p);
-    return;
-  }
+  if (!c->scopes[initm].is_proc_form && !ctor_init_uses_block(c, initm)) { buf_puts(b, "NULL"); return; }
+  int hold = g_pre && ctor_block_fresh(c, id);
+  if (hold) emit_ctor_block_hold_open(b);
   emit_ctor_block_value(c, id, b);
+  if (hold) buf_puts(b, ")");
 }
 
 /* Bind the arguments of a constructor or user-defined new from the call.
@@ -2864,197 +2882,6 @@ static TyKind struct_member_slot_type(ClassInfo *k, const char *name) {
   return (mvi >= 0 && k->ivar_types[mvi] != TY_UNKNOWN) ? k->ivar_types[mvi] : TY_POLY;
 }
 
-/* One construction of class `ci` for `super` in a `self.new` (Class#new):
-   the call's arguments laid out for ci's initialize, or with a bare `super`
-   the method's own parameters, in order. */
-/* Emit the body of a bare `super` in `self.new` calling an `ar = -1`
-   (`*r, **k [, &blk]`) initialize version entry `is` on a freshly allocated
-   instance of `ci`. */
-static void emit_super_new_entry_alloc(Compiler *c, int ci, Scope *s, Scope *is,
-                                       int fwd_only, const char *rtid, Buf *b) {
-  const char *restn = s->rest_idx >= 0 ? s->pnames[s->rest_idx] : NULL;
-  const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
-  buf_puts(b, "({ ");
-  int t = ctor_alloc_decl(c, ci, rtid, b);
-  int ra = ++g_tmp;
-  if (fwd_only && restn) {
-    buf_printf(b, "sp_PolyArray *_t%d = lv_%s; ", ra, rename_local(restn));
-  } else {
-    buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ra, ra);
-    for (int i = 0; i < s->nparams; i++) {
-      if (i == s->rest_idx || i == s->kwrest_idx) continue;
-      if (s->pnames[i] && callee_param_is_declared_kwarg(c, s, s->pnames[i])) continue;
-      LocalVar *sv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
-      Repr sr = sv ? repr_of_slot(c, sv) : (Repr){ .as_ty = TY_POLY };
-      TyKind st = sr.as_ty == TY_UNKNOWN ? TY_POLY : sr.as_ty;
-      Buf ln; memset(&ln, 0, sizeof ln); buf_printf(&ln, "lv_%s", rename_local(s->pnames[i]));
-      buf_printf(b, "sp_PolyArray_push(_t%d, ", ra);
-      if (st == TY_POLY) buf_puts(b, ln.p);
-      else if (slot_is_oint(sv)) buf_printf(b, "%s(%s)", oint_box(st), ln.p);
-      else emit_boxed_repr(c, sr, ln.p, b);
-      buf_puts(b, "); ");
-      free(ln.p);
-    }
-  }
-  int kh = ++g_tmp;
-  int dst_any = kwrest_any_key(c, is);
-  int src_any = kwn && kwrest_any_key(c, s);
-  if (fwd_only && kwn && dst_any == src_any) {
-    buf_printf(b, "%s *_t%d = lv_%s; ", dst_any ? "sp_PolyPolyHash" : "sp_SymPolyHash", kh, rename_local(kwn));
-  } else {
-    const char *hk = dst_any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
-    buf_printf(b, "%s *_t%d = %s_new(); SP_GC_ROOT(_t%d); ", hk, kh, hk, kh);
-    if (fwd_only && kwn) {
-      int tsrc = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = sp_box_obj(lv_%s, %s); ", tsrc, rename_local(kwn),
-                 src_any ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
-      buf_printf(b, "for (sp_int _ki = 0, _kn = sp_poly_length(_t%d); _ki < _kn; _ki++) { "
-                    "sp_RbVal _kk, _kv; sp_poly_hash_pair(_t%d, _ki, &_kk, &_kv); ", tsrc, tsrc);
-      if (dst_any) buf_printf(b, "sp_PolyPolyHash_set(_t%d, _kk, _kv); } ", kh);
-      else buf_printf(b, "if (_kk.tag == SP_TAG_SYM) sp_SymPolyHash_set(_t%d, (sp_sym)_kk.v.i, _kv); "
-                         "else sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unknown keyword: %%s\", sp_poly_inspect(_kk))); } ", kh);
-    }
-  }
-  Buf args; memset(&args, 0, sizeof args);
-  buf_printf(&args, ", _t%d, _t%d", ra, kh);
-  if (is->blk_param && is->blk_param[0] && !is->yields) {
-    if (s->blk_param && s->blk_param[0]) buf_printf(&args, ", lv_%s", rename_local(s->blk_param));
-    else buf_puts(&args, ", NULL");
-  }
-  ctor_init_call(c, ci, (int)(is - c->scopes), t, args.p ? args.p : "", b);
-  free(args.p);
-  buf_printf(b, "_t%d; })", t);
-}
-
-/* A bare `super` in a `self.new` that only forwards (`*a, **k, &blk`):
-   build class `ci` from the rest array and the keyword-rest hash the wrapper
-   holds, which is what the explicit `super(*a, **k, &blk)` spelling does.
-   When `alloc` is set, allocates the object and invokes `initm` directly. */
-static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
-                                   int initm, int alloc, const char *rtid, Buf *b) {
-  ClassInfo *k = &c->classes[ci];
-  if (initm < 0) {
-    if (alloc) {
-      buf_puts(b, "({ ");
-      const char *restn = s->rest_idx >= 0 ? s->pnames[s->rest_idx] : NULL;
-      const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
-      if (restn || kwn) {
-        buf_puts(b, "sp_int _sn_n = ");
-        if (restn) buf_printf(b, "sp_PolyArray_length(lv_%s)", rename_local(restn));
-        else buf_puts(b, "0");
-        if (kwn) buf_printf(b, " + (sp_poly_length(sp_box_obj(lv_%s, %s)) > 0 ? 1 : 0)",
-                            rename_local(kwn), kwrest_any_key(c, s) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
-        buf_puts(b, "; if (_sn_n != 0) sp_arity_check(_sn_n, 0, 0, NULL); ");
-      }
-      int t = ctor_alloc_decl(c, ci, rtid, b);
-      ctor_init_call(c, ci, -1, t, "", b);
-      buf_printf(b, "_t%d; })", t);
-      return;
-    }
-    buf_printf(b, "sp_%s_new(", k->c_name);
-    emit_ctor_rt_arg(c, ci, rtid, b);
-    buf_puts(b, ")");
-    return;
-  }
-  Scope *is = &c->scopes[initm];
-  if (alloc && is->yields)
-    unsupported_feature(c, id, "bare super in `self.new` reaching a yielding non-constructor initialize");
-  if (alloc && is->rest_idx >= 0 && is->kwrest_idx >= 0) {
-    emit_super_new_entry_alloc(c, ci, s, is, 1, rtid, b);
-    return;
-  }
-  const char *restn = s->rest_idx >= 0 ? s->pnames[s->rest_idx] : NULL;
-  const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
-  /* The wrapper's own rest and keyword-rest, spelled before any of the
-     renames below can shadow them. */
-  Buf rest_c = {0}, kw_c = {0};
-  buf_setf(&rest_c, "%s", restn ? rename_local(restn) : "");
-  buf_setf(&kw_c, "%s", kwn ? rename_local(kwn) : "");
-  /* Each parameter is bound in order, as a call binds them, so a default
-     that reads an earlier one -- `message: "#{old_const} is deprecated!"`,
-     activesupport's DeprecatedConstantProxy -- reads that value. Spelled
-     straight into the constructor call, the default named the callee's own
-     parameter, which the wrapper has no local for. */
-  int uid = ++g_tmp, ren_base = g_nren;
-  buf_puts(b, "({ ");
-  for (int i = 0; i < is->nparams; i++) {
-    const char *pn = is->pnames ? is->pnames[i] : NULL;
-    LocalVar *dv = pn ? scope_local(is, pn) : NULL;
-    Repr dr = dv ? repr_of_slot(c, dv) : (Repr){ .as_ty = TY_POLY };
-    TyKind dt = dr.as_ty;
-    int dt_h = dr.handle;
-    if (dt == TY_UNKNOWN) dt = TY_POLY;
-    Buf vb; memset(&vb, 0, sizeof vb);
-    if (pn && callee_param_is_declared_kwarg(c, is, pn) && kwn) {
-      buf_puts(&vb, "({ sp_bool _kwh; sp_RbVal _kwr = sp_poly_hash_probe(sp_box_obj(lv_");
-      buf_printf(&vb, "%s, %s), sp_box_sym(sp_sym_intern(\"%s\")), &_kwh); _kwh ? ", kw_c.p,
-                 kwrest_any_key(c, s) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH", pn);
-      if (dt == TY_POLY) buf_puts(&vb, "_kwr");
-      else if (slot_is_oint(dv)) buf_printf(&vb, "%s(_kwr)", oint_unbox(dt));
-      else emit_unbox_repr(c, repr_rendered(c, dt, dt_h), "_kwr", &vb);
-      buf_puts(&vb, " : ");
-      emit_arg_or_default(c, is, i, -1, &vb);
-      buf_puts(&vb, "; })");
-    }
-    else if ((pn && callee_param_is_declared_kwarg(c, is, pn)) || !restn) {
-      emit_arg_or_default(c, is, i, -1, &vb);
-    }
-    else {
-      int pos = 0;
-      for (int j = 0; j < i; j++)
-        if (!(is->pnames && is->pnames[j] && callee_param_is_declared_kwarg(c, is, is->pnames[j]))) pos++;
-      Buf elem; memset(&elem, 0, sizeof elem);
-      buf_printf(&elem, "sp_PolyArray_get(lv_%s, %d)", rest_c.p, pos);
-      Buf db; memset(&db, 0, sizeof db);
-      emit_arg_or_default(c, is, i, -1, &db);
-      Buf eb; memset(&eb, 0, sizeof eb);
-      if (dt == TY_POLY) buf_puts(&eb, elem.p);
-      else if (slot_is_oint(dv)) buf_printf(&eb, "%s(%s)", oint_unbox(dt), elem.p);
-      else emit_unbox_repr(c, repr_rendered(c, dt, dt_h), elem.p, &eb);
-      buf_printf(&vb, "(sp_PolyArray_length(lv_%s) > %d ? %s : %s)",
-                 rest_c.p, pos, eb.p ? eb.p : "sp_box_nil()", db.p ? db.p : "0");
-      free(db.p); free(eb.p); free(elem.p);
-    }
-    if (slot_is_oint(dv)) buf_puts(b, oint_ctype(dt));
-    else emit_repr_ctype(c, repr_rendered(c, dt, dt_h), b);
-    buf_printf(b, " lv__sn%d_%d = %s; ", uid, i, vb.p ? vb.p : "0");
-    /* a value bound here (a default's new String) is held while the next
-       parameter's default and the constructor allocate */
-    { char ln[48]; snprintf(ln, sizeof ln, "lv__sn%d_%d", uid, i);
-      if (!slot_is_oint(dv) && ty_gc_holds_refs(c, dt)) { emit_gc_root_var_refs_h(c, dt, dt_h, ln, b); buf_puts(b, " "); } }
-    free(vb.p);
-    if (pn && g_nren < MAX_RENAME) {
-      ren_push(pn, "_sn%d_%d", uid, i);
-    }
-  }
-  g_nren = ren_base;
-  free(rest_c.p); free(kw_c.p);
-  if (alloc) {
-    int t = ctor_alloc_decl(c, ci, rtid, b);
-    Buf args; memset(&args, 0, sizeof args);
-    for (int i = 0; i < is->nparams; i++) buf_printf(&args, ", lv__sn%d_%d", uid, i);
-    if (is->blk_param && is->blk_param[0] && !is->yields) {
-      if (s->blk_param && s->blk_param[0]) buf_printf(&args, ", lv_%s", rename_local(s->blk_param));
-      else buf_puts(&args, ", NULL");
-    }
-    ctor_init_call(c, ci, initm, t, args.p ? args.p : "", b);
-    free(args.p);
-    buf_printf(b, "_t%d; })", t);
-    return;
-  }
-  buf_printf(b, "sp_%s_new(", k->c_name);
-  const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
-  for (int i = 0; i < is->nparams; i++) buf_printf(b, "%slv__sn%d_%d", i ? ", " : lead, uid, i);
-  /* the wrapper's own `&blk`, which a bare super forwards; emit_ctor_block_slot
-     reads the CALL's block node and a ForwardingSuperNode has none */
-  if (is->blk_param && is->blk_param[0] && !is->yields) {
-    buf_puts(b, is->nparams > 0 ? ", " : lead);
-    if (s->blk_param && s->blk_param[0]) buf_printf(b, "lv_%s", rename_local(s->blk_param));
-    else buf_puts(b, "NULL");
-  }
-  buf_puts(b, "); })");
-}
-
 /* super in `self.new` of an exception subclass with no initialize of its
    own: Exception#initialize's, built as Klass.new(...) builds it
    (emit_exc_new_no_init). A bare super passes the method's parameters,
@@ -3075,31 +2902,6 @@ static int emit_super_exc_no_init(Compiler *c, int id, int ci, Buf *b) {
   return 1;
 }
 
-/* Emit positional argument `i` for bare `super` in `self.new` (`s` -> `is`). */
-static void emit_super_new_pos_arg(Compiler *c, Scope *s, Scope *is, int i, Buf *b) {
-  if (i >= s->nparams) { emit_arg_or_default(c, is, i, -1, b); return; }
-  LocalVar *sv = scope_local(s, s->pnames[i]);
-  LocalVar *dv = scope_local(is, is->pnames[i]);
-  Repr sr = sv ? repr_of_slot(c, sv) : (Repr){ .as_ty = TY_POLY };
-  Repr dr = dv ? repr_of_slot(c, dv) : (Repr){ .as_ty = TY_POLY };
-  TyKind st = sr.as_ty == TY_UNKNOWN ? TY_POLY : sr.as_ty;
-  TyKind dt = dr.as_ty == TY_UNKNOWN ? TY_POLY : dr.as_ty;
-  int so = slot_is_oint(sv), d_o = slot_is_oint(dv);
-  Buf ln; memset(&ln, 0, sizeof ln); buf_printf(&ln, "lv_%s", rename_local(s->pnames[i]));
-  if (so && d_o) buf_puts(b, ln.p);
-  else if (so && dt == TY_POLY) buf_printf(b, "%s(%s)", oint_box(st), ln.p);
-  else if (so) buf_printf(b, "%s(%s)", oint_arg(st), ln.p);
-  else if (d_o && st == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(dt), ln.p);
-  else if (d_o && st == TY_NIL) buf_puts(b, oint_nil(dt));
-  else if (d_o) buf_printf(b, "%s(%s)", oint_of(dt), ln.p);
-  else if (dt == TY_POLY && st != TY_POLY) emit_boxed_repr(c, sr, ln.p, b);
-  else if (st == TY_POLY && dt != TY_POLY) emit_unbox_repr(c, repr_rendered(c, dt, dr.handle), ln.p, b);
-  else if (dt == TY_STRING && dr.handle && st == TY_STRING && !sr.handle) buf_printf(b, "sp_strface_h_bytes(%s)", ln.p);
-  else if (dt == TY_STRING && !dr.handle && st == TY_STRING && sr.handle) buf_printf(b, "sp_strbuf_read(%s)", ln.p);
-  else buf_puts(b, ln.p);
-  free(ln.p);
-}
-
 /* (cls: the receiving class, which the object is built for: emit_ctor_rt_arg) */
 static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -3110,130 +2912,34 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
     unsupported(c, id, "super in `self.new` of a Struct, Data, exception or native class");
   int initm = cplan_hook_target(c, -1, ci, "initialize", NULL);
   if (initm < 0 && class_is_exc_subclass(c, ci) && emit_super_exc_no_init(c, id, ci, b)) return;
+  int pf = initm >= 0 && c->scopes[initm].yields ? ctor_init_proc_form(c, ci) : -1;
+  int defaults = pf >= 0 ? pf : initm;
   int argsn = nt_ref(nt, id, "arguments");
-  int argc = 0; if (argsn >= 0) nt_arr(nt, argsn, "arguments", &argc);
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
-    Scope *s = comp_scope_of(c, id);
-    int site_initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-    int alloc = ctor_site_allocates(c, id, ci, site_initm);
-    int use_initm = alloc ? site_initm : initm;
-    /* A pure forwarder -- `def self.new(*a, **k, &blk) ... super end` -- means
-       exactly what `super(*a, **k, &blk)` means, and that spelling already
-       compiles. Fill the constructor (or allocated initialize) from the rest
-       array and the keyword-rest hash the wrapper is holding. Anything else
-       mixed in (named parameters beside the splats) keeps the refusal: there
-       is no one mapping then. */
-    int ob = s->blk_param && s->blk_param[0] && !sp_streq(s->blk_param, "__sblk__");
-    int fwd_only = (s->rest_idx >= 0 || s->kwrest_idx >= 0 || ob);
-    if (fwd_only) {
-      for (int i = 0; i < s->nparams; i++)
-        if (i != s->rest_idx && i != s->kwrest_idx) { fwd_only = 0; break; }
-    }
-    if (fwd_only) { emit_super_new_forward(c, id, ci, s, use_initm, alloc, rtid, b); return; }
-    if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || ob)
-      unsupported(c, id, "bare super in `self.new` with a rest, keyword-rest or block parameter");
-    for (int i = 0; i < s->nparams; i++)
-      if (s->pnames[i] && callee_param_is_declared_kwarg(c, s, s->pnames[i]))
-        unsupported(c, id, "bare super in `self.new` with keyword parameters");
-    Scope *is = use_initm >= 0 ? &c->scopes[use_initm] : NULL;
-    if (alloc && is && is->yields)
-      unsupported_feature(c, id, "bare super in `self.new` reaching a yielding non-constructor initialize");
-    if (alloc && is && is->rest_idx >= 0 && is->kwrest_idx >= 0) {
-      emit_super_new_entry_alloc(c, ci, s, is, 0, rtid, b);
+    int site = cplan_hook_target(c, id, ci, "initialize", NULL);
+    int alloc = ctor_site_allocates(c, id, ci, site);
+    if (alloc || ctor_needs_self_defaults(c, defaults, 0)) {
+      emit_ctor_alloc_init(c, ci, alloc ? site : initm, -1, id, rtid, b);
       return;
     }
-    int inp = is ? is->nparams : 0;
-    int ireq = is ? is->nrequired : 0;
-    if (alloc && is && (is->rest_idx >= 0 || is->kwrest_idx >= 0))
-      unsupported_feature(c, id, "bare super in `self.new` reaching a non-constructor initialize with `*rest` or `**kwrest`");
-    if (s->nparams > inp || s->nparams < ireq || (is && (is->rest_idx >= 0 || is->kwrest_idx >= 0))) {
-      char am[128];
-      arity_message(am, sizeof am, s->nparams, ireq, inp, NULL);
-      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), %s)", am, default_value_from_compiler(c, ty_object(ci)));
-      return;
-    }
-    if (alloc) {
-      buf_puts(b, "({ ");
-      int t = ctor_alloc_decl(c, ci, rtid, b);
-      char *selftxt = use_initm >= 0 ? ctor_self_text(c, ci, use_initm, t) : NULL;
-      const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-      if (selftxt) { g_ctor_self = selftxt; g_ctor_self_deref = comp_ty_value_obj(c, ty_object(ci)) ? "." : "->"; }
-      int uid = ++g_tmp, ren_base = g_nren;
-      Buf args = {0};
-      for (int i = 0; i < inp; i++) {
-        /* Push renames for `self.new`'s forwarded params only once all of them
-           have been read, so overlapping names like `self.new(a, b)` ->
-           `initialize(b, a)` never shadow `self.new`'s own parameters. */
-        if (i == s->nparams) {
-          for (int j = 0; j < s->nparams; j++)
-            if (is->pnames && is->pnames[j] && g_nren < MAX_RENAME) ren_push(is->pnames[j], "_snp%d_%d", uid, j);
-        }
-        const char *pn = is->pnames ? is->pnames[i] : NULL;
-        LocalVar *dv = pn ? scope_local(is, pn) : NULL;
-        Repr dr = dv ? repr_of_slot(c, dv) : (Repr){ .as_ty = TY_POLY };
-        TyKind dt = dr.as_ty == TY_UNKNOWN ? TY_POLY : dr.as_ty;
-        Buf apre = {0}, aval = {0};
-        CgPre svp = cg_pre_enter(&apre, 0);
-        emit_super_new_pos_arg(c, s, is, i, &aval);
-        cg_pre_leave(svp);
-        if (apre.p && apre.p[0]) buf_puts(b, apre.p);
-        if (slot_is_oint(dv)) buf_puts(b, oint_ctype(dt));
-        else emit_repr_ctype(c, repr_rendered(c, dt, dr.handle), b);
-        buf_printf(b, " lv__snp%d_%d = %s; ", uid, i, aval.p ? aval.p : "0");
-        if (!slot_is_oint(dv) && ty_gc_holds_refs(c, dt)) {
-          char ln[48]; snprintf(ln, sizeof ln, "lv__snp%d_%d", uid, i);
-          emit_gc_root_var_refs_h(c, dt, dr.handle, ln, b); buf_puts(b, " ");
-        }
-        buf_printf(&args, ", lv__snp%d_%d", uid, i);
-        if (i >= s->nparams && pn && g_nren < MAX_RENAME) ren_push(pn, "_snp%d_%d", uid, i);
-        free(apre.p); free(aval.p);
-      }
-      g_nren = ren_base;
-      g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
-      free(selftxt);
-      if (is && is->blk_param && is->blk_param[0] && !is->yields) {
-        if (s->blk_param && s->blk_param[0]) buf_printf(&args, ", lv_%s", rename_local(s->blk_param));
-        else buf_puts(&args, ", NULL");
-      }
-      ctor_init_call(c, ci, use_initm, t, args.p ? args.p : "", b);
-      free(args.p);
-      buf_printf(b, "_t%d; })", t);
-      return;
-    }
-    int by_pf = is && is->yields && ctor_init_proc_form(c, ci) >= 0;
-    buf_printf(b, "sp_%s_new%s(", k->c_name, by_pf ? "_blk" : "");
+    buf_printf(b, "sp_%s_new%s(", k->c_name, pf >= 0 ? "_blk" : "");
     const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
-    for (int i = 0; i < inp; i++) {
-      buf_puts(b, i ? ", " : lead);
-      emit_super_new_pos_arg(c, s, is, i, b);
-    }
-    if (by_pf) {
-      buf_puts(b, inp > 0 ? ", " : lead);
-      if (s->blk_param && s->blk_param[0]) buf_printf(b, "lv_%s", rename_local(s->blk_param));
-      else buf_puts(b, "NULL");
-    }
-    else emit_ctor_block_slot(c, id, initm, inp > 0 ? ", " : lead, b);
+    emit_super_new_args(c, id, initm, pf >= 0, lead, b);
     buf_puts(b, ")");
     return;
   }
-  /* A splat or a keyword splat carries a count nobody knows here:
-     `super(*a, **k)` forwarding an empty rest and an empty kwrest is zero
-     arguments at run time, and counting the two nodes raised ArgumentError
-     on a call that is correct. */
-  int sp_unknown_argc = 0;
-  if (argsn >= 0) {
-    int sac = 0; const int *sav = nt_arr(nt, argsn, "arguments", &sac);
-    if (nt_argv_has(nt, sav, sac, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) sp_unknown_argc = 1;
-  }
-  if (initm < 0 && argc > 0 && !sp_unknown_argc) {
-    char am[128];
-    arity_message(am, sizeof am, argc, 0, 0, NULL);
-    buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), %s)", am, default_value_from_compiler(c, ty_object(ci)));
-    return;
-  }
-  /* (a version the constructor does not run: on the allocated object) */
+  /* A different version of initialize runs on the allocated object,
+     with its own count check. Otherwise Object#initialize takes no
+     arguments, including those a splat or a keyword hash supplies. */
   if (emit_ctor_site_alloc(c, id, ci, argsn, rtid, b)) return;
-  if (initm >= 0 && ctor_needs_self_defaults(c, initm, sp_unknown_argc ? 0 : argc)) {
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (initm < 0) {
+    if (!emit_no_param_arity(c, argv, argc, 0, id, g_pre))
+      unsupported_feature(c, id, "construction with an anonymous splat outside a rest method");
+    if (argc) buf_puts(g_pre, ";\n");
+  }
+  if (initm >= 0 && ctor_needs_self_defaults_argv(c, defaults, argv, argc)) {
     emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
     return;
   }
@@ -3448,6 +3154,15 @@ static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) 
   buf_printf(b, "(void)(%s); %s", vb.p ? vb.p : "0", inc ? inc : "");
   free(vb.p);
 }
+/* The block argument runs last. Keep its expression separate from the
+   setup it hoists into the current constructor arm. */
+static void emit_new_block_effect(Compiler *c, int super_id, Buf *b) {
+  if (super_id < 0) return;
+  Buf effect = {0};
+  emit_super_blockarg_effect(c, super_id, &effect);
+  buf_drain_to(&effect, b);
+}
+
 /* The arguments argv of a call into a callee that takes none of them
    (BasicObject's initialize, a keyword_init Struct's positionals), run in
    order into b as statements, then CRuby's ArgumentError for the count
@@ -3459,7 +3174,7 @@ static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) 
    is a statement context: what an argument's emission hoists goes into it
    just before that argument, so a keyword Hash built ahead of the call
    no longer runs before the positionals. */
-static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b) {
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, int super_id, Buf *b) {
   const NodeTable *nt = c->nt;
   int dyn = 0;
   for (int e2 = 0; e2 < argc; e2++) {
@@ -3478,6 +3193,7 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
   if (dyn < 0 && !always) return 0;
   if (dyn <= 0) {
     for (int e2 = 0; e2 < argc; e2++) emit_arg_effect_stmt(c, argv[e2], NULL, b);
+    emit_new_block_effect(c, super_id, b);
     if (!argc && !always) return 1;
     char am[128];
     arity_message(am, sizeof am, argc, 0, 0, NULL);
@@ -3512,6 +3228,7 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
     free(kb.p);
   }
   char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
+  emit_new_block_effect(c, super_id, b);
   if (always) emit_arity_raise(b, gv, 0, 0, NULL);
   else emit_arity_check(b, gv, 0, 0, NULL);
   return 1;
@@ -3547,7 +3264,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
        **nil)` is given 1). With a `**` among them it is counted as they
        run. */
     buf_puts(b, "({ ");
-    emit_no_param_arity(c, argv, argc, 1, b);
+    emit_no_param_arity(c, argv, argc, 1, -1, b);
     buf_printf(b, "; (sp_%s *)0; })", cls->c_name);
     return 1;
   }
@@ -4681,7 +4398,7 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
   if (empty) {
     if (argc) {
       buf_puts(b, "({ ");
-      emit_no_param_arity(c, argv, argc, 0, b);
+      emit_no_param_arity(c, argv, argc, 0, -1, b);
       buf_puts(b, "; ");
     }
     buf_puts(b, empty);

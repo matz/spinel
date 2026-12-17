@@ -5102,6 +5102,9 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
     int inner_blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, inner_blk, "parameters", inner_bp);
     nt_node_set_ref(nt, inner_blk, "body", te_stmts1(nt, fyield));
+    /* codegen wraps this block's proc in sp_proc_take_shape: walked by each
+       with a block, the method reads that block's arity and parameters off it */
+    nt_node_set_str(nt, inner_blk, "enum_tramp", "1");
     int mcall = te_call(nt, -1, dname, fargs, inner_blk);
     /* Enumerator.new { |__ey| <mcall> } */
     int eyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyreq, "name", "__ey");
@@ -6218,6 +6221,9 @@ static void synth_to_enum_generators(Compiler *c) {
     int inner_blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, inner_blk, "parameters", inner_bp);
     nt_node_set_ref(nt, inner_blk, "body", te_stmts1(nt, fyield));
+    /* codegen wraps this block's proc in sp_proc_take_shape: walked by each
+       with a block, the method reads that block's arity and parameters off it */
+    nt_node_set_str(nt, inner_blk, "enum_tramp", "1");
     /* m takes only required parameters: the helper takes the same (below)
        and hands them to m, as `enum_for(__method__, dir)` hands dir on */
     int nreq = 0; const int *reqs = te_required_only_params(nt, tdef[k], &nreq);
@@ -10864,9 +10870,13 @@ static int desugar_str_range_methods(Compiler *c) {
     if (is_stop_walk(nm) && an == 0 && nt_ref(nt, id, "block") >= 0 &&
         nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) native = 1;
     /* first(n) and take(n) with an Integer count stop at n: their own row, so
-       an endless range answers where the member Array could not be made */
-    if (an == 1 && is_first_or_take(nm) && nt_ref(nt, id, "block") < 0 &&
-        infer_type(c, nt_arr(nt, argn, "arguments", &an)[0]) == TY_INT) native = 1;
+       an endless range answers where the member Array could not be made, and
+       a count too big for an Array raises before the walk; a boxed count is
+       converted as it runs (sp_poly_arg_int_chk) */
+    if (an == 1 && is_first_or_take(nm) && nt_ref(nt, id, "block") < 0) {
+      TyKind ct = infer_type(c, nt_arr(nt, argn, "arguments", &an)[0]);
+      if (ct == TY_INT || ct == TY_POLY) native = 1;
+    }
     /* first/last are the endpoints bare, a prefix/suffix ARRAY with a count */
     if (!native && an == 0 && (is_endpoint_query(nm))) native = 1;
     /* Object's own face answers about the RANGE, not its members (#3619's
@@ -11152,9 +11162,7 @@ static int lnl_forcing_call(Compiler *c, int r, int *first) {
     "sort", "sort_by", "each_with_object", "find_index", "each_entry", NULL };
   *first = -1;
   for (int cur = r, d = 0; d < 16; d++) {
-    int p = -1;
-    for (int k = comp_kind_first(c, NK_CallNode); k >= 0 && p < 0; k = comp_kind_next(c, k))
-      if (nt_ref(nt, k, "receiver") == cur) p = k;
+    int p = an_lazy_next_call(nt, cur);
     if (p < 0 || nt_safe_nav(nt, p)) return -1;
     if (*first < 0) *first = p;
     const char *nm = nt_str(nt, p, "name");
@@ -11309,9 +11317,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
        as `src.each { }` does: over a finite source there is no laziness to
        keep, and a lazy enumerator's own `each` had no emitter */
     {
-      int first = -1;
-      for (int k = 0; k < nt->count && first < 0; k++)
-        if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == id) first = k;
+      int first = an_lazy_next_call(nt, id);
       const char *fn = first >= 0 ? nt_str(nt, first, "name") : NULL;
       int fblk = first >= 0 ? nt_ref(nt, first, "block") : -1;
       if (fn && sp_streq(fn, "each") && fblk >= 0 && nt_kind(nt, fblk) == NK_BlockNode &&
@@ -11329,9 +11335,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     {
       int up = id, fuses = 0;
       for (int depth = 0; depth < 16; depth++) {
-        int call = -1;
-        for (int k = 0; k < nt->count && call < 0; k++)
-          if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == up) call = k;
+        int call = an_lazy_next_call(nt, up);
         const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
         if (!cn) break;
         int cb = nt_ref(nt, call, "block"), cac = 0;
@@ -11360,12 +11364,10 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
            call that forces it: an `each { }` there answers nil, as a Lazy
            with a stage does, where the eager each it becomes answers the
            collection it walked */
-        int call = -1;
-        for (int k = 0; k < nt->count && call < 0; k++)
-          if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == node) call = k;
+        int call = an_lazy_next_call(nt, node);
         const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
         if (!cn) break;
-        if (sp_streq(cn, "each_slice") || sp_streq(cn, "each_cons")) windowed = 1;
+        if (is_each_window(cn)) windowed = 1;
         int more = lazy_stage_name(cn) && !sp_streq(cn, "lazy");
         for (int i = 0; stateful[i] && !more; i++) more = sp_streq(cn, stateful[i]);
         if (more) { node = call; continue; }
@@ -11379,25 +11381,14 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
           nt_node_set_int(nt, call, vp_first_jump(c->nt, nt_ref(nt, lblk, "body"), VJ_BREAK) >= 0 ? "foreach_nil_result" : "lazy_nil_result", 1);
         break;
       }
-      int call = -1;
-      for (int k = 0; k < nt->count; k++)
-        if (nt_kind(nt, k) == NK_CallNode &&
-            nt_ref(nt, k, "receiver") == node) { call = k; break; }
+      int call = an_lazy_next_call(nt, node);
       if (call < 0) break;
       if (stage < 0) stage = call;
       const char *cn = nt_str(nt, call, "name");
       if (!cn) break;
       for (int i = 0; stateful[i]; i++) if (sp_streq(cn, stateful[i])) { hit = 1; break; }
-      if (sp_streq(cn, "each_slice") || sp_streq(cn, "each_cons")) windowed = 1;
-      /* each_slice and each_cons fuse only right ahead of the terminal
-         (emit_lazy_pipeline_expr): with another stage after them the chain
-         is unfused, and over a finite source the eager forms agree */
-      if (!hit && (sp_streq(cn, "each_slice") || sp_streq(cn, "each_cons")) && nt_ref(nt, call, "block") < 0) {
-        int next = -1;
-        for (int k = 0; k < nt->count && next < 0; k++)
-          if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == call) next = k;
-        if (next >= 0 && !an_lazy_terminal_fuses(nt, next)) hit = 1;
-      }
+      if (is_each_window(cn)) windowed = 1;
+      if (!hit && is_each_window(cn) && nt_ref(nt, call, "block") < 0 && an_lazy_past_window(nt, call)) hit = 1;
       /* with_index attaches to an enumerator, not to the bare array */
       if (hit && sp_streq(cn, "with_index")) hit = 2;
       node = call;
@@ -35017,6 +35008,16 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
   return changed;
 }
 
+/* A constructor super hands the arguments to initialize on each
+   possible receiver. Follow the same targets as parameter inference. */
+static int mark_nullable_super_params(Compiler *c, int id, int (*mark)(Compiler *, int, int)) {
+  Scope *s = comp_scope_of(c, id);
+  if (!s || s->class_id < 0 || !s->name) return 0;
+  if (comp_super_is_class_new(c, id)) return visit_super_new_initializers(c, id, s, 0, mark);
+  int mi = cplan_super_target(c, id, s, NULL);
+  return mi >= 0 ? mark(c, id, mi) : 0;
+}
+
 /* Mark the int locals that can hold nil, so codegen gives them a nil flag (an
    oint) and boxes them as nil rather than as a number. Boxing every int
    through the nil check costs ~8% on optcarrot -- every pixel goes through
@@ -36975,19 +36976,10 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
      its argument can be */
   changed |= mark_nullable_thread_params(c);
   bind_case_callable_subjects(c, 1, &changed);
-  /* ... and a `super` with arguments binds the method it reaches */
-  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
-    Scope *ss = comp_scope_of(c, id);
-    if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
-    int smi = cplan_super_target(c, id, ss, NULL);
-    if (smi >= 0) changed |= mark_nullable_params_of_call(c, id, smi);
-  }
-  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
-    Scope *ss = comp_scope_of(c, id);
-    if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
-    int smi = cplan_super_target(c, id, ss, NULL);
-    if (smi >= 0) changed |= mark_nullable_params_of_zsuper(c, id, smi);
-  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, id)
+    changed |= mark_nullable_super_params(c, id, mark_nullable_params_of_call);
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id)
+    changed |= mark_nullable_super_params(c, id, mark_nullable_params_of_zsuper);
   /* A BLOCK parameter bound from such a value: the sites that bind the
      block -- each yield of the method the call reaches, or an
      instance_exec's own arguments -- typed again by the binding plan
@@ -38597,7 +38589,8 @@ static int kwb_optional_split(Compiler *c, int call, const char *const *row, con
       /* a positional's constant, global or class variable too; the receiver's
          constant stays, since it names the class the arms call */
       int var = xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode ||
-                (i >= 0 && (xk == NK_ConstantReadNode || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode));
+                (i >= 0 && (xk == NK_ConstantReadNode || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode)) ||
+                (i >= 0 && !spl && x >= 0 && !splat_leaf_node(nt, x));   /* (a positional that runs code, once, in its turn) */
       if ((i < 0 && sn) || !var) continue;
       char an_[40];
       snprintf(an_, sizeof an_, "__kwoa%d_%d", nt->count, i + 1);
@@ -38693,10 +38686,10 @@ static int kwt_time_shadowed(Compiler *c, const int *par, int npar) {
   }
   return 0;
 }
-/* Are call `id`'s arguments a lone `**h` after positionals that are each a
-   leaf, a global or class variable, or a splat of a local, which every arm of the split reads again?
-   (kwb_optional_split holds the variable reads ahead of the `**` operand
-   and its conversion.) */
+/* Are call `id`'s arguments a lone `**h` after positionals, or splats of a
+   local, which every arm of the split reads again? (kwb_optional_split holds
+   the variable reads, and each positional that runs code, ahead of the `**`
+   operand and its conversion.) */
 static int kwt_leaf_args(NodeTable *nt, int id) {
   int an = nt_ref(nt, id, "arguments"), n = 0, en = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -38708,7 +38701,8 @@ static int kwt_leaf_args(NodeTable *nt, int id) {
     NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_NONE;
     /* (a global or a class variable too: a read that an arm can copy) */
     int leaf = x >= 0 && (splat_leaf_node(nt, x) || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode);
-    if (!leaf || (x != av[i] && xk != NK_LocalVariableReadNode)) return 0;
+    /* (a positional that is no leaf is held ahead of the `**` operand, as a variable is) */
+    if (x == av[i] ? x < 0 : !leaf || xk != NK_LocalVariableReadNode) return 0;
   }
   return 1;
 }
@@ -43805,6 +43799,31 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
     int p = c->classes[st->class_id].parent;
     if (p >= 0 && call_target(c, id, p, mname, CT_METHODS | CT_REACH, NULL) >= 0) return;
     init = is_initialize_name(mname);
+  }
+  /* Object's dup and clone hooks call initialize_copy. The builtin
+     Array and Hash implementations replace the native contents only
+     here, when super actually runs. Do not forward clone's freeze: flag. */
+  if (!init && is_initialize_hook_name(mname) &&
+      (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id))) {
+    int arg = -1;
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+      int pi;
+      if (arm_arg_local(c, s, &pi)) arg = zsuper_read(c, id, s->pnames[pi]);
+    }
+    else {
+      int n;
+      const int *av = nt_call_args(nt, id, &n);
+      if (n > 0) arg = av[0];
+    }
+    if (arg < 0) { zsuper_refuse(c, id, s); return; }
+    int delegate = !is_initialize_copy_name(mname) &&
+                   cplan_hook_target(c, id, st->class_id, "initialize_copy", NULL) >= 0;
+    int self = arysub_node(c, "SelfNode", id);
+    int args = arysub_args(c, id, &arg, 1);
+    arysub_set_call(c, id, self, delegate ? "initialize_copy" : "replace", args, -1);
+    if (!delegate) nt_mark_builtin_call((NodeTable *)nt, id);
+    nt_set_ignore_visibility((NodeTable *)nt, id, 1);
+    return;
   }
   /* Array#initialize_copy is a replace, which the copy dup and clone make
      of an Array subclass instance has done already: super into it is the

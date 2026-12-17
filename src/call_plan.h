@@ -360,6 +360,9 @@ int cplan_bam_string_guard(Compiler *c, int cap, int scope);
    gives it one live at the maker, -1 where none does, -2 where the record
    cannot tell. */
 int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char *sym, const char *own);
+/* An unresolved call on a builtin value with no such method. Keep the
+   compiler refusal for a method the builtin has but we cannot emit. */
+int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name);
 /* Is the def mi (cplan_builtin_reopen_def's answer) of sym public where the
    Method maker node site runs: the visibility the record gives it there, not
    the final one (a `public :sym` that follows does not count)? Not where the
@@ -2781,6 +2784,12 @@ int cplan_bare_row_answers(Compiler *c, int id);
    lists. */
 typedef enum { BMISS_NONE, BMISS_GATE, BMISS_OWNER } BareMissArm;
 BareMissArm cplan_bare_miss_arm(Compiler *c, int id);
+/* For an unresolved call on self, a send or an explicit rescue of a
+   missing method (BARE_FALL_PROBE), or a miss the owner proves on every self
+   (BARE_FALL_OWNER, named for the instance_eval arm where there is one). Leave
+   BARE_FALL_NONE to the receiver's routes, including subclass readers. */
+typedef enum { BARE_FALL_NONE, BARE_FALL_PROBE, BARE_FALL_OWNER } BareFallback;
+BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self);
 /* The text naming the self bare call id's raise runs on (its owner's raise,
    cplan_bare_all_raise), into buf, where that self is a value fixed when
    the program is compiled (cplan_bare_raise_self): a named class or

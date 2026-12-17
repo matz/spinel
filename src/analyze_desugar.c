@@ -21035,6 +21035,16 @@ int desugar_value_callable_forwards(Compiler *c) {
        callee answers from the outer block, not from this literal */
     if (anon) nt_node_set_int(nt, blocknode, "fwd_yield", 1);
     else nt_node_set_int(nt, blocknode, "fwd_made", 1);
+    /* the forwarded value, read again where the block's proc is built, is
+       the proc's shape source (sp_proc_shape_from): a method the forward
+       reaches reads the Proc's or Method's #parameters off it, and a
+       generator's trampoline takes its arity (sp_proc_take_shape). A
+       local's read only, which costs nothing to repeat; the hoisted temp
+       (__fwdc_N) is one. */
+    if (!anon && ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) {
+      int sv = nt_clone_subtree(nt, ex);
+      if (sv >= 0) nt_node_set_ref(nt, blocknode, "fwd_shape", sv);
+    }
 
     nt_node_set_ref(nt, id, "block", blocknode);  /* call now takes a literal block */
     for (int j = 0; anon && j < n0; j++)
@@ -21922,7 +21932,7 @@ static int fwd_subtree_yields(const NodeTable *nt, int id) {
   if (nt_kind(nt, id) == NK_YieldNode) return 1;
   if (nt_kind(nt, id) == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
-    if (nm && sp_streq(nm, "block_given?")) return 1;
+    if (yic_names_block_given(nm)) return 1;
   }
   for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (fwd_subtree_yields(nt, nt_ref_at(nt, id, j))) return 1;
   for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
@@ -25223,6 +25233,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       calls = sp_xmalloc(sizeof *calls * (size_t)n0);
     }
     int ncalls = 0; int shape = 0; int ok = 1;
+    int self_new = sp_streq(dname, "new") && nt_kind(nt, nt_ref(nt, def, "receiver")) == NK_SelfNode;
+    int only_super = 1, shifted = 0;
     int nfwd_args = 0;
     /* a method_missing whose bare super is skipped below only because it
        reaches the builtin alone, beside another class's method_missing */
@@ -25265,7 +25277,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       const char *cn = is_super ? dname : nt_str(nt, id, "name");
       int is_new = cn && sp_streq(cn, "new");
       if (is_new) cn = "initialize";
-      int sh = fwd_target_shape(fx, def, id, is_super);
+      /* A super forwarding self.new(...) can build a subclass with a different
+         initialize. The fixed slots inferred from all calls named new lose
+         both the count and the keys. Keep both channels. */
+      int sh = self_new && is_super ? 3 : fwd_target_shape(fx, def, id, is_super);
+      if (!is_super) only_super = 0;
+      else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
       /* (a method_missing has no call by name to read the channels from, so
          one rewritten only by that skip keeps the refusal where its target
          takes whatever it is handed: a missing call's block or keywords
@@ -25395,8 +25412,13 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       continue;
     }
     if (!ok || !ncalls || nfwd_args != ncalls || !(shape & (3 | FWD_BUILTIN))) continue;
-    /* the block rides along as an anonymous `&` */
-    int fwd_block = (shape & 4) || any_call_passes_block(nt, dname);
+    /* Class flow can reuse the caller's layout for an unchanged list.
+       super(x, ...) or a dropped prefix needs a conservative binding. */
+    if (self_new && only_super) nt_node_set_int(nt, def, "fwd_new_super", shifted ? 2 : 1);
+    /* A pure super forwarder passes its block implicitly. A wrapper
+       that also uses the block needs the explicit & for the splice. */
+    int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def);
+    int fwd_block = !implicit_block && ((shape & 4) || any_call_passes_block(nt, dname));
     int base = nt->count;
     /* def m(a, ...) -> def m(a, __fwdb_0, __fwdb_1) for the two arguments
        its callers pass on, after any optionals, which they then fill */
@@ -44576,6 +44598,20 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
   return VO_CONT;
 }
 
+/* The singleton classes in sg[0..n) of objects of class k (an object's own `def o.m`, `extend`, `class << o`):
+   written on the method_missing split's `instance_of?(K)` test q as "iof_skip", the cls ids the test leaves out
+   (emit_object_call), as an object whose singleton class answers the name is no miss though instance_of?(K)
+   holds for it */
+static void mm_iof_skip_mark(Compiler *c, NodeTable *nt, int q, int k, const int *sg, int n) {
+  char buf[16 * 12 + 1];
+  size_t len = 0;
+  buf[0] = 0;
+  for (int i = 0; i < n; i++)
+    if (c->classes[sg[i]].is_singleton_of - 1 == k && len + 12 < sizeof buf)
+      len += (size_t)snprintf(buf + len, sizeof buf - len, ",%d", sg[i]);
+  if (len) nt_node_set_str(nt, q, "iof_skip", sp_xstrdup(buf));
+}
+
 static int mm_value_may_be_nil(Compiler *c, int n) {
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
@@ -45235,6 +45271,9 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (the classes with a method_missing whose method of the name a run-time visibility edit may close: an arm each,
        taken where the receiver no longer answers the name publicly) */
     int vmiss[16], nvmiss = 0;
+    /* (the singleton classes of an object the call may have whose own method answers the name: instance_of? holds
+       for such an object too, and its test of a missing class leaves them out, iof_skip) */
+    int ansg[16], nansg = 0;
     int vsite = vis_rt && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !is_send_family(nm) && !dedit_call_vis_exempt(nt, id) &&
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
@@ -45304,7 +45343,11 @@ int desugar_missing_method_calls(Compiler *c) {
           if (any_built && !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
           int mu = mm_user_cached(c, id, k, mm_cls_cache);
           if (mu < 0) { others = 1; continue; }
-          if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) { others = 1; continue; }
+          if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
+            if (c->classes[k].is_singleton_of) { if (nansg >= 16) { nmiss = -1; break; } ansg[nansg++] = k; }
+            others = 1;
+            continue;
+          }
           /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
              plan's arms have it, mm_made_after_a_call) */
           if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) { others = 1; continue; }
@@ -45410,6 +45453,7 @@ int desugar_missing_method_calls(Compiler *c) {
           if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
             if (vsite && mu >= 0 && nvmiss < 16 && !c->classes[k].is_singleton_of && !comp_class_anonymous(c, k))
               vmiss[nvmiss++] = k;
+            if (c->classes[k].is_singleton_of) { if (nansg >= 16) { nmiss = -1; break; } ansg[nansg++] = k; }
             others = 1;
             continue;
           }
@@ -45646,6 +45690,7 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_ref(nt, q, "arguments", qa);
       /* (Kernel's, not a class's own `instance_of?`) */
       nt_mark_builtin_call(nt, q);
+      mm_iof_skip_mark(c, nt, q, miss[i], ansg, nansg);
       if (str_arm && miss[i] == str_class) {
         if (str_guard >= 0) {
           int test = fwd_new_node_like(nt, id, "AndNode");

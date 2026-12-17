@@ -1,0 +1,13 @@
+#<ArgumentError: array size too big>
+#<ArgumentError: array size too big>
+#<ArgumentError: negative array size (or size too big)>
+#<ArgumentError: attempt to take negative size>
+#<TypeError: no implicit conversion of String into Integer>
+["a", "b"]
+#<TypeError: no implicit conversion from nil to integer>
+["a", "b"]
+["a", "b"]
+[]
+["a", "b"]
+["a", "b", "c"]
+[]

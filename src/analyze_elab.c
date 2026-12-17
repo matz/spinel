@@ -2950,10 +2950,11 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
   }
-  /* (...and so where it is an alias's write, `Base = BasicObject if c`, and every write of the name in the program
-     names that one class: lr_one_alias_class) */
-  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
-      nt_kind(nt, d->node) == NK_ConstantWriteNode && elab_point_may(c, d->node)) {
+  /* (...and so where it is an alias's write, `Base = BasicObject if c` or one in an iterator's block,
+     `1.times { RM = Math }`, which may not have run or not yet, and every write of the name in the program names that
+     one class: lr_one_alias_class; a read in a method body too, which runs at a call the record does not order) */
+  if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && d && d->node >= 0 &&
+      nt_kind(nt, d->node) == NK_ConstantWriteNode && (elab_point_may(c, d->node) || elab_point_partial(c, d->node))) {
     int one;
     if (lr_one_alias_class(c, nm, d, &one, core)) return one;
   }

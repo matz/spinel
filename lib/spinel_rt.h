@@ -97,6 +97,28 @@ sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v);
 #include "sp_gc.h"
 /* sp_Fiber + the Fiber API; the bodies live in libspinel_rt.a (lib/sp_fiber.c). */
 #include "sp_fiber.h"
+/* The block a generator helper (__to_enum_m, synth_to_enum_generators) hands
+   the method it runs, built inside the generator fiber. When Enumerator#each
+   with a block is walking the Enumerator, that block is the fiber's consumer,
+   and the method's `&blk` answers its arity, parameters and lambda? -- as
+   in CRuby, where each hands the block to the method itself, and a
+   Set#divide picks its form by the block's arity. The trampoline keeps its
+   own rest parameter: only what the method reads of it changes. Walked
+   another way (next, with_index, map), the trampoline keeps its own shape.
+   The walk clears the consumer when it is over (sp_enum_gen_each). */
+static inline sp_Proc *sp_proc_take_shape(sp_Proc *p) {
+  sp_Fiber *fb = sp_fiber_current;
+  /* (a forward of the block given, `each(&pr)`, answers for pr: sp_proc_shape_from) */
+  sp_Proc *c = fb ? sp_proc_shape_root((sp_Proc *)fb->consumer) : NULL;
+  if (p && c) {
+    p->arity = c->arity; p->lambda_p = c->lambda_p;
+    p->param_count = c->param_count; p->param_kinds = c->param_kinds; p->param_names = c->param_names;
+    /* (#parameters reads through this: a Method's proc holds its parameters
+       in its capture, and copies none of them into the fields above) */
+    p->shape_of = c; sp_gc_wb((void *)p);
+  }
+  return p;
+}
 /* The native backtrace and its capture (spinel --debug): lib/sp_bt.h */
 #include "sp_bt.h"
 /* sp_thread + the cooperative scheduler (Phase 0); bodies in lib/sp_sched.c. */
@@ -5440,6 +5462,7 @@ static int sp_nomethod_kernel_private(const char *m) {
 #undef X
   return 0;
 }
+const char *sp_nomethod_instance_desc(sp_RbVal v);
 /* How a NoMethodError's text names its receiver v: nil, true, false, main,
    "class X" / "module X", or "an instance of X". */
 SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
@@ -5449,7 +5472,7 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
        : (v.tag == SP_TAG_CLASS)
          ? sp_sprintf("%s %s", strcmp(sp_poly_class_name(v), "Module") ? "class" : "module",
                       sp_class_val_display(v))
-       : sp_sprintf("an instance of %s", sp_poly_class_name(v));
+       : sp_nomethod_instance_desc(v);
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);

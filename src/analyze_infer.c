@@ -16469,6 +16469,30 @@ static int any_method_named(Compiler *c, const char *name) {
   return sp_strint_get(&names, name, 0);
 }
 
+/* A call's receivers, innermost first. Every link of a chain of calls (`s <<
+   "a" << "b" ...`) asks its receiver's type, about 1.4 KiB of C frames a link
+   by recursion, and a chain of 6000 overflowed an 8 MiB stack. Asked from the
+   chain's root up, each link finds its receiver's answer in the memo. An
+   inference asks this once per INFER_CHAIN_STEP levels, so a shorter chain is
+   inferred by recursion alone. The caller holds an open tree (g_infer_depth)
+   and a usable memo: without one the answers would not be there to find. */
+#define INFER_CHAIN_STEP 64
+static int imemo_answered(int id) {
+  if (id >= g_imemo_cap || !g_imemo_stamp[id]) return 0;
+  return g_imemo_stamp[id] == g_imemo_gen || (g_imemo_mode == IMEMO_ROUND && imemo_deps_hold(id));
+}
+__attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int *links = NULL, n = 0, cap = 0;
+  for (int r = id; nt_kind(nt, r) == NK_CallNode; links[n++] = r) {
+    r = nt_ref(nt, r, "receiver");
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode || imemo_answered(r)) break;
+    SP_VEC_ENSURE(links, cap, n + 1, 256);
+  }
+  while (n > 0) infer_type(c, links[--n]);
+  free(links);
+}
+
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -16557,6 +16581,7 @@ TyKind infer_type(Compiler *c, int id) {
     imemo_rec_add(&g_imemo_rec[rec_i], id < c->node_cap && c->nscope ? c->nscope[id] : -1);
   }
   g_infer_depth++;
+  if (g_infer_depth % INFER_CHAIN_STEP == 0 && memo_ok) infer_recv_chain(c, id);
   MtabMark mt_was = mtab_push(c, id);
 #ifdef SP_EMIT_TRACE
   emit_trace_ask(c, id, 't', g_infer_round, NULL);

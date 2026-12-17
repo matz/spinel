@@ -5542,6 +5542,28 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
   if (framed) elab_plan_leave(c);
   return r;
 }
+/* TY_METHOD carries both Method and UnboundMethod. Only a name
+   missing from both surfaces can raise unconditionally. A reopening
+   or a program method_missing may still answer it. */
+int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name) {
+  if (!name) return 0;
+  if (rt == TY_METHOD) {
+    /* Top-level definitions join Object's methods at the call site. */
+    if (cplan_root_method(c, id, "Object", name, NULL) >= 0 ||
+        cplan_root_method(c, id, "Object", METHOD_MISSING_NAME, NULL) >= 0) return 0;
+    const char *classes[] = { "Method", "UnboundMethod" };
+    for (int i = 0; i < 2; i++) {
+      const char *cls = classes[i];
+      if (core_method_vis(cls, name, 1, NULL) != 0 ||
+          cplan_builtin_reopen_def(c, id, cls, name, NULL) != -1 ||
+          cplan_builtin_reopen_def(c, id, cls, METHOD_MISSING_NAME, NULL) != -1) return 0;
+    }
+    return 1;
+  }
+  const char *cls = rt == TY_TIME ? "Time" : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? "Exception" : NULL;
+  return cls && !builtin_method_known(cls, name) && !builtin_object_method_known(name);
+}
+
 /* See call_plan.h. */
 int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym) {
   /* Walk in Ruby lookup order. A word can change the visibility of an
@@ -9508,6 +9530,7 @@ static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, co
   }
   return vis < 0 || (core_bit_of_vis(vis) & mask);
 }
+static int class_value_arm_reaches(Compiler *c, int id, int k);
 /* See call_plan.h. */
 int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out) {
   /* (a core class or module's value answers Class's and Module's surface by
@@ -9521,6 +9544,7 @@ int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mas
   for (int k = 0; k < c->nclasses; k++) {
     PresenceKind pk;
     int nb = out->n;
+    if (!class_value_arm_reaches(c, id, k)) continue;
     int priv_bi = all_vis && class_object_private_method(qm, comp_class_is_module(c, &c->classes[k]));
     /* (its version cells, where they answer; their els the builtin's answer where none is live) */
     if (cplan_cmethod_presence(c, id, k, qm, mask ? mask : 1, 0, &cs) && cplan_cells_testable(c, &cs)) {
@@ -11854,6 +11878,15 @@ static int ct_cls_fact_excludes_subtree(Compiler *c, int r, int k, int mode) {
   for (int j = 0; j < nd; j++)
     if (!ct_cls_fact_excludes_one(c, r, ds[j], mode)) return 0;
   return 1;
+}
+/* (may respond_to? id's receiver be class k's Class object, as the keep of its cells asks it
+   (ct_landing_classes, ver_cells_settle): an arm for a class it may not be reads cells no reader kept) */
+static int class_value_arm_reaches(Compiler *c, int id, int k) {
+  int r = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  if (r < 0) return 1;
+  TyKind rt = comp_ntype(c, r);
+  if (ty_is_untyped(rt) && !ct_class_value_lands(c, id, (CtLanding){ CTL_VALUE, r, -1, 0 }, rt, k)) return 0;
+  return !ct_cls_fact_excludes_one(c, r, k, 1);
 }
 /* The classes (and sides) a call of nm that node id makes may run on, landing
    on at (self too where at's node is a SelfNode). Each handed to fn with the
@@ -15475,6 +15508,63 @@ int cplan_bare_self_runs(Compiler *c, int id, int mi) {
   }
   return 0;
 }
+/* A definition or a lambda runs where it is called, outside the rescue
+   surrounding its definition. */
+static NtWalkAction bare_rescue_walk(const NodeTable *nt, int n, int depth, void *target) {
+  (void)depth;
+  if (n == *(const int *)target) return NT_WALK_STOP;
+  NodeKind k = nt_kind(nt, n);
+  return nt_is_scope_owner_kind(k) || k == NK_LambdaNode ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
+
+/* Is the call `id` written in a begin whose rescue names NameError or
+   NoMethodError? A bare rescue does not count: that a method may be missing
+   has to be what the program says it handles. */
+static int call_rescued_as_missing(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_BeginNode, b) {
+    int names = 0;
+    for (int r = nt_ref(nt, b, "rescue_clause"); r >= 0 && !names; r = nt_ref(nt, r, "subsequent")) {
+      int nexc = 0; const int *exc = nt_arr(nt, r, "exceptions", &nexc);
+      for (int i = 0; i < nexc; i++) {
+        const char *en = nt_kind(nt, exc[i]) == NK_ConstantReadNode ? nt_str(nt, exc[i], "name") : NULL;
+        if (en && (sp_streq(en, "NameError") || sp_streq(en, "NoMethodError"))) names = 1;
+      }
+    }
+    if (names && nt_walk_preorder(nt, nt_ref(nt, b, "statements"), bare_rescue_walk, &id)) return 1;
+  }
+  return 0;
+}
+
+/* A send from a base method can reach an attr_reader on a subclass. */
+static int bare_family_reader(Compiler *c, int ci, const char *name) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  if (comp_is_reader(&c->classes[ci], name)) return 1;
+  int n;
+  const int *ds = comp_descendants(c, ci, &n);
+  for (int i = 0; i < n; i++) {
+    ClassInfo *k = &c->classes[ds[i]];
+    if (!k->unreferenced && comp_is_reader(k, name)) return 1;
+  }
+  return 0;
+}
+
+/* See call_plan.h. */
+BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || builtin_object_method_known(name) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
+  int argc;
+  nt_call_args(nt, id, &argc);
+  if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
+  int defined = an_user_defines_method(c, name) || (untyped_self && comp_name_answered(c, name, 1));
+  if (defined && (in_eval || cplan_bare_miss_arm(c, id) != BMISS_OWNER)) return BARE_FALL_NONE;
+  int blind = nt_str(nt, id, "send_blind") != NULL;
+  if (nt_str(nt, id, "vis_enforce") || (blind && !cplan_bare_row_answers(c, id)) ||
+      call_rescued_as_missing(nt, id)) return BARE_FALL_PROBE;
+  if ((!defined && cplan_bare_miss_arm(c, id) != BMISS_OWNER) || !cplan_bare_raises(c, id)) return BARE_FALL_NONE;
+  return blind ? BARE_FALL_PROBE : BARE_FALL_OWNER;
+}
+
 /* See call_plan.h. */
 BareMissArm cplan_bare_miss_arm(Compiler *c, int id) {
   if (!cplan_bare_misses(c, id)) return BMISS_NONE;

@@ -1100,6 +1100,8 @@ void emit_ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, int cal
 int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int argc);
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
+/* A bare super reaching Class#new, including the block slot of a yielding constructor (by_pf). */
+void emit_super_new_args(Compiler *c, int id, int initm, int by_pf, const char *lead, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
 /* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
    in module `mod` is gated by method-body `extend` link cells. */
@@ -2199,7 +2201,7 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
 int str_cmp_conv_shape(Compiler *c, int node);
 int str_cmp_bound_foreign(Compiler *c, int n);
 /* Invoke the copy hook. freeze is -1 when omitted, mode is the boxed clone mode if known at runtime. */
-void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const char *arg0,
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
@@ -2674,6 +2676,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);
 int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b);
+void refuse_unfused_lazy(Compiler *c, int id, TyKind rt);
 int emit_lazy_size_expr(Compiler *c, int id, Buf *b);
 int emit_lazy_class_expr(Compiler *c, int id, Buf *b);
 int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b);
@@ -3085,10 +3088,6 @@ int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name);
    into `m`? Writes the CRuby ArgumentError message into `msg` and returns 1,
    or 0 when the call fits or must be checked at run time. (codegen_fold.c) */
 int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n);
-/* The parameter of user method `m` that its one positional argument binds
-   to (not always the first: an optional may come before a required one),
-   or -1 when none does. (codegen_fold.c) */
-int arm_arg_param(Compiler *c, Scope *m);
 /* The arguments after self of a dispatch arm's call of user method `mi`,
    each led by ", ", when the C texts argv[0..argc) are its positionals.
    The layout of the call (arg_layout) places them. A parameter it leaves
@@ -4314,6 +4313,7 @@ int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
 void emit_ctor_block_value(Compiler *c, int id, Buf *b);
 int block_arg_typed_nil(Compiler *c, int id);
 int ctor_block_fresh(Compiler *c, int id);
+void emit_ctor_block_hold_open(Buf *b); /* root a fresh block, close with ")" */
 int np_check_ahead_ok(Compiler *c, int id, int fe);
 int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
 void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);

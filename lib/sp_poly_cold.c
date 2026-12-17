@@ -731,7 +731,8 @@ const char *sp_poly_cold_class_to_s(sp_Class c) {
    display form of a Class.new class when the program installed one, else its name. */
 static const char *sp_poly_obj_class_display(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_class_display_fn && v.cls_id >= 0) {
-    sp_Class c = {v.cls_id, NULL};
+    int visible = sp_cls_visible_fn ? sp_cls_visible_fn(v.cls_id) : v.cls_id;
+    sp_Class c = {visible >= 0 ? visible : v.cls_id, NULL};
     /* (an instance of a site class: the class made at run time it was built for) */
     sp_int k = sp_obj_rtclass_fn ? sp_obj_rtclass_fn(v) : -1;
     if (k >= 0) c.cls_id = (int)k;
@@ -875,6 +876,17 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
 {
   return sp_sprintf("#<%s:0x%016llx>", sp_poly_obj_class_display(v),
                     (unsigned long long)(uintptr_t)v.v.p);
+}
+
+/* A receiver with a singleton class is described as the object
+   itself, without invoking user inspect or to_s. A negative visible
+   id is the Object stand-in, not a user class with singleton methods. */
+const char *sp_nomethod_instance_desc(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cls_visible_fn) {
+    int visible = sp_cls_visible_fn(v.cls_id);
+    if (visible >= 0 && visible != v.cls_id) return sp_obj_to_s_fallback(v);
+  }
+  return sp_sprintf("an instance of %s", sp_poly_obj_class_display(v));
 }
 
 static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
@@ -9352,6 +9364,10 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
   int pair = e->yields_pair;
   sp_Enumerator *run = sp_enum_prepare_run(e); SP_GC_ROOT(run);
   sp_Fiber *fiber = sp_enum_run_fiber(run); SP_GC_ROOT(fiber);
+  /* the method a generator helper runs reads this block's arity and
+     parameters off its own (sp_proc_take_shape), as it does in CRuby, where
+     each hands the block to the method itself */
+  if (fiber) { fiber->consumer = blk; sp_gc_wb((void *)fiber); }
   sp_RbVal feed = sp_box_nil(), out = sp_box_nil(), r = sp_box_nil();
   SP_GC_ROOT_RBVAL(feed); SP_GC_ROOT_RBVAL(out); SP_GC_ROOT_RBVAL(r);
   sp_int cursor = 0;
@@ -9382,6 +9398,12 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
       excf = 1; emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
     }
   }
+  /* (the walk is over: a method that kept Fiber.current must not keep the
+     block and its captures through it. Cleared ahead of the close, whose
+     kill of the fiber runs the method's ensure, which may raise past the
+     lines below; the trampoline took its shape as it was built, so nothing
+     the close runs reads this) */
+  if (fiber) fiber->consumer = NULL;
   sp_enum_run_close(run, fiber);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
   if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
@@ -11247,6 +11269,10 @@ sp_RbVal sp_json_symbolize(sp_RbVal v) {
 }
 
 sp_PolyArray *sp_proc_parameters_of(sp_Proc *p, int mode, sp_sym req_id, sp_sym opt_id) {
+  /* a generator trampoline answers the parameters of the block it took its
+     shape from (sp_proc_take_shape): a Method's proc keeps them in its
+     capture, not in the fields the copy took */
+  p = sp_proc_shape_root(p);
   if (!p || p->cap_scan != sp_method_proc_scan) return sp_proc_parameters_ids(p, mode, req_id, opt_id);
   SP_GC_ROOT(p);
   sp_BoundMethod *m = (sp_BoundMethod *)p->cap;

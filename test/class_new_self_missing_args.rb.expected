@@ -1,0 +1,22 @@
+:first
+:second
+:missing
+["X", 8]
+true
+"undefined method 'missing' for an instance of #<Class:X>"
+[]
+true
+"undefined method 'missing' for class #<Class:X>"
+:first
+:second
+:missing
+["X", 8]
+true
+"undefined method 'missing' for an instance of Named"
+[]
+true
+"undefined method 'missing' for class Named"
+NoMethodError
+[1]
+true
+"undefined method 'missing' for #<#<Class:X>:X>"

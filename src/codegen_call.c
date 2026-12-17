@@ -16236,8 +16236,9 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
     emit_c_escaped(b, cn);
     buf_puts(b, step->sg ? ">\");" : "\");");
   } else {
-    buf_printf(b, step->sg ? ")) sp_raise_undef_absent(sp_box_class((sp_Class){sp_sclass_id(%d)}), "
-                           : ")) sp_raise_undef_absent(sp_box_class((sp_Class){%d}), ", step->cls);
+    /* The error names the singleton class but exposes its attached
+       class as NameError#receiver. */
+    buf_printf(b, ")) sp_raise_undef_absent(sp_box_class((sp_Class){%d}), ", step->cls);
     emit_str_literal(b, step->name);
     buf_puts(b, !step->sg && step->cls >= 0 && comp_class_is_module(c, &c->classes[step->cls])
                  ? ", \"module\", \"" : ", \"class\", \"");

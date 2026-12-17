@@ -27648,18 +27648,24 @@ int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
 }
 /* A method can be defined in a module long before the prepend runs.
    The module's method cell alone does not establish membership. */
-static int remove_prepend_cells(Compiler *c, int cls, int owner, int *cells) {
+static int remove_mixin_cells(Compiler *c, int cls, int owner, int *cells) {
   if (owner < 0 || cls == owner || !comp_class_is_module(c, &c->classes[owner])) return 0;
-  int n, count = 0;
-  const LrMixin *mix = elab_class_mixins(c, cls, &n);
-  for (int i = 0; i < n; i++) {
-    if (mix[i].kind != LR_PREPEND) continue;
-    int mod = elab_mixin_module(c, &mix[i]);
-    if (mod < 0 || !cplan_mod_reaches(c, mod, owner)) continue;
-    int cell = mix[i].node >= 0 ? (int)nt_int(c->nt, mix[i].node, "mixin_anc_cell", 0) : 0;
-    if (!cell) return 0;   /* unconditional path */
-    if (count == VER_MAX_ARMS) return -1;
-    cells[count++] = cell;
+  int count = 0;
+  /* An include and a prepend can both reach the same definition.
+     Any unconditional path makes the owner present. Collect the
+     alternative gates from the full ancestry otherwise. */
+  for (int k = cls; k >= 0; k = c->classes[k].parent) {
+    int n;
+    const LrMixin *mix = elab_class_mixins(c, k, &n);
+    for (int i = 0; i < n; i++) {
+      if (mix[i].kind != LR_PREPEND && mix[i].kind != LR_INCLUDE) continue;
+      int mod = elab_mixin_module(c, &mix[i]);
+      if (mod < 0 || !cplan_mod_reaches(c, mod, owner)) continue;
+      int cell = mix[i].node >= 0 ? (int)nt_int(c->nt, mix[i].node, "mixin_anc_cell", 0) : 0;
+      if (!cell) return 0;
+      if (count == VER_MAX_ARMS) return -1;
+      cells[count++] = cell;
+    }
   }
   return count;
 }
@@ -27688,7 +27694,7 @@ static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, c
     /* Several conditional sites can install the same module. Each
        possible installation selects the same method version. */
     int gates[VER_MAX_ARMS];
-    int n = rm || sg ? 0 : remove_prepend_cells(c, cls, elab_version_owner(c, &vs[i]), gates);
+    int n = rm || sg ? 0 : remove_mixin_cells(c, cls, elab_version_owner(c, &vs[i]), gates);
     if (n < 0 || out->present.n + (n ? n : 1) > VER_MAX_ARMS) return 0;
     for (int k = 0; k < (n ? n : 1); k++) {
       int j = out->present.n++;

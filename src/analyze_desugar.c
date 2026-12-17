@@ -962,7 +962,7 @@ int desugar_bare_class_self_calls(Compiler *c) {
         blk = nt_is_block_kind(nt_kind(nt, a));
       if (blk && !rebinds) NT_FOREACH_KIND(nt, NK_CallNode, u) {
         int ub = nt_ref(nt, u, "block");
-        rebinds |= ub >= 0 && nt_kind(nt, ub) == NK_BlockArgumentNode && is_instance_eval_family(nt_str(nt, u, "name"));
+        rebinds |= ub >= 0 && nt_kind(nt, ub) == NK_BlockArgumentNode && nt_name_is2(nt, u, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC);
       }
       if (rebinds) continue;
     }
@@ -1276,7 +1276,7 @@ static int ie_literal_block_call(Compiler *c, int id) {
     NodeKind k = nt_kind(nt, p);
     if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return -1;
     if (k == NK_CallNode && nt_kind(nt, n) == NK_BlockNode && nt_ref(nt, p, "block") == n &&
-        is_instance_eval_family(nt_str(nt, p, "name"))) return p;
+        nt_name_is2(nt, p, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) return p;
   }
   return -1;
 }
@@ -2392,10 +2392,10 @@ int desugar_socket_constants(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_ConstantPathNode) continue;
     int mid = nt_ref(nt, id, "parent");
-    if (mid < 0 || nt_kind(nt, mid) != NK_ConstantPathNode || !sp_streq(nt_str(nt, mid, "name"), "Constants")) continue;
+    if (mid < 0 || nt_kind(nt, mid) != NK_ConstantPathNode || !nt_name_is(nt, mid, SYM_CONSTANTS_CLS)) continue;
     int root = nt_ref(nt, mid, "parent");
-    int rooted_socket = root < 0 ? 0 : (nt_kind(nt, root) == NK_ConstantReadNode && sp_streq(nt_str(nt, root, "name"), "Socket")) ||
-                        (nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") < 0 && sp_streq(nt_str(nt, root, "name"), "Socket"));
+    int rooted_socket = root < 0 ? 0 : (nt_kind(nt, root) == NK_ConstantReadNode && nt_name_is(nt, root, SYM_SOCKET)) ||
+                        (nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") < 0 && nt_name_is(nt, root, SYM_SOCKET));
     if (!rooted_socket) continue;
     nt_node_set_ref(nt, id, "parent", root);
     changed = 1;
@@ -2421,10 +2421,10 @@ int desugar_socket_constants(Compiler *c) {
     const char *cname = nt_str(nt, id, "name");
     if (!cname || !sp_streq(cname, "const_defined?")) continue;
     int mid = nt_ref(nt, id, "receiver");
-    if (mid < 0 || nt_kind(nt, mid) != NK_ConstantPathNode || !sp_streq(nt_str(nt, mid, "name"), "Constants")) continue;
+    if (mid < 0 || nt_kind(nt, mid) != NK_ConstantPathNode || !nt_name_is(nt, mid, SYM_CONSTANTS_CLS)) continue;
     int root = nt_ref(nt, mid, "parent");
-    int rooted_socket = root < 0 ? 0 : (nt_kind(nt, root) == NK_ConstantReadNode && sp_streq(nt_str(nt, root, "name"), "Socket")) ||
-                        (nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") < 0 && sp_streq(nt_str(nt, root, "name"), "Socket"));
+    int rooted_socket = root < 0 ? 0 : (nt_kind(nt, root) == NK_ConstantReadNode && nt_name_is(nt, root, SYM_SOCKET)) ||
+                        (nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") < 0 && nt_name_is(nt, root, SYM_SOCKET));
     if (!rooted_socket) continue;
     nt_node_set_ref(nt, id, "receiver", root);
     changed = 1;
@@ -2513,7 +2513,7 @@ int desugar_file_constants(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (nt_kind(nt, mid) != NK_ConstantPathNode || !sp_streq(nt_str(nt, mid, "name"), "Constants")) continue;
+    if (nt_kind(nt, mid) != NK_ConstantPathNode || !nt_name_is(nt, mid, SYM_CONSTANTS_CLS)) continue;
     int root = nt_ref(nt, mid, "parent");
     if (!const_read_is(nt, root, "File") || (written[x] & 2)) continue;
     nt_node_set_ref(nt, id, "parent", root);
@@ -3629,7 +3629,7 @@ int desugar_top_public_object(Compiler *c) {
       if (tpo_stmts_has_main_sclass(nt, nt_ref(nt, nt_root(nt, r), "statements"))) has_main_sg = 1;
     if (!has_main_sg) {
       NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-        if (is_instance_eval_family(nt_str(nt, cid, "name"))) { has_ie = 1; break; }
+        if (nt_name_is2(nt, cid, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) { has_ie = 1; break; }
       }
     }
     if (has_ie) {
@@ -4120,7 +4120,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
       int r = nt_kind(nt, bb[i]) == NK_CallNode ? nt_ref(nt, bb[i], "receiver") : -1;
       /* (`Fiber.prepend(M)` at the top level too: the load record takes
          it as one of the class's, mixin_by_record) */
-      if (top ? !(r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "Fiber"))
+      if (top ? !(r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_FIBER))
               : r >= 0) continue;
       const char *cn = nt_kind(nt, bb[i]) == NK_CallNode ? nt_str(nt, bb[i], "name") : NULL;
       if (!cn || !sp_streq(cn, "prepend")) continue;
@@ -4151,7 +4151,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
     if (recv < 0) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) ||
-        !sp_streq(nt_str(nt, recv, "name"), "Fiber")) continue;
+        !nt_name_is(nt, recv, SYM_FIBER)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || (nt_kind(nt, blk) == NK_BlockArgumentNode &&
                     !fpi_blk_arg_nonnil(nt, par, id, nt_ref(nt, blk, "expression")))) {
@@ -4179,7 +4179,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
     if (recv < 0 || blk < 0) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) ||
-        !sp_streq(nt_str(nt, recv, "name"), "Fiber")) continue;
+        !nt_name_is(nt, recv, SYM_FIBER)) continue;
     fpi_rewrite_new(c, nt, id, need_blk);
   }
   comp_grow_node_arrays(c);
@@ -4668,7 +4668,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (recv < 0) continue;
     /* Socket's constants are the system's, not the program's: codegen asks its table by the name */
     if (sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
-        sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) continue;
+        nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) continue;
     if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !const_get_recv_is_module(c, id, recv)) continue;
     int args = nt_ref(nt, id, "arguments");
     if (args < 0) continue;
@@ -4943,6 +4943,10 @@ int desugar_handle_reopen_self_recv(Compiler *c) {
     if (!cn || (!sp_streq(cn, "Thread") && !sp_streq(cn, "Fiber") &&
                 !is_builtin_exception_name(cn))) continue;
     if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
+    /* a top-level def of a name no builtin below Object answers is the
+       handle's private Object method, which the bare call reaches and an
+       explicit `self.m` does not */
+    if (!builtin_name_below_object(nm) && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     /* a bare `raise` (or `puts`, ...) in an exception's method is Kernel's
        function: no exception answers the name, where a Thread answers its
        own raise and exit */
@@ -7375,7 +7379,7 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   int blk = -1;
   if (nt_kind(nt, r) == NK_LambdaNode) *lam = blk = r;
   else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") < 0 && nt_ref(nt, r, "arguments") < 0 &&
-           nt_str(nt, r, "name") && (sp_streq(nt_str(nt, r, "name"), "proc") || sp_streq(nt_str(nt, r, "name"), "lambda")) &&
+           nt_name_is2(nt, r, SYM_PROC_M, SYM_LAMBDA) &&
            nt_ref(nt, r, "block") >= 0 && nt_kind(nt, nt_ref(nt, r, "block")) == NK_BlockNode)
     blk = nt_ref(nt, r, "block");
   if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0) return -1;
@@ -10730,7 +10734,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
       sr = nt_ref(nt, nt_ref(nt, e, "value"), "parent");
       sx = nt_str(nt, nt_ref(nt, e, "value"), "name");
     }
-    if (sr >= 0 && nt_kind(nt, sr) == NK_ConstantReadNode && sp_streq(nt_str(nt, sr, "name"), "Socket") &&
+    if (sr >= 0 && nt_kind(nt, sr) == NK_ConstantReadNode && nt_name_is(nt, sr, SYM_SOCKET) &&
         sp_feature_required("socket"))
       return sock_const_always(sx) ? 0 : -1;
   }
@@ -10808,7 +10812,7 @@ static int engine_absent_fold(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeKind k = nt_kind(nt, e);
   if (nt_is_logical_op_kind(k))
     return engine_absent_fold(c, nt_ref(nt, e, "left"), in, ix) | engine_absent_fold(c, nt_ref(nt, e, "right"), in, ix);
-  int neg = k == NK_CallNode && nt_str(nt, e, "name") && sp_streq(nt_str(nt, e, "name"), "!") &&
+  int neg = k == NK_CallNode && nt_name_is(nt, e, SYM_NOT_OP) &&
             nt_ref(nt, e, "arguments") < 0;
   int q = neg ? nt_ref(nt, e, "receiver") : e, a = engine_absent(c, q, in, ix);
   if (a < 0) return 0;
@@ -11255,8 +11259,8 @@ static int pre_nt_is_rbconfig_config(NodeTable *nt, int id, int allow_bare) {
   int par = nt_ref(nt, id, "parent");
   if (par < 0) return 0;
   NodeKind pk = nt_kind(nt, par);
-  if (pk == NK_ConstantReadNode) return allow_bare && sp_streq(nt_str(nt, par, "name"), "RbConfig");
-  return pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0 && sp_streq(nt_str(nt, par, "name"), "RbConfig");
+  if (pk == NK_ConstantReadNode) return allow_bare && nt_name_is(nt, par, SYM_RBCONFIG);
+  return pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0 && nt_name_is(nt, par, SYM_RBCONFIG);
 }
 
 static const char *pre_nt_const_name(NodeTable *nt, int id, int allow_bare) {
@@ -11530,7 +11534,7 @@ static int pre_nt_recv_kind(const NodeTable *nt, int recv, const char **leaf) {
   if (recv < 0) return 0;
   NodeKind k = nt_kind(nt, recv);
   if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) { *leaf = nt_str(nt, recv, "name"); return *leaf ? 1 : 2; }
-  if (k == NK_CallNode && nt_ref(nt, recv, "block") < 0 && sp_streq(nt_str(nt, recv, "name"), "singleton_class")) return 0;
+  if (k == NK_CallNode && nt_ref(nt, recv, "block") < 0 && nt_name_is(nt, recv, SYM_SINGLETON_CLASS)) return 0;
   return 2;
 }
 
@@ -15509,6 +15513,20 @@ static int call_block_shared(const NodeTable *nt, int id, int blk) {
   }
   return 0;
 }
+/* An Integer the run knows: an Integer-typed value, or under --int-overflow=promote (where `n - 1` may widen to a
+   Bignum and so is boxed) the +, - or * of such values */
+static int ene_int_count(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 8) return 0;
+  if (nt_kind(nt, id) == NK_IntegerNode) return 1;
+  TyKind t = infer_type(c, id);
+  if (t == TY_INT || t == TY_BIGINT) return 1;
+  if (t != TY_POLY || !g_promote_mode || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *op = nt_str(nt, id, "name");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (!op || ac != 1 || (!sp_streq(op, "+") && !sp_streq(op, "-") && !sp_streq(op, "*"))) return 0;
+  return ene_int_count(c, nt_ref(nt, id, "receiver"), depth + 1) && ene_int_count(c, av[0], depth + 1);
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -15524,9 +15542,16 @@ int desugar_enum_no_each_call(Compiler *c) {
     const char *emsg = NULL;
     int form = enum_call_no_each_form(nt, id, &emsg);
     /* (a count's ArgumentError is followed by what a good count answers: the paren keeps its type) */
+    /* (each_slice(n) and each_cons(n) with an Integer count that only the run knows: the count is
+       read and checked as the call runs, and the Enumerator answered) */
+    int dyn_count = 0;
+    if (form == ENE_NONE && nt_ref(nt, id, "block") < 0 && (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons"))) {
+      int dac = 0; const int *dav = nt_call_args(nt, id, &dac);
+      dyn_count = dac == 1 && nt_kind(nt, dav[0]) != NK_IntegerNode && ene_int_count(c, dav[0], 0);
+    }
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY ||
                     (form == ENE_ARGERR && !is_reduce_alias(nm) && nt_ref(nt, id, "block") < 0) ||
-                    (form == ENE_NONE && enum_call_blockless_enumerator(nt, id));
+                    (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
     if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -15590,7 +15615,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; i < ac; i++) {
       int a = i < 8 ? cargs[i] : av[i];
       if (!subtree_has_side_effect(c, a)) continue;
-      if (!in_recv) { abody[na++] = a; continue; }
+      if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -15615,6 +15640,19 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_int(nt, err, "kernel_recv", 1);
         nt_mark_builtin_call(nt, err);
         abody[na++] = err;
+      }
+      else if (dyn_count) {
+        /* (...and a count the run knows: `raise ArgumentError, ... if n <= 0`) */
+        int ra[2] = { ast_const_read(nt, "ArgumentError"),
+                      ast_str(nt, sp_streq(nm, "each_slice") ? "invalid slice size" : "invalid size") };
+        int rz = ast_call_args(nt, -1, "raise", ra, 2);
+        int z = nt_new_node(nt, "IntegerNode");
+        nt_node_set_int(nt, z, "value", 0);
+        int le = ast_call_args(nt, nt_clone_subtree(nt, cargs[0]), "<=", &z, 1);
+        int ifn = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, ifn, "predicate", le);
+        nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &rz, 1));
+        abody[na++] = ifn;
       }
       each = ast_call_args(nt, r, "each", NULL, 0);
     }
@@ -15747,10 +15785,10 @@ int desugar_match_nil_to_s(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, recv) {
-    if (!sp_streq(nt_str(nt, recv, "name"), "$~")) continue;
+    if (!nt_name_is(nt, recv, SYM_GVAR_TILDE)) continue;
     int id = nt_parents(nt)[recv];
     if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") != recv ||
-        !is_to_s_name(nt_str(nt, id, "name")) || nt_safe_nav(nt, id) ||
+        !nt_name_is(nt, id, SYM_TO_S) || nt_safe_nav(nt, id) ||
         nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
     int mark = nt->count;
     int match = fwd_new_node_like(nt, recv, "BackReferenceReadNode");
@@ -18896,7 +18934,17 @@ static int raise_own_exception_ok(Compiler *c, int id, int ci) {
   int mi = ci >= 0 ? call_target(c, -1, ci, "exception", CT_CMETHOD, &ml) : -1, dc = ml.def_class;
   /* the method must be there wherever the raise runs: a raise that may
      run before a later `def self.exception` keeps the raise of K */
-  if (mi < 0 || elab_method_at(c, ci, "exception", 1, elab_point_of(c, id), NULL) != ELAB_YES) return 0;
+  if (mi < 0) return 0;
+  /* (or a statement of the body that makes the class, `if c then class C < A; def self.exception ...; end end`: where
+     the raise names the class it has run, as the class is there only once it has) */
+  if (elab_method_at(c, ci, "exception", 1, elab_point_of(c, id), NULL) != ELAB_YES) {
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    int dn = c->scopes[mi].def_node, st = dn >= 0 ? par[dn] : -1, hd = st >= 0 ? par[st] : -1;
+    if (dc != ci || hd < 0 || hd != c->classes[ci].def_node || nt_kind(nt, st) != NK_StatementsNode ||
+        nt_kind(nt, hd) != NK_ClassNode)
+      return 0;
+  }
   /* a `super` past the program's methods reaches Exception.exception.
      desugar_exception_super_new spells most of them `self.new`; one it
      left (beside a `new` of the program's, or with a splat) Spinel's
@@ -18979,7 +19027,11 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
     nt_node_set_arr(nt, st, "body", &arm, 1);
     /* the builtin identity: a program's own `equal?` (on Object, Module,
        Class or the class itself) does not answer the test */
-    int eq = fwd_new_call(nt, test, "equal?", nt_clone_subtree(nt, k));
+    /* (a class test: a value of a class not yet defined, under a condition that has not run, is none of it, and
+       the test asks no presence of it) */
+    int kc = nt_clone_subtree(nt, k);
+    nt_node_set_int(nt, kc, "class_test", 1);
+    int eq = fwd_new_call(nt, test, "equal?", kc);
     nt_mark_builtin_call(nt, eq);
     nt_node_set_ref(nt, iff, "predicate", eq);
     nt_node_set_ref(nt, iff, "statements", st);
@@ -19781,10 +19833,10 @@ static int fwd_stable_operand(Compiler *c, int e) {
    Method and runs nothing? */
 static int fwd_inert_method_lookup(Compiler *c, int e) {
   const NodeTable *nt = c->nt;
-  if (!is_method_ref_name(nt_str(nt, e, "name"))) return 0;
+  if (!nt_name_is(nt, e, SYM_METHOD)) return 0;
   /* a `method` the receiver's class writes itself is a call that runs
      code, read once like any other (#10719) */
-  if (is_method_ref_name(nt_str(nt, e, "name")) && !cplan_builtin_call(c, e)) {
+  if (nt_name_is(nt, e, SYM_METHOD) && !cplan_builtin_call(c, e)) {
     int r = nt_ref(nt, e, "receiver");
     /* (no receiver: self in an instance method of such a class) */
     if (r < 0 && method_user_override_recv(c, e)) return 0;
@@ -21410,9 +21462,9 @@ static void errno_scan(Compiler *c) {
         else if (k == NK_ConstantPathTargetNode) dp = id;
         else if ((k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
                   k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) &&
-                 sp_streq(nt_str(nt, id, "name"), "Errno"))
+                 nt_name_is(nt, id, SYM_ERRNO))
           ob = errno_body(nt, par, id);
-        if (dp >= 0 && sp_streq(nt_str(nt, dp, "name"), "Errno")) {
+        if (dp >= 0 && nt_name_is(nt, dp, SYM_ERRNO)) {
           NodeKind dk = nt_kind(nt, dp);
           int pp = dk == NK_ConstantPathNode || dk == NK_ConstantPathTargetNode ? nt_ref(nt, dp, "parent") : -1;
           if (pp >= 0) opp = pp;
@@ -21522,7 +21574,7 @@ int desugar_errno_aliases_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_errno_aliases_left(c, lc, id)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   const char *leaf = nt_str(nt, id, "name");
-  if (sp_streq(nt_str(nt, nt_ref(nt, id, "parent"), "name"), "IO")) {
+  if (nt_name_is(nt, nt_ref(nt, id, "parent"), SYM_IO)) {
     nt_node_set_str(nt, id, "name", sp_streq(leaf, "EWOULDBLOCKWaitReadable") ? "EAGAINWaitReadable" : "EAGAINWaitWritable");
     comp_node_class_invalidate(c);
     return 1;
@@ -22245,7 +22297,7 @@ static int fwd_resolve_class(const NodeTable *nt, const char *ctx, int ref, cons
 static int ee_is_enumerable_ref(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, n, "parent") < 0)) &&
-         nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), "Enumerable");
+         nt_name_is(nt, n, SYM_ENUMERABLE);
 }
 /* a body statement `extend Enumerable` (beside other modules or not) */
 /* Does statement st mix modules into its class's singleton, as `extend`
@@ -22467,8 +22519,7 @@ static int ee_explicit_extend(const NodeTable *nt, const int *parent, const EeCl
   int r = nt_ref(nt, st, "receiver");
   if (!nm || r < 0) return -1;
   if (sp_streq(nm, "include") || sp_streq(nm, "prepend")) {
-    if (nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") ||
-        !sp_streq(nt_str(nt, r, "name"), "singleton_class") ||
+    if (nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_SINGLETON_CLASS) ||
         nt_ref(nt, r, "arguments") >= 0 || nt_ref(nt, r, "block") >= 0 || nt_safe_nav(nt, r))
       return -1;
     r = nt_ref(nt, r, "receiver");
@@ -22650,8 +22701,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     const char *nm = nt_str(nt, id, "name");
     int xr = r >= 0 && (nt_is_const_ref_kind(nt_kind(nt, r))) &&
              nm && sp_streq(nm, "extend") && nt_ref(nt, id, "block") < 0;
-    int sr = r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_str(nt, r, "name") &&
-             sp_streq(nt_str(nt, r, "name"), "singleton_class") &&
+    int sr = r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_SINGLETON_CLASS) &&
              nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "block") < 0 &&
              nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend")) && nt_ref(nt, id, "block") < 0;
     /* (...or a hook's `base.extend(Enumerable)`, ee_hook_extends_enumerable) */
@@ -26854,7 +26904,7 @@ static int chk_value_leaves(const NodeTable *nt, int v, int *out, int n, int cap
    through __blk_conv to its operand; v itself for any other */
 static int chk_temp_value(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "__blk_conv")) {
+  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_U_BLK_CONV)) {
     int an = 0; const int *av = nt_call_args(nt, v, &an);
     if (an == 1) v = av[0];
   }
@@ -26865,7 +26915,7 @@ static int chk_temp_value(Compiler *c, int v) {
     int w = comp_lvw_first_sc(c, vs->idx, vn);
     if (w < 0 || comp_lvw_next_sc(c, w) >= 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) break;
     int x = nt_ref(nt, w, "value");
-    if (x >= 0 && nt_kind(nt, x) == NK_CallNode && sp_streq(nt_str(nt, x, "name"), "__blk_conv")) {
+    if (x >= 0 && nt_kind(nt, x) == NK_CallNode && nt_name_is(nt, x, SYM_U_BLK_CONV)) {
       int an = 0; const int *av = nt_call_args(nt, x, &an);
       x = an == 1 ? av[0] : -1;
     }
@@ -27775,7 +27825,7 @@ static int module_answers_own_defs(const NodeTable *nt, int mod) {
   int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
   for (int i = 0; i < bn; i++)
     if (nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 &&
-        nt_str(nt, bb[i], "name") && sp_streq(nt_str(nt, bb[i], "name"), "module_function")) return 1;
+        nt_name_is(nt, bb[i], SYM_MODULE_FUNCTION)) return 1;
   return 0;
 }
 static int program_defines_name_off_class(const NodeTable *nt, int n0, const char *name, int recv) {
@@ -27997,7 +28047,7 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for"))) return;
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, recv, "name"), "__self")) return;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !nt_name_is(nt, recv, SYM_U_SELF)) return;
   int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
   if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av0[0], "value"), mname)) return;
   for (int j = 1; j < ac; j++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av0[j]))) return;
@@ -28318,7 +28368,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     if (!elab || !lower_row_named(LR_ENUM_NAME, elab)) elab = sp_builtin_enum_names[bi];
     for (int j = cbase; j < nt->count; j++) {
       if (j != copy && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", copy);
-      if (nt_kind(nt, j) == NK_CallNode && nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__enum_named"))
+      if (nt_kind(nt, j) == NK_CallNode && nt_name_is(nt, j, SYM_U_ENUM_NAMED))
         nt_node_set_str(nt, j, "enum_label", elab);
     }
     { int sb = nt_ref(nt, id, "block");
@@ -28687,7 +28737,7 @@ int desugar_builtins(Compiler *c) {
       if (bi >= nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
       for (int j = cbase; j < nt->count; j++) {
         if (j != copy && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", copy);
-        if (nt_kind(nt, j) == NK_CallNode && nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__enum_named"))
+        if (nt_kind(nt, j) == NK_CallNode && nt_name_is(nt, j, SYM_U_ENUM_NAMED))
           nt_node_set_str(nt, j, "enum_label", sp_builtin_enum_names[bi]);
       }
       if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
@@ -29816,7 +29866,7 @@ static int spl_pure_recv(const NodeTable *nt, int r) {
      temporary, the arm walked the Array and answered it, not the Hash) */
   if (k == NK_CallNode && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 &&
       (nt_str(nt, r, "enum_recv") ||
-       (nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "__enum_to_a"))))
+       (nt_name_is(nt, r, SYM_U_ENUM_TO_A))))
     return nt_ref(nt, r, "receiver") >= 0 && spl_pure_recv(nt, nt_ref(nt, r, "receiver"));
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode ||
          nt_is_const_ref_kind(k);
@@ -31947,11 +31997,14 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     if (!ok) continue;
     /* Forwarded blocks keep their earlier route after the fixpoint. Array#group_by
        needs its Enumerable copy even for &:m: the parser has already turned
-       that into a one-parameter block and there is no Array emitter for it. */
+       that into a one-parameter block and there is no Array emitter for it. So does
+       any `&:m` walk over an Array of boxed values typed only after the fixpoint (the
+       values of a Hash stored into through a reader from outside its class): the
+       Array emitters left it to the method no class answers. */
     if (g_enum_late) {
       int lb = nt_ref(nt, id, "block");
       if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode) continue;
-      if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && sp_streq(name, "group_by"))) continue;
+      if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && (sp_streq(name, "group_by") || rt == TY_POLY_ARRAY))) continue;
     }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);
     if (copy < 0 || copy >= nt->count) continue;   /* no copy was made for this site */
@@ -33383,7 +33436,7 @@ static int bx_program_aliases(Compiler *c, const char *nm) {
       int nn = nt_ref(nt, id, "new_name");
       names = nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), nm);
     }
-    else if (k == NK_CallNode && nt_str(nt, id, "name") && is_alias_method_name(nt_str(nt, id, "name"))) {
+    else if (k == NK_CallNode && nt_name_is(nt, id, SYM_ALIAS_METHOD)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       const char *an = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
       names = !an || sp_streq(an, nm);
@@ -38804,7 +38857,7 @@ static int enum_reopen_def_names(NodeTable *nt, const int *par, int n0, const ch
            nt_kind(nt, a) != NK_SingletonClassNode)
       a = par[a];
     int cp = a >= 0 && nt_kind(nt, a) == NK_ModuleNode ? nt_ref(nt, a, "constant_path") : -1;
-    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !is_enumerable_module_name(nt_str(nt, cp, "name"))) continue;
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !nt_name_is(nt, cp, SYM_ENUMERABLE)) continue;
     int argc = 0, one = k == NK_AliasMethodNode ? nt_ref(nt, id, "new_name") : -1;
     const int *argv = NULL;
     if (maker) {
@@ -38845,7 +38898,7 @@ static int enum_struct_includes(NodeTable *nt) {
     if (has) break;
     int cp = nt_ref(nt, mod, "constant_path");
     has = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && !nt_int(nt, mod, "node_bi", 0) &&
-          is_enumerable_module_name(nt_str(nt, cp, "name"));
+          nt_name_is(nt, cp, SYM_ENUMERABLE);
   }
   if (!has) return 0;
   int n0 = nt->count, changed = 0;
@@ -39449,8 +39502,7 @@ int desugar_singleton_body_self(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") ||
-        !sp_streq(nt_str(nt, r, "name"), "singleton_class") || nt_ref(nt, r, "arguments") >= 0) continue;
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_SINGLETON_CLASS) || nt_ref(nt, r, "arguments") >= 0) continue;
     int x = nt_ref(nt, r, "receiver");
     if (x >= 0 && nt_kind(nt, x) == NK_ConstantReadNode && sc_reflect_on_class(nt, id, nt_str(nt, x, "name")))
       changed = 1;
@@ -39483,7 +39535,7 @@ static int scm_declarer(const char *nm) {
   return 0;
 }
 static int scm_class_receiver(const NodeTable *nt, int r, int in_body) {
-  if (nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), "singleton_class") ||
+  if (nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_SINGLETON_CLASS) ||
       nt_ref(nt, r, "arguments") >= 0 || nt_ref(nt, r, "block") >= 0) return -2;
   int x = nt_ref(nt, r, "receiver");
   NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_SelfNode;
@@ -39710,8 +39762,7 @@ int desugar_body_singleton_class_meta_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   int r = nt_ref(nt, id, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") ||
-      !sp_streq(nt_str(nt, r, "name"), "singleton_class")) return 0;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_SINGLETON_CLASS)) return 0;
   const int *parent = lower_parents(c, lc);
   int changed = 0;
   if (parent[id] >= 0 && nt_kind(nt, parent[id]) != NK_StatementsNode && scm_lift_attr_value(c, nt, parent, id)) {
@@ -40077,7 +40128,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     /* An omitted block has the same empty class body as `{}`. */
     if (blk < 0) {
       if (ac > (is_module ? 0 : 1)) continue;
-      if (super_node >= 0 && is_embedding_builtin(nt_str(nt, super_node, "name"))) continue;
+      if (super_node >= 0 && nt_name_has(nt, super_node, BN_EMBEDDING_BUILTIN)) continue;
       /* (one evaluated more than once that makes no class of its own each
          time is the call plan's to refuse: one static class would not do) */
       if (!rt && cn_site_repeats(nt, parent, id)) continue;
@@ -46187,7 +46238,7 @@ int desugar_dynamic_const_get(Compiler *c) {
   ScgQual q; memset(&q, 0, sizeof q);
   int user_def = 0;
   for (int id = 0; id < n0 && !user_def; id++)
-    if (nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), "const_defined?")) user_def = 1;
+    if (nt_kind(nt, id) == NK_DefNode && nt_name_is(nt, id, SYM_CONST_DEFINED_P)) user_def = 1;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -48235,7 +48286,7 @@ int desugar_const_ivar_access(Compiler *c) {
      that module's (the module's leaf name, the hook's body) */
   int *xh = NULL, nxh = 0, cxh = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    if (d < n0 && nt_ref(nt, d, "receiver") < 0 && is_hook_protocol_name(nt_str(nt, d, "name"))) { nxh = 1; break; }
+    if (d < n0 && nt_ref(nt, d, "receiver") < 0 && nt_name_has(nt, d, BN_P_IS_HOOK_PROTOCOL_NAME)) { nxh = 1; break; }
   }
   if (nxh) {
     nxh = 0;
@@ -48245,7 +48296,7 @@ int desugar_const_ivar_access(Compiler *c) {
       const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       for (int j = 0; j < bn; j++)
         if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 &&
-            is_hook_protocol_name(nt_str(nt, bb[j], "name")) && nt_ref(nt, bb[j], "body") >= 0) {
+            nt_name_has(nt, bb[j], BN_P_IS_HOOK_PROTOCOL_NAME) && nt_ref(nt, bb[j], "body") >= 0) {
           SP_VEC_ENSURE(xh, cxh, nxh + 2, 8);
           xh[nxh++] = mod; xh[nxh++] = nt_ref(nt, bb[j], "body");
         }
@@ -48260,7 +48311,7 @@ int desugar_const_ivar_access(Compiler *c) {
     int m = mn && (nxh || civ_body_has_hook(nt, bb, bn)) ? civ_target_body(nt, mn) : -1;
     for (int j = 0; m >= 0 && nxh && j < bn; j++) {
       int item = bb[j], ac = 0;
-      if (nt_kind(nt, item) != NK_CallNode || nt_ref(nt, item, "receiver") >= 0 || !is_extend_name(nt_str(nt, item, "name"))) continue;
+      if (nt_kind(nt, item) != NK_CallNode || nt_ref(nt, item, "receiver") >= 0 || !nt_name_is(nt, item, SYM_EXTEND)) continue;
       const int *av0 = nt_call_args(nt, item, &ac);
       int *av = ac > 0 ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL;
       if (ac > 0) memcpy(av, av0, sizeof(int) * (size_t)ac);
@@ -49065,7 +49116,7 @@ static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *
     const char *bn0 = mod ? class_def_bare_name(nt, id) : NULL;
     for (int k2 = 0; bn0 && k2 < bn; k2++)
       if (nt_kind(nt, bs[k2]) == NK_CallNode && nt_ref(nt, bs[k2], "receiver") < 0 &&
-          sp_streq(nt_str(nt, bs[k2], "name"), "module_function")) {
+          nt_name_is(nt, bs[k2], SYM_MODULE_FUNCTION)) {
         h->mf = biv_grow(h->mf, h->nmf, &cmf, sizeof *h->mf);
         h->mf[h->nmf++] = bn0;
         break;
@@ -50244,7 +50295,7 @@ int desugar_index_assign_user_recv(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     /* ENV's own [] and []= (no program constant named ENV): a key with
        effects is held in a local, read for both calls */
-    int env = rk == NK_ConstantReadNode && is_env_const(nt_str(nt, recv, "name")) && !comp_const(c, "ENV");
+    int env = rk == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ENV) && !comp_const(c, "ENV");
     if (env && nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     if (!ix_pure(nt, recv) || (!env && !ix_pure(nt, av[0]))) continue;
     if (!env && (nt_is_const_ref_kind(rk))) {
@@ -54178,7 +54229,7 @@ int desugar_class_eval_block_stmts(Compiler *c) {
     memcpy(bb, bb0, sizeof(int) * (size_t)bn);
     for (int i = 0; i < bn; i++) {
       int st = bb[i], an = 0;
-      if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st) || !is_class_eval_family(nt_str(nt, st, "name"))) continue;
+      if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st) || !nt_name_has(nt, st, BN_CLASS_EVAL_FAMILY)) continue;
       int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block");
       (void)nt_call_args(nt, st, &an);
       if (an || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nt_str(nt, recv, "name")) continue;
@@ -54427,4 +54478,84 @@ int desugar_const_picked_value_at(Compiler *c, LowerCtx *lc, int id) {
   }
   nt_node_set_ref(nt, h, f, t);
   return 1;
+}
+
+/* A bare visibility word (`private`, `module_function`: no receiver, argument or block) in a class or module body
+   whose value a statement reads (`x = private`, `[(private)]`): it sets the default for the defs after it as the
+   statement does, so it runs as a statement of its own just ahead, and its place reads nil, the bare word's value.
+   Only through nodes that evaluate every operand once and in order, and in a statement that holds no def (whose
+   order against the word would change). */
+static int bvw_bare(const NodeTable *nt, int n) {
+  return nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "arguments") < 0 &&
+         nt_ref(nt, n, "block") < 0 && visibility_of_name(nt_str(nt, n, "name"));
+}
+static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
+  if (n < 0 || depth > 32) return -1;
+  if (par >= 0 && bvw_bare(nt, n)) { *wpar = par; return n; }
+  switch (nt_kind(nt, n)) {
+    case NK_CallNode:
+      if (nt_ref(nt, n, "block") >= 0) return -1;
+      /* fallthrough */
+    case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableWriteNode: case NK_ConstantWriteNode: case NK_ParenthesesNode: case NK_StatementsNode:
+      break;
+    default:
+      return -1;
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++) {
+    int f = bvw_find(nt, nt_ref_at(nt, n, j), n, wpar, depth + 1);
+    if (f >= 0) return f;
+  }
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++) {
+      int f = bvw_find(nt, ids[q], n, wpar, depth + 1);
+      if (f >= 0) return f;
+    }
+  }
+  return -1;
+}
+static int bvw_has_def(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_DefNode) return 1;
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (bvw_has_def(nt, nt_ref_at(nt, n, j))) return 1;
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++)
+      if (bvw_has_def(nt, ids[q])) return 1;
+  }
+  return 0;
+}
+int desugar_body_word_value(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, grown = 0, n0 = nt->count;
+  for (int d = 0; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode) continue;
+    int body = class_def_body(nt, d), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i], wpar = -1;
+      int w = bvw_find(nt, st, -1, &wpar, 0);
+      if (w < 0 || bvw_has_def(nt, st)) continue;
+      int nil = nt_new_node(nt, "NilNode");
+      if (nil < 0) continue;
+      nt_copy_loc(nt, nil, w);
+      grown = 1;
+      nt_replace_child(nt, wpar, w, nil);
+      int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
+      if (!nb) continue;
+      memcpy(nb, bb, sizeof(int) * (size_t)i);
+      nb[i] = w;
+      memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
+      nt_node_set_arr(nt, body, "body", nb, bn + 1);
+      free(nb);
+      bb = nt_arr(nt, body, "body", &bn);
+      changed = 1;   /* (st is next, one further on: another word in it is taken then) */
+    }
+  }
+  if (grown) comp_grow_node_arrays(c);
+  return changed;
 }

@@ -4666,6 +4666,7 @@ int iter_recv_bind_once(Compiler *c, int node) {
    that receives what `e.each { }` answers. */
 static int g_enum_walk_res = 0;
 void set_enum_walk_result(int tmp) { g_enum_walk_res = tmp; }
+int enum_walk_result_pending(void) { return g_enum_walk_res != 0; }
 
 /* A boxed receiver's `each { }` that the run-time dispatch serves because a
    class of the program takes a block for `each` built a proc and called
@@ -4860,7 +4861,7 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   /* a boxed Enumerator's `each { }` answers its walk's result -- the
      collection an `each` Enumerator was made from -- not the Enumerator */
   else if (walked) buf_printf(b, " _t%d; })", twres);
-  else if (rr.kind == RK_BOXED && nt_str(nt, id, "name") && is_each_name(nt_str(nt, id, "name")))
+  else if (rr.kind == RK_BOXED && nt_name_is(nt, id, SYM_EACH))
     buf_printf(b, " sp_poly_each_answer(_t%d); })", ta);
   else buf_printf(b, " _t%d; })", ta);
   if (to) view_unbind(g_n_argov - 1);

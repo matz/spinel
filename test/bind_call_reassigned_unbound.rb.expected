@@ -1,0 +1,20 @@
+[:left, 1]
+[:right, "two"]
+[:right, [3]]
+[:left, nil]
+[:left, "forwarded"]
+[:right, "forwarded"]
+TypeError
+:token
+[:first, :token]
+[:second, :other]
+:argument
+:block
+[:left, 6]
+:wrong_owner
+:block
+:mismatch
+:block
+:supplied
+[:left, 1]
+[1, 2]

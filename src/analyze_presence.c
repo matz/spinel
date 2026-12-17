@@ -440,7 +440,7 @@ static int ivs_reflect_only(Compiler *c, int cid, const char *ivn) {
   int found = 0, scoped = 0;
   /* asked per class and ivar: the calls of the name, not every call */
   for (int u = an_calls_named_first(c, "instance_variable_set"); u >= 0; u = an_calls_named_next(u)) {
-    if (nt_kind(nt, u) != NK_CallNode || !is_ivar_set_name(nt_str(nt, u, "name"))) continue;
+    if (nt_kind(nt, u) != NK_CallNode || !nt_name_is(nt, u, SYM_INSTANCE_VARIABLE_SET)) continue;
     int ac; const int *av = nt_call_args(nt, u, &ac);
     if (ac != 2) continue;
     const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
@@ -722,7 +722,7 @@ static int ivs_noinit(Compiler *c, int cid) {
     c->pres.noinit = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
     c->pres.noinit_n = c->nclasses;
     for (int u = an_calls_named_first(c, "allocate"); u >= 0; u = an_calls_named_next(u)) {
-      if (nt_kind(nt, u) != NK_CallNode || !is_allocate_name(nt_str(nt, u, "name"))) continue;
+      if (nt_kind(nt, u) != NK_CallNode || !nt_name_is(nt, u, SYM_ALLOCATE)) continue;
       int r = nt_ref(nt, u, "receiver");
       if (r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode))
         ivs_noinit_mark(c, const_node_class_index(c, r));

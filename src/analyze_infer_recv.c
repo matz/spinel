@@ -897,7 +897,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
     for (int q = 0; reads[q]; q++) if (sp_streq(pn, reads[q])) return 1;
     return 0;
   }
-  if (k == NK_CallNode && is_push_alias(nt_str(nt, n, "name"))) {
+  if (k == NK_CallNode && nt_name_has(nt, n, BN_P_IS_PUSH_ALIAS)) {
     int r = nt_ref(nt, n, "receiver");
     if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), p0)) {
       /* the push answers the accumulator: thrown away (a statement before

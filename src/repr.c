@@ -1354,7 +1354,7 @@ int repr_string_element_slot(Compiler *c, int v) {
   if (!strh_var_read(nt, recv) || string_element_op(c, v, TY_UNKNOWN) != STRH_ELEM) return 0;
   int argc;
   const int *argv = nt_call_args(nt, v, &argc);
-  if (!argc) return is_endpoint_query(nt_str(nt, v, "name"));
+  if (!argc) return nt_name_is2(nt, v, SYM_FIRST, SYM_LAST);
   NodeKind k = nt_kind(nt, argv[0]);
   return k == NK_IntegerNode || k == NK_LocalVariableReadNode || k == NK_StringNode || k == NK_SymbolNode;
 }
@@ -1366,7 +1366,7 @@ int repr_string_conversion_operand(Compiler *c, int v) {
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(c->nt, v) != NK_CallNode) return -1;
   int r = nt_ref(c->nt, v, "receiver");
-  return r >= 0 && is_receiver_conversion(nt_str(c->nt, v, "name")) &&
+  return r >= 0 && nt_name_has(c->nt, v, BN_P_IS_RECEIVER_CONVERSION) &&
          call_plain_argc(c, v) == 0 && (nt_ref(c->nt, v, "block") < 0 || nt_int(c->nt, v, "dyn_arm", 0)) &&
          comp_recv_type(c, r) == TY_STRING &&
          (cplan_user(c, v).dispatch == CP_NONE || repr_user_answers_self(c, v)) ? r : -1;
@@ -1608,7 +1608,7 @@ int repr_frozen_literal(Compiler *c, int n) {
   if (k == NK_StringNode) return nt_int(nt, n, "fzl", 0) != 0;
   if (k == NK_InterpolatedStringNode) return nt_int(nt, n, "fzl", 0) != 0 && interp_is_literal_fold(nt, n);
   if (k != NK_CallNode || nt_ref(nt, n, "arguments") >= 0 || nt_ref(nt, n, "block") >= 0 ||
-      (bop_share_named(TY_STRING, nt_str(nt, n, "name")) != BSH_FROZEN && !is_freeze_name(nt_str(nt, n, "name")))) return 0;
+      (bop_share_named(TY_STRING, nt_str(nt, n, "name")) != BSH_FROZEN && !nt_name_is(nt, n, SYM_FREEZE))) return 0;
   return repr_frozen_literal(c, nt_ref(nt, n, "receiver"));
 }
 /* ...whose bytes are all ASCII (str_literal_ascii): appended to a text, it

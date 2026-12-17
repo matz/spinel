@@ -22,6 +22,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "types.h"   /* sp_streq -- used by the node-table accessors below */
+#include "builtin_names.h"   /* BnTraits, BN_TRAIT_COUNT -- per-symbol trait cache */
 
 /* Field lookups are by NAME and are the compiler's hottest operation
    (nt_str alone: ~160M calls and ~20% of self time on a 37k-line compile).
@@ -282,11 +283,12 @@ typedef struct {
   /* the name written for each slot a pass named (nt_slot_name, nt_set_local_name) */
   struct NtSlots *slots;
   /* arena-backed interned symbol table (node_table.c), owned by and freed
-     with the table. sym_cstr[sid] / sym_len[sid] are mirrored directly here
-     for O(1) inline lookup from SpSymId (0 = none, 1..sym_count). */
+     with the table. sym_cstr[sid] / sym_len[sid] / sym_traits[sid] are mirrored
+     directly here for O(1) inline lookup from SpSymId (0 = none, 1..sym_count). */
   struct NtSymTable *syms;
   const char *const *sym_cstr;
   const size_t *sym_len;
+  const BnTraits *sym_traits;
   int sym_count;
   /* transient per-file Prism constant-id -> SpSymId cache during parse */
   SpSymId *pm_sym_map;
@@ -696,6 +698,17 @@ static inline SpSymId nt_name_sym(const NodeTable *nt, int id) {
 }
 static inline int nt_name_is(const NodeTable *nt, int id, SpSymId sym) {
   return sym != SP_SYM_NONE && nt_name_sym(nt, id) == sym;
+}
+static inline int nt_name_is2(const NodeTable *nt, int id, SpSymId a, SpSymId b) {
+  SpSymId s = nt_name_sym(nt, id);
+  return s != SP_SYM_NONE && (s == a || s == b);
+}
+static inline int nt_sym_has(const NodeTable *nt, SpSymId sym, unsigned bit) {
+  if (!sym || sym > (SpSymId)nt->sym_count || bit >= BN_TRAIT_COUNT) return 0;
+  return (nt->sym_traits[sym].w[bit >> 6] & (UINT64_C(1) << (bit & 63))) != 0;
+}
+static inline int nt_name_has(const NodeTable *nt, int id, unsigned bit) {
+  return nt_sym_has(nt, nt_name_sym(nt, id), bit);
 }
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
 void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags);

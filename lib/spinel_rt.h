@@ -2246,6 +2246,7 @@ int sp_sock_rl_flag(sp_RbVal v);
    else, such as a Hash or a String, is CRuby's ArgumentError. An integer
    unit gives an Integer, the other units a Float. */
 sp_RbVal sp_process_clock_dyn(sp_int clock_id, sp_RbVal unit, int res);
+sp_int sp_process_clock_arg(sp_RbVal v, int res);   /* lib/sp_poly_cold.c: a clock id the run gives, a Symbol's too */
 int sp_sock_rl_flag(sp_RbVal v);
 /* A *_nonblock call's `exception:` switch read at run time: IO's
    read_nonblock and write_nonblock take true or false alone, and a socket
@@ -6745,6 +6746,11 @@ static inline sp_float sp_int_pow_float(sp_int a, sp_float b) {
   if (a == 0 && isnan(b)) return 0.0;
   return sp_float_pow((sp_float)a, b);
 }
+/* ...the same with the Integer base already read as a double */
+static inline sp_float sp_int_pow_float_d(sp_float a, sp_float b) {
+  if (a == 0.0 && isnan(b)) return 0.0;
+  return sp_float_pow(a, b);
+}
 /* rb_cmperr operand description: special constants and Floats read as their
    inspect (3, 1.5, nil, true, :sym), everything else as its class name --
    "comparison of VerN with 3 failed", not "... with Integer failed". */
@@ -7335,6 +7341,7 @@ static const char *sp_poly_cmp_err_repr(sp_RbVal v) {
 }
 sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
+sp_bool sp_poly_re_linear_time(sp_RbVal v);
 /* clamp(lo, hi) where a nil bound is an open (unbounded) side: a nil lo skips
    the lower comparison, a nil hi the upper. Returns the chosen boxed operand so
    its Integer/Float class is preserved. Both bounds present falls back to the
@@ -8439,6 +8446,16 @@ sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a);
 static sp_PolyArray *sp_PolyArray_to_a(sp_PolyArray *a) { return a ? a : sp_PolyArray_new(); }
 /* The Array `*a` spreads in a call: a copy, and `*nil` is nothing, an empty Array (a rest built from a nil splat is [], #9347). */
 static sp_PolyArray *sp_PolyArray_splat(sp_PolyArray *a) { return a ? sp_PolyArray_dup(a) : sp_PolyArray_new(); }
+/* Hold the elements supplied by *v before evaluating later arguments.
+   Conversion copies a typed array but can return the caller's PolyArray. */
+static sp_RbVal sp_splat_snapshot(sp_RbVal v) {
+  sp_RbVal a = sp_splat_to_array(v);
+  SP_GC_ROOT_RBVAL(a);
+  sp_PolyArray *items = sp_poly_to_poly_array(a);
+  if (a.tag == SP_TAG_OBJ && a.v.p == (void *)items) items = sp_PolyArray_splat(items);
+  return sp_box_poly_array(items);
+}
+
 sp_PolyArray *sp_PolyArray_entries(sp_PolyArray *a);
 sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src);
 /* Array#replace where the SOURCE is of another kind -- `[1, 2].replace(["x"])`
@@ -15425,6 +15442,14 @@ static sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
       (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
     return sp_poly_case_eq_callable(pat, e);
   return sp_box_bool(sp_poly_case_eq(pat, e));
+}
+/* sp_poly_case_eq_val for an explicit `pat === e` the program wrote: a
+   Regexp's sets $~, as CRuby's Regexp#=== does (the builtins' own, grep's,
+   leave it alone) */
+static sp_bool sp_poly_case_eq_match(sp_RbVal pat, sp_RbVal e);
+static sp_RbVal sp_poly_case_eq_val_match(sp_RbVal pat, sp_RbVal e) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) return sp_box_bool(sp_poly_case_eq_match(pat, e));
+  return sp_poly_case_eq_val(pat, e);
 }
 /* `pat === e` where CRuby's Regexp#=== sets $~: a `when` arm, an explicit
    ===. Every other pattern answers as sp_poly_case_eq. */

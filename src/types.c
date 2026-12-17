@@ -81,6 +81,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"group_by", PF_ENUM, 0, -1, 1}, {"partition", PF_ENUM, 0, -1, 1},
   {"each_with_object", PF_ENUM, 0, -1, 1}, {"chunk_while", PF_ENUM, 0, -1, 1},
   {"slice_when", PF_ENUM, 0, -1, 1},
+  /* the pattern forms: the materialized groups of the elements (emit_op_array_slice_groups) */
+  {"slice_before", PF_ENUM, 1, 1, 0}, {"slice_after", PF_ENUM, 1, 1, 0},
   /* Names served by unboxing to an Array, on an Array at run time; a mutator
      writes its result back into a typed original. */
   {"sort!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"sort_by!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 1},
@@ -178,8 +180,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"union", PF_ARRAY, 0, 0, 0}, {"difference", PF_ARRAY, 0, 0, 0}, {"intersection", PF_ARRAY, 0, 0, 0},
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
   {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
-  {"find_index", PF_ARRAY | PF_HASH, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
-  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
+  {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
   {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
   {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},
   {"dedup", PF_STRING, 0, 0, 0}, {"encode!", PF_STRING | PF_MUT | PF_VAL_SELF, 0, 0, 0},

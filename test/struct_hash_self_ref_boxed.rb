@@ -22,3 +22,16 @@ l = S.new(k)
 k.a = l
 p m == k, m.hash == k.hash
 p [s].hash == [t].hash
+# a member that holds a recursive struct is cut as a whole where the repeat
+# is met, as CRuby's rb_exec_recursive_outer cuts it
+Car = Struct.new(:make, :model)
+car = Car.new("Honda", "Accord")
+similar = Car.new("Honda", "Accord")
+car.make = car
+similar.make = car
+p car.hash == similar.hash
+bc = id(Car.new("Honda", "Accord"))
+bs = id(Car.new("Honda", "Accord"))
+bc.make = bc
+bs.make = bc
+p bc.hash == bs.hash, bc.hash == car.hash, bs.hash == similar.hash

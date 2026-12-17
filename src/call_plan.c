@@ -20286,6 +20286,44 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   return buf;
 }
 
+/* Does call id, on a builtin's value (a Rational, a String, an Array; a boxed one that may be), name a method a
+   reopening of a builtin module among the value's ancestors (Comparable, Enumerable) defines only under a run-time
+   condition, as a lone def another method answers beside (cond_lone)? The record arms the program's classes that
+   mix the module in, not the builtin's: the call reached the method behind it, Object's, whether the branch ran or
+   not. */
+static int cplan_builtin_mixin_cond_gap(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver");
+  if (!name || r < 0 || cplan_builtin_call(c, id)) return 0;
+  TyKind rt = comp_ntype(c, r);
+  if (ty_is_object(rt) || rt == TY_UNKNOWN) return 0;
+  /* (the program's lone defs of the name in a builtin mixin's reopening) */
+  int held[8], nh = 0;
+  for (int s = 1; s < c->nscopes && nh < 8; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->is_cmethod || !sc->name || !sp_streq(sc->name, name) || sc->class_id < 0 || sc->def_node < 0 ||
+        !nt_int(nt, sc->def_node, "cond_lone", 0) || !c->classes[sc->class_id].name ||
+        !builtin_mixin_module_id(c->classes[sc->class_id].name) || sp_streq(c->classes[sc->class_id].name, "Kernel"))
+      continue;
+    held[nh++] = sc->class_id;
+  }
+  if (!nh) return 0;
+  if (rt == TY_POLY) return 1;
+  const char *cls = rt == TY_RATIONAL ? "Rational" : rt == TY_COMPLEX ? "Complex" : builtin_class_of_type(rt);
+  const char *anc = cls ? core_class_ancestors(cls) : NULL;
+  for (const char *p = anc; p; ) {
+    size_t len; const char *nx = core_ancestor_step(p, &len);
+    char nm[64];
+    if (len < sizeof nm) {
+      memcpy(nm, p, len); nm[len] = 0;
+      int ak = comp_builtin_class_named(c, nm);
+      for (int i = 0; ak >= 0 && i < nh; i++) if (held[i] == ak) return 1;
+    }
+    p = nx;
+  }
+  return 0;
+}
 /* in the order codegen meets them: the prepasses, then the emitters */
 static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, size_t cap) {
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
@@ -20401,6 +20439,10 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   int gap = what ? 0 : cplan_bycount_gap(c, id);
   if (gap) {
     cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, cond_def_override_why(gap == BYCOUNT_FRONT), buf, cap);
+    return;
+  }
+  if (!what && cplan_builtin_mixin_cond_gap(c, id)) {
+    cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, cond_def_override_why(0), buf, cap);
     return;
   }
   if (!what && cplan_capture_ctor_unbound(c, id)) {

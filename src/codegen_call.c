@@ -19813,13 +19813,9 @@ static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Bu
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
-  int sv_pd1 = g_prot_declared; g_prot_declared = id;
   cplan_call_vis(c, id, CVIS_GUARD | CVIS_SKIP_ROOT, &vr);
-  g_prot_declared = sv_pd1;
-  if (vr.kind != CVR_INSTANCE || vr.vis != SP_VIS_PROTECTED || !vr.plain || vr.at_main) return 0;
-  int owner = -1;
-  if (cplan_method_vis(c, id, vr.vcid, vr.vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
-  if (!protected_self_cond(c, id, owner, vr.vcid, cond)) return 0;
+  if (vr.protected_guard < 0 || !vr.plain || vr.at_main) return 0;
+  if (!protected_self_cond(c, id, vr.protected_guard, vr.vcid, cond)) return 0;
   Buf *sv_pre = g_pre;
   int sv_pd2 = g_prot_declared; g_prot_declared = id;
   g_pre = cpre;

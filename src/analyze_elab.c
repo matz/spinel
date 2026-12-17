@@ -25031,7 +25031,8 @@ void elab_absent_aliases(Compiler *c) {
       if (v->kind != LR_ALIAS || !v->target || v->unplaced || v->body || v->absent) continue;
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
-      int stopped = h->b && h->a >= 0 && elab_cmethod_stops_at(c, h->a, v->target, elab_point_of(c, v->node));
+      int stopped = h->b && h->a >= 0 && !elab_runs_later(c, v->node) &&
+                    elab_cmethod_stops_at(c, h->a, v->target, elab_point_of(c, v->node));
       if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
       /* (a `class Class` reopening is registered as the module Class__reopen) */

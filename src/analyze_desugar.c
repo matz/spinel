@@ -401,6 +401,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
       if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
+      /* A known earlier call has no guard to mark its fallback. Preserve
+         that proof when the local becomes a constant. A prior def or a
+         nil guard already kept the original class-value route above. */
+      else if (order == PROG_AFTER) nt_node_set_int(nt, id, "record_alias_else", id + 1);
       changed = 1;
     }
   }

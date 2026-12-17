@@ -43202,6 +43202,17 @@ static int cm_alias_copy(NodeTable *nt, int id, int live) {
   return copy;
 }
 
+/* The guard replaces id. Keep its original receiver and arguments
+   reachable on the live arm so the load frame can still place them.
+   Only the fallback needs its own subtree. The call is conditional. */
+static int cm_alias_live_call(NodeTable *nt, int id) {
+  int live = bo_shallow_copy(nt, id);
+  nt_pass_flag_clear(nt, live, NT_PF_NODE_IN_PLACE);
+  nt_node_set_int(nt, live, "cm_alias_checked", 1);
+  nt_node_set_int(nt, live, "cm_alias_unsure", 0);
+  return live;
+}
+
 int an_record_alias_start(Compiler *c, int an) {
   int prior = nt_int(c->nt, an, "record_alias_prior", 0) - 1;
   return prior >= 0 ? c->scopes[prior].def_node : an;
@@ -43224,7 +43235,7 @@ static int cm_alias_prior_arm(Compiler *c, int id, int ci, int an, const char *f
   int mi = an < 0 ? -1 : nt_int(nt, an, "record_alias_prior", 0) - 1;
   if (mi < 0) return other;
   int call = cm_alias_copy(nt, id, 0);
-  cm_alias_on_class(c, call, ci);
+  if (!nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver")))) cm_alias_on_class(c, call, ci);
   cplan_ver_pin(c, call, mi);
   int off = nt_new_node(nt, "FalseNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &off, 1);
@@ -43286,7 +43297,7 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
      arguments before the guard and only copy the resulting reads. */
   int *pre = NULL, np = sent ? sd_hold_call_operands(c, id, &pre, 0) : 0;
   if (np < 0) { free(pre); return -1; }
-  int live = cm_alias_copy(nt, id, 1), early = cm_alias_copy(nt, id, 0);
+  int live = cm_alias_live_call(nt, id), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
   int prior = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
@@ -43316,12 +43327,7 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
   cm_alias_flag_name(c, ci, name, flag, sizeof flag);
   int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
   if (np < 0) { free(pre); return -1; }
-  /* The wrapper replaces id. Keep its original receiver and argument
-     reads reachable in the live arm so the load frame can place them.
-     The call itself is conditional. Only the denied arm needs a clone. */
-  int live = bo_shallow_copy(nt, id), denied = cm_alias_copy(nt, id, 0);
-  nt_pass_flag_clear(nt, live, NT_PF_NODE_IN_PLACE);
-  nt_node_set_int(nt, live, "cm_alias_checked", 1);
+  int live = cm_alias_live_call(nt, id), denied = cm_alias_copy(nt, id, 0);
   int open = nt_new_node(nt, "TrueNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
   cm_alias_guard(c, id, base, pre, np, sd_if(nt, pred, live, denied));
@@ -43368,7 +43374,8 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
           return;
         }
       }
-      unsure = order != PROG_BEFORE;
+      /* Even an earlier def may first be called after the capture. */
+      unsure = order != PROG_BEFORE && !elab_def_before_call(c, id, an);
     }
     if (unsure || (!index && def >= 0)) {
       cm_alias_wrap_checked(c, id, ci, nm, 0);

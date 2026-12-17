@@ -1282,9 +1282,10 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	printf 'module VGem\n  TEXT = File.read(File.expand_path("../../data", __dir__))\nend\n' > "$$root/lib/vgem/text.rb"; \
 	printf 'require_relative "vgem/text"\nmodule VGem\n  DATA = File.binread(File.expand_path("../data", __dir__))\n  LIVE = File.read(File.expand_path("../live", __dir__)).strip\nend\n' > "$$root/lib/vgem.rb"; \
 	printf 'require "vgem"\nputs VGem::TEXT.bytesize, VGem::DATA.unpack1("H*"), VGem::DATA.encoding, VGem::LIVE\nputs File.read(File.expand_path("data", __dir__))\n' > "$$root/main.rb"; \
+	printf '#<SPINEL_SOURCE>%s:1\nputs File.read("%s")\n' "$$root/lib/vgem.rb" "$$root/data" >> "$$root/main.rb"; \
 	$(SPINEL) --embed-file="$$root/data" -I "$$root/lib" "$$root/main.rb" -o "$$tmp/snapshot" >"$$tmp/snapshot.out" 2>&1 && \
 	  echo new > "$$root/live" && echo changed > "$$root/data" && \
-	  [ "$$("$$tmp/snapshot" | tr '\n' ' ')" = "3 610062 ASCII-8BIT new changed " ] || \
+	  [ "$$("$$tmp/snapshot" | tr '\n' ' ')" = "3 610062 ASCII-8BIT new changed changed " ] || \
 	  { echo "cli-opts-test: FAIL (--embed-file must affect only the selected library read)"; sed -n 1,3p "$$tmp/snapshot.out"; ok=0; }; \
 	mkdir -p "$$tmp/shadow/openssl"; printf 'module OpenSSL\n  def self.whoami = "project"\nend\n' > "$$tmp/shadow/openssl/openssl.rb"; \
 	printf 'require "openssl"\nputs OpenSSL.whoami\n' > "$$tmp/shadow.rb"; \

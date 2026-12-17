@@ -7368,7 +7368,10 @@ int an_library_path_is(Compiler *c, int nid, const char *path) {
   const NodeTable *nt = c->nt;
   /* File zero is the entry program. A require_relative child has no
      library tier, but still has its own root in the load graph. */
-  int fid = nid < 0 ? -1 : (int)nt_int(nt, nid, "node_file", -1);
+  if (nid < 0) return 0;
+  /* A source marker changes the displayed file, not where the read runs. */
+  long long fid = nt_int(nt, nid, "node_src_file", -1);
+  if (fid < 0) fid = nt_int(nt, nid, "node_file", -1);
   if (fid <= 0 || fid >= nt->nfile_roots) return 0;
   if (nt_kind(nt, nid) == NK_StringNode) return nt_str_is(nt, nid, "content", path);
   if (nt_kind(nt, nid) != NK_CallNode || !nt_str_is(nt, nid, "name", "expand_path")) return 0;

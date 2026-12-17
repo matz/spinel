@@ -1079,6 +1079,12 @@ int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int
 /* ...and the versions of cls's own history of `name` alone, numbered as
    there */
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
+   alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
+   the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
+int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
+/* ...is the instance-side alias of `name` made at node in class cls one such alias? */
+int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node);
 /* ...and whether one of them is the method scope `scope` made of (its def
    or alias: LrDef.scope): 1, 0, or -1 with no record */
 int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int scope);
@@ -1394,6 +1400,10 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name);
    The later of the two answers: 1 main's, 0 Object's, -1 where the record
    cannot tell (as elab_main_method_vis_at). */
 int elab_main_def_live_at(Compiler *c, int node, const char *name);
+/* Is every entry of class cls's own instance-side history of `name` placed after node, which runs once where the
+   record places it: no method of the class's own of the name has been made there (an own method list leaves it out);
+   0 where the record cannot tell */
+int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node);
 /* ... when no change of it follows: elab_method_vis_at's answer at p, or -1
    where an entry of the name's histories along cls's superclass chain at or
    after p (one in another region too, whose order is not known, and an
@@ -1619,6 +1629,9 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
 int an_indexed_each_source(const NodeTable *nt, int recv);
+/* The absolute path a whole-file read in a required library names, from an absolute literal or
+   File.expand_path("...", __dir__) (malloc'd), or NULL. */
+char *an_library_read_path(Compiler *c, int nid);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
 
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen

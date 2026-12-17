@@ -7573,6 +7573,17 @@ sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   return c <= 0;
 }
 
+/* Regexp.linear_time? of a boxed value: a Regexp's pattern, or a String's
+   (#to_str's) as the source it compiles, inspected for what defeats a linear
+   match; any other value is the TypeError of its conversion to a String */
+sp_bool sp_poly_re_linear_time(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return sp_re_src_linear_time(sp_re_source(v.v.p));
+  SP_GC_ROOT_RBVAL(v);
+  const char *s = sp_rbval_is_string(v) ? sp_rbval_string_bytes(v) : sp_poly_check_str(v);
+  if (!s) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(v)));
+  return sp_re_src_linear_time(s);
+}
+
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;

@@ -2255,10 +2255,16 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
       if (rrt == TY_NIL) {
-        /* nil&.foo always returns nil */
+        /* nil&.foo always returns nil, once the receiver has run (`f&.foo` with a method f that always answers
+           nil still calls f) */
         TyKind ret = repr_as_ty(c, id);
         const char *dv = default_value_from_compiler(c, ret);
-        buf_puts(b, dv ? dv : "0");
+        if (lzsrc < 0 && subtree_has_side_effect(c, recv)) {
+          buf_puts(b, "((void)(");
+          emit_expr(c, recv, b);
+          buf_printf(b, "), %s)", dv ? dv : "0");
+        }
+        else buf_puts(b, dv ? dv : "0");
         return 1;
       }
       if (emit_safe_nav_freeze_handle(c, id, name, recv, b)) return 1;
@@ -2781,7 +2787,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            class the way CRuby does -- a Regexp matches, a Range covers, a
            Class tests membership. Plain equality answered false for all of
            them (#3963). */
-        buf_printf(&pb3, ") : sp_poly_case_eq_val(_t%d, ", tp3);
+        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body) */
+        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) ? "" : "_match", tp3);
         buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()"); free(ab3.p); }
       buf_puts(&pb3, "); })");
       emit_unbox_text(c, repr_as_ty(c, id), pb3.p ? pb3.p : "sp_box_nil()", b);

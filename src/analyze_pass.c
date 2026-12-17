@@ -20447,6 +20447,73 @@ static int widen_stream_writer_params(Compiler *c) {
   free(set);
   return changed;
 }
+/* A constant path and a short constant name can name the same class.
+   Struct and Data values can also be constructed from a local or inline. */
+static int param_class_receiver(Compiler *c, int recv, NodeKind kind, const char *name) {
+  if (nt_is_const_ref_kind(kind)) return const_node_class_index(c, recv);
+  if (!(kind == NK_LocalVariableReadNode && is_new_name(name)) &&
+      !(kind == NK_CallNode && is_struct_constructor(name) && class_def_is_record_call(c->nt, recv))) return -1;
+  int ci = class_var_static_ci(c, recv);
+  return ci >= 0 && c->classes[ci].is_struct ? ci : -1;
+}
+
+static void bind_known_class(Compiler *c, int id, int ci, const char *name, int *changed) {
+  int mi;
+  if (is_new_name(name)) {
+    if (c->classes[ci].is_struct) {
+      *changed |= struct_new_types_members(c, id, ci);
+      return;
+    }
+    mi = cplan_user_new(c, id, ci);
+    if (mi < 0) mi = cplan_hook_target(c, id, ci, "initialize", NULL);
+  }
+  else {
+    mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
+    if (mi < 0) mi = plan_top_def_target(c, id);
+  }
+  *changed |= bind_call_params(c, id, mi);
+}
+
+/* A class value can build any of the records the call plan permits.
+   A record with its own initialize gets the arguments as a call. */
+static void bind_record_members(Compiler *c, int id, int recv, int *changed) {
+  int ks[8], nk = new_recv_classes(c, recv, ks, 8);
+  int every = nk == 0 && new_recv_every_class(c, recv);
+  int nloop = every ? c->nclasses : nk;
+  for (int q = 0; q < nloop; q++) {
+    int k = every ? q : ks[q];
+    /* (one the receiver never holds builds none: `k = Struct; k = nil if c`,
+       cplan_new_arm_class, as the switch leaves its arm out) */
+    if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct ||
+        cplan_new_arm_initialize(c, id, k) >= 0 || (every && !cplan_new_arm_class(c, recv, k))) continue;
+    *changed |= struct_new_types_members_at(c, id, k, 1);
+  }
+}
+
+static int bind_class_receiver(Compiler *c, int id, int recv, const char *name, int *changed) {
+  const NodeTable *nt = c->nt;
+  NodeKind kind = nt_kind(nt, recv);
+  int mi = class_reopen_cmethod(c, id, recv, name);
+  if (mi >= 0) { *changed |= bind_call_params(c, id, mi); return 1; }
+  int ci = param_class_receiver(c, recv, kind, name);
+  if (ci >= 0) { bind_known_class(c, id, ci, name, changed); return 1; }
+  if (is_new_name(name) && kind == NK_ConstantReadNode && cplan_exc_reopened(c, "initialize", -1)) {
+    int n; const int *args = nt_call_args(nt, id, &n);
+    mi = exc_builtin_reopen_initialize(c, id, nt_str(nt, recv, "name"), n, args);
+    if (mi >= 0) *changed |= bind_call_params(c, id, mi);
+  }
+  if (kind == NK_SelfNode) {
+    if (is_new_name(name)) {
+      Scope *s = comp_scope_of(c, id);
+      if (s && s->is_cmethod && s->class_id >= 0 && c->classes[s->class_id].is_struct)
+        *changed |= struct_new_types_members(c, id, s->class_id);
+    }
+  }
+  else if (nt_type(nt, recv) && cplan_as_new(c, id, -1)) bind_record_members(c, id, recv, changed);
+  /* An instance can define its own ordinary method named new. */
+  return is_new_name(name) && !ty_is_object(infer_type(c, recv));
+}
+
 /* A bare `new` at id in a class method s runs on self, a class that may be
    one below s->class_id: bind its arguments to the initialize its
    construction emits for each (emit_ctor_site_alloc), the site's answer
@@ -21112,114 +21179,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
       if (splat_new && !boxed_rec_aref) continue;
     }
-    /* Class.new -> initialize params; Class.cmethod -> cmethod params */
-    {
-      const char *rty = nt_type(nt, recv);
-      NodeKind rty_k = nt_kind(nt, recv);
-      int rmi = class_reopen_cmethod(c, id, recv, name);
-      if (rmi >= 0) { changed |= bind_call_params(c, id, rmi); continue; }
-      /* M::Sub.new(...) -- resolve by the final path component */
-      if (rty_k == NK_ConstantPathNode) {
-        const char *cn = key_name(c, recv);
-        int ci = cn ? const_node_class_index(c, recv) : -1;
-        /* A Struct or Data is constructed, not called: its arguments type the
-           MEMBERS, and that is done once for every receiver spelling by the
-           branch below. Binding ctor params here instead left every member of
-           a struct only ever built through its qualified name untyped, so a
-           method reading one answered untyped too (#4185). */
-        int cpath_struct = ci >= 0 && sp_streq(name, "new") && c->classes[ci].is_struct;
-        if (cpath_struct) { /* handled below, with the short-name spelling */ }
-        else if (ci >= 0 && sp_streq(name, "new")) {
-          int ucnew = cplan_user_new(c, id, ci);
-          if (ucnew >= 0)
-            changed |= bind_call_params(c, id, ucnew);
-          else
-            changed |= bind_call_params(c, id, cplan_hook_target(c, id, ci, "initialize", NULL));
-        }
-        else if (ci >= 0)
-          changed |= bind_call_params(c, id, call_target(c, id, ci, name, CT_CMETHOD, NULL));
-      }
-      /* An anonymous Struct held in a LOCAL (`st = Struct.new(:x, :y)`) is the
-         same class as the constant form -- class_var_static_ci resolves the
-         local's reads to it -- so its construction types the members the same
-         way. Without this every member of such a struct stayed poly and each
-         field read and arithmetic on it went through the boxed path (#3984). */
-      int lci = (rty_k == NK_LocalVariableReadNode && sp_streq(name, "new"))
-                ? class_var_static_ci(c, recv) : -1;
-      /* So is one built inline, `Struct.new(:a).new(v)` or
-         `Data.define(:a).new(a: v)`: the anon class synthesized for that
-         call node. Left poly, a String member was a boxed copy that an
-         append through its reader never reached. */
-      if (lci < 0 && nt_kind(nt, recv) == NK_CallNode && is_struct_constructor(name) && class_def_is_record_call(nt, recv))
-        lci = class_var_static_ci(c, recv);
-      if (lci >= 0 && !c->classes[lci].is_struct) lci = -1;
-      if (((nt_is_const_ref_kind(rty_k))) || lci >= 0) {
-        int ci = lci >= 0 ? lci : const_node_class_index(c, recv);
-        if (ci >= 0) {
-          if (sp_streq(name, "new") && c->classes[ci].is_struct) {
-            changed |= struct_new_types_members(c, id, ci);
-            continue;
-          }
-          if (sp_streq(name, "new")) {
-            int ucnew = cplan_user_new(c, id, ci);
-            if (ucnew >= 0)
-              changed |= bind_call_params(c, id, ucnew);
-            else
-              changed |= bind_call_params(c, id, cplan_hook_target(c, id, ci, "initialize", NULL));
-          }
-          else {
-            int cmi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
-            /* ...a class method the class lacks leaves the call to a public top-level def (`C.probe(x)`) */
-            if (cmi < 0) cmi = plan_top_def_target(c, id);
-            changed |= bind_call_params(c, id, cmi);
-          }
-          continue;
-        }
-        /* `StopIteration.new(v)` under a reopened StandardError#initialize:
-           the reopening's initialize runs on the builtin's exception
-           (emit_builtin_exc_new_reopened), so it takes v as a call of its own
-           class does */
-        if (sp_streq(name, "new") && rty_k == NK_ConstantReadNode && cplan_exc_reopened(c, "initialize", -1)) {
-          int xac; const int *xav = nt_call_args(nt, id, &xac);
-          int rim = exc_builtin_reopen_initialize(c, id, nt_str(nt, recv, "name"), xac, xav);
-          if (rim >= 0) changed |= bind_call_params(c, id, rim);
-        }
-      }
-      /* `self.new(...)` in a struct's own class method constructs it too */
-      if (sp_streq(name, "new") && rty_k == NK_SelfNode) {
-        Scope *ss = comp_scope_of(c, id);
-        if (ss && ss->is_cmethod && ss->class_id >= 0 && c->classes[ss->class_id].is_struct)
-          changed |= struct_new_types_members(c, id, ss->class_id);
-      }
-      /* `new` on a class value (`[A, B][i].new(v)`, `Object.const_get(x).new(v)`):
-         the run-time switch builds each Struct the value can be, or any
-         Struct of the program where no analysis names the class, with the
-         arguments given, as a direct `S.new` is built (#9093: a String member
-         was handed an Integer it could not hold, and the program faulted). A
-         class with an initialize binds them as a call (bind_call_params);
-         the members the call leaves out are nil, which the nullable pass
-         marks without widening them. */
-      if (rty && lci < 0 && !(nt_is_const_ref_kind(rty_k) && const_node_class_index(c, recv) >= 0) &&
-          rty_k != NK_SelfNode && cplan_as_new(c, id, -1)) {
-        int ks[8], nk = new_recv_classes(c, recv, ks, 8);
-        int every = nk == 0 && new_recv_every_class(c, recv);
-        int nloop = every ? c->nclasses : nk;
-        for (int q = 0; q < nloop; q++) {
-          int k = every ? q : ks[q];
-          /* (one the receiver never holds builds none: `k = Struct; k = nil if c`,
-             cplan_new_arm_class, as the switch leaves its arm out) */
-          if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct ||
-              cplan_new_arm_initialize(c, id, k) >= 0 || (every && !cplan_new_arm_class(c, recv, k))) continue;
-          changed |= struct_new_types_members_at(c, id, k, 1);
-        }
-      }
-      /* `new` on an INSTANCE is an ordinary method call, not a constructor (the object path below
-         binds its params, to an instance method `new` or to a public top-level def `new`).
-         Skipping it left a `Relation#new(attrs = {}) = @model.new(attrs)`
-         delegate's param typed by its default alone (a Symbol-keyed hash),
-         so a String-keyed hash raised TypeError at runtime. */
-      if (is_new_name(name) && !ty_is_object(infer_type(c, recv))) continue;
-    }
+    if (bind_class_receiver(c, id, recv, name, &changed)) continue;
     /* obj.method -> instance method params */
     TyKind rt = infer_type(c, recv);
     if (name && sp_streq(name, "with") && ty_is_object(rt) && c->classes[ty_object_class(rt)].is_struct &&

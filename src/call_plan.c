@@ -27163,9 +27163,11 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      /* (not a module's own method's super: the module's methods run as its includers' copies, whose supers ask
-         their own entries) */
-      if (!n && t >= 0 && super_through_guard(c, t) && !comp_class_is_module(c, &c->classes[s->class_id])) {
+      /* (not a module's own method's super to an instance method: the module's methods run as its includers' copies,
+         whose supers ask their own entries; a module prepended to a singleton class has no copy, and its super
+         to a class method asks the entry) */
+      if (!n && t >= 0 && super_through_guard(c, t) &&
+          !(comp_class_is_module(c, &c->classes[s->class_id]) && !c->scopes[t].is_cmethod)) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,

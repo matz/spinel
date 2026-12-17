@@ -7707,6 +7707,18 @@ static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *n
    version is decided from the facts the record had for the call when the
    plan first asked, not from a map rebuilt per ask */
 static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml) {
+  /* A boxed forwarding body chooses its receiver arm at invocation.
+     Resolve that arm's version where the Method was made. */
+  if (id >= 0 && nt_ignore_visibility(c->nt, id)) {
+    const Scope *s = comp_scope_of(c, id);
+    int dn = s ? s->def_node : -1;
+    int site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+    if (site >= 0 && bam_poly_wrapper(c, (int)(s - c->scopes)) &&
+        sp_streq(nt_str(c->nt, dn, "bam_sym"), name)) {
+      id = site;
+      flags |= CT_CAPTURE;
+    }
+  }
   int memo = !ml->survey && c->ver_built && !elab_check_on(c);
   unsigned h = memo ? ver_memo_hash(id, cls, name, flags) : 0;
   struct VerMemo *m = memo ? ver_memo_slot(c, id, cls, name, flags, h) : NULL;

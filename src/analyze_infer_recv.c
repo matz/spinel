@@ -116,6 +116,9 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* everything else is served by the element array (see the desugar) */
     { *out = TY_UNKNOWN; return 1; }
   }
+  /* a Method of a Float Range's (`r.method(:min)`) is the capture's, a Method, as any receiver's
+     (infer_method_proc_call): no Range row answers it */
+  if (rt == TY_FLOAT_RANGE && (sp_streq(name, "method") || sp_streq(name, "public_method"))) return 0;
   if (rt == TY_FLOAT_RANGE) {
     /* a blockless step read as itself: an Enumerator::ArithmeticSequence, as an
        Integer Range's is (desugar_arith_seq_step), ahead of the row that lays its values out */

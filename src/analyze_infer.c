@@ -3906,13 +3906,38 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
    body's tail, a return's value, through an if, a case or an `||`)? An Array's to_ary answers the Array, and
    Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
    chain held in a local, has its own emitter.) */
+/* (is local rn of method scope sc a parameter, or one every write of which is a parameter's read or nil: `x = o;
+   x = nil if c`?) */
+static int an_local_holds_param(Compiler *c, int sc, const char *rn) {
+  const NodeTable *nt = c->nt;
+  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
+  if (!lv) return 0;
+  if (lv->is_param) return 1;
+  int any = 0;
+  for (int w = comp_lvw_first_sc(c, sc, rn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (comp_scope_of(c, w) != &c->scopes[sc] || !wn || !sp_streq(wn, rn)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    int v = nt_ref(nt, w, "value");
+    if (nt_kind(nt, v) == NK_NilNode) continue;
+    if (nt_kind(nt, v) != NK_LocalVariableReadNode || comp_scope_of(c, v) != &c->scopes[sc]) return 0;
+    LocalVar *pv = scope_local(&c->scopes[sc], nt_str(nt, v, "name"));
+    if (!pv || !pv->is_param) return 0;
+    any = 1;
+  }
+  return any;
+}
 static int an_to_a_result_returned(Compiler *c, int id) {
   int sc = id < c->nt->count ? c->nscope[id] : -1, recv = nt_ref(c->nt, id, "receiver");
   if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
+  /* (a parenthesized sequence's value is its last statement's: `(x = o; x = nil if c; x).to_ary`) */
+  for (int d = 0; d < 8 && recv >= 0 && nt_kind(c->nt, recv) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(c->nt, recv, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &bn) : NULL;
+    recv = bb && bn > 0 ? bb[bn - 1] : body;
+  }
   if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
-  const char *rn = nt_str(c->nt, recv, "name");
-  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
-  if (!lv || !lv->is_param) return 0;
+  if (!an_local_holds_param(c, sc, nt_str(c->nt, recv, "name"))) return 0;
   return method_returns_node(c, sc, id);
 }
 /* The answer the poly-receiver section reaches, filtered through the question

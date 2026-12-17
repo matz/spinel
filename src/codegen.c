@@ -9408,6 +9408,41 @@ static void emit_lambda_home_enter(Buf *b) {
 
 static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *capst, size_t cap);
 static void emit_env_decl(Compiler *c, const Scope *dm);
+/* An emitted function owns its exception frames and C labels. The
+   surrounding function can still be inside a rescue or ensure. Only
+   save the live prefix of each stack, usually empty. CgEmitState
+   restores the depths and local names when we leave. */
+typedef struct {
+  EnsureCtx *ensures;
+  RescueSave *rescues;
+} SavedHandlers;
+
+static SavedHandlers enter_function_handlers(void) {
+  SavedHandlers saved = {0};
+  if (g_ensure_depth) {
+    size_t n = sizeof(EnsureCtx) * (size_t)g_ensure_depth;
+    saved.ensures = sp_xmalloc(n);
+    memcpy(saved.ensures, g_ensure_stack, n);
+  }
+  if (g_rescue_save_depth) {
+    size_t n = sizeof(RescueSave) * (size_t)g_rescue_save_depth;
+    saved.rescues = sp_xmalloc(n);
+    memcpy(saved.rescues, g_rescue_save_stack, n);
+  }
+  g_ensure_depth = 0;
+  g_method_pr_rescue_depth = g_method_pr_ensure_depth = 0;
+  g_rescue_cls = g_rescue_msg = g_retry_label = NULL;
+  g_raise_cz = 0;
+  return saved;
+}
+
+static void restore_function_handlers(SavedHandlers saved) {
+  if (saved.ensures) memcpy(g_ensure_stack, saved.ensures, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  if (saved.rescues) memcpy(g_rescue_save_stack, saved.rescues, sizeof(RescueSave) * (size_t)g_rescue_save_depth);
+  free(saved.ensures);
+  free(saved.rescues);
+}
+
 static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   { char grp[UNIT_TAG_MAX];
     /* the unit is named after the function, past its sp_ */
@@ -9604,11 +9639,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   /* and for a delivered Signal.trap */
   if (sig_polls() && poll_scope_on_cycle(c, (int)(s - c->scopes)) && !poll_pure_method(c, (int)(s - c->scopes)))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
-  /* the body's own ensure regions reuse the stack from index 0: keep the
-     enclosing function's entries, which a later break or next there reads */
-  EnsureCtx saved_estk[MAX_ENSURE_DEPTH];
-  if (g_ensure_depth > 0) memcpy(saved_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
-  g_ensure_depth = 0;
+  SavedHandlers handlers = enter_function_handlers();
   g_emitting_class_id = s->class_id;
   /* A proc form holds its block as a real parameter and lowers `yield` to a
      call on it, exactly as a lowered yield method does -- so a nested lifted
@@ -9709,7 +9740,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     buf_printf(b, "%s;\n", method_ret_zero(c, s));
   }
   g_cg = sv_cg;
-  if (g_ensure_depth > 0) memcpy(g_ensure_stack, saved_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  restore_function_handlers(handlers);
   free(ypr9.p);
   free(env_names.v);
   buf_puts(b, "}\n");
@@ -11007,8 +11038,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* Save global emission state */
   CgPre sv_pre = cg_pre_enter(NULL, 1);
   CgEmitState sv_cg = g_cg;
-  EnsureCtx sv_fib_estk[MAX_ENSURE_DEPTH];
-  if (g_ensure_depth > 0) memcpy(sv_fib_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  SavedHandlers handlers = enter_function_handlers();
   const char *sv_self = sv_cg.self.self;
   g_c_ret_void = 1;   /* the C function is `static void` */
   /* A `return` written in a fiber/thread body cannot reach its home method:
@@ -11294,15 +11324,14 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* Append the completed body to g_procs. Any nested fiber bodies emitted
      while building body_buf already appended themselves to g_procs, so they
      precede this definition there; both sit at file scope. */
-  buf_puts(&g_procs, body_buf.p ? body_buf.p : "");
-  free(body_buf.p);
+  buf_drain_to(&body_buf, &g_procs);
   ahead_body_leave(c);
 
   /* Restore emission state */
   ren_unpark(&ren_sv);
   cg_pre_leave(sv_pre);
   g_cg = sv_cg;
-  if (g_ensure_depth > 0) memcpy(g_ensure_stack, sv_fib_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  restore_function_handlers(handlers);
 
   /* Emit creation expression:
      If there are captures, allocate a GC-managed capture struct, fill it,
@@ -12502,6 +12531,38 @@ static int proc_uses_self(Compiler *c, int create, int body, int class_id) {
 static int proc_takes_ie_boxed_self(Compiler *c, int create, int body, int class_id) {
   return g_ie_nil_ivars && g_ie_class_id < 0 && g_self && proc_uses_self(c, create, body, class_id);
 }
+/* Keep all state whose lifetime spans a recursive emission together.
+   A conversion prelude, loop exit or rescue label must never reach into
+   the C function that constructs this Proc. */
+typedef struct {
+  CgEmitState outer;
+  SavedHandlers handlers;
+  CgPre pre;
+  RenPark ren;
+} ProcFrame;
+
+static void enter_proc_frame(ProcFrame *frame) {
+  frame->outer = g_cg;
+  frame->pre = cg_pre_enter(NULL, 0);
+  frame->handlers = enter_function_handlers();
+  frame->ren = ren_park(0);
+  g_cg.loop = (CgLoopState){ .next_ty = TY_UNKNOWN, .brk_skip_id = -1, .brk_call = -1 };
+  g_cg.fn.res = (CgResultState){ .ty = TY_UNKNOWN };
+  g_fiber_body = -1;
+  g_in_proc_body = 1;
+  g_c_ret_void = 0;
+  g_block_id = -1;
+  g_block_nren = 0;
+  g_block_param_name = NULL;
+}
+
+static void leave_proc_frame(ProcFrame *frame) {
+  ren_unpark(&frame->ren);
+  cg_pre_leave(frame->pre);
+  g_cg = frame->outer;
+  restore_function_handlers(frame->handlers);
+}
+
 /* Does the program call source_location (of a Proc it may only know at run time)? */
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -12919,13 +12980,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
 
   buf_printf(&g_proc_protos, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args);\n", pid);
 
-  /* Save every emission global: the proc body is a fresh function context. */
-  CgPre sv_pre = { g_pre, g_indent };
-  CgEmitState sv_cg = g_cg;
-  const char *sv_self = sv_cg.self.self;
-  int sv_block = sv_cg.yield.block_id;
-  EnsureCtx sv_estk[MAX_ENSURE_DEPTH];
-  if (g_ensure_depth > 0) memcpy(sv_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  ProcFrame frame;
+  enter_proc_frame(&frame);
+  const char *sv_self = frame.outer.self.self;
   /* The proc body is a fresh function: the method's proc-return funnel does not
      apply, but a non-local `return` longjmps to the home frame read from the
      capture. Clear the method funnel and set the proc-return home accessor. */
@@ -12942,10 +12999,6 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* a define_method of a Proc value runs a non-lambda literal as a lambda
      (sp_ie_bind_lambda): the body asks, as it enters, whether this run is one */
   g_proc_as_lambda = !is_lambda && c->an.ie_bind_lambda;
-  /* the body's inlines push their renames from slot 0, over the enclosing
-     method's live entries: park them, not just the count (#3943) */
-  RenPark ren_sv = ren_park(0);
-  g_pre = NULL; g_indent = 0; g_block_id = -1; g_block_nren = 0; g_block_param_name = NULL;
   /* (the caller's lowered context, for a block of the caller's that a
      spliced method made a proc: its yields reach the caller's block) */
   if (caller_lowered) { g_current_scope_is_lowered = 1; g_lowered_blk_name = caller_lbn; }
@@ -12964,16 +13017,16 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (rself_boxed && ie_cls < 0 && (own_proc || !(bs && bs->class_id >= 0 && bs->is_cmethod))) g_self = "_sp_rself";
   if (ie_cls >= 0) g_ie_class_id = ie_cls;
   int bs_moved = ie_cls >= 0 && sv_bcls >= 0;
-  if (bs_moved) { comp_scope_move_begin(c, (int)(bs - c->scopes)); { bs->class_id = ie_cls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = 0; comp_touch_scope_shape(c, bs->idx); } }
+  if (bs_moved) {
+    comp_scope_move_begin(c, bs->idx);
+    bs->class_id = ie_cls;
+    bs->is_cmethod = 0;
+    comp_touch_scope_shape(c, bs->idx);
+  }
   /* The proc body reads its captured self by value for a value-type class
      (sp_X self) but by pointer otherwise (sp_X *self); ivar access inside the
      body must match; a boxed ie receiver is read as the non-object path reads it. */
   g_self_deref = (cap_self && self_is_value) || ie_rb ? "." : "->";
-  /* the proc body is a fresh function: an enclosing break serial is out of
-     scope inside it; a break here is a lambda-local return (kind 1) or a
-     throw to the captured home serial (kind 2) */
-  g_brk_ser_var = NULL;
-  g_brk_skip_id = -1;
   g_proc_body_kind = is_lambda ? 1 : ((brk_proc || brk_blk) ? 2 : 0);
   /* serial -1 never matches a live scope: sp_brk_throw raises the CRuby
      LocalJumpError after evaluating the break value */
@@ -12984,16 +13037,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (ncap > 0) { snprintf(cap_struct_name, sizeof cap_struct_name, "_proc_cap_%s", pid); g_cap_struct = cap_struct_name; g_cap_names = &caps; }
   else { g_cap_struct = NULL; g_cap_names = NULL; }
 
-  /* Build the function into a LOCAL buffer and append it to g_procs only when
-     complete: a nested proc literal in this body re-enters this emitter, and
-     writing both straight into g_procs would splice the inner function into
-     the middle of ours (invalid C). Same shape as emit_fiber_new's nested-
-     Fiber fix: the inner body appends itself first, we follow -- both at file
-     scope, and the prototypes in g_proc_protos keep call order irrelevant. */
-  (void)proc_lost_yield_enter(c, sv_block, bs);
-  g_c_loop_depth = 0; g_in_proc_body = 1;   /* fresh fn: outer loops don't count */
-  g_c_ret_void = 0;   /* returns sp_int, whatever the enclosing body returns */
-  Buf proc_body_buf; memset(&proc_body_buf, 0, sizeof proc_body_buf);
+  /* Append the complete function after any nested definitions. */
+  (void)proc_lost_yield_enter(c, frame.outer.yield.block_id, bs);
+  Buf proc_body_buf = {0};
   Buf *pb = &proc_body_buf;
   buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pid);
   buf_puts(pb, "    SP_GC_SAVE();\n");
@@ -13331,17 +13377,15 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (pr_lambda) buf_puts(pb, "    }\n  _pr_done: ;\n  return 0;\n");
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
-  buf_puts(&g_procs, proc_body_buf.p ? proc_body_buf.p : "");
-  free(proc_body_buf.p);
-
-  ren_unpark(&ren_sv);
-  cg_pre_leave(sv_pre);
+  buf_drain_to(&proc_body_buf, &g_procs);
   g_conv_hold = sv_conv_hold;
-  g_cg = sv_cg;
-  g_ie_rself_on = sv_rself_on;
-  if (g_ensure_depth > 0) memcpy(g_ensure_stack, sv_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
-  if (bs) { { bs->class_id = sv_bcls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = sv_bcm; comp_touch_scope_shape(c, bs->idx); } }
-  if (bs_moved) comp_scope_move_end();
+  leave_proc_frame(&frame);
+  if (bs_moved) {
+    bs->class_id = sv_bcls;
+    bs->is_cmethod = sv_bcm;
+    comp_touch_scope_shape(c, bs->idx);
+    comp_scope_move_end();
+  }
 
   /* the literal's file and line, which #source_location (sp_proc_source_location) and #inspect
      (sp_proc_inspect, `#<Proc:0x... file:line>`) read */

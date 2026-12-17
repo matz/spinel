@@ -23135,6 +23135,26 @@ void elab_tag_feature_parent(NodeTable *nt, int id, int parent) {
     if (ch != skip) elab_tag_feature_parent(nt, ch, parent);
 }
 
+/* The one def of hook on module mod's singleton where the record cannot tell it ran only because the module's one
+   opening may not run (`if c; module M; def self.append_features(b) ... end; end`): a statement of that body with only
+   defs, classes and modules ahead of it. A mixin that names mod runs after the opening did (the constant is made
+   there), so the def has run too. NULL for any other. */
+static const LrDef *lr_feat_sole_opening_def(Compiler *c, int mod, const char *hook) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  const LrClass *k = mod >= 0 ? lr_class(r, mod) : NULL;
+  if (!k || k->nopen != 1) return NULL;
+  const LrHist *h = lr_hist(r, mod, 1, hook, 0);
+  if (!h || h->n != 1 || h->v[0].kind != LR_DEF || h->v[0].node < 0) return NULL;
+  int dn = h->v[0].node, body = class_def_body(nt, k->open[0].node), bn = 0;
+  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (bv[i] == dn) return &h->v[0];
+    NodeKind bk = nt_kind(nt, bv[i]);
+    if (bk != NK_DefNode && !nt_is_class_or_mod_kind(bk)) return NULL;
+  }
+  return NULL;
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -23180,6 +23200,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   }
   if (v->mod < 0) return 0;
   if (!lr_hook_live(c, v->mod, v->name, p, &d)) return 0;
+  /* (the module's one opening may not run, and the mixin that names it runs after it did) */
+  const LrDef *sole = !d && feat ? lr_feat_sole_opening_def(c, v->mod, v->name) : NULL;
+  if (sole) d = sole;
   int dn = d ? d->node : -1;
   /* spliced: the module's own `def self.<hook>(base)` or `class << self` /
      `class << M` `def <hook>(base)`, one required parameter (a keyword or a
@@ -23236,7 +23259,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     for (int q = 0, m = ps >= 0 ? nt_num_arrs(nt, ps) : 0; q < m; q++) { nt_arr_at(nt, ps, q, &na); total += na; }
     r->feat.mod = v->mod; r->feat.cls = target_cls; r->feat.p = p; r->feat.hdr = hdr;
     r->feat.biv = NULL; r->feat.param = param; r->feat.note = node; r->feat.anc_dirty = 0; r->feat.const_dirty = 0;
-    if (mn0 != 1 || elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES ||
+    if (mn0 != 1 || (!sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES) ||
         (mxn && lr_defines(c->lrec, mxn)) || (mcn && lr_defines(c->lrec, mcn)) ||
         (ext_hook && v->cls == v->mod) ||
         !param || !lone || total != 1 || !(self_hook || sclass_hook || ext_hook) || nt_int(nt, dn, "cond_lone_disp", 0) ||

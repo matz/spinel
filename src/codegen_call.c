@@ -20521,15 +20521,22 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
     return;
   }
   int vis = kind == CM_PRIVATE_SELF || kind == CM_PROTECTED_SELF;
+  /* A trailing keyword hash is one argument unless ** passes no
+     keys. Only a splat needs the dynamic argument vector. */
+  int kw = nt_argv_has_keywords(nt, argv, argc);
+  int splat = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
   int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
-               !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+               !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+               (kw ? nt_ref(nt, m, "block") < 0 : !splat);
+  int gather = staged && kw && (splat || nt_kwh_splats_only(nt, argv[argc - 1]));
   int t0 = g_tmp + 1;
   g_tmp += argc;
   /* (the operands, written first: a raise that runs none has no
      statements around its message) */
   Buf ops; memset(&ops, 0, sizeof ops);
   for (int k = 0; run && k < run->n; k++) emit_missing_operand(c, run->ids[k], 0, &ops);
-  emit_raise_operands(c, m, staged, t0, &ops);
+  if (gather) emit_gather_call_args(c, argv, argc, t0, &ops);
+  else emit_raise_operands(c, m, staged, t0, &ops);
   int body = ops.len > 0;
   buf_puts(b, kind == CM_NAMEERROR ? "(sp_raise_cls(\"NameError\", " : "(sp_raise_cls(\"NoMethodError\", ");
   if (body) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
@@ -20582,7 +20589,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
   else if (si == -3) emit_call_self_boxed(c, m, b);
   else if (si >= 0) buf_printf(b, "sp_box_class(((sp_Class){%d}))", si);
   else buf_puts(b, si == -1 ? "sp_main_self()" : "sp_box_nil()");
-  if (staged) {
+  if (gather) buf_printf(b, ", _t%d->len, _t%d->data", t0, t0);
+  else if (staged) {
     buf_printf(b, ", %d, (sp_RbVal[]){", argc);
     for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
     if (argc == 0) buf_puts(b, "sp_box_nil()");
@@ -21042,14 +21050,22 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   /* Name-based reachability can pull in a dead method whose call
      has an answer only on an unrelated class (#4340). */
   int other = call_misses_self_method(c, id);
+  int kw = nt_argv_has_keywords(nt, argv, argc);
   BareFallback how = BARE_FALL_NONE;
   if (!other) {
-    if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | (kw ? 0 : NT_ARG_SPLAT))) return 0;
+    /* A rescue alone cannot rule out a subclass's reader or a
+       method_missing that takes keywords. */
+    if (kw && !cplan_bare_misses(c, id)) return 0;
     how = cplan_bare_fallback(c, id, g_emitting_class_id, g_ie_class_id >= 0,
                               recv >= 0 && ty_is_untyped(repr_as_ty(c, recv)));
     if (how == BARE_FALL_NONE) return 0;
   }
   if (emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
+  if (kw) {
+    emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+    return 1;
+  }
   if (!other && emit_cmethod_self_nomethod(c, id, b)) return 1;
   emit_self_miss_text(c, id, name, argc, argv, how == BARE_FALL_OWNER && g_ie_class_id >= 0, b);
   return 1;

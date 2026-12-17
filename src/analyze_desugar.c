@@ -39864,7 +39864,7 @@ static int scm_self_stmts(NodeTable *nt, int like, const int *in, int n, int *ou
    variable and constant writes) that is itself a statement; the call is
    then one the statement form above takes, in a class or module body or
    the program's. 1 when it moved. */
-static int scm_lift_attr_value(Compiler *c, NodeTable *nt, const int *parent, int id) {
+static int scm_lift_attr_value(Compiler *c, NodeTable *nt, const int *parent, int id, int bare) {
   const char *nm = nt_str(nt, id, "name");
   int rd = nm && (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr"));
   int wr = nm && (sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor"));
@@ -39882,7 +39882,9 @@ static int scm_lift_attr_value(Compiler *c, NodeTable *nt, const int *parent, in
   int owner = parent[w];
   int in_body = owner >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, owner)));
   if (!in_body && !prog_is_root_stmts(c, w)) return 0;
-  if (scm_class_receiver(nt, nt_ref(nt, id, "receiver"), in_body) == -2) return 0;
+  /* (bare: a receiverless attr_* in a class body, `x = attr_writer :a`) */
+  if (bare ? nt_ref(nt, id, "receiver") >= 0 || !in_body
+           : scm_class_receiver(nt, nt_ref(nt, id, "receiver"), in_body) == -2) return 0;
   int el[64], ne = 0;
   for (int i = 0; i < ac; i++) {
     const char *an = nt_str(nt, av[i], "value");
@@ -39999,7 +40001,7 @@ int desugar_body_singleton_class_meta_at(Compiler *c, LowerCtx *lc, int id) {
   if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_SINGLETON_CLASS)) return 0;
   const int *parent = lower_parents(c, lc);
   int changed = 0;
-  if (parent[id] >= 0 && nt_kind(nt, parent[id]) != NK_StatementsNode && scm_lift_attr_value(c, nt, parent, id)) {
+  if (parent[id] >= 0 && nt_kind(nt, parent[id]) != NK_StatementsNode && scm_lift_attr_value(c, nt, parent, id, 0)) {
     lc->parent_live = 0;
     parent = lower_parents(c, lc);
     changed = 1;
@@ -49711,6 +49713,17 @@ int desugar_builtin_ivars(Compiler *c) {
     /* `module Text; class String` is the program's own class */
     if (biv_nested(nt, hosts.parent, m)) continue;
     int bn = 0; const int *bs0 = nt_arr(nt, body, "body", &bn);
+    /* (an attr_* whose value is assigned, `x = attr_writer :a`, first a statement of its own ahead of the
+       assignment, which takes the names' Array: the declaration then becomes the defs below) */
+    for (int k = 0; k < bn; k++) {
+      int v = bs0[k];
+      while (v >= 0 && v < n0 && (nt_kind(nt, v) == NK_LocalVariableWriteNode || nt_kind(nt, v) == NK_InstanceVariableWriteNode ||
+                                  nt_kind(nt, v) == NK_ClassVariableWriteNode || nt_kind(nt, v) == NK_GlobalVariableWriteNode ||
+                                  nt_kind(nt, v) == NK_ConstantWriteNode))
+        v = nt_ref(nt, v, "value");
+      if (v < 0 || v >= n0 || v == bs0[k] || nt_kind(nt, v) != NK_CallNode) continue;
+      if (scm_lift_attr_value(c, nt, hosts.parent, v, 1)) { changed = 1; bs0 = nt_arr(nt, body, "body", &bn); k++; }
+    }
     int *bs = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1));
     memcpy(bs, bs0, sizeof(int) * (size_t)bn);
     int *nb = NULL, nnb = 0, attrs = 0;

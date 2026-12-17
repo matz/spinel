@@ -12604,6 +12604,11 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
   int body = nt_ref(nt, id, "statements");
   const char *vn = idx >= 0 ? nt_str(nt, idx, "name") : NULL;
   int multi = idx >= 0 && nt_kind(nt, idx) == NK_MultiTargetNode;
+  /* All collection kinds assign to the same local. Inlining can rename
+     its C binding while the scope still records the source name. */
+  Scope *scope = vn ? comp_scope_of(c, idx) : NULL;
+  LocalVar *target = scope ? scope_local(scope, rename_local(vn)) : NULL;
+  if (!target && scope) target = scope_local(scope, vn);
   /* Unwrap parenthesized collections so node-kind checks, notably RangeNode,
      see the underlying expression. */
   coll = nt_paren_single(c->nt, coll);
@@ -12630,10 +12635,9 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     char el[32]; snprintf(el, sizeof el, "_t%d", tc);
     if (multi) emit_for_multi_scalar(c, idx, TY_INT, el, b, indent + 2);
     else {
-      LocalVar *rlv = scope_local(comp_scope_of(c, idx), rename_local(vn));
       emit_indent(b, indent + 2);
       emit_local_ref(c, idx, vn, b); buf_puts(b, " = ");
-      if (rlv && rlv->type == TY_POLY) emit_boxed_text(c, TY_INT, el, b);
+      if (target && target->type == TY_POLY) emit_boxed_text(c, TY_INT, el, b);
       else buf_puts(b, el);
       buf_puts(b, ";\n");
     }
@@ -12651,11 +12655,10 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     emit_srange_walk_open(c, coll, -1, el, sizeof el, b, indent + 1);
     if (multi) emit_for_multi_scalar(c, idx, TY_STRING, el, b, indent + 2);
     else {
-      LocalVar *slv = scope_local(comp_scope_of(c, idx), rename_local(vn));
       emit_indent(b, indent + 2);
       emit_local_ref(c, idx, vn, b); buf_puts(b, " = ");
-      if (slv && slv->type == TY_POLY) emit_boxed_text(c, TY_STRING, el, b);
-      else if (elem_param_is_handle(c, slv, TY_STRING)) buf_printf(b, "sp_strface_h_bytes(%s)", el);
+      if (target && target->type == TY_POLY) emit_boxed_text(c, TY_STRING, el, b);
+      else if (elem_param_is_handle(c, target, TY_STRING)) buf_printf(b, "sp_strface_h_bytes(%s)", el);
       else buf_puts(b, el);
       buf_puts(b, ";\n");
     }
@@ -12704,11 +12707,9 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     /* The loop variable is an ordinary local, and another `for` over a
        different element type may share its slot -- then the slot is poly and
        a typed array's element has to be boxed into it (#4168). */
-    { Scope *fsc = comp_scope_of(c, idx);
-      LocalVar *flv = (fsc && vn) ? scope_local(fsc, rename_local(vn)) : NULL;
-      if (!flv && fsc && vn) flv = scope_local(fsc, vn);
+    {
       TyKind et2 = ty_array_elem(ct);
-      if (flv && flv->type == TY_POLY && !ty_is_untyped(et2)) {
+      if (target && target->type == TY_POLY && !ty_is_untyped(et2)) {
         char el2[96];
         typed_elem_getf(el2, sizeof el2, ct, k ? k : "Poly", "_t%d, _t%d", ta, ti);
         emit_local_ref(c, idx, vn, b); buf_puts(b, " = ");
@@ -12719,7 +12720,7 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
       else if (k && sp_streq(k, "Str")) {
         Buf lr; memset(&lr, 0, sizeof lr);
         emit_local_ref(c, idx, vn, &lr);
-        int flh = repr_of_slot(c, flv).handle;
+        int flh = repr_of_slot(c, target).handle;
         buf_printf(b, "%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", lr.p ? lr.p : "",
                    str_handle_face_open(flh), ta, ti, str_handle_face_close(flh));
         free(lr.p);
@@ -12769,8 +12770,7 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
       emit_for_poly_lefts(c, idx, tv, indent + 2, b);
     }
     else if (vn) {
-      LocalVar *ilv = scope_local(comp_scope_of(c, idx), vn);
-      TyKind ivt = ilv ? ilv->type : TY_POLY;
+      TyKind ivt = target ? target->type : TY_POLY;
       emit_indent(b, indent + 2);
       emit_local_ref(c, idx, vn, b); buf_puts(b, " = ");
       if (ty_is_untyped(ivt)) buf_puts(b, el);

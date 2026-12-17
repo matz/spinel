@@ -43404,7 +43404,13 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
 static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mask = cplan_record_alias_denials(c, id, ci, name, cm_alias_flag_node(ci, name));
-  if (mask < 0) return -1;
+  if (mask < 0) {
+    /* Keep a denied public_send eligible for the class hook rewrite. */
+    int recv = nt_ref(nt, id, "receiver");
+    if (nt_str(nt, id, "vis_enforce") && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
+      cm_alias_set_receiver(c, id, ci);
+    return -1;
+  }
   if (!mask) return id;
   char flag[400];
   cm_alias_flag_name(c, ci, name, flag, sizeof flag);
@@ -43436,8 +43442,9 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
   if (index && nt_ref(nt, id, "block") >= 0) return;
-  int dynamic_self = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci);
-  if (dynamic_self && !index) return;
+  /* A bare constructor alias uses the specialized caller. A subclass
+     can also supply a real method with the same name. */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && (index || cm_alias_has_subclass(c, ci))) return;
   /* A known class receiver cannot be nil. Its missing arm must still
      be eligible for the ordinary class-side hook rewrite. */
   if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);
@@ -43486,22 +43493,11 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   /* A saved constructor either follows its first capture or has a
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
-  /* An inherited constructor builds the receiving subclass. Preserve
-     self and use the same builtin constructor marker as Record.[] calls. */
-  if (dynamic_self && recv < 0) {
-    int sn = nt_new_node(nt, "SelfNode");
-    comp_grow_node_arrays(c);
-    c->nscope[sn] = c->nscope[id];
-    nt_set_self_receiver(nt, id, sn);
-  }
-  if (dynamic_self) mark_record_index_ctor(nt, id, ci);
-  else {
-    char *target = sp_xstrdup(rn);
-    cm_alias_set_receiver(c, id, ci);
-    if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
-    nt_node_set_str(nt, id, "name", target);
-    free(target);
-  }
+  char *target = sp_xstrdup(rn);
+  cm_alias_set_receiver(c, id, ci);
+  if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
+  nt_node_set_str(nt, id, "name", target);
+  free(target);
   nt_mark_builtin_call(nt, id);
 }
 /* Can the program's order not prove that call id runs after the singleton
@@ -43657,10 +43653,10 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
 /* See analyze_internal.h. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner) {
   int ci = cm_alias_owner(c, id, recv);
-  int an = cplan_record_index_alias_node(c, ci, nm);
+  int self = recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode;
+  if (self && (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2)) return -1;
+  int an = self ? cplan_inherited_record_alias(c, id, ci, nm) : cplan_record_index_alias_node(c, ci, nm);
   if (an < 0) return -1;
-  if ((recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) &&
-      (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2 || class_has_subclass(c, ci))) return -1;
   *owner = ci;
   return an;
 }
@@ -43699,7 +43695,7 @@ static int desugar_record_value_aliases(Compiler *c) {
     int id = calls[i], recv = nt_ref(nt, id, "receiver");
     if (nt_ref(nt, id, "block") >= 0) continue;
     if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) {
-      if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
         changed |= cm_alias_record_send(c, id, recv);
     } else changed |= cm_alias_value_call(c, id, 1);
   }

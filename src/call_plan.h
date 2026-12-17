@@ -1558,6 +1558,7 @@ typedef struct {
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
+int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 /* Once the alias is live, -1 for a statically denied call, otherwise
    the visibility bits (1 << SP_VIS_*) that need a runtime denial. */
 int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an);

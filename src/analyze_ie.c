@@ -2781,9 +2781,19 @@ int ie_caller_class_value(Compiler *c, int id) {
   const int *par = elab_node_parents(c, &n);
   for (int at = id; at >= 0 && at < n; at = par[at]) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
-    if (nt_kind(c->nt, at) != NK_BlockNode) continue;
+    if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];
-    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) continue;
+    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) {
+      if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
+      /* A proc passed by & has a different lexical parent. Only the
+         single-use block proven by the rebound analysis can supply self. */
+      static const char *const names[] = { "instance_eval", "instance_exec" };
+      for (int f = 0; f < 2; f++)
+        for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
+          if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at)
+            return class_recv_static_ci(c, nt_ref(c->nt, v, "receiver"));
+      return -1;
+    }
     int r = nt_ref(c->nt, call, "receiver");
     return r >= 0 ? class_recv_static_ci(c, r) : -1;
   }

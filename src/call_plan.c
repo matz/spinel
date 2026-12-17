@@ -3752,6 +3752,19 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
+static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name);
+/* A constructor alias is inherited until an intervening singleton
+   method or undef shadows it. Its caller supplies the constructed class. */
+int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name) {
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    int an = cplan_record_index_alias_node(c, k, name);
+    if (an >= 0) return an;
+    if (cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
+        ver_chain_undef(c, k, 1, name) != 0 || c->classes[k].parent == k) break;
+  }
+  return -1;
+}
+
 /* On the owner, following the fallback's alias into a later definition
    of [] would give a missing call a target. */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
@@ -21922,6 +21935,10 @@ int cplan_cmethod_list_vis(Compiler *c, int id, int cls, const char *name, int v
 }
 
 static int cmethod_visible_as(Compiler *c, int id, int ci, int owner, int vis) {
+  /* Class flow sees public_send before the literal send has been
+     lowered to a call carrying vis_enforce. */
+  const char *written = nt_str(c->nt, id, "name");
+  if (written && is_public_send(written)) return vis == SP_VIS_PUBLIC;
   if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {
     if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
         nt_int(c->nt, id, "self_call", 0)) return 1;

@@ -1964,6 +1964,13 @@ static inline int pa_class_value_trial(const PolyArm *a) {
          ? a->key - PA_KEY_CLASS_VALUE : -1;
 }
 
+/* Class keys for a boxed numeric dispatch. -1 leaves that representation
+   on its ordinary builtin path. A NULL name asks for the generic switch. */
+typedef struct {
+  int integer, floating, bigint, rational, complex_key;
+} CplanNumericKeys;
+CplanNumericKeys cplan_numeric_keys(Compiler *c, const char *name);
+
 /* how the dispatch holds its receiver and keys its switch */
 enum {
   PPF_ROOT     = 1,   /* the receiver temp is rooted: an arm can allocate */

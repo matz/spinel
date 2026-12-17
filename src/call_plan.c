@@ -20195,6 +20195,45 @@ static int cpoly_arm_classes(Compiler *c, int id, const char *name, int *ks) {
   return n;
 }
 
+/* The dispatch switch has an arm for each reopening with the method
+   anywhere in the program, so these are siteless asks. Integer and Float
+   keep their own builtins (e.g. round) and their own reopened methods. */
+static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls, const char *name) {
+  if (name && builtin_method_known(cls, name)) return own;
+  if (own >= 0 && (!name || call_target(c, -1, own, name, CT_METHODS, NULL) >= 0)) return own;
+  return numeric;
+}
+
+/* Rational and Complex have their own builtin identities. Only redirect
+   a named call that would reach this very Numeric method. In particular
+   Complex undefines positive?. */
+static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls, const char *name) {
+  if (builtin_method_known(cls, name) || core_method_undefined(cls, name)) return -1;
+  int k = comp_builtin_class_named(c, cls);
+  if (k >= 0 && k != numeric && call_target(c, -1, k, name, CT_METHODS, NULL) != mi) return -1;
+  return numeric;
+}
+
+CplanNumericKeys cplan_numeric_keys(Compiler *c, const char *name) {
+  CplanNumericKeys keys = { comp_core_class(c, CORE_INTEGER), comp_core_class(c, CORE_FLOAT), -1, -1, -1 };
+  int numeric = comp_builtin_class_named(c, "Numeric");
+  if (numeric < 0 || !class_is_prim_reopen(c, numeric)) return keys;
+  if (name) {
+    int mi = call_target(c, -1, numeric, name, CT_METHODS, NULL);
+    /* The prelude supplies defaults for user subclasses of Numeric.
+       It must not replace e.g. Float#infinite? on a boxed Float. */
+    if (mi < 0 || comp_scope_is_prelude(c, mi)) return keys;
+    keys.rational = numeric_object_key(c, numeric, mi, "Rational", name);
+    keys.complex_key = numeric_object_key(c, numeric, mi, "Complex", name);
+  }
+  keys.integer = numeric_scalar_key(c, keys.integer, numeric, "Integer", name);
+  keys.floating = numeric_scalar_key(c, keys.floating, numeric, "Float", name);
+  /* Only Numeric's arm takes self boxed. Integer's own Bignum arm
+     precedes the switch. */
+  if (keys.integer == numeric) keys.bigint = numeric;
+  return keys;
+}
+
 /* Does a class whose Class object may be a value (comp_class_may_be_value:
    held by a variable, a box or a container, answered by `x.class` and its
    kin) take an arm in call `id`'s poly dispatch of name? A boxed Class value

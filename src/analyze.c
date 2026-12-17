@@ -17899,6 +17899,20 @@ static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id) {
   ctx->flags[id] = (unsigned char)((ctx->flags[id] & ~OA_WD_MASK) | OA_WD_NO);
   return 0;
 }
+static int oa_instance_slot(Compiler *c, OaCtx *ctx, int id);
+/* Is `w` a write of an ivar the pass tracks, which step 5 classifies the value of, whose own value is dropped? */
+static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
+  if (!ctx->ivnames.n || nt_kind(c->nt, w) != NK_InstanceVariableWriteNode || (ctx->dead && ctx->dead[w]) || !ctx->par ||
+      w >= ctx->nc)
+    return 0;
+  /* (the write's own value goes nowhere the pass models unless the write is a statement with a statement after
+     it: an argument, a return or block value, an element or the right side of another write is a use) */
+  int p = ctx->par[w], bn = 0;
+  if (p < 0 || p >= ctx->nc || nt_kind(c->nt, p) != NK_StatementsNode) return 0;
+  const int *bl = nt_arr(c->nt, p, "body", &bn);
+  if (bn < 2 || bl[bn - 1] == w) return 0;
+  return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
+}
 static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
   if (id < 0 || id >= ctx->nc) return 0;
   if (ctx->flags[id] & OA_VOK_FORBID) return 0;
@@ -17916,7 +17930,12 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
         if (lv && oa_find(ctx->sl, ctx->n, sidx, lv) >= 0) return 1;
       }
     }
+    if (pk == NK_InstanceVariableWriteNode && nt_ref(nt, p, "value") == id && oa_ivar_write_tracked(c, ctx, p)) return 1;
     return 0;
+  }
+  if (ctx->ivnames.n) {
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w)
+      if (nt_ref(nt, w, "value") == id && oa_ivar_write_tracked(c, ctx, w)) return 1;
   }
   if (ctx->has_lv_slot) {
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {

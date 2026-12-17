@@ -16628,17 +16628,6 @@ int sb_block_hoists(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   return g_pre && nt_ref(c->nt, id, "block") >= 0 && name && is_substitution_bang(name);
 }
-/* Is call id scan's block form on a String receiver, whose loop runs ahead
-   of the statement too (the value-form scan arm above)? */
-int scan_block_hoists(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (!g_pre || !name || !is_scan_name(name) || argc != 1 || nt_ref(nt, id, "block") < 0) return 0;
-  TyKind at = repr_as_ty(c, argv[0]);
-  return re_lit_index(c, argv[0]) >= 0 || at == TY_STRING || at == TY_REGEX || at == TY_POLY;
-}
 
 /* A String value-form mutator on a boxed receiver: compute the non-bang
    transform against the unboxed contents, then write the result back
@@ -17636,9 +17625,11 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
      member) on a poly receiver, in value position: the statement form's
      cls_id switch over the writer arms, yielding the assigned value the way
      `[]=` below does. A name some class defines as a method instead takes
-     the user-method dispatch, which yields the value itself. */
+     the user-method dispatch, which yields the value itself; so does one
+     a class method has, where the receiver may be a Class that has it. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && name_is_plain_setter(name) &&
-      nt_ref(nt, id, "block") < 0 && !recv_user_defines(c, name)) {
+      nt_ref(nt, id, "block") < 0 && !recv_user_defines_instance(c, name) &&
+      (!recv_user_defines(c, name) || !cplan_boxed_cmethod(c, id, name))) {
     char base[256];
     int ncand = 0;
     if (setter_base_name(name, base, sizeof base))

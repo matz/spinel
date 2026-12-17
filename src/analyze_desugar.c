@@ -31858,6 +31858,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0 ||
             ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
+      /* A call on self can lose the outer name before the copy
+         reaches each. Leave that lookup to the guarded self call. */
+      if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&
+          cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
+          cplan_enum_missing_each(c, id, ci)) ok = 0;
       /* a super lowered onto the builtin (lower_builtin_supers) is Enumerable's, past the class's own method */
       if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) && comp_enum_reaches(c, ci)) ok = 1;
       /* a class that answers the name itself keeps the name it was called by */

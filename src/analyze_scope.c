@@ -11257,6 +11257,8 @@ static void unbound_module_methods_away(Compiler *c) {
    condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int undefs = 0;
+  for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
     if (!k->name || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
@@ -11264,10 +11266,16 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !elab_mixin_anc_late(c, ci, m) || (m->unplaced && !m->body) || m->node < 0 ||
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      /* A prepend can put Enumerable back ahead of an undef even
+         within a class's first opening, after an earlier call. */
+      int late = elab_mixin_anc_late(c, ci, m);
+      if (!late && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
-      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+      int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
+      if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
+                    (!late && !comp_enum_reaches(c, mod)))) continue;
       int list = elab_conditional_mixin_list(c, m), frame = -1;
       if (list < 0 && !m->cond && !m->may && m->applied && (list = elab_stmt_list(c, m->node, &frame)) >= 0 && frame != m->open &&
           (frame >= 0 || nt_is_class_or_mod_kind(nt_kind(nt, m->open)))) list = -1;

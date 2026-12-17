@@ -20961,15 +20961,19 @@ static void emit_raise_arg_effects(Compiler *c, int argc, const int *argv, Buf *
 }
 
 /* Keep any prelude in the arm that actually runs the arguments. */
-static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *out) {
+static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc, const int *argv, int held, Buf *out) {
+  int op = is_reduce_alias(name) && argc == 1 && nt_ref(c->nt, id, "block") < 0;
+  if (held) {
+    if (op) buf_printf(out, "(void)sp_poly_inject_op(_t%d); ", held);
+    return;
+  }
   Buf pre = {0}, body = {0};
   Buf *saved = cg_pre_capture(&pre);
   Buf *b = &body;
   /* The outer arguments and &expr run first, but the missing call
      is Enumerable's each, with no positional arguments. */
   const NodeTable *nt = c->nt;
-  if (is_reduce_alias(name) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      !cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) {
+  if (op) {
     buf_puts(b, "(void)sp_poly_inject_op(");
     emit_boxed(c, argv[0], b);
     buf_puts(b, "); ");
@@ -20989,37 +20993,33 @@ static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc,
   buf_drain_to(&body, out);
 }
 
-/* A subclass can undefine an Enumerable method used inside an
-   inherited method. It then misses the written name, before either
-   argument validation or the inner call to each. */
-static void emit_enum_undef_guard(Compiler *c, int id, const char *name, int ts, Buf *b) {
-  int nd, any = 0;
-  const int *ds = comp_descendants(c, g_emitting_class_id, &nd);
-  for (int i = 0; i < nd; i++) {
-    int k = ds[i];
-    /* An inherited call with no single load point uses the same
-       final-table fallback as an ordinary subclass miss. */
-    if (c->classes[k].unreferenced || !cplan_undefined(c, k, 0, name)) continue;
-    buf_printf(b, "%s_t%d.cls_id == %d", any ? " || " : "if (", ts, k);
-    any = 1;
+static void emit_staged_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, int staged, int argc, int t0, Buf *b);
+
+/* One inherited body can run on both sides of an undef and on a
+   subclass whose history differs from its parent's. */
+static void emit_enum_undef_test(Compiler *c, int id, int ci, const char *name, int ts, Buf *test) {
+  int nd;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    if (i >= 0 && c->classes[k].unreferenced) continue;
+    CplanCells cells;
+    int plan = cplan_enum_undef_cells(c, k, name, &cells);
+    if (!plan) continue;
+    int live = plan > 0 && cplan_cells_testable(c, &cells);
+    if (!live && !(i < 0 ? cplan_enum_undefined(c, id, ci, name) : cplan_undefined(c, k, 0, name))) continue;
+    if (test->len) buf_puts(test, " || ");
+    buf_printf(test, "(_t%d.cls_id == %d", ts, k);
+    if (live) {
+      buf_puts(test, " && ");
+      emit_cells_answer(c, &cells, test);
+    }
+    buf_puts(test, ")");
   }
-  if (!any) return;
-  buf_puts(b, ") { ");
-  Buf pre = {0}, body = {0};
-  CgPre prev = cg_pre_enter(&pre, 0);
-  if (nt_vcall(c->nt, id)) {
-    emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, &body);
-    buf_puts(&body, ";");
-  }
-  else emit_held_nomethod(c, id, name, 0, ts, &body);
-  cg_pre_leave(prev);
-  buf_drain_to(&pre, b);
-  buf_drain_to(&body, b);
-  buf_puts(b, " } ");
 }
 
 static void emit_missing_each(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b) {
-  int direct = sp_streq(name, "each") || cplan_enum_undefined(c, id, g_emitting_class_id, name);
+  int direct = sp_streq(name, "each");
   if (direct && nt_vcall(c->nt, id)) {
     emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, b);
     return;
@@ -21031,13 +21031,28 @@ static void emit_missing_each(Compiler *c, int id, const char *name, int argc, c
   if (es && es->class_id != g_emitting_class_id && g_self) emit_obj_self_box(c, g_emitting_class_id, g_self, b);
   else emit_call_self_boxed(c, id, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
-  if (!direct) emit_enum_undef_guard(c, id, name, ts, b);
+  Buf test = {0};
+  if (!direct) emit_enum_undef_test(c, id, g_emitting_class_id, name, ts, &test);
+  int t0 = 0;
+  if (test.len) {
+    t0 = g_tmp + 1;
+    g_tmp += argc;
+    emit_raise_operands(c, id, 1, t0, b);
+    buf_puts(b, "if (");
+    buf_drain_to(&test, b);
+    buf_puts(b, ") { ");
+    if (nt_vcall(c->nt, id)) {
+      emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, b);
+      buf_puts(b, ";");
+    }
+    else emit_staged_nomethod(c, id, name, 0, ts, 1, argc, t0, b);
+    buf_puts(b, " } ");
+  }
   const char *msg = direct ? NULL : enum_self_arg_error(c->nt, id);
-  if (msg && cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) msg = NULL;
   if (direct) emit_held_nomethod(c, id, name, 0, ts, b);
   else if (msg) buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
   else {
-    emit_enum_miss_args(c, id, name, argc, argv, b);
+    emit_enum_miss_args(c, id, name, argc, argv, t0, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"each\", _t%d, 0, NULL));", ts);
   }
   buf_printf(b, " %s; })", raise_slot_value(c, id, repr_as_ty(c, id)));
@@ -24885,6 +24900,12 @@ void emit_held_nomethod(Compiler *c, int id, const char *name, int send_sym, int
   int t0 = g_tmp + 1;
   g_tmp += argc;
   emit_raise_operands(c, id, staged, t0, b);
+  emit_staged_nomethod(c, id, name, send_sym, tr, staged, argc, t0, b);
+}
+/* The receiver and arguments have already run, even where an
+   intervening lookup decides which exception to report. */
+static void emit_staged_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, int staged, int argc, int t0, Buf *b) {
+  const NodeTable *nt = c->nt;
   buf_puts(b, staged ? "sp_raise_nomethod(sp_nomethod_msg_args(\"" : "sp_raise_nomethod(sp_nomethod_msg(\"");
   emit_c_escaped(b, name);
   buf_printf(b, "\", _t%d", tr);

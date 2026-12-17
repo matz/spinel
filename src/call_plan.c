@@ -2021,8 +2021,15 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
 /* See call_plan.h. */
 int cplan_diverges(Compiler *c, int id, int iec, int emc) {
   if (cplan_kernel_diverges(c, id, iec, emc)) return 1;
-  if (cplan_call_raises_for_literal(c, kernel_value_call(c->nt, id))) return 1;
   int v = kernel_value_call(c->nt, id);
+  if (cplan_call_raises_for_literal(c, v)) return 1;
+  /* A denied constructor call has no result to join with the live
+     record. A class-side hook can still supply one. */
+  if (v >= 0 && c->has_cm_builtin_alias && nt_int(c->nt, v, "record_alias_denied", 0) &&
+      !nt_ignore_visibility(c->nt, v)) {
+    int ci = const_node_class_index(c, nt_ref(c->nt, v, "receiver"));
+    if (ci >= 0 && !cplan_has_method_missing(c, v, ci, 1)) return 1;
+  }
   return v >= 0 && cplan_bare_raises_at(c, v, iec >= 0 ? iec : ie_class_of(c, v));
 }
 /* Does the program have a top-level def of `name` that a `super` of scope s, which cplan_super_chain_mi found no
@@ -16695,13 +16702,63 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
     if (!cplan_before_record_alias(c, id, pc[i].cls, name)) return 0;
   if (cplan_object_method_named(c, name)) return 0;
   comp_cmethod_candidates(c, "method_missing", &n);
-  if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
+  if ((n > 0 && !nt_int(c->nt, id, "record_hooks_covered", 0)) || cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0; nt_call_args(c->nt, id, &argc);
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_reopen_answers(c, id, k, name)) return 0;
     if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
   }
   return 1;
+}
+
+/* An inherited constructor needs the subclass as self. A fallback
+   on its hook would hide the inherited alias. */
+static int record_alias_inherited(Compiler *c, int ci, const char *name) {
+  for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent)
+    if (cplan_record_index_alias_node(c, k, name) >= 0) return 1;
+  return 0;
+}
+
+/* A class value with a known set can use constant dispatch throughout.
+   For an open set split only classes with hooks, retaining a general
+   fallback. In either case all hooks must fit or none are split. */
+int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed) {
+  *closed = 0;
+  if (comp_ntype(c, recv) != TY_CLASS) return -1;
+  int original = nt_int(c->nt, recv, "send_receiver", 0) - 1;
+  const ClsSet *rc = cls_fact_node(c, original >= 0 ? original : recv);
+  const char *name = call_node_own_name(c->nt, id);
+  int n = 0;
+  if (rc && !rc->all && !rc->bc && rc->n <= VER_MAX_ARMS) {
+    int hook = 0;
+    for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
+      int k = m - c->cls_fact_ncls;
+      if (k < 0 || k >= c->nclasses || !c->classes[k].name || c->classes[k].core_slot >= 0 ||
+          record_alias_inherited(c, k, name)) return -1;
+      classes[n++] = k;
+      if (!hook && cplan_has_method_missing(c, id, k, 1)) hook = 1;
+    }
+    if (n) {
+      *closed = 1;
+      return hook ? n : 0;
+    }
+  }
+  comp_cmethod_candidates(c, "method_missing", &n);
+  if (!n || cplan_object_method_named(c, "method_missing")) return -1;
+  n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (record_alias_inherited(c, k, name)) return -1;
+    if (!cplan_has_method_missing(c, id, k, 1)) continue;
+    /* Require one hook throughout the call's window. A specialized
+       method copy need not itself have a load point. */
+    const LrDef *hooks[2];
+    if (n == VER_MAX_ARMS || !c->classes[k].name || c->classes[k].core_slot >= 0 ||
+        c->classes[k].is_native_class ||
+        elab_call_span(c, id, k, "method_missing", 1, ct_after_point(c, id), NULL, hooks, 2) != 1 || !hooks[0])
+      return -1;
+    classes[n++] = k;
+  }
+  return n;
 }
 
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }

@@ -43230,9 +43230,14 @@ static int cm_alias_class_ref(Compiler *c, int ci) {
   return owner;
 }
 
-/* A staged class-value arm can use the owner's ordinary class dispatch. */
-static void cm_alias_on_class(Compiler *c, int copy, int ci) {
-  nt_node_set_ref((NodeTable *)c->nt, copy, "receiver", cm_alias_class_ref(c, ci));
+/* Keep a constant receiver's load point. A staged value or a
+   public_send on self needs the owner for ordinary class-side hooks. */
+static int cm_alias_owner_call(Compiler *c, int id, int ci, int live) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int copy = cm_alias_copy(nt, id, live);
+  if (!nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, copy, "receiver"))))
+    nt_node_set_ref(nt, copy, "receiver", cm_alias_class_ref(c, ci));
+  return copy;
 }
 
 /* The guard is nil before either statement, false after a previous def,
@@ -43242,8 +43247,7 @@ static int cm_alias_prior_arm(Compiler *c, int id, int ci, int an, const char *f
   NodeTable *nt = (NodeTable *)c->nt;
   int mi = an < 0 ? -1 : nt_int(nt, an, "record_alias_prior", 0) - 1;
   if (mi < 0) return other;
-  int call = cm_alias_copy(nt, id, 0);
-  if (!nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver")))) cm_alias_on_class(c, call, ci);
+  int call = cm_alias_owner_call(c, id, ci, 0);
   cplan_ver_pin(c, call, mi);
   int off = nt_new_node(nt, "FalseNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &off, 1);
@@ -43301,9 +43305,10 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
   char flag[400];
   cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
   int base = nt->count;
-  /* Retargeted sends run after scope construction. Evaluate their
-     arguments before the guard and only copy the resulting reads. */
-  int *pre = NULL, np = sent ? sd_hold_call_operands(c, id, &pre, 0) : 0;
+  /* Lookup follows argument evaluation, even before a record alias
+     exists. Both the prior call and its hook must see the held reads. */
+  int hold = sent || c->classes[ci].is_struct;
+  int *pre = NULL, np = hold ? sd_hold_call_operands(c, id, &pre, 0) : 0;
   if (np < 0) { free(pre); return -1; }
   int live = cm_alias_live_call(nt, id), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
@@ -43334,7 +43339,7 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
   cm_alias_flag_name(c, ci, name, flag, sizeof flag);
   int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
   if (np < 0) { free(pre); return -1; }
-  int live = cm_alias_live_call(nt, id), denied = cm_alias_copy(nt, id, 0);
+  int live = cm_alias_live_call(nt, id), denied = cm_alias_owner_call(c, id, ci, 0);
   nt_node_set_int(nt, denied, "record_alias_denied", vis);
   int open = nt_new_node(nt, "TrueNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
@@ -43461,43 +43466,22 @@ static int cm_alias_same_class(Compiler *c, int id, int ci, int record) {
   return record ? sd_bcall(nt, "equal?", cls, &value, 1) : sd_bcall(nt, "equal?", value, &cls, 1);
 }
 
-/* Keep class-side hooks and overridden sends on the ordinary constant
-   dispatch path. Only expand a closed set of named program classes,
-   within the same arm budget as method versions. */
-static const ClsSet *cm_alias_classes(Compiler *c, int recv, const char *name) {
-  const ClsSet *rc = cls_fact_node(c, recv);
-  if (!rc || rc->all || rc->bc || rc->n > VER_MAX_ARMS) return NULL;
-  for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
-    int ci = m - c->cls_fact_ncls;
-    if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || c->classes[ci].core_slot >= 0) return NULL;
-    /* Dispatch on a subclass can inherit the alias with a different self. */
-    for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent)
-      if (cplan_record_index_alias_node(c, k, name) >= 0) return NULL;
-  }
-  return rc;
-}
-
+/* A closed set can use its last class as the default. Otherwise
+   retain the original dispatch for values outside the hook arms. */
 static int cm_alias_fallback(Compiler *c, int id, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int original = nt_int(nt, recv, "send_receiver", 0) - 1;
-  const ClsSet *rc = comp_ntype(c, recv) == TY_CLASS ?
-      cm_alias_classes(c, original >= 0 ? original : recv, call_node_own_name(nt, id)) : NULL;
-  int hook = 0;
-  for (int m = rc ? cls_set_next(rc, -1) : -1; m >= 0; m = cls_set_next(rc, m))
-    if (cplan_has_method_missing(c, id, m - c->cls_fact_ncls, 1)) { hook = 1; break; }
-  int body = -1;
-  if (hook) {
-    for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
-      int ci = m - c->cls_fact_ncls;
-      int call = cm_alias_copy(nt, id, 0);
-      cm_alias_on_class(c, call, ci);
-      nt_node_set_int(nt, call, "record_alias_else", id + 1);
-      body = body < 0 ? call : sd_if(nt, cm_alias_same_class(c, id, ci, 1), call, body);
-    }
-    return body;
+  int classes[VER_MAX_ARMS], closed = 0, body = -1;
+  int n = cplan_record_hook_classes(c, id, recv, classes, &closed);
+  if (!closed || n <= 0) {
+    body = cm_alias_copy(nt, id, 0);
+    nt_node_set_int(nt, body, "record_alias_else", id + 1);
+    if (n >= 0) nt_node_set_int(nt, body, "record_hooks_covered", 1);
   }
-  body = cm_alias_copy(nt, id, 0);
-  nt_node_set_int(nt, body, "record_alias_else", id + 1);
+  for (int i = 0; i < n; i++) {
+    int call = cm_alias_owner_call(c, id, classes[i], 0);
+    nt_node_set_int(nt, call, "record_alias_else", id + 1);
+    body = body < 0 ? call : sd_if(nt, cm_alias_same_class(c, id, classes[i], 1), call, body);
+  }
   return body;
 }
 
@@ -43507,8 +43491,7 @@ static int cm_alias_fallback(Compiler *c, int id, int recv) {
 static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int other) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count;
-  int live = cm_alias_copy(nt, id, 1);
-  cm_alias_on_class(c, live, ci);
+  int live = cm_alias_owner_call(c, id, ci, 1);
   int same = cm_alias_same_class(c, id, ci, c->classes[ci].is_struct);
   char flag[400];
   cm_alias_flag_name(c, ci, nm, flag, sizeof flag);

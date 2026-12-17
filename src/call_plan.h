@@ -1570,6 +1570,10 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
+/* For a record fallback, put the hook arms in classes (VER_MAX_ARMS
+   slots). *closed means they exhaust the receiver set. Zero when no
+   hook can run, -1 to leave dispatch alone. */
+int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.

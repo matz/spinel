@@ -105,7 +105,7 @@ static int nti_cond(const NodeTable *nt, int id, const NtiRow *r) {
   switch (r->cond) {
   case NTC_NO_ELSE: return nt_ref(nt, id, "else_clause") < 0;
   case NTC_MULTI_TARGET: return nti_multi_target(nt, id);
-  case NTC_GVAR_PORT: return is_port_gvar_name(nt_str(nt, id, "name"));
+  case NTC_GVAR_PORT: return nt_name_has(nt, id, BN_P_IS_PORT_GVAR_NAME);
   default: return 1;
   }
 }

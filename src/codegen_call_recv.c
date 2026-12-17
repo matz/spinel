@@ -4272,7 +4272,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Enumerable's materialized members compare in the same order as a
        literal, including the operands named when comparison fails. */
     int enum_members = nt_kind(nt, recv) == NK_CallNode &&
-        sp_streq(nt_str(nt, recv, "name"), "__enum_to_a");
+        nt_name_is(nt, recv, SYM_U_ENUM_TO_A);
     if (array_literal_plain(c, recv) || enum_members) {
       buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b);
       buf_printf(b, ", %d)", sp_streq(name, "max"));
@@ -7341,7 +7341,7 @@ static int emit_merge_block_same_variant(Compiler *c, int id, int recv, int arg,
    and a rest: any other parameter would read nil, so it is refused. */
 static int emit_merge_bang_boxed_block(Compiler *c, int id, int recv, const int *argv, int argc, int blk, TyKind rt, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (!is_hash_merge_bang(nt_str(nt, id, "name")) || argc != 1 || rt != TY_POLY_POLY_HASH || blk < 0 ||
+  if (!nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || argc != 1 || rt != TY_POLY_POLY_HASH || blk < 0 ||
       nt_kind(nt, blk) != NK_BlockNode || repr_of(c, argv[0]).kind != RK_BOXED || call_breaks(c, id)) return 0;
   int bp = nt_ref(nt, blk, "parameters"), pn = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, on = 0, kn = 0, ln = 0, rn = 0;
   if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "keywords", &kn); nt_arr(nt, pn, "posts", &ln); nt_arr(nt, pn, "requireds", &rn); }
@@ -20800,7 +20800,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
         NodeKind rty2_k = nt_kind(nt, recv);
         int is_enc = (rty2_k == NK_SourceEncodingNode) ||
                      (rty2_k == NK_CallNode &&
-                      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "encoding"));
+                      nt_name_is(nt, recv, SYM_ENCODING));
         /* (a program's own `name`, on a class whose instances the receiver may hold, takes the dispatch) */
         if (is_enc && !user_defines_or_reads(c, name)) { buf_puts(b, "sp_poly_to_s("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1; }
       }

@@ -527,7 +527,7 @@ int scope_dmp_gread(Compiler *c, int mi) {
   if (n != 1 || nt_kind(nt, st[0]) != NK_CallNode) return -1;
   int ib = nt_ref(nt, st[0], "receiver");
   if (ib < 0 || nt_kind(nt, ib) != NK_CallNode || nt_ref(nt, ib, "receiver") >= 0 ||
-      !nt_str(nt, ib, "name") || !sp_streq(nt_str(nt, ib, "name"), "__ie_bind")) return -1;
+      !nt_name_is(nt, ib, SYM_U_IE_BIND)) return -1;
   int an = 0; const int *av = nt_call_args(nt, ib, &an);
   if (an != 2) return -1;
   if (nt_kind(nt, av[0]) == NK_GlobalVariableReadNode) return av[0];
@@ -1914,7 +1914,7 @@ int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b) {
 static CplanClassArm *capture_self_cls_arms(Compiler *c, int mn, int umi, const char **ktext, int *na) {
   const NodeTable *nt = c->nt;
   *na = 0; *ktext = NULL;
-  if (mn < 0 || !sp_streq(nt_str(nt, mn, "name"), "instance_method") || !method_sym_arg(c, mn)) return NULL;
+  if (mn < 0 || !nt_name_is(nt, mn, SYM_INSTANCE_METHOD) || !method_sym_arg(c, mn)) return NULL;
   int recv = nt_ref(nt, mn, "receiver");
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return NULL;
   Scope *ss = comp_scope_of(c, mn);
@@ -1957,7 +1957,7 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
   /* (the name the maker spells: a boxed receiver's is its wrapper's, which stands for the method named bam_sym) */
   const char *sym = mn >= 0 ? method_sym_arg(c, mn) : NULL;
   if (sym && target >= 0) sym = bam_builtin_sym(c, target, sym);
-  if (mrecv < 0 || !sym || !is_method_object_maker(nt_str(nt, mn, "name")) || is_instance_method_name(nt_str(nt, mn, "name")))
+  if (mrecv < 0 || !sym || !nt_name_has(nt, mn, BN_METHOD_OBJECT_MAKER) || nt_name_is2(nt, mn, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD))
     return 0;
   Repr rr = repr_of(c, mrecv);
   if (!((rr.kind == RK_STRUCT && rr.as_ty == TY_CLASS) || rr.kind == RK_BOXED)) return 0;
@@ -2005,7 +2005,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   CallPlan plan = cplan_method_call(c, x->id);
   int mn = plan.method_node, target = plan.mi;
-  int unbound = mn >= 0 && is_instance_method_name(nt_str(nt, mn, "name"));
+  int unbound = mn >= 0 && nt_name_is2(nt, mn, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD);
   if (plan.dispatch == CP_SWITCH) {
     if (cplan_bam_string_guard(c, mn, target) >= 0 && method_recv_owner_unknown(c, recv)) return 0;
     int to[2 * (VER_MAX_ARMS + 1)], n = method_held_targets(c, x->id, target, mn, to), tr = ++g_tmp;
@@ -2144,7 +2144,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   if (mrecv < 0) return 0;
   /* (a bound lookup's: a bind's receiver is its argument, and an unbound
      Method has none) */
-  if (method_keeps_receiver(c, mrecv) && is_method_ref_name(nt_str(nt, mn, "name")) &&
+  if (method_keeps_receiver(c, mrecv) && nt_name_is(nt, mn, SYM_METHOD) &&
       method_expr_kind(c, recv) != MK_UNBOUND) {
     int tm = ++g_tmp;
     char rv[48]; snprintf(rv, sizeof rv, "sp_bm_receiver(_t%d)", tm);
@@ -4302,7 +4302,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       is_equality_name(name) &&
       nt_kind(nt, argv[0]) == NK_SelfNode &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "receiver")) {
+      nt_name_is(nt, recv, SYM_RECEIVER)) {
     int mrecv2 = nt_ref(nt, recv, "receiver");
     if (mrecv2 >= 0 && repr_as_ty(c, mrecv2) == TY_METHOD) {
       int mn3 = method_recv_node(c, mrecv2);

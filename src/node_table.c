@@ -103,6 +103,7 @@ struct NtSymTable {
   char **cstr;
   size_t *len;
   unsigned *hash;
+  BnTraits *traits;
   SpSymId *slots;
   int n, cap, hcap;
   /* Bit `id` (for 1 <= id < SYM__COUNT) is set once the program actually
@@ -139,6 +140,7 @@ static char *nt_sym_arena_dup(struct NtSymTable *t, const char *s, size_t len) {
 static void nt_sym_sync(NodeTable *nt, struct NtSymTable *t) {
   nt->sym_cstr = (const char *const *)t->cstr;
   nt->sym_len = t->len;
+  nt->sym_traits = t->traits;
   nt->sym_count = t->n;
 }
 
@@ -155,6 +157,7 @@ static struct NtSymTable *nt_sym_init(NodeTable *nt) {
   t->cstr = sp_xcalloc((size_t)t->cap, sizeof *t->cstr);
   t->len = sp_xcalloc((size_t)t->cap, sizeof *t->len);
   t->hash = sp_xcalloc((size_t)t->cap, sizeof *t->hash);
+  t->traits = sp_xcalloc((size_t)t->cap, sizeof *t->traits);
   t->slots = sp_xcalloc((size_t)t->hcap, sizeof *t->slots);
   unsigned mask = (unsigned)(t->hcap - 1);
   /* Pre-seed well-known symbols at fixed ids 1..SYM__COUNT-1 (seen_wk stays 0
@@ -169,6 +172,7 @@ static struct NtSymTable *nt_sym_init(NodeTable *nt) {
     t->cstr[nid] = (char *)s;
     t->len[nid] = len;
     t->hash[nid] = h;
+    t->traits[nid] = bn_traits_of(s);
     t->slots[idx] = (SpSymId)nid;
   }
   t->n = SYM__COUNT - 1;
@@ -212,11 +216,15 @@ SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len) {
     t->cstr = sp_xrealloc(t->cstr, (size_t)nc * sizeof *t->cstr);
     t->len = sp_xrealloc(t->len, (size_t)nc * sizeof *t->len);
     t->hash = sp_xrealloc(t->hash, (size_t)nc * sizeof *t->hash);
+    t->traits = sp_xrealloc(t->traits, (size_t)nc * sizeof *t->traits);
     t->cap = nc;
   }
   t->cstr[nid] = nt_sym_arena_dup(t, s, len);
   t->len[nid] = len;
   t->hash[nid] = h;
+  t->traits[nid] = (len == 0 || memchr(s, '\0', len) == NULL)
+                       ? bn_traits_of(t->cstr[nid])
+                       : (BnTraits){ { 0, 0, 0 } };
   t->n = nid;
   t->slots[idx] = (SpSymId)nid;
   nt_sym_sync(nt, t);
@@ -258,7 +266,7 @@ static void nt_sym_free(struct NtSymTable *t) {
     free(ch);
     ch = next;
   }
-  free(t->cstr); free(t->len); free(t->hash); free(t->slots); free(t);
+  free(t->cstr); free(t->len); free(t->hash); free(t->traits); free(t->slots); free(t);
 }
 
 static const char *nt_intern_key(NodeTable *nt, const char *key, size_t klen) {

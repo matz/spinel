@@ -1121,7 +1121,7 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
   TyKind rt = self_cls >= 0 ? ty_object(self_cls) : repr_as_ty(c, recv), t = tr.as_ty;
   int fe = nt_ref(nt, blk, "expression"), rb = resolve_forwarded_block(c, blk);
   int an; const int *av = nt_call_args(nt, id, &an);
-  int exec = tramp ? tramp == 2 : sp_streq(nt_str(nt, id, "name"), "instance_exec");
+  int exec = tramp ? tramp == 2 : nt_name_is(nt, id, SYM_INSTANCE_EXEC);
   for (int p = 0; tramp && p <= an; p++)
     if (tramp == 1 ? an > 0 : p == an ? ie_tramp_effective_argc(c, id) != an : ie_tramp_effective_arg(c, id, p) != av[p])
       return 0;
@@ -1200,7 +1200,7 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b) {
   const NodeTable *nt = c->nt;
   int an; const int *av = nt_call_args(nt, id, &an);
-  int exec = sp_streq(nt_str(nt, id, "name"), "instance_exec"), sv_nargov = g_n_argov;
+  int exec = nt_name_is(nt, id, SYM_INSTANCE_EXEC), sv_nargov = g_n_argov;
   Repr t_repr = repr_of(c, id);
   TyKind t = t_repr.as_ty;
   /* (a `&blk` of a method spliced in place forwards its caller's block:
@@ -1570,7 +1570,7 @@ int sn_guard_pending(Compiler *c, int id) {
      emitter of its own (the terminal itself waits for its guard, on the
      chain's source) */
   for (int k = id; src < 0 && k >= 0 && nt_kind(nt, k) == NK_CallNode; k = nt_ref(nt, k, "receiver"))
-    if (is_lazy_name(nt_str(nt, k, "name"))) return 0;
+    if (nt_name_is(nt, k, SYM_LAZY)) return 0;
   if ((ty_is_object(rt) && rr.kind != RK_VOBJ) || ty_is_string(rt) ||
       /* an Integer / Float receiver only when it can be nil (its oint form):
          `3&.fdiv(2)` has no guard and no nil to answer */
@@ -4429,7 +4429,7 @@ static int encoding_const_binary(Compiler *c, int node) {
   if (node < 0 || nt_kind(nt, node) != NK_ConstantPathNode) return -1;
   int par = nt_ref(nt, node, "parent");
   const char *nm = nt_str(nt, node, "name");
-  if (par < 0 || !nm || !sp_streq(nt_str(nt, par, "name"), "Encoding") || comp_core_class(c, CORE_ENCODING) >= 0 ||
+  if (par < 0 || !nm || !nt_name_is(nt, par, SYM_ENCODING_CLS) || comp_core_class(c, CORE_ENCODING) >= 0 ||
       !const_path_in_closed_builtin(c, node))
     return -1;
   if (sp_streq(nm, "BINARY") || sp_streq(nm, "ASCII_8BIT")) return 1;
@@ -4443,7 +4443,7 @@ static int encoding_const_binary(Compiler *c, int node) {
    `s&.encoding`, whose nil compares unequal to an Encoding. */
 static int str_encoding_recv(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || nt_kind(nt, node) != NK_CallNode || !sp_streq(nt_str(nt, node, "name"), "encoding") ||
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode || !nt_name_is(nt, node, SYM_ENCODING) ||
       nt_ref(nt, node, "block") >= 0 || nt_safe_nav(nt, node))
     return -1;
   int argc = 0; call_args(nt, node, &argc);
@@ -5818,7 +5818,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
     /* an Exception slot that holds nil (a NULL pointer) is no exception, and
        the caller gets CRuby's TypeError; a constructor call holds none */
     int ctor = nt_kind(nt, nt_paren_single(c->nt, argv[0])) == NK_CallNode &&
-               nt_str(nt, nt_paren_single(c->nt, argv[0]), "name") && sp_streq(nt_str(nt, nt_paren_single(c->nt, argv[0]), "name"), "new") &&
+               nt_name_is(nt, nt_paren_single(c->nt, argv[0]), SYM_NEW) &&
                nt_ref(nt, nt_paren_single(c->nt, argv[0]), "receiver") >= 0;
     if (ctor) buf_puts(b, "); ");
     else buf_printf(b, "); if (!_%ce%d) sp_raise_cls(\"TypeError\", \"exception class/object expected\"); ", pfx, t);
@@ -8987,7 +8987,7 @@ static void emit_builtin_arm_boxed(Compiler *c, int id, Repr source, const char 
   int fits = bt == TY_INT_ARRAY ? AN_LIFT_INT : bt == TY_FLOAT_ARRAY ? (AN_LIFT_INT | AN_LIFT_FLOAT)
            : bt == TY_STR_ARRAY ? AN_LIFT_STRING : 0;
   const char *to_pa = fits && id == g_lift_recv && (g_lift_kinds & ~fits) &&
-                      fresh_array_builtin_name(nt_str(c->nt, id, "name")) ? array_to_poly_fn(bt) : NULL;
+                      nt_name_has(c->nt, id, BN_FRESH_ARRAY_BUILTIN_NAME) ? array_to_poly_fn(bt) : NULL;
   if (!to_pa) {
     emit_boxed_repr(c, source, text, b);
     return;
@@ -12502,7 +12502,7 @@ int reopen_self_defaults(Compiler *c, int mi) {
         nt_kind(c->nt, d) == NK_CallNode &&
         nt_ref(c->nt, d, "receiver") < 0 && call_plain_argc(c, d) == 0 &&
         nt_ref(c->nt, d, "block") < 0 && cplan_user_fresh(c, d).dispatch == CP_NONE)
-      read = !is_identity_query(nt_str(c->nt, d, "name")) &&
+      read = !nt_name_has(c->nt, d, BN_IDENTITY_QUERY) &&
              bop_share(TY_STRING, nt_str(c->nt, d, "name")) == BSH_PURE;
     if (!read && !(operand_is_held_read(c, d) &&
                    cplan_user_fresh(c, d).dispatch == CP_NONE)) return 0;
@@ -13148,7 +13148,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
      equal?, where the program's == must not take it. */
   if (argc == 1 && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) &&
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
-                           : is_eqeq_name(nt_str(nt, id, "name")) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name))) {
+                           : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name))) {
     if (ty_is_object(a0) && !comp_ty_value_obj(c, a0)) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, "))");
@@ -18783,7 +18783,7 @@ int str_each_recv_shares(Compiler *c, int recv) {
 static int enum_outlives_expr(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   for (int q = comp_recv_parent(c, id); q >= 0; q = comp_recv_parent(c, q)) {
-    if (is_lazy_name(nt_str(nt, q, "name"))) return 1;
+    if (nt_name_is(nt, q, SYM_LAZY)) return 1;
     if (nt_str(nt, q, "enum_hop")) continue;
     if (nt_ref(nt, q, "block") >= 0 || repr_as_ty(c, q) != TY_ENUMERATOR) return 0;
   }
@@ -18795,7 +18795,7 @@ static int str_each_enum_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = id >= 0 && nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
   return recv >= 0 && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
-         is_str_each_iter(nt_str(nt, id, "name")) &&
+         nt_name_has(nt, id, BN_STR_EACH_ITER) &&
          repr_as_ty(c, recv) == TY_STRING;
 }
 /* ...so the Enumerator of the blockless String iterator call id over a
@@ -18812,7 +18812,7 @@ static int str_each_boxed_enum(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   return recv >= 0 && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
-         is_str_each_iter(nt_str(nt, id, "name")) && repr_as_ty(c, recv) == TY_POLY && poly_str_iter_enum(c, id);
+         nt_name_has(nt, id, BN_STR_EACH_ITER) && repr_as_ty(c, recv) == TY_POLY && poly_str_iter_enum(c, id);
 }
 /* does the program make an Enumerator over a String
    handle anywhere? Each of its walks reads a copy laid out at the walk's
@@ -21473,7 +21473,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        `def f(o, &b) = o.entries(&b)`, passes over the arm that answers it
        without one). sp_poly_entries answers every builtin that has it and
        raises NoMethodError for the rest, as the face did; it runs no block. */
-    if (grt == TY_POLY && g_pp_hash_node != id && argc == 0 && sp_streq(nt_str(nt, id, "name"), "entries") &&
+    if (grt == TY_POLY && g_pp_hash_node != id && argc == 0 && nt_name_is(nt, id, SYM_ENTRIES) &&
         !cls_value_owns_name(c, id, "entries")) {
       Buf eb; memset(&eb, 0, sizeof eb);
       buf_puts(&eb, "sp_poly_entries("); emit_boxed(c, recv, &eb); buf_puts(&eb, ")");
@@ -24406,7 +24406,7 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
      is emitted with it again, so asking it for every link of a chain of
      concat calls doubled the compile per link.) */
   Buf ref; memset(&ref, 0, sizeof ref);
-  if (recv >= 0 && args >= 0 && is_concat_name(nt_str(nt, id, "name")) &&
+  if (recv >= 0 && args >= 0 && nt_name_is(nt, id, SYM_CONCAT) &&
       read_rebound_by(c, recv, args) && strbuf_slot_text(c, recv, &ref)) {
     int th = ++g_tmp, mark = g_n_argov;
     emit_indent(g_pre, g_indent);
@@ -25068,7 +25068,7 @@ static int g_core_aref_skip = -1;
 static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || g_core_aref_skip == id || !g_pre || !is_aref_name(nt_str(nt, id, "name")) ||
+  if (recv < 0 || g_core_aref_skip == id || !g_pre || !nt_name_is(nt, id, SYM_AREF) ||
       nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || repr_as_ty(c, recv) != TY_POLY ||
       repr_of(c, id).kind != RK_BOXED)
     return 0;
@@ -25833,7 +25833,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
      index read behind them cannot say (a method_missing call the name was
      written for is not such a read) */
   const char *fl = nt_str(nt, id, "written_name");
-  if (fl && (!is_endpoint_query(fl) || !is_aref_name(nt_str(nt, id, "name")))) fl = NULL;
+  if (fl && (!is_endpoint_query(fl) || !nt_name_is(nt, id, SYM_AREF))) fl = NULL;
   if (!nt_int(nt, id, "was_at", 0) && !fl) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
@@ -29638,7 +29638,7 @@ int strbuf_narrowed_box_mutator(Compiler *c, int id) {
   const char *cn = nt_str(nt, id, "name");
   int nch = 0, r = nt_ref(nt, id, "receiver");
   while (is_shovel_name(cn) && r >= 0 && nt_kind(nt, r) == NK_CallNode && nch < 16 &&
-         is_shovel_name(nt_str(nt, r, "name")) && comp_ntype_settled(c, r) == TY_STRING) {
+         nt_name_is(nt, r, SYM_LSHIFT) && comp_ntype_settled(c, r) == TY_STRING) {
     nch++;
     r = nt_ref(nt, r, "receiver");
   }
@@ -30367,7 +30367,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     int recv_is_tilde =
         !nt_safe_nav(nt, id) &&
         (rvty0_k == NK_GlobalVariableReadNode || rvty0_k == NK_BackReferenceReadNode) &&
-        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "$~") &&
+        nt_name_is(nt, recv, SYM_GVAR_TILDE) &&
         (cplan_builtin_call(c, id) || comp_core_class(c, CORE_MATCHDATA) < 0 ||
          call_target(c, id, comp_core_class(c, CORE_MATCHDATA), name, 0, NULL) < 0);
     /* a Symbol or String key names a capture group, so resolve it through the

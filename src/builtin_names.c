@@ -838,8 +838,7 @@ int is_format_call_name(const char *n) {
 /* A builtin class whose values keep their ivars in the runtime's map
    (desugar_builtin_ivars). */
 int is_bivar_keyed_class(const char *n) {
-  /* (a String's table is keyed by its shared handle: the share walk gives
-     a String an instance variable is kept on that identity) */
+  /* A String's ivars are keyed by its handle, which survives changes to its bytes. */
   return bn_has(n, BN_BIVAR_KEYED_CLASS);
 }
 /* A runtime handle with no ivar slots whose attributes live in a store of
@@ -994,8 +993,7 @@ int builtin_class_mixes_module(int bid, const char *mod) {
 /* The index of n among the methods `extend Enumerable` sends from a class
    to an instance-side twin, unless a class method of the name comes first
    (desugar_extend_enumerable), or -1 */
-int extend_enumerable_name_index(const char *n) {
-  static const char *const names[] = {
+static const char *const ee_names[] = {
     "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat", "compact", "count",
     "cycle", "detect", "drop", "drop_while", "each_cons", "each_entry", "each_slice", "each_with_index",
     "each_with_object", "entries", "filter", "filter_map", "find", "find_all", "find_index", "first",
@@ -1005,9 +1003,14 @@ int extend_enumerable_name_index(const char *n) {
     "take", "take_while", "tally", "to_a", "to_h", "to_set", "uniq", "zip",
     "is_a?", "kind_of?",   /* (the test of Enumerable itself, which a class method may answer too) */
     NULL };
-  _Static_assert(sizeof names / sizeof names[0] == EXTEND_ENUMERABLE_NNAMES + 1, "EXTEND_ENUMERABLE_NNAMES counts the names");
-  for (int i = 0; n && i < EXTEND_ENUMERABLE_NNAMES; i++) if (sp_streq(names[i], n)) return i;
+_Static_assert(sizeof ee_names / sizeof ee_names[0] == EXTEND_ENUMERABLE_NNAMES + 1, "EXTEND_ENUMERABLE_NNAMES counts the names");
+int extend_enumerable_name_index(const char *n) {
+  for (int i = 0; n && i < EXTEND_ENUMERABLE_NNAMES; i++) if (sp_streq(ee_names[i], n)) return i;
   return -1;
+}
+/* ...and the name of index i */
+const char *extend_enumerable_name(int i) {
+  return i >= 0 && i < EXTEND_ENUMERABLE_NNAMES ? ee_names[i] : NULL;
 }
 
 /* Numeric's default <=> tests identity, ignoring even a program ==.

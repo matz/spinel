@@ -1,0 +1,7 @@
+no implicit conversion of Plain into Proc
+no implicit conversion of Object into Proc
+[2, 3]
+[10, 20]
+[4, 5]
+no implicit conversion of Plain into Proc
+1

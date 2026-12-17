@@ -85,7 +85,6 @@ src/codegen_call.c emit_reopen_arm_test comp_cmethod_in_chain which classes defi
 src/codegen_call.c class_method_named a name's presence as a class method
 src/codegen_call.c format_method_is_own a name's presence in a reopened Array or Hash
 src/codegen_call.c poly_name_cmethod_claimed a name's presence as a class method
-src/codegen_call.c recv_user_defines a name's presence
 src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level

@@ -174,6 +174,7 @@ typedef enum {
   BOPE_HASH_ASSOC,        /* assoc / rassoc */
   BOPE_HASH_COMPACT,      /* Hash#compact */
   /* Array (codegen_call_array.c) */
+  BOPE_ARRAY_BSEARCH,     /* Array#bsearch / #bsearch_index */
   BOPE_ARRAY_SHIFT_N,     /* Array#shift(n) / #pop(n) */
   BOPE_ARRAY_CYCLE_N,     /* Array#cycle(n) without a block, materialized */
   BOPE_ARRAY_LAST,        /* Array#last */

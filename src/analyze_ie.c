@@ -1927,6 +1927,12 @@ static int ie_blk_iter_name(const char *nm) {
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+/* Does a method of the program take a block under the name? */
+static int ie_blk_user_named(Compiler *c, const char *nm) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, nm)) return 1;
+  return 0;
+}
 /* The uses of method si's `&block` parameter in node n (parent p, its
    parent gp): 1 where it may leave as a value -- kept, returned, handed to
    a rebinding call or to a method that may keep it (esc) -- else 0. Calling
@@ -1969,15 +1975,23 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
         int mi = ss->class_id >= 0 ? call_target(c, gp, ss->class_id, gn, ss->is_cmethod ? CT_CMETHOD : 0, NULL)
                                    : call_target(c, gp, -1, gn, CT_TOP, NULL);
         if (mi < 0) return !ie_blk_iter_name(gn);
-        return c->scopes[mi].blk_param ? mi != si && esc[mi] : 0;
-      }
-      int user = 0;
-      for (int s = 0; s < c->nscopes; s++)
-        if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, gn)) {
-          user = 1;
-          if (s != si && esc[s]) return 1;
+        if (c->scopes[mi].blk_param && mi != si && esc[mi]) return 1;
+        /* (self may be an instance of a subclass, whose own method of the name runs instead) */
+        for (int s = 0; s < c->nscopes; s++) {
+          const Scope *o = &c->scopes[s];
+          if (s != si && o->name && o->blk_param && esc[s] && o->class_id >= 0 && ss->class_id >= 0 &&
+              !!o->is_cmethod == !!ss->is_cmethod && o->class_id != ss->class_id &&
+              is_descendant(c, o->class_id, ss->class_id) && sp_streq(o->name, gn)) return 1;
         }
-      return user ? 0 : !ie_blk_iter_name(gn);
+        return 0;
+      }
+      /* another receiver may run any method of the name: a user one that may
+         keep the block, or a builtin that does (`Kernel.proc(&b)`) beside a
+         user one that only runs it */
+      for (int s = 0; s < c->nscopes; s++)
+        if (s != si && c->scopes[s].name && c->scopes[s].blk_param && esc[s] && sp_streq(c->scopes[s].name, gn)) return 1;
+      return !ie_blk_iter_name(gn) && (builtin_method_known_any(gn) || builtin_cmethod_known_any(gn) ||
+                                       !ie_blk_user_named(c, gn));
     }
     if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) {
       const char *pn = nt_str(nt, p, "name");

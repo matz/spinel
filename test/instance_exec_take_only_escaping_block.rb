@@ -111,6 +111,12 @@ class KernelProcMaker
   def go = keep { @kproc = 8 }
 end
 
+# ... and so is `Kernel.proc(&b)`, which no `proc` of the program's answers.
+class ExplicitKernelProcMaker
+  def keep(&b) = Kernel.proc(&b)
+  def go = keep { @kproc2 = 9 }
+end
+
 Other.new { 1 }
 r2 = Rec.new
 Maker.new.go.run(r2)
@@ -122,4 +128,5 @@ r2.instance_exec(&ProcMaker.new.go)
 r2.instance_exec(&FactoryUser.new.go)
 Runs.new.proc { 1 }
 r2.instance_exec(&KernelProcMaker.new.go)
+r2.instance_exec(&ExplicitKernelProcMaker.new.go)
 p r2.instance_variables

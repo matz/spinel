@@ -5006,6 +5006,12 @@ static int vk_apply(int v, int d, int put) {
   e = d == 0 ? vk_join(e, put) : vk_apply(e, d - 1, put);
   return vk_wrap(e, h);
 }
+static int vk_store_matches(Compiler *c, const VkStore *s, int vkind, int key, const char *name) {
+  if (s->vkind != vkind || !s->name || !sp_streq(s->name, name)) return 0;
+  if (vkind == 1) return s->key == key;
+  return vkind != 2 || ivar_class_line(c, s->key, key) || ivar_class_line(c, key, s->key);
+}
+
 /* kind v of a variable, with the stores into its containers */
 static int vk_with_stores(Compiler *c, int v, int vkind, int key, const char *name, int depth) {
   if (v < 0) return v;
@@ -5013,10 +5019,7 @@ static int vk_with_stores(Compiler *c, int v, int vkind, int key, const char *na
   unsigned h = vk_name_hash(name);
   for (int i = vk_index_first(vk_stores.v, vk_stores.n, h); i < vk_stores.n && vk_stores.v[i].h == h && v >= 0; i++) {
     VkStore *s = &vk_stores.v[i];
-    if (s->vkind != vkind) continue;
-    if (vkind == 1 && s->key != key) continue;
-    if (vkind == 2 && !ivar_class_line(c, s->key, key) && !ivar_class_line(c, key, s->key)) continue;
-    if (!s->name || !sp_streq(s->name, name)) continue;
+    if (!vk_store_matches(c, s, vkind, key, name)) continue;
     v = vk_apply(v, s->depth, vk_store_value(c, s->node, depth));
   }
   return v;
@@ -7372,7 +7375,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     /* An element read such as items[0] can be the receiver of a
        merge. Widen the Hash it returned, just as for a held local. */
     if (is_merge && rk == NK_CallNode && kt != TY_UNKNOWN && vt != TY_UNKNOWN &&
-        !g_infer_optimistic && infer_type(c, recv) == TY_POLY)
+        !g_infer_optimistic)
       changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
     if (elem_splat_index && rk != NK_LocalVariableReadNode) continue;
     /* a push through a local that only names another slot is the slot's
@@ -14289,6 +14292,36 @@ static int widen_hash_elems_of_lits(Compiler *c, const ContainerLiterals *lits, 
   }
   return ch;
 }
+/* A read can return a Hash added after the Array was created. Follow
+   the same indexed writes (including aliases) as the value-kind walk. */
+static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
+  int key = 0, ch = 0;
+  const char *name = NULL;
+  int kind = vk_var_of(c, nt_paren_single(nt, recv), &key, &name);
+  if (!kind || depth > 6) return 0;
+  vk_stores_build(c);
+  unsigned h = vk_name_hash(name);
+  for (int i = vk_index_first(vk_stores.v, vk_stores.n, h); i < vk_stores.n && vk_stores.v[i].h == h; i++) {
+    const VkStore *s = &vk_stores.v[i];
+    if (s->depth || !vk_store_matches(c, s, kind, key, name)) continue;
+    int call = s->node, from, to, elems, argc;
+    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems)) continue;
+    const int *args = nt_call_args(nt, call, &argc);
+    for (int j = from; j < to && j < argc; j++) {
+      int arg = args[j];
+      int splat = nt_kind(nt, arg) == NK_SplatNode;
+      if (splat || elems) {
+        ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
+        container_literals(c, splat ? nt_ref(nt, arg, "expression") : arg, &lits, 0);
+        ch |= widen_hash_elems_of_lits(c, &lits, NULL, hk, hv, depth + 1);
+        free_container_literals(&lits);
+      }
+      else ch |= widen_boxed_store_hash_sources(c, arg, hk, hv, depth + 1);
+    }
+  }
+  return ch;
+}
 static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 6) return 0;
@@ -14432,7 +14465,9 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
         fold_evidence(&folded, 0, 0, sk, sv) && folded == vt) return 0;
     return widen_arg_hash(c, v);
   }
-  if (vt != TY_POLY) return 0;
+  /* A store through an alias can still be widening the Array in
+     this pass. Its read may retain the original scalar type. */
+  if (vt != TY_POLY && !(k == NK_CallNode && container_elem_read_kind(nt, v, NULL, NULL) > 0)) return 0;
   if (k == NK_SelfNode) return widen_reopen_self_hashes(c, comp_scope_of(c, v), hk, hv, depth);
   /* (an `x[k] ||= v` answers the element it finds, which some such store
      put there, or v) */
@@ -14463,6 +14498,8 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
         if (rr >= 0) container_literals(c, rr, &lits, 0);
         else container_reopen_self_literals(c, comp_scope_of(c, v), &lits, 0);
         int ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
+        if (rr >= 0 && (ty_is_array(rt) || rt == TY_POLY))
+          ch |= widen_hash_elems_of_stores(c, rr, hk, hv, depth);
         free_container_literals(&lits);
         if (dflt >= 0) ch |= widen_boxed_store_hash_sources(c, dflt, hk, hv, depth + 1);
         return ch;

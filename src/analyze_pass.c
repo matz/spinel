@@ -20004,7 +20004,10 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
       return 1;
     }
   }
-  if (rt == TY_POLY && an_program_builds_methods(c) && !an_user_defines_method(c, name)) {
+  /* A typed UnboundMethod can also reach this call through multiple
+     assignments or a parameter. Match the held dispatch in both cases. */
+  if ((rt == TY_METHOD || (rt == TY_POLY && !an_user_defines_method(c, name))) &&
+      an_program_builds_methods(c)) {
     if (!n) return 1;
     /* Share the ordered list of capture sites. Resolve targets against
        the current method table at each call, as for named receivers. */

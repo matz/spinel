@@ -1,0 +1,10 @@
+[:left, 1]
+[:right, "two"]
+[:right, [3]]
+[:left, nil]
+[:left, "forwarded"]
+[:right, "forwarded"]
+TypeError
+:token
+[:first, :token]
+[:second, :other]

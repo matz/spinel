@@ -28698,14 +28698,17 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   view_unwind(args_mark);
 }
 
-/* `um.bind_call(obj, args...)` on a boxed receiver (an UnboundMethod read out of an Array, `[A.instance_method(:z),
-   1][i]`): a value that is no UnboundMethod has no bind_call (CRuby's NoMethodError); else the method it holds,
-   told by its function among those the program's captures make (cplan_held_methods), runs with obj as self
-   as emit_bind_call_arm binds it (the call's block too), obj checked against its owner. A Method whose function
-   is none of them (a builtin's) raises NotImplementedError. 0, emitting nothing, for a receiver that is not boxed. */
+/* Dispatch a boxed value or a Method without a single static target.
+   Snapshot the receiver before the arguments, then check the unbound flag
+   and dispatch by function. Each arm checks its owner's receiver type.
+   A builtin with no compiled arm raises NotImplementedError. */
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
-  if (recv < 0 || argc < 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
-      an_user_defines_method(c, "bind_call")) return 0;
+  if (recv < 0 || argc < 1 || nt_kind(c->nt, argv[0]) == NK_SplatNode) return 0;
+  Repr r = repr_of(c, recv);
+  if (r.kind == RK_BOXED) {
+    if (an_user_defines_method(c, "bind_call")) return 0;
+  }
+  else if (r.as_ty != TY_METHOD || cplan_method_call(c, id).mi >= 0) return 0;
   int nheld;
   const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
   if (!nheld) return 0;

@@ -1,0 +1,56 @@
+class Formatter
+  def left(x)
+    [:left, x]
+  end
+
+  def right(x)
+    [:right, x]
+  end
+end
+
+def invoke(method, object)
+  method.bind_call(object, "forwarded")
+end
+
+obj = Formatter.new
+m = Formatter.instance_method(:left)
+p m.bind_call(obj, 1)
+m = Formatter.instance_method(:right)
+p m.bind_call(obj, "two")
+p m.bind_call(obj, (m = Formatter.instance_method(:left); [3]))
+p m.bind_call(obj, nil)
+p invoke(m, obj)
+p invoke(Formatter.instance_method(:right), obj)
+begin
+  m.bind_call(Object.new, 4)
+rescue TypeError => e
+  p e.class
+end
+
+# A forwarded call can widen the parameter of another captured method.
+# Keep the class of this argument reachable in the widened method.
+class Token
+  def text = :token
+end
+
+class Reader
+  def read(value) = value.text
+end
+
+read = Reader.instance_method(:read)
+p read.bind_call(Reader.new, Token.new)
+
+class OtherToken
+  def text = :other
+end
+
+class KeywordReader
+  def first(x:) = [:first, x.text]
+  def second(x:) = [:second, x.text]
+end
+
+reader = KeywordReader.new
+r = KeywordReader.instance_method(:first)
+p r.bind_call(reader, x: Token.new)
+r = KeywordReader.instance_method(:second)
+p r.bind_call(reader, **{x: OtherToken.new})

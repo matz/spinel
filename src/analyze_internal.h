@@ -764,6 +764,10 @@ int widen_arg_array(Compiler *c, int arg);
 /* Can every array value `v` can be be the general Array (analyze_pass.c)? */
 int array_sources_widenable(Compiler *c, int v);
 int infer_param_hash_value(Compiler *c);
+/* Apply a parameter pass to each initialize that super in self.new can
+   reach. Only the type pass marks a newly reached version entry. */
+int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
+                                 int (*visit)(Compiler *, int, int));
 int bind_call_params(Compiler *c, int call_id, int mi);
 int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv,
                       const ArgLayout *L);

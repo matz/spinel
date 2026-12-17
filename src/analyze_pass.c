@@ -20324,7 +20324,8 @@ static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
 
 /* A bare super in self.new forwards the contents of *args and **kw.
    Their lengths are dynamic. Keep initialize's own rest containers intact. */
-static int bind_forwarded_initializer(Compiler *c, int id, Scope *s, Scope *im) {
+static int bind_forwarded_initializer(Compiler *c, int id, int mi) {
+  Scope *s = comp_scope_of(c, id), *im = &c->scopes[mi];
   if (s->rest_idx < 0 && s->kwrest_idx < 0) return bind_zsuper_params(c, id, s, im);
   int changed = 0;
   for (int q = 0; q < im->nparams; q++) {
@@ -20343,14 +20344,16 @@ static int bind_forwarded_initializer(Compiler *c, int id, Scope *s, Scope *im) 
 
 /* Class#new runs initialize for the actual receiver, including subclasses.
    Include the still-live entry selected at this site among its versions. */
-static void bind_super_new_params(Compiler *c, int id, Scope *s, int forward, int *changed) {
+int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
+                                 int (*visit)(Compiler *, int, int)) {
+  int changed = 0;
   int nd = 0;
   const int *ds = comp_descendants(c, s->class_id, &nd);
   for (int di = -1; di < nd; di++) {
     int k = di < 0 ? s->class_id : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
-    if (site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; *changed = 1; }
+    if (reach && site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; changed = 1; }
     /* (each initialize a construction of k may run takes them: the
        super's block and arguments reach whichever it binds) */
     int ims[VER_MAX_ARMS], whole, nim = cplan_new_initializers(c, k, ims, VER_MAX_ARMS, &whole);
@@ -20359,19 +20362,16 @@ static void bind_super_new_params(Compiler *c, int id, Scope *s, int forward, in
       for (int vi = 0; vi < nim; vi++) if (ims[vi] == site_im) has = 1;
       if (!has) ims[nim++] = site_im;
     }
-    for (int vi = 0; vi < nim; vi++) {
-      int imi = ims[vi];
-      *changed |= forward ? bind_forwarded_initializer(c, id, s, &c->scopes[imi])
-                          : bind_call_params(c, id, imi);
-    }
+    for (int vi = 0; vi < nim; vi++) changed |= visit(c, id, ims[vi]);
   }
+  return changed;
 }
 
 static void bind_super_site(Compiler *c, int id, Scope *s, NodeKind kind, int *changed) {
   if (!s || s->class_id < 0 || !s->name) return;
   int forward = kind == NK_ForwardingSuperNode;
   if (comp_super_is_class_new(c, id)) {
-    bind_super_new_params(c, id, s, forward, changed);
+    *changed |= visit_super_new_initializers(c, id, s, 1, forward ? bind_forwarded_initializer : bind_call_params);
     return;
   }
   if (c->classes[s->class_id].is_struct && sp_streq(s->name, "initialize")) {

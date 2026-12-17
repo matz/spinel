@@ -3088,6 +3088,7 @@ typedef struct {
   const char *name;
   int cls, sg, is_remove;
   CplanCells present;
+  int prepend[VER_MAX_ARMS];   /* a module version is visible only after this prepend */
   const LocalVar *write_gvar;
   int write_val;
   const LocalVar *retire_builtin;

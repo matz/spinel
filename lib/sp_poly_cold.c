@@ -5931,22 +5931,6 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) { key = sp_arr
   return val;
 }
 
-SP_NORETURN SP_COLD void sp_raise_undef_missing(sp_RbVal owner, sp_RbVal name) {
-  /* CRuby raises directly, without calling a reopened NameError.new.
-     Unlike a send miss, an undef carries a String as its name. */
-  SP_GC_ROOT_RBVAL(owner);
-  SP_GC_ROOT_RBVAL(name);
-  const char *kind = !strcmp(sp_poly_class_name(owner), "Module") ? "module" : "class";
-  const char *msg = sp_sprintf("undefined method '%s' for %s '%s'",
-                               sp_rbval_string_bytes(name), kind, sp_class_val_display(owner));
-  sp_Exception *e = sp_exc_new("NameError", msg);
-  e->xname = name;
-  e->xrecv = owner;
-  e->has_recv = 1;
-  sp_raise_exc(e);
-  SP_UNREACHABLE();
-}
-
 SP_NORETURN SP_COLD void sp_raise_nomethod_obj(const char *msg, sp_RbVal name, sp_RbVal recv, sp_PolyArray *a) {
   sp_Exception *e = sp_exc_new("NoMethodError", msg);
   e->xname = name;

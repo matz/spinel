@@ -1,3 +1,4 @@
+# spinel: int64 -- assumes a 64-bit Integer (values or arithmetic past 2^31); not run on a 32-bit target
 # Enumerable#take and #first make their Array of the count before they
 # walk: a count past the largest Array is ArgumentError, where Array#take
 # and Array#first answer what there is.

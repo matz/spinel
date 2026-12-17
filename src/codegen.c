@@ -22107,7 +22107,8 @@ static void emit_struct_hash_body(Compiler *c, ClassInfo *ci, Buf *b) {
   for (int i = 0; i < ci->nmembers; i++) {
     char fe[128]; snprintf(fe, sizeof fe, "o->iv_%s", iv_c(ci->ivars[i] + 1));
     Buf bx; memset(&bx, 0, sizeof bx); emit_member_boxed_text(c, ci, i, "o->", fe, &bx);
-    buf_printf(b, "      _h = (_h ^ (uint64_t)sp_rbval_hash_key(%s)) * 1099511628211ULL;\n", bx.p ? bx.p : fe);
+    /* (a member that met a repeat is cut as a whole: sp_rbval_hash_member, as the typed inline hash does) */
+    buf_printf(b, "      _h = (_h ^ (uint64_t)sp_rbval_hash_member(%s)) * 1099511628211ULL;\n", bx.p ? bx.p : fe);
     free(bx.p);
   }
   buf_puts(b, "      return (sp_int)(_h >> 1);");

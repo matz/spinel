@@ -11811,8 +11811,10 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
   /* #hash: combine the boxed member hashes so equal-valued structs agree.
      A member literally named `hash` shadows this with its reader (#2975).
      The struct is marked while its members hash, as the runtime's hook path
-     marks a boxed one (sp_rbval_hash_key): a member that holds the struct
-     itself hashes as the fixed recursion value at the same depth either way. */
+     marks a boxed one (sp_rbval_hash_key), and a member whose walk met a
+     struct it was inside hashes as the fixed recursion value, wherever the
+     repeat was (sp_rbval_hash_member, as CRuby's rb_exec_recursive_outer):
+     `car.make = car; similar.make = car` hash alike, typed or boxed. */
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
     int tv5 = ++g_tmp, th5 = ++g_tmp, tm5 = ++g_tmp, tr5 = ++g_tmp;
     Buf rb5 = expr_buf(c, recv);
@@ -11823,7 +11825,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     free(rb5.p);
     for (int i5 = 0; i5 < sc->nmembers; i5++) {
       char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
-      buf_printf(b, " _t%d = (_t%d ^ (uint64_t)sp_rbval_hash_key(", th5, th5);
+      buf_printf(b, " _t%d = (_t%d ^ (uint64_t)sp_rbval_hash_member(", th5, th5);
       emit_member_box(c, sc, i5, fb5, b);
       buf_puts(b, ")) * 1099511628211ULL;");
     }
@@ -15009,7 +15011,9 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
               if (arm->op == RNG_FIRST)
                 buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size (or size too big)\");"
                               " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big()", tn9, tn9);
-              else buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\")", tn9);
+              /* (Enumerable#take makes its Array of n before it walks too, enum_take) */
+              else buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
+                                 " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big()", tn9, tn9);
               buf_printf(b, "; %s(sp_range_new_o(sp_oint_of(_t%d), sp_oint_nil(), 0), _t%d); })",
                          repr_as_ty(c, id) == TY_POLY_ARRAY ? "sp_range_first_n_v" : "sp_range_first_n", ts9, tn9);
               (void)ti9; (void)to9;
@@ -15238,13 +15242,15 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_min_v(_t%d)", t); oint_close(c, id, b);
           break;
         case RNG_TAKE: {
-          /* Enumerable#take checks the count first, and take(0) never iterates
-             (a beginless one included) */
+          /* Enumerable#take checks the count first, and makes its Array of n
+             before it walks (enum_take), and take(0) never iterates (a
+             beginless one included) */
           int tf = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tc = ++g_tmp;
           buf_printf(b, "({ sp_int _t%d = ", tn);
           emit_int_expr(c, argv[0], b);
           buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
-                        " if (_t%d > 0 && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", tn, tn, t);
+                        " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();"
+                        " if (_t%d > 0 && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", tn, tn, tn, t);
           buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", tf, tf);
           buf_printf(b, " sp_int _t%d = _t%d > 0 ? sp_range_count(_t%d) : 0; sp_int _t%d = sp_range_step(_t%d);"
                         " for (sp_int _i%d = 0; _i%d < _t%d && _i%d < _t%d; _i%d++)"
@@ -17726,6 +17732,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       else if (!nil_rhs && !unk_rhs && at != TY_POLY && !at_h && repr_as_ty(c, id) == TY_POLY) {
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", tval);
         buf_puts(b, " } "); emit_boxed_text(c, at, tn, b); buf_puts(b, "; })");
+      }
+      /* (a boxed value, the argument read as it under promote, answers as
+         the call is read when the call is read typed) */
+      else if (!nil_rhs && at_eff == TY_POLY && !at_eff_h && repr_of(c, id).kind != RK_BOXED &&
+               repr_as_ty(c, id) != TY_POLY && !ty_is_nil_or_void(repr_as_ty(c, id))) {
+        char tn[32]; snprintf(tn, sizeof tn, "_t%d", tval);
+        buf_puts(b, " } "); emit_unbox_text(c, repr_as_ty(c, id), tn, b); buf_puts(b, "; })");
       }
       else buf_printf(b, " } _t%d; })", tval);
       { *out = 1; return 1; }

@@ -10,6 +10,87 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Snapshot only the files the caller named, never a path taken from Ruby
+   source. Each is read once so repeated uses all see the same bytes. */
+typedef struct { const char *path; char *data; size_t size; int used; } EmbedFile;
+static EmbedFile *embeds;
+static int nembeds;
+/* The reads that could have been embedded and were not selected, warned once each (file:line and path) */
+static char **embed_warned;
+static int nembed_warned;
+
+int codegen_embed_file(const char *path) {
+  if (!path || path[0] != '/') return 0;
+  for (int i = 0; i < nembeds; i++)
+    if (sp_streq(embeds[i].path, path)) return 1;
+  int flags = O_RDONLY;
+#ifdef O_NONBLOCK
+  flags |= O_NONBLOCK;
+#endif
+#ifdef O_BINARY
+  flags |= O_BINARY;
+#endif
+  int fd = open(path, flags);
+  if (fd < 0) return 0;
+  struct stat st;
+  int regular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= 1024 * 1024;
+  FILE *f = regular ? fdopen(fd, "rb") : NULL;
+  if (!f) { close(fd); return 0; }
+  size_t n = (size_t)st.st_size;
+  char *bytes = sp_xmalloc(n + 1);
+  int ok = fread(bytes, 1, n + 1, f) == n && !ferror(f);
+  fclose(f);
+  if (!ok) { free(bytes); return 0; }
+  embeds = sp_xrealloc(embeds, sizeof *embeds * (size_t)(nembeds + 1));
+  embeds[nembeds++] = (EmbedFile){ path, bytes, n, 0 };
+  return 1;
+}
+
+/* A selected file no embeddable read used: warned after codegen, as the option then changes nothing */
+void codegen_embed_report_unused(void) {
+  for (int i = 0; i < nembeds; i++)
+    if (!embeds[i].used)
+      fprintf(stderr, "spinel: warning: --embed-file=%s: no whole-file read in a required library names it; "
+                      "it is not embedded\n", embeds[i].path);
+}
+
+/* The selected file a whole-file read's path argument names, or NULL. A read in a required library that names
+   another absolute path the same way is told once, with the option that would embed it. */
+static const EmbedFile *embed_for_read(Compiler *c, int arg) {
+  char *rp = an_library_read_path(c, arg);
+  if (!rp) return NULL;
+  for (int i = 0; i < nembeds; i++)
+    if (sp_streq(embeds[i].path, rp)) {
+      free(rp);
+      if (!g_unsup_probe) embeds[i].used = 1;
+      return &embeds[i];
+    }
+  /* (only a path the option would take: a regular file of at most 1 MiB there at the build, not /proc's) */
+  struct stat st;
+  int takes = stat(rp, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 1024 * 1024 &&
+              strncmp(rp, "/proc/", 6) != 0;
+  if (!g_unsup_probe && takes) {
+    int ln;
+    const char *file = unsup_pos(c, arg, &ln);
+    size_t len = strlen(file) + strlen(rp) + 32;
+    char *key = sp_xmalloc(len);
+    snprintf(key, len, "%s:%d %s", file, ln, rp);
+    int seen = 0;
+    for (int i = 0; i < nembed_warned && !seen; i++) seen = sp_streq(embed_warned[i], key);
+    if (!seen) {
+      embed_warned = sp_xrealloc(embed_warned, sizeof *embed_warned * (size_t)(nembed_warned + 1));
+      embed_warned[nembed_warned++] = key;
+      fprintf(stderr, "spinel: warning: %s:%d reads %s at run time; --embed-file=%s would embed it\n", file, ln, rp, rp);
+    }
+    else free(key);
+  }
+  free(rp);
+  return NULL;
+}
 
 /* Table-driven module / class-method arm dispatch. Each table entry binds a
    Ruby method name and arity range [min_argc, max_argc] (max_argc < 0 for
@@ -447,6 +528,17 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (argc == 1) {
           /* binread answers BYTES (CRuby names them ASCII-8BIT); read answers text */
           int bin_r = is_bin || read_bin;
+          const EmbedFile *emb = embed_for_read(c, argv[0]);
+          if (emb) {
+            /* Each read returns a fresh String, including for empty files. */
+            buf_puts(b, "({ const char *_data = sp_str_from_bytes(\"");
+            emit_c_escaped_n(b, emb->data, emb->size);
+            buf_printf(b, "\", %zu); ", emb->size);
+            if (bin_r) buf_puts(b, "sp_str_as_binary(_data); })");
+            else if (read_utf8) buf_puts(b, "_data; })");
+            else buf_puts(b, "sp_enc_default_ext_bin ? sp_str_as_binary(_data) : _data; })");
+            return 1;
+          }
           /* an encoding: of UTF-8 is that whatever Encoding.default_external is */
           if (bin_r) buf_puts(b, "sp_str_as_binary(");
           else if (read_utf8) buf_puts(b, "sp_str_as_text(");

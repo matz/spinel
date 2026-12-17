@@ -19540,6 +19540,36 @@ static int lr_module_holds_const(Compiler *c, const char *name) {
 /* The constants of cls and its ancestors at p: its own, its mixins' (the
    last first), then its superclass's, and with top Object's after a
    class's. A scoped read (`A::B`) leaves Object's out, as CRuby does. */
+/* Is node a statement of a body that runs whenever the body does, as far as the statements ahead of it tell: only
+   defs, classes, modules and constant writes of a literal before it? */
+static int lr_body_stmt_sure(const NodeTable *nt, int body, int node) {
+  int bn = 0;
+  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (bv[i] == node) return 1;
+    NodeKind bk = nt_kind(nt, bv[i]);
+    if (bk == NK_DefNode || nt_is_class_or_mod_kind(bk)) continue;
+    if (bk == NK_ConstantWriteNode) {
+      int v = nt_ref(nt, bv[i], "value");
+      NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+      if (vk == NK_IntegerNode || vk == NK_FloatNode || vk == NK_StringNode || vk == NK_SymbolNode ||
+          vk == NK_NilNode || vk == NK_TrueNode || vk == NK_FalseNode) continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+/* The one write of constant `name` in module mod where the record cannot tell it ran only because the module's one
+   opening may not run: a statement of that body (lr_body_stmt_sure). A mixin that names mod runs after the opening
+   did, so a read through the mixin finds it. NULL for any other. */
+static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char *name, int key) {
+  LoadRecord *r = c->lrec;
+  const LrClass *k = mod >= 0 ? lr_class(r, mod) : NULL;
+  if (!k || k->nopen != 1 || !name) return NULL;
+  const LrHist *h = lr_hist(r, key, lr_const_owner(mod), name, 0);
+  if (!h || h->n != 1 || h->v[0].node < 0 || nt_kind(c->nt, h->v[0].node) != NK_ConstantWriteNode) return NULL;
+  return lr_body_stmt_sure(c->nt, class_def_body(c->nt, k->open[0].node), h->v[0].node) ? &h->v[0] : NULL;
+}
 static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int *ov_out, int depth, int key, LrModMemo *memo) {
   LoadRecord *r = c->lrec;
   NT_WORK();
@@ -19654,6 +19684,11 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
             memo->slots[si].unsure = (signed char)mov;
             memo->slots[si].def = md;
           }
+        }
+        /* (a module whose one opening may not run, mixed in where it surely is: the opening ran first) */
+        if (mo == ELAB_UNKNOWN && b == ELAB_YES && mc >= 0 && key == LR_KEY_CONST) {
+          const LrDef *sw = lr_const_sole_opening_write(c, mc, name, key);
+          if (sw) { mo = ELAB_YES; md = sw; mov = 0; }
         }
         if (out && md && (mov || !*out)) *out = md;
         if (mov) ov = 1;

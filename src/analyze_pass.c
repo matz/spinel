@@ -15365,6 +15365,22 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
             : widen_boxed_array_sources(c, r, elem, depth + 1);
     if (bcall || ty_is_array(crt)) return ch;
   }
+  /* A method defined again (under a condition the run decides, `def g = 1
+     if c`) or that a subclass overrides answers any of its bodies' values:
+     each body's arrays widen, as array_src_walk follows them
+     (src_method_values_body) */
+  if (mi >= 0 && !direct_arr && method_has_other_body(c, mi)) {
+    const Scope *m = &c->scopes[mi];
+    for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
+      const Scope *o = &c->scopes[t];
+      if (t != mi && !(o->is_cmethod == m->is_cmethod &&
+                       (o->class_id == m->class_id ||
+                        (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
+        continue;
+      ch |= widen_method_value_sources(c, v, t, elem, depth, 1);
+    }
+    return ch;
+  }
   if (mi >= 0) return ch | widen_method_value_sources(c, v, mi, elem, depth, direct_arr);
   /* a call no one method is resolved for, on a receiver whose class only the
      run time knows (a dispatch over the classes with a method of the name):

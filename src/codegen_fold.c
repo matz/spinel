@@ -11564,7 +11564,24 @@ static int rest_required_for(Compiler *c, Scope *m) {
    no method. Their existing selector decides whether a count error belongs
    to a live method; otherwise their missing-method arm must run instead. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  if (!m) return 0;
+  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0)) return 1;
+  /* ...and so do the version entries (Scope.entry) whose else arm raises
+     NoMethodError (ver_els_nomethod) and whose run-time test of a live
+     version the call can make (emit_implied_entry_test), where their
+     parameters are required ones alone: the versions' own count, or the
+     call's (ver_call_arity; its `*r, **k` passes the count on) */
+  if (m->entry == ENTRY_NONE || m->rest_idx >= 0 || m->kwrest_idx >= 0 || m->def_node < 0 ||
+      !nt_int(c->nt, m->def_node, "ver_els_nomethod", 0)) return 0;
+  CplanCells cs;
+  if (!cplan_implied_entry_cells(c, (int)(m - c->scopes), 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
+  /* (each cell a reader kept: the test reads its global) */
+  for (int i = 0; i < cs.n; i++) {
+    HolderRef gh;
+    LocalVar *g = holder_gvar(c, cs.cell[i] + 1, &gh) ? gh.lv : NULL;
+    if (!g || cplan_cell_dropped(c, g)) return 0;
+  }
+  return 1;
 }
 
 /* Prefix only the check, after argument evaluation: putting the binding
@@ -12185,19 +12202,36 @@ void arg_layout_free(ArgLayout *L) {
   L->from = NULL; L->arg = NULL;
 }
 
+static int positional_layout_is_identity(Compiler *c, Scope *m) {
+  scope_param_shape(c, m);
+  return m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m);
+}
+
 /* The argument parameter i takes among `pos_argc` plain positional ones, by
    the layout (arg_layout), or -1 when none reaches it: what inference reads
    to type a parameter from a bare `super`'s forwarded positionals. */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i) {
   if (!m || i < 0 || i >= m->nparams) return -1;
-  scope_param_shape(c, m);
-  if (m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m))
-    return i < pos_argc ? i : -1;
+  if (positional_layout_is_identity(c, m)) return i < pos_argc ? i : -1;
   ArgLayout L;
   arg_layout(c, m, NULL, pos_argc, -1, 0, &L);
   int a = i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
   arg_layout_free(&L);
   return a;
+}
+
+/* The inverse query for a call with one positional operand. A post
+   parameter may follow many defaults. Build that layout only once. */
+int arm_arg_param(Compiler *c, Scope *m) {
+  if (!m || m->nparams == 0) return -1;
+  if (positional_layout_is_identity(c, m)) return 0;
+  ArgLayout L;
+  arg_layout(c, m, NULL, 1, -1, 0, &L);
+  int pi = -1;
+  for (int i = 0; i < L.n; i++)
+    if (L.from[i] == ARG_NODE && L.arg[i] == 0) { pi = i; break; }
+  arg_layout_free(&L);
+  return pi;
 }
 
 /* Does parameter i of m take the argument written at index i, ahead of the
@@ -13672,13 +13706,6 @@ static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *sel
   emit_disp_arm_assign(c, s, call.p, slot, rtmp, b);
   buf_puts(b, "break; }");
   free(apre.p); free(call.p);
-}
-
-/* See codegen_internal.h. */
-int arm_arg_param(Compiler *c, Scope *m) {
-  for (int i = 0; i < m->nparams; i++)
-    if (arg_layout_plain_arg(c, m, 1, i) == 0) return i;
-  return -1;
 }
 
 /* See codegen_internal.h. */

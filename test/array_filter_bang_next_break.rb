@@ -47,6 +47,11 @@ p fl
 sy = [:a, :b, :c, :d]
 p sy.filter! { |s| break s if s == :c; s != :a }
 p sy
+# a block that always breaks, before it answers the first test
+c = [1, 2, 3]
+p c.delete_if { |x| break x * 10 }, c
+p [1, 2].select! { |x| break 8 }, [1, 2].reject! { |x| break }
+p({ 1 => 2 }.keep_if { |k, v| break v })
 # next and break in one block
 nb = [1, 2, 3, 4, 5]
 p nb.reject! { |x| next false if x == 2; break 0 if x == 4; x < 3 }

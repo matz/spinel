@@ -17769,7 +17769,7 @@ static int fwd_poly_recv_one_param_iter(const char *name) {
     "filter_map", "select", "filter", "reject", "find", "detect", "find_index",
     "any?", "all?", "none?", "one?", "sort_by", "min_by", "max_by", "group_by",
     "partition", "count", "sum", "take_while", "drop_while", "each_char", "each_line", "each_byte",
-    "bsearch", "bsearch_index", "each_slice", "each_cons", "times", NULL };
+    "bsearch", "bsearch_index", "each_slice", "each_cons", "times", "upto", "downto", NULL };
   return str_in(name, names);
 }
 
@@ -17777,6 +17777,13 @@ static int fwd_poly_recv_one_param_iter(const char *name) {
 static int fwd_one_plain_arg(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
+}
+/* Do call id's arguments let a boxed receiver's `&b` take the branch on its block, the blockless call where the
+   method was given none: no argument (each_slice(n)'s two arms have no common type yet), or upto's and downto's
+   one limit, whose blockless forms answer an Enumerator on each receiver that has them */
+static int fwd_blockless_args_ok(const NodeTable *nt, int id, const char *name) {
+  if (nt_ref(nt, id, "arguments") < 0) return 1;
+  return (is_upto_name(name) || sp_streq(name, "downto")) && fwd_one_plain_arg(nt, id);
 }
 
 /* An Enumerable method written in Ruby in the builtins (each_with_index,
@@ -20548,7 +20555,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
     }
     else if (rt == TY_POLY && fwd_poly_recv_one_param_iter(name) &&
-             (anon || (blockless_form && nt_ref(nt, id, "arguments") < 0 && fwd_own_named_block(c, id, ex) &&
+             (anon || (blockless_form && fwd_blockless_args_ok(nt, id, name) && fwd_own_named_block(c, id, ex) &&
               !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) || sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
               sp_streq(name, "each_byte"))) {
       /* A poly receiver (`@mutex.synchronize { @items.dup }.each(&)`, a

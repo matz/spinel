@@ -12221,6 +12221,7 @@ int elab_method_vis_unplaced(Compiler *c, const char *name) {
   free(ids);
   return seen;
 }
+static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped);
 /* See analyze.h. */
 int elab_method_vis_varies(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
@@ -12234,6 +12235,9 @@ int elab_method_vis_varies(Compiler *c, const char *name) {
         /* (an undef or remove gives no method to have one) */
         if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
         if (v->kind == LR_VIS || (vis >= 0 && v->vis != vis)) vary = 1;
+        /* (an alias that takes its original's visibility as the run has it, lr_alias_vis_source) */
+        { const LrHist *oh = NULL; int unm = 0;
+          if (!vary && v->kind == LR_ALIAS && lr_alias_vis_source(c, &r->hist[i], v, &oh, &unm)) vary = 1; }
         vis = v->vis;
       }
     x->visvar = vary ? 2 : 1;
@@ -14660,6 +14664,23 @@ static const LrDef *lr_kernel_copy(Compiler *c, const LrHist *h, const LrDef *v,
     if ((*oh)->v[j].node == cp) return &(*oh)->v[j];
   return NULL;
 }
+static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unmapped, int physical);
+/* The version of an alias v's original in the class's own history that v copies, where that original's visibility
+   only the run tells (a word under a condition, `private :orig if c`, ahead of `alias copy orig`): the alias takes
+   the visibility it has when the alias runs, which its cell then holds. NULL for any other v; *oh its history. */
+static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped) {
+  if (v->kind != LR_ALIAS || !v->target || v->body || v->unplaced || v->absent || sp_streq(v->target, h->name)) return NULL;
+  LoadPoint pv = elab_point_of(c, v->node);
+  if (pv.region < 0) return NULL;
+  const LrHist *sh = lr_hist(c->lrec, h->a, h->b, v->target, 0);
+  if (!sh) return NULL;
+  const LrHist *st = lr_table_twin(c, sh);
+  const LrDef *at = NULL;
+  if (lr_own(c, sh, st, pv, 0, 0, &at) != ELAB_YES || !at || at->kind == LR_ALIAS) return NULL;
+  if (lr_version_vis(c, sh, at, unmapped, 0) >= 0 || !lr_vis_cellable(c, sh, st)) return NULL;
+  *oh = sh;
+  return at;
+}
 static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unmapped, int physical) {
   const NodeTable *nt = c->nt;
   const LrHist *kh = NULL;
@@ -14669,6 +14690,8 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
   LoadPoint pv = elab_point_of(c, v->node), pw = { -1, -1, -1 };
   int vis = v->vis, changed = 0;
   if ((pv.region < 0 && !v->body) || v->unplaced) return v->vis;
+  { const LrHist *oh = NULL;
+    if (lr_alias_vis_source(c, h, v, &oh, unmapped)) return -1; }
   for (int k = 0; k < 2; k++)
     for (int i = 0, n = k ? (t ? t->n : 0) : h->n; i < n; i++) {
       const LrDef *w = k ? &t->v[i] : &h->v[i], *at = NULL;
@@ -14707,6 +14730,29 @@ int elab_version_vis(Compiler *c, const ElabVersion *ev) {
   int unmapped = 0, vis = lr_version_vis(c, h, v, &unmapped, 0);
   if (!unmapped) v->arm_vis = (unsigned char)(vis + 2);
   return vis;
+}
+/* See analyze.h. */
+int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL, *oh = NULL;
+  int unmapped = 0;
+  for (int i = 0; h && i < h->n; i++)
+    if (h->v[i].node == node && h->v[i].kind == LR_ALIAS) return lr_alias_vis_source(c, h, &h->v[i], &oh, &unmapped) != NULL;
+  return 0;
+}
+/* See analyze.h. */
+int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && ev->hist >= 0 && ev->hist < r->nhist ? &r->hist[ev->hist] : NULL;
+  if (!h || ev->v < h->v || ev->v >= h->v + h->n) return 0;
+  const LrHist *oh = NULL;
+  int unmapped = 0;
+  const LrDef *at = lr_alias_vis_source(c, h, ev->v, &oh, &unmapped);
+  if (!at) return 0;
+  int n = elab_history_versions(c, oh->a, oh->b, oh->name, src, cap), found = -1;
+  for (int i = 0; i < n && found < 0; i++) if (src[i].v == at) found = i;
+  if (found < 0) return 0;
+  return found + 1;
 }
 /* Reflection can observe a visibility word even with no call of the name. */
 int elab_physical_version_vis(Compiler *c, const ElabVersion *ev) {
@@ -24627,6 +24673,12 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
     }
   }
   int v = lr_vis_last(c, cls, name, sg, p, &d);
+  /* (an alias of an original whose visibility the run tells takes the original's as it runs: its cell's) */
+  if (!sg && d && d->kind == LR_ALIAS) {
+    const LrHist *ah = lr_hist(c->lrec, cls, 0, name, 0), *oh = NULL;
+    int unm = 0;
+    if (ah && d >= ah->v && d < ah->v + ah->n && lr_alias_vis_source(c, ah, d, &oh, &unm)) return -1;
+  }
   return !sg && d && lr_word_gated(c, d) && elab_method_vis_gated(c, name) ? -1 : v;
 }
 

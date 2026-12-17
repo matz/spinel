@@ -1079,6 +1079,12 @@ int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int
 /* ...and the versions of cls's own history of `name` alone, numbered as
    there */
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
+   alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
+   the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
+int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
+/* ...is the instance-side alias of `name` made at node in class cls one such alias? */
+int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node);
 /* ...and whether one of them is the method scope `scope` made of (its def
    or alias: LrDef.scope): 1, 0, or -1 with no record */
 int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int scope);

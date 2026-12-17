@@ -5846,6 +5846,9 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) { key = sp_arr
         SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(key);
         sp_StrStrHash_set_e((sp_StrStrHash*)v.v.p, sp_rbval_string_bytes(key), sp_poly_as_strbuf(val));
       }
+      /* ENV's snapshot (a boxed ENV's read, sp_env_box_read): a nil value deletes the variable, as ENV#[]= does */
+      else if (sp_rbval_is_string(key) && val.tag == SP_TAG_NIL && sp_StrStrHash_env_p((sp_StrStrHash*)v.v.p))
+        sp_StrStrHash_delete((sp_StrStrHash*)v.v.p, sp_rbval_string_bytes(key));
       else sp_poly_typed_hash_store_miss(key, val, "String", "String");
       break;
     case SP_BUILTIN_STR_INT_HASH:

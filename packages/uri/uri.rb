@@ -1294,28 +1294,53 @@ module URI
 
   # Percent-encode one www-form component: everything but the unreserved set,
   # with a space as "+", which is what CRuby does here (and what differs from
-  # a path escape). Byte by byte, as CRuby's gsub over the bytes is: a String
-  # for each character, a regexp match on it and a format for each escaped
-  # byte made 4 to 5 objects a byte.
+  # a path escape). The text is walked by byte and copied a run at a time, so
+  # the time is linear in its length whatever characters it holds.
   def self.encode_www_form_component(str)
-    s = str.to_s
+    encode_component(str, true)
+  end
+
+  # `encode_www_form_component` with a space as "%20", as CRuby's
+  # URI.encode_uri_component answers: the same walk with the space written
+  # out in place, rather than a second pass over the encoded text replacing
+  # each "+" (every "+" the first pass writes stands for a space, a literal
+  # "+" having been escaped to "%2B").
+  def self.encode_uri_component(str)
+    encode_component(str, false)
+  end
+
+  # The percent-encoding shared by the two component encoders above: the
+  # unreserved bytes copied a run at a time, a space as "+" with +plus+ and
+  # as "%20" without it, and every other byte as "%XX".
+  def self.encode_component(str, plus)
+    b = str.to_s.b
+    n = b.bytesize
     out = String.new
-    n = s.bytesize
+    run = 0
     i = 0
     while i < n
-      b = s.getbyte(i)
-      if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) ||
-         b == 42 || b == 45 || b == 46 || b == 95
-        out << b
-      elsif b == 32
+      c = b.getbyte(i)
+      if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
+         c == 42 || c == 45 || c == 46 || c == 95
+        i += 1
+        next
+      end
+      out << b.byteslice(run, i - run) if i > run
+      if c == 32 && plus
         out << 43
+      elsif c == 32
+        out << 37
+        out << 50
+        out << 48
       else
         out << 37
-        out << FORM_HEX.getbyte(b >> 4)
-        out << FORM_HEX.getbyte(b & 15)
+        out << FORM_HEX.getbyte(c >> 4)
+        out << FORM_HEX.getbyte(c & 15)
       end
       i += 1
+      run = i
     end
+    out << b.byteslice(run, n - run) if n > run
     out
   end
   FORM_HEX = "0123456789ABCDEF"
@@ -1332,12 +1357,6 @@ module URI
 
   def self.decode_www_form_component(str, enc = Encoding::UTF_8)
     percent_decode(str, enc, true)
-  end
-
-  # `encode_www_form_component` with a space as "%20", as CRuby's
-  # URI.encode_uri_component answers.
-  def self.encode_uri_component(str)
-    encode_www_form_component(str).gsub("+", "%20")
   end
 
   # `decode_www_form_component` with "+" left as it is.
@@ -1598,15 +1617,17 @@ module URI
       u
     end
 
-    # Each absolute URI in +str+, each yielded when a block is given.
+    # Each absolute URI in +str+, each yielded when a block is given. The
+    # search resumes where the last match ended, matched in place: slicing
+    # the rest of the string off for each match copies it once per URI
+    # found, which is quadratic in a text holding many.
     def extract(str, schemes = nil)
       re = make_regexp(schemes)
       found = []
       pos = 0
-      # The rest of +str+ matched, not #match(str, pos): a Regexp read out of the table has no two-argument #match at run time.
-      while pos <= str.length && (m = re.match(str[pos..-1]))
+      while pos <= str.length && (m = re.match(str, pos))
         found << m[0]
-        pos += m.end(0)
+        pos = m.end(0)
         pos += 1 if m[0].empty?
       end
       if block_given?
@@ -1627,7 +1648,15 @@ module URI
     # characters to escape) as "%XX".
     def escape(str, unsafe = regexp[:UNSAFE])
       unsafe = Regexp.new("[#{Regexp.quote(unsafe)}]") unless unsafe.is_a?(Regexp)
-      str.gsub(unsafe) { |us| us.bytes.map { |b| format("%%%02X", b) }.join }.force_encoding(Encoding::US_ASCII)
+      str.gsub(unsafe) { |us|
+        out = String.new
+        us.each_byte { |b|
+          out << 37
+          out << FORM_HEX.getbyte(b >> 4)
+          out << FORM_HEX.getbyte(b & 15)
+        }
+        out
+      }.force_encoding(Encoding::US_ASCII)
     end
 
     # Each match of +escaped+ ("%XX") as its byte, in the string's own
@@ -1959,30 +1988,59 @@ module URI
 
   # A query as CRuby's #query= stores it: tabs and newlines dropped, and
   # every byte a query may not carry as "%XX"; a "%" before two non-hex
-  # characters is refused.
+  # characters is refused. The bytes a query may carry are copied a run at
+  # a time, as in `percent_decode_bytes`, rather than a one-character String
+  # or a format for each byte.
   def self.normalize_query(v)
     return nil if v.nil?
     s = v.to_s.delete("\t\r\n")
     if (m = /%[^0-9A-Fa-f][^0-9A-Fa-f]/.match(s))
       raise InvalidURIError, "invalid percent escape: #{m[0]}"
     end
+    b = s.b
+    n = b.bytesize
     out = String.new
-    s.each_byte do |b|
-      keep = b == 0x21 || (b >= 0x24 && b <= 0x26) || (b >= 0x28 && b <= 0x3b) || b == 0x3d ||
-             (b >= 0x3f && b <= 0x5f) || (b >= 0x61 && b <= 0x7e)
-      keep ? out << b.chr : out << format("%%%02X", b)
+    run = 0
+    i = 0
+    while i < n
+      c = b.getbyte(i)
+      keep = c == 0x21 || (c >= 0x24 && c <= 0x26) || (c >= 0x28 && c <= 0x3b) || c == 0x3d ||
+             (c >= 0x3f && c <= 0x5f) || (c >= 0x61 && c <= 0x7e)
+      unless keep
+        out << b.byteslice(run, i - run) if i > run
+        out << 37
+        out << FORM_HEX.getbyte(c >> 4)
+        out << FORM_HEX.getbyte(c & 15)
+        run = i + 1
+      end
+      i += 1
     end
+    out << b.byteslice(run, n - run) if n > run
     out.force_encoding(Encoding::US_ASCII)
   end
 
   # A fragment as CRuby's #fragment= stores it: tabs and newlines dropped,
-  # every byte outside "!".."~" as "%XX".
+  # every byte outside "!".."~" as "%XX", copied a run at a time as
+  # `normalize_query` copies.
   def self.normalize_fragment(v)
     return nil if v.nil?
+    b = v.to_s.delete("\t\r\n").b
+    n = b.bytesize
     out = String.new
-    v.to_s.delete("\t\r\n").each_byte do |b|
-      b >= 0x21 && b <= 0x7e ? out << b.chr : out << format("%%%02X", b)
+    run = 0
+    i = 0
+    while i < n
+      c = b.getbyte(i)
+      unless c >= 0x21 && c <= 0x7e
+        out << b.byteslice(run, i - run) if i > run
+        out << 37
+        out << FORM_HEX.getbyte(c >> 4)
+        out << FORM_HEX.getbyte(c & 15)
+        run = i + 1
+      end
+      i += 1
     end
+    out << b.byteslice(run, n - run) if n > run
     out.force_encoding(Encoding::US_ASCII)
   end
 

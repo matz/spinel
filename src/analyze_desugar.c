@@ -38007,9 +38007,23 @@ int desugar_core_initialize_calls(Compiler *c) {
         else { fa[fn++] = ac == 2 ? av[1] : nt_new_node(nt, "NilNode"); fa[fn++] = ast_int(nt, 0); fa[fn++] = av[0]; }
         int fargs = ast_args(nt, fa, fn);
         nt_node_set_int(nt, clr, "node_line", line);
-        nt_node_set_ref(nt, id, "receiver", clr);
-        nt_node_set_ref(nt, id, "arguments", fargs);
-        nt_node_set_str(nt, id, "name", "fill");
+        /* (a receiver read again without running code, a local, an ivar or self: `(a.clear; a.fill(0, n) { })`,
+           whose fill is a store into the receiver itself, which the block's values widen as a store's do) */
+        int again = blk >= 0 ? core_init_recv_copy(c, recv, id) : -1;
+        if (again >= 0) {
+          int fc = ast_call(nt, again, "fill", fargs);
+          nt_node_set_ref(nt, fc, "block", blk);
+          nt_node_set_int(nt, fc, "node_line", line);
+          int body[2] = { clr, fc };
+          int st = ast_stmts(nt, body, 2);
+          nt_node_reset(nt, id, "ParenthesesNode");
+          nt_node_set_ref(nt, id, "body", st);
+        }
+        else {
+          nt_node_set_ref(nt, id, "receiver", clr);
+          nt_node_set_ref(nt, id, "arguments", fargs);
+          nt_node_set_str(nt, id, "name", "fill");
+        }
       }
       else continue;
     }

@@ -8311,6 +8311,25 @@ static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
   nt_node_set_ref(nt, raise, "arguments", rargs);
   return raise;
 }
+
+/* Check a fixed argument list before replacing its receiver with a
+   materializing walk. Dynamic splats keep their own arity checks. */
+int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc;
+  const int *args = nt_call_args(nt, id, &argc);
+  if (argc <= max || nt_argv_has_splat(nt, args, argc)) return 0;
+  int base = nt->count, *pre = NULL, np = sd_hold_call_all(c, id, &pre);
+  if (np < 0) { free(pre); return 0; }
+  pre[np++] = cvb_argument_error(c, argc, expected);
+  int body = ast_stmts(nt, pre, np);
+  free(pre);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -15627,6 +15646,10 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
     walk = ast_call_args(nt, walk, "each", NULL, 0);
   }
   nt_node_set_ref(nt, walk, "block", block);
+  if (memo) {
+    int body[] = { walk, nt_clone_subtree(nt, args[0]) };
+    return ast_paren(nt, ast_stmts(nt, body, 2));
+  }
   return walk;
 }
 int desugar_enum_no_each_call(Compiler *c) {

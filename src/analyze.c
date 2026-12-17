@@ -5612,13 +5612,13 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
    first. Each is a helper synthesized on the class (synth_enum_stream),
    which the call is renamed onto (desugar_enum_method_recv). */
 enum { ES_SELECT, ES_REJECT, ES_MAP, ES_EACH_SLICE, ES_EACH_CONS, ES_INJECT, ES_SUM, ES_SUM_INIT,
-       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_RANGE_FIRST, ES_N };
+       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_RANGE_FIRST, ES_SUM_OBJECT, ES_N };
 static const char *const enum_stream_helper_names[ES_N] = {
   "__enum_s_select", "__enum_s_reject", "__enum_s_map", "__enum_s_each_slice", "__enum_s_each_cons",
   "__enum_s_inject", "__enum_s_sum", "__enum_s_sum_init", "__enum_s_sort_by", "__enum_s_each_entry",
-  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_range_first" };
+  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_range_first", "__enum_s_sum_object" };
 /* The arguments the helper of each kind takes */
-static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1 };
+static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1 };
 /* The names served, with their kinds; a name may serve two kinds by its
    argument count (sum, sum(init)). inject and reduce with no argument, and
    the methods builtins/enumerable.rb defines, walk #each there
@@ -5651,6 +5651,7 @@ static int enum_stream_wanted(Compiler *c) {
       int an = 0; call_args(c->nt, id, &an);
       int kind = enum_stream_kind(nm, an);
       if (kind >= 0) want |= 1 << kind;
+      if (kind == ES_SUM_INIT) want |= 1 << ES_SUM_OBJECT;
     }
   }
   return want;
@@ -5811,7 +5812,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int answers_self = kind == ES_EACH_SLICE || kind == ES_EACH_CONS || kind == ES_EACH_ENTRY;
     if (kind == ES_EACH_SLICE || kind == ES_EACH_CONS)
       st[nst++] = es_size_check(nt, "<=", kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
-    if (kind == ES_INJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
+    if (kind == ES_INJECT || kind == ES_SUM_OBJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
     else if (kind == ES_MIN || kind == ES_MAX) {
       st[nst++] = te_lvwrite(nt, "__enum_f", nt_new_node(nt, "FalseNode"));
       st[nst++] = te_lvwrite(nt, "__enum_acc", nt_new_node(nt, "NilNode"));
@@ -5872,6 +5873,11 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     else if (kind == ES_INJECT) {
       int ya[2] = { te_lvread(nt, "__enum_acc"), es_elem(nt, yarity, packed, 0) };
       bst[nbst++] = te_lvwrite(nt, "__enum_acc", es_yield(nt, ast_args(nt, ya, 2)));
+    }
+    else if (kind == ES_SUM_OBJECT) {
+      int value = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
+      int plus = te_call(nt, te_lvread(nt, "__enum_acc"), "+", te_args1(nt, value), -1);
+      bst[nbst++] = te_lvwrite(nt, "__enum_acc", plus);
     }
     else if (kind == ES_SUM || kind == ES_SUM_INIT)
       bst[nbst++] = es_push(nt, "__enum_acc", es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0))));
@@ -5996,7 +6002,7 @@ static void synth_enum_to_a(Compiler *c) {
        would yield an empty result, so it stays a loud reject. */
     /* Before entries are built, the table already answers a prepend's
        hidden copy by its public name. The bridge serves that same name. */
-    if (!is_each_name(comp_scope_user_name(m)) ||
+    if ((!is_each_name(comp_scope_user_name(m)) && !cplan_range_each_source(c, s)) ||
         !(m->yields || (m->blk_param && m->blk_param[0]) ||
           /* a class that mixes Enumerable in still gets the materializer even
              when its #each never yields: the mixin is simply empty (#3755) */
@@ -15266,7 +15272,9 @@ int an_range_uses_each(Compiler *c, int id, const char *name) {
   if (an_range_sum_route(c, id) != RS_WALK) return 0;
   if (sp_streq(name, "to_a") || sp_streq(name, "entries") || sp_streq(name, "to_set")) {
     int r = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
-    return nt_kind(nt, r) != NK_RangeNode || nt_ref(nt, r, "right") >= 0;
+    if (nt_kind(nt, r) != NK_RangeNode) return 1;
+    int right = nt_ref(nt, r, "right");
+    return right >= 0 && nt_kind(nt, nt_paren_single(nt, right)) != NK_NilNode;
   }
   if (core_method_vis("Range", name, 0, NULL) != 1) return 1;
   if (sp_streq(name, "first")) return argc == 1;
@@ -15284,6 +15292,8 @@ static int enum_hold_range_operands(Compiler *c, int id) {
   memmove(pre + 1, pre, sizeof(int) * (size_t)np);
   int one = 0, recv = nt_ref(nt, id, "receiver");
   pre[np+1] = sd_hold(c, nt, comp_scope_of(c, id), id, "erng", -1, recv, pre, &one);
+  if (nt_int(nt, id, "enum_self_result", -1) == recv)
+    nt_node_set_int(nt, id, "enum_self_result", pre[np+1]);
   nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np + 2)));
   free(pre);
   comp_grow_node_arrays(c);
@@ -15309,6 +15319,9 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
   if (nt_argv_has_splat(nt, av, an)) return 0;
   for (int i = 0; i < an; i++)
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
+  /* A user accumulator can act or raise between yields. Numeric
+     accumulators retain Array#sum's compensated summation. */
+  if (kind == ES_SUM_INIT && ty_is_object(infer_type(c, av[0]))) kind = ES_SUM_OBJECT;
   const char *hname = enum_stream_helper_names[kind];
   if (!enum_stream_serves(c, id, cid, hname)) return 0;
   nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
@@ -15617,13 +15630,16 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (rn && sp_streq(rn, "__enum_to_a")) continue;
     }
     int blk = nt_ref(nt, id, "block");
-    if (sp_streq(nm, "sum") && blk < 0 && demr_recv_ty(c, &rty) == TY_RANGE &&
+    if (sp_streq(nm, "sum") && demr_recv_ty(c, &rty) == TY_RANGE &&
         cplan_range_each(c, id) != RANGE_EACH_NATIVE && an_reopen_owner(c, id, CORE_RANGE) < 0) {
-      RangeSumRoute route = an_range_sum_route(c, id);
-      if (route != RS_ENDPOINTS && (an_guard_enum_call(c, id, recv, EG_RANGE_EACH) >= 0 ||
-          (route == RS_GUARD && an_guard_enum_call(c, id, recv, EG_RANGE_SUM) >= 0))) {
-        changed = 1;
-        continue;
+      if (sd_reject_excess_args(c, id, 1, "0..1")) { changed = 1; continue; }
+      if (blk < 0) {
+        RangeSumRoute route = an_range_sum_route(c, id);
+        if (route != RS_ENDPOINTS && (an_guard_enum_call(c, id, recv, EG_RANGE_EACH) >= 0 ||
+            (route == RS_GUARD && an_guard_enum_call(c, id, recv, EG_RANGE_SUM) >= 0))) {
+          changed = 1;
+          continue;
+        }
       }
     }
     int is_zip = sp_streq(nm, "zip") || sp_streq(nm, "product");

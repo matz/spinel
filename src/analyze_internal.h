@@ -1507,6 +1507,7 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
 enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
+int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);

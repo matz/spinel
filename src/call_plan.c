@@ -30492,7 +30492,16 @@ int cplan_range_each_deferred(Compiler *c, int id) {
          (enum_call_blockless_enumerator(c->nt, id) || enum_call_no_each_form(c->nt, id, &msg) == ENE_GEN);
 }
 
-/* A method body can run both before and after a reopened Range loses
+/* A restored alias can be the only Ruby iterator on Range. Its target
+   supplies the block shape even when no def spells each. */
+int cplan_range_each_source(Compiler *c, int mi) {
+  const Scope *s = &c->scopes[mi];
+  if (s->class_id < 0 || s->class_id != comp_core_class(c, CORE_RANGE)) return 0;
+  const char *name = comp_resolve_alias(c, s->class_id, "each");
+  return name && sp_streq(name, s->name);
+}
+
+/* A method or lambda can run both before and after a reopened Range loses
    each. Use the load record's own version cells to distinguish the two
    calls. A removal or a mixin needs a full ancestor lookup. */
 int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
@@ -30500,7 +30509,7 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native,
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || ver_chain_undef(c, ci, 0, "each") != 1) return -1;
   /* A generator created while each is missing can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
-  if (!deferred) {
+  if (!deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
     if (!elab_in_method_body(c, id) || cplan_undef_before(c, id, ci, "each")) return -1;
     const LrDef *ds[VER_MAX_ARMS];
     int framed = elab_plan_enter(c, id), some = 0;
@@ -30517,7 +30526,7 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native,
   for (int i = 0; i < nv; i++) {
     const LrDef *v = vs[i].v;
     if (v->body || v->may || vs[i].hist != vs[0].hist) return -1;
-    if (v->kind == LR_DEF) continue;
+    if (v->kind == LR_DEF || v->kind == LR_ALIAS) continue;
     if (v->kind != LR_UNDEF) return -1;
     ver_cell_name(vs[i].cell, sel[n]);
     arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };

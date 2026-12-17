@@ -1577,9 +1577,16 @@ static int map_bang_with_index_array(const NodeTable *nt, int id) {
    typed Array or a PolyArray it holds itself: a local that aliases a row
    (`r = m[0]`) would widen apart from the row it shares. */
 static int local_has_target_write(Compiler *c, Scope *sc, const char *name);
+static int local_writes_all_fresh_d(Compiler *c, Scope *ls, const char *name, int depth);
 static int local_writes_all_fresh(Compiler *c, Scope *ls, const char *name) {
+  return local_writes_all_fresh_d(c, ls, name, 0);
+}
+/* (...or a read of another such local of the scope, `x = f`: the two name one Array, which the alias flows widen
+   together) */
+static int local_writes_all_fresh_d(Compiler *c, Scope *ls, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   int seen = 0;
+  if (depth > 4) return 0;
   /* (a target `a, z = m[0], 1`, a `for` variable or a pattern capture, and
      `a ||= v` / `a &&= v`, bind a value this does not see) */
   if (local_has_target_write(c, ls, name)) return 0;
@@ -1590,7 +1597,13 @@ static int local_writes_all_fresh(Compiler *c, Scope *ls, const char *name) {
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, name) || comp_scope_of(c, w) != ls) continue;
-    if (!is_fresh_array(c, nt_ref(nt, w, "value"))) return 0;
+    int v = nt_ref(nt, w, "value");
+    if (!is_fresh_array(c, v)) {
+      const char *vn = nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+      LocalVar *vl = vn && comp_scope_of(c, v) == ls && !sp_streq(vn, name) ? scope_local(ls, vn) : NULL;
+      if (!vl || vl->is_param || vl->is_block_param || vl->rbs_seeded || !local_writes_all_fresh_d(c, ls, vn, depth + 1))
+        return 0;
+    }
     seen = 1;
   }
   return seen;
@@ -1637,6 +1650,14 @@ int widen_arrays_from_map_bang(Compiler *c) {
        later answers, which no type here tells (sp_enum_bang_new) */
     int blockless = blk < 0 && wi_arr < 0 && nt_ref(nt, id, "arguments") < 0;
     if (blk < 0 && !blockless) continue;
+    /* (...but the blockless map! under a with_index block, `a.map!.with_index { }`, writes what that block
+       answers, which the with_index call above weighs) */
+    if (blockless) {
+      const int *par = comp_parent_map(c);
+      int up = par ? par[id] : -1;
+      if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id &&
+          map_bang_with_index_array(nt, up) >= 0) continue;
+    }
     int body = blockless ? -1 : nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn <= 0 && !blockless) continue;

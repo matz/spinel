@@ -7558,6 +7558,12 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "else if (_t%d) _t%d = _t%d;\n", ts, tfeed, tv);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else sp_PolyArray_push(_t%d, _t%d ? sp_enum_with_index_copy(_t%d, _t%d) : _t%d);\n", tres, tk, tk, tv, tv);
+    /* (a map! Enumerator's each writes its slot as the block answers, which a later call of the block reads:
+       sp_enum_bang_map_put; the kept answer below writes them all again) */
+    if (an_calls_named_first(c, "map!") >= 0 || an_calls_named_first(c, "collect!") >= 0) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (!_t%d.e && !_t%d) sp_enum_bang_map_put(_t%d, _t%d, _t%d);\n", tw, ts, te, ti, tv);
+    }
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);

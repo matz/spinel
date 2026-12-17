@@ -15047,6 +15047,21 @@ static sp_RbVal sp_enum_with_index_bang(sp_Enumerator *e, sp_PolyArray *items, s
   }
   return (sel || rej) && removed == 0 ? sp_box_nil() : src;
 }
+/* A map! or collect! Enumerator's walk: the block's value v for element i goes into the source Array's slot at
+   once, as CRuby's map! writes each answer before it calls the block again; a value the slot's kind cannot hold
+   waits for the walk's end, where sp_enum_with_index_bang replaces the elements as a whole */
+void sp_enum_bang_map_put(sp_Enumerator *e, sp_int i, sp_RbVal v) {
+  if (!e || !e->meth || (strcmp(e->meth, "map!") && strcmp(e->meth, "collect!"))) return;
+  sp_RbVal src = e->source;
+  if (src.tag != SP_TAG_OBJ || !src.v.p || i < 0 || i >= sp_poly_length(src)) return;
+  if (sp_gc_is_frozen(src.v.p)) return;
+  switch (src.cls_id) {
+    case SP_BUILTIN_POLY_ARRAY: sp_PolyArray_set((sp_PolyArray *)src.v.p, i, v); break;
+    case SP_BUILTIN_INT_ARRAY: if (v.tag == SP_TAG_INT) sp_IntArray_set((sp_IntArray *)src.v.p, i, v.v.i); break;
+    case SP_BUILTIN_FLT_ARRAY: if (v.tag == SP_TAG_FLT) sp_FloatArray_set((sp_FloatArray *)src.v.p, i, v.v.f); break;
+    default: break;
+  }
+}
 sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped) {
   SP_GC_ROOT(e); SP_GC_ROOT(items); SP_GC_ROOT(mapped);
   const char *m = e ? e->meth : NULL;

@@ -1,7 +1,8 @@
 # spinel: int64
 # Math.ldexp converts its exponent as CRuby's NUM2INT does: a value past a C
 # int raises RangeError, whether the exponent is typed an Integer, a boxed
-# value or a Bignum, instead of a cast that wraps it (2**32 became 0).
+# value or a Bignum. A cast wrapped it: an exponent of 2**32 became 0, so
+# Math.ldexp(1.0, 2**32) was 1.0.
 [2**31, -(2**31) - 1, 2**32].each do |n|
   begin
     p Math.ldexp(1.0, n)

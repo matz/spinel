@@ -1364,7 +1364,8 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   free(t);
   /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it;
      a top-level def has no Object class method, so it still takes the root default) */
-  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0) return -1;
+  /* (a writer, `o.name = v`, has no builtin trial to land on: the root default takes it) */
+  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0 && !name_is_plain_setter(name)) return -1;
   return p.mi;
 }
 
@@ -20662,7 +20663,8 @@ static int cpoly_obj_default_n(Compiler *c, int id, const char *name, int kwh, i
    class answers ahead, and it is the whole default. */
 static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_val, PolyPlan *p, int *cap) {
   const char *ahead[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
+  (void)is_setter_val;
+  int nahead = 0, mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Scope *ms = &c->scopes[mi];
   TyKind rs = repr_method_ret_ty(ms);

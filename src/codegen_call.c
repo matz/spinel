@@ -9890,12 +9890,16 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
   const char *ahead[CPLAN_ROOT_AHEAD];
   int ahead_ci[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, ahead_ci, CPLAN_ROOT_AHEAD, &nahead);
+  /* (a writer's dispatch, `o.name = v`, has no result slot, tr < 0: the arm runs the root method for its effect,
+     the argument's temp being the value) */
+  int nahead = 0, mi = cplan_root_default(c, id, ahead, ahead_ci, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int box_o = 0;
-  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, ret, 0, 0, 0, tv, mi, nb, &arm_pre, &box_o, NULL);
+  /* (run for its effect: the root method's answer is taken as whatever it is, no slot holds it) */
+  TyKind pt = tr < 0 ? TY_POLY : ret;
+  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, pt, pt, 0, 0, 0, tv, mi, nb, &arm_pre, &box_o, NULL);
   if (!ok || !nb->p) {
     free(nb->p); free(nb); free(arm_pre);
     return 0;
@@ -9907,9 +9911,12 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
     buf_puts(b, i ? " || " : "if (!(");
     emit_poly_isa_test(c, ahead[i], ahead_ci[i], v, 0, b);
   }
-  if (nahead) buf_printf(b, ")) { %s _t%d = %s; break; }", arm_pre ? arm_pre : "", tr, nb->p);
-  else if (arm_pre) buf_printf(b, "{ %s _t%d = %s; } break;", arm_pre, tr, nb->p);
-  else buf_printf(b, "_t%d = %s; break;", tr, nb->p);
+  char asg[32];
+  if (tr >= 0) snprintf(asg, sizeof asg, "_t%d = ", tr);
+  else snprintf(asg, sizeof asg, "(void)");
+  if (nahead) buf_printf(b, ")) { %s %s%s; break; }", arm_pre ? arm_pre : "", asg, nb->p);
+  else if (arm_pre) buf_printf(b, "{ %s %s%s; } break;", arm_pre, asg, nb->p);
+  else buf_printf(b, "%s%s; break;", asg, nb->p);
   Scope *ms = &c->scopes[mi];
   TyKind rs = repr_method_ret_ty(ms);
   int conv = method_is_void(ms) ? PC_VOID : ret == TY_POLY && rs != TY_POLY ? PC_BOX

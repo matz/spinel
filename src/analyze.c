@@ -6969,7 +6969,7 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
     if (an == 1 && nt_kind(nt, av0[0]) != NK_SplatNode) {
       int base = nt->count;
       int mnode = av0[0];
-      char pname[64];
+      char pname[64], mname[64], rname[64];
       snprintf(pname, sizeof pname, "__tk_k_%s", comp_node_tag(c, id));
       int kp = nt_new_node(nt, "RequiredParameterNode");
       nt_node_set_str(nt, kp, "name", pname);
@@ -7015,7 +7015,27 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
         int orn = nt_new_node(nt, "OrNode");
         nt_node_set_ref(nt, orn, "left", conv);
         nt_node_set_ref(nt, orn, "right", rz);
-        mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
+        /* ...once, as the call starts, after the receiver: an empty
+           receiver, whose block never runs, raises it too. The receiver
+           is read ahead of it into a local of its own unless it reads the
+           same whenever it is read. (A late call, an arm of a rest's
+           splat, converts it per key as before.) */
+        if (late) mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
+        else {
+          snprintf(mname, sizeof mname, "__tk_m_%s", comp_node_tag(c, id));
+          NodeKind rk = nt_kind(nt, recv);
+          int mw = ast_lvar_write(nt, mname, ast_paren(nt, ast_stmts(nt, &orn, 1)));
+          if (nt_is_lvar_or_ivar_read_kind(rk) || rk == NK_SelfNode) {
+            int st[2] = { mw, recv };
+            nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, st, 2)));
+          }
+          else {
+            snprintf(rname, sizeof rname, "__tk_r_%s", comp_node_tag(c, id));
+            int st[3] = { ast_lvar_write(nt, rname, recv), mw, ast_lvar_read(nt, rname) };
+            nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, st, 3)));
+          }
+          mnode = ast_lvar_read(nt, mname);
+        }
       }
       int fetch = ast_call(nt, mnode, "fetch", fargs);
       int vblk = late != 1 && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(c, nt, id, origblk) : -1;
@@ -7635,6 +7655,28 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, lone, "right", n0nil);
         int clr = ast_call(nt, ast_lvar_read(nt, kn), "clear", -1);
         int unnil = minmax_if(nt, lone, clr, -1);
+        /* (a negative count raises before the comparator runs, as CRuby checks it first:
+           `[1, 2].max(-1) { raise }` is the ArgumentError, not the block's error) */
+        int one2 = ast_int(nt, 1), zero2 = ast_int(nt, 0);
+        int sole2 = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &one2, 1);
+        int ic = ast_const_read(nt, "Integer");
+        int isint = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "is_a?", &ic, 1);
+        int neg = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "<", &zero2, 1);
+        int intneg = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, intneg, "left", isint);
+        nt_node_set_ref(nt, intneg, "right", neg);
+        int negc = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, negc, "left", sole2);
+        nt_node_set_ref(nt, negc, "right", intneg);
+        int nts = ast_call(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "to_s", -1);
+        int m1 = ast_call_args(nt, ast_str(nt, "negative size ("), "+", &nts, 1);
+        int rp = ast_str(nt, ")");
+        int msg = ast_call_args(nt, m1, "+", &rp, 1);
+        int rargs[2] = { ast_const_read(nt, "ArgumentError"), msg };
+        int nraise = ast_call(nt, -1, "raise", ast_args(nt, rargs, 2));
+        nt_node_set_int(nt, nraise, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, nraise);
+        int negchk = minmax_if(nt, negc, nraise, -1);
         int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
         if (top < 0) return;
         int ta = an_interpose_recv_call(c, top, "to_a", -1);
@@ -7679,11 +7721,12 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, fin, "block", -1);
         nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
         if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
-        int body[4];
+        int body[5];
         int nb = 0;
         if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
         body[nb++] = hold;
         body[nb++] = unnil;
+        body[nb++] = negchk;
         body[nb++] = fin;
         int run = ast_stmts(nt, body, nb);
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
@@ -10280,6 +10323,15 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (poly_self && brt == -1 && !accessor) bam_pin_class_arms(c, id, sym, call, bcall);
     comp_grow_node_arrays(c);
     walk_scope(c, body, ws_idx, -1);
+    /* the block lane's min(n) { } or max(n) { }: the comparator's sort the enum-chain row lowers it to, as for a
+       call written so (a wrapper is made after the lowerings ran; desugar_public_send_recv asks the row the same way) */
+    if (bcall >= 0 && is_minmax_query(sym) && nt_ref(nt, bcall, "arguments") >= 0) {
+      /* (its `first(*__minmax_n)` takes the count the rest holds, split by its length: the splats of the
+         program were split before the wrapper existed) */
+      int lbase = nt->count;
+      lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, bcall);
+      expand_static_splat_args(c, lbase, nt->count);
+    }
     /* the builtin takes the rest by its run-time length, as any
        `recv.m(*a)` of a range of counts does (the splat expansion ran
        before this wrapper existed) */
@@ -15563,6 +15615,12 @@ static int desugar_enum_method_recv(Compiler *c) {
             (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") ||
              sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each")))
           nt_node_set_int(nt, id, "enum_self_result", recv);
+        /* (a blockless gsub or gsub!'s Enumerator: each_with_object's walk over it is the substitution, its block
+           the replacement's, which the materialized matches would drop) */
+        if (blk >= 0 && sp_streq(nm, "each_with_object") && nt_kind(nt, recv) == NK_CallNode &&
+            nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name") &&
+            (sp_streq(nt_str(nt, recv, "name"), "gsub") || sp_streq(nt_str(nt, recv, "name"), "gsub!")))
+          continue;
         int wrap = an_interpose_recv_call(c, id, "to_a", -1);
         if (wrap < 0) continue;
         /* When the call answers its receiving Enumerator (or regroups one via
@@ -27820,8 +27878,8 @@ static int cst_first_sc(Compiler *c, Scope *scope, const char *name) {
   return g_cst_sc_head[cst_sc_bucket((int)(scope - c->scopes), name)];
 }
 static int cst_next_sc(Scope *scope, int w) { return scope ? g_cst_sc_next[w] : g_cst_next[w]; }
-/* The same indexed stores used by String sharing, for containers that cross
- * the C extension boundary. The caller owns the returned producer list. */
+/* Collect the values stored in a named container that crosses the C
+   extension boundary. The caller owns the returned producer list. */
 int *cext_container_stores(Compiler *c, const char *name, Scope *scope, int *count) {
   StoreVals all = {0}, values = {0};
   for (int w = cst_first_sc(c, scope, name); w >= 0; w = cst_next_sc(scope, w)) {
@@ -37964,9 +38022,9 @@ static int splat_user_method_rejects(Compiler *c, const char *name, int n) {
   }
   return 0;
 }
-/* A default constructor consumes the expanded value, not the Array
-   enclosing it. Its share row identifies that argument flow in both builds,
-   independently of String sharing; its positional range is zero to one. */
+/* Positional bounds for a splat passed to a builtin constructor.
+   The constructor row distinguishes an optional default from a size
+   and optional fill. */
 static int splat_constructor_arity(const Compiler *c, const NodeTable *nt, int id, const char *name, int *lo) {
   if (lo) *lo = 0;
   if (!is_new_name(name)) return -1;
@@ -38148,7 +38206,10 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (a call marked as Kernel's own function, the else of a send's guard that picks a subclass's def of the name
      (desugar_dynamic_send's dsend_kernel_else), reaches no method of the program's whatever it defines) */
   int kfn = nt_ref(nt, id, "receiver") < 0 && nt_int(nt, id, "kernel_recv", 0);
-  int sub = kfn || splat_recv_is_builtin_subclass(c, id, name);
+  /* (...nor a call marked as the builtin's own, a bound Method wrapper's
+     call of Kernel.instance_method(:respond_to?) beside a module's def of
+     the name) */
+  int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
   /* ...nor a reader it declares of the name */
   if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
@@ -43708,6 +43769,16 @@ static int desugar_record_value_aliases(Compiler *c) {
    capture. A later visibility change leaves a truthy, non-true value. */
 typedef enum { CMA_PRIOR, CMA_CAPTURE, CMA_CLOSED } CmAliasState;
 
+/* A plain assignment always evaluates its RHS and returns that value.
+   Insert the visibility flag after the whole statement. Do not cross
+   conditional writes or calls that could observe the new visibility. */
+static int cm_alias_statement(const NodeTable *nt, const int *par, int word) {
+  while (par[word] >= 0 && nt_kind(nt, par[word]) == NK_LocalVariableWriteNode &&
+         nt_ref(nt, par[word], "value") == word)
+    word = par[word];
+  return word;
+}
+
 static int cm_alias_mark(Compiler *c, int st, int at, const char *flag, CmAliasState state, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
@@ -43794,8 +43865,10 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         /* Like alias_method, a one-Symbol visibility call returns its name. */
         int argc;
         const int *av = nt_call_args(nt, close, &argc);
+        const int *parents = comp_parent_map(c);
+        int stmt = cm_alias_statement(nt, parents, close);
         if (argc != 1 || nt_kind(nt, av[0]) != NK_SymbolNode ||
-            !cm_alias_mark(c, comp_parent_map(c)[close], close, flag, CMA_CLOSED, nw)) continue;
+            !cm_alias_mark(c, parents[stmt], stmt, flag, CMA_CLOSED, nw)) continue;
         nt_node_set_int(nt, an, "record_alias_close", close + 1);
       }
       if (prior >= 0) {
@@ -46915,14 +46988,42 @@ static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm) {
   }
   return 0;
 }
+/* The statements of a plain `begin ... end` (no rescue, else or ensure) that stands as a statement of the body:
+   the body's own, as one written there is (NULL for any other node) */
+static const int *body_send_decl_begin(const NodeTable *nt, int id, int *n) {
+  *n = 0;
+  if (nt_kind(nt, id) != NK_BeginNode || nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0 ||
+      nt_ref(nt, id, "ensure_clause") >= 0)
+    return NULL;
+  int b = nt_ref(nt, id, "statements");
+  return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", n) : NULL;
+}
+/* Is body owner's body, or the statements of a plain `begin` that stands in it (what a mixin hook's splice at
+   `begin include M end` visits)? */
+static int body_send_decl_own_body(Compiler *c, LowerCtx *lc, int owner, int body) {
+  const NodeTable *nt = c->nt;
+  int own = class_def_body(nt, owner);
+  if (body == own) return 1;
+  const int *par = lower_parents(c, lc);
+  int bn;
+  for (int b = body, hop = 0; b >= 0 && hop < 64; hop++) {
+    int bg = par[b];
+    if (bg < 0 || !body_send_decl_begin(nt, bg, &bn) || nt_ref(nt, bg, "statements") != b) return 0;
+    b = par[bg];
+    if (b == own) return 1;
+  }
+  return 0;
+}
 int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
+  int bn; const int *bb = body_send_decl_begin(nt, id, &bn);
+  for (int i = 0; i < bn; i++) if (desugar_body_send_decl_left(c, lc, bb[i])) return 1;
   if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !(is_send_family(nm))) return 0;
   int owner = lc->owner;
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NilNode;
-  if ((!nt_is_class_or_mod_kind(ok)) || class_def_body(nt, owner) != lc->body) return 0;
+  if ((!nt_is_class_or_mod_kind(ok)) || !body_send_decl_own_body(c, lc, owner, lc->body)) return 0;
   int rv = nt_ref(nt, id, "receiver");
   if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
     const char *on = class_def_bare_name(nt, owner);
@@ -46937,6 +47038,15 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
 int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_body_send_decl_left(c, lc, id)) return 0;
+  int bn; const int *bb = body_send_decl_begin(nt, id, &bn);
+  if (bb) {
+    /* (a copy: a statement a visit rewrites stays where it stood) */
+    int *st = sp_xmalloc(sizeof(int) * (size_t)bn), done = 0;
+    memcpy(st, bb, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; i++) done |= desugar_body_send_decl_at(c, lc, st[i]);
+    free(st);
+    return done;
+  }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
   char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], "value"));
   int rest[64], nrest = sac - 1;

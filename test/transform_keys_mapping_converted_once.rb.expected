@@ -1,0 +1,13 @@
+"no implicit conversion of nil into Hash"
+"no implicit conversion of nil into Hash"
+"no implicit conversion of Integer into Hash"
+"no implicit conversion of nil into Hash"
+{x: 1, b: 2}
+{x: 1, "b" => 2}
+{x: 1}
+{x: 1}
+"no implicit conversion of nil into Hash"
+{a: 1, y: 2}
+{z: 1}
+[:recv, :map]
+{c: 3}

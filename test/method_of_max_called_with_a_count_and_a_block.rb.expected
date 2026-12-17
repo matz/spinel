@@ -1,0 +1,10 @@
+[1, 2]
+[3, 2]
+[1, 4]
+1
+[5]
+5
+[5, 4]
+[ArgumentError, "negative size (-1)"]
+[ArgumentError, "negative size (-1)"]
+[ArgumentError, "negative size (-2)"]

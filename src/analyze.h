@@ -48,7 +48,8 @@ const char *poly_recv_class_values(Compiler *c, int call);
 int poly_cls_value_reaches(Compiler *c, int call, int k);
 /* Is the class-value arm for class method kmi of class k left out of boxed
    call `call`: a module's own `def self.x` when no box can hold the module
-   or none reaches the method. The dispatch (poly_cls_value_cands) and the
+   or none reaches the method, or a later singleton def when the boxed
+   capture inherited a root. The dispatch (poly_cls_value_cands) and the
    call's type (an_class_concrete) both ask it, so they take the same arms. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi);
 /* A class method of `name` on one of the Class values the boxed receiver of
@@ -1664,6 +1665,7 @@ int lines_sep_ty(Compiler *c, int a);
 /* `recv` is a blockless call making an Enumerator that yields two values per
    element: each_with_index, with_index, each_with_object, with_object. */
 int enum_pair_source_call(const NodeTable *nt, int recv);
+int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step's several values spread into */
 
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */
@@ -1893,6 +1895,10 @@ int block_keyword_default(Compiler *c, int block, int idx);
    here (not analyze_internal.h) so codegen can distinguish an inlined iteration
    block from a nested proc/lambda literal. */
 int is_proc_constant(const NodeTable *nt, int n);
+/* Shape shared by analysis and emission for a lambda, a proc call,
+   or a block lifted directly into a Proc. */
+int a_proc_params_node(Compiler *c, int create);
+int a_proc_body(Compiler *c, int create);
 int is_proc_literal(Compiler *c, int id);
 /* Can the callable call id forwards (`a.m(&b)`) be nil at run time? The
    enclosing method's own block is where some call enters the method
@@ -1984,6 +1990,11 @@ int ie_call_kwhash(Compiler *c, int id);
    "desugared_param" mark says (desugared_param_name) */
 enum { DPN_OWN, DPN_WRITTEN, DPN_NAMELESS, DPN_NONE };
 int desugared_param_name(const NodeTable *nt, int p, const char **written);
+/* Visit the public parameters of a ParametersNode in Ruby reflection order.
+   The name is NULL for a nameless slot. Return the Proc arity for this view. */
+typedef void (*ParamVisitor)(void *data, const char *kind, const char *name);
+int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data);
+
 int ie_kwhash_value(Compiler *c, int kwhash, const char *name);
 TyKind ie_kwhash_computed_type(Compiler *c, int kwhash);
 int ie_kwhash_computed_value(const NodeTable *nt, int el);

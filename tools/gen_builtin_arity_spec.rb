@@ -249,11 +249,14 @@ CLASS_TARGETS = {
 # finds no count to enforce, which catches a future check in them.
 #   Hash.[], Array.[], Regexp.union  variadic constructors, nothing to enforce
 CLASS_UNCOUNTED = { "Hash" => %w[[]], "Array" => %w[[]], "Regexp" => %w[union] }
-# CLASS_UNCOUNTED_UNCALLED rows are the same, for names that spawn a thread
-# and so are not called at all: the [[:rest]] parameters check is all there
-# is for them.
-#   Thread.start, Thread.fork
-CLASS_UNCOUNTED_UNCALLED = { "Thread" => %w[start fork] }
+# CLASS_UNCOUNTED_UNCALLED rows are the same, for names the probe cannot
+# call: the [[:rest]] parameters check is all there is for them. Without the
+# row a class value that may be nil (`k = Fiber; k = nil if c; k.yield(5)`)
+# found no owner of the name and raised NoMethodError.
+#   Thread.start, Thread.fork, Thread.new   spawn a thread
+#   Fiber.yield                             raises FiberError from the probe's
+#                                           root fiber before it counts anything
+CLASS_UNCOUNTED_UNCALLED = { "Thread" => %w[start fork new], "Fiber" => %w[yield] }
 # CLASS_BLOCK_ONLY methods take any count, so there is none to guard: their
 # row records only what each does with a block, probed as any row's is, from
 # no argument up, and its minimum is SP_ARITY_BLOCK_ONLY, which the count

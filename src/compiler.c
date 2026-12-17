@@ -6594,45 +6594,38 @@ static int vsite_key(Compiler *c, int v, NodeKind *kind, const char **name, int 
   const NodeTable *nt = c->nt;
   const char *nm = v >= 0 ? key_name(c, v) : NULL;
   if (!nm) return 0;
-  Scope *s;
-  switch (nt_kind(nt, v)) {
-    case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode:
-    case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-      s = comp_scope_of(c, v);
-      *kind = NK_LocalVariableReadNode; *name = nm; *key = s ? (int)(s - c->scopes) : -1;
-      return s != NULL;
-    case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
-    case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-      *kind = NK_InstanceVariableReadNode; *name = nm; *key = comp_ivar_owner(c, v);
-      return *key >= 0;
-    case NK_GlobalVariableReadNode: case NK_GlobalVariableWriteNode:
-    case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-      *kind = NK_GlobalVariableReadNode; *name = comp_resolve_gvar(c, nm + 1); *key = -1;
-      return *name != NULL;
-    /* a constant by its name alone, as comp_const keys it */
-    case NK_ConstantReadNode: case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
-      *kind = NK_ConstantReadNode; *name = const_key_at(c, v); *key = -1;
-      return 1;
-    /* a class variable by its name alone, as the share facts key it */
-    case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode:
-    case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-      *kind = NK_ClassVariableReadNode; *name = nm; *key = -1;
-      return 1;
-    default:
-      return 0;
+  uint32_t t = nt_kind_traits(nt_kind(nt, v));
+  if (!(t & (NTK_READ | NTK_PLAIN_W | NTK_LOGICAL_W))) return 0;
+  if (t & NTK_LOCAL) {
+    Scope *s = comp_scope_of(c, v);
+    *kind = NK_LocalVariableReadNode; *name = nm; *key = s ? (int)(s - c->scopes) : -1;
+    return s != NULL;
   }
+  if (t & NTK_IVAR) {
+    *kind = NK_InstanceVariableReadNode; *name = nm; *key = comp_ivar_owner(c, v);
+    return *key >= 0;
+  }
+  if (t & NTK_GVAR) {
+    *kind = NK_GlobalVariableReadNode; *name = comp_resolve_gvar(c, nm + 1); *key = -1;
+    return *name != NULL;
+  }
+  if (t & NTK_CONST) {
+    *kind = NK_ConstantReadNode; *name = const_key_at(c, v); *key = -1;
+    return 1;
+  }
+  if (t & NTK_CVAR) {
+    *kind = NK_ClassVariableReadNode; *name = nm; *key = -1;
+    return 1;
+  }
+  return 0;
 }
 static unsigned vsite_hash(VsKind k, NodeKind kind, const char *name, int key) {
   return sp_strhash(name) ^ ((unsigned)kind * 0x9e3779b1u) ^ ((unsigned)(key + 1) * 2654435761u) ^
          ((unsigned)(k + 1) * 0x85ebca6bu);
 }
 static int vsite_is_store(NodeKind k) {
-  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-         k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-         k == NK_InstanceVariableAndWriteNode || k == NK_GlobalVariableWriteNode ||
-         k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
-         k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode ||
-         k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode;
+  uint32_t t = nt_kind_traits(k);
+  return (t & (NTK_VAR_SLOT | NTK_CONST)) != 0 && (t & (NTK_PLAIN_W | NTK_LOGICAL_W)) != 0;
 }
 static int vsite_is_read(const NodeTable *nt, int n) {
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;

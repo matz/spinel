@@ -1,0 +1,19 @@
+math
+NoMethodError
+enumerable
+NoMethodError
+NameError
+NameError
+NameError
+"uninitialized constant MissingConstructor"
+NameError
+"uninitialized constant MissingConstructor"
+NameError
+"uninitialized constant MissingConstructor"
+Thread::Queue
+0
+[nil]
+Thread::Queue
+Errno::ENOENT
+NameError
+"uninitialized constant MissingConstructor"

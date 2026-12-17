@@ -13,3 +13,7 @@ later
 [10, 20]
 [nil, 1]
 [nil, 1.5, 99]
+TypeError
+"can't iterate from Float"
+RangeError
+"cannot convert endless range to an array"

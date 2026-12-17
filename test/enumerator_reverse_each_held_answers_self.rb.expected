@@ -1,0 +1,9 @@
+321#<Enumerator: [1, 2, 3]:each>
+322110#<Enumerator: [1, 2, 3]:each_with_index>
+#<Enumerator: [1, 2, 3]:map>
+#<Enumerator: 1..3:each>
+#<Enumerator: [1, 2, 3]:each>
+#<Enumerator: [1, 2, 3]:each>
+true
+#<Enumerator: [1, 2, 3]:each>
+20

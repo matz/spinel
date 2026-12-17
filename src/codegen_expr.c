@@ -3448,8 +3448,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     holder_slot_buf(c, &h, &ref);
     /* (one representation: a handle slot takes the new String in its face) */
     if (h.r.handle && op && sp_streq(op, "+")) {
-      buf_printf(b, "({ %s = sp_strface_h_bytes(sp_str_plus(sp_strbuf_read(%s), ", ref.p, ref.p);
-      emit_str_expr(c, v, b); buf_puts(b, ")); ");
+      buf_printf(b, "({ %s = sp_String_plus_cstr(%s, ", ref.p, ref.p);
+      emit_str_expr(c, v, b); buf_puts(b, "); ");
       emit_strbuf_node_read(c, id, ref.p, b);
       buf_puts(b, "; })");
     }
@@ -3882,6 +3882,16 @@ static int emit_builtin_bare_const(Compiler *c, const char *s, Buf *b) {
   return 0;
 }
 
+/* A builtin spelled under a scope needs that scope to resolve. Check
+   the parent of the builtin name, so Root::Errno works for Root = Object
+   even when the class has no numeric builtin id. */
+static int builtin_path_has_scope(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_ConstantPathNode) return 1;
+  int par = nt_ref(nt, id, "parent");
+  return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
+}
+
 /* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
    `checks` holds the parents' presence checks of a path: the raise of an
    undefined path takes them and empties the buffer, any other form leaves
@@ -4025,17 +4035,13 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
            class (const_path_program_member) */
         int pcore = const_node_core_class(c, par_idc);
         int pslot = builtin_core_class_slot(qpar);
-        int prog = (qid != 0 || is_builtin_exception_name(qbuf)) &&
-                   (const_path_program_member(c, id, par_idc, qpar, nm) ||
-                    const_path_program_const(c, par_idc, nm) ||
-                    (pcore >= 0 && pslot >= 0 && pcore != pslot));
-        if (qid != 0 && !prog) {
-          emit_builtin_class_value(c, qbuf, b);
-          return 1;
-        }
-        /* the Errno:: family (and its id-less siblings) is a name-backed
-           Class value; raised exceptions carry this same qualified name */
-        if (is_builtin_exception_name(qbuf) && !prog) {
+        /* Errno exceptions are name-backed classes without numeric ids.
+           An explicit alias (Foo::Thread = ::Thread) already resolved
+           the parent. Otherwise its spelling alone is insufficient. */
+        int builtin = qid != 0 || is_builtin_exception_name(qbuf);
+        if (builtin && !const_path_program_member(c, id, par_idc, qpar, nm) &&
+            !const_path_program_const(c, par_idc, nm) &&
+            !(pcore >= 0 && pslot >= 0 && pcore != pslot) && (pbn || builtin_path_has_scope(c, par_idc))) {
           emit_builtin_class_value(c, qbuf, b);
           return 1;
         }
@@ -4228,9 +4234,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     /* Socket::<CONST>: the value is platform-dependent, so the runtime (where
        the system headers are in scope) resolves it by name. */
     if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket")) {
-      buf_printf(b, "({ sp_int _sc = sp_sock_const(\"%s\");"
-                    " if (_sc < 0) sp_raise_cls(\"NameError\","
-                    " \"uninitialized constant Socket::%s\"); _sc; })", nm, nm);
+      buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
       return 1;
     }
     /* class/module constant as value: one its parent holds (a top-level
@@ -4244,9 +4248,12 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         return 1;
       }
       int _bcpid = builtin_class_id(nm);
-      /* (a builtin scope holds no top-level builtin: Array::String names
-         nothing, as String::Foo does) */
-      if (_bcpid != 0 && !const_path_misses_member(c, id)) { buf_printf(b, "((sp_Class){%d})", _bcpid); return 1; }
+      /* A builtin leaf cannot hide an unresolved parent. Let the path
+         diagnostic below name the first missing segment. */
+      if (_bcpid != 0 && builtin_path_has_scope(c, id)) {
+        buf_printf(b, "((sp_Class){%d})", _bcpid);
+        return 1;
+      }
     }
     /* A qualified constant defined nowhere: the same build-time answer as the
        bare form above (#3976). */
@@ -4359,7 +4366,12 @@ static int const_path_value_root(const NodeTable *nt, int id) {
    run its emitters a second time, where the read does not sit. */
 int const_read_raises(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
-  if (!nt_kind_is_constant(k) || !comp_const_undefined(c, id)) return 0;
+  if (!nt_kind_is_constant(k)) return 0;
+  if (!comp_const_undefined(c, id)) {
+    /* a private constant read through its scope raises the same way */
+    char pmsg[512];
+    if (k != NK_ConstantPathNode || !const_path_private(c, id, pmsg, sizeof pmsg)) return 0;
+  }
   Buf t, pre;
   memset(&t, 0, sizeof t); memset(&pre, 0, sizeof pre);
   Buf *saved_pre = g_pre; int saved_tmp = g_tmp;
@@ -4802,7 +4814,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       /* Socket's constants are the system's: the run time asks its table
          (for one not every platform defines: an_const_read_may_raise; one
          every platform defines is "constant" below) */
-      buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? ", nt_str(nt, v, "name"));
+      buf_printf(b, "(sp_sock_const_defined(\"%s\") ? ", nt_str(nt, v, "name"));
       emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }
@@ -5229,7 +5241,9 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
           Buf el; memset(&el, 0, sizeof el); emit_expr(c, inner, &el);
           const char *ep = el.p ? el.p : "NULL";
           emit_indent(g_pre, g_indent);
-          if (ir.range == TY_INT || ir.range == TY_STRING) {
+          if (ir.range == TY_FLOAT)
+            buf_printf(g_pre, "sp_frange_iter_raise(%s, 1);\n", ep);
+          else if (ir.range == TY_INT || ir.range == TY_STRING) {
             /* check if it's a string range (bounds are TY_STRING) */
             int rn = nt_kind(nt, inner) == NK_RangeNode ? inner : -1;
             int rlo = rn >= 0 ? nt_ref(nt, rn, "left") : -1;
@@ -5347,7 +5361,9 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
         Buf el; memset(&el, 0, sizeof el); emit_expr(c, inner, &el);
         const char *ep = el.p ? el.p : "NULL";
         emit_indent(g_pre, g_indent);
-        if (ir.range == TY_INT || ir.range == TY_STRING) {
+        if (ir.range == TY_FLOAT)
+          buf_printf(g_pre, "sp_frange_iter_raise(%s, 1);\n", ep);
+        else if (ir.range == TY_INT || ir.range == TY_STRING) {
           int rn2 = nt_kind(nt, inner) == NK_RangeNode ? inner : -1;
           int rlo2 = rn2 >= 0 ? nt_ref(nt, rn2, "left") : -1;
           /* the argument is Prism's bit, as above */

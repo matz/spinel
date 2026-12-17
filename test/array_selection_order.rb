@@ -39,3 +39,15 @@ floats = [1.5]
 floats[2] = 3.5
 p ints.fetch_values(*[1, 0]) { 99 }
 p floats.fetch_values(1, 0, 3) { 99 }
+
+# Expanding a non-iterable Range fails before the block operand runs.
+begin
+  p [10, 20].fetch_values(*(1.0..2.0), &(puts :unexpected; nil))
+rescue => e
+  p e.class, e.message
+end
+begin
+  p [:first, *(1.0..)]
+rescue => e
+  p e.class, e.message
+end

@@ -1,0 +1,17 @@
+2005
+false
+2010
+true
+2010
+2005
+[:between, "comparison of Time with nil failed"]
+2010
+[:between, "comparison of Time with nil failed"]
+[:clamp, "comparison of String with Time failed"]
+[:between, "comparison of Time with String failed"]
+[:clamp, "min argument must be less than or equal to max argument"]
+false
+[:clamp, "comparison of Time with 5 failed"]
+[:between, "comparison of Time with 5 failed"]
+2011
+false

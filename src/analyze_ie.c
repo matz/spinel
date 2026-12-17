@@ -1708,7 +1708,9 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   int in = nested ? nested : k == NK_LambdaNode ? 2 : nt_is_block_kind(k) ? 1 : 0, r = r0;
   /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
   int cblk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1;
-  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
+  /* (a selfish call's own block is left as it was: ie_rself_nested_ivars passes it by too) */
+  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     r |= ie_rself_use(c, cblk, nested == 2 || !ie_rself_plain_block_call(c, n) ? 2 : 1);
   }
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) {
@@ -1805,7 +1807,9 @@ static void ie_rself_nested_ivars(Compiler *c, int n, int in_nested, const char 
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return;
   int in = in_nested || k == NK_BlockNode || k == NK_LambdaNode;
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) ie_rself_nested_ivars(c, nt_ref_at(nt, n, i), in, holder);
+  int skip = k == NK_CallNode && nt_int(nt, n, "ie_rself_skipblk", 0) ? nt_ref(nt, n, "block") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (nt_ref_at(nt, n, i) != skip) ie_rself_nested_ivars(c, nt_ref_at(nt, n, i), in, holder);
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
     int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
     for (int j = 0; j < m; j++) { ie_rself_nested_ivars(c, ids[j], in, holder); ids = nt_arr_at(nt, n, i, &m); }

@@ -1169,7 +1169,9 @@ int emit_op_hash_take(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int tn = ++g_tmp;
   buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\"); ", tn);
+  /* (an Enumerable's first(n) and take(n) make their Array of n before the walk, enum_first, enum_take) */
+  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
+                " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big(); ", tn, tn);
   char lim[24]; snprintf(lim, sizeof lim, "_t%d", tn);
   emit_hash_pairs_head_expr(c, recv, rt, hn, lim, b);
   buf_puts(b, "; })");

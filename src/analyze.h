@@ -367,6 +367,7 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
                            Earlier hooks run before this name's version is written. */
+  int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;

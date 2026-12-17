@@ -27144,6 +27144,16 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[node];
     ver_list_put(nt, list, node, 0, guard);
+    /* A final alias is a statement with a nil result, even in a block
+       whose caller consumes its value. */
+    int count = 0;
+    const int *body = nt_arr(nt, list, "body", &count);
+    if (count && body[count - 1] == node && nt_kind(nt, node) == NK_AliasMethodNode) {
+      int result = nt_new_node(nt, "NilNode");
+      comp_grow_node_arrays(c);
+      c->nscope[result] = c->nscope[node];
+      ver_list_put(nt, list, node, 1, result);
+    }
     return 1;
   }
   return 0;

@@ -14004,7 +14004,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           /* a program's Enumerable#to_set answers every receiver but a Set */
           if (an_enum_prog_method(c, "to_set") &&
               (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
-               rt == TY_STR_RANGE || rt == TY_ENUMERATOR)) decline = 1;
+               rt == TY_STR_RANGE || rt == TY_ENUMERATOR ||
+               rt == TY_POLY)) decline = 1;   /* (a value of several types: its dispatch picks) */
           /* Set#to_set is the receiver itself, which is also what keeps a
              `to_set.to_set` chain from nesting one Set.new inside another (#3623) */
           else if (ty_is_object(rt) && ty_object_class(rt) == ctx->set_cid &&

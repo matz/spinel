@@ -37984,7 +37984,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (between?'s arms compare the receiver with the elements' boxes as
      integers, which the C build rejects: it keeps its splat call) */
   if (sp_streq(name, "between?")) return 0;
-  if (!builtin_name_arity_span(name, 0, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
+     `m.call { }` of a Method of reduce taking none) */
+  if (!builtin_name_arity_span(name, splat_bam_block(nt, nt_ref(nt, id, "block")), &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;

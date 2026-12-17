@@ -48,7 +48,8 @@ const char *poly_recv_class_values(Compiler *c, int call);
 int poly_cls_value_reaches(Compiler *c, int call, int k);
 /* Is the class-value arm for class method kmi of class k left out of boxed
    call `call`: a module's own `def self.x` when no box can hold the module
-   or none reaches the method. The dispatch (poly_cls_value_cands) and the
+   or none reaches the method, or a later singleton def when the boxed
+   capture inherited a root. The dispatch (poly_cls_value_cands) and the
    call's type (an_class_concrete) both ask it, so they take the same arms. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi);
 /* A class method of `name` on one of the Class values the boxed receiver of
@@ -201,6 +202,7 @@ int prog_defines_only(const Compiler *c, int i);
 void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud);
 int prog_load_sets_flag(Compiler *c, int id);
 int prog_load_deferred(const Compiler *c, int f);
+int prog_file_boots(const Compiler *c, int f);
 int prog_ordered_load(const Compiler *c, int id);
 int prog_site_places(const Compiler *c, int id);
 int prog_load_ncand(const NodeTable *nt, int load);
@@ -2036,6 +2038,7 @@ int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
 /* Capture sites that can supply an UnboundMethod. Caller frees *out. */
 int an_unbound_method_captures(Compiler *c, int **out);
+int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */

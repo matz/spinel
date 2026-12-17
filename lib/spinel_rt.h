@@ -7459,6 +7459,7 @@ static const char *sp_poly_cmp_err_repr(sp_RbVal v) {
   return sp_poly_cmp_err_immediate_p(v) ? sp_poly_inspect(v) : sp_poly_class_name(v);
 }
 sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
+sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 /* clamp(lo, hi) where a nil bound is an open (unbounded) side: a nil lo skips
    the lower comparison, a nil hi the upper. Returns the chosen boxed operand so
    its Integer/Float class is preserved. Both bounds present falls back to the
@@ -15175,6 +15176,8 @@ sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim);
    #peek step one value at a time and #rewind restarts from `first` (#3229). */
 typedef struct { sp_int first; sp_int step; } sp_endless_range_cap;
 void sp_endless_range_gen(sp_Fiber *f);
+/* ...and the walk of a beginless one, which raises as it starts */
+void sp_range_nobeg_gen(sp_Fiber *f);
 /* ...and a Range too long to list (sp_range_long_enum): from `from` to `to`,
    up or down by one, stopping at `to` without stepping past it */
 typedef struct { sp_int from; sp_int to; int down; } sp_long_range_cap;
@@ -15588,6 +15591,8 @@ void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v);
 /* The Array an array pattern matches, out of a #deconstruct answer that may
    be none: CRuby's TypeError for anything but an Array */
 sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v);
+/* ...and a #deconstruct answer itself, kept as it is where it is an Array */
+sp_RbVal sp_pm_deconstructed_chk(sp_RbVal v);
 sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v);
 /* Array#each_slice(n) with no block: a materialized Enumerator whose items are
    the consecutive non-overlapping slices of length n (the last may be short).

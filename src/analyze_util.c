@@ -4722,6 +4722,7 @@ int ie_forwards_block_tail(Compiler *c, int node) {
 /* set by yield_value_diverges to make yield_value_type unify all call sites
    (rather than take the first concrete one) for divergence detection */
 int an_ie_class_id = -1;
+int an_ie_usite_ver;
 typedef struct { Compiler *c; int base_depth; TyKind result; } ScanBreakCtx;
 static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void *ud) {
   ScanBreakCtx *u = (ScanBreakCtx *)ud;
@@ -7916,6 +7917,26 @@ static void mrn_push(int **out, int *n, int *cap, int mn) {
   (*out)[(*n)++] = mn;
 }
 
+/* A conversion can itself read a local with multiple Method writes.
+   Append to one result across both levels. Return whether every value
+   could be named, so an unknown source still gets dynamic evidence. */
+static int append_method_nodes(Compiler *c, int recv, int **out, int *n, int *cap) {
+  const NodeTable *nt = c->nt;
+  int one = method_recv_node(c, recv);
+  if (one >= 0) { mrn_push(out, n, cap, one); return 1; }
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  int start = *n, known = 1;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (comp_scope_of(c, w) != sc) continue;
+    int mn = method_recv_node(c, nt_ref(nt, w, "value"));
+    if (mn >= 0) mrn_push(out, n, cap, mn);
+    else known = 0;
+  }
+  return known && *n > start && !local_takes_unwritten_value(c, sc, vn);
+}
+
 /* Every `method(:sym)` node a Method-typed local may hold: one per write
    that names one, where method_recv_node declines a local written to more
    than one method. Each target is called with the call's arguments, so the
@@ -7927,21 +7948,9 @@ static void mrn_push(int **out, int *n, int *cap, int mn) {
    builtin's wrapper there was counted no call, so the call raised
    NoMethodError. */
 int method_recv_nodes(Compiler *c, int recv, int **out) {
-  const NodeTable *nt = c->nt;
   int n = 0, cap = 0;
   *out = NULL;
-  int one = method_recv_node(c, recv);
-  if (one >= 0) { mrn_push(out, &n, &cap, one); return n; }
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(nt, recv, "name");
-  Scope *sc = comp_scope_of(c, recv);
-  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-    if (comp_scope_of(c, w) != sc) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !vn || !sp_streq(wn, vn)) continue;
-    int mn = method_recv_node(c, nt_ref(nt, w, "value"));
-    if (mn >= 0) mrn_push(out, &n, &cap, mn);
-  }
+  append_method_nodes(c, recv, out, &n, &cap);
   return n;
 }
 
@@ -7971,6 +7980,34 @@ int an_unbound_method_captures(Compiler *c, int **out) {
   }
   free(ids);
   return n;
+}
+
+/* Additional targets of one unbound capture. A super_method on self
+   selects the parent of the actual override. If a container has erased
+   the source of a super_method, a captured implementation can also
+   escape as its parent. Inference and held dispatch share this set. */
+int an_unbound_alternatives(Compiler *c, int site, int **out) {
+  const NodeTable *nt = c->nt;
+  int parent = is_super_method_name(nt_str(nt, site, "name"));
+  int base = parent ? method_recv_node(c, nt_ref(nt, site, "receiver")) : site;
+  int *cls, *mis, n = method_obj_self_family(c, base, &cls, &mis);
+  free(cls);
+  int cap = n, kept = 0;
+  *out = mis;
+  for (int i = 0; i < n; i++) {
+    int mi = parent ? cplan_super_method_target(c, mis[i]) : mis[i];
+    if (mi >= 0) mis[kept++] = mi;
+  }
+  for (int id = an_calls_named_first(c, "super_method"); id >= 0; id = an_calls_named_next(id)) {
+    if (method_expr_kind(c, nt_ref(nt, id, "receiver")) != MK_UNTOLD) continue;
+    int mi = method_obj_target_mi(c, site);
+    if (mi >= 0 && c->scopes[mi].class_id >= 0) {
+      int sup = cplan_super_method_target(c, mi);
+      if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+    }
+    break;
+  }
+  return kept;
 }
 
 /* The #owner a bound builtin's or accessor's wrapper, method mi, stands
@@ -8129,40 +8166,51 @@ int method_recv_owner_unknown(Compiler *c, int recv) {
   return n ? 0 : program_has_bam_owner_unknown(c);
 }
 
-/* Every `method(:sym)` node behind a Proc-typed expression created by
-   `<method>.to_proc`: the to_proc call itself, or a local variable's
-   single assignment to one. The Method it converts may be a local written
-   to more than one method; each target is called with the proc's
-   arguments, so the analysis binds them to all of them, as it does for a
-   `.call` on that local (method_recv_nodes). Answers the count, the nodes
-   in a malloc'd *out the caller frees; 0 and NULL when the proc has
-   another origin. */
-int proc_to_proc_method_nodes(Compiler *c, int recv, int **out) {
+static int append_converted_method(Compiler *c, int v, int **out, int *n, int *cap) {
   const NodeTable *nt = c->nt;
-  *out = NULL;
-  if (recv < 0) return 0;
-  int cand = recv;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, recv, "name");
-    Scope *sc = comp_scope_of(c, recv);
-    cand = -1;
-    /* the writes only, through the kind index (the first one that is a call) */
-    for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-      if (cand >= 0) continue;
-      if (comp_scope_of(c, w) != sc) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !vn || !sp_streq(wn, vn)) continue;
-      int val = nt_ref(nt, w, "value");
-      if (val >= 0 && nt_kind(nt, val) == NK_CallNode) cand = val;
-    }
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  if (!sp_streq(nt_str(nt, v, "name"), "to_proc")) {
+    /* A direct factory with a single return value can supply a conversion
+       too. Only inspect that value, never chase a chain of calls. */
+    if (!an_program_builds_methods(c) || is_proc_literal(c, v)) return 0;
+    CallPlan plan = cplan_user(c, v);
+    if (plan.dispatch != CP_DIRECT || plan.mi < 0 || method_value_leaves(c, plan.mi, &v, 1) != 1 ||
+        v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "to_proc")) return 0;
   }
-  if (cand < 0) return 0;
-  NodeKind ck = nt_kind(nt, cand);
-  if (ck != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, cand, "name");
-  if (!nm || !sp_streq(nm, "to_proc")) return 0;
-  return method_recv_nodes(c, nt_ref(nt, cand, "receiver"), out);
+  return append_method_nodes(c, nt_ref(nt, v, "receiver"), out, n, cap);
+}
+
+/* A Proc local may be assigned several different Method#to_proc values.
+   Its arguments must reach all those methods. The caller frees *out. */
+static int converted_method_nodes(Compiler *c, int recv, int **out, int *known) {
+  const NodeTable *nt = c->nt;
+  int n = 0, cap = 0;
+  *out = NULL;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) {
+    *known = append_converted_method(c, recv, out, &n, &cap);
+    return n;
+  }
+  const char *vn = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  *known = 1;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (comp_scope_of(c, w) != sc) continue;
+    *known &= append_converted_method(c, nt_ref(nt, w, "value"), out, &n, &cap);
+  }
+  if (!n || local_takes_unwritten_value(c, sc, vn)) *known = 0;
+  return n;
+}
+
+int proc_to_proc_method_nodes(Compiler *c, int recv, int **out) {
+  int known;
+  return converted_method_nodes(c, recv, out, &known);
+}
+
+int proc_method_targets_known(Compiler *c, int recv) {
+  int *nodes, known;
+  converted_method_nodes(c, recv, &nodes, &known);
+  free(nodes);
+  return known;
 }
 
 /* Param-index shift for a call through a Method object. A bound

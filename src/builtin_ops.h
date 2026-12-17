@@ -154,6 +154,7 @@ typedef enum {
   BOPE_HASH_KEY,          /* Hash#key */
   BOPE_HASH_DEFAULT,      /* Hash#default, #default(key) */
   BOPE_HASH_KEYS,         /* Hash#keys */
+  BOPE_HASH_DIG,          /* one key reads as [], a path walks boxed keys */
   BOPE_HASH_FETCH,        /* fetch(key), no default, no block */
   BOPE_HASH_TO_S,         /* Hash#to_s */
   BOPE_HASH_COMPACT_BANG, /* compact!: self when it dropped a nil value, else nil */

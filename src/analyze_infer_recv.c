@@ -558,7 +558,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* builtin-op rows (builtin_ops.c); default=, replace, []= and store
        state their result by the arguments' kinds */
     {
-      const BuiltinOp *op = an_bop_find(c, id, BOP_ANY_HASH, name, argc, nt_ref(nt, id, "block") >= 0);
+      const BuiltinOp *op = an_bop_find_arg(c, id, BOP_ANY_HASH, name, argc, argv, nt_ref(nt, id, "block") >= 0);
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
     }
     if (sp_streq(name, "key") && argc == 1 && rt == TY_SYM_POLY_HASH) { *out = TY_SYMBOL; return 1; }
@@ -594,12 +594,6 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         if (bvt != vt) { *out = TY_POLY; return 1; }
       }
       { *out = vt; return 1; }
-    }
-    if (sp_streq(name, "dig") && argc >= 1) {
-      /* dig(*keys) walks a runtime key list: the depth, and so the value's
-         type, is not known here */
-      if (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) { *out = ty_hash_val(rt); return 1; }
-      { *out = TY_POLY; return 1; }
     }
     int block = nt_ref(nt, id, "block");
     /* blockless Hash#sum: folds each [k, v] pair into the init, which is only

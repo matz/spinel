@@ -1037,6 +1037,24 @@ static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf 
   return 1;
 }
 
+/* A lookup or default block can observe side effects of the last key.
+   Hold the receiver and evaluate the whole path before taking the first step. */
+static void emit_dig_keys(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  Buf rb = {0};
+  emit_boxed(c, recv, &rb);
+  emit_rooted_key_call(c, "sp_poly_dig_n", rb.p, argv, argc, b);
+  free(rb.p);
+}
+
+int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  if (nt_argv_has_splat(c->nt, argv, argc))
+    return emit_dig_splat(c, x->recv, argc, argv, b);
+  emit_dig_keys(c, x->recv, argc, argv, b);
+  return 1;
+}
+
 /* the key reaches this parameter through the fetch row's
    existing route. A String slot reads its bytes; a handle slot takes the
    handle out of the boxed key, so both still denote the requested String. */
@@ -7281,84 +7299,6 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
           emit_filter_bang_result(name, tr, torig, twp, box, b);
           return 1;
         }
-      }
-      if (sp_streq(name, "dig") && argc >= 1) {
-        /* dig(*keys): the key list only exists at run time, so walk it there.
-           Emitting the splat as a single key read the key array through the
-           key's own type and the C did not compile. */
-        /* the receiver is held across the keys, which may allocate */
-        if (nt_argv_has_splat(nt, argv, argc))
-          return emit_dig_splat(c, recv, argc, argv, b);
-        TyKind vt = ty_hash_val(rt);
-        TyKind kt = ty_hash_key(rt);
-        /* Static key-type mismatch (string key on sym hash, a String on an
-           Integer-keyed one, etc.) -> nil: a key of another class is never
-           eql? to any key the hash holds (1.0 is not 1 either) */
-        TyKind arg0t = repr_as_ty(c, argv[0]);
-        int ksc = kt == TY_INT || kt == TY_FLOAT || kt == TY_STRING || kt == TY_SYMBOL;
-        int asc = arg0t == TY_INT || arg0t == TY_FLOAT || arg0t == TY_STRING || arg0t == TY_SYMBOL;
-        if (ksc && asc && kt != arg0t) {
-          buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
-          /* more keys: CRuby takes them all, and the answer is the walk's
-             boxed nil, whatever the hash's values are */
-          if (argc >= 2) {
-            for (int di = 1; di < argc; di++) { buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[di], b); }
-            buf_puts(b, "); sp_box_nil(); })");
-          }
-          else if (oint_kind(vt)) { buf_puts(b, "); "); oint_open(c, id, vt, b); buf_puts(b, oint_nil(vt)); oint_close(c, id, b); buf_puts(b, "; })"); }
-          else if (vt == TY_STRING) buf_puts(b, "); NULL; })");
-          else buf_puts(b, "); sp_box_nil(); })");
-          return 1;
-        }
-        const char *getter = vt == TY_INT ? "oget" : "get";
-        if (argc == 1) {
-          Buf rb; int ch = hold_recv_open(c, recv, rt, b, &rb);
-          if (vt == TY_INT) oint_open(c, id, TY_INT, b);
-          /* (a key that may be nil or another class takes the _okey op,
-             where it misses: converted, nil raised TypeError) */
-          buf_printf(b, "sp_%sHash_%s%s(%s, ", hn, getter, hash_okey_sfx(c, argv[0], kt), rb.p); free(rb.p);
-          emit_hash_key_o(c, argv[0], kt, b); buf_puts(b, ")");
-          if (vt == TY_INT) oint_close(c, id, b);
-          if (ch) buf_puts(b, "; })");
-        }
-        else {
-          /* multi-step dig: use a compound statement to guarantee
-             left-to-right key-expression evaluation order. */
-          int tr = ++g_tmp, th = ++g_tmp;
-          buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th);
-          emit_recv_rooted(c, recv, th, rt, b);
-          /* first key -> box to sp_RbVal so remaining steps are uniform */
-          buf_printf(b, "sp_RbVal _t%d = ", tr);
-          if (vt == TY_INT) {
-            int tk0 = ++g_tmp;
-            buf_printf(b, "sp_box_oint(sp_%sHash_%s(_t%d, ", hn, getter, th);
-            emit_hash_key(c, argv[0], kt, b);
-            buf_puts(b, "));"); (void)tk0;
-          }
-          else if (vt == TY_STRING) {
-            buf_printf(b, "SP_SEBOX(sp_%sHash_get_e(_t%d, ", hn, th);
-            emit_hash_key(c, argv[0], kt, b);
-            buf_puts(b, "));");
-          }
-          else {
-            /* TY_POLY: getter already returns sp_RbVal */
-            buf_printf(b, "sp_%sHash_%s(_t%d, ", hn, getter, th);
-            emit_hash_key(c, argv[0], kt, b);
-            buf_puts(b, ");");
-          }
-          /* the keys left walk at run time (sp_poly_dig_from): only the
-             first receiver is known to be a container, so every later step
-             checks what it landed on; nil ends the walk, anything that
-             cannot be dug is CRuby's TypeError (#3567), a program object
-             with its own #dig takes the keys left, and an Array step
-             converts its key as an index whatever the top hash's key type */
-          char cur[32]; snprintf(cur, sizeof cur, "_t%d", tr);
-          buf_printf(b, " _t%d = ", tr);
-          emit_rooted_key_call(c, "sp_poly_dig_from", cur, argv + 1, argc - 1, b);
-          buf_puts(b, ";");
-          buf_printf(b, " _t%d; })", tr);
-        }
-        return 1;
       }
       if (sp_streq(name, "fetch_values") && argc == 0 && !an_zero_arg_builtin_shadowed(c, name, argc)) {
         /* no key: an empty array, from a Hash that is not nil */
@@ -20633,39 +20573,10 @@ static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, con
        NoMethodError on an Array that answers it. The runtime walk dispatches on
        the receiver's own kind at each step (#3509). */
     if (!cplan_boxed_own_arm(c, name, argc)) {
-      /* the receiver is held across the arguments, which may allocate */
-      if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
+      if (nt_argv_has_splat(nt, argv, argc))
         return emit_dig_splat(c, recv, argc, argv, b);
-      int any_splat = nt_argv_has_splat(nt, argv, argc);
-      if (!any_splat) {
-        Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
-        emit_rooted_key_call(c, "sp_poly_dig_n", rb.p, argv, argc, b); free(rb.p);
-        if (ch) buf_puts(b, "; })");
-        c->args_in_call = recv;
-        return 1;
-      }
-      /* a splat beside other keys (`dig(*path, :k)`): the keys in order,
-         each splat's elements in its place, walked as plain keys are */
-      Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
-      int tk = ++g_tmp, tr = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tk, " ");
-      for (int a = 0; a < argc; a++) {
-        if (nt_kind(nt, argv[a]) == NK_SplatNode) {
-          int ts = ++g_tmp;
-          buf_printf(b, "{ sp_PolyArray *_t%d = sp_poly_to_poly_array(", ts); emit_boxed(c, argv[a], b);
-          buf_printf(b, "); SP_GC_ROOT(_t%d); for (sp_int _i = 0; _i < _t%d->len; _i++)"
-                        " sp_PolyArray_push(_t%d, _t%d->data[_i]); } ", ts, ts, tk, ts);
-        }
-        else {
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", tk); emit_boxed(c, argv[a], b); buf_puts(b, "); ");
-        }
-      }
-      /* sp_poly_dig_n walks every receiver #dig walks (a Struct and a
-         program object too) and raises the call's NoMethodError for the rest */
-      buf_printf(b, "sp_RbVal _t%d = %s; sp_poly_dig_n(_t%d, _t%d->len, _t%d->data); })",
-                 tr, rb.p, tr, tk, tk);
-      free(rb.p);
-      if (ch) buf_puts(b, "; })");
+      emit_dig_keys(c, recv, argc, argv, b);
+      c->args_in_call = recv;
       return 1;
     }
     break;

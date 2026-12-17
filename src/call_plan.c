@@ -30067,10 +30067,10 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
 /* A method body can run both before and after a reopened Range loses
    each. Use the load record's own version cells to distinguish the two
    calls. A removal or a mixin needs a full ancestor lookup. */
-int cplan_range_each_undef_guard(Compiler *c, int id) {
+int cplan_range_each_undef_guard(Compiler *c, int id, int *native) {
   int ci = comp_core_class(c, CORE_RANGE);
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || !elab_in_method_body(c, id) ||
-      !name_list_has(c->classes[ci].undefs, c->classes[ci].nundefs, "each") ||
+      ver_chain_undef(c, ci, 0, "each") != 1 ||
       cplan_undef_before(c, id, ci, "each")) return -1;
   const LrDef *ds[VER_MAX_ARMS];
   int framed = elab_plan_enter(c, id), some = 0;
@@ -30091,6 +30091,10 @@ int cplan_range_each_undef_guard(Compiler *c, int id) {
     n++;
   }
   if (!n || n == nv) return -1;
+  /* Version zero is the native iterator. A call may span that state,
+     a missing method, and a Ruby definition that restores it. */
+  DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
+  *native = disp_cell_any((NodeTable *)c->nt, &zero, 1);
   ver_need_history_guard(c, ci, 0, "each");
   return disp_cell_any((NodeTable *)c->nt, arms, n);
 }

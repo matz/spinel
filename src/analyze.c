@@ -5508,7 +5508,8 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
   int k0 = nt->count;
-  int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id) : -1;
+  int native = -1;
+  int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id, &native) : -1;
   if (test == EG_RANGE_EACH && cond < 0) return -1;
   NodeKind rk = nt_kind(nt, recv);
   int held = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
@@ -5527,6 +5528,11 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   if (test == EG_RANGE_EACH) {
     nt_node_set_int(nt, lowered, "range_each_arm", RANGE_EACH_MISSING);
     nt_node_set_int(nt, kept, "range_each_arm", RANGE_EACH_RUBY);
+    if (native >= 0) {
+      int builtin = nt_clone_subtree(nt, kept);
+      nt_node_set_int(nt, builtin, "range_each_arm", RANGE_EACH_NATIVE);
+      kept = disp_choose(nt, native, builtin, kept);
+    }
   } else if (test == EG_RANGE_SUM) {
     int obj = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
     cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);

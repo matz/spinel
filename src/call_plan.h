@@ -3629,8 +3629,8 @@ int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name);
 int cplan_class_answers_universal(Compiler *c, int k, const char *name);
 /* Which #each a Range walk meets at this site. Only the Ruby method
    can supply a streaming helper. An undef takes the missing-call path. */
-typedef enum { RANGE_EACH_NATIVE, RANGE_EACH_RUBY, RANGE_EACH_MISSING } RangeEachPlan;
+typedef enum { RANGE_EACH_NATIVE = 1, RANGE_EACH_RUBY, RANGE_EACH_MISSING } RangeEachPlan;
 RangeEachPlan cplan_range_each(Compiler *c, int id);
-int cplan_range_each_undef_guard(Compiler *c, int id);
+int cplan_range_each_undef_guard(Compiler *c, int id, int *native);
 
 #endif

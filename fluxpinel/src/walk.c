@@ -826,7 +826,10 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     const char *name = sp_sym_to_s(m->builtin ? m->builtin : m->name);
     sp_RbVal out;
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
+    /* after the methods of a Struct, a method of Enumerable under an
+       alias, over the each of the object */
     if (fx_is_fx_object(self) ? fx_record_core(self, name, argc, argv, blk, &out) ||
+                                    fx_enum_core(self, name, argc, argv, blk, &out) ||
                                     fx_object_core(self, name, argc, argv, &out)
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
       return out;
@@ -2006,6 +2009,28 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
 
 /* A call with no receiver: a method of self, then Kernel, then a builtin
    method of self. In a class body or a class method, self is the class. */
+static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+
+/* Whether Math is among the ancestors of self, for a call; for a super
+   from the instance method m, among those of the owner of m, as Math is
+   after m then. */
+static int fx_math_in(sp_RbVal self, const FxMethod *m) {
+  if (!fx_math_mixed) return 0;
+  const FxClass *math = fx_builtin("Math");
+  if (!m || m->single) return fx_is_a(self, math);
+  for (const FxEntry *e = m->owner->chain; e; e = fx_entry_up(e))
+    if (e->mod == math && !e->bare) return 1;
+  return 0;
+}
+
+/* A function of Math as a private method of self: sqrt(x) in a class or
+   a module that includes or extends Math, and at the top level after
+   include Math. */
+static int fx_math_self(sp_RbVal self, const FxMethod *m, const char *name, int argc, sp_RbVal *argv,
+                        const FxBlock *blk, sp_RbVal *out) {
+  return !blk && fx_math_in(self, m) && fx_math_fn(name, argc, argv, out);
+}
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
@@ -2041,6 +2066,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* a method of Queue, called on self in a subclass of Thread::Queue */
   if (fx_is_fx_object(self) && fx_class_by_id(self.cls_id)->qkind != 1 && fx_queue_delegate(self, name, argc, argv, blk, &out))
     return out;
+  if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
   if (fx_kernel_block(f, name, argc, argv, blk, &out)) return out;
@@ -2195,6 +2221,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv);
     return sp_box_nil();
   }
+  if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
@@ -4235,6 +4262,10 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
        a private one counts too */
     const char *sn = sp_sym_to_s(m->orig ? m->orig : m->name);
     if (fx_builtin_responds(f->self, sn)) return "super";
+    /* a method of a builtin module that the class includes (clamp of
+       Comparable, map of Enumerable), or a function of Math */
+    if (fx_is_fx_object(f->self) && !m->single && fx_rs_responds(f->self, sn)) return "super";
+    if (fx_math_in(f->self, m) && fx_rs_singleton("Math", sn)) return "super";
     return fx_builtin_private(sk ? fx_builtin(sk->is_module ? "Module" : "Class") : fx_class_of(f->self), m->owner,
                               m->single, sn) ? "super" : NULL;
   }

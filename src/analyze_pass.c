@@ -28860,6 +28860,24 @@ int infer_block_params(Compiler *c) {
     }
   }
 
+  /* find / detect / take_while with a literal block on an Enumerator: the walk pulls each value boxed
+     (emit_enum_find_expr), whatever the source yields, so the parameters hold that box. Left to the late
+     widening, a write of another class in an inner block (`ARGV.each { i = Foo.new }`) typed the parameter
+     the written class alone, and the pulled Integer raised TypeError when it was unboxed into it. */
+  static const char *const pull_names[] = { "find", "detect", "take_while", NULL };
+  for (int pi = 0; pull_names[pi]; pi++)
+    for (int id = an_calls_named_first(c, pull_names[pi]); id >= 0; id = an_calls_named_next(id)) {
+      int block = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1, recv = nt_ref(nt, id, "receiver");
+      if (block < 0 || nt_kind(nt, block) != NK_BlockNode || recv < 0 || infer_type(c, recv) != TY_ENUMERATOR) continue;
+      Scope *bs = comp_scope_of(c, block);
+      if (!bs) continue;
+      for (int k = 0; k < 2; k++) {
+        const char *pn = block_param_name(c, block, k);
+        if (!pn) break;
+        if (bp_widen(bs, pn, TY_POLY)) changed = 1;
+      }
+    }
+
   /* Hash.new { |hash, key| } : hash is the StrPolyHash, key the string key. */
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;

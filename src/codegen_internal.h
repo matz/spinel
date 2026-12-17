@@ -2977,6 +2977,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
+int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);

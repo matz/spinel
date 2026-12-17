@@ -1587,7 +1587,12 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
 void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
-static void sp_re_mark_globals(void) {
+/* SP_COLD: every program compiles this hook, and it runs once per collection,
+   not once per object. Hot, the sub-markers inline into it at full size: 4,334
+   of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
+   sp_mark_string and sp_mark_rbval out of line (1,312 lines), and cc1 runs ~15%
+   fewer instructions on that program. */
+SP_COLD static void sp_re_mark_globals(void) {
   /* The sub-markers below are static and inline away, so a fault in one of
      them reports as this frame with nothing to distinguish them. Under verify,
      name the group being walked: `phase=globals` alone cannot say whether the

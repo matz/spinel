@@ -6144,6 +6144,36 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A class is one object per name. For a boxed operand, also recognize
+   the nil class sentinel returned by BasicObject.superclass. */
+static int emit_class_value_equality(Compiler *c, int id, Buf *b, const char *name, int recv, int arg, int t) {
+  TyKind at = repr_as_ty(c, arg);
+  int neg = sp_streq(name, "!=");
+  if (at != TY_CLASS) {
+    /* A compiler identity guard can acquire a typed operand when
+       a method with a mixed receiver is specialized. */
+    int identity = is_equal_name(name);
+    if (at != TY_POLY && !(identity && cplan_builtin_call(c, id))) return 0;
+    /* A class's own comparison takes precedence over Module's. */
+    int ncm = 0;
+    if (!identity) comp_cmethod_candidates(c, name, &ncm);
+    if (neg && ncm == 0) comp_cmethod_candidates(c, "==", &ncm);
+    if (ncm) return 0;
+  }
+  buf_printf(b, "({ sp_Class _cl%d = ", t); emit_expr(c, recv, b);
+  if (at == TY_CLASS) {
+    buf_printf(b, "; sp_Class _cl%da = ", t); emit_expr(c, arg, b);
+    buf_printf(b, "; %ssp_class_eq(_cl%d, _cl%da); })", neg ? "!" : "", t, t);
+  }
+  else {
+    buf_printf(b, "; sp_RbVal _cl%dv = ", t); emit_boxed(c, arg, b);
+    buf_printf(b, "; %s(_cl%dv.tag == SP_TAG_NIL ? _cl%d.cls_id == SP_CLASS_NIL_ID "
+                  ": _cl%dv.tag == SP_TAG_CLASS && sp_class_eq(_cl%d, sp_unbox_class(_cl%dv))); })",
+               neg ? "!" : "", t, t, t, t, t);
+  }
+  return 1;
+}
+
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
   if (recv >= 0 && argc == 0 && sp_streq(name, "superclass") &&
@@ -6527,38 +6557,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
     if (emit_class_own_instance_methods(c, id, b, nt, name, recv, argc, argv)) return 1;
     if (emit_class_value_singleton_methods(c, id, b, nt, name, recv, argc, argv)) return 1;
-    /* `equal?` joins them: a class is one object per name, so identity and
-       equality are the same question here (#4271). */
-    if ((is_equality_name(name) || sp_streq(name, "!=")) && argc == 1) {
-      TyKind at = repr_as_ty(c, argv[0]);
-      int neg = sp_streq(name, "!=");
-      if (at == TY_CLASS) {
-        buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_Class _cl%da = ", _clt); emit_expr(c, argv[0], b);
-        buf_printf(b, "; %ssp_class_eq(_cl%d, _cl%da); })", neg ? "!" : "", _clt, _clt);
-        return 1;
-      }
-      /* ...and against a value the compiler does not narrow (a mixed
-         Array's element, a parameter): only another Class value can be the
-         same object, and a nil is the nil a superclass of BasicObject's
-         answers (SP_CLASS_NIL). equal? is no one's to redefine; == and !=
-         take the arm only where no class of the program has a class method
-         of the name (a != is the negation of ==, so a class's own == answers
-         it too), as the class value's own method answers ahead of Module's */
-      int ncm = 0;
-      if (!sp_streq(name, "equal?")) comp_cmethod_candidates(c, name, &ncm);
-      if (neg && ncm == 0) comp_cmethod_candidates(c, "==", &ncm);
-      /* A compiler identity guard can acquire a typed operand when
-         a method with a mixed receiver is specialized. */
-      if (ncm == 0 && (at == TY_POLY || (is_equal_name(name) && cplan_builtin_call(c, id)))) {
-        buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_RbVal _cl%dv = ", _clt); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; %s(_cl%dv.tag == SP_TAG_NIL ? _cl%d.cls_id == SP_CLASS_NIL_ID "
-                      ": _cl%dv.tag == SP_TAG_CLASS && sp_class_eq(_cl%d, sp_unbox_class(_cl%dv))); })",
-                   neg ? "!" : "", _clt, _clt, _clt, _clt, _clt);
-        return 1;
-      }
-    }
+    if (argc == 1 && (is_equality_name(name) || sp_streq(name, "!=")) &&
+        emit_class_value_equality(c, id, b, name, recv, argv[0], _clt)) return 1;
     if ((sp_streq(name, "<") || sp_streq(name, "<=") || sp_streq(name, ">") ||
          sp_streq(name, ">=") || sp_streq(name, "<=>")) && argc == 1) {
       TyKind at = repr_as_ty(c, argv[0]);

@@ -15,7 +15,13 @@ end
 p read(4)
 p read(Row)
 
-def build(klass)
-  klass&.saved(klass = 4)
+Item = Struct.new(:x)
+class << Item
+  alias make []
+  def [](x) = new(x)
 end
-p build(nil), build(Row)
+
+def build(klass)
+  klass&.make(klass = 4)
+end
+p build(nil), build(Item), Item.make(44)

@@ -3744,12 +3744,18 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
-/* A live alias on its owner takes the constructor arm. Even when the
-   alias always precedes the call, the fallback cannot reach a later []
-   through that alias. Other receivers keep their own lookup. */
+/* On the owner, following the fallback's alias into a later definition
+   of [] would give a missing call a target. */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
-  return c->has_cm_builtin_alias && id >= 0 && nt_int(c->nt, id, "record_alias_else", 0) &&
-         sp_streq(name, call_node_own_name(c->nt, id)) && cplan_record_index_alias_node(c, cls, name) >= 0;
+  if (!c->has_cm_builtin_alias || id < 0) return 0;
+  int call = nt_int(c->nt, id, "record_alias_else", 0) - 1;
+  if (call < 0 || !sp_streq(name, call_node_own_name(c->nt, id))) return 0;
+  int an = cplan_record_index_alias_node(c, cls, name);
+  if (an < 0) return 0;
+  /* A boxed fallback dispatches on the remaining values. The owner's
+     live alias has its own arm, so it cannot supply a [] target here. */
+  int recv = nt_ref(c->nt, id, "receiver");
+  return (recv >= 0 && comp_ntype(c, recv) == TY_POLY) || !elab_def_before_call(c, call, an);
 }
 
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);

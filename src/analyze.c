@@ -43117,7 +43117,7 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
   int *pre = NULL, np = sent ? sd_hold_call_operands(c, id, &pre, 0) : 0;
   if (np < 0) { free(pre); return -1; }
   int live = cm_alias_copy(nt, id, 1), early = cm_alias_copy(nt, id, 0);
-  if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", 1);
+  if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
   int prior = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
   if (pre) pre[np] = ifn;
@@ -43257,18 +43257,22 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
   if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
       rk != NK_CallNode && rk != NK_ParenthesesNode && !(record && rk == NK_LocalVariableWriteNode) &&
       !(safe && nt_is_cond_kind(rk))) return 0;
-  if (!record) {
+  const ClsSet *classes = NULL;
+  if (record) {
+    TyKind rt = comp_ntype(c, recv);
+    /* A class joined with nil can be boxed. Require positive evidence
+       of the alias owner before adding an arm to a boxed call. */
+    if (rt != TY_CLASS) {
+      if (!safe || rt != TY_POLY) return 0;
+      classes = cls_fact_node(c, recv);
+      if (!classes || classes->all) return 0;
+    }
+  }
+  else {
     int owners = 0;
     for (int i = 0; i < g_ncm_alias_flagged; i++)
       if (!c->classes[g_cm_alias_flagged[i].ci].is_struct && sp_streq(g_cm_alias_flagged[i].nm, nm)) owners++;
     if (owners != 1) return 0;
-  }
-  /* A class joined with nil can be boxed. For a boxed call require
-     evidence of this owner, not merely a matching method name. */
-  const ClsSet *classes = NULL;
-  if (record && comp_ntype(c, recv) == TY_POLY) {
-    classes = cls_fact_node(c, recv);
-    if (!classes || classes->all) return 0;
   }
   int base = nt->count, body = -1, *pre = NULL, np = 0;
   for (int i = 0; i < g_ncm_alias_flagged; i++) {
@@ -43283,7 +43287,7 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
       if (np < 0) { free(pre); return 0; }
       if (safe) nt_set_safe_nav(nt, id, 0);
       body = cm_alias_copy(nt, id, 0);
-      if (record) nt_node_set_int(nt, body, "record_alias_else", 1);
+      if (record) nt_node_set_int(nt, body, "record_alias_else", id + 1);
     }
     body = cm_alias_value_arm(c, id, ci, nm, body);
   }
@@ -43352,11 +43356,7 @@ static int desugar_record_value_aliases(Compiler *c) {
     if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) {
       if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
         changed |= cm_alias_record_send(c, id, recv);
-    } else {
-      TyKind rt = comp_ntype(c, recv);
-      if (rt == TY_CLASS || (rt == TY_POLY && nt_safe_nav(nt, id)))
-        changed |= cm_alias_value_call(c, id, 1);
-    }
+    } else changed |= cm_alias_value_call(c, id, 1);
   }
   free(calls);
   return changed;

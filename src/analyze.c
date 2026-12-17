@@ -39382,7 +39382,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         }
         continue;
       }
-      if (s->kwrest_idx >= 0) {
+      /* (a def chosen by a run-time condition, `def squeeze(*a) = ... if c`: the entry gathers (*__condr, **__condk)
+         and hands each count it is given on, as a rest parameter of its own takes them, disp_def_build) */
+      int cond_entry = s->def_node >= 0 && nt_int(nt, s->def_node, "cond_dispatch", 0) && s->rest_idx >= 0;
+      if (s->kwrest_idx >= 0 && !cond_entry) {
         const Scope *caller = comp_scope_of(c, id);
         if (s->entry == ENTRY_TABLE && s->class_id == comp_core_class(c, CORE_STRING) &&
             is_string_boxed_reader(cnm) && caller && bam_poly_wrapper(c, caller->idx)) {

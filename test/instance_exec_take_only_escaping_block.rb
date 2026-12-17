@@ -87,6 +87,30 @@ class ProcMaker
   def go = keep { @made = 7 }
 end
 
+# A bare `super` hands the block on without naming it.
+class BaseFactory
+  def self.new(&b) = b
+end
+
+class Factory < BaseFactory
+  def self.new(&b) = super
+end
+
+class FactoryUser
+  def register(&b) = Factory.new(&b)
+  def go = register { @factored = 5 }
+end
+
+# `proc(&b)` on self is Kernel#proc, not another class's `proc`.
+class Runs
+  def proc(&b) = b.call
+end
+
+class KernelProcMaker
+  def keep(&b) = proc(&b)
+  def go = keep { @kproc = 8 }
+end
+
 Other.new { 1 }
 r2 = Rec.new
 Maker.new.go.run(r2)
@@ -95,4 +119,7 @@ Chain.new.go(k2)
 k2.run(r2)
 Runner.new { 1 }
 r2.instance_exec(&ProcMaker.new.go)
+r2.instance_exec(&FactoryUser.new.go)
+Runs.new.proc { 1 }
+r2.instance_exec(&KernelProcMaker.new.go)
 p r2.instance_variables

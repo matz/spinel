@@ -1937,6 +1937,8 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  /* `super` and `super()` hand the method's block on without naming it */
+  if ((k == NK_ForwardingSuperNode || k == NK_SuperNode) && nt_ref(nt, n, "block") < 0) return 1;
   if (k == NK_LocalVariableReadNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), bp)) {
     NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
     if (pk == NK_BlockArgumentNode && gp >= 0 && nt_kind(nt, gp) == NK_CallNode) {
@@ -1956,6 +1958,17 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
         int mi = cplan_user_new(c, gp, ci);
         if (mi < 0) mi = cplan_hook_target(c, gp, ci, "initialize", NULL);
         if (mi < 0) return 1;
+        return c->scopes[mi].blk_param ? mi != si && esc[mi] : 0;
+      }
+      /* a call on self runs the method its class's chain answers, or a
+         builtin when none does (`proc(&b)` beside an unrelated user
+         `proc` that only runs its block) */
+      int gr = nt_ref(nt, gp, "receiver");
+      if (gr < 0 || nt_kind(nt, gr) == NK_SelfNode) {
+        const Scope *ss = &c->scopes[si];
+        int mi = ss->class_id >= 0 ? call_target(c, gp, ss->class_id, gn, ss->is_cmethod ? CT_CMETHOD : 0, NULL)
+                                   : call_target(c, gp, -1, gn, CT_TOP, NULL);
+        if (mi < 0) return !ie_blk_iter_name(gn);
         return c->scopes[mi].blk_param ? mi != si && esc[mi] : 0;
       }
       int user = 0;

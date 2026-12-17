@@ -6102,8 +6102,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       }
     }
     /* a program's nil? or is_a? answering anything but a bool: the boxed
-       call can reach it, so its answer is that value, as for == above */
-    if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name)) &&
+       call can reach it, so its answer is that value, as for == above;
+       so does its != (`w.!=(1, 2)` to a `def !=(*a)`), which the dispatch
+       calls with the arguments written */
+    if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name) || sp_streq(name, "!=")) &&
         an_user_ret_disagrees(c, name, TY_BOOL))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||

@@ -3105,7 +3105,7 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   int ta = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp, tlen = ++g_tmp, ti = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, pr, &rb);
   Buf nb = {0}, npre = {0};
-  Buf *sv = g_pre; g_pre = &npre; emit_expr(c, av[0], &nb); g_pre = sv;
+  Buf *sv = g_pre; g_pre = &npre; emit_int_expr(c, av[0], &nb); g_pre = sv;
   buf_drain_to(&npre, g_pre);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", k, ta, rb.p ? rb.p : "", ta); free(rb.p);
@@ -3113,6 +3113,9 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0"); free(nb.p);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");\n", tn);
+  /* (the Enumerator's first(n) makes its Array of n before the walk, enum_first) */
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();\n", tn);
   emit_indent(g_pre, g_indent);
   if (boxed_out) buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tr, tr);
   else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);\n", k, tr, k, tr);

@@ -134,6 +134,15 @@ endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
 # system answers -- and they are not run there.
+# A test whose answer depends on how long something took (`# spinel: timing`
+# in its header: a timeout, or a wait measured against a clock) can fail on
+# a loaded machine with nothing wrong. TIMING_TESTS=0 leaves such tests out;
+# the batch gate passes it, so they do not hold a batch, and the runs after a
+# push (CI and the whole gate on ryzen9) keep them.
+TIMING_TESTS ?= 1
+ifeq ($(TIMING_TESTS),0)
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: timing',test),$(TESTS))
+endif
 ifneq ($(TEST_SKIP),)
 TESTS := $(filter-out $(TEST_SKIP),$(TESTS))
 endif
@@ -212,6 +221,9 @@ PKG_TESTS := $(filter-out $(INT64_SKIPPED),$(PKG_TESTS))
 endif
 ifneq ($(shell uname -s),Linux)   # and `# spinel: linux`, as for test/*.rb
 PKG_TESTS := $(filter-out $(LINUX_SKIPPED),$(PKG_TESTS))
+endif
+ifeq ($(TIMING_TESTS),0)   # and `# spinel: timing`, as for test/*.rb
+PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: timing',packages/*/test),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)
@@ -635,6 +647,15 @@ call-chain-stack-test: $(SPINEL)
 	@SPINEL="$(SPINEL)" sh tools/call_chain_stack_test.sh
 
 test-run: call-chain-stack-test
+
+# main_body_split cuts a large top level even when a file required in a
+# dropped branch has a method with a `return`, and keeps it whole for a real
+# top-level return. One of test-run's legs.
+.PHONY: main-split-required-return-test
+main-split-required-return-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/main_split_required_return_test.sh
+
+test-run: main-split-required-return-test
 
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
@@ -3101,7 +3122,7 @@ INLINE_RBS_PARITY := methods attrs association identity_reopen identity_collide 
 INLINE_RBS_CHECKS := false_positives ignored_symlink ignored_errors warnings syntax_error syntax_error_multiline syntax_error_rbs two_annotations precedence_agree precedence_disagree precedence_module_function reader_pin_precedence reader_pin_conflicts stray_rb override_family check_false off_switch \
                      placements duplicate_reopen_agree duplicate_reopen_disagree duplicate_nilable precedence_objarray duplicate_rbs_decl \
                      redefine_unannotated redefine_unannotated_req redefine_define_method redefine_class_eval redefine_ignored redefine_refused mixin_contradicted analyzer_warnings dump_ast_malformed \
-                     contradiction_inline contradiction_io_new objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
+                     contradiction_inline contradiction_io_new contradiction_param_reassign objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
 INLINE_RBS_PARITY += flag_types self_types optional_on_rest
 INLINE_RBS_PARITY += type_variables
 INLINE_RBS_PARITY += singleton_class_defs
@@ -3526,6 +3547,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  if grep -q 'seed contradicted' "$$tmp/c.err"; then echo "inline-rbs-test: FAIL (a contradicted inline annotation was reported as an --rbs seed)"; ok=0; fi; fi; \
 	if $(SPINEL) $(IRB)/contradiction_inline.rb --no-inline-rbs --rbs $(IRB)/sig/contradiction_inline -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.err" 2>&1; then echo "inline-rbs-test: FAIL (the same signatures through --rbs compiled)"; ok=0; \
 	else [ "$$(grep -c 'seed contradicted' "$$tmp/r.err")" = 3 ] || { echo "inline-rbs-test: FAIL (the same signatures through --rbs did not give the three --rbs contradictions)"; sed -n 1,9p "$$tmp/r.err"; ok=0; }; fi; \
+	;; \
+	contradiction_param_reassign) \
+	if $(SPINEL) $(IRB)/contradiction_param_reassign.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (a parameter its annotation declares, reassigned another family's value, compiled)"; ok=0; \
+	else grep -q "contradiction_param_reassign.rb:8: inline RBS annotation contradicted: parameter s is declared String at [^ ]*contradiction_param_reassign.rb:6 but this assigns Integer" "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (an Integer assigned to an annotated String parameter was not reported as the annotation's)"; sed -n 1,5p "$$tmp/c.err"; ok=0; }; fi; \
+	grep -q "contradiction_param_reassign.rb:14: inline RBS annotation contradicted: parameter s is declared String at [^ ]*contradiction_param_reassign.rb:12 but this assigns Foo" "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (an object assigned to an annotated String parameter was not reported)"; sed -n 1,5p "$$tmp/c.err"; ok=0; }; \
 	;; \
 	contradiction_io_new) \
 	if $(SPINEL) $(IRB)/contradiction_io_new.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (a program class passed to an IO annotation compiled)"; ok=0; \

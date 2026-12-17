@@ -1,9 +1,11 @@
+require "tmpdir"
+
 # A trap proc runs while an open(2) of a FIFO waits for the other end, as
 # CRuby's does, and the open goes on after it. A raise in the proc leaves
 # the open.
 $stdout.sync = true
 me = Process.pid
-fifo = "/tmp/spinel_trap_open_fifo_#{me}"
+fifo = File.join(Dir.tmpdir, "spinel_trap_open_fifo_#{me}")
 File.mkfifo(fifo)
 trap(:USR1) { puts "trap ran" }
 

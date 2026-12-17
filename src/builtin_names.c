@@ -838,8 +838,7 @@ int is_format_call_name(const char *n) {
 /* A builtin class whose values keep their ivars in the runtime's map
    (desugar_builtin_ivars). */
 int is_bivar_keyed_class(const char *n) {
-  /* (a String's table is keyed by its shared handle: the share walk gives
-     a String an instance variable is kept on that identity) */
+  /* A String's ivars are keyed by its handle, which survives changes to its bytes. */
   return bn_has(n, BN_BIVAR_KEYED_CLASS);
 }
 /* A runtime handle with no ivar slots whose attributes live in a store of

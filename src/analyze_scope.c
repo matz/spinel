@@ -13266,7 +13266,7 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (allocate_super_reaches_class(c, id)) { if (has_new) *has_new = 1; need = 1; continue; }
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
-    if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
+    if (nt_int(nt, id, "record_self_owner", 0) || allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

@@ -1561,6 +1561,8 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 /* Once the alias is live, -1 for no access, SP_VIS_PUBLIC for access,
    or the visibility to enforce in the closed arm of a runtime test. */
 int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an);
+/* Does the receiving class inherit the capture without a shadowing entry? */
+int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);

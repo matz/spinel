@@ -5845,6 +5845,15 @@ static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name) {
     if (vs[i].v->kind == LR_UNDEF) return 1;
   return 0;
 }
+int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name) {
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    if (k == owner) return 1;
+    if (comp_sg_accessor_own(c, k, name) || cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
+        ver_chain_undef(c, k, 1, name) != 0 || c->classes[k].parent == k) break;
+  }
+  return 0;
+}
+
 /* cplan_chain_undef's answers, by class and name, while a pass that asks
    them of many sites and changes no chain holds them
    (cplan_chain_undef_hold): the chain's versions are the record's, which

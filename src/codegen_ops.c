@@ -594,6 +594,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_HASH_KEYS] = emit_op_hash_keys,
   [BOPE_HASH_DIG] = emit_op_hash_dig,
   [BOPE_HASH_VALUES_AT] = emit_op_hash_values_at,
+  [BOPE_HASH_SUBSET] = emit_op_hash_subset,
   [BOPE_HASH_FETCH] = emit_op_hash_fetch,
   [BOPE_HASH_TO_S] = emit_op_hash_to_s,
   [BOPE_HASH_COMPACT_BANG] = emit_op_hash_compact_bang,

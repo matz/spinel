@@ -1008,11 +1008,13 @@ static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
   for (int a = 0; a < argc; a++) {
     /* Keep argument hoists at their evaluation point, after earlier keys. */
     Buf pre = {0}, value = {0};
-    emit_split_pre(c, argv[a], emit_boxed, &pre, &value);
+    int splat = nt_kind(c->nt, argv[a]) == NK_SplatNode;
+    int arg = splat ? nt_ref(c->nt, argv[a], "expression") : -1;
+    emit_split_pre(c, arg >= 0 ? arg : argv[a], splat ? emit_splat_operand_array : emit_boxed, &pre, &value);
     if (pre.p) buf_puts(b, pre.p);
-    if (nt_kind(c->nt, argv[a]) == NK_SplatNode) {
+    if (splat) {
       int ts = ++g_tmp;
-      buf_printf(b, "{ sp_PolyArray *_t%d = sp_poly_to_poly_array(%s); SP_GC_ROOT(_t%d);"
+      buf_printf(b, "{ sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);"
                     " for (sp_int _i = 0; _i < _t%d->len; _i++)"
                     " sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
                  ts, value.p, ts, ts, tk, ts);
@@ -1205,25 +1207,6 @@ void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b) {
   buf_printf(b, "sp_%sHash_%s%s(_t%d, _t%d, sp_%sHash_%s%s(_t%d, _t%d));",
              hn, vn ? "oset" : "set", cs, to, tk, hn, vn ? "vget" : "get", cs, from, tk);
 }
-/* One key of `slice` on an Integer-keyed table that the _okey lookup takes
-   (hash_okey_form): a key no entry matches slices nothing (evaluated for
-   its effects); a boxed key, or an Integer that can be nil, is copied only
-   when it is an Integer the table holds. 0 for any other key. */
-static int emit_slice_okey_key(Compiler *c, int key, TyKind rt, int th, int tr, int tk, int vn, Buf *b) {
-  TyKind kt = ty_hash_key(rt);
-  const char *hn = ty_hash_cname(rt);
-  if (!hash_okey_form(c, key, kt)) return 0;
-  if (hash_okey_miss(c, key, kt)) { buf_puts(b, " (void)("); emit_expr_for_effect(c, key, b); buf_puts(b, ");"); return 1; }
-  buf_printf(b, " { sp_oint _t%d = ", tk); emit_hash_key_o(c, key, kt, b);
-  /* vn: the values may be nil, copied with it (DESIGN.md D3b-ii) */
-  if (vn) buf_printf(b, "; if (sp_%sHash_has_key_okey(_t%d, _t%d)) sp_%sHash_oset(_t%d, _t%d.v, sp_%sHash_vget(_t%d, _t%d.v)); }",
-                     hn, th, tk, hn, tr, tk, hn, th, tk);
-  /* (a String value copied as the handle the Hash holds, elem_held) */
-  else buf_printf(b, "; if (sp_%sHash_has_key_okey(_t%d, _t%d)) sp_%sHash_set%s(_t%d, _t%d.v, sp_%sHash_get_okey%s(_t%d, _t%d)); }",
-                  hn, th, tk, hn, typed_elem_store_sfx(rt), tr, tk, hn, typed_elem_store_sfx(rt), th, tk);
-  return 1;
-}
-
 /* fetch's key on an Integer-keyed table, as the _okey lookup takes it
    (hash_okey_form): a boxed key, or an Integer that can be nil, becomes an
    sp_oint `_t<tk>` that is nil where it matches no entry. A boxed key is
@@ -7391,6 +7374,74 @@ static void emit_hash_fetch_values_miss(Compiler *c, int id, int blk, int tp, in
   buf_puts(b, "})");
 }
 
+/* Keep a fixed argument list on the stack and take a snapshot of each
+   splat as it occurs. The first lookup sees the effects of the last key. */
+static int emit_hash_key_list(Compiler *c, const int *argv, int argc, int n, Buf *b) {
+  int keys;
+  if (nt_argv_has_splat(c->nt, argv, argc)) {
+    int ts = emit_splat_keys(c, argc, argv, b);
+    keys = ++g_tmp;
+    buf_printf(b, "sp_RbVal *_t%d = _t%d->data; sp_int _t%d = _t%d->len; ", keys, ts, n, ts);
+  }
+  else {
+    keys = emit_rooted_key_list(c, argv, argc, b);
+    buf_printf(b, "sp_int _t%d = %d; ", n, argc);
+  }
+  return keys;
+}
+
+/* slice and except keep the receiver's layout, with no default. Only a
+   key of the table's kind can match. In particular, a splat does not
+   convert a String key to a Symbol or a Float to an Integer. */
+int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  int slice = sp_streq(x->name, "slice");
+  TyKind rt = x->rt;
+  const char *hn = ty_hash_cname(rt);
+  buf_puts(b, "({ ");
+  int th = hold_operand(c, x->recv, rt, 0, ++g_tmp, 1, " ", b);
+  int n = ++g_tmp, keys = emit_hash_key_list(c, argv, argc, n, b);
+  int tr = ++g_tmp, ti = ++g_tmp;
+  buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); sp_%sHash *_t%d = ", th, x->name, hn, tr);
+  if (slice) {
+    buf_printf(b, "sp_%sHash_new(); ", hn);
+    if (rt == TY_POLY_POLY_HASH || rt == TY_SYM_POLY_HASH)
+      buf_printf(b, "_t%d->ident = _t%d->ident;", tr, th);
+  }
+  else {
+    buf_printf(b, "sp_%sHash_dup(_t%d); ", hn, th);
+    TyKind vt = ty_hash_val(rt);
+    if (vt == TY_POLY)
+      buf_printf(b, "_t%d->default_v = sp_box_nil(); _t%d->dproc = NULL; _t%d->dproc_self = NULL;", tr, tr, tr);
+    else if (vt == TY_STRING) buf_printf(b, "_t%d->default_v = NULL;", tr);
+    else buf_printf(b, "_t%d->default_v = 0; _t%d->default_nil = 1;", tr, tr);
+  }
+  buf_printf(b, " SP_GC_ROOT(_t%d); for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
+                " sp_RbVal _key = _t%d[_t%d]; ", tr, ti, ti, n, ti, keys, ti);
+  const char *key = "_key";
+  switch (ty_hash_key(rt)) {
+  case TY_INT:
+    buf_puts(b, "sp_oint _k = sp_poly_okey(_key); if (_k.nil) continue; ");
+    key = "_k.v";
+    break;
+  case TY_SYMBOL:
+    buf_puts(b, "if (_key.tag != SP_TAG_SYM) continue; ");
+    key = "(sp_sym)_key.v.i";
+    break;
+  case TY_STRING:
+    buf_puts(b, "if (!sp_rbval_is_string(_key)) continue; ");
+    key = argc && nt_int(c->nt, argv[0], "env_key", 0)
+          ? "sp_env_chk(sp_rbval_string_bytes(_key), 0)" : "sp_rbval_string_bytes(_key)";
+    break;
+  default: break;
+  }
+  if (slice) buf_printf(b, "sp_%sHash_slice_into(_t%d, _t%d, %s);", hn, tr, th, key);
+  else buf_printf(b, "sp_%sHash_delete(_t%d, %s);", hn, tr, key);
+  buf_printf(b, " } _t%d; })", tr);
+  return 1;
+}
+
 /* Both operations answer a boxed array in key order. Stage every key
    before probing, even when the very first miss will raise. Emit one
    loop so a fallback block occurs only once in the generated C. */
@@ -7403,15 +7454,7 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int th = ++g_tmp, keys, n = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, x->recv, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
-  if (nt_argv_has_splat(c->nt, argv, argc)) {
-    int ts = emit_splat_keys(c, argc, argv, b);
-    keys = ++g_tmp;
-    buf_printf(b, "sp_RbVal *_t%d = _t%d->data; sp_int _t%d = _t%d->len; ", keys, ts, n, ts);
-  }
-  else {
-    keys = emit_rooted_key_list(c, argv, argc, b);
-    buf_printf(b, "sp_int _t%d = %d; ", n, argc);
-  }
+  keys = emit_hash_key_list(c, argv, argc, n, b);
   int tp = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? emit_held_block_proc(c, blk, b) : -1;
   int tr = ++g_tmp, i = ++g_tmp, key = ++g_tmp, val = ++g_tmp;
   buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\"); "
@@ -7754,113 +7797,6 @@ else {
         return emit_hash_update(c, id, recv, rt, name, argc, argv, b);
       if (sp_streq(name, "merge") && argc == 1)
         return emit_hash_merge(c, id, recv, argv[0], rt, hn, b);
-      /* except(*keys): a copy of the hash without the given keys (the variants
-         that have a runtime delete: str/sym/poly-keyed). */
-      /* Hash#slice(k, ...): a fresh hash of the present keys, in argument
-         order (CRuby keeps hash order; argument order matches for the common
-         literal-key use). Same variants as #except below. */
-      if (sp_streq(name, "slice") && hn && argc >= 1 &&
-          (rt == TY_SYM_POLY_HASH || rt == TY_STR_POLY_HASH || rt == TY_STR_STR_HASH ||
-           rt == TY_STR_INT_HASH || rt == TY_POLY_POLY_HASH ||
-           rt == TY_INT_INT_HASH || rt == TY_INT_STR_HASH)) {
-        int th = ++g_tmp, tr = ++g_tmp;
-        buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);", th, hn, tr, hn, tr);
-        TyKind skt = ty_hash_key(rt);
-        int svn = ty_hash_val(rt) == TY_INT && hash_vals_nullable(c, recv);   /* values copied with their nil (D3b-ii) */
-        for (int i = 0; i < argc; i++) {
-          /* A splatted key list contributes each of its members, not one key.
-             `except` has had this arm since #3561; `slice` never did, so
-             `h.slice(*ATTRS)` handed the whole array to the key coercion and
-             kept whatever that answered -- no keys for a Symbol-keyed hash,
-             the first one for a local (#4164). */
-          if (nt_kind(nt, argv[i]) == NK_SplatNode) {
-            int sx = nt_ref(nt, argv[i], "expression");
-            int tsa = ++g_tmp, tsi = ++g_tmp;
-            buf_printf(b, " sp_PolyArray *_t%d = sp_poly_to_poly_array(", tsa);
-            if (sx >= 0) emit_boxed(c, sx, b); else buf_puts(b, "sp_box_nil()");
-            buf_printf(b, "); SP_GC_ROOT(_t%d);", tsa);
-            buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {",
-                       tsi, tsi, tsa, tsi);
-            { char el[64]; snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, _t%d)", tsa, tsi);
-              int tsk = ++g_tmp;
-              if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_RbVal _t%d = %s;", tsk, el);
-              else if (skt == TY_SYMBOL) buf_printf(b, " sp_sym _t%d = (sp_sym)sp_poly_to_i(%s);", tsk, el);
-              else if (skt == TY_INT) buf_printf(b, " sp_int _t%d = sp_poly_to_i(%s);", tsk, el);
-              else buf_printf(b, " const char *_t%d = %ssp_poly_to_s(%s)%s;", tsk, env_key_open(nt, argv[i]), el, env_key_close(nt, argv[i]));
-              /* one probe copies the matched entry (its stored key with
-                 its value): has_key + get would probe a mutable String
-                 key twice, and it can move between the two */
-              buf_printf(b, " sp_%sHash_slice_into(_t%d, _t%d, _t%d); }", hn, tr, th, tsk);
-            }
-            continue;
-          }
-          int tk = ++g_tmp;
-          if (rt != TY_POLY_POLY_HASH && emit_slice_okey_key(c, argv[i], rt, th, tr, tk, svn, b)) continue;
-          if (rt == TY_POLY_POLY_HASH) {
-            buf_printf(b, " { sp_RbVal _t%d = ", tk); emit_boxed(c, argv[i], b);
-          }
-          else if (skt == TY_SYMBOL) {
-            buf_printf(b, " { sp_sym _t%d = ", tk); emit_hash_key(c, argv[i], skt, b);
-          }
-          else if (skt == TY_INT) {
-            buf_printf(b, " { sp_int _t%d = ", tk); emit_hash_key(c, argv[i], skt, b);
-          }
-          else {
-            buf_printf(b, " { const char *_t%d = ", tk); emit_hash_key(c, argv[i], skt, b);
-          }
-          buf_printf(b, "; sp_%sHash_slice_into(_t%d, _t%d, _t%d); }", hn, tr, th, tk);
-        }
-        buf_printf(b, " _t%d; })", tr);
-        return 1;
-      }
-      if (sp_streq(name, "except") && hn &&
-          (rt == TY_SYM_POLY_HASH || rt == TY_STR_POLY_HASH || rt == TY_STR_STR_HASH ||
-           rt == TY_STR_INT_HASH || rt == TY_POLY_POLY_HASH ||
-           rt == TY_INT_INT_HASH || rt == TY_INT_STR_HASH)) {
-        int t = ++g_tmp;
-        buf_printf(b, "({ sp_%sHash *_t%d = sp_%sHash_dup(", hn, t, hn);
-        emit_expr(c, recv, b);
-        buf_printf(b, "); SP_GC_ROOT(_t%d);", t);
-        /* except answers a fresh hash: no default, no default proc */
-        {
-          TyKind evt = ty_hash_val(rt);
-          if (evt == TY_POLY)
-            buf_printf(b, " _t%d->default_v = sp_box_nil(); _t%d->dproc = NULL; _t%d->dproc_self = NULL;", t, t, t);
-          else if (evt == TY_STRING) buf_printf(b, " _t%d->default_v = NULL;", t);
-          else buf_printf(b, " _t%d->default_v = 0; _t%d->default_nil = 1;", t, t);
-        }
-        for (int i = 0; i < argc; i++) {
-          /* a splatted key list deletes each of its members (#3561) */
-          if (nt_kind(nt, argv[i]) == NK_SplatNode) {
-            int sx = nt_ref(nt, argv[i], "expression");
-            int tsa = ++g_tmp, tsi = ++g_tmp;
-            buf_printf(b, " sp_PolyArray *_t%d = sp_poly_to_poly_array(", tsa);
-            if (sx >= 0) emit_boxed(c, sx, b); else buf_puts(b, "sp_box_nil()");
-            buf_printf(b, "); SP_GC_ROOT(_t%d);", tsa);
-            buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
-                          " sp_%sHash_delete(_t%d, ", tsi, tsi, tsa, tsi, hn, t);
-            {
-              char el[64]; snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, _t%d)", tsa, tsi);
-              TyKind kt2 = ty_hash_key(rt);
-              if (rt == TY_POLY_POLY_HASH) buf_puts(b, el);
-              else if (kt2 == TY_SYMBOL) buf_printf(b, "(sp_sym)sp_poly_to_i(%s)", el);
-              else if (kt2 == TY_STRING) buf_printf(b, "sp_poly_to_s(%s)", el);
-              else buf_printf(b, "sp_poly_to_i(%s)", el);
-            }
-            buf_puts(b, ");");
-            continue;
-          }
-          /* a key no entry matches (hash_okey_miss) deletes nothing (_okey) */
-          buf_printf(b, " sp_%sHash_delete%s(_t%d, ", hn,
-                     rt == TY_POLY_POLY_HASH ? "" : hash_okey_sfx(c, argv[i], ty_hash_key(rt)), t);
-          if (rt == TY_POLY_POLY_HASH) emit_boxed(c, argv[i], b); else emit_hash_key_o(c, argv[i], ty_hash_key(rt), b);
-          buf_puts(b, ");");
-        }
-        buf_printf(b, " _t%d; })", t);
-        return 1;
-      }
       if (sp_streq(name, "delete") && argc == 1 && nt_ref(nt, id, "block") >= 0 &&
           (rt == TY_STR_INT_HASH || rt == TY_STR_STR_HASH || rt == TY_SYM_POLY_HASH ||
            rt == TY_STR_POLY_HASH || rt == TY_POLY_POLY_HASH ||

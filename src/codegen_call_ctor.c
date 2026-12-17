@@ -4513,7 +4513,14 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   Buf mh; memset(&mh, 0, sizeof mh);
   int mk, hm = !class_is_syserr(c, ci) && argc >= 1 && repr_as_ty(c, argv[0]) == TY_STRING &&
                exc_msg_hold(c, argv[0], b, &mh, &mk);
-  if (hm) buf_printf(b, "((sp_%s *)sp_exc_attach_msg(", comp_inst_ivar_count(&c->classes[ci]) > 0 ? c->classes[ci].c_name : "Exception");
+  /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
+  int bm = !class_is_syserr(c, ci) && argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
+  const char *rcn = comp_inst_ivar_count(&c->classes[ci]) > 0 ? c->classes[ci].c_name : "Exception";
+  if (bm) {
+    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((sp_%s *)sp_exc_attach_msg_poly(", bm, rcn);
+  }
+  if (hm) buf_printf(b, "((sp_%s *)sp_exc_attach_msg(", rcn);
   if (comp_inst_ivar_count(&c->classes[ci]) > 0)
     buf_printf(b, "((sp_%s *)sp_exc_new_sub_sized(sizeof(sp_%s), \"%s\", ",
                c->classes[ci].c_name, c->classes[ci].c_name, cn2);
@@ -4530,14 +4537,13 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
       buf_puts(b, "sp_exc_msg_given("); emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
     else {
-      int mt2 = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", mt2); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                    " : sp_exc_msg_given(sp_poly_to_s(_t%d)); })", mt2, mt2);
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
+                    " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
     }
   }
   else buf_puts(b, "(&(\"\\xff\")[1])");
   buf_puts(b, comp_inst_ivar_count(&c->classes[ci]) > 0 ? "))" : ")");
+  if (bm) buf_printf(b, ", _t%d)); })", bm);
   if (hm) buf_printf(b, ", %s))", mh.p);
   if (hm) exc_msg_release(b, mk);
   free(mh.p);
@@ -5074,6 +5080,129 @@ static int array_fill_held_only_here(Compiler *c, int fill, int fh, const char *
   return !is_numeric_literal_tag(k) && operand_allocates_beside(c, fill);
 }
 
+/* The positional String must survive keyword evaluation as a value (in
+   particular, a mutable handle). Validate the keywords before converting
+   the content, then convert encoding before capacity, as String#initialize
+   does. A missing option differs from an explicitly supplied nil. */
+typedef struct {
+  int enc, cap, has_enc, has_cap, hash;
+} StringNewOpts;
+
+static int string_new_literal_keys(const NodeTable *nt, const int *pairs, int n) {
+  for (int i = 0; i < n; i++) {
+    int key = nt_kind(nt, pairs[i]) == NK_AssocNode ? nt_ref(nt, pairs[i], "key") : -1;
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return 0;
+    const char *kn = nt_str(nt, key, "value");
+    if (!kn || !(sp_streq(kn, "capacity") || sp_streq(kn, "encoding"))) return 0;
+  }
+  return 1;
+}
+
+static int string_new_option(int hash, const char *name, int *found, Buf *b) {
+  int v = ++g_tmp;
+  *found = ++g_tmp;
+  buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, "
+                "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d); SP_GC_ROOT_RBVAL(_t%d); ",
+             *found, v, hash, name, *found, v);
+  return v;
+}
+
+static StringNewOpts emit_string_new_opts(Compiler *c, int kw, Buf *b) {
+  StringNewOpts opt = {0};
+  if (kw < 0) return opt;
+  int n = 0;
+  const int *pairs = nt_arr(c->nt, kw, "elements", &n);
+  if (string_new_literal_keys(c->nt, pairs, n)) {
+    for (int i = 0; i < n; i++) {
+      int key = nt_ref(c->nt, pairs[i], "key"), value = nt_ref(c->nt, pairs[i], "value");
+      int v = hold_operand(c, value, TY_POLY, 1, ++g_tmp, 1, " ", b);
+      if (sp_streq(nt_str(c->nt, key, "value"), "capacity")) opt.cap = v;
+      else opt.enc = v;
+    }
+  }
+  else {
+    opt.hash = hold_operand(c, kw, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  }
+  return opt;
+}
+
+/* Keep only the first positional and the count. Snapshot both before
+   a later argument can modify the source Array. */
+static int emit_string_new_spread(Compiler *c, int pos, const int *argv, int count, Buf *b) {
+  int first = ++g_tmp;
+  buf_printf(b, "sp_int _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ", count, first, first);
+  for (int i = 0; i < pos; i++) {
+    if (nt_kind(c->nt, argv[i]) != NK_SplatNode) {
+      int v = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      buf_printf(b, "if (!_t%d) _t%d = _t%d; _t%d++; ", count, first, v, count);
+      continue;
+    }
+    int op = nt_ref(c->nt, argv[i], "expression"), ta = ++g_tmp;
+    Buf ab = {0}, *prev = g_pre;
+    g_pre = b;
+    emit_splat_operand_array(c, op >= 0 ? op : argv[i], &ab);
+    g_pre = prev;
+    buf_printf(b, "sp_PolyArray *_t%d = %s; if (!_t%d && _t%d->len) _t%d = sp_PolyArray_get(_t%d, 0); "
+                  "_t%d += _t%d->len; ", ta, ab.p, count, ta, first, ta, count, ta);
+    free(ab.p);
+  }
+  return first;
+}
+
+static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int kw = nt_argv_kwh(nt, argv, argc);
+  int pos = argc - (kw >= 0);
+  int splat = nt_argv_has_splat(nt, argv, pos);
+  /* The common call needs neither argument storage nor a keyword hash.
+     sp_str_dup copies the header length, including embedded NULs. */
+  if (!splat && kw < 0 && pos <= 1) {
+    if (!pos) buf_puts(b, "sp_str_empty_binary()");
+    else { buf_puts(b, "sp_str_dup("); emit_str_expr(c, argv[0], b); buf_puts(b, ")"); }
+    return;
+  }
+  buf_puts(b, "({ ");
+  int count = splat ? ++g_tmp : 0, content = 0;
+  if (splat) content = emit_string_new_spread(c, pos, argv, count, b);
+  else if (pos == 1) content = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  else if (pos > 1) {
+    for (int i = 0; i < pos; i++) emit_arg_effect_stmt(c, argv[i], NULL, b);
+  }
+  StringNewOpts opt = emit_string_new_opts(c, kw, b);
+  if (splat) buf_printf(b, "if (_t%d > 1) sp_raise_arity(_t%d, 0, 1, 0); ", count, count);
+  else if (pos > 1) buf_printf(b, "sp_raise_arity(%d, 0, 1, 0); ", pos);
+  if (opt.hash) {
+    int h = opt.hash;
+    buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"encoding\", \"capacity\", 0}, "
+                  "(const char *const[]){0}, (const char *const[]){0}, 1); ", h);
+    opt.enc = string_new_option(h, "encoding", &opt.has_enc, b);
+    opt.cap = string_new_option(h, "capacity", &opt.has_cap, b);
+  }
+  /* A conversion can mutate the source. Keep its handle until the
+     options have been converted, and duplicate the bytes only then. */
+  int th = ++g_tmp, tm = ++g_tmp, ts = ++g_tmp;
+  buf_printf(b, "sp_String *_t%d = ", th);
+  if (splat) buf_printf(b, "_t%d ? sp_poly_arg_str_handle(_t%d) : NULL", count, content);
+  else if (content) buf_printf(b, "sp_poly_arg_str_handle(_t%d)", content);
+  else buf_puts(b, "NULL");
+  buf_printf(b, "; SP_GC_ROOT(_t%d); ", th);
+  if (opt.enc) {
+    buf_printf(b, "int _t%d = -1; ", tm);
+    if (opt.has_enc) buf_printf(b, "if (_t%d) ", opt.has_enc);
+    buf_printf(b, "{ if (_t%d.tag != SP_TAG_ENCODING && !sp_rbval_is_string(_t%d)) "
+                  "_t%d = sp_box_obj(sp_poly_arg_str_handle(_t%d), SP_BUILTIN_STRBUF); "
+                  "_t%d = sp_force_encoding_mode(_t%d); } ", opt.enc, opt.enc, opt.enc, opt.enc, tm, opt.enc);
+  }
+  if (opt.cap) {
+    if (opt.has_cap) buf_printf(b, "if (_t%d) ", opt.has_cap);
+    buf_printf(b, "(void)sp_poly_arg_int_chk(_t%d); ", opt.cap);
+  }
+  buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
+  if (opt.enc)
+    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+  buf_printf(b, "_t%d; })", ts);
+}
+
 /* Regexp.new(src [, opts]), and Regexp.compile, its alias: the pattern
    into a temp, its source handed over by length */
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
@@ -5323,8 +5452,16 @@ static void emit_array_new_tail(Compiler *c, Repr ar, const char *k, int bbody, 
   emit_indent(g_pre, g_indent);
   if (sp_streq(k, "Poly"))
     buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tr, vb.p ? vb.p : "sp_box_nil()");
-  else if (sp_streq(k, "Ptr"))
-    buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
+  else if (sp_streq(k, "Ptr")) {
+    /* (a boxed value, `k.new` on a Class value the narrowing saw one class in, is the pointer it holds) */
+    if (!an_next && repr_of(c, tail).kind == RK_BOXED && elem_t != TY_POLY && !ty_is_untyped(elem_t)) {
+      Buf ub; memset(&ub, 0, sizeof ub);
+      emit_unbox_text(c, elem_t, vb.p ? vb.p : "sp_box_nil()", &ub);
+      buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, ub.p ? ub.p : "0");
+      free(ub.p);
+    }
+    else buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
+  }
   /* (one representation: the tail may be the handle or its bytes; a String Array holds the handle) */
   else if (tail_hdl) {
     buf_printf(g_pre, "sp_StrArray_push_e(_t%d, %s);\n", tr, vb.p ? vb.p : "(sp_String *)NULL");
@@ -5609,6 +5746,159 @@ static int dproc_self_is_ident(const char *e) {
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
   return 1;
 }
+
+/* A bare function declares only its parameters. Let the existing block
+   value emitter route next to the returned slot when needed. */
+static void emit_hash_default_body(Compiler *c, int hblk, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  int hbody = nt_ref(nt, hblk, "body");
+  int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
+  /* a `next <v>` answers the missing key: the body writes a slot the
+     function returns, where a bare `continue` had no loop to leave */
+  if (bn > 0 && vp_first_jump(c->nt, hbody, VJ_NEXT) >= 0) {
+    int vtmp = ++g_tmp;
+    char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
+    emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", dst, dst);
+    emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
+    emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
+    return;
+  }
+  if (!bn) { buf_puts(pb, "  return sp_box_nil();\n"); return; }
+  for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
+  int last = bb[bn - 1];
+  Buf vexpr = {0}, vpre = {0};
+  Buf *svp = g_pre; g_pre = &vpre;
+  if (repr_of(c, last).kind == RK_BOXED) emit_expr(c, last, &vexpr);
+  else emit_boxed(c, last, &vexpr);
+  g_pre = svp;
+  buf_drain_to(&vpre, pb);
+  emit_indent(pb, 1);
+  buf_printf(pb, "return %s;\n", vexpr.p ? vexpr.p : "sp_box_nil()");
+  free(vexpr.p);
+}
+
+static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+  const char *hp = block_param_name(c, hblk, 0);
+  const char *kp = block_param_name(c, hblk, 1);
+  const char *dn = uid_new();
+  /* Built into a buffer of its own and appended once complete, as a
+     proc literal's function is: a nested default block's function
+     written straight into g_procs landed in the middle of this one. */
+  Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  Buf *pb = &dproc_buf;
+  /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
+     in a Hash subclass's) has its self in a temporary of the caller's
+     function (`_t3`): the call passes that pointer, and the body reads
+     it as `self`, as for a method's own. */
+  /* (the method's own self, or the temporary of an inlined initialize
+     for a block that initialize, or one above it, writes: a caller's
+     block that the initialize forwards (`super(&b)`) reads the self of
+     the code that wrote it, even a method of the same class, not the
+     temporary) */
+  Scope *dps = comp_scope_of(c, hblk);
+  int dp_reopen_ok = g_emitting_class_id >= 0 &&
+                     (!class_is_builtin_reopen(c, g_emitting_class_id) ||
+                      (c->classes[g_emitting_class_id].name &&
+                       (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
+                        sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
+  int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
+                 dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
+                 (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
+                 (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
+  char *dp_self_at = dp_self ? sp_xstrdup(g_self) : NULL;
+  /* (the struct is named by the class's C name: a long name is hashed) */
+  const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
+  /* A value-typed class's method holds self by value: the hash takes a
+     heap copy (its box's), which the function reads back by value, as
+     the method's own `self` */
+  const char *dp_val = !dp_self && g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
+                       comp_ty_value_obj(c, ty_object(g_emitting_class_id)) ? c->classes[g_emitting_class_id].c_name : NULL;
+  buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
+  if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
+  else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
+  else buf_puts(pb, "  (void)_dproc_self;\n");
+  if (hp) {
+    /* a caller's block an inlined method forwards (`Hash.new(&b)`) had
+       its parameters typed as that method's yield binds them: boxed */
+    LocalVar *hlv = dps ? scope_local(dps, hp) : NULL;
+    if (hlv && hlv->type == TY_POLY)
+      buf_printf(pb, "  sp_RbVal lv_%s = sp_box_obj(_self_h, SP_BUILTIN_POLY_POLY_HASH); (void)lv_%s;\n", rename_local(hp), rename_local(hp));
+    else buf_printf(pb, "  sp_PolyPolyHash *lv_%s = _self_h; (void)lv_%s;\n", rename_local(hp), rename_local(hp));
+  }
+  if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
+  if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
+  const char *sv_self = g_self;
+  if (dp_self) g_self = "self";
+  CgPre sv_pre = cg_pre_enter(pb, 1);
+  /* This is a separate C function returning sp_RbVal. A deferred exit
+     through ensure must use its own return slot and unwind stack, even
+     for a forwarded block or a call through a constant alias. */
+  CgFnState saved = g_cg.fn;
+  CgLoopState loop = g_cg.loop;
+  CgEnsureStacks outer;
+  if (g_ensure_depth || g_rescue_save_depth) outer = g_eh;
+  g_cg.loop = (CgLoopState){ .brk_skip_id = -1, .brk_call = -1 };
+  g_fn_pr_label = g_method_pr_label = NULL;
+  g_fn_pr_var = g_method_pr_var = NULL;
+  g_ensure_depth = g_exc_frame_depth = g_rescue_save_depth = 0;
+  g_ret_type = g_fn_ret_type = TY_POLY;
+  g_ret_handle = g_ret_oint = g_c_ret_void = 0;
+  g_result_var = NULL;
+  g_result_poly = 0;
+  ahead_body_enter(c);
+  emit_hash_default_body(c, hblk, pb);
+  ahead_body_leave(c);
+  g_cg.fn = saved;
+  g_cg.loop = loop;
+  if (g_ensure_depth || g_rescue_save_depth) g_eh = outer;
+  cg_pre_leave(sv_pre); g_self = sv_self;
+  buf_puts(pb, "}\n");
+  buf_drain_to(&dproc_buf, &g_procs);
+  if (dp_val) {
+    /* (the copy is rooted across the hash's own allocation, which runs
+       before the constructor stores it) */
+    int tv = ++g_tmp;
+    buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(self).v.p; SP_GC_ROOT(_t%d); "
+                  "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, tv, dn, tv);
+  }
+  else if (dp_self && sp_streq(dp_self_at, "self")) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
+  else if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)(%s))", dn, dp_self_at);
+  else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
+  free(dp_self_at);
+}
+
+static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") < 0) {
+    /* The node, its write slot, or a local introduced for a receiver
+       such as Hash.new(0).tap may carry the specialized representation. */
+    TyKind ht = repr_as_ty(c, id);
+    if (!ty_is_hash(ht)) ht = write_slot_ty(c, id);
+    if (!ty_is_hash(ht)) ht = hash_new_local_write_ty(c, id);
+    if (!ty_is_hash(ht)) return 0;
+    const char *hcn = ty_hash_cname(ht);
+    if (argc == 0 || nt_kind(nt, argv[0]) == NK_NilNode) buf_printf(b, "sp_%sHash_new()", hcn);
+    else emit_hash_new_with_default(c, ht, argv[0], b);
+    return 1;
+  }
+  if (emit_hash_new_block_arg(c, id, argc, b)) return 1;
+  if (hash_new_block_is_proc(c, id)) {
+    /* A block that needs a frame of its own is a real proc, as analysis
+       decided (hash_new_block_is_proc), with its captures in cells; the
+       hash's default calls it through sp_dyn_hash_dproc, the trampoline a
+       Hash constructed through a Class value already uses, and marks it
+       through dproc_self. */
+    int tp = ++g_tmp;
+    buf_printf(b, "({ sp_Proc *_t%d = ", tp);
+    emit_proc_literal(c, id, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
+  }
+  else emit_hash_default_function(c, id, b);
+  return 1;
+}
+
 /* Keep construction and boxing separate. Both a constant receiver and
    a local holding that class use the same allocation/default decision. */
 static void emit_object_constructor(Compiler *c, int id, int ci, CtorPlan cp, const char *rcls,
@@ -5905,10 +6195,17 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int clr_recv = is_exc_receiver_kw_class(cn) || pm_key;
       int clr_key = sp_streq(cn, "KeyError") || pm_key;
       int tex = clr_recv || clr_key ? ++g_tmp : 0;
+      /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
+      int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
+      if (bm) {
+        buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
+      }
       if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
       Buf mh; memset(&mh, 0, sizeof mh);
       int mk, hm = argc >= 1 && repr_as_ty(c, argv[0]) == TY_STRING && exc_msg_hold(c, argv[0], b, &mh, &mk);
       if (hm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg(");
+      if (bm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg_poly(");
       buf_printf(b, "sp_exc_new(\"%s\", ", cn);
       if (argc >= 1) {
         /* an explicitly given message stays, even empty; only a message-less
@@ -5919,14 +6216,13 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         else {
           /* nil is not a message: it falls back to the class name like the
              no-argument form, while an empty string stays empty (#3812) */
-          int mt = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", mt); emit_boxed(c, argv[0], b);
-          buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                        " : sp_exc_msg_given(sp_poly_to_s(_t%d)); })", mt, mt);
+          buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
+                        " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
         }
       }
       else buf_puts(b, "(&(\"\\xff\")[1])");
       buf_puts(b, ")");
+      if (bm) buf_printf(b, ", _t%d))", bm);
       if (hm) buf_printf(b, ", %s))", mh.p);
       if (hm) exc_msg_release(b, mk);
       free(mh.p);
@@ -5936,146 +6232,13 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (clr_key) buf_printf(b, " _t%d->has_key = 0;", tex);
         buf_printf(b, " _t%d; })", tex);
       }
+      if (bm) buf_puts(b, "; })");
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "String")) {
-      /* String.new(str = "", capacity:, encoding:): always a mutable heap copy.
-         The capacity/encoding keyword arguments are hints that do not change
-         the value, so the content is the leading positional argument (when it
-         is not itself the keyword hash). emit_str_expr emits it as a plain
-         `const char *` for sp_str_dup_external, unboxing a poly-typed
-         argument through sp_poly_arg_str_chk (which raises TypeError like
-         CRuby for a non-String, non-to_str value). */
-      NodeKind a0k = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
-      int has_content = argc >= 1 && a0k != NK_KeywordHashNode;
-      /* sp_str_dup, not sp_str_dup_external: the argument is a spinel
-         string, whose length is in its header. _external sizes with strlen,
-         which is right for a C string from getenv and wrong here -- it cut
-         String.new("a\0b") down to one byte while the same literal kept all
-         three, so a copy silently lost data a literal did not. */
-      /* `encoding:` does change the value: String.new(encoding: BINARY)
-         is an ASCII-8BIT buffer, whose appended Integers are bytes
-         (#5538). It tags the copy the way force_encoding would. */
-      int kwh = nt_argv_kwh(nt, argv, argc);
-      int enc_kw = -1, cap_kw = -1, kw_dyn = 0, nbad = 0;
-      char bad_keys[200]; bad_keys[0] = 0;
-      if (kwh >= 0) {
-        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-        for (int e = 0; e < en; e++) {
-          int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
-          const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-          if (!kn) { kw_dyn = 1; break; }
-          if (sp_streq(kn, "encoding")) enc_kw = nt_ref(nt, el[e], "value");
-          else if (sp_streq(kn, "capacity")) cap_kw = nt_ref(nt, el[e], "value");
-          else {
-            char insp[128];
-            kw_key_inspect(kn, 1, insp, sizeof insp);
-            kw_names_add(bad_keys, sizeof bad_keys, &nbad, insp);
-          }
-        }
-      }
-      if (!kw_dyn && nbad > 0) {
-        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-        buf_puts(b, "({ ");
-        if (has_content) {
-          int a0 = a0k == NK_SplatNode ? nt_ref(nt, argv[0], "expression") : argv[0];
-          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
-          Buf *sp = g_pre; g_pre = &ep;
-          if (a0 >= 0) emit_expr_for_effect(c, a0, &eb);
-          g_pre = sp;
-          if (ep.len) buf_puts(b, ep.p);
-          if (eb.len) { buf_puts(b, "(void)("); buf_puts(b, eb.p); buf_puts(b, "); "); }
-          free(ep.p); free(eb.p);
-        }
-        for (int e = 0; e < en; e++) {
-          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
-          Buf *sp = g_pre; g_pre = &ep;
-          emit_expr_for_effect(c, nt_ref(nt, el[e], "value"), &eb);
-          g_pre = sp;
-          if (ep.len) buf_puts(b, ep.p);
-          if (eb.len) { buf_puts(b, "(void)("); buf_puts(b, eb.p); buf_puts(b, "); "); }
-          free(ep.p); free(eb.p);
-        }
-        char msg[256];
-        kw_error_message(msg, sizeof msg, "unknown", nbad, bad_keys);
-        emit_poly_arity_raise(b, msg);
-        buf_puts(b, " sp_str_empty_binary(); })");
-        { *out = 1; return 1; }
-      }
-      Buf nb, nbp; memset(&nb, 0, sizeof nb); memset(&nbp, 0, sizeof nbp);
-      Buf *nb_sv = g_pre;
-      if (kw_dyn || cap_kw >= 0) g_pre = &nbp;
-      /* String.new(*a): the content is the splat's one element, none is
-         the empty String, and more raise ArgumentError. Taken as the one
-         argument it was, the splatted Array went to the String slot. */
-      if (has_content && a0k == NK_SplatNode &&
-          (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) {
-        int ta = ++g_tmp;
-        buf_printf(&nb, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", ta);
-        emit_boxed(c, nt_ref(nt, argv[0], "expression"), &nb);
-        buf_printf(&nb, ")); SP_GC_ROOT(_t%d); if (_t%d->len > 1) sp_raise_arity(_t%d->len, 0, 1, 0);"
-                        " _t%d->len ? sp_str_dup(sp_poly_arg_str_chk(sp_PolyArray_get(_t%d, 0)))"
-                        " : sp_str_empty_binary(); })", ta, ta, ta, ta, ta);
-      }
-      else if (has_content) { buf_puts(&nb, "sp_str_dup("); emit_str_expr(c, argv[0], &nb); buf_puts(&nb, ")"); }
-      else buf_puts(&nb, "sp_str_empty_binary()");
-      g_pre = nb_sv;
-      if (kw_dyn) {
-        /* Dynamic `**kw` or computed key: evaluate positional content first,
-           build the boxed keyword hash, validate against encoding:/capacity:,
-           check capacity: is an Integer, and apply encoding: if given. */
-        int ts = ++g_tmp, thw = ++g_tmp, tf = ++g_tmp, tv = ++g_tmp, tm = ++g_tmp;
-        Buf kb, kp; memset(&kb, 0, sizeof kb); memset(&kp, 0, sizeof kp);
-        Buf *sp = g_pre; g_pre = &kp;
-        emit_boxed(c, argv[argc - 1], &kb);
-        g_pre = sp;
-        buf_puts(b, "({ ");
-        if (nbp.len) buf_puts(b, nbp.p);
-        buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d); ", ts, nb.p ? nb.p : "sp_str_empty_binary()", ts);
-        if (kp.len) buf_puts(b, kp.p);
-        buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, kb.p ? kb.p : "sp_box_nil()", thw);
-        buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"encoding\", \"capacity\", 0}, (const char *const[]){0}, (const char *const[]){0}, 1); ", thw);
-        buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"capacity\")), &_t%d); "
-                      "if (_t%d) (void)sp_poly_arg_int_chk(_t%d); ", tf, tv, thw, tf, tf, tv);
-        buf_printf(b, "_t%d = 0; _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"encoding\")), &_t%d); "
-                      "if (_t%d) { int _t%d = sp_force_encoding_mode(_t%d); if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); } "
-                      "_t%d; })", tf, tv, thw, tf, tf, tm, tv, tm, ts, tm, ts, ts);
-        free(kb.p); free(kp.p);
-      }
-      else if (cap_kw >= 0) {
-        /* Evaluate positional content, then every keyword value in Ruby source order,
-           then validate capacity: as Integer and apply encoding: if given. */
-        int ts = ++g_tmp, tc = -1, te = -1;
-        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-        buf_puts(b, "({ ");
-        if (nbp.len) buf_puts(b, nbp.p);
-        buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d); ", ts, nb.p ? nb.p : "sp_str_empty_binary()", ts);
-        for (int e = 0; e < en; e++) {
-          const char *kn = nt_str(nt, nt_ref(nt, el[e], "key"), "value");
-          int ev = nt_ref(nt, el[e], "value");
-          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
-          Buf *sp = g_pre; g_pre = &ep;
-          emit_boxed(c, ev, &eb);
-          g_pre = sp;
-          if (ep.len) buf_puts(b, ep.p);
-          int tv = ++g_tmp;
-          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tv, eb.p ? eb.p : "sp_box_nil()", tv);
-          if (kn && sp_streq(kn, "capacity")) tc = tv;
-          else if (kn && sp_streq(kn, "encoding")) te = tv;
-          free(ep.p); free(eb.p);
-        }
-        if (tc >= 0) buf_printf(b, "(void)sp_poly_arg_int_chk(_t%d); ", tc);
-        if (te >= 0) {
-          int tm = ++g_tmp;
-          buf_printf(b, "int _t%d = sp_force_encoding_mode(_t%d); if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ",
-                     tm, te, tm, ts, tm, ts);
-        }
-        buf_printf(b, "_t%d; })", ts);
-      }
-      else if (enc_kw >= 0) emit_str_force_encoding(c, "force_encoding", nb.p ? nb.p : "", &enc_kw, 1, b);
-      else buf_puts(b, nb.p ? nb.p : "");
-      free(nb.p); free(nbp.p);
-      { *out = 1; return 1; }
+      emit_string_new(c, argc, argv, b);
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "Object") && argc == 0) {
       buf_puts(b, "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)");
@@ -6096,144 +6259,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       *out = 1;
       return 1;
     }
-    /* Hash.new / Hash.new(default) whose variant was pinned on the node
-       (argument position pins PolyPoly): construct that variant directly.
-       `Hash.new(0).tap { }` is lowered to a local's write of the receiver,
-       which holds the variant: the constructor takes it from there
-       (hash_new_local_write_ty). */
-    if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") < 0 &&
-        (ty_is_hash(repr_as_ty(c, id)) ||
-         ty_is_hash(write_slot_ty(c, id)) || ty_is_hash(hash_new_local_write_ty(c, id)))) {
-      TyKind ht = ty_is_hash(repr_as_ty(c, id)) ? repr_as_ty(c, id)
-                : ty_is_hash(write_slot_ty(c, id)) ? write_slot_ty(c, id) : hash_new_local_write_ty(c, id);
-      const char *hcn = ty_hash_cname(ht);
-      if (argc == 0 || nt_kind(nt, argv[0]) == NK_NilNode) buf_printf(b, "sp_%sHash_new()", hcn);
-      else emit_hash_new_with_default(c, ht, argv[0], b);
-      { *out = 1; return 1; }
-    }
-    /* Hash.new { |hash, key| default } -> a PolyPolyHash with a default-proc
-       function computing the missing-key value. PolyPoly boxes each key by
-       value, so a symbol key round-trips as a symbol (inspect renders `a:`),
-       a string as a string, etc. -- faithful for the dynamically-keyed hash a
-       default block implies. */
-    if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0) {
-      if (emit_hash_new_block_arg(c, id, argc, b)) { *out = 1; return 1; }
-      if (hash_new_block_is_proc(c, id)) {
-        /* A block that needs a frame of its own is a real proc, as analysis
-           decided (hash_new_block_is_proc), with its captures in cells; the
-           hash's default calls it through sp_dyn_hash_dproc, the trampoline a
-           Hash constructed through a Class value already uses, and marks it
-           through dproc_self. */
-        int tp = ++g_tmp;
-        buf_printf(b, "({ sp_Proc *_t%d = ", tp);
-        emit_proc_literal(c, id, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
-        { *out = 1; return 1; }
-      }
-      int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-      int hbody = nt_ref(nt, hblk, "body");
-      const char *hp = block_param_name(c, hblk, 0);
-      const char *kp = block_param_name(c, hblk, 1);
-      const char *dn = uid_new();
-      /* Built into a buffer of its own and appended once complete, as a
-         proc literal's function is: a nested default block's function
-         written straight into g_procs landed in the middle of this one. */
-      Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
-      Buf *pb = &dproc_buf;
-      /* If the default block runs inside an instance/class method, thread
-         that receiver in as `self` so the block can call instance methods
-         or read ivars (the enclosing self is named `self` with `->`
-         deref). Value-typed / top-level enclosers carry no usable pointer
-         self, so pass NULL there. (#1379) */
-      /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
-         in a Hash subclass's) has its self in a temporary of the caller's
-         function (`_t3`): the call passes that pointer, and the body reads
-         it as `self`, as for a method's own. */
-      /* (the method's own self, or the temporary of an inlined initialize
-         for a block that initialize, or one above it, writes: a caller's
-         block that the initialize forwards (`super(&b)`) reads the self of
-         the code that wrote it, even a method of the same class, not the
-         temporary) */
-      Scope *dps = comp_scope_of(c, hblk);
-      int dp_reopen_ok = g_emitting_class_id >= 0 &&
-                         (!class_is_builtin_reopen(c, g_emitting_class_id) ||
-                          (c->classes[g_emitting_class_id].name &&
-                           (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
-                            sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
-      int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
-                     dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
-                     (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
-                     (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
-      char *dp_self_at = dp_self ? sp_xstrdup(g_self) : NULL;
-      /* (the struct is named by the class's C name: a long name is hashed) */
-      const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
-      /* A value-typed class's method holds self by value: the hash takes a
-         heap copy (its box's), which the function reads back by value, as
-         the method's own `self` */
-      const char *dp_val = !dp_self && g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
-                           comp_ty_value_obj(c, ty_object(g_emitting_class_id)) ? c->classes[g_emitting_class_id].c_name : NULL;
-      buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
-      if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
-      else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
-      else buf_puts(pb, "  (void)_dproc_self;\n");
-      if (hp) {
-        /* a caller's block an inlined method forwards (`Hash.new(&b)`) had
-           its parameters typed as that method's yield binds them: boxed */
-        Scope *hs = comp_scope_of(c, hblk);
-        LocalVar *hlv = hs ? scope_local(hs, hp) : NULL;
-        if (hlv && hlv->type == TY_POLY)
-          buf_printf(pb, "  sp_RbVal lv_%s = sp_box_obj(_self_h, SP_BUILTIN_POLY_POLY_HASH); (void)lv_%s;\n", rename_local(hp), rename_local(hp));
-        else buf_printf(pb, "  sp_PolyPolyHash *lv_%s = _self_h; (void)lv_%s;\n", rename_local(hp), rename_local(hp));
-      }
-      if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
-      if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
-      const char *sv_self = g_self;
-      if (dp_self) g_self = "self";
-      CgPre sv_pre = cg_pre_enter(pb, 1);
-      ahead_body_enter(c);
-      int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
-      /* a `next <v>` answers the missing key: the body writes a slot the
-         function returns, where a bare `continue` had no loop to leave */
-      if (bn > 0 && vp_first_jump(c->nt, hbody, VJ_NEXT) >= 0) {
-        int vtmp = ++g_tmp;
-        char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
-        emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
-        emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
-        emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
-        bn = 0;
-      }
-      else if (bn == 0) { emit_indent(pb, 1); buf_puts(pb, "return sp_box_nil();\n"); }
-      for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
-      if (bn > 0) {
-        int last = bb[bn - 1];
-        Buf vexpr = {0}, vpre = {0};
-        Buf *svp = g_pre; g_pre = &vpre;
-        if (repr_of(c, last).kind == RK_BOXED) emit_expr(c, last, &vexpr);
-        else emit_boxed(c, last, &vexpr);
-        g_pre = svp;
-        buf_drain_to(&vpre, pb);
-        emit_indent(pb, 1);
-        buf_printf(pb, "return %s;\n", vexpr.p ? vexpr.p : "sp_box_nil()");
-        free(vexpr.p);
-      }
-      ahead_body_leave(c);
-      cg_pre_leave(sv_pre); g_self = sv_self;
-      buf_puts(pb, "}\n");
-      if (dp_val) {
-        buf_drain_to(&dproc_buf, &g_procs);
-        /* (the copy is rooted across the hash's own allocation, which runs
-           before the constructor stores it) */
-        int tv = ++g_tmp;
-        buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(self).v.p; SP_GC_ROOT(_t%d); "
-                      "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, tv, dn, tv);
-        *out = 1; return 1;
-      }
-      buf_drain_to(&dproc_buf, &g_procs);
-      if (dp_self && sp_streq(dp_self_at, "self")) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
-      else if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)(%s))", dn, dp_self_at);
-      else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
-      free(dp_self_at);
-      { *out = 1; return 1; }
+    if (cn && sp_streq(cn, "Hash") && emit_hash_new(c, id, argc, argv, b)) {
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "Regexp") && argc >= 1) { emit_regexp_new(c, argc, argv, b); *out = 1; return 1; }
     if (cn && sp_streq(cn, "Array") && emit_array_new(c, id, argc, argv, b)) {

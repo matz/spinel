@@ -147,6 +147,8 @@ int cplan_super_wrong_count(Compiler *c, int id, const char **exp);
    counts are lo..hi: its builtin arm gathers it and checks the count (emit_super_gathered_args), or its call on
    self switches on it (lower_builtin_supers)? */
 int cplan_super_gathered(Compiler *c, int id, int *lo, int *hi);
+/* Does Comparable's clamp or between? reached by super lack <=> on this receiver? */
+int cplan_super_comparison_missing(Compiler *c, int id, int cls);
 
 typedef struct {
   int mi;                  /* the method scope, or -1; bcls the builtin class of a value of no program class (a method moved from a guard class is only its) */
@@ -171,6 +173,7 @@ typedef struct {
                               there tell it at the run, CP_CLOSED_UNTOLD
                               where nothing tells it (refused) */
   short closed_cls;
+  unsigned char closed_sg;  /* visibility lookup side, independent of a module function's ABI */
   unsigned char absent;    /* a `method(:sym)` that finds no method of
                               owner_ci's side (CP_ABSENT_*): CRuby's
                               NameError, where it runs (mi -1) or while no
@@ -493,7 +496,8 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip);
    proves runs before every version (and the builtin an entry's else arm
    pins); ML_OBJECT, a call on main's ask (CT_TOP) that meets a version of
    Object's (ct_top_chain): no method of its own, as the call's ask on
-   Object binds it, with self as receiver; ML_TABLE, the record gave no
+   Object binds it, with self as receiver; also a class capture that meets
+   the inherited root before a singleton def. ML_TABLE, the record gave no
    proof and the answer is the table's
    last definition, for the reason in why. n: how many versions the call's
    window reaches (elab_method_span), 0 when no window was asked, -1 when
@@ -716,6 +720,14 @@ TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, in
    A negative stage accepts any stage and only unguarded rows. When argcp
    is supplied, it receives the call's operand count when the family has rows. */
 const struct BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char *name, int stage, int *argcp);
+/* Classify an Array#push / #<< / #append call in the current call view. */
+typedef enum {
+  CP_PUSH_NONE = 0,     /* not an Array push builtin call (or answered by user method) */
+  CP_PUSH_ONE,          /* single positional value onto Int/Float/Str/Poly Array */
+  CP_PUSH_LIFT_LITERAL, /* typed Array literal pushed a heterogeneous element */
+  CP_PUSH_SPECIAL       /* multi-arg, splat, block, ptr-array, or fresh-widened receiver */
+} ArrayPushKind;
+ArrayPushKind cplan_array_push(Compiler *c, int id, TyKind rt);
 /* The boxed display or Symbol fallback when it can answer the given slot. */
 const struct BuiltinOp *cplan_boxed_fallback_row(Compiler *c, int id, const char *name, TyKind slot, int *argc);
 /* The boxed receiver of a call that can use builtin display bytes at an
@@ -1446,6 +1458,9 @@ int cplan_entries_typed(Compiler *c, int id);
    class reaching it by that name can be a value (comp_class_may_be_value):
    no box ever holds that class object. */
 int cplan_target_reachable(Compiler *c, int call, int mi);
+/* Does this boxed forwarding call on class k bind the inherited root
+   at capture, leaving the singleton arm out of the dispatch? */
+int cplan_boxed_capture_inherits(Compiler *c, int call, int k, const char *name);
 /* Is user method mi, a target cplan_targets lists for boxed call `call`,
    one its dispatch arms: does a class the receiver's class fact keeps reach
    it (comp_poly_candidates_at)? */
@@ -3212,9 +3227,6 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    k-th element) is PRA_CELLS, with the cells of its versions as a respond_to?(name, true) reads them there: present where one
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
-/* Does visibility word id take a name the run's version cells decide (cplan_word_elem_presence gives PRA_CELLS), so that the word tests
-   it where it runs, even where it stands as a declaration of a class's body? */
-int cplan_word_tests_cells(Compiler *c, int id);
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
    program's, no word the record reads) in a class method, where self is a class? The raise codegen makes of an
@@ -3495,7 +3507,8 @@ typedef struct {
   CplanVisRefusalKind kind;
   int         vis;
   int         vcid;
-  int         mi;        /* CVR_ROOT: closed root method scope id */
+  int         mi;              /* CVR_ROOT: closed root method scope id */
+  int         protected_guard; /* runtime protected-self owner class id, or -1 */
   int         at_main;
   int         plain;
   int         vrecv;

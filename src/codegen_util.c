@@ -1551,6 +1551,7 @@ CgEmitState g_cg = {
     .next_ty = TY_UNKNOWN,
     .brk_skip_id = -1,
     .brk_call = -1,
+    .ljump_block = -1,
   },
   .yield = {
     .block_id = -1,
@@ -2340,6 +2341,19 @@ void emit_hash_entry(Buf *b, TyKind hrt, const char *op) { emit_elem_entry(b, 1,
 void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text) {
   emit_array_entry(b, k, "push"); buf_printf(b, "(_t%d, ", t);
   emit_typed_elem_hold(c, -1, array_kind_ty(k), text, b);
+  buf_puts(b, ")");
+}
+/* Render only the physical store. Callers supply stable operands in Ruby
+   order, including a String handle or a box for a checked store. */
+void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value) {
+  const char *k = p.array == TY_POLY_ARRAY ? "Poly" : array_kind(p.array);
+  int opt = p.input == AP_OPTIONAL ||
+            ((p.input == AP_CHECK || p.input == AP_UNRESOLVED) && ty_is_int_or_float(p.element));
+  emit_elem_entry(b, 0, p.array, k, "push", opt ? "_nilable" : "");
+  buf_printf(b, "(%s, ", recv);
+  if (p.input == AP_CHECK)
+    buf_printf(b, "sp_poly_elem_%c(%s)", p.element == TY_INT ? 'i' : p.element == TY_FLOAT ? 'f' : 'e', value);
+  else buf_puts(b, value);
   buf_puts(b, ")");
 }
 /* The element store's suffix for rt, "" where its entries take none */
@@ -5568,16 +5582,6 @@ int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_has
 }
 void emit_frozen_literal_bytes(Buf *b, int id) {
   buf_printf(b, "((char *)_fzl_%s.d)", g_fzl[id].name);
-}
-/* The id of the literal a text emit_frozen_literal_bytes wrote names; -1 for any other text */
-int fzl_text_id(const char *t) {
-  static const char lit[] = "((char *)_fzl_";
-  if (!t || strncmp(t, lit, sizeof lit - 1) != 0) return -1;
-  const char *p = t + sizeof lit - 1;
-  const char *q = p;
-  while (isxdigit((unsigned char)*q) || *q == '_') q++;
-  if (strcmp(q, ".d)") != 0) return -1;
-  return fzl_find_name(p, (size_t)(q - p));
 }
 /* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
    bit written in as constants (sp_String_append_lit) */

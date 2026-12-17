@@ -123,9 +123,6 @@ Repr repr_of(const Compiler *c, int node);
    the rest of the Repr (the nil-scalar form, whose query on a poly receiver
    walks every class it may hold) */
 TyKind repr_as_ty(const Compiler *c, int node);
-/* Pure static representation of `node`, ignoring dynamic codegen overlay
-   globals (instance_eval, class body, safe-nav/IO/poly-dispatch skips). */
-Repr repr_of_static(const Compiler *c, int node);
 /* Whether an Integer or Float Array expression can hold a nil element at run
    time through any alias of it (NIE_MARKED or NIE_REACH). */
 int repr_elem_nil_reach(const Compiler *c, int node);
@@ -153,6 +150,23 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv);
 /* An Array operand's stored representation. A subclass keeps its node's
    Array projection rather than its object's local-slot representation. */
 Repr repr_array_operand(Compiler *c, int node);
+
+/* One physical append after dispatch. The operation may grow the Array
+   and raise on a frozen receiver. Keep receiver and payload alive through
+   the store. A Ruby send returns that same receiver. */
+typedef enum {
+  AP_BOX,        /* heterogeneous Array: store an sp_RbVal */
+  AP_HOLD,       /* scalar or String handle */
+  AP_OPTIONAL,   /* numeric payload with a nil bit */
+  AP_CHECK,      /* check a box against the element kind, preserving nil */
+  AP_UNRESOLVED  /* legacy raise/void token */
+} ArrayPushInput;
+typedef struct {
+  TyKind array;
+  TyKind element;
+  ArrayPushInput input;
+} ArrayPushPlan;
+ArrayPushPlan repr_array_push(TyKind array, Repr value);
 /* Native storage without a specific holder, e.g. a synthesized field. */
 static inline Repr repr_storage(const Compiler *c, TyKind type) {
   return repr_rendered(c, type, repr_storage_is_handle(type));

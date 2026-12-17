@@ -888,6 +888,18 @@ TyKind repr_opt_kind(const Compiler *c, int node) {
   return r.kind == RK_OPT ? r.as_ty : TY_UNKNOWN;
 }
 
+ArrayPushPlan repr_array_push(TyKind array, Repr value) {
+  TyKind t = value.as_ty, elem = ty_array_elem(array);
+  ArrayPushInput how;
+  if (array == TY_POLY_ARRAY) how = AP_BOX;
+  else if (value.kind == RK_BOXED || ty_is_array(t) || ty_is_obj_array(t) ||
+           ty_is_hash(t) || ty_is_object(t)) how = AP_CHECK;
+  else if (value.untyped || t == TY_UNKNOWN) how = AP_UNRESOLVED;
+  else if (ty_is_int_or_float(elem) && (ty_is_nil_or_void(t) || value.kind == RK_OPT)) how = AP_OPTIONAL;
+  else how = AP_HOLD;
+  return (ArrayPushPlan){ array, elem, how };
+}
+
 int repr_has_opt(const Compiler *c, int node) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_opt_kind(c, node) != TY_UNKNOWN);
 }
@@ -1528,10 +1540,6 @@ static Repr repr_of_plain_cached(const Compiler *c, int node) {
 Repr repr_of(const Compiler *c, int node) {
   if (repr_cg_ctx_is_plain(c, node)) return repr_of_plain_cached(c, node);
   return repr_of_ctx(c, node, repr_ctx_codegen(c));
-}
-
-Repr repr_of_static(const Compiler *c, int node) {
-  return repr_of_plain_cached(c, node);
 }
 
 int repr_elem_nil_reach(const Compiler *c, int node) {

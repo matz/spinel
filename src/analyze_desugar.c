@@ -15527,8 +15527,7 @@ int enum_no_each_call_class(Compiler *c, int id) {
     if (ci < 0 || !name || cplan_range_each(c, id) != RANGE_EACH_MISSING ||
         cplan_has_method_missing(c, id, ci, 0)) return -1;
     if (sp_streq(name, "each")) return ci;
-    if (an_range_sum_route(c, id) != RS_WALK) return -1;
-    return core_method_vis("Range", name, 0, NULL) == 0 &&
+    return an_range_uses_each(c, id, name) &&
            core_method_vis("Enumerable", name, 0, NULL) == 1 &&
            an_reopen_owner(c, id, CORE_RANGE) < 0 ? ci : -1;
   }
@@ -15599,7 +15598,8 @@ int desugar_enum_no_each_call(Compiler *c) {
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY || (form == ENE_ARGERR && nt_ref(nt, id, "block") < 0) ||
                     (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
     int direct = sp_streq(nm, "each") && comp_core_class(c, CORE_RANGE) >= 0 && nt_ref(nt, id, "arguments") < 0;
-    if (!direct && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
+    int counted = (sp_streq(nm, "min") || sp_streq(nm, "first")) && nt_ref(nt, id, "arguments") >= 0;
+    if (!direct && !counted && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
@@ -15609,7 +15609,12 @@ int desugar_enum_no_each_call(Compiler *c) {
     int q[8], nq = 0;
     int missing = enum_no_each_call_class(c, id);
     int range = missing >= 0 && missing == comp_core_class(c, CORE_RANGE);
-    if (direct && !range) continue;
+    if ((direct || (counted && form == ENE_NONE)) && !range) continue;
+    const char *check_count = NULL;
+    if (range && counted && ac == 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) {
+      check_count = sp_streq(nm, "first") ? "__range_first_count" : "__range_min_count";
+      form = ENE_EACH;
+    }
     if (missing < 0) {
       /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
          left to it, and so is a library's) */
@@ -15648,7 +15653,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
-    if (form != ENE_LAZY && (nq > 0 || lazy_enum || in_recv || an_operand_must_run(c, recv))) {
+    if (form != ENE_LAZY && (range || nq > 0 || lazy_enum || in_recv || an_operand_must_run(c, recv))) {
       int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
       body[nb++] = w;
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
@@ -15659,6 +15664,13 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
+      if (check_count) {
+        int operands[] = { nt_clone_subtree(nt, r), a };
+        int check = ast_call_args(nt, -1, check_count, operands, 2);
+        nt_mark_builtin_call(nt, check);
+        abody[na++] = check;
+        continue;
+      }
       if (!an_operand_must_run(c, a)) continue;
       if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */

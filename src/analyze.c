@@ -5516,8 +5516,12 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   int native = -1;
   int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id, &native) : -1;
   if (test == EG_RANGE_EACH && cond < 0) return -1;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  int seed = test == EG_RANGE_SUM && ac == 1 && infer_type(c, av[0]) == TY_POLY ? av[0] : -1;
+  int seed_write = -1;
   NodeKind rk = nt_kind(nt, recv);
-  int held = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
+  int held = seed >= 0 || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
   char hn[48];
   snprintf(hn, sizeof hn, "__enum_guard_%d", id);
   if (held && sc >= 0 && sc < c->nscopes) scope_local_intern(&c->scopes[sc], hn);
@@ -5542,6 +5546,19 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
     int obj = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
     cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);
     nt_mark_builtin_call(nt, cond);
+    if (seed >= 0) {
+      char sn[48];
+      snprintf(sn, sizeof sn, "__enum_seed_%d", id);
+      scope_local_intern(comp_scope_of(c, id), sn);
+      seed_write = ast_lvar_write(nt, sn, seed);
+      int a = ast_lvar_read(nt, sn), b = ast_lvar_read(nt, sn);
+      nt_node_set_ref(nt, lowered, "arguments", ast_args(nt, &a, 1));
+      nt_node_set_ref(nt, kept, "arguments", ast_args(nt, &b, 1));
+      int integer = ast_const_read(nt, "Integer");
+      int test_seed = ast_call_args(nt, ast_lvar_read(nt, sn), "is_a?", &integer, 1);
+      nt_mark_builtin_call(nt, test_seed);
+      cond = disp_choose(nt, test_seed, cond, nt_new_node(nt, "TrueNode"));
+    }
     nt_node_set_int(nt, lowered, "enum_guard_walk", 1);
   } else {
     int enm = ast_const_read(nt, "Enumerable");
@@ -5557,9 +5574,9 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   int branch = id;
   if (held && test != EG_MIXIN) {
     branch = nt_new_node(nt, "IfNode");
-    int seq[] = { write, branch };
+    int seq[] = { write, seed_write >= 0 ? seed_write : branch, branch };
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", ast_stmts(nt, seq, 2));
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, seq, seed_write >= 0 ? 3 : 2));
   } else nt_node_reset_keep_loc(nt, id, "IfNode");
   nt_node_set_ref(nt, branch, "predicate", cond);
   nt_node_set_ref(nt, branch, "statements", then);
@@ -15170,32 +15187,49 @@ RangeSumRoute an_range_sum_route(Compiler *c, int id) {
   if (nt_int(nt, id, "enum_guard_walk", 0)) return RS_WALK;
   int n = 0;
   const int *args = nt_call_args(nt, id, &n);
-  if (n && (n != 1 || infer_type(c, args[0]) != TY_INT)) return RS_WALK;
+  if (n > 1) return RS_WALK;
+  TyKind seed = n ? infer_type(c, args[0]) : TY_INT;
+  if (seed != TY_INT && seed != TY_POLY) return RS_WALK;
   int rn = range_lit_node(c, nt_ref(nt, id, "receiver"));
   if (rn < 0) return RS_GUARD;
   int l = nt_ref(nt, rn, "left"), r = nt_ref(nt, rn, "right");
   if (l < 0 || r < 0 || nt_kind(nt, l) == NK_NilNode || nt_kind(nt, r) == NK_NilNode) return RS_WALK;
-  if (infer_type(c, l) == TY_INT && infer_type(c, r) == TY_INT && !an_range_lit_may_open(c, rn))
+  if (seed == TY_INT && infer_type(c, l) == TY_INT && infer_type(c, r) == TY_INT && !an_range_lit_may_open(c, rn))
     return RS_ENDPOINTS;
   return RS_GUARD;
 }
-/* Interposing the materializer on the receiver would walk it before
-   the initial value is evaluated. Hold both operands in source order. */
-static void enum_hold_sum_seed(Compiler *c, int id) {
+/* A native entry may still delegate to Enumerable for a particular
+   argument or block form. Both restored and missing walks use this test. */
+int an_range_uses_each(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int argc = 0, block = nt_ref(nt, id, "block") >= 0;
+  nt_call_args(nt, id, &argc);
+  if (an_range_sum_route(c, id) != RS_WALK) return 0;
+  if (sp_streq(name, "to_a") || sp_streq(name, "entries") || sp_streq(name, "to_set")) {
+    int r = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
+    return nt_kind(nt, r) != NK_RangeNode || nt_ref(nt, r, "right") >= 0;
+  }
+  if (core_method_vis("Range", name, 0, NULL) != 1) return 1;
+  if (sp_streq(name, "first")) return argc == 1;
+  if (sp_streq(name, "count") || sp_streq(name, "min")) return block || argc == 1;
+  return block && (sp_streq(name, "max") || sp_streq(name, "minmax"));
+}
+
+/* Materialization can run arbitrary Ruby. Stage the receiver first, then
+   the operands, including conversions for splats and a block pass. */
+static int enum_hold_range_operands(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int ac = 0;
-  const int *av = nt_call_args(nt, id, &ac);
-  if (ac != 1 || nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) return;
-  int seed = av[0], recv = nt_ref(nt, id, "receiver"), base = nt->count;
-  Scope *sc = comp_scope_of(c, id);
-  int pre[3], np = 0;
-  int r = sd_hold(c, nt, sc, id, "esum", -1, recv, pre, &np);
-  int a = sd_hold(c, nt, sc, id, "esum", 0, seed, pre, &np);
-  pre[np++] = r;
-  nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np)));
-  nt_node_set_ref(nt, id, "arguments", ast_args(nt, &a, 1));
+  int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, SD_HOLD_TAIL);
+  if (np <= 0) { free(pre); return np == 0; }
+  pre = sp_xrealloc(pre, sizeof(int) * (size_t)(np + 2));
+  memmove(pre + 1, pre, sizeof(int) * (size_t)np);
+  int one = 0, recv = nt_ref(nt, id, "receiver");
+  pre[np+1] = sd_hold(c, nt, comp_scope_of(c, id), id, "erng", -1, recv, pre, &one);
+  nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np + 2)));
+  free(pre);
   comp_grow_node_arrays(c);
   for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
+  return 1;
 }
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):
@@ -15769,17 +15803,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        synthesized streaming / __enum_to_a helpers. */
     if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY) {
       int rcid = comp_core_class(c, CORE_RANGE);
-      int ran = 0; call_args(nt, id, &ran);
-      int rn_lit = nt_paren_single(nt, recv);
-      int endless_lit = rn_lit >= 0 && nt_kind(nt, rn_lit) == NK_RangeNode && nt_ref(nt, rn_lit, "right") < 0;
-      int range_own =
-        an_range_sum_route(c, id) != RS_WALK ||
-        ((sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set")) && endless_lit) ||
-        (core_method_vis("Range", qn, 0, NULL) == 1 &&
-         !(sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set") ||
-           (sp_streq(qn, "first") && ran > 0) ||
-           ((sp_streq(qn, "count") || sp_streq(qn, "min")) && (blk >= 0 || ran > 0)) ||
-           ((sp_streq(qn, "max") || sp_streq(qn, "minmax")) && blk >= 0)));
+      int range_own = !an_range_uses_each(c, id, qn);
       if (rcid >= 0 && !range_own && !sp_streq(nm, "each") &&
           !(sp_streq(nm, "each_with_index") && blk >= 0) &&
           core_method_vis("Enumerable", qn, 0, NULL) == 1 &&
@@ -15790,7 +15814,7 @@ static int desugar_enum_method_recv(Compiler *c) {
         if (enum_stream_builtin_walk(c, id, rcid)) continue;
         int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));
         if (returns_self) nt_node_set_int(nt, id, "enum_self_result", recv);
-        if (sp_streq(qn, "sum") && blk < 0 && ran == 1) enum_hold_sum_seed(c, id);
+        if (!enum_hold_range_operands(c, id)) continue;
         int wrap = an_interpose_recv_call(c, id, enum_source_helper(c, id, rcid, nm), -1);
         if (wrap >= 0) {
           if (returns_self) nt_node_set_str(nt, wrap, "enum_recv", "1");
@@ -17281,7 +17305,7 @@ static int desugar_to_enum(Compiler *c) {
        activesupport's index_by / index_with / Array#extract! -- names what
        Enumerator#size returns. On self it is the lambda argument
        desugar_to_enum_size_blocks made it, which goes on to the helper
-       `__to_sized_enum_m`, which builds Enumerator.new(lambda). Elsewhere it is
+       `__to_sized_enum#m`, which builds Enumerator.new(lambda). Elsewhere it is
        dropped once the call is rewritten below (left on the builtin form it
        would run as the iteration's block). A call the rewrite leaves is
        refused downstream as before. */

@@ -281,9 +281,12 @@ static inline sp_int sp_range_last_elem(sp_Range r){
 /* min/max of an EMPTY (backwards, or exclusive single-point) range is nil --
    CRuby returns nil there. A descending step range (5.downto(1)) still
    enumerates, so only a positive-step empty span is nil (#2412). */
-static inline sp_oint sp_range_min_v(sp_Range r){
+static inline void sp_range_min_check(sp_Range r){
   /* a beginless range has no minimum; an endless one's is its begin (#3668) */
   if(r.nobeg)sp_raise_cls("RangeError","cannot get the minimum of beginless range");
+}
+static inline sp_oint sp_range_min_v(sp_Range r){
+  sp_range_min_check(r);
   if(r.noend)return sp_oint_of(r.first);
   if(sp_range_count(r)<=0)return sp_oint_nil(); sp_int a=r.first,b=sp_range_last_elem(r); return sp_oint_of(a<b?a:b); }
 void sp_range_fend_max_raise(sp_Range r);

@@ -29945,6 +29945,20 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
 }
 
+/* A builtin's arms that answer from the receiver's class alone and drop the receiver (`Math.sqrt`, `File.basename`,
+   `Array.new`): a constant receiver that may not be set yet (`1.times { RM = Math }`, `RM = Math if c`) still raises
+   NameError for its read before the call runs, as the read itself would (emit_const_read_prefix) */
+typedef int (*RecvArmsFn)(Compiler *, int, Buf *, const NodeTable *, const char *, int, int, const int *);
+static int emit_arms_recv_checked(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc,
+                                  const int *argv, RecvArmsFn fn) {
+  Buf mb; memset(&mb, 0, sizeof mb);
+  if (!fn(c, id, &mb, nt, name, recv, argc, argv)) { free(mb.p); return 0; }
+  int pre = recv >= 0 ? emit_const_read_prefix(c, recv, b) : 0;
+  buf_puts(b, mb.p ? mb.p : "");
+  if (pre) buf_puts(b, ")");
+  free(mb.p);
+  return 1;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -30517,14 +30531,14 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   if (emit_call_implicit_self_arms(c, id, b, nt, name, recv)) return;
 
-  if (emit_call_new_arms(c, id, b, nt, name, recv, argc, argv)) return;
-  if (emit_call_builtin_cmethod_arms(c, id, b, nt, name, recv, argc, argv)) return;
+  if (emit_arms_recv_checked(c, id, b, nt, name, recv, argc, argv, emit_call_new_arms)) return;
+  if (emit_arms_recv_checked(c, id, b, nt, name, recv, argc, argv, emit_call_builtin_cmethod_arms)) return;
 
   if (emit_or_take_back(c, id, b, emit_class_new_call)) return;
 
-  if (emit_call_module_fn_arms(c, id, b, nt, name, recv, argc, argv)) return;
+  if (emit_arms_recv_checked(c, id, b, nt, name, recv, argc, argv, emit_call_module_fn_arms)) return;
 
-  if (emit_call_file_dir_time_arms(c, id, b, nt, name, recv, argc, argv)) return;
+  if (emit_arms_recv_checked(c, id, b, nt, name, recv, argc, argv, emit_call_file_dir_time_arms)) return;
 
   if (emit_call_cmethod_arms(c, id, b, nt, name, recv, argc, argv)) return;
 

@@ -26,5 +26,10 @@ Infinity
 "can't iterate from NilClass"
 "can't iterate from NilClass"
 "can't iterate from NilClass"
+"can't iterate from NilClass"
+"can't iterate from NilClass"
+#<Enumerator: ..5:each_with_index>
+"can't iterate from NilClass"
+#<Enumerator: 1..:each_with_index>
 #<Enumerator: 1..3:select>
 #<Enumerator: 1..3:find_all>

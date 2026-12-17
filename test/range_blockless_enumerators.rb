@@ -28,4 +28,7 @@ p :made
 p((e.size rescue $!.message), (e.first(1) rescue $!.message))
 p(((..5).map.next rescue $!.message), ((..5).select.first(1) rescue $!.message))
 p(((..5).each.with_index.size rescue $!.message), ((..5).each_slice(2).size rescue $!.message))
+p(((..5).each_slice(2).each_cons(2).size rescue $!.message), ((..nil).map.first(1) rescue $!.message))
+e = (..5).each_with_index
+p e, (e.first(1) rescue $!.message), (1..).each_with_index
 p (1..3).select, (1..3).find_all

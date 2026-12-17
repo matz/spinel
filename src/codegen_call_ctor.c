@@ -547,7 +547,7 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   return 1;
 }
 
-static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b);
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, int super_id, Buf *b);
 /* The ArgumentError a construction `new` (call id of class ci) raises
    for the count its initialize, as the plan binds it (cplan_hook_target),
    does not take: written into pre after the arguments run; 0 where none
@@ -565,7 +565,7 @@ static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
     if (iml.kind != ML_NONE) return 0;
     Buf ab; memset(&ab, 0, sizeof ab);
-    int r = emit_no_param_arity(c, argv, argc, 0, &ab);
+    int r = emit_no_param_arity(c, argv, argc, 0, -1, &ab);
     if (!r) {
       free(ab.p);
       unsupported_feature(c, id, "construction with an anonymous splat outside a rest method");
@@ -1668,7 +1668,7 @@ int ctor_block_arm_refused(Compiler *c, int id, int ci) {
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b) {
   if (!ctor_init_takes_block(c, initm)) return;
   buf_puts(b, lead);
-  if (!ctor_init_uses_block(c, initm)) { buf_puts(b, "NULL"); return; }
+  if (!c->scopes[initm].is_proc_form && !ctor_init_uses_block(c, initm)) { buf_puts(b, "NULL"); return; }
   /* A proc made at the call is held by nothing until initialize roots its
      `&blk`, and sp_X_new allocates the object first: it goes into a temp
      declared and rooted in the enclosing frame, assigned in place, as a
@@ -3111,7 +3111,6 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
   int initm = cplan_hook_target(c, -1, ci, "initialize", NULL);
   if (initm < 0 && class_is_exc_subclass(c, ci) && emit_super_exc_no_init(c, id, ci, b)) return;
   int argsn = nt_ref(nt, id, "arguments");
-  int argc = 0; if (argsn >= 0) nt_arr(nt, argsn, "arguments", &argc);
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     Scope *s = comp_scope_of(c, id);
     int site_initm = cplan_hook_target(c, id, ci, "initialize", NULL);
@@ -3216,24 +3215,19 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
     buf_puts(b, ")");
     return;
   }
-  /* A splat or a keyword splat carries a count nobody knows here:
-     `super(*a, **k)` forwarding an empty rest and an empty kwrest is zero
-     arguments at run time, and counting the two nodes raised ArgumentError
-     on a call that is correct. */
-  int sp_unknown_argc = 0;
-  if (argsn >= 0) {
-    int sac = 0; const int *sav = nt_arr(nt, argsn, "arguments", &sac);
-    if (nt_argv_has(nt, sav, sac, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) sp_unknown_argc = 1;
-  }
-  if (initm < 0 && argc > 0 && !sp_unknown_argc) {
-    char am[128];
-    arity_message(am, sizeof am, argc, 0, 0, NULL);
-    buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), %s)", am, default_value_from_compiler(c, ty_object(ci)));
-    return;
-  }
-  /* (a version the constructor does not run: on the allocated object) */
+  /* A different version of initialize runs on the allocated object,
+     with its own count check. Otherwise Object#initialize takes no
+     arguments, including those a splat or a keyword hash supplies. */
   if (emit_ctor_site_alloc(c, id, ci, argsn, rtid, b)) return;
-  if (initm >= 0 && ctor_needs_self_defaults(c, initm, sp_unknown_argc ? 0 : argc)) {
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (initm < 0) {
+    if (!emit_no_param_arity(c, argv, argc, 0, id, g_pre))
+      unsupported_feature(c, id, "construction with an anonymous splat outside a rest method");
+    if (argc) buf_puts(g_pre, ";\n");
+  }
+  int pf = initm >= 0 && c->scopes[initm].yields ? ctor_init_proc_form(c, ci) : -1;
+  if (initm >= 0 && ctor_needs_self_defaults_argv(c, pf >= 0 ? pf : initm, argv, argc)) {
     emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
     return;
   }
@@ -3448,6 +3442,15 @@ static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) 
   buf_printf(b, "(void)(%s); %s", vb.p ? vb.p : "0", inc ? inc : "");
   free(vb.p);
 }
+/* The block argument runs last. Keep its expression separate from the
+   setup it hoists into the current constructor arm. */
+static void emit_new_block_effect(Compiler *c, int super_id, Buf *b) {
+  if (super_id < 0) return;
+  Buf effect = {0};
+  emit_super_blockarg_effect(c, super_id, &effect);
+  buf_drain_to(&effect, b);
+}
+
 /* The arguments argv of a call into a callee that takes none of them
    (BasicObject's initialize, a keyword_init Struct's positionals), run in
    order into b as statements, then CRuby's ArgumentError for the count
@@ -3459,7 +3462,7 @@ static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) 
    is a statement context: what an argument's emission hoists goes into it
    just before that argument, so a keyword Hash built ahead of the call
    no longer runs before the positionals. */
-static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b) {
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, int super_id, Buf *b) {
   const NodeTable *nt = c->nt;
   int dyn = 0;
   for (int e2 = 0; e2 < argc; e2++) {
@@ -3478,6 +3481,7 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
   if (dyn < 0 && !always) return 0;
   if (dyn <= 0) {
     for (int e2 = 0; e2 < argc; e2++) emit_arg_effect_stmt(c, argv[e2], NULL, b);
+    emit_new_block_effect(c, super_id, b);
     if (!argc && !always) return 1;
     char am[128];
     arity_message(am, sizeof am, argc, 0, 0, NULL);
@@ -3512,6 +3516,7 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
     free(kb.p);
   }
   char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
+  emit_new_block_effect(c, super_id, b);
   if (always) emit_arity_raise(b, gv, 0, 0, NULL);
   else emit_arity_check(b, gv, 0, 0, NULL);
   return 1;
@@ -3547,7 +3552,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
        **nil)` is given 1). With a `**` among them it is counted as they
        run. */
     buf_puts(b, "({ ");
-    emit_no_param_arity(c, argv, argc, 1, b);
+    emit_no_param_arity(c, argv, argc, 1, -1, b);
     buf_printf(b, "; (sp_%s *)0; })", cls->c_name);
     return 1;
   }
@@ -4675,7 +4680,7 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
   if (empty) {
     if (argc) {
       buf_puts(b, "({ ");
-      emit_no_param_arity(c, argv, argc, 0, b);
+      emit_no_param_arity(c, argv, argc, 0, -1, b);
       buf_puts(b, "; ");
     }
     buf_puts(b, empty);

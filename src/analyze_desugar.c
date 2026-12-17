@@ -21887,7 +21887,7 @@ static int fwd_subtree_yields(const NodeTable *nt, int id) {
   if (nt_kind(nt, id) == NK_YieldNode) return 1;
   if (nt_kind(nt, id) == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
-    if (nm && sp_streq(nm, "block_given?")) return 1;
+    if (yic_names_block_given(nm)) return 1;
   }
   for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (fwd_subtree_yields(nt, nt_ref_at(nt, id, j))) return 1;
   for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
@@ -25188,6 +25188,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       calls = sp_xmalloc(sizeof *calls * (size_t)n0);
     }
     int ncalls = 0; int shape = 0; int ok = 1;
+    int self_new = sp_streq(dname, "new") && nt_kind(nt, nt_ref(nt, def, "receiver")) == NK_SelfNode;
+    int only_super = 1, shifted = 0;
     int nfwd_args = 0;
     /* a method_missing whose bare super is skipped below only because it
        reaches the builtin alone, beside another class's method_missing */
@@ -25230,7 +25232,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       const char *cn = is_super ? dname : nt_str(nt, id, "name");
       int is_new = cn && sp_streq(cn, "new");
       if (is_new) cn = "initialize";
-      int sh = fwd_target_shape(fx, def, id, is_super);
+      /* A super forwarding self.new(...) can build a subclass with a different
+         initialize. The fixed slots inferred from all calls named new lose
+         both the count and the keys. Keep both channels. */
+      int sh = self_new && is_super ? 3 : fwd_target_shape(fx, def, id, is_super);
+      if (!is_super) only_super = 0;
+      else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
       /* (a method_missing has no call by name to read the channels from, so
          one rewritten only by that skip keeps the refusal where its target
          takes whatever it is handed: a missing call's block or keywords
@@ -25360,8 +25367,13 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       continue;
     }
     if (!ok || !ncalls || nfwd_args != ncalls || !(shape & (3 | FWD_BUILTIN))) continue;
-    /* the block rides along as an anonymous `&` */
-    int fwd_block = (shape & 4) || any_call_passes_block(nt, dname);
+    /* Class flow can reuse the caller's layout for an unchanged list.
+       super(x, ...) or a dropped prefix needs a conservative binding. */
+    if (self_new && only_super) nt_node_set_int(nt, def, "fwd_new_super", shifted ? 2 : 1);
+    /* A pure super forwarder passes its block implicitly. A wrapper
+       that also uses the block needs the explicit & for the splice. */
+    int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def);
+    int fwd_block = !implicit_block && ((shape & 4) || any_call_passes_block(nt, dname));
     int base = nt->count;
     /* def m(a, ...) -> def m(a, __fwdb_0, __fwdb_1) for the two arguments
        its callers pass on, after any optionals, which they then fill */

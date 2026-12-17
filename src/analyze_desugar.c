@@ -20592,6 +20592,11 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          cm_arity > 0;
+    /* (and a builtin written in Ruby, `count(&b)` with a b that may be nil: its copy tells block_given? from the
+       call as written, so the blockless call goes apart, as CRuby's `&nil` passes no block) */
+    if (!blockless_form && (local_nilable || read_nilable) && !anon &&
+        (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
+      blockless_form = 1;
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
        argument `c.call([k, v])` (built below) -- correct for every arity: a

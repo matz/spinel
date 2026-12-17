@@ -3101,7 +3101,7 @@ INLINE_RBS_PARITY := methods attrs association identity_reopen identity_collide 
 INLINE_RBS_CHECKS := false_positives ignored_symlink ignored_errors warnings syntax_error syntax_error_multiline syntax_error_rbs two_annotations precedence_agree precedence_disagree precedence_module_function reader_pin_precedence reader_pin_conflicts stray_rb override_family check_false off_switch \
                      placements duplicate_reopen_agree duplicate_reopen_disagree duplicate_nilable precedence_objarray duplicate_rbs_decl \
                      redefine_unannotated redefine_unannotated_req redefine_define_method redefine_class_eval redefine_ignored redefine_refused mixin_contradicted analyzer_warnings dump_ast_malformed \
-                     contradiction_inline contradiction_io_new objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
+                     contradiction_inline contradiction_io_new contradiction_param_reassign objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
 INLINE_RBS_PARITY += flag_types self_types optional_on_rest
 INLINE_RBS_PARITY += type_variables
 INLINE_RBS_PARITY += singleton_class_defs
@@ -3526,6 +3526,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  if grep -q 'seed contradicted' "$$tmp/c.err"; then echo "inline-rbs-test: FAIL (a contradicted inline annotation was reported as an --rbs seed)"; ok=0; fi; fi; \
 	if $(SPINEL) $(IRB)/contradiction_inline.rb --no-inline-rbs --rbs $(IRB)/sig/contradiction_inline -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.err" 2>&1; then echo "inline-rbs-test: FAIL (the same signatures through --rbs compiled)"; ok=0; \
 	else [ "$$(grep -c 'seed contradicted' "$$tmp/r.err")" = 3 ] || { echo "inline-rbs-test: FAIL (the same signatures through --rbs did not give the three --rbs contradictions)"; sed -n 1,9p "$$tmp/r.err"; ok=0; }; fi; \
+	;; \
+	contradiction_param_reassign) \
+	if $(SPINEL) $(IRB)/contradiction_param_reassign.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (a parameter its annotation declares, reassigned another family's value, compiled)"; ok=0; \
+	else grep -q "contradiction_param_reassign.rb:8: inline RBS annotation contradicted: parameter s is declared String at [^ ]*contradiction_param_reassign.rb:6 but this assigns Integer" "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (an Integer assigned to an annotated String parameter was not reported as the annotation's)"; sed -n 1,5p "$$tmp/c.err"; ok=0; }; fi; \
+	grep -q "contradiction_param_reassign.rb:14: inline RBS annotation contradicted: parameter s is declared String at [^ ]*contradiction_param_reassign.rb:12 but this assigns Foo" "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (an object assigned to an annotated String parameter was not reported)"; sed -n 1,5p "$$tmp/c.err"; ok=0; }; \
 	;; \
 	contradiction_io_new) \
 	if $(SPINEL) $(IRB)/contradiction_io_new.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (a program class passed to an IO annotation compiled)"; ok=0; \

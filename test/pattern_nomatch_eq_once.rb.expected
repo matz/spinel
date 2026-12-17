@@ -1,0 +1,21 @@
+pin: 1 [K1]: [K2] === [K1] does not return true
+pin matched: 1 matched
+right: 1 [K1]: [K2] === [K1] does not return true
+hash: 1 {a: K1}: {a: K2} === {a: K1} does not return true
+object: 1 K1: K2 === K1 does not return true
+another kind: 0 [K1]: 5 === [K1] does not return true
+capture: 1 [K1]: [K2] === [K1] does not return true
+alternative: 1 [K1]: 7 === [K1] does not return true
+ivar: 1 [K1]: [K2] === [K1] does not return true
+literal: 1 K1: 1 === K1 does not return true
+literal: 0 5: 1 === 5 does not return true
+guard: 1 NoMatchingPatternError
+guard false: 1 NoMatchingPatternError
+element: 1 NoMatchingPatternError
+value: 1 NoMatchingPatternError
+find: 1 NoMatchingPatternError
+inner: 1 NoMatchingPatternError
+inner array: 1 NoMatchingPatternError
+integers: 0 [[1], 1]: [2] === [1] does not return true
+length: 0 [[K1]]: [[K1]] length mismatch (given 1, expected 2)
+scalar element: 0 ["x", 1]: "y" === "x" does not return true

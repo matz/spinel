@@ -1,6 +1,7 @@
 # A File::Stat read out of a container answers its size, mode, numeric fields
 # and zero? as a typed File::Stat does, where each raised NoMethodError.
-path = "/tmp/spinel_boxed_stat_#{Process.pid}"
+require "tmpdir"
+path = File.join(Dir.tmpdir, "spinel_boxed_stat_#{Process.pid}")
 File.write(path, "hello")
 File.chmod(0644, path)   # the mode printed below, whatever the umask
 st = [File.stat(path), 0][0]

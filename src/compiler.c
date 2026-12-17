@@ -833,7 +833,10 @@ void comp_free(Compiler *c) {
   free(c->ver_vis_after); c->ver_vis_after = NULL; c->nver_vis_after = 0;
   free(c->ver_kern_after); c->ver_kern_after = NULL; c->nver_kern_after = c->ver_kern_made = 0;
   free(c->ver_kern_has); c->ver_kern_has = NULL;
-  for (int i = 0; i < c->nver_guards; i++) free(c->ver_guards[i].name);
+  for (int i = 0; i < c->nver_guards; i++) {
+    free(c->ver_guards[i].name);
+    free(c->ver_guards[i].hook);
+  }
   free(c->ver_guards); c->ver_guards = NULL; c->nver_guards = 0;
   for (int i = 0; i < c->nver_vis_reads; i++) free(c->ver_vis_reads[i].name);
   free(c->ver_vis_reads); c->ver_vis_reads = NULL; c->nver_vis_reads = c->ver_vis_read_new = 0;
@@ -4741,15 +4744,17 @@ static const char *resolve_alias_side(Compiler *c, int class_id, const char *nam
             if (call_target(c, -1, d, name, CT_OWN | (sg == 1 ? CT_CMETHOD : 0), NULL) >= 0 ||
                 (sg == 1 ? sg_accessor_own(c, d, name) : comp_is_reader(&c->classes[d], name))) return name;
           next = ci->alias_old[i];
-          /* An alias of an INHERITED method names the body that was in effect
-             where the alias appeared, so a redefinition in this class must not
-             capture it: resume the lookup at the ancestor that owned the name
-             (#3873). */
-          if (ci->alias_cls && ci->alias_cls[i] >= 0) {
-            if (start_cls) *start_cls = ci->alias_cls[i];
+          /* An alias of an inherited method resumes at the captured
+             ancestor (#3873). An inherited singleton alias resumes at
+             the defining class even when it captured its own method:
+             a subclass override of the target does not rebind it. */
+          int owner = ci->alias_cls ? ci->alias_cls[i] : -1;
+          if (owner < 0 && asg) owner = cid;
+          if (owner >= 0) {
+            if (start_cls) *start_cls = owner;
             /* ... and so does the rest of the chase: this class's later
                aliases of the name are not the body the alias took */
-            class_id = ci->alias_cls[i];
+            class_id = owner;
           }
           lim_cls = cid; lim = i;
           /* it captured a primitive's builtin: that is where it ends */

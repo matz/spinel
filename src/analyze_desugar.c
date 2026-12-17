@@ -6618,6 +6618,9 @@ static int chain_operand_ok(Compiler *c, int id, int n) {
      user-defined #chain is excluded by the caller, so an untyped operand is
      taken at its word; if it turns out to have no #to_a, that call reports it. */
   if (t == TY_UNKNOWN) return 1;
+  /* (...as is a local nil and that empty literal reach: `a = []` beside a later `a = nil` reads as nil while the
+     literal is untyped) */
+  if (t == TY_NIL && nt_kind(c->nt, n) == NK_LocalVariableReadNode) return 1;
   if (ty_is_object(t)) {
     int ci = ty_object_class(t);
     return ci >= 0 && call_target(c, id, ci, "each", CT_METHODS, NULL) >= 0;

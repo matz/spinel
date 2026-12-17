@@ -5235,8 +5235,10 @@ static void desugar_data_positional_new(Compiler *c) {
     int dc = ci;
     for (int g = 0; dc >= 0 && !c->classes[dc].is_data && g < 64; g++) dc = c->classes[dc].parent;
     if (dc < 0 || !c->classes[dc].is_data) continue;
-    mtab_push_in(c, id);   /* (the initialize the call runs, where it runs) */
-    if (cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
+    mtab_push_in(c, id);
+    /* Only the builtin Data constructor converts positional arguments to
+       member keywords. A program's new or [] receives the original call. */
+    if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
     ClassInfo *dcls = &c->classes[dc];
     int args = nt_ref(nt, id, "arguments");
     int an = 0;

@@ -128,7 +128,8 @@ def main
       i += 1
       die("spinel-diff: --ruby needs a path", 4) if i >= args.length
       ruby = args[i]
-      ruby = File.expand_path(ruby) if ruby.include?("/")
+      # The child runs in the source directory. Keep symlinks and .. intact.
+      ruby = File.join(Dir.pwd, ruby) if ruby.include?("/") && !ruby.start_with?("/")
     elsif a == "--emit-issue"
       i += 1
       die("spinel-diff: --emit-issue needs a path", 4) if i >= args.length

@@ -4554,10 +4554,10 @@ diff-test: $(SPINEL) bin/spinel-diff
 	@ok=1; \
 	if ! command -v ruby >/dev/null 2>&1; then echo "diff-test: skipped (needs ruby)"; exit 0; fi; \
 	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX"); export TMPDIR; \
-	mkdir -p "$$TMPDIR/work dir"; src="$$TMPDIR/work dir/it's here.rb"; \
+	mkdir -p "$$TMPDIR/work dir/bin"; ln -s "work dir/bin" "$$TMPDIR/link"; src="$$TMPDIR/work dir/it's here.rb"; \
 	printf 'puts RUBY_ENGINE\n' > "$$src"; \
-	printf '#!/bin/sh\nexec ruby "$$@"\n' > "$$TMPDIR/ref ruby"; chmod +x "$$TMPDIR/ref ruby"; \
-	out=$$(cd "$$TMPDIR" && TMPDIR="$$TMPDIR/work dir" "$(abspath $(SPINEL))" diff "$$src" --ruby "./ref ruby"); rc=$$?; \
+	printf '#!/bin/sh\nexec ruby "$$@"\n' > "$$TMPDIR/work dir/ref ruby"; chmod +x "$$TMPDIR/work dir/ref ruby"; \
+	out=$$(cd "$$TMPDIR" && TMPDIR="$$TMPDIR/work dir" "$(abspath $(SPINEL))" diff "$$src" --ruby "link/../ref ruby"); rc=$$?; \
 	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^-ruby$$' && echo "$$out" | grep -q '^+spinel$$' || \
 	  { echo "diff-test: FAIL (paths with spaces and an apostrophe: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/same.rb); rc=$$?; \

@@ -762,6 +762,12 @@ typedef struct {
   SdMap vars, meths, leaves;
   unsigned char *memo;      /* by node: mask + 8 once computed in this pass */
   int changed, dyn, src, ymask, allk, mm;
+  /* the kinds an untraced call can carry: into any method's parameters
+     (dynp), into any instance variable (dyniv), out of a call of a name no
+     def answers (dynm), and from a throw to its catch (thrown). dyn is left
+     for code run from a String and a constant set by name, which can put
+     any value anywhere. */
+  int dynp, dyniv, dynm, thrown;
   SdMap alias_to;
   int ready, nt_cls;
 } SdTaint;
@@ -789,6 +795,9 @@ static void sd_or(SdMap *m, const char *k, int mask) {
     m->val[i] = 0;
   }
   if ((m->val[i] | mask) != m->val[i]) { m->val[i] |= (unsigned char)mask; g_sd.changed = 1; }
+}
+static void sd_grow(int *field, int mask) {
+  if ((*field | mask) != *field) { *field |= mask; g_sd.changed = 1; }
 }
 static void sd_free_map(SdMap *m) {
   for (int i = 0; i < m->n; i++) free(m->key[i]);
@@ -864,6 +873,45 @@ static int sd_breaks(Compiler *c, int id) {
   return m;
 }
 
+/* call argv binds the parameters of s, from argument `first` on */
+static void sd_bind_args(Compiler *c, const Scope *s, const int *argv, int argc, int first, const int *am_each) {
+  const NodeTable *nt = c->nt;
+  for (int i = first; i < argc; i++) {
+    int pi = i - first, m = i < 16 ? am_each[i] : 0;
+    if (!m) continue;
+    NodeKind ak = nt_kind(nt, argv[i]);
+    if (ak == NK_KeywordHashNode) {
+      int el, nel = 0;
+      const int *els = nt_arr(nt, argv[i], "elements", &nel);
+      for (el = 0; el < nel; el++) {
+        int key = nt_kind(nt, els[el]) == NK_AssocNode ? nt_ref(nt, els[el], "key") : -1;
+        int val = key >= 0 ? nt_ref(nt, els[el], "value") : -1;
+        char kb2[300];
+        if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && nt_str(nt, key, "value") && val >= 0)
+          sd_or(&g_sd.vars, sd_param_key(s, nt_str(nt, key, "value"), kb2, sizeof kb2), sd_tm(c, val));
+        else if (key >= 0) for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb2, sizeof kb2), m);
+      }
+      continue;
+    }
+    char kb[300];
+    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) { for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb, sizeof kb), m); continue; }
+    if (pi < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[pi], kb, sizeof kb), m);
+    else if (s->rest_idx >= 0 && s->rest_idx < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[s->rest_idx], kb, sizeof kb), m);
+  }
+}
+/* Could s take the positional arguments a call passes (kmin to kmax)? */
+static int sd_arity_may_take(Compiler *c, const Scope *s, int kmin, int kmax) {
+  const NodeTable *nt = c->nt;
+  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+  if (s->def_node < 0) return 1;
+  if (pn < 0) return kmin == 0;
+  int nreq = 0, nopt = 0, npost = 0;
+  nt_arr(nt, pn, "requireds", &nreq); nt_arr(nt, pn, "optionals", &nopt); nt_arr(nt, pn, "posts", &npost);
+  int kwr = nt_ref(nt, pn, "keyword_rest");
+  int rest = nt_ref(nt, pn, "rest") >= 0 || (kwr >= 0 && nt_kind(nt, kwr) == NK_ForwardingParameterNode);
+  return kmax >= nreq + npost && (rest || kmin <= nreq + npost + nopt);
+}
+
 static int sd_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -886,42 +934,47 @@ static int sd_call(Compiler *c, int id) {
   }
   const char *callee = nm;
   int first = 0;
+  int dyn_send = 0;
   int symsend = sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
   if (symsend && argc >= 1) {
     if (nt_kind(nt, argv[0]) == NK_SymbolNode && nt_str(nt, argv[0], "value")) { callee = nt_str(nt, argv[0], "value"); first = 1; }
-    else g_sd.dyn = 1;
+    else { dyn_send = 1; mask |= g_sd.allk; }
   }
-  else if (symsend || sp_streq(nm, "method") || sp_streq(nm, "instance_method") || sp_streq(nm, "public_method")) g_sd.dyn = 1;
+  else if (symsend) { sd_grow(&g_sd.dynp, g_sd.src); mask |= g_sd.allk; }
+  /* `req.method` with no argument is a reader, not Kernel#method */
+  else if (argc >= 1 && (sp_streq(nm, "method") || sp_streq(nm, "instance_method") || sp_streq(nm, "public_method"))) {
+    /* the Method is called with what its caller has: any kind the program makes */
+    const char *mn = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
+    if (mn) {
+      for (int si = an_scopes_named_first(c, mn); si >= 1; si = an_scopes_named_next(c, mn, si)) {
+        char kb[300];
+        for (int q = 0; q < c->scopes[si].nparams; q++) sd_or(&g_sd.vars, sd_param_key(&c->scopes[si], c->scopes[si].pnames[q], kb, sizeof kb), g_sd.src);
+      }
+      mask |= sd_get(&g_sd.meths, mn);
+    }
+    else { sd_grow(&g_sd.dynp, g_sd.src); mask |= g_sd.allk; }
+  }
   /* the arguments bind the parameters of the methods of the name */
   const char *bn = sp_streq(callee, "new") ? "initialize" : callee;
-  for (int si = an_scopes_named_first(c, bn); si >= 1; si = an_scopes_named_next(c, bn, si)) {
-    const Scope *s = &c->scopes[si];
-    for (int i = first; i < argc; i++) {
-      int pi = i - first, m = i < 16 ? am_each[i] : 0;
-      if (!m) continue;
+  for (int si = an_scopes_named_first(c, bn); si >= 1; si = an_scopes_named_next(c, bn, si))
+    sd_bind_args(c, &c->scopes[si], argv, argc, first, am_each);
+  /* a send by a computed name binds those of every method that can take its arguments */
+  if (dyn_send && am) {
+    int kmin = 0, kmax = 0;
+    for (int i = 1; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
-      if (ak == NK_KeywordHashNode) {
-        int el, nel = 0;
-        const int *els = nt_arr(nt, argv[i], "elements", &nel);
-        for (el = 0; el < nel; el++) {
-          int key = nt_kind(nt, els[el]) == NK_AssocNode ? nt_ref(nt, els[el], "key") : -1;
-          int val = key >= 0 ? nt_ref(nt, els[el], "value") : -1;
-          char kb2[300];
-          if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && nt_str(nt, key, "value") && val >= 0)
-            sd_or(&g_sd.vars, sd_param_key(s, nt_str(nt, key, "value"), kb2, sizeof kb2), sd_tm(c, val));
-          else if (key >= 0) for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb2, sizeof kb2), m);
-        }
-        continue;
-      }
-      char kb[300];
-      if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) { for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb, sizeof kb), m); continue; }
-      if (pi < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[pi], kb, sizeof kb), m);
-      else if (s->rest_idx >= 0 && s->rest_idx < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[s->rest_idx], kb, sizeof kb), m);
+      if (ak == NK_SplatNode) kmax = 1 << 20;
+      else if (ak == NK_KeywordHashNode) kmax++;
+      else if (ak != NK_BlockArgumentNode) { kmin++; kmax++; }
     }
+    for (int si = 1; si < c->nscopes; si++)
+      if (c->scopes[si].name && sd_arity_may_take(c, &c->scopes[si], kmin, kmax))
+        sd_bind_args(c, &c->scopes[si], argv, argc, 1, am_each);
   }
   mask |= sd_get(&g_sd.meths, callee);
   /* a name no def answers, in a program with a method_missing */
   if (g_sd.mm && !an_scopes_named_first(c, callee)) mask |= g_sd.allk;
+  if (g_sd.dynm && !an_scopes_named_first(c, callee)) mask |= g_sd.dynm;
   /* a class made by Class.new(Super) has no constant to name it */
   if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name") ? nt_str(nt, recv, "name") : "", "new")) {
     int rr = nt_ref(nt, recv, "receiver");
@@ -933,7 +986,12 @@ static int sd_call(Compiler *c, int id) {
       int bm2 = blk >= 0 ? sd_tm(c, blk) : (argc >= 2 ? am_each[1] : g_sd.allk);
       sd_or(&g_sd.meths, nt_str(nt, argv[0], "value"), bm2);
     }
-    else g_sd.dyn = 1;
+    else {
+      /* a method no def names: its callers' arguments, and its value to them */
+      int bp = blk >= 0 ? nt_ref(nt, blk, "parameters") : -1;
+      if (bp >= 0) sd_taint_names(c, bp, g_sd.src);
+      sd_grow(&g_sd.dynm, blk >= 0 ? sd_tm(c, blk) : g_sd.allk);
+    }
   }
   if (sp_streq(nm, "alias_method")) {
     if (argc == 2 && nt_kind(nt, argv[0]) == NK_SymbolNode && nt_kind(nt, argv[1]) == NK_SymbolNode &&
@@ -942,12 +1000,22 @@ static int sd_call(Compiler *c, int id) {
       snprintf(pk, sizeof pk, "%s\x01%s", nt_str(nt, argv[0], "value"), nt_str(nt, argv[1], "value"));
       sd_or(&g_sd.alias_to, pk, 1);
     }
-    else g_sd.dyn = 1;
+    else sd_grow(&g_sd.dynm, g_sd.allk);
   }
-  if (sp_streq(nm, "instance_exec") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec") || sp_streq(nm, "eval") ||
-      sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval") || sp_streq(nm, "const_get") ||
-      sp_streq(nm, "const_set") || sp_streq(nm, "instance_variable_get") || sp_streq(nm, "instance_variable_set"))
+  /* code run from a String can make any value anywhere; a block run on another self reads the names the pass keys by */
+  if (sp_streq(nm, "eval") || ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) && argc >= 1))
     g_sd.dyn = 1;
+  if (sp_streq(nm, "const_get")) mask |= g_sd.allk;
+  if (sp_streq(nm, "const_set")) g_sd.dyn = 1;
+  if (sp_streq(nm, "instance_variable_get") && argc >= 1) {
+    const char *iv = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
+    mask |= iv ? sd_get(&g_sd.vars, iv) : g_sd.allk;
+  }
+  if (sp_streq(nm, "instance_variable_set") && argc >= 2) {
+    const char *iv = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
+    if (iv) sd_or(&g_sd.vars, iv, am_each[1]);
+    else sd_grow(&g_sd.dyniv, am_each[1]);
+  }
   /* an attribute reader or writer of an instance variable */
   { size_t l = strlen(callee);
     char iv[300];
@@ -993,8 +1061,9 @@ static int sd_call(Compiler *c, int id) {
   }
   /* the object an each_with_object or an inject with a start value answers */
   if (argc >= 1 && (sp_streq(callee, "each_with_object") || sp_streq(callee, "inject") || sp_streq(callee, "reduce"))) mask |= am_each[0];
-  /* a thrown value reaches the catch that takes it: the whole program */
-  if (sp_streq(nm, "throw") && am) g_sd.dyn = 1;
+  /* a thrown value reaches the catch that takes it */
+  if (sp_streq(nm, "throw") && argc >= 2) sd_grow(&g_sd.thrown, am_each[1]);
+  if (sp_streq(callee, "catch")) mask |= g_sd.thrown;
   return mask;
 }
 
@@ -1003,7 +1072,9 @@ static int sd_tm_node(Compiler *c, int id) {
   NodeKind k = nt_kind(nt, id);
   switch (k) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
-    { char kb[300]; return sd_get(&g_sd.vars, sd_var_key(c, id, nt_str(nt, id, "name"), kb, sizeof kb)); }
+    { char kb[300];
+      return sd_get(&g_sd.vars, sd_var_key(c, id, nt_str(nt, id, "name"), kb, sizeof kb)) |
+             (k == NK_InstanceVariableReadNode ? g_sd.dyniv : 0); }
     case NK_ConstantReadNode: case NK_ConstantPathNode: {
       /* a class below a builtin read as a value is a value of that kind
          (`klass = Sub; klass[a: 1]`), through the leaf's name */
@@ -1022,7 +1093,7 @@ static int sd_tm_node(Compiler *c, int id) {
         snprintf(pk, sizeof pk, "%s\x01%s", a, b);
         sd_or(&g_sd.alias_to, pk, 1);
       }
-      else g_sd.dyn = 1;
+      else sd_grow(&g_sd.dynm, g_sd.allk);
       return 0;
     }
     case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: {
@@ -1145,6 +1216,12 @@ static void sd_prepare(Compiler *c) {
       sd_or(&g_sd.meths, nn, sd_get(&g_sd.meths, sep + 1));
     }
     for (int id = 0; id < nt->count; id++) if (nt_kind(nt, id) == NK_ProgramNode) sd_tm(c, id);
+    if (g_sd.dynp)
+      for (int si = 1; si < c->nscopes; si++) {
+        const Scope *s = &c->scopes[si];
+        char kb[300];
+        if (s->def_node >= 0) for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb, sizeof kb), g_sd.dynp);
+      }
     if (!g_sd.changed) break;
   }
 }
@@ -1159,7 +1236,7 @@ static TyKind seed_slot_type(Compiler *c, TyKind t, const Scope *s, int slot, co
   if (!g_sd.leaves.n) return t;
   int hit = 0;
   if (g_sd.dyn && (g_sd.src & bit)) hit = 1;
-  else if (slot == -1) hit = sd_get(&g_sd.vars, ivar) & bit;
+  else if (slot == -1) hit = (sd_get(&g_sd.vars, ivar) | g_sd.dyniv) & bit;
   else if (!s || s->def_node < 0) hit = (g_sd.src & bit) != 0;
   else if (slot == -2) hit = sd_get(&g_sd.meths, s->name) & bit;
   else if (slot < s->nparams) { char kb[300]; hit = sd_get(&g_sd.vars, sd_param_key(s, s->pnames[slot], kb, sizeof kb)) & bit; }

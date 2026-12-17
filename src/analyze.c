@@ -9892,8 +9892,21 @@ static int desugar_builtin_method_obj(Compiler *c) {
        wrapper of no argument raised NoMethodError for the call. It takes
        any count, and the builtin takes the rest by its length. (A runtime
        name's arm, dyn_of, is sized as before.) */
-    if (poly_self && !binop && !passed && sites == -1 && nt_int(nt, id, "dyn_of", -1) < 0)
+    if (poly_self && !binop && !passed && sites == -1 && nt_int(nt, id, "dyn_of", -1) < 0) {
       nfwd = BAM_VARIADIC;
+      /* (a program method of the name that takes keywords, which a call through the thunk, a to_proc's, hands
+         on as keywords) */
+      for (int s2 = 0; s2 < c->nscopes && !sites_kw; s2++) {
+        const Scope *ks = &c->scopes[s2];
+        if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+        if (c->classes[ks->class_id].name && builtin_table_known(c->classes[ks->class_id].name)) continue;   /* (a reopened builtin's: as before) */
+        int kpn = ks->def_node >= 0 ? nt_ref(nt, ks->def_node, "parameters") : -1, kkn = 0;
+        if (kpn >= 0) nt_arr(nt, kpn, "keywords", &kkn);
+        /* (a keyword rest the program wrote: a reopened builtin's def is given one of its own, `**__kwk...`) */
+        const char *krn = ks->kwrest_idx >= 0 ? ks->pnames[ks->kwrest_idx] : NULL;
+        if (kkn > 0 || (krn && strncmp(krn, "__", 2) != 0)) sites_kw = 1;
+      }
+    }
     /* ... and a typed receiver's Method no site calls (stored in an Array,
        then called boxed or matched by a `when`) takes the builtin's own
        fixed count, where a wrapper of none raised NoMethodError */

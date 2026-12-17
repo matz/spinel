@@ -1347,14 +1347,19 @@ static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out) {
    any other one makes the same call on the Array of all the values. */
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
-  if (!fx_is_fx_object(r) || FX_IS("each") || !fx_builtin_module_name(r, name)) return 0;
+  /* a class or module of the program that extends Enumerable, too */
+  const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
+  if (rk && rk->cls_id < FX_CLS_BASE) return 0;
+  if ((!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name)) return 0;
   /* a method of Kernel (class, inspect, ...) is not one of Enumerable;
      select is both, and Enumerable comes first in the ancestors */
   if (fx_object_method_name(name) && !FX_IS("select")) return 0;
   /* lazy makes an Enumerator::Lazy of the object (fx_seq_collector), and
      an each with no end has no Array of all the values */
   if (FX_IS("lazy")) return 0;
-  if (!fx_is_a(r, fx_builtin("Enumerable")) || !fx_find_method(fx_lookup_class(r), sp_sym_intern("each"))) return 0;
+  sp_sym each = sp_sym_intern("each");
+  if (!fx_is_a(r, fx_builtin("Enumerable")) || !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each)))
+    return 0;
   SP_GC_ROOT_RBVAL(r);
   FxEnumWalk w = { .mode = FX_EN_COLLECT, .limit = -1, .arg = sp_box_nil(), .found = sp_box_nil() };
   w.acc = sp_PolyArray_new();
@@ -1907,6 +1912,14 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
   if (m && public_only && m->vis != FX_VIS_PUBLIC) return 0;
   if (!m && !sp_poly_truthy(fx_respond_to(r, name, sp_box_bool(!public_only)))) return 0;
   *out = fx_method_value_make(r, m, s, NULL, 0);
+  if (m) {
+    /* the entry that has m now: a prepend after this does not move the
+       super of the Method */
+    const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
+    const FxEntry *e = (rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(r))->chain;
+    while (e && (e->bare || fx_table_get(fx_entry_table(e), s) != m)) e = fx_entry_up(e);
+    ((FxMethodValue *)out->v.p)->at = e;
+  }
   return 1;
 }
 
@@ -1919,6 +1932,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->bm.unbound = unbound;
   mv->recv = recv;
   mv->m = m;
+  mv->at = NULL;
   mv->name = name;
   mv->klass = k;
   return sp_box_obj(mv, SP_BUILTIN_METHOD);
@@ -1934,6 +1948,17 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
      the receiver does not replace */
   const char *mn = sp_sym_to_s(mv->name);
   if (fx_kernel_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn))) return fx_builtin("Kernel");
+  /* a builtin method: the first ancestor that has it in CRuby, a builtin
+     class with the method of its own or a builtin module (Comparable for
+     clamp). A class value has the entries of its singleton class. */
+  const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
+  const FxEntry *e = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk)->chain : NULL)
+                        : fx_anc_first(fx_lookup_class(mv->recv));
+  for (; e && (!rk || fx_entry_meta(e)); e = rk ? fx_entry_up(e) : fx_anc_next(e)) {
+    if (e->bare) continue;
+    if (fx_builtin_module_has(e->mod, mv->name)) return e->mod;
+    if (!rk && !e->mod->is_module && e->mod->cls_id < 0 && fx_rs_own_of(e->mod->name, mn)) return e->mod;
+  }
   return fx_class_of(mv->recv);
 }
 
@@ -1945,7 +1970,7 @@ static int fx_method_value_bindable(sp_RbVal v, const FxClass *k) {
 }
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  if (mv->m) return fx_invoke_b(mv->m, mv->recv, argc, argv, blk);
+  if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   return fx_send_b(mv->recv, sp_sym_to_s(mv->name), argc, argv, blk);
 }
 

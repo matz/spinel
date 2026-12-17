@@ -858,30 +858,37 @@ static void ivn_note(IvnSet *v, const char *nm, int cls) {
 
 static struct { ElabEntry *we; int nwe; unsigned long gen; Compiler *c; } ivn_we_cache;
 
+/* Can an instance variable be written where no name of it is written: a
+   C extension, a writer that names none (`instance_variable_set`,
+   `Marshal.load`, called, spelled as a Symbol or a String, or its
+   constant read), or an attr_* of a name the program computes? */
+static int prog_has_unnamed_ivar_writer(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (c->n_cext_extensions > 0 || c->n_cext_classes > 0) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "content"))) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (nt_name_has(nt, id, BN_UNSPELLED_IVAR_WRITER)) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (nt_name_has(nt, id, BN_UNSPELLED_IVAR_WRITER)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    /* (a C extension's manifest call, whichever pass registers it) */
+    if (is_unspelled_ivar_writer(cn) || !strncmp(cn, "__cext_", 7)) return 1;
+    if (!is_attr_may_write(cn)) continue;
+    /* a name the program computes: the class table cannot list it */
+    int an; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak != NK_SymbolNode && ak != NK_StringNode && ak != NK_TrueNode && ak != NK_FalseNode) return 1;
+    }
+  }
+  return 0;
+}
+
 static void ivn_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   ivn_reset(&ivn_w); ivn_reset(&ivn_a);
-  ivn_all = c->n_cext_extensions > 0 || c->n_cext_classes > 0;
-  if (!ivn_all) NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "value"))) { ivn_all = 1; break; }
-  if (!ivn_all) NT_FOREACH_KIND(nt, NK_StringNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "content"))) { ivn_all = 1; break; }
-  if (!ivn_all) NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (nt_name_has(nt, id, BN_UNSPELLED_IVAR_WRITER)) { ivn_all = 1; break; }
-  if (!ivn_all) NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (nt_name_has(nt, id, BN_UNSPELLED_IVAR_WRITER)) { ivn_all = 1; break; }
-  if (!ivn_all) {
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *cn = nt_str(nt, id, "name");
-      if (!cn) continue;
-      /* (a C extension's manifest call, whichever pass registers it) */
-      if (is_unspelled_ivar_writer(cn) || !strncmp(cn, "__cext_", 7)) { ivn_all = 1; break; }
-      if (!is_attr_may_write(cn)) continue;
-      /* a name the program computes: the class table cannot list it */
-      int an; const int *av = nt_call_args(nt, id, &an);
-      for (int i = 0; i < an; i++) {
-        NodeKind ak = nt_kind(nt, av[i]);
-        if (ak != NK_SymbolNode && ak != NK_StringNode && ak != NK_TrueNode && ak != NK_FalseNode) { ivn_all = 1; break; }
-      }
-      if (ivn_all) break;
-    }
-  }
+  ivn_all = prog_has_unnamed_ivar_writer(c);
   if (!ivn_all) {
     for (int t = 0; t < 5; t++) {
       int kn; const int *ids = nt_nodes_of_kind(nt, ivn_write_kinds[t], &kn);
@@ -16702,11 +16709,34 @@ static int ivar_writes_all_empty_array(Compiler *c, int cls, const char *ivn) {
   return saw;
 }
 
+/* Can the program reach an object's instance variables other than by
+   their names in its methods: an ivar reflection (`instance_variable_get`),
+   a writer that names none (prog_has_unnamed_ivar_writer: `Marshal.load`,
+   `instance_variable_set`, a C extension), or a block run with the object
+   as self (`instance_eval`), called or spelled as a Symbol or a String
+   (`send(:instance_eval)`)? Cached per table edit. */
+static int prog_reaches_ivars_unnamed(Compiler *c) {
+  static const NodeTable *m_nt; static unsigned m_ver; static unsigned long m_edits; static int m_ans = -1;
+  const NodeTable *nt = c->nt;
+  if (m_ans >= 0 && m_nt == nt && m_ver == nt->version && m_edits == nt->edits) return m_ans;
+  int ans = an_ivar_reflection_spelled(c) || prog_has_unnamed_ivar_writer(c);
+  static const NodeKind kinds[] = { NK_CallNode, NK_SymbolNode, NK_StringNode };
+  static const char *const fields[] = { "name", "value", "content" };
+  for (int q = 0; q < 3 && !ans; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      const char *v = nt_str(nt, id, fields[q]);
+      if (v && (is_ivar_reflection_name(v) || is_unspelled_ivar_writer(v) || is_instance_eval_family(v))) { ans = 1; break; }
+    }
+  m_nt = nt; m_ver = nt->version; m_edits = nt->edits; m_ans = ans;
+  return ans;
+}
+
 /* An empty `[]` handed to a parameter the method pushes `elem` into
    (push_fill_elem): a local or an instance variable whose every write is
    the empty literal is that array, filled inside the callee through the
-   reference. The push folds into it as a push in its own scope would, each
-   binding, so it widens as the pushed element does. Untyped, it bound the
+   reference, and so is a reader's ivar of such writes. The push folds into
+   it as a push in its own scope would, each binding, so it widens as the
+   pushed element does. Untyped, it bound the
    parameter nothing and the push typed neither until after inference, where
    a call that needs the element kind (`list.partition { }`) had been left
    without one. An instance variable the re-narrow clears is filled again by
@@ -16716,6 +16746,8 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
   int provided = arg;
   arg = nt_paren_single(c->nt, arg);
   TyRef slot = NULL;
+  int ivcls = -1, via_reader = 0;
+  const char *ivname = NULL;
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
     const char *an = nt_str(nt, arg, "name");
     Scope *asc = an ? comp_scope_of(c, arg) : NULL;
@@ -16728,12 +16760,40 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
     const char *ivn = nt_str(nt, arg, "name");
     int cls = ivn ? comp_ivar_owner(c, arg) : -1;
     int iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], ivn) : -1;
-    if (iv < 0 || !ivar_writes_all_empty_array(c, cls, ivn)) return 0;
+    if (iv < 0) return 0;
     slot = &c->classes[cls].ivar_types[iv];
+    ivcls = cls; ivname = ivn;
+  }
+  /* (#817) a reader's call (`fill(o.items)`): the ivar it answers, resolved
+     as the alias propagation resolves one (alias_side), filled the same way,
+     with what the method pushes (m; not from a declared parameter's kind,
+     whose Array a push of another kind beside it is copied into) */
+  else if (m && nt_kind(nt, arg) == NK_CallNode) {
+    AliasSide s;
+    /* (an ivar the program may reach by no name of it, `instance_eval {
+       @items << "s" }`, may take what the walk of its writes never sees:
+       prog_reaches_ivars_unnamed) */
+    if (!alias_side(c, arg, &s) || prog_reaches_ivars_unnamed(c)) return 0;
+    slot = s.slot;
+    ivcls = s.cid; ivname = c->classes[s.cid].ivars[s.iv]; via_reader = 1;
   }
   if (!slot || (*slot != TY_UNKNOWN && !ty_is_array(*slot))) return 0;
   TyKind was = *slot, now = was;
   if (!fold_evidence(&now, 1, 0, TY_UNKNOWN, elem) || !ty_is_array(now) || now == was) return 0;
+  /* (an instance variable's writes are read only for a fill that would
+     change it: a scan of every write, which each binding of each round
+     would repeat) */
+  if (ivname && !ivar_writes_all_empty_array(c, ivcls, ivname)) return 0;
+  /* (and a reader's ivar only where every read of it in the program leaves
+     the Array to pushes: `REG << @items` or `def lists = [@items]` hands it
+     where a push of another kind reaches it: ivar_fill_reads_safe. An ivar
+     handed directly, `fill(@items)`, keeps the narrowing it had) */
+  if (via_reader && !ivar_fill_reads_safe(c, ivcls, ivname)) return 0;
+  /* (and not under --int-overflow=promote, where a nil pushed into a
+     filled Integer Array is stored but its block reads take the element
+     as a plain Integer, so `e.nil?` answers false; a local filled the same
+     way has that bug on master, which a reader's fill should not reach) */
+  if (via_reader && g_traits_promote) return 0;
   /* (a pushing callee's record holds only where the Array goes nowhere
      else in it: param_fill_reads_safe) */
   if (m && !param_fill_reads_safe(c, m, pname, provided)) return 0;

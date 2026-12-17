@@ -1,4 +1,5 @@
 #include "codegen_internal.h"
+#include "implicit_calls.h"
 #include "implied_calls.h"
 #include "repr.h"
 #include "call_plan.h"
@@ -8206,6 +8207,16 @@ static int param_push_call(Compiler *c, int call) {
          cplan_user(c, call).mi < 0;
 }
 
+
+/* The parameter of m that argument `pos` of a call passing `argc`
+   positional arguments binds, as the binding maps them (arg_slot_for_param:
+   `def add(a = 3, xs)` called with one argument binds it to xs), or -1 */
+static int param_for_arg_slot(Compiler *c, Scope *m, int pos, int argc) {
+  for (int k = 0; k < m->nparams; k++)
+    if (arg_slot_for_param(c, m, k, argc) == pos) return k;
+  return -1;
+}
+
 /* Is read `r` of parameter `name` of method m one that leaves the Array
    to the method's pushes? Up through the pushes on it, which answer it,
    the value has to be thrown away (an_node_dropped), be the receiver of a
@@ -8246,7 +8257,8 @@ static int param_fill_read_ok(Compiler *c, Scope *m, const char *name, int r, co
   for (int k = 0; k < argc; k++)
     if (av[k] == r) pos = k;
   /* (and whose value, the Array again where m answers it, is not used) */
-  return pos >= 0 && pos < m->nparams && m->pnames[pos] && sp_streq(m->pnames[pos], name) &&
+  int pk = pos >= 0 ? param_for_arg_slot(c, m, pos, argc) : -1;
+  return pk >= 0 && m->pnames[pk] && sp_streq(m->pnames[pk], name) &&
          cplan_user(c, call).mi == mi && !param_fill_answered(c, m, name, r);
 }
 
@@ -8287,9 +8299,145 @@ static int param_fill_answered(Compiler *c, Scope *m, const char *name, int prov
    A read that hands the Array anywhere else (`$g = x`, `h[:k] = x`,
    `g(x)`) or changes it another way (`x.replace(other)`) may store what
    the record never sees. */
+/* Does the program rebind self anywhere a top-level def or a block may
+   run (`instance_eval`, `send`, `define_method`, a Method's `bind`)? */
+static int fill_self_rebound(Compiler *c) {
+  static const char *const names[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval",
+                                       "module_exec", "define_method", "define_singleton_method", "send",
+                                       "public_send", "__send__", "method", "instance_method", "bind", "bind_call",
+                                       "public_method", "singleton_method", "method_missing", "to_proc" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+    if (an_calls_named_first(c, names[i]) >= 0) return 1;
+  return 0;
+}
+
+/* Does a method of class k, or of a class k inherits from or that inherits
+   from k, call a top-level def with no receiver or with `self` (instance
+   methods, or with cm its `def self.x` ones), so that def runs with an
+   instance of k (or k itself) as self? */
+static int fill_kin_calls_toplevel(Compiler *c, int k, int cm) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int top = 0;
+    for (int i = 0; i < c->nscopes && !top; i++) {
+      const Scope *o = &c->scopes[i];
+      if (o->def_node >= 0 && o->class_id < 0 && !o->is_cmethod && o->name && sp_streq(o->name, nm)) top = 1;
+    }
+    if (!top) continue;
+    const int *par = comp_parent_map(c);
+    int def = -1;
+    for (int u = par[id]; u >= 0 && def < 0; u = par[u])
+      if (nt_kind(nt, u) == NK_DefNode) def = u;
+    int x = -1;
+    for (int i = 0; def >= 0 && i < c->nscopes; i++)
+      if (c->scopes[i].def_node == def) { x = !c->scopes[i].is_cmethod == !cm ? c->scopes[i].class_id : -1; break; }
+    if (x >= 0 && (comp_class_is_module(c, &c->classes[x]) || class_isa_user(c, k, x) || class_isa_user(c, x, k)))
+      return 1;
+  }
+  return 0;
+}
+
+/* May a call the plan binds to method m run another method of its name
+   that the fill check never reads: a descendant's override
+   (cplan_overridden), or one of a module, which an includer or a
+   `prepend` may put ahead of it? An instance method of a module may be
+   overridden by any includer; a module's own `def self.x` is not
+   inherited. A top-level def is a private method of every object, so a
+   receiverless call `provided` is an argument of may run the method of
+   its name of whatever class self is an instance of (`take(o.items)` in
+   Taker#run, a Keeper < Taker defining take): the class of the def the
+   call is in and its kin; in a top-level def, any class whose methods
+   reach one; in a block where self may be rebound, any. Object's, a
+   module's, Kernel's own always may. */
+static int fill_callee_may_differ(Compiler *c, Scope *m, int provided) {
+  if (!m->name) return 1;
+  if (m->class_id < 0 && !m->is_cmethod) {
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    /* (who self is at the call: main, an instance of class `site` or of
+       its kin, the class `site` itself, or anyone, in a top-level def) */
+    int def = -1;
+    for (int u = provided >= 0 ? par[provided] : -1; u >= 0 && def < 0; u = par[u])
+      if (nt_kind(nt, u) == NK_DefNode) def = u;
+    const Scope *ds = NULL;
+    for (int i = 0; def >= 0 && i < c->nscopes && !ds; i++)
+      if (c->scopes[i].def_node == def) ds = &c->scopes[i];
+    if (def >= 0 && !ds) return 1;
+    int rebinds = fill_self_rebound(c), anywhere = 0;
+    if (rebinds && provided >= 0) {
+      for (int u = par[provided]; u >= 0 && u != def; u = par[u])
+        if (nt_kind(nt, u) == NK_BlockNode || nt_kind(nt, u) == NK_LambdaNode) anywhere = 1;
+    }
+    if (ds && ds->class_id < 0) anywhere = 1;
+    /* (a module's method may be bound to any object:
+       `M.instance_method(:run).bind(obj)`) */
+    if (rebinds && ds && ds->class_id >= 0 && comp_class_is_module(c, &c->classes[ds->class_id])) anywhere = 1;
+    for (int i = 0; i < c->nscopes; i++) {
+      const Scope *o = &c->scopes[i];
+      if (o == m || o->def_node < 0 || !o->name || !sp_streq(o->name, m->name) || o->class_id < 0)
+        continue;
+      int k = o->class_id;
+      /* (a class's own `def self.take` runs where the class itself is self:
+         a class method of it or of its kin, or a top-level def one of
+         those calls) */
+      if (o->is_cmethod) {
+        if (ds && ds->is_cmethod && ds->class_id >= 0 &&
+            (class_isa_user(c, k, ds->class_id) || class_isa_user(c, ds->class_id, k))) return 1;
+        if (anywhere && (rebinds || fill_kin_calls_toplevel(c, k, 1))) return 1;
+        continue;
+      }
+      const ClassInfo *oc = &c->classes[k];
+      if (comp_class_is_module(c, oc) || (oc->name && (sp_streq(oc->name, "Object") || sp_streq(oc->name, "Kernel") ||
+                                                       sp_streq(oc->name, "BasicObject") || sp_streq(oc->name, "Module") ||
+                                                       sp_streq(oc->name, "Class"))))
+        return 1;
+      if (anywhere) {
+        /* (a top-level def runs on whatever object calls it: one of k's
+           kin whose methods call a top-level def, or any where self is
+           rebound) */
+        if (rebinds || fill_kin_calls_toplevel(c, k, 0)) return 1;
+        continue;
+      }
+      if (ds && !ds->is_cmethod && (class_isa_user(c, k, ds->class_id) || class_isa_user(c, ds->class_id, k))) return 1;
+    }
+  }
+  if (m->class_id >= 0 && ((!m->is_cmethod && comp_class_is_module(c, &c->classes[m->class_id])) ||
+                           cplan_overridden(c, m->class_id, m->name, m->is_cmethod))) return 1;
+  int prepends = an_calls_named_first(c, "prepend") >= 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *o = &c->scopes[i];
+    if (o == m || o->def_node < 0 || !o->name || !sp_streq(o->name, m->name) || o->class_id < 0) continue;
+    if (prepends && comp_class_is_module(c, &c->classes[o->class_id])) return 1;
+  }
+  return 0;
+}
+
+/* Does m's rest parameter keep parameter `name` from being the argument
+   it is bound to? The rest parameter's own Array is not the argument
+   (`keep(*xs)` keeping `xs[0]`), and a parameter after it takes an argument
+   counted from the end. One ahead of a rest parameter that ends the
+   positional ones (`def add(xs, *rest)`) is bound as without it. */
+static int rest_param_bars_fill(Compiler *c, Scope *m, const char *name) {
+  if (m->rest_idx < 0) return 0;
+  int n = m->nparams;
+  while (n > 0 && (n - 1 == m->kwrest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[n - 1]))) n--;
+  if (m->rest_idx != n - 1) return 1;
+  for (int k = 0; k < m->rest_idx; k++)
+    if (m->pnames[k] && sp_streq(m->pnames[k], name)) return 0;
+  return 1;
+}
+
 int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided) {
   const NodeTable *nt = c->nt;
   if (!m || !name || m->body < 0 || m->def_node < 0) return 0;
+  /* (the call may run an override of m, whose reads of its parameter no
+     check here sees: `pick(n).take(xs)` reaching a subclass's `take` that
+     keeps it; and a rest parameter's Array is not the argument) */
+  if (rest_param_bars_fill(c, m, name) || fill_callee_may_differ(c, m, provided)) return 0;
   for (int k = 0; k < m->nparams; k++) {
     int dv = m->pdefault ? m->pdefault[k] : -1;
     if (dv >= 0 && !param_reads_safe(c, dv, name)) return 0;
@@ -8313,6 +8461,133 @@ int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided)
   }
   free(ids);
   return ok && !param_fill_answered(c, m, name, provided);
+}
+
+/* Does read `r` of the instance variable a reader answers leave its Array
+   to pushes? Up through the pushes on it, the value has to be thrown away,
+   be the receiver of a call param_call_keeps_recv takes, be a value of the
+   reader `reader` itself (whose calls the alias propagation follows) or
+   of a method whose value nothing reads (cplan_method_value_read), or
+   be handed, at a parameter's own position, to a program method whose
+   fill check holds for it (param_fill_reads_safe). */
+static int ivar_fill_read_ok(Compiler *c, int r, const char *reader) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int x = r;
+  for (;;) {
+    VpUp up;
+    if (vp_climb(nt, par, x, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
+        nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node) {
+      if (param_call_keeps_recv(c, up.parent)) return 1;
+      if (!param_push_call(c, up.parent)) return 0;
+      x = up.parent;
+      continue;
+    }
+    break;
+  }
+  if (an_node_dropped(c, x)) return 1;
+  /* (a value of the reader itself, or of a method whose value nothing
+     reads: `initialize` ending in `@items = []`, which `new` drops) */
+  Scope *s = comp_scope_of(c, x);
+  if (s && s->name && s >= c->scopes && s < c->scopes + c->nscopes) {
+    int mi = (int)(s - c->scopes), leaves[64];
+    if (sp_streq(s->name, reader) || !cplan_method_value_read(c, mi)) {
+      int n = method_value_leaves_or_nil(c, mi, leaves, 64);
+      for (int i = 0; i < n && i < 64; i++)
+        if (leaves[i] == x) return 1;
+    }
+  }
+  /* (an argument Kernel's p, pp, print or puts writes out, which keeps
+     nothing: puts and print answer nil, p and pp the argument, so their
+     value has to be thrown away) */
+  {
+    int pc = par[x];
+    if (pc >= 0 && nt_kind(nt, pc) == NK_ArgumentsNode) pc = par[pc];
+    const char *pn = pc >= 0 && nt_kind(nt, pc) == NK_CallNode ? nt_str(nt, pc, "name") : NULL;
+    if (pn && is_print_display_name(pn) && nt_ref(nt, pc, "receiver") < 0 && nt_ref(nt, pc, "block") < 0 &&
+        cplan_user(c, pc).mi < 0 && (is_text_print(pn) || an_node_dropped(c, pc)))
+      return 1;
+  }
+  if (x != r) return 0;
+  int call = par[r];
+  if (call >= 0 && nt_kind(nt, call) == NK_ArgumentsNode) call = par[call];
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  int argc = 0;
+  const int *av = nt_call_args(nt, call, &argc);
+  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
+  int mi = cplan_user(c, call).mi, pos = -1;
+  for (int k = 0; k < argc; k++)
+    if (av[k] == r) pos = k;
+  if (mi < 0 || pos < 0) return 0;
+  Scope *m = &c->scopes[mi];
+  int pk = param_for_arg_slot(c, m, pos, argc);
+  return pk >= 0 && m->pnames[pk] && param_fill_reads_safe(c, m, m->pnames[pk], r);
+}
+
+/* Does every read of instance variable `ivname` of class `cid` (or of a
+   class related to it by inheritance or inclusion, or of an owner the
+   compiler cannot name) leave its Array to pushes (ivar_fill_read_ok)?
+   A read the program puts in a container, a constant or another object
+   (`REG << @items`, `[@items]`), or hands to a call that may keep it
+   (`p @items`), denies: a push through that one, of another kind, would
+   reach the Array a fill typed. A write of the name whose value is used
+   is read the same way. */
+int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname) {
+  const NodeTable *nt = c->nt;
+  const char *reader = ivname[0] == '@' ? ivname + 1 : ivname;
+  /* (a reader of a name CRuby calls by itself, `to_a` for `Array(b)`, is
+     read where no call of it is written: ic_core_callback) */
+  if (ic_core_callback(reader, 0)) return 0;
+  /* (a write answers the Array it leaves in the ivar too: `$g = (@items ||=
+     [])`, `$g = (@items = [])`; one whose value is thrown away passes) */
+  static const NodeKind kinds[] = { NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode,
+    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
+  for (size_t q = 0; q < sizeof kinds / sizeof kinds[0]; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, ivname)) continue;
+      int k = comp_ivar_owner(c, id);
+      /* (a read owned by a module runs on any includer's object, whose
+         ivar may be the reader's: only an unrelated class's is skipped) */
+      if (k >= 0 && !comp_class_is_module(c, &c->classes[k]) && !class_isa_user(c, k, cid) &&
+          !class_isa_user(c, cid, k)) continue;
+      /* (one outside an instance method, a class body's or a class
+         method's, is the class object's ivar, which may share the slot
+         and is reached by no reader of an instance) */
+      Scope *sc = comp_scope_of(c, id);
+      if (!sc || sc->def_node < 0 || sc->is_cmethod) return 0;
+      if (!ivar_fill_read_ok(c, id, reader)) return 0;
+    }
+  /* (and so does every call of the reader's name, whatever its receiver:
+     its value is the Array too, and `throw :t, o.items`, `Thread.new(o.items)`,
+     `Fiber.yield o.items` or `proc { o.items }` hands it where a push of
+     another kind reaches it unseen. A Symbol or a String spelling the name
+     (`o.method(:items)`), but for the attr_* call defining it, denies) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, reader)) continue;
+    if (!ivar_fill_read_ok(c, id, reader)) return 0;
+  }
+  const int *par = comp_parent_map(c);
+  static const NodeKind spelled[] = { NK_SymbolNode, NK_StringNode };
+  static const char *const fields[] = { "value", "content" };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, spelled[q], id) {
+      const char *v = nt_str(nt, id, fields[q]);
+      if (!v || !sp_streq(v, reader)) continue;
+      int call = par[id];
+      if (call >= 0 && nt_kind(nt, call) == NK_ArgumentsNode) call = par[call];
+      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && is_attr_name(nt_str(nt, call, "name"))) {
+        /* (an attr_* in `class << self` defines the class object's reader) */
+        int up = par[call];
+        while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode &&
+               nt_kind(nt, up) != NK_SingletonClassNode)
+          up = par[up];
+        if (up >= 0 && nt_kind(nt, up) != NK_SingletonClassNode) continue;
+      }
+      return 0;
+    }
+  return 1;
 }
 
 /* Does method m's first statement bind parameter `name` to a new Array

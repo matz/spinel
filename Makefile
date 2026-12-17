@@ -2501,6 +2501,10 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for const_array_new_object_table_converges)"; ok=0;; \
 	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a constant written Array.new(n) { Obj.new } was widened back to the general Array every round: the fixpoint ran to its cap)"; ok=0; };; \
 	esac; \
+	$(SPINEL) test/push_through_param_fills_reader_ivar.rb -c --no-line-map -o "$$tmp/pfr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (push_through_param_fills_reader_ivar did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* iv_elig;' "$$tmp/pfr.c" && grep -q 'sp_PtrArray \* iv_pts;' "$$tmp/pfr.c" || { echo "infer-test: FAIL (push_through_param_fills_reader_ivar: a reader's empty ivar a callee pushes into stayed the general Array)"; ok=0; }; \
+	$(SPINEL) test/array_fill_param_beside_rest.rb -c --no-line-map -o "$$tmp/fbr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_fill_param_beside_rest did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* lv_ys' "$$tmp/fbr.c" && grep -q 'sp_IntArray \* lv_zs' "$$tmp/fbr.c" || { echo "infer-test: FAIL (array_fill_param_beside_rest: an empty [] pushed into through a parameter ahead of a rest parameter stayed the general Array)"; ok=0; }; \
 	rounds=$$(SP_FIXPOINT_LOG=1 $(SPINEL) test/infer/const_row_table_push_converges.rb -c --no-line-map -o "$$tmp/crp.c" 2>&1 | sed -n 's/^\[fp\] rounds=\([0-9]*\).*/\1/p' | tail -1); \
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for const_row_table_push_converges)"; ok=0;; \
 	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a push into a constant table of Integer or Float rows widened it to the general Array every round: the fixpoint ran to its cap)"; ok=0; };; \

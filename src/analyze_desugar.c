@@ -8893,6 +8893,8 @@ int desugar_public_send_recv(Compiler *c) {
        dynamic send's arm does; a written one has its site's already */
     enum_send_copy_take(nt, id);
     if (is_pub && !m_is_send) {
+      /* send(:public_send, :m) grants access to public_send alone. */
+      if (nt_str(nt, id, "send_blind")) nt_node_restore_str(nt, id, "send_blind", NULL);
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
     }

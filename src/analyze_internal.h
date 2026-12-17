@@ -92,7 +92,7 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
    (a hook's own `base.class_eval` block, hook_base_eval_block)?
    analyze_scope.c */
 int scope_is_detached(const Scope *s);
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior);
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close);
 /* lr_fire_mixin's choice to copy a hook's body, shared with the scope
    walk (analyze_elab.c): the mixin site's half, the hook's half, and
    whether the hook's body holds a super */
@@ -1079,7 +1079,7 @@ int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
 /* First binding of a saved constructor name, including a prior def. */
 int an_record_alias_start(Compiler *c, int an);
-void an_lower_record_index_alias(Compiler *c, int id, int ci);
+int an_lower_record_index_alias(Compiler *c, int id, int ci);
 /* Record constructor alias reached by a literal send to a constant or
    fixed class self. Return the alias node and set *owner, or return -1. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);

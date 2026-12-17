@@ -479,9 +479,10 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Does at first capture the public record constructor, with at most a prior
-   def (*prior, or -1) and only identical captures of name afterwards? */
-int elab_public_record_alias(Compiler *c, int cls, const char *name, int at, int *prior);
+/* Does at first capture the record constructor after at most one prior
+   def (*prior, or -1), with only repeats and at most one closing
+   visibility declaration (*close, or -1) later? */
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */

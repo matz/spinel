@@ -3744,6 +3744,12 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
+/* Renaming to [] loses the alias name. Decide access before building
+   a constructor arm so refusals keep the ordinary method_missing path. */
+int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name) {
+  return !cplan_call_enforces_vis(c, id) || cplan_cmethod_visible(c, id, ci, name);
+}
+
 /* On the owner, following the fallback's alias into a later definition
    of [] would give a missing call a target. */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {

@@ -2209,10 +2209,15 @@ void emit_kwh_sym_hash(Compiler *c, const PolyKw *kw, Scope *skip_kw, Buf *out);
 void emit_kwh_pos_hash(Compiler *c, const PolyKw *kw, int boxed, Buf *out);
 static void emit_poly_kw_arm_checks(Compiler *c, Scope *m, Scope *ms, const PolyKw *kw,
                                     int pos_argc, int gathered, Buf *b);
+/* A resolved block, either a forwarded proc or a literal. */
+static void emit_block_proc_value(Compiler *c, int blk, Buf *b) {
+  if (!emit_forwarded_proc_arg(c, blk, b)) emit_proc_literal(c, blk, b);
+}
+
 int hoist_block_proc(Compiler *c, int cblk) {
   int t = ++g_tmp;
-  Buf pb; memset(&pb, 0, sizeof pb);
-  if (!emit_forwarded_proc_arg(c, cblk, &pb)) emit_proc_literal(c, cblk, &pb);
+  Buf pb = {0};
+  emit_block_proc_value(c, cblk, &pb);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_Proc *_t%d = %s;\n", t, pb.p ? pb.p : "NULL");
   emit_indent(g_pre, g_indent);
@@ -20850,6 +20855,68 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   if (!boxed) emit_raise_placeholder(c, id, b);
   return 1;
 }
+/* Keep a forwarded block in the call expression. An inlined body can
+   resolve it to a literal, a real proc parameter or no block at all. */
+static int emit_enum_proc_temp(Compiler *c, int block, Buf *b) {
+  int resolved = resolve_forwarded_block(c, block);
+  Buf proc = {0};
+  if (resolved >= 0) emit_block_proc_value(c, resolved, &proc);
+  const char *value = resolved >= 0 ? proc.p : forwarded_real_proc(block, resolved);
+  int t = ++g_tmp;
+  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, value ? value : "NULL", t);
+  free(proc.p);
+  return t;
+}
+
+/* A window walk returns the receiver with a block, its Enumerator without. */
+static void emit_enum_window_proc(Compiler *c, const char *name, const char *recv, int count, int proc, Buf *b) {
+  int tv = ++g_tmp, te = ++g_tmp;
+  buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_window_enum(_t%d, ",
+             tv, recv, tv, te, tv);
+  emit_int_expr(c, count, b);
+  buf_printf(b, ", %s); SP_GC_ROOT(_t%d); if (!_t%d) _t%d = sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR); else "
+                "(void)sp_poly_enum_proc(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR), SP_PENUM_EACH, _t%d); _t%d",
+             sp_streq(name, "each_cons") ? "TRUE" : "FALSE", te, proc, tv, te, te, proc, tv);
+}
+
+/* A forwarded proc must reach the driver before the boxed Hash routes
+   can claim an Array. A literal reaches it only after those routes have
+   had a chance to splice the block into their own walk (#12772). */
+static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const char *name,
+                               int argc, const int *argv, int literal, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
+  if (literal && (argc || rt != TY_POLY || nt_safe_nav(nt, id))) return 0;
+  int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
+               !user_defines_or_reads(c, name) && !cls_value_owns_name(c, id, name);
+  const char *op = window ? NULL : poly_enum_op_for(name);
+  if (!window && (!op || (rt != TY_POLY && !fwd_typed_ary_to_driver(c, id)))) return 0;
+
+  Buf expr = {0}, rb = {0};
+  int proc = literal ? hoist_call_block_proc(c, id) : -1;
+  if (literal && proc < 0) return 0;
+  buf_puts(&expr, "({ ");
+  if (!literal) proc = emit_enum_proc_temp(c, blk, &expr);
+  emit_boxed(c, recv, &rb);
+  emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);
+  const char *value = rb.p ? rb.p : "sp_box_nil()";
+  if (window) emit_enum_window_proc(c, name, value, argv[0], proc, &expr);
+  else if (g_spread_blk_arm && argc == 1 && sp_streq(name, "transform_keys")) {
+    buf_printf(&expr, "sp_poly_transform_keys_mapping(%s, ", value);
+    emit_boxed(c, argv[0], &expr);
+    buf_printf(&expr, ", _t%d)", proc);
+  }
+  else buf_printf(&expr, "sp_poly_enum_proc(%s, %s, _t%d)", value, op, proc);
+  buf_puts(&expr, "; })");
+  free(rb.p);
+  Repr result = repr_of(c, id);
+  if (result.kind == RK_BOXED || result.as_ty == TY_UNKNOWN) buf_puts(b, expr.p);
+  else emit_unbox_text(c, result.as_ty, expr.p, b);
+  free(expr.p);
+  return 1;
+}
+
 /* Call id emitted again with its receiver recv boxed (PB_SUBDISPATCH, the
    call plan's cplan_poly_sub): the poly dispatch picks the method by the
    value's class. */
@@ -21281,6 +21348,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        class keeps the hard compile error: there the missing method is a genuine
        gap in the program's own code. */
     int grt_builtin_cls = call_on_builtin_class_missing(c, id);
+    if (emit_enum_proc_call(c, id, recv, grt, name, argc, argv, 0, b)) return 1;
     /* A Hash that arrives boxed -- a Fiber#resume value, a seedless
        Array#reduce, a container read -- keeps its whole read-only
        Hash/Enumerable face. Nothing above claimed the name, so normalize the
@@ -21288,98 +21356,6 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        typed emitter; inference typed the call by the same pretence, so the
        result slot already fits. A receiver that is not a hash at runtime raises
        exactly the NoMethodError this site would have raised (#3449). */
-    /* `xs.map(&f)` / `xs.select(&f)` on a receiver known only at run time: a
-       forwarded proc has no block body for the loop emitters to splice, so
-       nothing above claimed the call. Drive the proc through the enumerable
-       helper, ahead of the hash-face coercion below -- which would turn an
-       Array receiver into a NoMethodError. A typed Array the forward desugar
-       did not reach (its slot typed after that pass: `@items =
-       other.items`) goes there boxed where the callable is never nil, as
-       the statement form sends it (fwd_typed_ary_to_driver): its value was
-       nil. */
-    { const char *fpn = nt_str(nt, id, "name");
-      int fpb = nt_call_block_arg(nt, id);
-      const char *fpop = fpn ? poly_enum_op_for(fpn) : NULL;
-      /* each_slice(n) and each_cons(n): the windows of the receiver, as an Array, each handed to the proc; the
-         receiver is the value, the Enumerator when the callable is nil */
-      int fpw = fpn && fpb >= 0 && recv >= 0 && grt == TY_POLY && argc == 1 && is_each_window(fpn) &&
-                !user_defines_or_reads(c, fpn) && !cls_value_owns_name(c, id, fpn);
-      if (fpw) {
-        Buf fpp; memset(&fpp, 0, sizeof fpp);
-        int fpr_blk = resolve_forwarded_block(c, fpb);
-        int fp_ok;
-        if (fpr_blk == fpb) fp_ok = emit_forwarded_proc_arg(c, fpb, &fpp);
-        else if (fpr_blk >= 0) {
-          fp_ok = 1;
-          if (!emit_forwarded_proc_arg(c, fpr_blk, &fpp)) emit_proc_literal(c, fpr_blk, &fpp);
-        }
-        else {
-          const char *fwd = forwarded_real_proc(fpb, fpr_blk);
-          fp_ok = 1; buf_puts(&fpp, fwd ? fwd : "NULL");
-        }
-        if (fp_ok) {
-          int fpt = ++g_tmp;
-          Buf fpr; memset(&fpr, 0, sizeof fpr); emit_boxed(c, recv, &fpr);
-          Buf fcall; memset(&fcall, 0, sizeof fcall);
-          buf_printf(&fcall, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", fpt, fpp.p ? fpp.p : "NULL", fpt);
-          emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
-          int fpv = ++g_tmp, fpe = ++g_tmp;
-          buf_printf(&fcall, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_window_enum(_t%d, ",
-                     fpv, fpr.p ? fpr.p : "sp_box_nil()", fpv, fpe, fpv);
-          emit_int_expr(c, argv[0], &fcall);
-          buf_printf(&fcall, ", %s); SP_GC_ROOT(_t%d); if (!_t%d) _t%d = sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR); else "
-                             "(void)sp_poly_enum_proc(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR), SP_PENUM_EACH, _t%d); _t%d; })",
-                     sp_streq(fpn, "each_cons") ? "TRUE" : "FALSE", fpe, fpt, fpv, fpe, fpe, fpt, fpv);
-          free(fpr.p); free(fpp.p);
-          Repr fretr = repr_of(c, id);
-          TyKind fret = fretr.as_ty;
-          if (fretr.kind == RK_BOXED || fret == TY_UNKNOWN) buf_puts(b, fcall.p);
-          else emit_unbox_text(c, fret, fcall.p, b);
-          free(fcall.p);
-          return 1;
-        }
-        free(fpp.p);
-      }
-      if (fpop && recv >= 0 && (grt == TY_POLY || fwd_typed_ary_to_driver(c, id)) && fpb >= 0) {
-        Buf fpp; memset(&fpp, 0, sizeof fpp);
-        /* a `&blk` forwarding the block of an inlined body is its caller's:
-           a literal built into a proc, the caller's `&expr`, the real proc
-           the inline was handed, or none */
-        int fpr_blk = resolve_forwarded_block(c, fpb);
-        int fp_ok;
-        if (fpr_blk == fpb) fp_ok = emit_forwarded_proc_arg(c, fpb, &fpp);
-        else if (fpr_blk >= 0) {
-          fp_ok = 1;
-          if (!emit_forwarded_proc_arg(c, fpr_blk, &fpp)) emit_proc_literal(c, fpr_blk, &fpp);
-        }
-        else {
-          const char *fwd = forwarded_real_proc(fpb, fpr_blk);
-          fp_ok = 1; buf_puts(&fpp, fwd ? fwd : "NULL");
-        }
-        if (fp_ok) {
-          int fpt = ++g_tmp;
-          Buf fpr; memset(&fpr, 0, sizeof fpr); emit_boxed(c, recv, &fpr);
-          /* a class with no Enumerable raises before the proc is handed on */
-          Buf fcall; memset(&fcall, 0, sizeof fcall);
-          buf_printf(&fcall, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", fpt, fpp.p ? fpp.p : "NULL", fpt);
-          emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
-          if (g_spread_blk_arm && argc == 1 && sp_streq(fpn, "transform_keys")) {
-            buf_printf(&fcall, "sp_poly_transform_keys_mapping(%s, ", fpr.p);
-            emit_boxed(c, argv[0], &fcall);
-            buf_printf(&fcall, ", _t%d); })", fpt);
-          } else
-            buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
-          free(fpr.p); free(fpp.p);
-          Repr fretr = repr_of(c, id);
-          TyKind fret = fretr.as_ty;
-          if (fretr.kind == RK_BOXED || fret == TY_UNKNOWN) buf_puts(b, fcall.p);
-          else emit_unbox_text(c, fret, fcall.p, b);
-          free(fcall.p);
-          return 1;
-        }
-        free(fpp.p);
-      }
-    }
     /* The re-entry below used to be guarded only by retyping the receiver node,
        and a type cache is not a recursion guard: anything under emit_call that
        asks the inference re-establishes the node's own type, the arm fires
@@ -21543,37 +21519,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       view_unbind(g_n_argov - 1);
       return 1;
     }
-    {
-      /* the same with a literal block, hoisted to a proc: an Enumerable walk
-         with a block on a receiver only the run time knows that nothing
-         above claimed (`h = Hash.new(0); h.min_by { |k, v| v }`, a Hash no
-         store typed) was this site's NoMethodError (#12772). It comes
-         after the Hash face's re-dispatch above, which takes the names a
-         Hash answers itself. */
-      const char *fpn = nt_str(nt, id, "name");
-      const char *fpop = fpn ? poly_enum_op_for(fpn) : NULL;
-      int flb = nt_ref(nt, id, "block");
-      /* (no argument, which the walk would drop, and no `&.`, whose guard
-         re-enters the call) */
-      if (fpop && recv >= 0 && grt == TY_POLY && flb >= 0 && nt_kind(nt, flb) == NK_BlockNode && argc == 0 &&
-          !nt_safe_nav(nt, id)) {
-        int fbt = hoist_call_block_proc(c, id);
-        if (fbt >= 0) {
-          Buf fpr; memset(&fpr, 0, sizeof fpr); emit_boxed(c, recv, &fpr);
-          Buf fcall; memset(&fcall, 0, sizeof fcall);
-          buf_puts(&fcall, "({ ");
-          emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
-          buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fbt);
-          free(fpr.p);
-          Repr fretr = repr_of(c, id);
-          TyKind fret = fretr.as_ty;
-          if (fretr.kind == RK_BOXED || fret == TY_UNKNOWN) buf_puts(b, fcall.p);
-          else emit_unbox_text(c, fret, fcall.p, b);
-          free(fcall.p);
-          return 1;
-        }
-      }
-    }
+    if (emit_enum_proc_call(c, id, recv, grt, name, argc, argv, 1, b)) return 1;
     /* Every builtin container and scalar has a closed method table, so an
        unresolved call on one is a real NoMethodError rather than a typo worth
        failing the build over -- and CRuby's is rescuable, which a compile

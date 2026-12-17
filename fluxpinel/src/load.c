@@ -740,7 +740,50 @@ static const char *fx_path_clean(const char *path) {
    not loaded, as in CRuby: the next require parses and runs it again, and
    $LOADED_FEATURES does not name it. The landing goes on with the jump
    first, as the other landings do. */
+/* Whether a require of real runs nothing: the file runs now (a require of
+   it from inside it), or it ran and $LOADED_FEATURES names it. A path that
+   a program deletes from $LOADED_FEATURES loads again, as in CRuby. */
+static int fx_feature_listed(sp_StrArray *feats, const char *real) {
+  for (sp_int j = 0; feats && j < feats->len; j++) {
+    const char *f = sp_StrArray_get(feats, j);
+    if (f && !strcmp(f, real)) return 1;
+  }
+  return 0;
+}
+/* The list as the last lookup read it: its length and its elements. CRuby
+   rebuilds its index of the features at a lookup that finds the list
+   changed, and on a frozen list the rebuild raises FrozenError. */
+static sp_int fx_feats_seen_len = -1;
+static uintptr_t fx_feats_seen_sum;
+static uintptr_t fx_feats_sum(const sp_StrArray *feats) {
+  uintptr_t h = 0;
+  for (sp_int j = 0; j < feats->len; j++) h = h * 31 + (uintptr_t)feats->data[j];
+  return h;
+}
+static void fx_feats_seen(sp_StrArray *feats) {
+  if (feats->frozen && fx_feats_seen_len >= 0 &&
+      (feats->len != fx_feats_seen_len || fx_feats_sum(feats) != fx_feats_seen_sum))
+    sp_raise_frozen_array_at(feats, SP_BUILTIN_STR_ARRAY);
+  fx_feats_seen_len = feats->len;
+  fx_feats_seen_sum = fx_feats_sum(feats);
+}
+static int fx_source_held(const char *real) {
+  sp_StrArray *feats = sp_get_loaded_features();
+  if (feats) fx_feats_seen(feats);
+  for (int i = 0; i < L.nsources; i++) {
+    const FxSource *s = L.sources[i];
+    if (!s->loaded || strcmp(s->real, real)) continue;
+    if (s->loaded != 2 || fx_feature_listed(feats, real)) return 1;
+  }
+  return 0;
+}
+
+/* Set while the file of a library CRuby has before the program (fx_require_lib's preloaded) loads */
+static int fx_load_preloaded;
+
 static int fx_load_once(char *real, const char *extra) {
+  const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
+  fx_load_preloaded = 0;
 #ifdef FX_KERNEL_SOURCES
   /* A file of the project or of one of its packages that the kernel has
      as native code is loaded from the start: a require of it runs
@@ -753,11 +796,10 @@ static int fx_load_once(char *real, const char *extra) {
       return 0;
     }
 #endif
-  for (int i = 0; i < L.nsources; i++)
-    if (L.sources[i]->loaded && !strcmp(L.sources[i]->real, real)) {
-      free(real);
-      return 0;
-    }
+  if (fx_source_held(real)) {
+    free(real);
+    return 0;
+  }
   size_t len, xlen = 0;
   char *buf = fx_read_file(real, &len);
   if (!buf) sp_raise_load_error(real);
@@ -791,7 +833,19 @@ static int fx_load_once(char *real, const char *extra) {
      real is memory of malloc, with no marker byte of a String of spinel
      before it: sp_str_dup reads that byte, sp_str_dup_external does not. */
   sp_StrArray *feats = sp_get_loaded_features();
+  /* a library CRuby has before the program (set) is loaded with no entry when the list is frozen */
+  if (feats->frozen && preloaded) {
+    s->loaded = 3;
+    return 1;
+  }
+  /* the file ran, and a frozen list takes no feature: the next require runs it again, as in CRuby */
+  if (feats->frozen) {
+    s->loaded = 0;
+    sp_raise_cls("RuntimeError", "$LOADED_FEATURES is frozen; cannot append feature");
+  }
   fx_strs_push(feats, sp_str_dup_external(real));
+  fx_feats_seen(feats);
+  s->loaded = 2;
   return 1;
 }
 
@@ -1010,6 +1064,9 @@ static sp_RbVal fx_require_lib(const char *name) {
     struct stat st;
     extra = sp_sprintf("%s.share.rb", path);
     int has_extra = fx_path_embedded(extra) ? fx_embed_find(extra) >= 0 : !stat(extra, &st);
+    /* (set and set.rb are one library) */
+    const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
+    fx_load_preloaded = pre;
     int ran = fx_load_once(real, has_extra ? extra : NULL);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
@@ -1020,7 +1077,7 @@ static sp_RbVal fx_require_lib(const char *name) {
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
     if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
-    if (!ran || fx_lib_in(name, preloaded)) return sp_box_bool(0);
+    if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
   if (fx_lib_in(name, builtin)) {
@@ -1081,9 +1138,7 @@ static int fx_autoload_provided(const char *path) {
   }
   else real = fx_load_path_find(path);
   if (!real) return 0;
-  int found = 0;
-  for (int i = 0; i < L.nsources && !found; i++)
-    found = L.sources[i]->loaded && !strcmp(L.sources[i]->real, real);
+  int found = fx_source_held(real);
   free(real);
   return found;
 }

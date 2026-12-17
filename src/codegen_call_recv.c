@@ -17815,6 +17815,9 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* a boxed key that is an Integer at run time widens a typed Array
          as the Integer index does (sp_poly_aset_back), stored back */
       if (at == TY_STRING) buf_puts(b, "sp_poly_set_str(");
+      /* (not where an operand runs code, `@d[sw(0)] = 0` with sw rebinding @d: the widening
+         forwards the Array read first where it stands, and the slot keeps what the code put there) */
+      else if (subtree_has_side_effect(c, argv[0]) || subtree_has_side_effect(c, argv[1])) buf_puts(b, "(void)sp_poly_aset_back(");
       else { emit_recv_slot(c, recv, b); buf_puts(b, " = sp_poly_aset_back("); }
       emit_expr(c, recv, b);
       buf_printf(b, ", _t%d", tk);

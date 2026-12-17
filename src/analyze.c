@@ -17503,6 +17503,13 @@ static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const 
    type of last round), noted to hold only if the slot narrows to it again */
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
   oa_note_empty(c, S, node);
+  /* a row whose every element is boxed tells no kind (not a row of another kind against a seed): the slot stays the boxed array */
+  if (!g_promote_mode && node >= 0 && nt_kind(c->nt, node) == NK_ArrayNode && infer_type(c, node) == TY_POLY_ARRAY) {
+    int en = 0; const int *els = nt_arr(c->nt, node, "elements", &en);
+    int boxed = en > 0;
+    for (int k = 0; k < en && boxed; k++) boxed = nt_kind(c->nt, els[k]) != NK_SplatNode && infer_type(c, els[k]) == TY_POLY;
+    if (boxed) { sl[S].alive = 0; return -1; }
+  }
   int ec;
   if (node >= 0 && infer_type(c, node) == TY_POLY) {
     sl[S].poly_elem = 1;

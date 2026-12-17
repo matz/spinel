@@ -1,0 +1,4 @@
+class BxRows
+  @rows: Array[Array[Integer]]
+  def rows: () -> Array[Array[Integer]]
+end

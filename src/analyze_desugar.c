@@ -25741,9 +25741,19 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, Cd
   }
   free(q.s); free(st);
 }
+static void cdef_free_vec(CondDef *v, int n);
 static void cdef_collect(const Compiler *c, NodeTable *nt, int mark_reopen, CondDef **v, int *n) {
   CdefOpens opens = { 0 };
   int cap = 0;
+  /* (the classes some top-level body opens under no condition, wherever it stands: a class first opened under a
+     condition and again after it, `if c; class Foo; def m; end; end; end; class Foo; end`, is there either way
+     once the later body ran, and a call ahead of that body finds no class at all where the first did not run) */
+  CondDef *pv = NULL;
+  int pn = 0, pcap = 0;
+  for (int r = 0; r < nt_nroots(nt); r++)
+    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 },
+              &opens, 0, &pv, &pn, &pcap);
+  cdef_free_vec(pv, pn);
   *v = NULL;
   *n = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */

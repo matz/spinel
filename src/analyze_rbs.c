@@ -873,11 +873,17 @@ static int sd_breaks(Compiler *c, int id) {
   return m;
 }
 
+static void sd_bind_all(const Scope *s, int m) {
+  char kb[300];
+  for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb, sizeof kb), m);
+}
 /* call argv binds the parameters of s, from argument `first` on */
 static void sd_bind_args(Compiler *c, const Scope *s, const int *argv, int argc, int first, const int *am_each) {
   const NodeTable *nt = c->nt;
+  /* (not by index past a rest or before posts: pnames holds the rest before them, so the position does not name the parameter) */
+  int by_index = s->rest_idx < 0 && s->npost_rest == 0;
   for (int i = first; i < argc; i++) {
-    int pi = i - first, m = i < 16 ? am_each[i] : 0;
+    int pi = i - first, m = am_each[i];
     if (!m) continue;
     NodeKind ak = nt_kind(nt, argv[i]);
     if (ak == NK_KeywordHashNode) {
@@ -886,17 +892,21 @@ static void sd_bind_args(Compiler *c, const Scope *s, const int *argv, int argc,
       for (el = 0; el < nel; el++) {
         int key = nt_kind(nt, els[el]) == NK_AssocNode ? nt_ref(nt, els[el], "key") : -1;
         int val = key >= 0 ? nt_ref(nt, els[el], "value") : -1;
+        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        int q = -1;
+        for (int k = 0; kn && k < s->nparams && q < 0; k++) if (sp_streq(s->pnames[k], kn)) q = k;
+        /* a keyword no parameter names goes to the **rest, or as a Hash to the positional it stands at; a **splat or a computed key to any */
+        if (kn && val >= 0 && q < 0 && s->kwrest_idx >= 0) q = s->kwrest_idx;
         char kb2[300];
-        if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && nt_str(nt, key, "value") && val >= 0)
-          sd_or(&g_sd.vars, sd_param_key(s, nt_str(nt, key, "value"), kb2, sizeof kb2), sd_tm(c, val));
-        else if (key >= 0) for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb2, sizeof kb2), m);
+        if (q >= 0 && val >= 0) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb2, sizeof kb2), sd_tm(c, val));
+        else if (kn && by_index && pi < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[pi], kb2, sizeof kb2), m);
+        else sd_bind_all(s, m);
       }
       continue;
     }
     char kb[300];
-    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) { for (int q = 0; q < s->nparams; q++) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[q], kb, sizeof kb), m); continue; }
+    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode || !by_index) { sd_bind_all(s, m); continue; }
     if (pi < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[pi], kb, sizeof kb), m);
-    else if (s->rest_idx >= 0 && s->rest_idx < s->nparams) sd_or(&g_sd.vars, sd_param_key(s, s->pnames[s->rest_idx], kb, sizeof kb), m);
   }
 }
 /* Could s take the positional arguments a call passes (kmin to kmax)? */
@@ -919,13 +929,12 @@ static int sd_call(Compiler *c, int id) {
   int argc = 0;
   const int *argv = nt_call_args(nt, id, &argc);
   int mask = 0, rm = recv >= 0 ? sd_tm(c, recv) : 0, am = 0;
-  int am_each[16] = { 0 };
+  int am_buf[16] = { 0 }, *am_each = argc > 16 ? sp_xcalloc((size_t)argc, sizeof *am_each) : am_buf;
   for (int i = 0; i < argc; i++) {
-    int m = sd_tm(c, argv[i]);
-    if (i < 16) am_each[i] = m;
-    am |= m;
+    am_each[i] = sd_tm(c, argv[i]);
+    am |= am_each[i];
   }
-  if (!nm) return 0;
+  if (!nm) { if (am_each != am_buf) free(am_each); return 0; }
   /* a constant naming a class below a builtin: its calls make its values */
   if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
     const char *cn = nt_str(nt, recv, "name");
@@ -1064,6 +1073,7 @@ static int sd_call(Compiler *c, int id) {
   /* a thrown value reaches the catch that takes it */
   if (sp_streq(nm, "throw") && argc >= 2) sd_grow(&g_sd.thrown, am_each[1]);
   if (sp_streq(callee, "catch")) mask |= g_sd.thrown;
+  if (am_each != am_buf) free(am_each);
   return mask;
 }
 

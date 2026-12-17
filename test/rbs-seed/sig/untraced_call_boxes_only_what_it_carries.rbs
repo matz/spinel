@@ -11,3 +11,10 @@ class UcbBox
   def w: () -> Array[Integer]
   def take: (Array[Integer] a) -> String
 end
+
+class UcbKw
+  @k: Array[Integer]
+  @l: Array[Integer]
+  def k: () -> Array[Integer]
+  def l: () -> Array[Integer]
+end

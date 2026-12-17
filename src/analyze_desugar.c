@@ -39719,6 +39719,10 @@ static int sc_walk(NodeTable *nt, int node, const char *cls) {
   return changed;
 }
 
+/* ...for a node the walk places in a `class << self` body (a mixin hook's
+   statement or argument, lr_fire_mixin) */
+void incl_give_sclass_self(NodeTable *nt, int node) { sc_walk(nt, node, NULL); }
+
 /* Is the value of node id taken? Climbs through the places a value is
    passed on (vp_climb, over AN_DROP_CLIMB: an arm of a conditional, a case
    or a begin, `||`, `&&`, a rescue modifier, parentheses). Thrown away: a

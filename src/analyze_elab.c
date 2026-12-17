@@ -9025,7 +9025,7 @@ static int lr_quiet_ahead(const NodeTable *nt, const int *par, int node, int top
 }
 /* A class or module body in a value (`z = [(class K; def m = 1; end; 0)]`, `f && (class K; def m = 1; end; 0)`)
    runs where its statement does, as a top-level body's statements do: where every enclosing edge within the
-   statement is a value expression (lr_nested_up_to: no block, lambda, def, defined? or begin between), its forms
+   statement is a value expression (lr_nested_up_to: no block, lambda, def or defined? between), its forms
    are recorded placed at the statement, in the order lr_run_order gives against the calls the statement holds, up
    to the first that may leave the body early (the rest stays unplaced, lr_body_defs: LrNbody.placed counts the
    recorded, LrNbody.vs is the visibility they left). A body held (lr_nested_hold: LrNbody.held) and any other
@@ -13060,9 +13060,9 @@ static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, i
 }
 /* Like lr_runs_up_to, but also accepts conditional value edges inside statement
    `top` (short-circuit `&&`/`||`, ternary/value `if`/`unless`/`case`, op-write
-   values, safe-navigation arguments, `rescue` modifiers, string interpolation),
-   setting `*cond = 1` whenever an edge may skip `node`. Still rejects blocks,
-   lambdas, defs, `defined?`, and `begin` expressions. */
+   values, safe-navigation arguments, `rescue` modifiers, `begin` expressions and
+   their clauses, string interpolation), setting `*cond = 1` whenever an edge may
+   skip `node`. Still rejects blocks, lambdas, defs and `defined?`. */
 static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond) {
   *cond = 0;
   for (int v = node; v != top; v = par[v]) {
@@ -13083,9 +13083,12 @@ static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node,
       *cond = 1;
       continue;
     }
+    /* (a `begin` in a value: its statements may be cut short by a raise its rescue clause takes, and its clauses
+       may not run) */
     if (k == NK_AndNode || k == NK_OrNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
         k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_WhenNode || k == NK_InNode ||
-        k == NK_RescueModifierNode || k == NK_EmbeddedStatementsNode || k == NK_InterpolatedStringNode) {
+        k == NK_RescueModifierNode || k == NK_EmbeddedStatementsNode || k == NK_InterpolatedStringNode ||
+        k == NK_BeginNode || k == NK_RescueNode || k == NK_EnsureNode) {
       *cond = 1;
       continue;
     }

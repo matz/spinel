@@ -1538,6 +1538,12 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
     if (sk == NK_UnlessNode) class_reopen_stmt(c, nt_ref(nt, s, "else_clause"), depth + 1);
     return;
   }
+  /* (and the body of a `begin ... end` there, which runs as the top
+     level's own statements do) */
+  if (sk == NK_BeginNode) {
+    class_reopen_stmts(c, nt_ref(nt, s, "statements"), depth + 1);
+    return;
+  }
   if (sk == NK_ClassNode) {
     int cp = nt_ref(nt, s, "constant_path");
     if (!is_class_const(nt, cp)) return;

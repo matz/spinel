@@ -38597,7 +38597,8 @@ static int kwb_optional_split(Compiler *c, int call, const char *const *row, con
       /* a positional's constant, global or class variable too; the receiver's
          constant stays, since it names the class the arms call */
       int var = xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode ||
-                (i >= 0 && (xk == NK_ConstantReadNode || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode));
+                (i >= 0 && (xk == NK_ConstantReadNode || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode)) ||
+                (i >= 0 && !spl && x >= 0 && !splat_leaf_node(nt, x));   /* (a positional that runs code, once, in its turn) */
       if ((i < 0 && sn) || !var) continue;
       char an_[40];
       snprintf(an_, sizeof an_, "__kwoa%d_%d", nt->count, i + 1);
@@ -38693,10 +38694,10 @@ static int kwt_time_shadowed(Compiler *c, const int *par, int npar) {
   }
   return 0;
 }
-/* Are call `id`'s arguments a lone `**h` after positionals that are each a
-   leaf, a global or class variable, or a splat of a local, which every arm of the split reads again?
-   (kwb_optional_split holds the variable reads ahead of the `**` operand
-   and its conversion.) */
+/* Are call `id`'s arguments a lone `**h` after positionals, or splats of a
+   local, which every arm of the split reads again? (kwb_optional_split holds
+   the variable reads, and each positional that runs code, ahead of the `**`
+   operand and its conversion.) */
 static int kwt_leaf_args(NodeTable *nt, int id) {
   int an = nt_ref(nt, id, "arguments"), n = 0, en = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -38708,7 +38709,8 @@ static int kwt_leaf_args(NodeTable *nt, int id) {
     NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_NONE;
     /* (a global or a class variable too: a read that an arm can copy) */
     int leaf = x >= 0 && (splat_leaf_node(nt, x) || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode);
-    if (!leaf || (x != av[i] && xk != NK_LocalVariableReadNode)) return 0;
+    /* (a positional that is no leaf is held ahead of the `**` operand, as a variable is) */
+    if (x == av[i] ? x < 0 : !leaf || xk != NK_LocalVariableReadNode) return 0;
   }
   return 1;
 }

@@ -1,6 +1,7 @@
-# A singleton class's own constants come before those of the modules it
-# extends, a later extend's before an earlier one's, and a prepended module's
-# before all of them, also for a name an `include` reads.
+# An `include` in a singleton class's body whose name several ancestors hold:
+# the singleton class's own constant, those of the modules it extends or
+# prepends, and those of the modules these include. Each read finds the
+# constant of the module CRuby takes.
 module Extended
   module Own; end
   module Late; end
@@ -50,3 +51,75 @@ class Reader
   end
 end
 p Reader.own, Reader.late, Reader.pair, Reader.before
+
+# a module an extended one includes stays below it when extended later
+module Shared
+  module Choice; end
+end
+module Choosing
+  include Shared
+  module Choice
+    CHOICE = :choosing
+  end
+end
+class Host
+  extend Choosing
+  extend Shared
+end
+class HostReader < Host
+  class << self
+    include Choice
+    def choice = CHOICE
+  end
+end
+p HostReader.choice
+
+# a module two extended ones include comes after both
+module Plainer
+  include Shared
+end
+class Host2
+  extend Choosing
+  extend Plainer
+end
+class Host2Reader < Host2
+  class << self
+    include Choice
+    def choice = CHOICE
+  end
+end
+p Host2Reader.choice
+
+# an argument already extended does not move the next one back
+module Added
+  module Choice
+    ADDED = :added
+  end
+end
+class Host3
+  extend Shared
+  extend Shared, Added
+end
+class Host3Reader < Host3
+  class << self
+    include Choice
+    def choice = ADDED
+  end
+end
+p Host3Reader.choice
+
+# the later of two includes comes first
+module Both
+  include Shared
+  include Added
+end
+class Host4
+  extend Both
+end
+class Host4Reader < Host4
+  class << self
+    include Choice
+    def choice = ADDED
+  end
+end
+p Host4Reader.choice

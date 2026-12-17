@@ -20242,6 +20242,80 @@ static void fb_scalar_idx_build(Compiler *c, FbScalarIdx *idx) {
   free(mark);
 }
 
+/* Try the defining class first. An inherited implementation can also
+   be reached through a subclass the receiver is known to hold. */
+static int scalar_target_reachable(Compiler *c, int id, int recv, const char *name, int mi) {
+  int cls = c->scopes[mi].class_id;
+  if (cls < 0 || cls >= c->nclasses) cls = comp_core_class(c, CORE_OBJECT);
+  if (cls >= 0 && !cls_fact_excludes(c, recv, cls) && call_target(c, id, cls, name, 0, NULL) == mi) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (k != cls && !cls_fact_excludes(c, recv, k) && call_target(c, id, k, name, 0, NULL) == mi) return 1;
+  return 0;
+}
+
+/* Once both the receiver and an argument settle untyped, the emitted call
+   passes that argument boxed. Reading its payload as a scalar loses its tag
+   (#4294). Widen only machine scalars. Pointer parameters can themselves be
+   why the argument hasn't settled and must stay out of this feedback loop. */
+static int widen_untyped_call(Compiler *c, int id, int recv, const char *name, FbScalarIdx *idx) {
+  if (call_in_inactive_scope(c, id)) return 0;
+  if (!idx->built || idx->ty_edits != comp_ty_edits || idx->nscopes != c->nscopes) fb_scalar_idx_build(c, idx);
+  int bucket = idx->nent > 0 ? anh_find(&idx->names, name) : -1;
+  if (bucket < 0 || idx->head[bucket] < 0) return 0;
+  int argc; const int *args = nt_call_args(c->nt, id, &argc);
+  int changed = 0;
+  for (int i = 0; i < argc && idx->head[bucket] >= 0; i++) {
+    if (!ty_is_untyped(infer_type(c, args[i]))) continue;
+    int *link = &idx->head[bucket];
+    while (*link >= 0) {
+      int e = *link, mi = idx->ent_sc[e];
+      Scope *m = &c->scopes[mi];
+      if (idx->sc_cnt[mi] <= 0) { *link = idx->ent_next[e]; continue; }
+      if (method_takes_call_args(c, m, id)) {
+        ArgLayout layout;
+        call_layout(c, m, args, argc, &layout);
+        int pi = 0;
+        while (pi < m->nparams && layout_plain_arg(c, m, args, &layout, pi) != args[i]) pi++;
+        arg_layout_free(&layout);
+        LocalVar *p = pi < m->nparams && m->pnames[pi] ? scope_local(m, m->pnames[pi]) : NULL;
+        if (p && !p->rbs_seeded && fb_is_scalar_ty(p->type) && scalar_target_reachable(c, id, recv, name, mi)) {
+          lv_set_type(p, TY_POLY);
+          p->poly_dispatch_widened = 1;
+          changed = 1;
+          idx->ty_edits = comp_ty_edits;
+          if (--idx->sc_cnt[mi] <= 0) { *link = idx->ent_next[e]; continue; }
+        }
+      }
+      link = &idx->ent_next[e];
+    }
+  }
+  return changed;
+}
+
+static int bind_with_call(Compiler *c, int id, TyKind rt, int *changed) {
+  if (ty_is_object(rt)) {
+    int ci = ty_object_class(rt);
+    if (!c->classes[ci].is_struct || call_target(c, -1, ci, "with", CT_METHODS, NULL) >= 0) return 0;
+    int mi = cplan_hook_target(c, id, ci, "initialize", NULL);
+    *changed |= mi >= 0 ? struct_with_binds_initialize(c, id, ci, mi) : struct_with_types_members(c, id, ci);
+    return 1;
+  }
+  /* A boxed receiver can also reach an ordinary user method named with. */
+  if (rt == TY_POLY) {
+    int n = 0;
+    const int *ks = poly_recv_classes(c, id, &n);
+    for (int i = 0; i < (ks ? n : c->nclasses); i++) {
+      int ci = ks ? ks[i] : i;
+      if (ci < 0 || ci >= c->nclasses || !c->classes[ci].is_data ||
+          call_target(c, -1, ci, "with", CT_METHODS, NULL) >= 0) continue;
+      int mi = cplan_init_poly_entry(c, ci);
+      if (mi < 0) mi = cplan_hook_target(c, -1, ci, "initialize", NULL);
+      *changed |= mi >= 0 ? struct_with_binds_initialize(c, id, ci, mi) : struct_with_types_members(c, id, ci);
+    }
+  }
+  return 0;
+}
+
 int infer_param_types(Compiler *c) { return infer_param_types_ex(c, 0, NULL); }
 int infer_param_types_settle(Compiler *c) { return infer_param_types_ex(c, 1, NULL); }
 int infer_changed_param_types(Compiler *c, const NodeTypes *before) { return infer_param_types_ex(c, 1, before); }
@@ -21057,98 +21131,9 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     }
     /* obj.method -> instance method params */
     TyKind rt = infer_type(c, recv);
-    if (name && sp_streq(name, "with") && ty_is_object(rt) && c->classes[ty_object_class(rt)].is_struct &&
-        call_target(c, -1, ty_object_class(rt), "with", CT_METHODS, NULL) < 0) {
-      int wci = ty_object_class(rt);
-      int wimi = cplan_hook_target(c, id, wci, "initialize", NULL);
-      changed |= wimi >= 0 ? struct_with_binds_initialize(c, id, wci, wimi)
-                           : struct_with_types_members(c, id, wci);
-      continue;
-    }
-    /* `x.with(...)` on a boxed receiver (sp_obj_with) copies a Data with
-       no user `with`: bind its custom/versioned initialize if it has one,
-       else type its members directly. A user `with` still binds below. */
-    if (name && sp_streq(name, "with") && rt == TY_POLY) {
-      int nk = 0;
-      const int *ks = poly_recv_classes(c, id, &nk);
-      for (int q = 0; q < (ks ? nk : c->nclasses); q++) {
-        int k = ks ? ks[q] : q;
-        if (k < 0 || k >= c->nclasses || !c->classes[k].is_data ||
-            call_target(c, -1, k, "with", CT_METHODS, NULL) >= 0) continue;
-        int ventry = cplan_init_poly_entry(c, k);
-        int wimi = ventry >= 0 ? ventry : cplan_hook_target(c, -1, k, "initialize", NULL);
-        if (wimi >= 0) changed |= struct_with_binds_initialize(c, id, k, wimi);
-        else changed |= struct_with_types_members(c, id, k);
-      }
-    }
-    /* A receiver that settled on NO type is emitted BOXED, exactly as a poly
-       one is, so the call is a runtime dispatch that can reach any user method
-       of this name -- but neither branch below runs for it, so the call bound
-       nothing and the callee's parameters were left to the OTHER call sites.
-       The arm then took the boxed argument apart as whatever type those
-       settled on: a String's payload arrived as an Integer (#4294).
-
-       An argument with no type of its own says nothing to ty_unify, so the
-       widening is stated here rather than through the binding. Post-
-       convergence only -- during the fixpoint both the receiver and the
-       argument may still settle, and this is not reversible -- and the flag
-       carries it through the re-narrow reset, which clears poly parameters. */
-    if (c->an.final_bind_pass && (ty_is_untyped(rt)) && name &&
-        !call_in_inactive_scope(c, id)) {
-      if (!fb_idx.built || fb_idx.ty_edits != comp_ty_edits || fb_idx.nscopes != c->nscopes)
-        fb_scalar_idx_build(c, &fb_idx);
-      int fb_ix = fb_idx.nent > 0 ? anh_find(&fb_idx.names, name) : -1;
-      if (fb_ix >= 0 && fb_idx.head[fb_ix] >= 0) {
-        int uac; const int *uav = nt_call_args(nt, id, &uac);
-        int recv_id = nt_ref(nt, id, "receiver");
-        for (int a4 = 0; a4 < uac && fb_idx.head[fb_ix] >= 0; a4++) {
-          TyKind uat = infer_type(c, uav[a4]);
-          if (!ty_is_untyped(uat)) continue;
-          int *ep = &fb_idx.head[fb_ix];
-          while (*ep >= 0) {
-            int e = *ep;
-            int umi = fb_idx.ent_sc[e];
-            if (fb_idx.sc_cnt[umi] <= 0) { *ep = fb_idx.ent_next[e]; continue; }
-            Scope *um = &c->scopes[umi];
-            if (!method_takes_call_args(c, um, id)) { ep = &fb_idx.ent_next[e]; continue; }
-            /* the parameter the call's layout hands the argument */
-            ArgLayout L;
-            call_layout(c, um, uav, uac, &L);
-            int p4 = 0;
-            while (p4 < um->nparams && layout_plain_arg(c, um, uav, &L, p4) != uav[a4]) p4++;
-            arg_layout_free(&L);
-            LocalVar *up = p4 < um->nparams && um->pnames[p4] ? scope_local(um, um->pnames[p4]) : NULL;
-            /* Only a MACHINE SCALAR parameter. Unboxing into one is a hard type
-               pun -- the payload word read as a number -- and nothing downstream
-               can recover. A pointer-typed parameter is left alone on purpose:
-               widening every one of them turned out to widen a parameter from
-               an argument that is unsettled only because it is the very
-               parameter under derivation (an mspec matcher's `o` in
-               `@v.include?(o)`), and the rule then fed itself. */
-            if (!up || up->rbs_seeded || !fb_is_scalar_ty(up->type)) { ep = &fb_idx.ent_next[e]; continue; }
-            int hit = 0;
-            int fast_k = um->class_id >= 0 && um->class_id < c->nclasses
-                         ? um->class_id : comp_core_class(c, CORE_OBJECT);
-            if (fast_k >= 0 && !cls_fact_excludes(c, recv_id, fast_k) &&
-                call_target(c, id, fast_k, name, 0, NULL) == umi) {
-              hit = 1;
-            } else {
-              for (int k4 = 0; k4 < c->nclasses; k4++) {
-                if (k4 == fast_k) continue;
-                if (cls_fact_excludes(c, recv_id, k4)) continue;   /* (#8530) */
-                if (call_target(c, id, k4, name, 0, NULL) == umi) { hit = 1; break; }
-              }
-            }
-            if (hit) {
-              lv_set_type(up, TY_POLY); up->poly_dispatch_widened = 1; changed = 1;
-              fb_idx.ty_edits = comp_ty_edits;
-              if (--fb_idx.sc_cnt[umi] <= 0) { *ep = fb_idx.ent_next[e]; continue; }
-            }
-            ep = &fb_idx.ent_next[e];
-          }
-        }
-      }
-    }
+    if (name && sp_streq(name, "with") && bind_with_call(c, id, rt, &changed)) continue;
+    if (c->an.final_bind_pass && ty_is_untyped(rt) && name)
+      changed |= widen_untyped_call(c, id, recv, name, &fb_idx);
     /* A builtin-typed receiver (an Integer, a Symbol, a String, ...) calling
        a method the program adds to Object that no builtin row serves:
        codegen's Object fallback reaches it, so the call's arguments type its

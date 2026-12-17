@@ -11811,8 +11811,10 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
   /* #hash: combine the boxed member hashes so equal-valued structs agree.
      A member literally named `hash` shadows this with its reader (#2975).
      The struct is marked while its members hash, as the runtime's hook path
-     marks a boxed one (sp_rbval_hash_key): a member that holds the struct
-     itself hashes as the fixed recursion value at the same depth either way. */
+     marks a boxed one (sp_rbval_hash_key), and a member whose walk met a
+     struct it was inside hashes as the fixed recursion value, wherever the
+     repeat was (sp_rbval_hash_member, as CRuby's rb_exec_recursive_outer):
+     `car.make = car; similar.make = car` hash alike, typed or boxed. */
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
     int tv5 = ++g_tmp, th5 = ++g_tmp, tm5 = ++g_tmp, tr5 = ++g_tmp;
     Buf rb5 = expr_buf(c, recv);
@@ -11823,7 +11825,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     free(rb5.p);
     for (int i5 = 0; i5 < sc->nmembers; i5++) {
       char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
-      buf_printf(b, " _t%d = (_t%d ^ (uint64_t)sp_rbval_hash_key(", th5, th5);
+      buf_printf(b, " _t%d = (_t%d ^ (uint64_t)sp_rbval_hash_member(", th5, th5);
       emit_member_box(c, sc, i5, fb5, b);
       buf_puts(b, ")) * 1099511628211ULL;");
     }

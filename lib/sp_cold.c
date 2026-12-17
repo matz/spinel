@@ -10745,12 +10745,8 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
                    sp_sprintf("incompatible character encodings: %s and %s",
                               from == SP_STR_BINARY ? "BINARY (ASCII-8BIT)" : sn,
                               sp_str_is_binary(repl) ? "BINARY (ASCII-8BIT)" : "UTF-8"));
-    /* CRuby tags the bytes US-ASCII as they are, a broken String spinel's
-       US-ASCII (ASCII in UTF-8) cannot hold */
-    if (from == SP_STR_US_ASCII && dirty && !inv_rep)
-      sp_raise_cls("NotImplementedError",
-                   "String#encode from US-ASCII to US-ASCII of non-ASCII text: spinel's US-ASCII "
-                   "holds ASCII only");
+    /* A same-encoding copy preserves invalid bytes unless the
+       caller requested replacement, including broken US-ASCII. */
     if (!inv_rep || !dirty) {
       const char *t = sp_str_dup(s);
       if (ascii) sp_str_mark_ascii7(t);

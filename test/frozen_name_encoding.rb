@@ -21,3 +21,13 @@ p (-append(+name, "é")).equal?("Labelé")
 p (-append(name.dup, "x")).equal?(:Labelx.name)
 p (-name.dup.concat("a", "é")).equal?("Labelaé")
 p (-name.dup.concat("a", "b")).equal?(:Labelab.name)
+
+# Same-encoding copies preserve even invalid bytes until replacement is requested.
+s = "\xC3\xA9".dup.force_encoding("US-ASCII")
+p s.encode.bytes
+p s.encode.equal?(s)
+p s.encode("US-ASCII").bytes
+p s.encode("US-ASCII", invalid: :replace).bytes
+p s.encode("US-ASCII", invalid: :replace, replace: "x").bytes
+p (-s.encode).equal?(-s)
+p (-s.encode).equal?(-"é")

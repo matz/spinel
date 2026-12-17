@@ -6528,6 +6528,16 @@ static void mf_copy_entries(Compiler *c) {
       }
       continue;
     }
+    /* (a copy whose name more than one def may answer where the word runs, one of a mixin that may not have run
+       among them: the copy has no one body, and a run-time choice of it is not followed) */
+    if (src[i] < 0 && a[i].target && a[i].node >= 0 && an_user_defines_method(c, a[i].target) &&
+        elab_method_at(c, a[i].cls, a[i].target, 0, elab_point_of(c, a[i].node), NULL) == ELAB_UNKNOWN) {
+      char msg[512];
+      snprintf(msg, sizeof msg, "%s.%s: a module_function where more than one def of the method may be live (a mixin that may not have run in front of it) is not supported",
+               c->classes[a[i].cls].name, a[i].name);
+      unsupported_feature(c, a[i].node, msg);
+      continue;
+    }
     int dm = a[i].scope > 0 && a[i].node == c->scopes[a[i].scope].def_node && nt_kind(c->nt, a[i].node) != NK_DefNode;
     if (src[i] >= 0 && !dm && c->scopes[src[i]].class_id == a[i].cls && c->scopes[src[i]].name &&
         sp_streq(c->scopes[src[i]].name, a[i].name)) {

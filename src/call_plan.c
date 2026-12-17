@@ -3626,6 +3626,16 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
 }
 
+int cplan_plain_hash_new(Compiler *c, int call, int fresh) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW) ||
+      nt_ref(nt, call, "block") >= 0) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  return recv >= 0 && nt_name_is(nt, recv, SYM_HASH_CLS) &&
+         const_recv_core_class(c, recv) == CORE_HASH &&
+         cplan_const_user(c, call, recv, fresh).mi < 0;
+}
+
 /* Ask the native-block dispatch of the call once into blk (see
    PolyBlockMembers); the same tests cplan_resolve_call makes for a poly
    receiver. */
@@ -8877,12 +8887,17 @@ int cplan_cells_fixed(const CplanCells *cs) {
     if (cs->vis[k][0] || cs->ans[k] != cs->els) return 0;
   return 1;
 }
-/* The call guard of a module's own history whose visibility cells a presence reader reads (VerGuard.vis), or a
-   builtin's class side's (sg), -1 for none */
-static int ver_history_vis_guard(const Compiler *c, int cls, int sg, const char *name) {
-  for (int k = 0; k < c->nver_guards; k++)
-    if (c->ver_guards[k].cls == cls && c->ver_guards[k].sg == sg && c->ver_guards[k].vis && sp_streq(c->ver_guards[k].name, name)) return k;
+static int ver_history_guard(const Compiler *c, int cls, int sg, const char *name) {
+  for (int k = 0; k < c->nver_guards; k++) {
+    const struct VerGuard *g = &c->ver_guards[k];
+    if (g->cls == cls && g->sg == sg && sp_streq(g->name, name)) return k;
+  }
   return -1;
+}
+/* The guard whose visibility cells a presence reader reads. */
+static int ver_history_vis_guard(const Compiler *c, int cls, int sg, const char *name) {
+  int k = ver_history_guard(c, cls, sg, name);
+  return k >= 0 && c->ver_guards[k].vis ? k : -1;
 }
 /* ...the cells a presence reader id reads of cls's name on side sg, where call_target answered it e (ml): an
    entry's; else, for a method live where the reader runs whose visibility a body's word sets where it runs
@@ -9314,38 +9329,16 @@ static int hook_versions(Compiler *c, int cls, const char *name, ElabVersion *vs
 /* See call_plan.h. */
 int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out) {
   if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
-  /* (only a hook whose cells ver_cells_settle keeps, one ver_need_hooks gave a chain guard: the record is taken again
-     on the table codegen reads, and its span there can lack a version the one ver_need_hooks read had) */
-  int guarded = 0;
-  for (int k = 0; k < c->nver_guards && !guarded; k++)
-    guarded = c->ver_guards[k].chain && c->ver_guards[k].cls == ci && !c->ver_guards[k].sg && sp_streq(c->ver_guards[k].name, name);
-  if (!guarded || (!c->classes[ci].instantiated && !(c->classes[ci].name && is_builtin_reopen(c->classes[ci].name)))) return 0;
-  int is_coerce = sp_streq(name, "coerce");
-  int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
-  if (!is_coerce && ix >= 0 && c->ver_entries[ix].scope >= 0 && c->ver_entries[ix].absent == 2) return 0;
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
-  if (nv < 1) return 0;
-  const LrDef *ds[VER_MAX_ARMS];
-  int ns = elab_instance_span(c, ci, name, ds, VER_MAX_ARMS);
-  int has_null = ns < 0 || ns > VER_MAX_ARMS;
-  for (int j = 0; !has_null && j < ns; j++) if (!ds[j]) has_null = 1;
-  int has_undef = 0;
-  for (int j = 0; is_coerce && !has_undef && j < nv; j++)
-    if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) has_undef = 1;
-  if (!has_null && !(is_coerce && has_undef)) return 0;
-  int ent = ix >= 0 ? c->ver_entries[ix].scope : -1;
-  out->n = 0;
+  int k = ver_history_guard(c, ci, 0, name);
+  if (k < 0 || !c->ver_guards[k].nhook || ar != cplan_hook_op_arity(name)) return 0;
+  const struct VerGuard *g = &c->ver_guards[k];
+  out->n = g->nhook;
   out->mask = 7;
-  for (int i = 0; i < nv; i++) {
-    if (vs[i].v->kind == LR_REMOVE) continue;
-    int gone = vs[i].v->kind == LR_UNDEF;
-    ver_cell_name(vs[i].cell, out->cell[out->n]);
-    out->vis[out->n][0] = 0;
-    /* For non-coerce with a chain entry, an active undef belongs to the entry
-       (which raises NoMethodError); for coerce, undef falls through to TypeError. */
-    out->ans[out->n] = (unsigned char)((!gone || (!is_coerce && ent >= 0)) ? 1 : 0);
-    out->val[out->n++] = vs[i].n;
+  for (int i = 0; i < g->nhook; i++) {
+    ver_cell_name(g->hook[i].cell, out->cell[i]);
+    out->vis[i][0] = 0;
+    out->ans[i] = (unsigned char)g->hook[i].present;
+    out->val[i] = g->hook[i].version;
   }
   out->els = 0;
   return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
@@ -27067,11 +27060,11 @@ static int ver_guard_at_cmp(const void *a, const void *b) {
   return x->depth != y->depth ? y->depth - x->depth : x->id - y->id;
 }
 static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, const char *name) {
-  int k = 0;
-  while (k < c->nver_guards && !(c->ver_guards[k].cls == cls && c->ver_guards[k].sg == sg && sp_streq(c->ver_guards[k].name, name))) k++;
-  if (k < c->nver_guards) return &c->ver_guards[k];
+  int k = ver_history_guard(c, cls, sg, name);
+  if (k >= 0) return &c->ver_guards[k];
+  k = c->nver_guards;
   if (!(k & (k - 1))) c->ver_guards = sp_xrealloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1));
-  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name_dup(name), cls, 0, 0, 0, sg };
+  c->ver_guards[c->nver_guards++] = (struct VerGuard){ .name = name_dup(name), .cls = cls, .sg = sg };
   return &c->ver_guards[k];
 }
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
@@ -28123,6 +28116,37 @@ static void ver_enum_edit_cells(Compiler *c, int keep) {
   }
 }
 
+/* A hook's chain guard records the absence decision made by ver_need_hooks.
+   Save the exact tests alongside the cells we keep. A later load record
+   over rewritten nodes can give another first instance or another span. */
+static void ver_settle_hook(Compiler *c, struct VerGuard *g) {
+  free(g->hook);
+  g->hook = NULL;
+  g->nhook = 0;
+  if (!g->chain || g->cls < 0 || g->cls >= c->nclasses) return;
+  const ClassInfo *cls = &c->classes[g->cls];
+  if (!cls->instantiated && !(cls->name && is_builtin_reopen(cls->name))) return;
+  int ar = cplan_hook_op_arity(g->name);
+  int ix = ar >= 0 ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, g->cls, 0, g->name, ar, VF_NONE) : -1;
+  int entry = ix >= 0 && c->ver_entries[ix].scope >= 0;
+  int coerce = sp_streq(g->name, "coerce");
+  if (!coerce && entry && c->ver_entries[ix].absent == 2) return;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS);
+  if (nv <= 0) return;
+  if (ar >= 0) g->hook = sp_xmalloc((size_t)nv * sizeof *g->hook);
+  for (int j = 0; j < nv; j++) {
+    char cname[32];
+    ver_cell_name(vs[j].cell, cname);
+    ver_cell_keep(c, cname);
+    if (ar < 0 || vs[j].v->kind == LR_REMOVE) continue;
+    /* An active undef delegates to the raising entry. For coerce it
+       falls through to TypeError. */
+    int present = vs[j].v->kind != LR_UNDEF || (!coerce && entry);
+    g->hook[g->nhook++] = (struct VerHookCell){ vs[j].cell, vs[j].n, present };
+  }
+}
+
 void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
   free(c->ver_cell_dropped);
@@ -28206,22 +28230,7 @@ void ver_cells_settle(Compiler *c) {
   if (any) refl_md_table_cells(c, ver_cell_keep);
   /* (the run-time method table's guarded rows, emit_dsend_table) */
   if (any) dsend_table_cells(c, ver_cell_keep);
-  /* (chain guard cells read by runtime operator/protocol hooks, cplan_hook_live_cells) */
-  for (int i = 0; any && i < c->nver_guards; i++) {
-    const struct VerGuard *g = &c->ver_guards[i];
-    if (!g->chain || g->cls < 0 || g->cls >= c->nclasses) continue;
-    if (!c->classes[g->cls].instantiated && !(c->classes[g->cls].name && is_builtin_reopen(c->classes[g->cls].name))) continue;
-    int ar = cplan_hook_op_arity(g->name);
-    int ix = ar >= 0 ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, g->cls, 0, g->name, ar, VF_NONE) : -1;
-    if (!sp_streq(g->name, "coerce") && ix >= 0 && c->ver_entries[ix].scope >= 0 && c->ver_entries[ix].absent == 2) continue;
-    ElabVersion vs[VER_MAX_ARMS];
-    int nv = hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS);
-    for (int j = 0; j < nv; j++) {
-      char cname[32];
-      ver_cell_name(vs[j].cell, cname);
-      ver_cell_keep(c, cname);
-    }
-  }
+  for (int i = 0; any && i < c->nver_guards; i++) ver_settle_hook(c, &c->ver_guards[i]);
   /* (the cells an implicit conversion's bridge row reads, cplan_conv_live_cells) */
   for (int k = 0; any && k < c->nclasses; k++)
     for (int n = 0; conv_hook_names[n]; n++) {

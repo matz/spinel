@@ -1993,7 +1993,8 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
 /* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
    a strcmp. Out of line, it is compiled once per program instead of at each
    of the dozens of places sp_class_eq inlines into (the ancestors walk behind
-   is_a?, ===, <= has ten); those keep the id compare, the common case. */
+   is_a?, ===, <= has about a dozen); those keep the id compare, the common
+   case. */
 static SP_NOINLINE sp_bool sp_class_eq_by_name(sp_Class a, sp_Class b) {
   /* (the first name rooted while the second is built: sp_poly_eq_slow) */
   const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);

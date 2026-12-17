@@ -4936,7 +4936,7 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
   }
   buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
   if (opt.enc)
-    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+    buf_printf(b, "sp_str_apply_encoding(_t%d, _t%d); ", ts, tm);
   buf_printf(b, "_t%d; })", ts);
 }
 
@@ -5642,6 +5642,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      proc literal's function is: a nested default block's function
      written straight into g_procs landed in the middle of this one. */
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  int literals = fzl_mark();
   Buf *pb = &dproc_buf;
   /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
      in a Hash subclass's) has its self in a temporary of the caller's
@@ -5711,6 +5712,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   cg_pre_leave(sv_pre); g_self = sv_self;
   buf_puts(pb, "}\n");
   buf_drain_to(&dproc_buf, &g_procs);
+  fzl_publish(literals);
   if (dp_val) {
     /* (the copy is rooted across the hash's own allocation, which runs
        before the constructor stores it) */

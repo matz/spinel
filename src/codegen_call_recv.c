@@ -6561,33 +6561,15 @@ static void emit_merge_blk_store(Compiler *c, int blk, TyKind rt, const char *hn
   else emit_blk_value_as(c, blk, ty_hash_val(rt), hold, b);
   buf_puts(b, "); }\nelse { ");
 }
-/* emit_blk_value_as in the oint form of an Integer or Float kind vt: a
-   block value that can be nil (`fetch(i) { nil }`) answers it rather than
-   raising at the unwrap. A body with a `next` keeps the plain form, lifted. */
+/* A nilable numeric result stays in the same slot through an ordinary
+   tail, a next or an empty body. */
 static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int bbody = nt_ref(nt, blk, "body");
-  if (vp_first_jump(c->nt, bbody, VJ_NEXT) >= 0) {
-    buf_printf(b, "%s(", oint_of(vt)); emit_blk_value_as(c, blk, vt, 0, b); buf_puts(b, ")");
-    return;
-  }
-  int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-  int bval = bn > 0 ? bb[bn - 1] : -1;
-  buf_puts(b, "({ ");
-  Buf *saved_pre = g_pre; g_pre = b;
-  emit_block_lead(c, bbody, bn - 1, b, 0);
-  if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {   /* as emit_blk_value_as */
-    emit_stmt(c, bval, b, 0);
-    g_pre = saved_pre;
-    buf_printf(b, "%s; })", oint_nil(vt));
-    return;
-  }
-  Buf tv; memset(&tv, 0, sizeof tv);
-  if (bval >= 0) emit_oint_expr(c, bval, vt, &tv);
-  g_pre = saved_pre;
-  buf_puts(b, tv.p ? tv.p : oint_nil(vt));
-  free(tv.p);
-  buf_puts(b, "; })");
+  char dest[32]; snprintf(dest, sizeof dest, "_t%d", ++g_tmp);
+  buf_printf(b, "({ %s %s = %s;\n", oint_ctype(vt), dest, oint_nil(vt));
+  CgPre saved = cg_pre_enter(b, g_indent);
+  emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
+  cg_pre_leave(saved);
+  buf_printf(b, " %s; })", dest);
 }
 
 static void emit_merge_arg_boxed(Compiler *c, int arg, Buf *b) {
@@ -13603,7 +13585,7 @@ int enc_const_path(const NodeTable *nt, int n) {
   if (!pt || !pn || !sp_streq(pn, "Encoding")) return 0;
   return pk == NK_ConstantReadNode || (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0);
 }
-static int str_force_encoding_mode(Compiler *c, const int *argv, int argc) {
+static const char *str_force_encoding_mode(Compiler *c, const int *argv, int argc) {
   const NodeTable *nt = c->nt;
   const char *fe_nm = NULL;
   if (argc >= 1) {
@@ -13614,7 +13596,6 @@ static int str_force_encoding_mode(Compiler *c, const int *argv, int argc) {
       if (!fe_nm) fe_nm = nt_str(nt, argv[0], "content");
     }
   }
-  int fe_bin = 0, fe_txt = 0;
   if (fe_nm) {
     char fe_up[32]; size_t fl = 0;
     for (; fe_nm[fl] && fl < sizeof fe_up - 1; fl++) {
@@ -13622,12 +13603,11 @@ static int str_force_encoding_mode(Compiler *c, const int *argv, int argc) {
       fe_up[fl] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : (ch == '_' ? '-' : ch);
     }
     fe_up[fl] = 0;
-    fe_bin = sp_streq(fe_up, "ASCII-8BIT") || sp_streq(fe_up, "BINARY");
-    /* US-ASCII has no tag of its own: it is text, so a high byte reads as
-       the invalid character it is there rather than as a binary byte */
-    fe_txt = sp_streq(fe_up, "UTF-8") || sp_streq(fe_up, "US-ASCII") || sp_streq(fe_up, "ASCII");
+    if (sp_streq(fe_up, "ASCII-8BIT") || sp_streq(fe_up, "BINARY")) return "SP_STR_BINARY";
+    if (sp_streq(fe_up, "US-ASCII") || sp_streq(fe_up, "ASCII")) return "SP_STR_US_ASCII";
+    if (sp_streq(fe_up, "UTF-8")) return "SP_STR_UTF8";
   }
-  return fe_bin ? 1 : fe_txt ? 0 : -1;
+  return "-1";
 }
 /* force_encoding(enc) with an enc that is no literal (a local, a default
    parameter): the runtime picks the tag from the Encoding or name. */
@@ -13651,13 +13631,11 @@ static int force_encoding_arg_hold(Compiler *c, const char *name, const int *arg
    argument held in _a<ta>. A frozen handle raises before the argument is
    converted, as in CRuby. */
 static void emit_strbuf_force_encoding_mode(Compiler *c, const char *h, const int *argv, int argc, int ta, Buf *b) {
-  if (!ta) buf_printf(b, "%d", str_force_encoding_mode(c, argv, argc));
+  if (!ta) buf_puts(b, str_force_encoding_mode(c, argv, argc));
   else buf_printf(b, "sp_String_is_frozen(%s) ? -1 : sp_force_encoding_mode(_a%d)", h, ta);
 }
 /* ta: the held argument, or -1 to evaluate it here */
 static void emit_str_force_encoding_held(Compiler *c, const char *name, const char *r, const int *argv, int argc, int ta, Buf *b) {
-  int mode = str_force_encoding_mode(c, argv, argc);
-  int fe_bin = mode == 1, fe_txt = mode == 0;
   int trc = ++g_tmp;
   buf_printf(b, "({ const char *_t%d = %s;", trc, r);
   if (ta < 0) {
@@ -13668,13 +13646,10 @@ static void emit_str_force_encoding_held(Compiler *c, const char *name, const ch
   /* a nil receiver (a nullable String slot, #4567) is NoMethodError, not the
      FrozenError the mutability check reads a NULL as */
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"%s\"); sp_str_check_mutable(_t%d); ", trc, name, trc);
-  if (ta)
-    buf_printf(b, "int _m%d = sp_force_encoding_mode(_a%d); if (_m%d == 1) sp_str_as_binary(_t%d);"
-                  " else if (_m%d == 0) sp_str_as_text(_t%d); _t%d; })",
-               trc, ta, trc, trc, trc, trc, trc);
-  else if (fe_bin) buf_printf(b, "sp_str_as_binary(_t%d); })", trc);
-  else if (fe_txt) buf_printf(b, "sp_str_as_text(_t%d); })", trc);
-  else buf_printf(b, "_t%d; })", trc);
+  buf_printf(b, "sp_str_apply_encoding(_t%d, ", trc);
+  if (ta) buf_printf(b, "sp_force_encoding_mode(_a%d)", ta);
+  else buf_puts(b, str_force_encoding_mode(c, argv, argc));
+  buf_puts(b, "); })");
 }
 void emit_str_force_encoding(Compiler *c, const char *name, const char *r, const int *argv, int argc, Buf *b) {
   /* encode! transcodes; force_encoding only retags */

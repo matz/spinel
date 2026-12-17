@@ -28021,6 +28021,17 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     }
   }
 
+  /* e.with_index { |x, i| } on an Enumerator held in a variable or answered by a method of the program's: the walk
+     reads the Enumerator's values boxed (its to_a), whatever it yields. Left to the body, the value's `<<` typed it
+     a String Array, and the String read as one crashed. */
+  if (sp_streq(name, "with_index") && p0 && rt == TY_ENUMERATOR && recv >= 0) {
+    NodeKind rk = nt_kind(nt, recv);
+    int held = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+               rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode ||
+               (rk == NK_CallNode && an_user_defines_method(c, nt_str(nt, recv, "name")));
+    if (held && bp_widen(comp_scope_of(c, block), p0, TY_POLY)) changed = 1;
+  }
+
   /* array.combination(k)/permutation(k) { |c| } binds the k-element sub-array;
      `{ |x, y| }` spreads it, each parameter an element (the block an
      Enumerator's `each { |x, y| }` hands over before its parameters are

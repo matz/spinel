@@ -1167,6 +1167,11 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, ")");
       return 1;
     }
+    /* (a boxed one may be a name or an index: the run time tells) */
+    if (lmat == TY_POLY) {
+      buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
     int tv = ++g_tmp;
     emit_indent(g_pre, g_indent);
     { Buf ib_; memset(&ib_, 0, sizeof ib_); emit_int_expr(c, argv[0], &ib_); buf_printf(g_pre, "sp_int _t%d = %s;\n", tv, ib_.p ? ib_.p : "0"); free(ib_.p); }

@@ -1802,7 +1802,7 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   t = hold_operand(c, x, TY_POLY, 0, t, 1, " ", b);
   int native = repr_native_call_handle(c, v);
   /* (to_s of a String subclass instance is a new String, #9968) */
-  buf_printf(b, nt_name_is(nt, v, SYM_TO_S) && program_has_strsub(c)
+  buf_printf(b, (nt_name_is(nt, v, SYM_TO_S) || sp_streq(nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "", "to_str")) && program_has_strsub(c)
                 ? "sp_rbval_is_string(_t%d) ? sp_poly_to_s_strbuf(_t%d) : "
                 : "sp_rbval_is_string(_t%d) ? sp_poly_as_strbuf(_t%d) : ", t, t);
   int sn = nt_safe_nav(nt, v), sn_skip = g_sn_skip;
@@ -4565,6 +4565,18 @@ static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
   else buf_printf(b, "_t%d = sp_poly_pat_keyed(_t%d); _t%d; })", t, t, t);
 }
 
+/* The temporary a hash pattern's match condition kept its keyed value in, which its binding reads rather than
+   ask the value's #deconstruct_keys a second time (CRuby calls it once per pattern); 0 for none. Kept for the last
+   condition emitted of each pattern. */
+static int g_pmk_pat[64], g_pmk_tmp[64], g_pmk_n;
+static int pm_keyed_cached(int pat) {
+  for (int i = g_pmk_n; i-- > 0 && i >= g_pmk_n - 64; )
+    if (g_pmk_pat[i % 64] == pat) return g_pmk_tmp[i % 64];
+  return 0;
+}
+static void pm_keyed_cache(int pat, int t) {
+  g_pmk_pat[g_pmk_n % 64] = pat; g_pmk_tmp[g_pmk_n % 64] = t; g_pmk_n++;
+}
 /* Hash-pattern match condition over a BOXED value (any hash variant),
    expression form: the value is a hash, every listed key is present, and
    each value sub-pattern matches. Used for nested hash patterns (a hash
@@ -4579,9 +4591,18 @@ static void emit_pm_hash_cond_poly(Compiler *c, int pat, const char *hexpr, Buf 
      (#3161/#3180). */
   int hc_const = nt_ref(nt, pat, "constant");
   char subj0[24]; snprintf(subj0, sizeof subj0, "_t%d", th0);
+  /* (the keyed value kept where the statement's pre code declares it, for the binding: pm_keyed_cached) */
+  int keep = g_pre ? ++g_tmp : 0;
+  if (keep) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", keep, keep);
+  }
   buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d = ", th0, hexpr, th);
+  if (keep) buf_printf(b, "_t%d = ", keep);
   pm_keyed(c, pat, subj0, b);
   buf_puts(b, ";");
+  if (keep) pm_keyed_cache(pat, keep);
+  else pm_keyed_cache(pat, 0);
   buf_printf(b, " sp_bool _t%d = 0; (void)_t%d; "
                 "int _t%d = (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id));",
              tf, tf, tok, th, th);
@@ -6168,10 +6189,11 @@ static void emit_pm_bind_hash_poly(Compiler *c, int pat, const char *hexpr, int 
   /* deconstruct a user object (a Struct/Data read as a boxed poly) into its
      keyed hash so the per-key reads below find the members; a real hash is
      left untouched by the runtime guard (#3161/#3180). */
-  int thd = ++g_tmp;
+  int thd = ++g_tmp, kept = pm_keyed_cached(pat);
   emit_indent(b, indent);
   buf_printf(b, "sp_RbVal _t%d = ", thd);
-  pm_keyed(c, pat, hexpr, b);
+  if (kept) buf_printf(b, "_t%d", kept);
+  else pm_keyed(c, pat, hexpr, b);
   buf_puts(b, ";\n");
   char hbuf[24]; snprintf(hbuf, sizeof hbuf, "_t%d", thd);
   hexpr = hbuf;
@@ -15969,18 +15991,27 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
       else if (at == TY_POLY && !ty_is_untyped(pt)) emit_unbox_repr(c, repr_rendered(c, pt, wa.pt_h), src, &vb);
       else buf_puts(&vb, src);
       char selfp[160];
-      snprintf(selfp, sizeof selfp, "((sp_%s *)%s)", c->classes[wmdc].c_name, objp);
+      /* (a method that takes its self boxed, an Object reopening's: the dispatch's box) */
+      if (repr_self_boxed(c, kmi)) {
+        if (box_tv < 0) { free(vb.p); continue; }
+        snprintf(selfp, sizeof selfp, "_t%d", box_tv);
+      }
+      else snprintf(selfp, sizeof selfp, "((sp_%s *)%s)", c->classes[wmdc].c_name, objp);
       const char *val = vb.p ? vb.p : "";
       Buf pre = {0}, args = {0};
       char raise[640];
+      /* (and a plain Object.new, whose box carries the builtin Object's id) */
+      char olab[48] = "";
+      if (box_tv >= 0 && repr_self_boxed(c, kmi) && k == comp_core_class(c, CORE_OBJECT))
+        snprintf(olab, sizeof olab, " case SP_BUILTIN_OBJECT:");
       if (emit_arm_args_text(c, kmi, selfp, &val, 1, &pre, &args, NULL, raise, sizeof raise)) {
-        buf_printf(b, " case %d: { ", k);
+        buf_printf(b, " case %d:%s { ", k, olab);
         if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, b);
         buf_printf(b, "%s%s(%s%s); break; }", pre.p ? pre.p : "",
                    mc_method(c, arm), selfp, args.p ? args.p : "");
       }
       else
-        buf_printf(b, " case %d: { %s break; }", k, raise);
+        buf_printf(b, " case %d:%s { %s break; }", k, olab, raise);
       free(vb.p); free(pre.p); free(args.p);
       continue;
     }

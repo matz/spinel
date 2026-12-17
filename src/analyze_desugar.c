@@ -21000,6 +21000,16 @@ int desugar_value_callable_forwards(Compiler *c) {
        callee answers from the outer block, not from this literal */
     if (anon) nt_node_set_int(nt, blocknode, "fwd_yield", 1);
     else nt_node_set_int(nt, blocknode, "fwd_made", 1);
+    /* the forwarded value, read again where the block's proc is built, is
+       the proc's shape source (sp_proc_shape_from): a method the forward
+       reaches reads the Proc's or Method's #parameters off it, and a
+       generator's trampoline takes its arity (sp_proc_take_shape). A
+       local's read only, which costs nothing to repeat; the hoisted temp
+       (__fwdc_N) is one. */
+    if (!anon && ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) {
+      int sv = nt_clone_subtree(nt, ex);
+      if (sv >= 0) nt_node_set_ref(nt, blocknode, "fwd_shape", sv);
+    }
 
     nt_node_set_ref(nt, id, "block", blocknode);  /* call now takes a literal block */
     for (int j = 0; anon && j < n0; j++)

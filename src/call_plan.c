@@ -12192,13 +12192,13 @@ static const BuiltinResult *arm_results_for(Compiler *c, int id, const char *nam
 
 /* Does the program give a class value the name through a method of its own on what every class value is an
    object of: Object, Module, Class, Kernel or BasicObject (`class Object; private def top`)? Such a method answers
-   for a class value whatever the builtin tables hold (`Integer.send(:top)`). As the plan answers class-value call id
-   for the name: the version live where it runs. */
-static int cls_side_program_answers(Compiler *c, int id, const char *name) {
+   for a class value whatever the builtin tables hold (`Integer.send(:top)`). Ask at id for the version live there,
+   using CT_METHODS for a call and CT_CAPTURE for the name a Method captures. */
+static int cls_side_program_answers(Compiler *c, int id, const char *name, unsigned flags) {
   static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
   for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
     int k = comp_core_class(c, owners[i]);
-    if (k >= 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 1;
+    if (k >= 0 && call_target(c, id, k, name, flags, NULL) >= 0) return 1;
   }
   return 0;
 }
@@ -12209,9 +12209,9 @@ int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
   if (!name) return 0;
   int builtin = builtin_singleton("Object", name, BSG_ANY).any;
   if (nt_ref(c->nt, id, "block") < 0)
-    return builtin || cls_side_program_answers(c, id, name);
+    return builtin || cls_side_program_answers(c, id, name, CT_METHODS);
   return builtin && !object_method_reads_block(name) && !is_class_eval_family(name) &&
-         !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name);
+         !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name, CT_METHODS);
 }
 
 TyKind cplan_class_arm_result(Compiler *c, int id) {
@@ -13828,20 +13828,9 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   CplanCaptureGuard g = { .root_vis = -1 };
   capture_root_visibility(c, id, sym, &g);
   g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
-                  !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1);
-  /* (nor a method the program gives every class value: a top-level def, a
-     reopening of Object, Kernel, Module or Class) */
-  static const char *const roots[] = { "Class", "Module", "Object", "Kernel", "BasicObject" };
-  for (int k = 0; g.class_value && k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    int root = 0;
-    for (int i = 0; kn && i < (int)(sizeof roots / sizeof roots[0]); i++) root |= sp_streq(kn, roots[i]);
-    if (!root) continue;
-    mtab_enter(c);   /* (the plan's own read: the name on a root's chain) */
-    if (comp_method_in_chain(c, k, sym, NULL) >= 0) g.class_value = 0;
-    mtab_leave(c);
-  }
-  if (g.class_value && call_target(c, -1, -1, sym, CT_TOP, NULL) >= 0) g.class_value = 0;
+                  !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1) &&
+                  !cls_side_program_answers(c, id, sym, CT_CAPTURE) &&
+                  call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0;
   int def = c->scopes[wrapper].def_node;
   if (nt_int(c->nt, def, "bam_may_lack", 0))
     g.builtin = nt_int(c->nt, def, "bam_never_made", 0) ? CP_BAM_NEVER : CP_BAM_BUILTIN;

@@ -703,9 +703,11 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
   return is_class_body_acting_name(cn) || is_user || blk_arg;
 }
 
-/* The same for a singleton-class body, which runs only the output calls. */
+/* A singleton-class body runs its output calls and the compiler's
+   raise for a failed declaration. */
 int prog_sclass_call_executable(Compiler *c, int id) {
-  return is_stmt_output_name(nt_str(c->nt, id, "name"));
+  const char *name = nt_str(c->nt, id, "name");
+  return is_stmt_output_name(name) || (is_raise_alias(name) && cplan_builtin_call(c, id));
 }
 
 /* Is the load of an autoload in a singleton class body that no emitter

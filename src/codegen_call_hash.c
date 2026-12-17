@@ -630,7 +630,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   int keys = keep_default && sp_streq(transform, "transform_keys");
-  const char *op = keep_default ? "sp_poly_hash_splice" : "sp_poly_hash_replace";
+  const char *op = keep_default ? "sp_poly_hash_transform_splice" : "sp_poly_hash_replace";
   /* an empty `{}` has no variant of its own: it is read as the receiver's */
   Buf eb; memset(&eb, 0, sizeof eb);
   /* an object answering #to_hash converts through it, at the call's turn
@@ -658,7 +658,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
     if (keep_default) {
       buf_printf(b, " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, _t%d, NULL))"
-                    " sp_poly_hash_splice(sp_box_obj(_t%d, %s), sp_box_obj(_t%d, %s), %d); else ",
+                    " sp_poly_hash_transform_splice(sp_box_obj(_t%d, %s), sp_box_obj(_t%d, %s), %d); else ",
                  trp, trp, hash_box_cls(rt), to, hash_box_cls(rt), keys);
     }
     else buf_printf(b, " sp_hash_iter_check_replace(_t%d, _t%d);", trp, to);

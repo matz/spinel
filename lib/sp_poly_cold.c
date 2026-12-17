@@ -2486,7 +2486,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
    kind. Its own switch tested only the byte tag, so a String value read from
    a String-valued source as its handle was refused as no String
    (`h.merge!(*[{"c" => "d"}, {"e" => "f"}])`). */
-void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
+static void sp_poly_hash_copy_pairs(sp_RbVal dst, sp_RbVal src, int existing_only)
 {
   if (dst.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(dst.cls_id)) return;
   if (src.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(src.cls_id)) return;
@@ -2500,8 +2500,13 @@ void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
   SP_GC_ROOT_RBVAL(v);
   for (sp_int i = 0; i < ks->len; i++) {
     if (!sp_hash_snapshot_value(src, &cursor, ks->data[i], &v)) continue;
+    if (existing_only && !sp_poly_has_key(dst, ks->data[i])) continue;
     sp_poly_set_poly(dst, ks->data[i], v);
   }
+}
+
+void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src) {
+  sp_poly_hash_copy_pairs(dst, src, 0);
 }
 
 /* A Data's keyword key: a Symbol, a String, or an object whose to_str returns the name (rb_check_id) */
@@ -19893,19 +19898,23 @@ void sp_hash_wb_want_string(sp_RbVal v, int nil_ok, const char *what, const char
   if (sp_rbval_is_string(v) || (nil_ok && v.tag == SP_TAG_NIL)) return;
   sp_raise_hash_writeback_kind(v, what, into);
 }
-sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v, int keys) {
+sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return v;
   if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)) {
-    /* transform_values! overwrites existing entries. Lowering it to a
-       clear and refill would spuriously add keys during iteration. */
+    /* The callback can freeze the receiver or delete an earlier entry.
+       Updating the surviving values must never reinsert a deleted key. */
+    sp_poly_hash_check_mutable(recv);
     if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL)) {
       if (keys && sp_poly_length(recv)) sp_raise_hash_iter_add();
-      sp_poly_hash_merge_into(recv, v);
+      sp_poly_hash_copy_pairs(recv, v, 1);
       return recv;
     }
     return sp_poly_hash_replace(recv, v, 1);
   }
   return sp_poly_replace(recv, v);
+}
+sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v) {
+  return sp_poly_hash_transform_splice(recv, v, 0);
 }
 sp_PolyArray *sp_poly_sort(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))
@@ -21453,7 +21462,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       else sp_PolyPolyHash_set(out, k, sp_penum_call1(blk, v));
     }
     sp_RbVal r = sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
-    return bang ? sp_poly_hash_splice(recv, r, keys) : r;
+    return bang ? sp_poly_hash_transform_splice(recv, r, keys) : r;
   }
   if (op == SP_PENUM_TO_H) {
     /* Hash#to_h yields the key and the value as two values, where map

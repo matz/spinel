@@ -14848,7 +14848,8 @@ sp_RbVal sp_poly_replace_any(sp_RbVal recv, sp_RbVal src);
 /* The lowered bang transform (analyze.c): the transformed hash goes into
    the receiver; any other value is a `break` out of the block and is the
    answer, with the receiver untouched. */
-sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v, int keys);
+sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v);
+sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys);
 /* OpenStruct.new(hash) where hash is a runtime value (not a literal): seed the
    member table from the hash's entries, keys coerced to symbols. Copies, so
    mutating the OpenStruct does not alter the source hash (#3194). */

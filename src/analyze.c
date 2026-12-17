@@ -7113,7 +7113,7 @@ static int tf_collect_jump(const NodeTable *nt, int jump, void *ud) {
   j->n++;
   return 0;
 }
-/* The names of transform_bang_break_walk's locals, after the call's tag. */
+/* The names of transform_bang_walk's locals, after the call's tag. */
 typedef struct { char h[96], k[96], n[96], o[96], v[96], r[96], i[96]; int keys; } TfWalk;
 /* One step of the walk with `val` the block's value (a fresh node each
    call): transform_values! stores it, h[k] = val; transform_keys! takes it
@@ -7137,7 +7137,7 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
     te_call(nt, te_lvread(nt, w->n), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), nt_new_node(nt, "TrueNode") }, 2), -1) };
   return ast_paren(nt, ast_stmts(nt, st, 4));
 }
-/* transform_values! / transform_keys! { } whose block breaks: the bang
+/* transform_keys! and transform_values! with a break: the bang
    forms change the receiver as they walk it, so a `break v` answers v and
    leaves the entries walked before it changed (CRuby's
    rb_hash_transform_values_bang and rb_hash_transform_keys_bang). Splicing
@@ -7160,16 +7160,19 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
 
    Hash#each answers its receiver; each_with_index answers __tfo unless a
    break left it. A `next v` the block owns becomes the step of v (the
-   parenthesized store). Answers 0, changing nothing, for a block with no
-   break or with a redo, one whose parameters are not one plain name (`|v|`;
+   parenthesized store). Answers 0, changing nothing, for a values block with no
+   break, a block with a redo, one whose parameters are not one plain name (`|v|`;
    not `|(a, b)|`, `_1` or `it`), a mapping argument, a `next` with a splat,
    and transform_keys! asked late (below): those keep the splice. */
-static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
+static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
   if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, id, "arguments") >= 0) return 0;
-  if (vp_first_jump(nt, blk, VJ_BREAK) < 0 || vp_first_jump(nt, blk, VJ_REDO) >= 0) return 0;
+  /* A key change deletes the old key before trying to insert the new
+     one. During iteration the insertion can raise on the very first step. */
+  if (!sp_streq(nm, "transform_keys!") && vp_first_jump(nt, blk, VJ_BREAK) < 0) return 0;
+  if (vp_first_jump(nt, blk, VJ_REDO) >= 0) return 0;
   /* (asked late, a parameter's Hash of one key kind is read through a copy
      the new keys widen, which the caller's Hash never sees: the splice's
      replace widens the caller's, so transform_keys! keeps it there) */
@@ -7312,7 +7315,7 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
     recv = last;
     nm = nt_str(nt, id, "name");
   }
-  if (transform_bang_break_walk(c, id, recv, late)) return;
+  if (transform_bang_walk(c, id, recv, late)) return;
   int blk = nt_ref(nt, id, "block");
   int inner = nt_new_node(nt, "CallNode");
   int rargs = nt_new_node(nt, "ArgumentsNode");

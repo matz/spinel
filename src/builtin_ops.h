@@ -209,11 +209,11 @@ typedef enum {
   BOPE_ARRAY_DIG_N,       /* Array#dig with two or more keys (typed) */
   BOPE_ARRAY_SUM1,        /* Array#sum(seed) without a block (poly) */
   BOPE_ARRAY_CONCAT,      /* Array#concat(*arrays) (poly) */
-  BOPE_ARRAY_BLOCK_INDEX, /* Array#block index */
+  BOPE_ARRAY_BLOCK_INDEX, /* mixed Array#index, rindex with block, no arguments */
   BOPE_ARRAY_DELETE, /* Array#delete */
-  BOPE_ARRAY_EACH_INDEX, /* Array#each index */
-  BOPE_ARRAY_EXTREME, /* Array#extreme */
-  BOPE_ARRAY_FIND, /* Array#find */
+  BOPE_ARRAY_EACH_INDEX, /* Array#each_index with block */
+  BOPE_ARRAY_EXTREME, /* mixed Array#min, max without arguments or block */
+  BOPE_ARRAY_FIND, /* mixed Array#find, detect with block and optional Proc ifnone */
   BOPE_ARRAY_PREPEND, /* Array#prepend */
   BOPE_ARRAY_INDEX_V,     /* Array#index / find_index / rindex of a value (poly) */
   BOPE_ARRAY_CYCLE_ENDLESS, /* Array#cycle with no count or block (stage 3) */

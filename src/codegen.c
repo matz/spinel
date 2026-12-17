@@ -19901,6 +19901,95 @@ static int emit_super_const_missing(Compiler *c, int id, Scope *s, Buf *b) {
   return 1;
 }
 
+/* Once the receiver (if any) is in place, every call to a method of
+   the program binds its arguments and its trailing block slot alike.
+   The receiver alone may need a comma before a block-only signature. */
+static void emit_super_call_tail(Compiler *c, int id, Scope *s, int mi, int has_recv, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  /* A class method may take its class ahead of the parameters. Its
+     argument list still has no instance receiver (elems_want_hold). */
+  if (m->is_cmethod && has_recv && m->nparams) buf_puts(b, ", ");
+  const char *lead = has_recv && !m->is_cmethod ? ", " : "";
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
+  else emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+  emit_super_block_arg(c, id, s, m, has_recv || m->nparams > 0, b);
+  buf_puts(b, ")");
+}
+
+/* Prepend keeps the next method under a shadow name in the same class. */
+static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, const char *shadow, Buf *b) {
+  /* The plan's target for the generated shadow in this class: it, or the
+     entry over a layer of versions under its name (the call plan's
+     super_layer_entry), whose arms run it */
+  int smi = super_plan_mi(c, id);
+  if (smi >= 0 && !(c->scopes[smi].class_id == st->class_id &&
+                    (c->scopes[smi].entry == ENTRY_DISPATCH ||
+                     (c->scopes[smi].name && sp_streq(c->scopes[smi].name, shadow)))))
+    smi = -1;
+  if (g_plan_check && smi >= 0) cplan_served("super");
+  cplan_check_missing(c, id, smi, st->class_id, shadow, 0, "super");
+  if (g_plan_check && smi >= 0) ucall_observe(c, id, smi, st->class_id, 0);
+  /* A replaced shadow has its own versioned C name, as the entry's arms do. */
+  if (smi >= 0) buf_puts(b, mc_method(c, &c->scopes[smi]));
+  else buf_printf(b, "sp_%s_%s", c->classes[st->class_id].c_name, mc(shadow));
+  /* the shadow is a method of this same class, so it takes self as this
+     method holds it: a program class's struct pointer, a reopened
+     builtin's own value (an Integer, an Object's boxed value), or the
+     String handle where either side holds one */
+  buf_puts(b, "(");
+  /* (the shadow is a method of an ancestor of the receiver's class when the
+     super is a copy of an alias's) */
+  /* (or of the class an entry's arm inlined this body for, which is the receiver's: a subclass's entry holds self as its own) */
+  if (smi >= 0 && (st->class_id != s->class_id || (g_emitting_class_id >= 0 && g_emitting_class_id != st->class_id)) && !repr_self_handle(c, smi))
+    buf_printf(b, "(sp_%s *)", c->classes[st->class_id].c_name);
+  emit_reopen_self_arg(c, id, smi, b);
+  if (smi >= 0) {
+    emit_super_call_tail(c, id, s, smi, 1, b);
+    return;
+  }
+  /* A shadow without a scope has no parameter layout to read. */
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) {
+    for (int i = 0; i < s->nparams; i++) { buf_puts(b, ", "); emit_scope_local_ref(c, s, s->pnames[i], b); }
+  }
+  else emit_args_filled(c, smi, nt_ref(c->nt, id, "arguments"), ", ", b);
+  buf_puts(b, ")");
+}
+
+static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
+  int takes_cls = cmethod_takes_self_cls(c, &c->scopes[mi]);
+  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
+  if (takes_cls) {
+    /* A method that takes no class can only run on its own (#5995). */
+    if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+    else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
+  }
+  emit_super_call_tail(c, id, s, mi, takes_cls, b);
+}
+
+static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
+  int defcls = c->scopes[mi].class_id;
+  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
+  /* A top-level def takes no self. */
+  if (defcls < 0) {
+    emit_super_call_tail(c, id, s, mi, 0, b);
+    return;
+  }
+  if (repr_self_boxed(c, mi)) {
+    /* Object's methods take self boxed: any value can be the receiver. So
+       do an Array, Hash or Numeric reopening's (emit_method_signature),
+       which a program class deriving from it reaches by super --
+       activesupport's HashWithIndifferentAccess#reverse_merge -- and which
+       have no struct to cast self to. */
+    emit_reopen_self_boxed(c, s, b);
+  }
+  else if (class_is_exc_reopen(c, defcls))
+    buf_printf(b, "(sp_Exception *)%s", g_self);
+  else if (repr_self_handle(c, mi) || repr_self_handle(c, (int)(s - c->scopes)))
+    emit_reopen_self_arg(c, id, mi, b);
+  else buf_printf(b, "(sp_%s *)%s", c->classes[defcls].c_name, g_self);
+  emit_super_call_tail(c, id, s, mi, 1, b);
+}
+
 static void emit_super_value(Compiler *c, int id, Buf *b) {
   refuse_from_plan(c, id, CRF_LIMIT, "super-refusal");
   if (g_plan_check) ucall_emitted(id);
@@ -20064,45 +20153,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   const Scope *st = comp_super_site(c, s);
   const char *shadow = s->is_cmethod ? NULL : comp_super_shadow(c, st);
   if (shadow) {
-    /* The plan's target for the generated shadow in this class: it, or the
-       entry over a layer of versions under its name (the call plan's
-       super_layer_entry), whose arms run it */
-    int smi = super_plan_mi(c, id);
-    if (smi >= 0 && !(c->scopes[smi].class_id == st->class_id &&
-                      (c->scopes[smi].entry == ENTRY_DISPATCH ||
-                       (c->scopes[smi].name && sp_streq(c->scopes[smi].name, shadow)))))
-      smi = -1;
-    int served = smi >= 0;
-    if (g_plan_check && served) cplan_served("super");
-    cplan_check_missing(c, id, smi, st->class_id, shadow, 0, "super");
-    if (g_plan_check && smi >= 0) ucall_observe(c, id, smi, st->class_id, 0);
-    /* A replaced shadow has its own versioned C name, as the entry's arms do. */
-    if (smi >= 0) buf_puts(b, mc_method(c, &c->scopes[smi]));
-    else buf_printf(b, "sp_%s_%s", c->classes[st->class_id].c_name, mc(shadow));
-    /* the shadow is a method of this same class, so it takes self as this
-       method holds it: a program class's struct pointer, a reopened
-       builtin's own value (an Integer, an Object's boxed value), or the
-       String handle where either side holds one */
-    buf_puts(b, "(");
-    /* (the shadow is a method of an ancestor of the receiver's class when the
-       super is a copy of an alias's) */
-    /* (or of the class an entry's arm inlined this body for, which is the receiver's: a subclass's entry holds self as its own) */
-    if (smi >= 0 && (st->class_id != s->class_id || (g_emitting_class_id >= 0 && g_emitting_class_id != st->class_id)) && !repr_self_handle(c, smi))
-      buf_printf(b, "(sp_%s *)", c->classes[st->class_id].c_name);
-    emit_reopen_self_arg(c, id, smi, b);
-    if (ty_k == NK_ForwardingSuperNode && smi >= 0) {
-      /* laid out over the shadow's parameters as any bare super is: passed
-         slot by slot, a `**` went into the shadow's first keyword */
-      emit_zsuper_args(c, s, &c->scopes[smi], ", ", b);
-    }
-    else if (ty_k == NK_ForwardingSuperNode) {
-      for (int i = 0; i < s->nparams; i++) { buf_puts(b, ", "); emit_scope_local_ref(c, s, s->pnames[i], b); }
-    }
-    else emit_args_filled(c, smi, nt_ref(c->nt, id, "arguments"), ", ", b);
-    /* the shadow's `&b` is a C parameter like any parent's: left off, a module
-       method taking a block did not link */
-    if (smi >= 0) emit_super_block_arg(c, id, s, &c->scopes[smi], 1, b);
-    buf_puts(b, ")");
+    emit_super_shadow(c, id, s, st, shadow, b);
     return;
   }
   /* Strip __prep N prefix to get the user method name for parent chain lookup. */
@@ -20238,23 +20289,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       return;
     }
     if (g_plan_check) ucall_observe(c, id, cmi, cdef, 0);
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[cmi]));
-    /* `super` in a class method keeps the receiving class: forward ours. */
-    if (cmethod_takes_self_cls(c, &c->scopes[cmi]))
-    {
-      /* a body that does not take its receiving class is only ever run on
-         its own class: pass that, not "none", or the parent's body builds
-         and names the parent (#5995) */
-      char own[48];
-      snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
-      buf_printf(b, "%s%s", cmethod_takes_self_cls(c, s) ? "_sp_cls" : own,
-                 c->scopes[cmi].nparams > 0 ? ", " : "");
-    }
-    if (ty_k == NK_ForwardingSuperNode) emit_zsuper_args(c, s, &c->scopes[cmi], "", b);
-    else emit_args_filled(c, cmi, nt_ref(c->nt, id, "arguments"), "", b);
-    emit_super_block_arg(c, id, s, &c->scopes[cmi],
-                         c->scopes[cmi].nparams > 0 || cmethod_takes_self_cls(c, &c->scopes[cmi]), b);
-    buf_puts(b, ")");
+    emit_super_class_target(c, id, s, cmi, b);
     return;
   }
   int defcls = -1;
@@ -20308,11 +20343,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         int upf = c->scopes[upi].yields ? scope_proc_form_of(c, upi) : -1;
         if (upf >= 0) upi = upf;
         buf_printf(b, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[upi]), g_self);
-        if (ty_k == NK_ForwardingSuperNode) emit_zsuper_args(c, s, &c->scopes[upi], ", ", b);
-        else emit_args_filled(c, upi, args_id, ", ", b);
-        /* the reopening's initialize may keep a block parameter: a separate C parameter */
-        emit_super_block_arg(c, id, s, &c->scopes[upi], 1, b);
-        buf_puts(b, ")");
+        emit_super_call_tail(c, id, s, upi, 1, b);
         return;
       }
       int spread = ty_k != NK_ForwardingSuperNode && argv2 && nt_argv_has_splat(c->nt, argv2, argc2) &&
@@ -20871,40 +20902,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
                uname, scn, raise_tail_value_node(c, id));
     return;
   }
-  /* a top-level def (Object's private method) is a function with no self to pass */
-  int toplevel = defcls < 0;
-  if (toplevel)
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-  else if (repr_self_boxed(c, mi)) {
-    /* Object's methods take self boxed: any value can be the receiver. So
-       do an Array, Hash or Numeric reopening's (emit_method_signature),
-       which a program class deriving from it reaches by super --
-       activesupport's HashWithIndifferentAccess#reverse_merge -- and which
-       have no struct to cast self to. */
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    emit_reopen_self_boxed(c, s, b);
-  }
-  /* a user exception subclass's super reaching its builtin parent's
-     reopening: that method takes the runtime's sp_Exception */
-  else if (class_is_exc_reopen(c, defcls))
-    buf_printf(b, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[mi]), g_self);
-  else if (repr_self_handle(c, mi) || repr_self_handle(c, (int)(s - c->scopes))) {
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    emit_reopen_self_arg(c, id, mi, b);
-  }
-  else
-    buf_printf(b, "%s((sp_%s *)%s", mc_method(c, &c->scopes[mi]), c->classes[defcls].c_name, g_self);
-  if (ty_k == NK_ForwardingSuperNode) {
-    /* The parent may declare more than this method does -- an optional,
-       `*rest`, a keyword, `**` -- which a bare super leaves to their defaults
-       and empties, as CRuby does (#4852). */
-    emit_zsuper_args(c, s, &c->scopes[mi], toplevel ? "" : ", ", b);
-  }
-  else {
-    emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), toplevel ? "" : ", ", b);
-  }
-  emit_super_block_arg(c, id, s, &c->scopes[mi], !toplevel || c->scopes[mi].nparams > 0, b);
-  buf_puts(b, ")");
+  emit_super_instance_target(c, id, s, mi, b);
 }
 
 /* The class at the root of the program's superclass chain. */

@@ -1062,7 +1062,7 @@ int block_param_rebind_len(const NodeTable *nt, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
 /* Valued-break-from-block state (see codegen_util.c). */
-/* A block mutator reached through a boxed Array (emit_face_arm): the
+/* A block operation reached through a boxed Array (emit_face_arm): the
    receiver node, the temp holding the box, and whether the emitter ran the
    loop on the box itself (emit_array_filter_loop), so nothing is written
    back from the poly copy. */
@@ -2080,6 +2080,8 @@ void emit_elem_entry(Buf *b, int hash, TyKind rt, const char *cname, const char 
 void emit_array_entry(Buf *b, const char *k, const char *op);
 void emit_hash_entry(Buf *b, TyKind hrt, const char *op);
 void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text);
+void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value);
+void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg);
 TyKind typed_elem_held(TyKind rt);
 static inline int typed_elem_is_handle(TyKind rt) {
   const TyTraits *tr = ty_traits_of(rt);
@@ -3362,6 +3364,7 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
    temp (sp_strbuf_read, sp_unbox_class). */
 int view_bind_temp(int node, int t);
+int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn);   /* a dispatch temp, read as its oint where it holds a nilable number boxed */
 /* A materialized receiver. Close both binding and type with view_unwind. */
 ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
 /* One group per call. Start with NULL and unwind to the call's view_mark. */
@@ -3566,6 +3569,7 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_range_clone(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_range_freeze(Compiler *c, const BopCtx *x, Buf *b);
 /* Array row emitters (codegen_call_array.c) */
+int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_shift_n(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_cycle_n(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_last(Compiler *c, const BopCtx *x, Buf *b);
@@ -3586,7 +3590,6 @@ int emit_op_array_sum0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_boxed_array_count(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_compact_bang(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_flatten(Compiler *c, const BopCtx *x, Buf *b);
-int emit_op_array_push(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_insert_n(Compiler *c, const BopCtx *x, Buf *b);
 int emit_scalar_array_transpose(Compiler *c, int id, int recv, TyKind rt,
                                 const char *name, int argc, Buf *b);
@@ -3997,7 +4000,7 @@ void defer_mark(Compiler *c, DeferMark *m, Buf *b);
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz);
 void defer_done(Compiler *c, DeferMark *m);
 /* an arm emitted under a silent probe (codegen_call.c) */
-typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
+typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves, swaps; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
 void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre);
 void arm_probe_dropped(ArmProbe *p);
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok);

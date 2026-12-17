@@ -5846,6 +5846,9 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) { key = sp_arr
         SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(key);
         sp_StrStrHash_set_e((sp_StrStrHash*)v.v.p, sp_rbval_string_bytes(key), sp_poly_as_strbuf(val));
       }
+      /* ENV's snapshot (a boxed ENV's read, sp_env_box_read): a nil value deletes the variable, as ENV#[]= does */
+      else if (sp_rbval_is_string(key) && val.tag == SP_TAG_NIL && sp_StrStrHash_env_p((sp_StrStrHash*)v.v.p))
+        sp_StrStrHash_delete((sp_StrStrHash*)v.v.p, sp_rbval_string_bytes(key));
       else sp_poly_typed_hash_store_miss(key, val, "String", "String");
       break;
     case SP_BUILTIN_STR_INT_HASH:
@@ -9028,8 +9031,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
 }
 
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
-  /* a boxed generator, endless Enumerator or endless Range pairs as it is
-     pulled */
+  /* a boxed generator, endless Enumerator or open-ended Range pairs as it is
+     pulled (a beginless one raises then) */
   if (sp_poly_io_lines_p(arr)) {
     sp_Enumerator *r = sp_Enumerator_with_index(sp_io_each_enumerator((sp_File *)arr.v.p, SPL("each_line")), off);
     r->meth = SPL("each_with_index");
@@ -9039,10 +9042,11 @@ sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
       ((arr.cls_id == SP_BUILTIN_ENUMERATOR &&
         (((sp_Enumerator *)arr.v.p)->gen || ((sp_Enumerator *)arr.v.p)->endless ||
          sp_enum_live((sp_Enumerator *)arr.v.p))) ||
-       (arr.cls_id == SP_BUILTIN_RANGE && ((sp_Range *)arr.v.p)->noend))) {
+       (arr.cls_id == SP_BUILTIN_RANGE && (((sp_Range *)arr.v.p)->noend || ((sp_Range *)arr.v.p)->nobeg)))) {
     sp_Enumerator *src = arr.cls_id == SP_BUILTIN_ENUMERATOR ? (sp_Enumerator *)arr.v.p
                                                              : sp_Enumerator_new_from(arr);
     sp_Enumerator *r = sp_Enumerator_with_index(src, off);
+    if (arr.cls_id == SP_BUILTIN_RANGE) return sp_enum_with_src(r, arr, SPL("each_with_index"));   /* it inspects as the Range's */
     r->meth = SPL("each_with_index");
     return r;
   }
@@ -11670,15 +11674,22 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
   /* a boxed IO's lines, each read when the walk calls for the next item */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("each_line"));
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p &&
-      ((sp_Range *)arr.v.p)->noend) {
+      ((sp_Range *)arr.v.p)->noend && !((sp_Range *)arr.v.p)->nobeg) {
     sp_Range *r = (sp_Range *)arr.v.p;
     sp_endless_range_cap *cap = (sp_endless_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
     /* The capture is the second slot: it dies inside sp_Enumerator_new_gen and
        is read later still, when the fiber first runs sp_endless_range_gen. */
     SP_GC_ROOT(cap);
     cap->first = r->first; cap->step = r->step ? r->step : 1;
-    sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_nil());
-    e->source = arr; e->meth = SPL("each");
+    sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_float(INFINITY));
+    e->source = arr; e->has_src = TRUE; e->meth = SPL("each");   /* it inspects as the Range's own */
+    return e;
+  }
+  /* a beginless one cannot be walked: CRuby makes the Enumerator and raises
+     only once it is walked or sized */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p && ((sp_Range *)arr.v.p)->nobeg) {
+    sp_Enumerator *e = sp_Enumerator_new_gen(sp_range_nobeg_gen, NULL, sp_box_nil());
+    e->source = arr; e->has_src = TRUE; e->meth = SPL("each");
     return e;
   }
   /* ...and an endless String Range streams by succ the same way (its end as
@@ -12841,6 +12852,13 @@ int sp_bsearch_answer(sp_RbVal r, int *smaller, int *sat) {
     if (isnan(r.v.f)) sp_raise_cls("ArgumentError", SPL("comparison of Float with 0 failed"));
     if (r.v.f == 0.0) return 1;
     *smaller = r.v.f < 0.0;
+  }
+  /* A Complex is numeric. Its comparison with zero can answer nil. */
+  else if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_COMPLEX) {
+    sp_oint cmp = sp_poly_complex_cmp(r, sp_box_int(0));
+    if (cmp.nil) sp_raise_cls("ArgumentError", SPL("comparison of Complex with 0 failed"));
+    if (cmp.v == 0) return 1;
+    *smaller = cmp.v < 0;
   }
   /* a Bignum or a Rational is a number as an Integer is */
   else if (r.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(r)) {
@@ -15126,8 +15144,14 @@ static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_b
   }
   /* an endless Range streams through the generator sp_Enumerator_new_from makes */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
-      ((sp_Range *)v.v.p)->noend)
+      ((sp_Range *)v.v.p)->noend && !((sp_Range *)v.v.p)->nobeg)
     return sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+  /* ...and a beginless one's raises once it is walked or sized (sp_Enumerator_size) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && ((sp_Range *)v.v.p)->nobeg) {
+    sp_Enumerator *r = sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+    sp_gc_wb((void *)r); r->source = v; r->has_src = TRUE;
+    return r;
+  }
   /* ...so does an endless String Range, by succ */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last)
     return sp_regroup_walked(sp_srange_endless_enum(v, 1), v, n, cons, lazy);
@@ -19906,6 +19930,7 @@ sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim) {
   cap->lim = lim;
   return sp_Enumerator_new_gen(sp_enum_cmp_raise_gen, cap, sp_box_nil());
 }
+void sp_range_nobeg_gen(sp_Fiber *f) { (void)f; sp_range_nil_begin_raise(); }
 void sp_endless_range_gen(sp_Fiber *f) {
   sp_endless_range_cap *cap = (sp_endless_range_cap *)f->user_data;
   /* a step past 2**63 - 1 goes on into Bignums, as CRuby's walk and the

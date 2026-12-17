@@ -8486,6 +8486,14 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     at = nt_new_node(nt, "ParenthesesNode");
     nt_node_set_ref(nt, at, "body", body);
     nt_replace_child(nt, par, id, at);
+    /* (a parameter's default: the scope's record of it, which the call site evaluates, follows) */
+    NodeKind pk = nt_kind(nt, par);
+    if (pk == NK_OptionalParameterNode || pk == NK_OptionalKeywordParameterNode)
+      for (int si = 0; si < c->nscopes; si++) {
+        Scope *ds = &c->scopes[si];
+        for (int q = 0; ds->pdefault && q < ds->nparams; q++)
+          if (ds->pdefault[q] == id) ds->pdefault[q] = at;
+      }
   }
   else {
     nt_reset_keeping_arm(nt, id, "ParenthesesNode");
@@ -54200,4 +54208,97 @@ int desugar_class_eval_value_tail(Compiler *c) {
   free(par);
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+
+/* A constant written a value that a literal picks out of a literal, the
+   other parts of no effect: `X = [Foo, 1][0]`, `X = [1, Foo].last`,
+   `X = (1; Foo)`, and the receiver of a call that is the value,
+   `X = [Data, 1][0].define(:a)`. The write is of the part picked, `X = Foo`, as it runs
+   the same: the class (or the class a builder makes, `[Struct.new(:x),
+   1][0]`) is then the constant's to every pass, and `class X::Helper` or
+   a reopening `class X` goes to it, as CRuby does. Left as it was, the
+   constant named no class the passes knew: `class X::Helper` defined a
+   top-level Helper. Not where the program defines a method of the name
+   the pick calls (it may be an Array's of its own). */
+static int cpv_named_by_program(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
+  return 0;
+}
+static int cpv_pick(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return -1;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_ParenthesesNode) {
+    int b = nt_ref(nt, v, "body");
+    if (b < 0 || nt_kind(nt, b) != NK_StatementsNode) return -1;
+    int n = 0; const int *s = nt_arr(nt, b, "body", &n);
+    if (n < 1) return -1;
+    for (int i = 0; i < n - 1; i++) if (subtree_has_side_effect(c, s[i])) return -1;
+    return s[n - 1];
+  }
+  if (k != NK_CallNode || nt_safe_nav(nt, v) || nt_ref(nt, v, "block") >= 0) return -1;
+  int rv = nt_ref(nt, v, "receiver");
+  const char *nm = nt_str(nt, v, "name");
+  if (rv < 0 || nt_kind(nt, rv) != NK_ArrayNode || !nm) return -1;
+  int en = 0; const int *ev = nt_arr(nt, rv, "elements", &en);
+  int an = 0; const int *av = nt_call_args(nt, v, &an);
+  long long ix;
+  if (sp_streq(nm, "[]") && an == 1 && nt_kind(nt, av[0]) == NK_IntegerNode) ix = nt_int(nt, av[0], "value", 0);
+  else if (sp_streq(nm, "first") && an == 0) ix = 0;
+  else if (sp_streq(nm, "last") && an == 0) ix = -1;
+  else return -1;
+  if (ix < 0) ix += en;
+  if (ix < 0 || ix >= en) return -1;
+  for (int i = 0; i < en; i++) {
+    NodeKind ek = nt_kind(nt, ev[i]);
+    if (ek == NK_SplatNode || ek == NK_KeywordHashNode) return -1;
+    if (i != ix && subtree_has_side_effect(c, ev[i])) return -1;
+  }
+  if (cpv_named_by_program(nt, nm)) return -1;
+  return ev[ix];
+}
+/* The part picked for the write's value, or else for the receiver of a
+   call that is the value (`X = [Data, 1][0].define(:a)`); *holder the node
+   whose ref *field it goes to. -1 when neither is picked. */
+static int cpv_target_of(Compiler *c, int v) {
+  int t = -1;
+  for (int d = 0; d < 16; d++) {
+    int p = cpv_pick(c, v);
+    if (p < 0) break;
+    t = v = p;
+  }
+  return t;
+}
+static int cpv_target(Compiler *c, int id, int *holder, const char **field) {
+  const NodeTable *nt = c->nt;
+  int v = nt_ref(nt, id, "value"), t = cpv_target_of(c, v);
+  *holder = id; *field = "value";
+  if (t < 0 && v >= 0 && nt_kind(nt, v) == NK_CallNode && !nt_safe_nav(nt, v)) {
+    t = cpv_target_of(c, nt_ref(nt, v, "receiver"));
+    *holder = v; *field = "receiver";
+  }
+  return t;
+}
+int desugar_const_picked_value_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  int h; const char *f;
+  return cpv_target(c, id, &h, &f) >= 0;
+}
+int desugar_const_picked_value_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int h; const char *f;
+  int t = cpv_target(c, id, &h, &f);
+  if (t < 0) return 0;
+  /* (the part leaves its old place, which holds a nil now: one parent) */
+  const int *par = lower_parents(c, lc);
+  int op = par ? par[t] : -1;
+  if (op >= 0) {
+    int nil = nt_new_node(nt, "NilNode");
+    comp_grow_node_arrays(c);
+    c->nscope[nil] = c->nscope[t];
+    nt_replace_child(nt, op, t, nil);
+  }
+  nt_node_set_ref(nt, h, f, t);
+  return 1;
 }

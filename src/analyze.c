@@ -15088,6 +15088,14 @@ static int enum_stream_serves(Compiler *c, int id, int cid, const char *hname) {
   return call_target(c, id, cid, hname, CT_METHODS, NULL) >= 0 &&
          call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0;
 }
+/* Integer Range#sum can read the endpoints even when #each is missing. */
+int an_range_endpoint_sum(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!sp_streq(nt_str(nt, id, "name"), "sum") || nt_ref(nt, id, "block") >= 0) return 0;
+  int n = 0;
+  const int *args = nt_call_args(nt, id, &n);
+  return n == 0 || (n == 1 && infer_type(c, args[0]) == TY_INT);
+}
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):
    the call is renamed onto it, receiver, arguments and block as written.
@@ -15648,12 +15656,11 @@ static int desugar_enum_method_recv(Compiler *c) {
        synthesized streaming / __enum_to_a helpers. */
     if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY) {
       int rcid = comp_core_class(c, CORE_RANGE);
-      int ran = 0; const int *rav = call_args(nt, id, &ran);
+      int ran = 0; call_args(nt, id, &ran);
       int rn_lit = nt_paren_single(nt, recv);
       int endless_lit = rn_lit >= 0 && nt_kind(nt, rn_lit) == NK_RangeNode && nt_ref(nt, rn_lit, "right") < 0;
       int range_own =
-        (sp_streq(qn, "sum") && blk < 0 &&
-         (ran == 0 || (ran == 1 && infer_type(c, rav[0]) == TY_INT))) ||
+        an_range_endpoint_sum(c, id) ||
         ((sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set")) && endless_lit) ||
         (core_method_vis("Range", qn, 0, NULL) == 1 &&
          !(sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set") ||

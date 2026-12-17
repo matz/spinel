@@ -30068,9 +30068,12 @@ RangeEachPlan cplan_range_each(Compiler *c, int id) {
   if (!c || (id >= 0 && cplan_builtin_call(c, id))) return RANGE_EACH_NATIVE;
   int rcid = comp_core_class(c, CORE_RANGE);
   if (rcid < 0) return RANGE_EACH_NATIVE;
-  if (id >= 0 && name_list_has(c->classes[rcid].undefs, c->classes[rcid].nundefs, "each") &&
-      (cplan_undef_before(c, id, rcid, "each") ||
-       (cplan_undef_at(c, id, rcid, "each") != 0 && cplan_undef_stops(c, id, rcid, "each"))))
+  /* A later def removes each from the final undef list. Check the
+     site's load record before consulting the end-of-load fallback. */
+  int undef = id >= 0 ? cplan_undef_at(c, id, rcid, "each") : 0;
+  if (undef > 0 || (undef < 0 && (cplan_undef_before(c, id, rcid, "each") ||
+      (name_list_has(c->classes[rcid].undefs, c->classes[rcid].nundefs, "each") &&
+       cplan_undef_stops(c, id, rcid, "each")))))
     return RANGE_EACH_MISSING;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, rcid, "each", CT_METHODS | CT_REACH, &ml);

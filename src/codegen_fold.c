@@ -7297,10 +7297,6 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     if (up.mi >= 0 && up.via == UC_REOPEN) return 0; }
   int f_ifnone = !inc && !quant && iargc == 1;   /* the one argument is_enum_pull_walk takes */
   int noblk = inc || quant || pblk >= 0;
-  const char *p0_orig = noblk ? NULL : block_param_name(c, block, 0);
-  const char *p0 = p0_orig ? rename_local(p0_orig) : NULL;
-  const char *p1_orig = noblk ? NULL : block_param_name(c, block, 1);
-  const char *p1 = p1_orig ? rename_local(p1_orig) : NULL;
   int body = noblk ? -1 : nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   Scope *bsc = noblk ? NULL : comp_scope_of(c, block);
@@ -7391,32 +7387,31 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     else if (q_one) buf_printf(g_pre, "if (%s && ++_t%d > 1) break;\n", hit, tres);
     else buf_printf(g_pre, "if (%s) { _t%d = 1; break; }\n", hit, tres);
   }
-  /* bind block params: two params autosplat an array element; one binds it,
-     or for take_while the first of the values a step yielded */
-  LocalVar *lv0f = p0_orig && bsc ? scope_local(bsc, p0_orig) : NULL;
-  if (p0 && lv0f) {   /* a discard param (`_`) has no declared local: skip */
-    Repr pr0 = repr_of_slot(c, lv0f);
-    TyKind pt0 = pr0.as_ty;
-    emit_indent(g_pre, din);
-    buf_printf(g_pre, "lv_%s = ", p0);
-    { char vx[96];
-      if (p1) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, 0)", tv);
+  /* bind block params: an optional, a rest, a post or a keyword by the proc
+     distribution (find yields the step's item as one value, take_while each
+     value the step yielded); else two or more params autosplat an array
+     element, and one binds it, or for take_while the first of the values a
+     step yielded */
+  char vals[96];
+  if (take) snprintf(vals, sizeof vals, "sp_yielded_args(_t%d->yields_pair, _t%d)", te, tv);
+  else snprintf(vals, sizeof vals, "sp_yielded_args(0, _t%d)", tv);
+  if (!noblk && !emit_boxed_step_binds(c, block, vals, g_pre, din, 0)) {
+    for (int k = 0; block_param_name(c, block, k); k++) {
+      const char *pk = block_param_name(c, block, k);
+      LocalVar *lvk = bsc ? scope_local(bsc, pk) : NULL;
+      if (!lvk) continue;   /* a discard param (`_`) has no declared local: skip */
+      Repr pr = repr_of_slot(c, lvk);
+      char vx[96];
+      if (block_param_name(c, block, 1)) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
       else if (take) snprintf(vx, sizeof vx, "sp_yielded_first(_t%d->yields_pair, _t%d)", te, tv);
       else snprintf(vx, sizeof vx, "_t%d", tv);
-      if (pt0 == TY_POLY) buf_puts(g_pre, vx);
-      else emit_unbox_repr(c, pr0, vx, g_pre); }
-    buf_puts(g_pre, ";\n");
-  }
-  LocalVar *lv1f = p1_orig && bsc ? scope_local(bsc, p1_orig) : NULL;
-  if (p1 && lv1f) {
-    Repr pr1 = repr_of_slot(c, lv1f);
-    TyKind pt1 = pr1.as_ty;
-    emit_indent(g_pre, din);
-    buf_printf(g_pre, "lv_%s = ", p1);
-    { char vx[48]; snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, 1)", tv);
-      if (pt1 == TY_POLY) buf_puts(g_pre, vx);
-      else emit_unbox_repr(c, pr1, vx, g_pre); }
-    buf_puts(g_pre, ";\n");
+      emit_indent(g_pre, din);
+      buf_printf(g_pre, "lv_%s = ", rename_local(pk));
+      if (pr.as_ty == TY_POLY) buf_puts(g_pre, vx);
+      else if (slot_is_oint(lvk)) emit_unbox_nilable_repr(c, pr, vx, g_pre);
+      else emit_unbox_repr(c, pr, vx, g_pre);
+      buf_puts(g_pre, ";\n");
+    }
   }
   { int sv_in = g_indent; g_indent = din;
     emit_iter_step_lead(c, body, bn - 1, g_pre, din);

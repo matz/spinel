@@ -26767,11 +26767,12 @@ static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanEnumUnd
   CplanCells *out = &plan->cells;
   int start = out->n;
   int nm, front[VER_MAX_ARMS], nf = 0;
+  int installed[VER_MAX_ARMS];
   const LrMixin *mx = elab_class_mixins(c, k, &nm);
   for (int i = nm - 1; i >= 0; i--) {
     const LrMixin *m = &mx[i];
     if (m->kind != LR_PREPEND) continue;
-    int first = out->n;
+    int first = out->n, carries = 1;
     if (!(m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref)))) {
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || !comp_enum_reaches(c, mod)) continue;
@@ -26783,10 +26784,14 @@ static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanEnumUnd
            only while both the prepend and its undef are live. */
         if (!enum_undef_history(c, mod, name, out)) return 0;
       }
-      if (out->n == first && elab_method_at(c, mod, name, 0, p, NULL) == ELAB_NO) continue;
+      /* A later undef needs the prepend as a guard even if the module
+         did not bring an Enumerable copy to the front of the chain. */
+      carries = elab_method_at(c, mod, name, 0, p, NULL) != ELAB_NO;
+      if (out->n == first && !carries) continue;
     }
     int cell = (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0);
     if (!cell || nf == VER_MAX_ARMS) return 0;
+    installed[nf] = carries;
     front[nf++] = cell;
     for (int u = first; u < out->n; u++) plan->gate[u] = nf;
   }
@@ -26797,6 +26802,7 @@ static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanEnumUnd
   for (int i = 0; i < nf; i++) {
     int j = out->n++;
     ver_prepend_cell_name(front[i], out->cell[j]);
+    if (!installed[i]) plan->gate[j] = ENUM_GATE_ONLY;
     out->vis[j][0] = 0;
     out->val[j] = 1;
     out->ans[j] = 0;

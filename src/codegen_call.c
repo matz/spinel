@@ -15964,6 +15964,7 @@ static int emit_guarded_cells_test(Compiler *c, const CplanCells *cs, const int 
   while (n > 0 && !cs->vis[n - 1][0] && cs->ans[n - 1] == tail) n--;
   for (int i = 0; i < n; i++) if (!cs->ans[i] || cs->vis[i][0]) last = i;
   for (int i = 0; i < n; i++) {
+    if (gate && gate[i] == ENUM_GATE_ONLY) continue;
     if (gate && gate[i]) {
       int j = gate[i] - 1;
       emit_cell_match(c, cs->cell[j], cs->val[j], b);

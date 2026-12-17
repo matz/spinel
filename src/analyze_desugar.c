@@ -15586,9 +15586,16 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* The receiver can also be a subclass that no longer has the
        reduction. Leave the call in place when its lookup can vary. */
     if (form == ENE_ARGERR && is_reduce_alias(nm)) {
-      if (ci >= 0 && cplan_enum_may_undef(c, ci, nm, 1)) form = ENE_NONE;
-      for (int j = 0; j < nq; j++)
-        if (cplan_enum_may_undef(c, q[j], nm, 1)) form = ENE_NONE;
+      /* A literal Class#new constructs that class. A program's own
+         constructor or a class-valued receiver may return a subclass. */
+      int own = 0;
+      int exact = ci >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_NEW) &&
+                  nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))) &&
+                  cplan_new_class(c, recv, &own) == ci && !own && !cplan_has_method(c, recv, ci, "new", CT_CMETHOD);
+      int varies = ci >= 0 && cplan_enum_may_undef(c, ci, nm, !exact);
+      for (int j = 0; j < nq && !varies; j++)
+        varies = cplan_enum_may_undef(c, q[j], nm, 1);
+      if (varies) continue;
     }
     /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
     if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;

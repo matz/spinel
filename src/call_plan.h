@@ -3070,7 +3070,9 @@ int cplan_presence_class(Compiler *c, int id);
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
 /* A wrapper's undef only participates after its prepend runs.
-   gate[i] is the one-based index of that prepend's test, or zero. */
+   gate[i] is the one-based index of that prepend's test, or zero.
+   A gate-only prepend activates the wrapper without answering the call. */
+enum { ENUM_GATE_ONLY = -1 };
 typedef struct { CplanCells cells; int gate[VER_MAX_ARMS]; } CplanEnumUndef;
 /* The version cells that hide an inherited Enumerable method on cls.
    1 for class-body undefs, 0 for none, -1 for a mixed history. */

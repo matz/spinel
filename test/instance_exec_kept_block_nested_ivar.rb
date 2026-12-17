@@ -42,3 +42,11 @@ hooks[:tick].call
 p m.count
 other = Record.new([])
 Runner.new(hooks[:tick]).run(other) rescue p $!.class
+
+# a `defined?` of an ivar in a nested block still asks after the ivar
+class Asker
+  def initialize = (@x = 1)
+  def build(hooks) = hooks.on(:ask) { [1].map { defined?(@x) } }
+end
+Asker.new.build(hooks)
+p hooks[:ask].call

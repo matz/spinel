@@ -1677,6 +1677,8 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
      instance_variable_get / _set (ie_rself_ivars); so is `@x op= v`, `@x
      ||= v` or `@x &&= v`, which ie_rself_literal spells as that read and
      write first (cbi_lower_op_writes) */
+  /* (a `defined?` of an ivar in a nested block asks after the ivar, which the call the rewrite makes is not) */
+  if (k == NK_DefinedNode && nested && (ie_rself_use(c, nt_ref(nt, n, "value"), nested) & 4)) return 2;
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
     /* (in a nested block: through a local the literal's own body sets to its self, ie_rself_nested_ivars) */
     int own = nested == 2 ? 2 : nested ? 4 : 1;
@@ -1836,7 +1838,10 @@ static void ie_map_fit(Compiler *c);
 static void ie_rself_literal(Compiler *c, int lit) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = nt_ref(nt, lit, "body"), params = nt_ref(nt, lit, "parameters");
-  int u = ie_rself_use(c, body, 0) | ie_rself_use(c, params, 0);
+  /* (a nested block's ivar in a parameter's default runs ahead of the body, which sets the local it would read) */
+  int up = ie_rself_use(c, params, 0);
+  if (up & 4) up |= 2;
+  int u = ie_rself_use(c, body, 0) | up;
   if (body < 0 || !u) return;
   /* (a nested block's ivars go through a local the body's statements set first: a body of another shape has none) */
   if ((u & 4) && nt_kind(nt, body) != NK_StatementsNode) u |= 2;

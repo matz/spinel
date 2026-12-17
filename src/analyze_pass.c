@@ -9583,7 +9583,7 @@ static int mcb_local_use(const char *nm) {
   for (int k = 0; nm && ok[k]; k++) if (sp_streq(nm, ok[k])) return 1;
   return 0;
 }
-static int *method_caps_boxed(Compiler *c, int *out_n) {
+int *method_caps_boxed(Compiler *c, int *out_n) {
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = nt_parents(nt);
   int *out = NULL, n = 0, cap = 0;
@@ -20057,7 +20057,6 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
    program. A target a site changes within the round is read fresh by the
    next round, which the change brings. -1 names no method to bind. */
 #define CAP_UNASKED (-2)
-static int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
@@ -20181,6 +20180,38 @@ static int method_recv_all_named(Compiler *c, int recv, int nmn) {
     if (comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn)) nmn--;
   }
   return nmn == 0 && !local_takes_unwritten_value(c, sc, vn);
+}
+
+/* A Method and its to_proc trampoline reach the same parameter slots.
+   A boxed receiver can also have an ordinary implementation of [] or
+   ===, so record the captured targets without ending its dispatch. */
+static int bind_method_invocation(Compiler *c, int id, int recv, const char *name,
+                                  int **caps, int **ctmi, int *ncaps, int *changed) {
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY && boxed_recv_may_be_callable(c, recv, name))
+    *changed |= bind_boxed_args_to_captures(c, id, caps, ctmi, ncaps);
+  if (rt != TY_PROC && !(rt == TY_METHOD && is_method_invoke(name))) return 0;
+
+  int *nodes, bound = 0;
+  int n = rt == TY_METHOD ? method_recv_nodes(c, recv, &nodes) : proc_to_proc_method_nodes(c, recv, &nodes);
+  for (int j = 0; j < n; j++) {
+    int mi = method_obj_target_mi(c, nodes[j]);
+    if (mi < 0) continue;
+    int shift = method_call_param_shift(c, nodes[j], mi);
+    *changed |= shift ? bind_call_args_shifted(c, id, mi, shift) : bind_call_params(c, id, mi);
+    bound = 1;
+  }
+  free(nodes);
+  if (rt == TY_PROC) {
+    /* Passing a Method's to_proc through a parameter loses its name.
+       Literal blocks alone never reach a captured Method. */
+    if (!bound && an_program_builds_methods(c) && !sb_proc_only_literal(c, recv, 0))
+      *changed |= bind_boxed_args_to_captures(c, id, caps, ctmi, ncaps);
+    return bound;
+  }
+  if (!method_recv_all_named(c, recv, n))
+    *changed |= bind_boxed_args_to_captures(c, id, caps, ctmi, ncaps);
+  return 1;
 }
 
 /* Index of scopes that currently hold at least one non-rbs_seeded machine-scalar
@@ -20654,34 +20685,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
     }
 
-    /* <method>.call(args): bind the call-site arg types to the target
-       method's params (the Method ABI is the only call site for a method
-       reached solely via method(:sym)). Method#=== is a call too: left
-       out, `method(:len) === "abc"` handed a String to an Integer slot. */
-    if (recv >= 0 && name && (sp_streq(name, "call") || sp_streq(name, "[]") || sp_streq(name, "()") ||
-                              sp_streq(name, "===")) &&
-        infer_type(c, recv) == TY_METHOD) {
-      /* a local re-written to several Methods calls whichever it holds:
-         each target takes the arguments */
-      int *mns;
-      int nmn = method_recv_nodes(c, recv, &mns);
-      for (int j = 0; j < nmn; j++) {
-        int mn = mns[j];
-        int tmi = method_obj_target_mi(c, mn);
-        if (tmi < 0) continue;
-        int shift = method_call_param_shift(c, mn, tmi);
-        if (shift) changed |= bind_call_args_shifted(c, id, tmi, shift);
-        else changed |= bind_call_params(c, id, tmi);
-      }
-      free(mns);
-      if (!method_recv_all_named(c, recv, nmn)) changed |= bind_boxed_args_to_captures(c, id, &caps, &ctmi, &ncaps);
-      continue;
-    }
-    /* ... and `call` or `[]` on a boxed receiver whose class facts do not
-       rule a Method out */
-    if (recv >= 0 && name && (sp_streq(name, "call") || sp_streq(name, "()") || sp_streq(name, "[]")) &&
-        infer_type(c, recv) == TY_POLY && boxed_recv_may_be_callable(c, recv, name))
-      changed |= bind_boxed_args_to_captures(c, id, &caps, &ctmi, &ncaps);
+    if (recv >= 0 && name && is_proc_invoke(name) &&
+        bind_method_invocation(c, id, recv, name, &caps, &ctmi, &ncaps, &changed)) continue;
 
     /* <unbound>.bind_call(obj, args...): the args after the receiver bind to
        the target's params, same as <method>.call -- without this the target's
@@ -20727,26 +20732,6 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (tmi >= 0) changed |= bind_args_params(c, id, tmi, bav + 1, ban - 1);
       }
       if (cvsym) continue;
-    }
-
-    /* <method>.to_proc stored as a Proc: its .call sites are likewise the
-       only way the target method is reached, so bind their arg types to the
-       target's params (the emitted trampoline calls the real C signature). */
-    if (recv >= 0 && name && is_call_alias(name) &&
-        infer_type(c, recv) == TY_PROC) {
-      int *mns, bound = 0;
-      int nmn = proc_to_proc_method_nodes(c, recv, &mns);
-      for (int j = 0; j < nmn; j++) {
-        int mn = mns[j];
-        int tmi = method_obj_target_mi(c, mn);
-        if (tmi < 0) continue;
-        int shift = method_call_param_shift(c, mn, tmi);
-        if (shift) changed |= bind_call_args_shifted(c, id, tmi, shift);
-        else changed |= bind_call_params(c, id, tmi);
-        bound = 1;
-      }
-      free(mns);
-      if (bound) continue;
     }
 
     /* proc >> proc / proc << proc: widen both operands' params to POLY so the
@@ -27134,7 +27119,7 @@ static int block_params_box(Compiler *c, int block) {
 /* May the boxed receiver `recv` of a call `name` be a Proc or a Method
    that the call invokes: a proc-call name, and the class facts (#8530) do
    not rule a Proc or a Method out (`pr`, which a Method's set carries too) */
-static int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name) {
+int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name) {
   if (!is_proc_invoke(name)) return 0;
   const ClsSet *s = cls_fact_node(c, recv);
   return !s || s->all || s->pr;

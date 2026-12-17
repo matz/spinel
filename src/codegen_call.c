@@ -3499,41 +3499,7 @@ int cls_value_owns_name(Compiler *c, int id, const char *name) {
 
 int diag_user_defines(Compiler *c, int id, const char *name) {
   if (comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
-  return recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0;
-}
-
-/* diag_user_defines for a call with an explicit receiver: a top-level def
-   is a private method of Object that no explicit receiver reaches, so it
-   leaves a builtin's arm in place (`def uniq(o) = o.uniq`). */
-int recv_user_defines(Compiler *c, const char *name) {
-  if (comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
-  /* inside a poly dispatch's builtin arm the value is not a user object: the
-     arm re-enters the call's emission for a genuine Array or Hash, and the
-     user class owning the name (a Set#flatten) is not a candidate there */
-  if (g_poly_builtin_arm) return 0;
-  /* the classes whose chain answers the name, on either side, or every
-     class while the chain memo cannot be trusted */
-  int ni, nc;
-  comp_name_responders(c, name, 0, &ni);
-  if (ni > 0) return 1;
-  if (ni == 0) { comp_name_responders(c, name, 1, &nc); if (nc >= 0) return nc > 0; }
-  for (int uk = 0; uk < c->nclasses; uk++) {
-    if (comp_name_responder(c, uk, name, 0) >= 0) return 1;
-    if (comp_name_responder(c, uk, name, CT_CMETHOD) >= 0) return 1;
-  }
-  return 0;
-}
-
-/* recv_user_defines on the instance side alone: a class of the program whose chain answers the name for its objects
-   (a class method of the name is a Class value's, which the receiver may not hold: cplan_boxed_cmethod) */
-int recv_user_defines_instance(Compiler *c, const char *name) {
-  if (comp_name_is_shadow_copy(c, name, SHADOW_PREP) || g_poly_builtin_arm) return 0;
-  int ni;
-  comp_name_responders(c, name, 0, &ni);
-  if (ni >= 0) return ni > 0;
-  for (int uk = 0; uk < c->nclasses; uk++)
-    if (comp_name_responder(c, uk, name, 0) >= 0) return 1;
-  return 0;
+  return cplan_recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0;
 }
 
 /* Like diag_user_defines, but also counts an attr_reader / Struct / Data member
@@ -17753,7 +17719,7 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
      every class passes as one; one it counts as nothing would change the
      count the guard words) */
   if (with_block < 0 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
-  if (recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+  if (cplan_recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* a method_missing anywhere: the classes whose chain answers it, or every
      class while the chain memo cannot be trusted */
   int nmm = 0;

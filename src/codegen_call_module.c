@@ -1462,7 +1462,7 @@ int emit_marshal_value_call(Compiler *c, int id, Buf *b) {
   if (nt_is_const_ref_kind(rk)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   if ((rt != TY_POLY && rt != TY_CLASS) || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;
-  if (repr_of(c, id).kind != RK_BOXED || recv_user_defines(c, name)) return 0;
+  if (repr_of(c, id).kind != RK_BOXED || cplan_recv_user_defines(c, name)) return 0;
   int tr = ++g_tmp, ta = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tr);
   emit_boxed(c, recv, b);

@@ -23757,11 +23757,14 @@ int an_subtree_has_ivar(const NodeTable *nt, int node, int depth) {
    retargets `self` to a local temp (`__ie_N`), turning `self&.format` or
    `self&.Integer` into an external call that raises private-method
    NoMethodError; declining keeps `self` on the non-object instance_eval path. */
-static int ie_subtree_has_self_kernel_call(Compiler *c, int node, const char *rcls, int depth) {
+static int ie_subtree_needs_self(Compiler *c, int node, const char *rcls, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || node >= nt->count || depth > 200) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return 0;
+  /* A nested Proc may be rebound after it escapes. Replacing self
+     with a lexical read here would bypass its invocation's receiver. */
+  if (nt_int(nt, node, "ie_nested_receiver", 0)) return 1;
   int skip = -1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
@@ -23774,12 +23777,12 @@ static int ie_subtree_has_self_kernel_call(Compiler *c, int node, const char *rc
   }
   for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
     int ch = nt_ref_at(nt, node, i);
-    if (ch != skip && ie_subtree_has_self_kernel_call(c, ch, rcls, depth + 1)) return 1;
+    if (ch != skip && ie_subtree_needs_self(c, ch, rcls, depth + 1)) return 1;
   }
   for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
     for (int j = 0; j < n; j++)
-      if (ie_subtree_has_self_kernel_call(c, ids[j], rcls, depth + 1)) return 1;
+      if (ie_subtree_needs_self(c, ids[j], rcls, depth + 1)) return 1;
   }
   return 0;
 }
@@ -23891,8 +23894,8 @@ int desugar_instance_eval_builtin(Compiler *c) {
                        : rt == TY_RATIONAL ? "Rational" : builtin_class_of_type(rt);
       ie_rcls = rcls;
       changed |= ie_subtree_self_calls(c, body, rcls, 0);
-      if (ie_subtree_has_self_kernel_call(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
-          ie_subtree_has_self_kernel_call(c, body, rcls, 0))
+      if (ie_subtree_needs_self(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
+          ie_subtree_needs_self(c, body, rcls, 0))
         continue;
     }
 

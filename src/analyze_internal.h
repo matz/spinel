@@ -686,6 +686,8 @@ void register_rt_sites(Compiler *c);   /* ClassInfo.rt_site of the run-time clas
 int program_def_names(const NodeTable *nt, ANameHash *defnames);
 int body_only_declares(const NodeTable *nt, int body, const ANameHash *defnames);
 /* `@x op= v` / `@x ||= v` / `@x &&= v` as the plain read and write, in place */
+int cbi_defined_ivar_node(const NodeTable *nt, int node);
+void cbi_ivar_presence_result(NodeTable *nt, int node, int predicate);
 void cbi_lower_op_writes(NodeTable *nt, int node);
 void resolve_inherited_aliases(Compiler *c);
 void settle_object_builtin_aliases(Compiler *c);

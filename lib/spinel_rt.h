@@ -3498,6 +3498,9 @@ static SP_NOINLINE sp_RbVal sp_poly_check_str_obj(sp_RbVal v) {
    A comparison or a native argument borrows its bytes at the read. */
 static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
   if (sp_rbval_is_string(v) || sp_strface_b_box(v)) return v;
+  /* A boxed builtin subclass carries its storage id. Ask the Ruby
+     class for to_str only after accepting String values as themselves. */
+  v = sp_poly_bsub_obj(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
     return sp_poly_check_str_obj(v);
   return sp_box_nil();
@@ -3517,9 +3520,7 @@ static inline sp_RbVal sp_kernel_string(sp_RbVal v) {
 }
 static SP_INLINE const char *sp_poly_check_str(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
-    return sp_strface_b_box(sp_poly_check_str_obj(v));
-  return NULL;
+  return sp_strface_b_box(sp_poly_check_str_box(v));
 }
 /* The ANSWER of a #to_str the analysis could pin no further than poly, on its
    way into a String comparison. CRuby's rb_check_string_type checks the answer

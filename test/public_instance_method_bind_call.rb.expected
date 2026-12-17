@@ -1,0 +1,26 @@
+Paint
+:color
+[:paint, "blue"]
+[:brush, 7]
+NameError
+"method 'hidden' for class 'Paint' is private"
+:hidden
+Paint
+NameError
+"method 'tint' for class 'Brush' is protected"
+:tint
+Brush
+:hidden
+[:own, :color]
+"method 'color' for class 'FineBrush' is private"
+FineBrush
+"method 'tone' for module 'Pigment' is private"
+:color
+DryBrush
+:public_instance_method
+:yellow
+effect
+[:paint, "pink"]
+before_error
+Paint
+"method 'f' for module 'Shared' is private"

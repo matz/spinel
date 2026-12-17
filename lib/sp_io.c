@@ -9,6 +9,11 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE   /* pipe2 */
 #endif
+/* CRuby's ext/socket requests the RFC 3542 IPv6 options before the
+   first Darwin socket header. The legacy RFC 2292 API is incompatible. */
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_2292) && !defined(__APPLE_USE_RFC_3542)
+#define __APPLE_USE_RFC_3542
+#endif
 #include "sp_io.h"
 #include "sp_net.h"
 #include "sp_gc.h"   /* sp_mark_string */
@@ -2428,8 +2433,6 @@ static const SpSockConst sp_sock_constants[] = {
        differ across platforms (macOS spells the idle timer TCP_KEEPALIVE). */
 #ifdef TCP_KEEPIDLE
     { "TCP_KEEPIDLE", TCP_KEEPIDLE },
-#elif defined(TCP_KEEPALIVE)
-    { "TCP_KEEPIDLE", TCP_KEEPALIVE },
 #endif
 #ifdef TCP_KEEPALIVE
     { "TCP_KEEPALIVE", TCP_KEEPALIVE },

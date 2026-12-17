@@ -259,7 +259,8 @@ jobs:
       # only repeated an answer already known: about 3.5 minutes a run. They
       # were put here when the pre-push gate did not include them (an Int-
       # keyed hash lost its typed variant for weeks with CI green); it has
-      # since.
+      # since. scale-test has left `make gate` for `make gate-nightly`;
+      # scale-test.yml runs it once a day.
       - name: Run spin's end-to-end check
         if: matrix.os == 'ubuntu-latest' && matrix.cc == 'gcc' && matrix.shard == 1
         run: make spin-check

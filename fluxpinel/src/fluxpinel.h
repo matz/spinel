@@ -208,6 +208,8 @@ typedef struct {
   uint8_t kind;                   /* FX_TR_* */
   uint8_t singleton;              /* the method runs on a class: "A.m", not "A#m" */
   uint8_t levels;                 /* a block: how many blocks deep in its method */
+  uint64_t call;                  /* the serial of the call of the frame that has a
+                                     block literal now (FxBlock.call); 0 for none */
 } FxTrace;
 
 typedef struct FxFrameStack {
@@ -228,6 +230,8 @@ typedef struct FxBlock {
   int depth;                      /* home->depth; the home is live while
                                      fs->serial[depth] == serial */
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
+  uint64_t call;                  /* the serial of that call; the call runs while
+                                     fs->tr[depth].call == call */
   sp_sym sym;                     /* &:sym */
   int lambda;
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
@@ -837,6 +841,7 @@ static int fx_gap_raises;
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
+static int fx_autoload_provided(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby
    names them: gems is on unless --disable-gems (then RbConfig and Gem are
    not defined before the program, and a require of rbconfig or rubygems

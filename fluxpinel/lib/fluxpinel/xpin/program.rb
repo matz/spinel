@@ -31,11 +31,14 @@ module Fluxpinel
       # paths. dirs: the directories of $LOAD_PATH, as real paths. One
       # that holds a file of the program has a path in the binary too
       # (path), so the directory of the files is not below it.
-      def initialize(kit, main, graph, more = [], dirs = [])
+      # gems: the lib directories of the gems of RubyGems, as real paths.
+      # Like a library of spinel, a file of a gem is not a file of the
+      # program: the table has the gems on their own (gems.rb).
+      def initialize(kit, main, graph, more = [], dirs = [], gems: [])
         @kit = kit
         @main = main
         libraries = [kit.packages, kit.builtins, kit.lib, kit.kernel]
-                    .select { |d| File.directory?(d) }.map { |d| File.realpath(d) + "/" }
+                    .select { |d| File.directory?(d) }.map { |d| File.realpath(d) + "/" } + gems.map { |d| d + "/" }
         found = graph.lines(chomp: true).filter_map { |l| l[/\Afile \d+ (.+)\z/, 1] }
                      .select { |f| File.file?(f) }.map { |f| File.realpath(f) }
         @files = ([main] + found.reject { |f| libraries.any? { |d| f.start_with?(d) } } + more).uniq.sort

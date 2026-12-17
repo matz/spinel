@@ -265,7 +265,7 @@ static int kwh_enc_value(const NodeTable *nt, int v) {
     int par = nt_ref(nt, v, "parent");
     const char *cn = nt_str(nt, v, "name");
     if (!cn || par < 0 || nt_kind(nt, par) != NK_ConstantReadNode ||
-        !sp_streq(nt_str(nt, par, "name"), "Encoding")) return KWH_ENC_NONE;
+        !nt_name_is(nt, par, SYM_ENCODING_CLS)) return KWH_ENC_NONE;
     static const struct { const char *c; int enc; } enc_consts[] = {
       {"UTF_8", KWH_ENC_UTF8},
       {"BINARY", KWH_ENC_BINARY},
@@ -1601,7 +1601,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
   }
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 0 &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Encoding")) {
+      nt_name_is(nt, recv, SYM_ENCODING_CLS)) {
     static const ModArm k_encoding_const_arms[] = {
       {"name_list", MOD_LIT0, 0, 0, "sp_encoding_name_list()", 0}, {"aliases", MOD_LIT0, 0, 0, "sp_encoding_aliases()", 0},
     };
@@ -1756,7 +1756,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         if (argc == 2 && !unit && nt_kind(nt, argv[1]) != NK_NilNode) {
           int t = ++g_tmp;
           buf_printf(b, "({ sp_int _clk%d = ", t);
-          if (!emit_clock_id(c, argv[0], b)) emit_int_expr(c, argv[0], b);
+          if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
           buf_printf(b, "; sp_RbVal _clu%d = ", t);
           emit_boxed(c, argv[1], b);
           buf_printf(b, "; sp_process_clock_dyn(_clk%d, _clu%d, %d); })", t, t, is_res);
@@ -1795,7 +1795,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         if (wide) buf_puts(b, "sp_box_i64(");
         buf_puts(b, div ? "({ int64_t _clock_ticks = " : "(");
         buf_puts(b, is_res ? "sp_process_clock_res_ns(" : "sp_process_clock_units(");
-        if (!emit_clock_id(c, argv[0], b)) emit_int_expr(c, argv[0], b);
+        if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
         if (!is_res) buf_printf(b, ", %d", ns_per_unit);
         buf_puts(b, ")");
         if (div) buf_printf(b, "; _clock_ticks / %d - (_clock_ticks %% %d < 0); })", div / ns_per_unit, div / ns_per_unit);
@@ -2587,6 +2587,21 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
               buf_puts(b, ");");
             }
           }
+          /* the options, read after the arguments: a boxed last argument is
+             the options only where it is a Hash when it runs, and any other
+             value, a String, is one more argument, ahead of the environment's
+             shift below */
+          int tlast = 0;
+          if (last_is_opts) {
+            tlast = ++g_tmp;
+            buf_printf(b, " sp_RbVal _t%d = ", tlast);
+            emit_boxed(c, argv[argc - 1], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tlast);
+            if (!ty_is_hash(repr_as_ty(c, argv[argc - 1])))
+              buf_printf(b, " if (sp_json_kind(_t%d) != 2) { sp_PolyArray_push(_t%d, _t%d);"
+                            " _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH); }",
+                         tlast, targs, tlast, tlast);
+          }
           /* a leading Hash is the child's environment and the command follows
              it; through a splat or a boxed value it is told apart only at run
              time, so the test is made there */
@@ -2618,9 +2633,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
             int tth = ++g_tmp;
             int tkv = ++g_tmp;
             int tfd = ++g_tmp;
-            buf_printf(b, " sp_RbVal _t%d = ", tth);
-            emit_boxed(c, argv[argc - 1], b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tth);
+            buf_printf(b, " sp_RbVal _t%d = _t%d; SP_GC_ROOT_RBVAL(_t%d);", tth, tlast, tth);
             /* The descriptors past 2 (`3 => w`), read from the options at run
                time, before a slot below opens a file: a raise here leaves none
                open. */

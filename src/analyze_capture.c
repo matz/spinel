@@ -74,8 +74,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
   if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "name") &&
-       sp_streq(nt_str(c->nt, id, "name"), "block_given?") &&
+      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
        (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
@@ -87,27 +86,26 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   if (fs && fs->blk_param && fs->blk_param[0]) aname_add(out, fs->blk_param);
   { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) a_collect_used(c, _ch, out); }
 }
-/* The names parameter list `pn` binds as slots of its own: its requireds,
-   and with `all` its optionals, rest, posts, keywords and keyword rest too
-   (not those of a parameter taken apart), at most `max` of them into `out`. */
-static int a_param_slot_names(const NodeTable *nt, int pn, int all, const char **out, int max) {
-  int n = 0;
-  if (pn < 0) return 0;
-  const char *lists[4] = { "requireds", "optionals", "posts", "keywords" };
+/* Index exactly the slots the frame can share with a nested closure.
+   Each binding goes straight into the index, including those past the
+   64th parameter. Only first-class Procs bind the call's &block here. */
+static void a_index_frame_params(MpIx *ix, const NodeTable *nt, int q, int pn, int all, int proc) {
+  if (pn < 0) return;
+  const char *lists[] = { "requireds", "optionals", "posts", "keywords" };
   for (int l = 0; l < (all ? 4 : 1); l++) {
-    int ln = 0; const int *ids = nt_arr(nt, pn, lists[l], &ln);
-    for (int k = 0; k < ln && n < max; k++) {
-      const char *nm = nt_str(nt, ids[k], "name");
-      if (nm) out[n++] = nm;
+    int n = 0;
+    const int *ids = nt_arr(nt, pn, lists[l], &n);
+    for (int k = 0; k < n; k++) {
+      const char *name = nt_str(nt, ids[k], "name");
+      if (name) mp_add(ix, name, -1, q);
     }
   }
-  const char *refs[2] = { "rest", "keyword_rest" };
-  for (int r = 0; all && r < 2 && n < max; r++) {
+  const char *refs[] = { "rest", "keyword_rest", "block" };
+  for (int r = 0; all && r < (proc ? 3 : 2); r++) {
     int id = nt_ref(nt, pn, refs[r]);
-    const char *nm = id >= 0 ? nt_str(nt, id, "name") : NULL;
-    if (nm) out[n++] = nm;
+    const char *name = id >= 0 ? nt_str(nt, id, "name") : NULL;
+    if (name) mp_add(ix, name, -1, q);
   }
-  return n;
 }
 
 /* The names a closure's body reads through a lazy chain held in a local it
@@ -522,7 +520,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   }
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;
+      nt_name_is(nt, recv, SYM_FIBER)) return 1;
   /* ...and Thread.handle_interrupt(mask) { }'s, which
      sp_Thread_handle_interrupt_proc calls */
   if (sp_streq(name, "handle_interrupt") && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
@@ -999,7 +997,7 @@ int an_each_collector_arm(Compiler *c, int id) {
   if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0)
     recv = nt_ref(nt, recv, "receiver");
   if (nt_kind(nt, recv) == NK_SelfNode) return 0;
-  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), "__self")) return 0;
+  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF)) return 0;
   return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
 }
 
@@ -1274,7 +1272,16 @@ const char *a_type_proc_block_param(Compiler *c, int create, int pn) {
   const char *bpn = nt_str(nt, bpar, "name");
   Scope *pbs = comp_scope_of(c, create);
   LocalVar *blv = (bpn && pbs) ? scope_local_intern(pbs, bpn) : NULL;
-  if (blv && blv->type == TY_UNKNOWN) { lv_set_type(blv, TY_PROC); blv->is_block_param = 1; }
+  if (blv) {
+    blv->is_block_param = 1;
+    /* A reassignment can store a non-Proc alongside the incoming block.
+       Keep the slot boxed through the write pass, including in a cell. */
+    if (subtree_writes_var(c, create, bpn, VW_LOCAL)) {
+      lv_set_type(blv, TY_POLY);
+      blv->rbs_seeded = 1;
+    }
+    else if (blv->type == TY_UNKNOWN) lv_set_type(blv, TY_PROC);
+  }
   return bpn;
 }
 
@@ -1419,9 +1426,8 @@ void mark_proc_captures(Compiler *c) {
   }
   for (int qi = 0; qi < nql; qi++) {
     int q = ql[qi];
-    const char *qnames[64];
-    int qnn = a_param_slot_names(nt, a_proc_params_node(c, q), a_frame_cells_params(c, q, qproc[q]), qnames, 64);
-    for (int k = 0; k < qnn; k++) mp_add(&qix, qnames[k], -1, q);
+    a_index_frame_params(&qix, nt, q, a_proc_params_node(c, q),
+                         a_frame_cells_params(c, q, qproc[q]), qproc[q]);
   }
 
   for (int id = 0; id < nt->count; id++) {
@@ -1476,7 +1482,7 @@ void mark_proc_captures(Compiler *c) {
       const char *cnm2 = nt_str(nt, id, "name");
       int crecv2 = nt_ref(nt, id, "receiver");
       if (cnm2 && crecv2 >= 0 && nt_kind(nt, crecv2) == NK_ConstantReadNode &&
-          nt_str(nt, crecv2, "name") && sp_streq(nt_str(nt, crecv2, "name"), "ENV")) {
+          nt_name_is(nt, crecv2, SYM_ENV)) {
         int ern = 0; const int *ereqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &ern) : NULL;
         Scope *epbs = comp_scope_of(c, id);
         for (int ek = 0; ek < ern && ek < 2 && epbs; ek++) {
@@ -1494,7 +1500,7 @@ void mark_proc_captures(Compiler *c) {
       const char *fbn = nt_str(nt, id, "name");
       int fbr = nt_ref(nt, id, "receiver");
       if (fbn && sp_streq(fbn, "blocking") && fbr >= 0 && nt_kind(nt, fbr) == NK_ConstantReadNode &&
-          nt_str(nt, fbr, "name") && sp_streq(nt_str(nt, fbr, "name"), "Fiber")) {
+          nt_name_is(nt, fbr, SYM_FIBER)) {
         int frn = 0; const int *freqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &frn) : NULL;
         Scope *fbs = frn > 0 ? comp_scope_of(c, id) : NULL;
         const char *fpn = fbs ? nt_str(nt, freqs[0], "name") : NULL;
@@ -1564,19 +1570,12 @@ void mark_proc_captures(Compiler *c) {
              nested block with nowhere to read the enclosing loop variable, and
              the emitter had to reject the whole program. */
           int q_is_proc = qproc[q];
-          int q_is_block = !q_is_proc;   /* listed: a proc or a block call */
-          /* The cell is fresh for every iteration (#4462), the binding Ruby
-             gives each, so a `proc {}` / lambda / Fiber / Thread body that
-             outlives its iteration shares it too: kept by value, its writes
-             to the parameter were lost. */
-          if (!q_is_proc && !q_is_block) continue;
-          const char *qnames[64];
-          int qnn = a_param_slot_names(nt, a_proc_params_node(c, q), a_frame_cells_params(c, q, q_is_proc), qnames, 64);
-          int has = 0;
-          for (int k = 0; k < qnn && !has; k++) if (sp_streq(qnames[k], nm)) has = 1;
-          if (!has) continue;
+          /* The index already established that q binds nm. A closure
+             in a default sees earlier slots of this same frame too. */
           int qb = a_proc_body(c, q);
-          if (qb >= 0 && mc_body_contains(nt, qb, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies)) {
+          int pnq = q_is_proc ? a_proc_params_node(c, q) : -1;
+          if ((qb >= 0 && mc_body_contains(nt, qb, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies)) ||
+              (pnq >= 0 && mc_body_contains(nt, pnq, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies))) {
             owned_q = 1; shadow = !q_is_proc;
           }
         }

@@ -642,6 +642,8 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_ARRAY_ASSOC] = emit_op_array_assoc,
   [BOPE_ARRAY_COMBINATION] = emit_op_array_combination,
   [BOPE_ARRAY_PRODUCT] = emit_op_array_product,
+  [BOPE_ARRAY_VALUES_AT] = emit_op_array_values_at,
+  [BOPE_ARRAY_FETCH_VALUES] = emit_op_array_fetch_values,
   [BOPE_ARRAY_FETCH_VALUES0] = emit_op_array_fetch_values0,
   [BOPE_ARRAY_PRED0] = emit_op_array_pred0,
   [BOPE_ARRAY_DIG_N] = emit_op_array_dig_n,

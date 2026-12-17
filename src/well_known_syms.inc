@@ -149,4 +149,55 @@
   X(SYM_DATA, "Data") \
   X(SYM_FILE, "File") \
   X(SYM_IO, "IO") \
-  X(SYM_TIME, "Time")
+  X(SYM_TIME, "Time") \
+  X(SYM_SINGLETON_CLASS, "singleton_class") \
+  X(SYM_INSTANCE_EXEC, "instance_exec") \
+  X(SYM_INSTANCE_METHOD, "instance_method") \
+  X(SYM_PUBLIC_INSTANCE_METHOD, "public_instance_method") \
+  X(SYM_LAZY, "lazy") \
+  X(SYM_EACH_CONS, "each_cons") \
+  X(SYM_EACH_SLICE, "each_slice") \
+  X(SYM_EACH_CHAR, "each_char") \
+  X(SYM_BLOCK_GIVEN_P, "block_given?") \
+  X(SYM_SUPER_METHOD, "super_method") \
+  X(SYM_ENCODING, "encoding") \
+  X(SYM_NOT_OP, "!") \
+  X(SYM_UMINUS, "-@") \
+  X(SYM_WITH_INDEX, "with_index") \
+  X(SYM_SLICE_BEFORE, "slice_before") \
+  X(SYM_SLICE_AFTER, "slice_after") \
+  X(SYM_SLICE_WHEN, "slice_when") \
+  X(SYM_CHUNK, "chunk") \
+  X(SYM_RAISE, "raise") \
+  X(SYM_LAMBDA, "lambda") \
+  X(SYM_PROC_M, "proc") \
+  X(SYM_ENTRIES, "entries") \
+  X(SYM_BINDING, "binding") \
+  X(SYM_UPDATE, "update") \
+  X(SYM_MERGE_BANG, "merge!") \
+  X(SYM_SUPERCLASS, "superclass") \
+  X(SYM_RECEIVER, "receiver") \
+  X(SYM_MODULE_FUNCTION, "module_function") \
+  X(SYM_CONST_DEFINED_P, "const_defined?") \
+  X(SYM_BIND_CALL, "bind_call") \
+  X(SYM_AT_EXIT, "at_exit") \
+  X(SYM_ALLOCATE, "allocate") \
+  X(SYM_SOCKET, "Socket") \
+  X(SYM_FIBER, "Fiber") \
+  X(SYM_ENV, "ENV") \
+  X(SYM_ENUMERATOR, "Enumerator") \
+  X(SYM_ENUMERABLE, "Enumerable") \
+  X(SYM_ENCODING_CLS, "Encoding") \
+  X(SYM_CONSTANTS_CLS, "Constants") \
+  X(SYM_RBCONFIG, "RbConfig") \
+  X(SYM_ERRNO, "Errno") \
+  X(SYM_GVAR_PROGRAM_NAME, "$PROGRAM_NAME") \
+  X(SYM_GVAR_ZERO, "$0") \
+  X(SYM_GVAR_TILDE, "$~") \
+  X(SYM_GVAR_BANG, "$!") \
+  X(SYM_U_SELF, "__self") \
+  X(SYM_U_ENUM_TO_A, "__enum_to_a") \
+  X(SYM_U_IE_BIND, "__ie_bind") \
+  X(SYM_U_ENUM_NAMED, "__enum_named") \
+  X(SYM_U_BLK_CONV, "__blk_conv") \
+  X(SYM_NO_SUCH_CONST, "SpinelNoSuchConstant__")

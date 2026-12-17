@@ -238,17 +238,10 @@ const char *io_readpartial_entry(const char *name);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
 int sb_block_hoists(Compiler *c, int id);
-int scan_block_hoists(Compiler *c, int id);
-/* Is call id one an in-place String row of stage 7 owns (String#[]=,
-   insert, clear, slice!), which takes its receiver's handle itself? */
-int str_in_place_row(Compiler *c, int id);
 /* Is call id being emitted on trial by the operand-order rewrite, its
    operands bound to temps the rewrite keeps only if the call reads them
    (codegen_call.c)? */
 int operand_order_trial(int id);
-/* The base an append chain (`s << x << y`, links answering their receiver)
-   answers, id itself for no chain (codegen_stmt.c) */
-int str_alias_chain_base(Compiler *c, int id);
 int strbuf_seq_nil_tail(Compiler *c, int v);
 int strbuf_narrowed_box_mutator(Compiler *c, int id);
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b);
@@ -413,6 +406,9 @@ typedef struct CgLoopState {
      around it, which a break in the call's receiver or arguments takes */
   int         brk_call;
   const struct CgLoopState *brk_outer;
+  /* a block whose own `break` raises LocalJumpError wherever it is (a
+     lazy stage's, emit_lazy_pipeline_expr), or -1 */
+  int         ljump_block;
   int         enum_item_empty_tmp;
 } CgLoopState;
 
@@ -1104,6 +1100,8 @@ void emit_ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, int cal
 int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int argc);
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
+/* A bare super reaching Class#new, including the block slot of a yielding constructor (by_pf). */
+void emit_super_new_args(Compiler *c, int id, int initm, int by_pf, const char *lead, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
 /* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
    in module `mod` is gated by method-body `extend` link cells. */
@@ -2203,7 +2201,7 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
 int str_cmp_conv_shape(Compiler *c, int node);
 int str_cmp_bound_foreign(Compiler *c, int n);
 /* Invoke the copy hook. freeze is -1 when omitted, mode is the boxed clone mode if known at runtime. */
-void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const char *arg0,
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
@@ -2523,7 +2521,6 @@ int fzl_intern_raw(const char *content, size_t len);
 void emit_frozen_literal_bytes(Buf *b, int id);
 int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
-int fzl_text_id(const char *t);
 void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t);
 const char *fzl_id_name(int id);
 void fzl_emit_defs(const char *t, Buf *out);
@@ -2655,6 +2652,8 @@ int emit_iter_autosplat(Compiler *c, int block, TyKind rt, const char *elem_src,
 int block_tail_is_unresolved(Compiler *c, int node);
 int emit_iter_value_expr(Compiler *c, int id, Buf *b);
 void set_enum_walk_result(int tmp);
+/* Is the walk's result temp set_enum_walk_result named still untaken (no walk recorded into it)? */
+int enum_walk_result_pending(void);
 int iter_value_answers_recv(Compiler *c, int id);
 int iter_fwd_proc_to_driver(Compiler *c, int id);
 int fwd_typed_ary_to_driver(Compiler *c, int id);
@@ -2679,6 +2678,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);
 int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b);
+void refuse_unfused_lazy(Compiler *c, int id, TyKind rt);
 int emit_lazy_size_expr(Compiler *c, int id, Buf *b);
 int emit_lazy_class_expr(Compiler *c, int id, Buf *b);
 int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b);
@@ -3090,10 +3090,6 @@ int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name);
    into `m`? Writes the CRuby ArgumentError message into `msg` and returns 1,
    or 0 when the call fits or must be checked at run time. (codegen_fold.c) */
 int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n);
-/* The parameter of user method `m` that its one positional argument binds
-   to (not always the first: an optional may come before a required one),
-   or -1 when none does. (codegen_fold.c) */
-int arm_arg_param(Compiler *c, Scope *m);
 /* The arguments after self of a dispatch arm's call of user method `mi`,
    each led by ", ", when the C texts argv[0..argc) are its positionals.
    The layout of the call (arg_layout) places them. A parameter it leaves
@@ -3621,6 +3617,8 @@ void nil_recv_close(const char *name, int t, int has_value, Buf *b);
 int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_fetch_values0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_dig_n(Compiler *c, const BopCtx *x, Buf *b);
@@ -3734,6 +3732,7 @@ int diagnose_unsupported_call(Compiler *c, int id);
 int cls_value_owns_name(Compiler *c, int id, const char *name);
 int diag_user_defines(Compiler *c, int id, const char *name);
 int recv_user_defines(Compiler *c, const char *name);
+int recv_user_defines_instance(Compiler *c, const char *name);
 int emit_object_ivar_list(Compiler *c, int recv, int cid, Buf *b);
 void emit_exc_user_cls_id(const char *p, Buf *b);
 void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, TyKind rt, int cid, const char *sym, Buf *b);
@@ -4324,6 +4323,7 @@ int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
 void emit_ctor_block_value(Compiler *c, int id, Buf *b);
 int block_arg_typed_nil(Compiler *c, int id);
 int ctor_block_fresh(Compiler *c, int id);
+void emit_ctor_block_hold_open(Buf *b); /* root a fresh block, close with ")" */
 int np_check_ahead_ok(Compiler *c, int id, int fe);
 int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
 void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);

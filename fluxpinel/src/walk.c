@@ -955,8 +955,9 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
     return L.ctl_val;
   case FX_CTL_BREAK:
     if (b->lambda) { L.ctl = FX_CTL_NONE; return L.ctl_val; }
-    /* the call that a break leaves is in the home scope */
-    if (!b->site || !live) {
+    /* the call that a break leaves is in the home scope, and it runs:
+       a block that a Proc keeps can run after its call has returned */
+    if (!b->site || !live || b->fs->tr[b->depth].call != b->call) {
       L.ctl = FX_CTL_NONE;
       sp_raise_cls("LocalJumpError", "break from proc-closure");
     }
@@ -1297,7 +1298,10 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
 static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *lit, sp_RbVal *holder) {
   if (!bn) return NULL;
   if (PM_NODE_TYPE_P(bn, PM_BLOCK_NODE)) {
-    *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit };
+    *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit,
+                      .call = ++L.serial };
+    /* the call of f with this block runs from here to fx_catch_break */
+    f->fs->tr[f->depth].call = lit->call;
     return lit;
   }
   const pm_node_t *e = ((const pm_block_argument_node_t *)bn)->expression;
@@ -1485,8 +1489,12 @@ static int fx_args(FxFrame *f, const pm_arguments_node_t *args, int argc, sp_RbV
   return 1;
 }
 
-/* A call that passed the block lit ends here when the block breaks. */
-static sp_RbVal fx_catch_break(const FxBlock *lit, sp_RbVal v) {
+/* A call that passed the block lit ends here when the block breaks. The
+   frame f is back in the call that ran before (outer, read before the
+   block was made): a break of a copy of the block (a Proc) is
+   LocalJumpError from here. */
+static sp_RbVal fx_catch_break(const FxFrame *f, uint64_t outer, const FxBlock *lit, sp_RbVal v) {
+  f->fs->tr[f->depth].call = outer;
   if (L.ctl == FX_CTL_BREAK_BLOCK && L.ctl_target == lit) {
     L.ctl = FX_CTL_NONE;
     return L.ctl_val;
@@ -1712,6 +1720,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   FxBlock lit;
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
+  uint64_t outer = f->fs->tr[f->depth].call;
   const FxBlock *blk = fx_make_block(f, c->block, &lit, &holder);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   if (!c->block && cc->fwd) blk = fx_method_frame(f)->block;
@@ -1741,7 +1750,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = NULL;
-  v = fx_catch_break(&lit, v);
+  v = fx_catch_break(f, outer, &lit, v);
   if (!c->receiver) return v;
   /* `obj.x = v` answers v, whatever x= returns */
   if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && argc > 0) return argv[argc - 1];
@@ -2127,9 +2136,10 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
   FxBlock lit;
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
+  uint64_t outer = f->fs->tr[f->depth].call;
   sp_RbVal v = fx_super_call(f, n, args, forward, bnode, &lit, &holder);
   L.kwhash = NULL;
-  return fx_catch_break(&lit, v);
+  return fx_catch_break(f, outer, &lit, v);
 }
 
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,

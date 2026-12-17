@@ -1183,7 +1183,7 @@ static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   if (sp_fstr_cap == 0 || sp_fstr_len * 2 >= sp_fstr_cap) {
     size_t nc = sp_fstr_cap ? sp_fstr_cap * 2 : 64;
     const char **ntab = (const char **)calloc(nc, sizeof(const char *));
-    if (!ntab) return;
+    if (!ntab) sp_oom_die();
     for (size_t i = 0; i < sp_fstr_cap; i++) {
       const char *k = sp_fstr_tab[i];
       if (!k) continue;
@@ -1197,20 +1197,16 @@ static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   while (sp_fstr_tab[idx]) idx = (idx + 1) & mask;
   sp_fstr_tab[idx] = f; sp_fstr_len++;
 }
-/* A generated unit supplies its frozen literals. Seed the fstring table
-   once, under the heap lock, on the first intern request from any path
-   (including boxed unary minus). Standalone runtime users have no pool. */
-#ifdef SP_TU_FROZEN_LITERALS
-static const char *const *sp_fzl_literals(void);
-static int sp_fzl_seeded;
-#endif
+/* A generated unit with frozen literals completes this tentative
+   definition after including the runtime. Otherwise it defaults to NULL.
+   The first intern request (including boxed unary minus) seeds the table
+   under the heap lock. */
+static const char *const *sp_fzl_lits;
 static void sp_fzl_intern(void) {
-#ifdef SP_TU_FROZEN_LITERALS
-  if (SP_LIKELY(sp_fzl_seeded)) return;
-  sp_fzl_seeded = 1;
-  for (const char *const *p = sp_fzl_literals(); *p; p++)
+  if (SP_LIKELY(!sp_fzl_lits)) return;
+  for (const char *const *p = sp_fzl_lits; *p; p++)
     if (!sp_fstr_lookup(*p)) sp_fstr_insert(*p);
-#endif
+  sp_fzl_lits = NULL;
 }
 static const char *sp_str_dedup(const char *s) {
   SP_HEAP_LOCK();

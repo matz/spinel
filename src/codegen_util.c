@@ -5659,14 +5659,13 @@ void fzl_emit_defs(const char *t, Buf *out) {
                f->ascii7 ? " | SP_STR_SIZE_ASCII7" : "",
                f->raw_len, (unsigned long long)f->str_hash, f->esc, f->name, f->name, f->name, f->raw_len);
   }
-  /* The runtime decides when to intern. An unused provider and its
-     table can be dropped together, without a startup constructor. */
+  /* Initialize the runtime's pending pool after the header, so literal
+     presence does not change the precompiled header variant. */
   if (nlit) {
-    buf_puts(out, "static const char *const *sp_fzl_literals(void) {\n"
-                  "  static const char *const lits[] = {");
+    buf_puts(out, "static const char *const sp_fzl_all[] = {");
     for (int k = 0; k < g_fzl_n; k++)
       if (used[k]) buf_printf(out, " _fzl_%s.d,", g_fzl[k].name);
-    buf_puts(out, " NULL };\n  return lits;\n}\n");
+    buf_puts(out, " NULL };\nstatic const char *const *sp_fzl_lits = sp_fzl_all;\n");
   }
   for (int k = 0; k < g_fzl_n; k++) free(g_fzl[k].esc);
   free(used);

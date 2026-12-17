@@ -36,3 +36,51 @@ k.relay { @relayed = true }
 r = Rec.new
 k.run(r)
 p r.instance_variables
+
+# `Box.new(&b)` reaches Box#initialize, which keeps it, though a `new` of
+# another class only runs its block.
+class Other
+  def self.new(&b) = b.call
+end
+
+class Box
+  def initialize(&b) = (@b = b)
+  def run(o) = o.instance_exec(&@b)
+end
+
+class Maker
+  def register(&b) = Box.new(&b)
+  def go = register { @boxed = 5 }
+end
+
+# A forwarding chain longer than any fixed number of rounds still keeps.
+def f0(k, &b) = f1(k, &b)
+def f1(k, &b) = f2(k, &b)
+def f2(k, &b) = f3(k, &b)
+def f3(k, &b) = f4(k, &b)
+def f4(k, &b) = f5(k, &b)
+def f5(k, &b) = f6(k, &b)
+def f6(k, &b) = f7(k, &b)
+def f7(k, &b) = f8(k, &b)
+def f8(k, &b) = f9(k, &b)
+def f9(k, &b) = f10(k, &b)
+def f10(k, &b) = f11(k, &b)
+def f11(k, &b) = f12(k, &b)
+def f12(k, &b) = f13(k, &b)
+def f13(k, &b) = f14(k, &b)
+def f14(k, &b) = f15(k, &b)
+def f15(k, &b) = f16(k, &b)
+def f16(k, &b) = f17(k, &b)
+def f17(k, &b) = k.on(&b)
+
+class Chain
+  def go(k) = f0(k) { @chained = true }
+end
+
+Other.new { 1 }
+r2 = Rec.new
+Maker.new.go.run(r2)
+k2 = Keeper.new
+Chain.new.go(k2)
+k2.run(r2)
+p r2.instance_variables

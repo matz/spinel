@@ -1944,9 +1944,12 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
       if (!gn || is_instance_eval_family(gn) || sp_streq(gn, "class_eval") || sp_streq(gn, "module_eval") ||
           sp_streq(gn, "class_exec") || sp_streq(gn, "module_exec") || sp_streq(gn, "define_method") ||
           sp_streq(gn, "define_singleton_method")) return 1;
-      int user = 0;
+      /* `Klass.new(&b)` lands in Klass#initialize as well as any user `new`:
+         a same-name match alone would miss the initialize that keeps it */
+      int user = 0, ctor = is_new_name(gn);
       for (int s = 0; s < c->nscopes; s++)
-        if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, gn)) {
+        if (c->scopes[s].name && c->scopes[s].blk_param &&
+            (sp_streq(c->scopes[s].name, gn) || (ctor && sp_streq(c->scopes[s].name, "initialize")))) {
           user = 1;
           if (s != si && esc[s]) return 1;
         }
@@ -1972,11 +1975,13 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
 }
 /* Per scope: may its `&block` parameter leave it (ie_blk_escapes_in), to a
    fixpoint over the methods it is forwarded to. A parameter with no name
-   (`&`, forwarded where the walk does not follow it) may. */
+   (`&`, forwarded where the walk does not follow it) may. The flags only
+   rise, so the loop ends within nscopes rounds; a fixed round cap would
+   leave the head of a long forwarding chain marked as keeping nothing. */
 static unsigned char *ie_blk_escape_table(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned char *esc = sp_xcalloc((size_t)c->nscopes + 1, 1);
-  for (int round = 0, more = 1; more && round < 16; round++) {
+  for (int more = 1; more;) {
     more = 0;
     for (int s = 0; s < c->nscopes; s++) {
       Scope *sc = &c->scopes[s];

@@ -6979,7 +6979,9 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
-    if (vi < 0 || ml.kind == ML_TABLE || !cplan_conv_zero_enters(c, vi)) continue;
+    /* (a conditional def the record cannot place: the table's dispatch, run where its cell tells a version is defined) */
+    int live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi);
+    if (vi < 0 || (ml.kind == ML_TABLE && !live) || !cplan_conv_zero_enters(c, vi)) continue;
     /* (a String subclass that inherits the program's String's to_ary is that String's arm) */
     if (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) && c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
     /* (a String subclass's to_ary has no version entry, so the plan answers its one method wherever it is asked: a value of unknown class gets the arm only where the record proves the method is there when the call runs, and a call it cannot place keeps the String, as the call did before) */
@@ -6990,9 +6992,9 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     }
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */
-      CtaHow how = k == cplan_to_ary_string_class(c) ? CTA_KIND : comp_ary_is_str(c, k) ? CTA_VERSION
+      CtaHow how = k == cplan_to_ary_string_class(c) ? CTA_KIND : comp_ary_is_str(c, k) || live ? CTA_VERSION
                  : ml.kind == ML_ENTRY && cplan_to_ary_entry_of(c, k) == vi ? CTA_ENTRY : vi == mi ? CTA_TABLE : CTA_VERSION;
-      ans[n] = (CplanToAry){ vi, how };
+      ans[n] = (CplanToAry){ vi, how, live };
     }
     out[n++] = k;
   }
@@ -8878,6 +8880,23 @@ const char *cplan_conditional_entry_selector(Compiler *c, int mi) {
   int predicate = nt_ref(nt, first, "predicate");
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;
+}
+
+/* See call_plan.h. */
+int cplan_conditional_live(Compiler *c, int mi) {
+  if (mi < 0) return 0;
+  if (cplan_conditional_entry_selector(c, mi)) return 1;
+  const Scope *m = &c->scopes[mi];
+  if (m->entry == ENTRY_NONE || m->def_node < 0 || !nt_int(c->nt, m->def_node, "ver_els_nomethod", 0)) return 0;
+  CplanCells cs;
+  if (!cplan_implied_entry_cells(c, mi, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
+  /* (each cell a reader kept: the test reads its global) */
+  for (int i = 0; i < cs.n; i++) {
+    HolderRef gh;
+    LocalVar *g = holder_gvar(c, cs.cell[i] + 1, &gh) ? gh.lv : NULL;
+    if (!g || cplan_cell_dropped(c, g)) return 0;
+  }
+  return 1;
 }
 
 /* See call_plan.h. */

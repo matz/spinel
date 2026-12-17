@@ -1400,6 +1400,10 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name);
    The later of the two answers: 1 main's, 0 Object's, -1 where the record
    cannot tell (as elab_main_method_vis_at). */
 int elab_main_def_live_at(Compiler *c, int node, const char *name);
+/* Is every entry of class cls's own instance-side history of `name` placed after node, which runs once where the
+   record places it: no method of the class's own of the name has been made there (an own method list leaves it out);
+   0 where the record cannot tell */
+int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node);
 /* ... when no change of it follows: elab_method_vis_at's answer at p, or -1
    where an entry of the name's histories along cls's superclass chain at or
    after p (one in another region too, whose order is not known, and an

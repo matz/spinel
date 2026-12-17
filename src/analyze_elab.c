@@ -24743,6 +24743,19 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name) {
   return core_bit_of_vis(v);
 }
 
+/* See analyze.h. */
+int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node) {
+  LoadRecord *r = c->lrec;
+  LoadPoint p = elab_point_of(c, node);
+  if (!r || !r->recorded || cls < 0 || !name || p.region < 0 || !lr_ready(c, p)) return 0;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  if (!h || h->n == 0) return 0;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->unplaced || v->body || elab_cmp(elab_point_of(c, v->node), p) != PROG_AFTER) return 0;
+  }
+  return 1;
+}
 int elab_main_def_live_at(Compiler *c, int node, const char *name) {
   LoadPoint p = elab_point_of(c, node);
   const LrDef *md = NULL, *od = NULL;

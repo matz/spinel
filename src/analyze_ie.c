@@ -1926,6 +1926,25 @@ static void ie_rself_mark_literals(Compiler *c) {
   free(live);
 }
 
+/* See analyze_internal.h. */
+void ie_rself_mark_mm_literals(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (!c->an.ie_rself_done) return;
+  int takes = 0;
+  for (int s = 0; s < c->nscopes && !takes; s++)
+    takes = c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, "method_missing");
+  if (!takes) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    const char *nm = nt_str(nt, id, "name");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm || !sp_streq(nm, "method_missing") ||
+        nt_int(nt, blk, "ie_rself_mm", 0)) continue;
+    nt_node_set_int((NodeTable *)nt, blk, "ie_rself_mm", 1);
+    if (nt_ref(nt, blk, "body") >= 0 && nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0)) continue;
+    ie_rself_literal(c, blk);
+  }
+}
+
 /* Grow the instance_eval/exec self map to the node table's size, the new
    entries answering "no instance_eval receiver" (-1, 0, -1), which is what a
    node of its own is until a build marks it. The node table grows after the

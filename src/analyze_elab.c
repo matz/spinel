@@ -8762,7 +8762,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode, st = self ? *vs : BVIS_PUBLIC;
   /* A class may supply the send or the visibility method itself.
      Neither case installs a visibility word for the named method. */
-  if (cvis && self && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
+  if (cvis && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
     if (lr_record_alias_at(x->c, cls, av[0], p) && (lr_word_overridden(x->c, cls, nm, p) ||
         (sent && lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p)))) {
@@ -14277,9 +14277,14 @@ static int lr_word_own(void *ud, int cls, int sg) {
   if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && send_def_just_supers(w->c, v->scope))) return 0;
   return LR_W_STOP;
 }
+static int lr_word_mixin(void *ud, int cls, int ref) {
+  LrWordWalk *w = ud;
+  (void)cls;
+  return lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(w->c, ref), w->name) ? 0 : LR_W_END;
+}
 static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
   LrWordWalk x = { c, name, p };
-  LrWalker w = { .own = lr_word_own, .name = name };
+  LrWalker w = { .own = lr_word_own, .mixin = lr_word_mixin, .name = name };
   return lr_walk(c, &w, &x, cls, 1, 0) == LR_W_STOP;
 }
 /* the versions of `name` along a chain: the visitor that collects them */

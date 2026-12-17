@@ -12306,7 +12306,7 @@ static void arg_bind_begin(Compiler *c, Scope *m, const int *argv, int argc, Arg
   /* the layout is left as it lies: arg_layout sets every field of it when
      a binding takes it (state 2), and nothing reads it otherwise. Zeroing
      its keyword plan (1.4 KB) per parameter ask was 4% of a sampled window
-     of a Rails program's share pass. */
+     of the former String sharing pass on a Rails program. */
   B->argv = argv; B->argc = argc; B->pos_argc = argc; B->kwh = -1; B->splat = -1;
   B->nsplat = 0; B->state = 0;
   if (!m) return;

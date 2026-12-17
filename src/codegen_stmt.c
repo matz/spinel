@@ -9472,9 +9472,8 @@ static int subtree_changes_local_syn(Compiler *c, int root, const char *name) {
       if (mn && recv >= 0 &&
           nt_kind(nt, recv) == NK_LocalVariableReadNode &&
           nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
-        /* any String mutator, by the table the share analysis reads
-           (bop_name_mutates), and the ones that rebind
-           (is_string_rebind_mutator); freezing changes no bytes */
+        /* Check both builtin mutations and operations that rebind the
+           receiver. Freezing alone leaves the bytes unchanged. */
         if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
       }
     }

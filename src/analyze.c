@@ -27590,8 +27590,7 @@ static int array_call_store_values(Compiler *c, int w, StoreVals *sv) {
   sv->n = 0;
   if (!wcn) return 0;
   int add = array_unseen_add_kind(wcn);
-  /* prepend and insert, whose rule demands what they
-     store (the default build refuses a named String they add: sa_refuse) */
+  /* All prepend arguments are elements. The first insert argument is the index. */
   if (is_push_unshift(wcn) || ((add == ARRAY_ADD_PREPEND || (add == ARRAY_ADD_INSERT && an >= 2))))
     for (int e = add == ARRAY_ADD_INSERT ? 1 : 0; e < an; e++) store_vals_add(sv, av[e]);
   else if (is_index_assign(wcn) && an >= 2) store_vals_add(sv, av[an - 1]);
@@ -27948,8 +27947,8 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
      every call on all of them through its receiver's classes. The names
      found are walked in turn (`all` grows under the walk), each through the
      aliases of that old name: reading every class's aliases per step, for
-     every method the pass walked back from, was 4% of a Rails program's
-     share pass. */
+     every method the pass walked back from, cost 4% of the former
+     String sharing pass on a Rails program. */
   for (int i = 0; i < nnames; i++)
     for (int e = an_alias_by_old_first(c, all[i]); e >= 0; e = ao_next[e]) {
       const char *an = ao_new[e];

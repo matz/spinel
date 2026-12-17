@@ -128,6 +128,7 @@ def main
       i += 1
       die("spinel-diff: --ruby needs a path", 4) if i >= args.length
       ruby = args[i]
+      ruby = File.expand_path(ruby) if ruby.include?("/")
     elsif a == "--emit-issue"
       i += 1
       die("spinel-diff: --emit-issue needs a path", 4) if i >= args.length

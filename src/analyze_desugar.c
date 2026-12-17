@@ -7760,6 +7760,11 @@ static int send_poly_user_answers(Compiler *c, int id, int recv, const char *nam
   return 0;
 }
 
+/* Class flow already knows the receiver and cannot ask infer_type. */
+int an_class_owns_send(Compiler *c, int id, int ci, const char *name) {
+  return send_top_answers(c, id, name) || send_own_in_chain(c, id, ci, name, 1);
+}
+
 static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
   if (send_top_answers(c, id, name)) return 1;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
@@ -44838,6 +44843,30 @@ static int cmethod_chain_has_record_cmethod(Compiler *c, int k, const char *nm) 
   }
   return 0;
 }
+/* Both a constant receiver and a computed class value may end up
+   calling the hook. A pinned target belongs to the original name. */
+static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args, int mark) {
+  const char *nm = nt_str(nt, id, "name");
+  int an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+  for (int j = 0; j < an; j++) nv[j + 1] = av[j];
+  int sym = fwd_new_node_like(nt, id, "SymbolNode");
+  nt_node_set_str(nt, sym, "value", nm);
+  comp_sym_intern(c, nm);
+  nv[0] = sym;
+  if (args < 0) nt_node_set_ref(nt, id, "arguments", args = fwd_new_node_like(nt, id, "ArgumentsNode"));
+  nt_node_set_arr(nt, args, "arguments", nv, an + 1);
+  free(nv);
+  cplan_ver_unpin(c, id);
+  nt_node_set_str(nt, id, "written_name", nm);
+  nt_node_set_str(nt, id, "name", "method_missing");
+  nt_set_ignore_visibility(nt, id, 1);
+  mm_why_mark(nt, id, MM_WHY_NONE);
+  nt_node_set_int(nt, id, "mm_split", 1);
+  comp_stamp_nodes_from(c, mark, id);
+}
+
 /* `K.m(a)` on a class or module K of the program whose class-method chain
    has no m but a method_missing of its own: `K.method_missing(:m, a)`, as
    CRuby's dispatch has it (its super, in the hook, raises the NoMethodError
@@ -44912,30 +44941,10 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   /* (the rewrites once the walk is done: they add nodes) */
   for (int i = 0; i < nhit; i++) {
     int id = hit[i], mark = nt->count;
-    const char *nm = nt_str(nt, id, "name");
-    int args = nt_ref(nt, id, "arguments"), an = 0;
+    int args = nt_ref(nt, id, "arguments");
     /* (the assignment's value first: the hold wraps the call and replaces its last argument) */
     if (nt_int(nt, id, "attr_write", 0) && !nt_str(nt, id, "send_blind")) mm_hold_written_value(c, nt, id, args, parent, n0);
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
-    for (int j = 0; j < an; j++) nv[j + 1] = av[j];
-    int sym = fwd_new_node_like(nt, id, "SymbolNode");
-    nt_node_set_str(nt, sym, "value", nm);
-    comp_sym_intern(c, nm);
-    nv[0] = sym;
-    if (args < 0) nt_node_set_ref(nt, id, "arguments", args = fwd_new_node_like(nt, id, "ArgumentsNode"));
-    nt_node_set_arr(nt, args, "arguments", nv, an + 1);
-    free(nv);
-    nt_node_set_str(nt, id, "written_name", nm);
-    nt_node_set_str(nt, id, "name", "method_missing");
-    nt_set_ignore_visibility(nt, id, 1);
-    mm_why_mark(nt, id, MM_WHY_NONE);
-    nt_node_set_int(nt, id, "mm_split", 1);
-    comp_grow_node_arrays(c);
-    for (int j = mark; j < nt->count; j++) {
-      c->nscope[j] = c->nscope[id];
-      if (c->node_cbody && j < c->node_cap && id < c->node_cap) c->node_cbody[j] = c->node_cbody[id];
-    }
+    mm_retarget_class_call(c, nt, id, args, mark);
     changed = 1;
   }
   free(hit);
@@ -46404,28 +46413,8 @@ int desugar_missing_cvalue_calls(Compiler *c) {
   /* (the rewrites once the walk is done: they add nodes) */
   for (int i = 0; i < nhit; i++) {
     int id = hit[i], mark = nt->count;
-    const char *nm = nt_str(nt, id, "name");
-    int args = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
-    for (int j = 0; j < an; j++) nv[j + 1] = av[j];
-    int sym = fwd_new_node_like(nt, id, "SymbolNode");
-    nt_node_set_str(nt, sym, "value", nm);
-    comp_sym_intern(c, nm);
-    nv[0] = sym;
-    if (args < 0) nt_node_set_ref(nt, id, "arguments", args = fwd_new_node_like(nt, id, "ArgumentsNode"));
-    nt_node_set_arr(nt, args, "arguments", nv, an + 1);
-    free(nv);
-    nt_node_set_str(nt, id, "written_name", nm);
-    nt_node_set_str(nt, id, "name", "method_missing");
-    nt_set_ignore_visibility(nt, id, 1);
-    mm_why_mark(nt, id, MM_WHY_NONE);
-    nt_node_set_int(nt, id, "mm_split", 1);
-    comp_grow_node_arrays(c);
-    for (int j = mark; j < nt->count; j++) {
-      c->nscope[j] = c->nscope[id];
-      if (c->node_cbody && j < c->node_cap && id < c->node_cap) c->node_cbody[j] = c->node_cbody[id];
-    }
+    int args = nt_ref(nt, id, "arguments");
+    mm_retarget_class_call(c, nt, id, args, mark);
     changed = 1;
   }
   free(hit);

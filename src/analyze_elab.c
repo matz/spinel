@@ -15239,6 +15239,42 @@ int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
 }
+
+int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return elab_original_cmethod_at(c, cls, name, p) && elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
+}
+
+/* Re-aliasing the very same method leaves the existing entry in place.
+   The first capture takes its source's visibility there. A later change
+   to the source alone cannot change it, even at a repeated alias. */
+int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, name, 0) : NULL;
+  int captured = 0;
+  *prior = -1;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->absent) continue;
+    if (v->unplaced) return 0;
+    if (!captured && *prior < 0 && v->kind == LR_DEF && v->scope > 0) {
+      if (!elab_def_before_call(c, at, v->node)) return 0;
+      *prior = v->scope;
+      continue;
+    }
+    if (v->kind != LR_ALIAS || (!captured && v->node != at) || !v->target || !sp_streq(v->target, source) ||
+        nt_str(c->nt, v->node, "alias_absent") || elab_point_may(c, v->node) || elab_point_partial(c, v->node)) return 0;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (!elab_builtin_cmethod_at(c, cls, source, p)) return 0;
+    if (!captured) {
+      const LrDef *word = NULL;
+      int o = lr_own(c, lr_hist(r, cls, 1, source, 0), NULL, p, 0, 1, &word);
+      if (o != ELAB_NO && !(o == ELAB_YES && word->kind == LR_VIS && word->vis == SP_VIS_PUBLIC)) return 0;
+      captured = 1;
+    }
+  }
+  return captured;
+}
+
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   const LrDef *v = NULL;
   int o = elab_method_at(c, cls, name, 0, p, &v);

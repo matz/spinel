@@ -1558,6 +1558,9 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
+/* A known class cannot answer this call, even through a hook or a
+   runtime definition. in_proc marks a deferred call on class-method self. */
+int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *name, int argc, int in_proc);
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);

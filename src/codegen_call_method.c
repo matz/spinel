@@ -3575,12 +3575,11 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
   return MOBJ_OP_NONE;
 }
 
-/* `k.instance_method(:m)` on a boxed receiver (a local that holds nil or a class, one a block writes): a switch on
+/* `k.instance_method(:m)` on a dynamic Class or a boxed receiver: a switch on
    the class id over every class of the program the value may be (poly_cls_value_reaches), each binding its own `m`
    as a constant's capture does; CRuby's NameError for a class of the program without it, NotImplementedError for
    a builtin class (and for public_instance_method, which no class value takes), and NoMethodError for a value
-   that is no class. 0 for a receiver that is not boxed, one the walk bounds (the class-value paths answer it), or
-   a name that is not a literal. */
+   that is no class. cplan_boxed_instance_name selects the captures that take this path. */
 static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, int argc, Buf *b) {
   if (recv < 0) return 0;
   const char *sym = cplan_boxed_instance_name(c, id, name, repr_as_ty(c, recv), argc);
@@ -3603,8 +3602,11 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
       if (arm.kind == CP_IM_SKIP) continue;
       if (arm.kind == CP_IM_ABSENT) {
-        buf_printf(b, " case %d: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
-                   k, comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
+        buf_printf(b, " case %d: sp_exc_stage_recv(_t%d); sp_exc_stage_name(", k, tv);
+        emit_str_literal(b, sym);
+        buf_puts(b, "); ");
+        buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
+                   comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
         emit_c_escaped(b, sym);
         buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d)))); break;", tc);
         continue;

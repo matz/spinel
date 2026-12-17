@@ -20047,7 +20047,15 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
         *changed |= bind_held_params(c, id, overrides[k], args + 1, n - 1, uncertain);
       free(cls); free(overrides);
       int mi = method_obj_target_mi(c, (*captures)[j]);
-      if (mi >= 0 && c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
+      if (mi < 0) {
+        int cap = (*captures)[j], obj = nt_ref(c->nt, cap, "receiver"), *targets;
+        if (obj < 0) continue;
+        int narm = cplan_instance_targets(c, cap, infer_type(c, obj), &targets);
+        for (int k = 0; k < narm; k++)
+          *changed |= bind_held_params(c, id, targets[k], args + 1, n - 1, narm > 1 || *ncaptures > 1);
+        free(targets);
+      }
+      else if (c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
         *changed |= bind_held_params(c, id, mi, args + 1, n - 1, uncertain);
     }
     return 1;
@@ -31251,6 +31259,20 @@ static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, in
    stands for (cplan_method_arms), which it does not */
 static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *cap) {
   int mi = method_obj_target_mi(c, m), to[2 * (VER_MAX_ARMS + 1)];
+  /* A captured alias may name no scope of its own. Mark the functions
+     the class switch can actually store, including the original body. */
+  if (mi < 0 && m >= 0 && is_instance_method_name(nt_str(c->nt, m, "name"))) {
+    int recv = nt_ref(c->nt, m, "receiver"), *targets;
+    if (recv < 0) return;
+    int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
+    for (int i = 0; i < count; i++) {
+      char mark[24];
+      snprintf(mark, sizeof mark, "\x01%d", targets[i]);
+      cr_add_name(out, n, cap, mark);
+    }
+    free(targets);
+    return;
+  }
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
   for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) {
     char mark[24];

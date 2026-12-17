@@ -741,8 +741,26 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int disp_cls = recv_class;
   if (implicit_self) {
     disp_cls = comp_scope_of(c, id)->class_id;
-    if (g_emitting_class_id >= 0 && disp_cls >= 0 && is_descendant(c, g_emitting_class_id, disp_cls))
+    if (g_emitting_class_id >= 0 && disp_cls >= 0 && is_descendant(c, g_emitting_class_id, disp_cls) &&
+        g_emitting_class_id != disp_cls) {
       disp_cls = g_emitting_class_id;
+      /* self is that subclass here, whose own method of the name is the one
+         the call runs: the plan's target is the lookup from the class the
+         body is written in (`relay(&b) = keep(&b)` inherited by a Child
+         that overrides keep spliced the base's keep) */
+      int own = call_target(c, id, disp_cls, name, 0, NULL);
+      /* (compared as mi was found: past a forwarder a literal block is handed through) */
+      int blk1 = nt_ref(nt, id, "block");
+      if (own >= 0 && blk1 >= 0 && nt_kind(nt, blk1) == NK_BlockNode) {
+        int t = cplan_forwarded_yield_target(c, own);
+        if (t >= 0) own = t;
+      }
+      if (own >= 0 && own != mi) {
+        if (!c->scopes[own].yields) return 0;
+        mi = own;
+        m = &c->scopes[mi];
+      }
+    }
   }
   if (takes_class_dispatch(c, id, mi, disp_cls, name)) return 0;
   /* a private or protected method refuses an outside receiver before its body
@@ -3811,7 +3829,8 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       else emit_stmt(c, id, ab, indent + 1);
     }
     else ok = 0;
-    emit_state_release(c, sv_state, !ok);
+    int keep = ok && ab->p && !gap && !builtin_arm_raises_name(ab->p, name);
+    emit_state_release(c, sv_state, !keep);
     memcpy(g_unsup_recover, sv_jb, sizeof(jmp_buf));
     g_conv_hold = sv_hold; g_open_defaults = sv_open_defaults;
     g_nren = sv_nren; g_block_id = sv_block;
@@ -3819,7 +3838,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     view_pop(c, gw);
     view_pop(c, va);
     view_unbind(slot);
-    if (ok && ab->p && !gap && !builtin_arm_raises_name(ab->p, name)) {
+    if (keep) {
       emit_indent(&sw, indent); buf_puts(&sw, "default: {\n");
       buf_puts(&sw, ab->p);
       emit_indent(&sw, indent + 1); buf_puts(&sw, "break;\n");

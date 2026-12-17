@@ -2,5 +2,8 @@
 ["a=x", "a=y", "b=z"]
 ["p", "q", "s"]
 ["kv1", "kv2"]
+"t.row"
+["a=row", "b=z"]
+["krow1", "krow2"]
 "row"
 ["h:1"]

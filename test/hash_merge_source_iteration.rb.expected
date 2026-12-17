@@ -14,3 +14,7 @@ nil
 "can't replace hash during iteration"
 {first: 1, 2 => 2}
 {a: 6, b: 8}
+true
+41
+2
+78

@@ -1723,7 +1723,8 @@ static int cf_block_one_plain_param(CF *f, int blk) {
   return k == NK_RequiredParameterNode || k == NK_OptionalParameterNode;
 }
 /* every name a block, a lambda or a def declares as a parameter, into out */
-static int cf_all_param_names(CF *f, int params_owner, const char **out, int max) {
+static int cf_all_param_names(CF *f, int params_owner, const char **out, int max, int *npos) {
+  if (npos) *npos = 0;
   const NodeTable *nt = f->nt;
   int bp = nt_ref(nt, params_owner, "parameters");
   if (bp < 0) return 0;
@@ -1734,6 +1735,7 @@ static int cf_all_param_names(CF *f, int params_owner, const char **out, int max
       if (!nm) break;
       out[n++] = nm;
     }
+    if (npos) *npos = n;
     return n;
   }
   int pn = nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : bp;
@@ -1741,6 +1743,7 @@ static int cf_all_param_names(CF *f, int params_owner, const char **out, int max
   static const char *const lists[] = { "requireds", "optionals", "posts", "keywords", NULL };
   int n = 0;
   for (int l = 0; lists[l]; l++) {
+    if (npos && sp_streq(lists[l], "keywords")) *npos = n;
     int ln = 0; const int *ps = nt_arr(nt, pn, lists[l], &ln);
     for (int i = 0; i < ln && n < max; i++) {
       const char *nm = nt_str(nt, ps[i], "name");
@@ -2034,7 +2037,7 @@ static int cf_masgn_target(CF *f, int v) {
 }
 static void cf_all_block_params_at(CF *f, int blk, int line) {
   const char *names[64];
-  int n = cf_all_param_names(f, blk, names, 64);
+  int n = cf_all_param_names(f, blk, names, 64, NULL);
   int body = nt_ref(f->nt, blk, "body");
   for (int i = 0; i < n; i++) cf_add_set_at(f, cf_lv(f, body >= 0 ? body : blk, names[i]), CF_ALL, line);
   int poss[64]; unsigned char splats[64];
@@ -2071,17 +2074,20 @@ static void cf_rt_block_params(CF *f, int blk) {
 }
 /* blk's parameters take what src holds */
 static void cf_src_block_params(CF *f, int blk, int src) {
-  const char *names[64], *pos[CF_YARGS], *rest = NULL;
-  int plain = 1;
-  int np = cf_block_params(f, blk, pos, CF_YARGS, &plain, &rest);
-  int n = cf_all_param_names(f, blk, names, 64);
+  const char *names[64];
+  /* A post takes an argument itself, unlike a rest which holds the
+     arguments as elements. Count every named positional in the same
+     walk, including posts and numbered parameters. */
+  int npos;
+  int n = cf_all_param_names(f, blk, names, 64, &npos);
   int body = nt_ref(f->nt, blk, "body");
   for (int i = 0; i < n; i++) {
     int el = cf_lv(f, body >= 0 ? body : blk, names[i]);
     if (el < 0) continue;
-    int positional = 0;
-    for (int j = 0; j < np; j++) if (pos[j] && sp_streq(pos[j], names[i])) positional = 1;
-    if (positional) { cf_edge(f, src, el); continue; }
+    if (i < npos) {
+      cf_edge(f, src, el);
+      continue;
+    }
     cf_add_set(f, el, cf_bv_set(f));
     cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]);
   }
@@ -2093,7 +2099,6 @@ static void cf_src_block_params(CF *f, int blk, int src) {
     cf_load(f, src, el);
     if (splats[i]) { cf_add_set(f, el, cf_bv_set(f)); cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]); }
   }
-  (void)rest;
 }
 
 /* the owning method of node v: the DefNode above it, -1 at the top level
@@ -3311,7 +3316,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     }
     int body = nt_ref(nt, blk, "body");
     const char *names[64];
-    int n = cf_all_param_names(f, blk, names, 64);
+    int n = cf_all_param_names(f, blk, names, 64, NULL);
     /* `[[a, b]].each { |x, y| }`: an element that is an Array is spread
        over the parameters, so each takes that element's elements too; one
        element of the block's own holds what a parameter takes whole */

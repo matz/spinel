@@ -25863,54 +25863,20 @@ static int bdp_fill_targets(NodeTable *nt, int src, int dst) {
   return ok;
 }
 
-/* True if a param-side target binds at least one name (so an assignment is
-   worth prepending). A purely anonymous splat (`(*)`) binds nothing. */
-static int bdp_has_name(NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NONE) return 0;
-  if (k == NK_RequiredParameterNode || k == NK_LocalVariableTargetNode)
-    return nt_str(nt, node, "name") != NULL;
-  if (k == NK_SplatNode) return bdp_has_name(nt, nt_ref(nt, node, "expression"));
-  if (k == NK_MultiTargetNode) {
-    int n = 0; const int *l = nt_arr(nt, node, "lefts", &n);
-    for (int i = 0; i < n; i++) if (bdp_has_name(nt, l[i])) return 1;
-    if (bdp_has_name(nt, nt_ref(nt, node, "rest"))) return 1;
-    int r = 0; const int *rr = nt_arr(nt, node, "rights", &r);
-    for (int i = 0; i < r; i++) if (bdp_has_name(nt, rr[i])) return 1;
-    return 0;
-  }
-  /* Any other target (ivar/gvar/cvar/const/...) binds a name; bdp_fill_targets
-     passes it through unchanged to the MultiWriteNode codegen. */
-  return 1;
-}
-
-
-/* An Enumerable method whose receiver is a Hash or a Range, where only the
-   Array arm exists: `{a: 1}.each_slice(2)`, `(1..5).sort`. Every one of these
-   answers exactly what the same call on `receiver.to_a` answers -- Enumerable
-   over a Hash walks its pairs, over a Range its elements -- so route it
-   through that rather than leaving a compile-time refusal.
-
-   The list is deliberately the methods whose result is NOT of the receiver's
-   own kind. Hash#select and friends answer Hashes and have their own arms;
-   rewriting one of those would change what it returns. Runs after inference,
-   so the receiver's kind is known; the caller re-runs the fixpoint. */
-
-
-/* The ParametersNode of the block, lambda or def L when one of its required
-   parameters is a destructuring one (a MultiTargetNode), else -1. DefNode
-   too: `def m((a, b))` destructures an array parameter with the same
-   MultiTargetNode shape blocks use (its "parameters" is the bare
-   ParametersNode; the conditional unwrap handles both). */
+/* Leading and trailing required parameters can both be patterns.
+   They share one lowering and keep their original binding order. */
 static int bdp_params(const NodeTable *nt, int L) {
   int bp = nt_ref(nt, L, "parameters");
   if (bp < 0) return -1;
   int pn = (nt_kind(nt, bp) == NK_BlockParametersNode) ? nt_ref(nt, bp, "parameters") : bp;
   if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode) return -1;
-  int nreq = 0; const int *reqs0 = nt_arr(nt, pn, "requireds", &nreq);
-  for (int k = 0; k < nreq; k++)
-    if (nt_kind(nt, reqs0[k]) == NK_MultiTargetNode) return pn;
+  const char *lists[] = { "requireds", "posts" };
+  for (int i = 0; i < 2; i++) {
+    int n = 0;
+    const int *ids = nt_arr(nt, pn, lists[i], &n);
+    for (int k = 0; k < n; k++)
+      if (nt_kind(nt, ids[k]) == NK_MultiTargetNode) return pn;
+  }
   return -1;
 }
 
@@ -25923,68 +25889,68 @@ int desugar_block_destructure_params_at(Compiler *c, LowerCtx *lc, int id) {
   int L = id;
   int pn = bdp_params(nt, L);
   if (pn < 0) return 0;
-  int nreq = 0; const int *reqs0 = nt_arr(nt, pn, "requireds", &nreq);
-  /* copy requireds: nt_new_node below may realloc the node storage reqs0 points into */
-  int *reqs = malloc(sizeof(int) * nreq);
-  if (!reqs) return 0;
-  memcpy(reqs, reqs0, sizeof(int) * nreq);
+  /* Node creation can relocate both lists. Copy once, then replace the
+     patterns in that same buffer before installing the new signature. */
+  int nreq = 0, npost = 0;
+  const int *lead = nt_arr(nt, pn, "requireds", &nreq);
+  const int *post = nt_arr(nt, pn, "posts", &npost);
+  int n = nreq + npost;
+  int *reqs = sp_xmalloc(sizeof(int) * (size_t)n);
+  if (nreq) memcpy(reqs, lead, sizeof(int) * (size_t)nreq);
+  if (npost) memcpy(reqs + nreq, post, sizeof(int) * (size_t)npost);
   int body = nt_ref(nt, L, "body");
-
-  int *newreqs = malloc(sizeof(int) * nreq);
-  int *mws = sp_xmalloc(sizeof(int) * nreq);
-  if (!newreqs || !mws) { free(reqs); free(newreqs); free(mws); return 0; }
+  int *mws = sp_xmalloc(sizeof(int) * (size_t)n);
   int nmw = 0, ok = 1;
-  for (int k = 0; k < nreq && ok; k++) {
-    NodeKind rk = nt_kind(nt, reqs[k]);
-    if (rk != NK_MultiTargetNode) { newreqs[k] = reqs[k]; continue; }
-    int bind = bdp_has_name(nt, reqs[k]);
+  for (int k = 0; k < n && ok; k++) {
+    if (nt_kind(nt, reqs[k]) != NK_MultiTargetNode) continue;
+    int pattern = reqs[k];
     char nm[64]; snprintf(nm, sizeof nm, "__destr_%s_%d", comp_node_tag(c, L), k);
     int rp = nt_new_node(nt, "RequiredParameterNode");
     if (rp < 0) { ok = 0; break; }
     nt_node_set_str(nt, rp, "name", nm);
     nt_node_set_int(nt, rp, "desugared_param", DPN_NAMELESS);
-    newreqs[k] = rp;
-    if (!bind) continue;  /* anonymous splat: nothing to assign */
+    reqs[k] = rp;
+    /* Even an anonymous (*) may invoke a user-defined to_ary. */
     int rd = nt_new_node(nt, "LocalVariableReadNode");
     int mw = nt_new_node(nt, "MultiWriteNode");
     if (rd < 0 || mw < 0) { ok = 0; break; }
     nt_node_set_str(nt, rd, "name", nm);
-    if (!bdp_fill_targets(nt, reqs[k], mw)) { ok = 0; break; }
+    if (!bdp_fill_targets(nt, pattern, mw)) { ok = 0; break; }
     nt_node_set_ref(nt, mw, "value", rd);
     /* the assignment is ours, not the program's: a body that had no
        statements still answers nil (#3679) */
     nt_node_set_int(nt, mw, "destr_splice", 1);
     mws[nmw++] = mw;
   }
-  if (!ok) { free(reqs); free(newreqs); free(mws); return 0; }
+  if (!ok) { free(reqs); free(mws); return 0; }
   /* prepend the destructuring assignments (in param order) to the block body */
   if (nmw > 0) {
     int is_stmts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode;
     int obn = 0; const int *ob0 = is_stmts ? nt_arr(nt, body, "body", &obn) : NULL;
     int keep_body = (!is_stmts && body >= 0) ? 1 : 0;
-    int cnt = nmw + (is_stmts ? obn : keep_body);
-    int *bb = malloc(sizeof(int) * (cnt > 0 ? cnt : 1));
-    if (!bb) ok = 0;
-    else {
-      for (int i = 0; i < nmw; i++) bb[i] = mws[i];
-      if (is_stmts) {
-        for (int i = 0; i < obn; i++) bb[nmw + i] = ob0[i];
-        nt_node_set_arr(nt, body, "body", bb, cnt);
-      }
-      else {
-        if (keep_body) bb[nmw] = body;
-        int st = nt_new_node(nt, "StatementsNode");
-        if (st < 0) ok = 0;
-        else { nt_node_set_arr(nt, st, "body", bb, cnt); nt_node_set_ref(nt, L, "body", st); }
-      }
-      free(bb);
+    /* The synthetic writes must never become the value of an empty
+       method or inline block. Give every body the same explicit nil tail. */
+    int empty = !obn && !keep_body;
+    int cnt = nmw + (empty ? 1 : obn + keep_body);
+    int *bb = sp_xmalloc(sizeof(int) * (size_t)cnt);
+    memcpy(bb, mws, sizeof(int) * (size_t)nmw);
+    if (obn) memcpy(bb + nmw, ob0, sizeof(int) * (size_t)obn);
+    else if (keep_body) bb[nmw] = body;
+    else if ((bb[nmw] = nt_new_node(nt, "NilNode")) < 0) ok = 0;
+    if (ok && !is_stmts) {
+      body = nt_new_node(nt, "StatementsNode");
+      if (body < 0) ok = 0;
+      else nt_node_set_ref(nt, L, "body", body);
     }
+    if (ok) nt_node_set_arr(nt, body, "body", bb, cnt);
+    free(bb);
   }
   /* Only swap in the throwaway params once the assignments are prepended, so a
      mid-transform OOM never leaves params rebound with nothing destructured. */
-  if (!ok) { free(reqs); free(newreqs); free(mws); return 0; }
-  nt_node_set_arr(nt, pn, "requireds", newreqs, nreq);
-  free(reqs); free(newreqs); free(mws);
+  if (!ok) { free(reqs); free(mws); return 0; }
+  if (nreq) nt_node_set_arr(nt, pn, "requireds", reqs, nreq);
+  if (npost) nt_node_set_arr(nt, pn, "posts", reqs + nreq, npost);
+  free(reqs); free(mws);
   return 1;
 }
 

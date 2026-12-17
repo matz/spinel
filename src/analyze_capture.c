@@ -1350,7 +1350,10 @@ void mark_proc_captures(Compiler *c) {
   McBody *mc_bodies = NULL;
   for (int id = 0; id < nt->count; id++)
     if (a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id)) {
-      int body = a_proc_body(c, id); if (body >= 0) a_mark_subtree(c, body, inproc); }
+      int body = a_proc_body(c, id), pn = a_proc_params_node(c, id);
+      if (body >= 0) a_mark_subtree(c, body, inproc);
+      if (pn >= 0) a_mark_subtree(c, pn, inproc);
+    }
 
   /* Which proc frame each node belongs to: the INNERMOST proc whose body
      contains it, or -1 for the enclosing scope's own code. A local written in
@@ -1371,6 +1374,8 @@ void mark_proc_captures(Compiler *c) {
       if (!a_proc_create_or_lifted(c, id) && !a_block_forwarded_to_proc(c, id)) continue;
       int body = a_proc_body(c, id);
       if (body >= 0) a_count_subtree(c, body, pdepth, 0);
+      int pn = a_proc_params_node(c, id);
+      if (pn >= 0) a_count_subtree(c, pn, pdepth, 0);
     }
     int maxd = 0;
     for (int id = 0; id < nt->count; id++) {
@@ -1383,6 +1388,8 @@ void mark_proc_captures(Compiler *c) {
         if (pdepth[id] != d) continue;
         int body = a_proc_body(c, id);
         if (body >= 0) a_stamp_subtree(c, body, procof, id, 0);
+        int pn = a_proc_params_node(c, id);
+        if (pn >= 0) a_stamp_subtree(c, pn, procof, id, 0);
       }
   }
   free(pdepth);

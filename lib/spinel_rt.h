@@ -8445,6 +8445,16 @@ sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a);
 static sp_PolyArray *sp_PolyArray_to_a(sp_PolyArray *a) { return a ? a : sp_PolyArray_new(); }
 /* The Array `*a` spreads in a call: a copy, and `*nil` is nothing, an empty Array (a rest built from a nil splat is [], #9347). */
 static sp_PolyArray *sp_PolyArray_splat(sp_PolyArray *a) { return a ? sp_PolyArray_dup(a) : sp_PolyArray_new(); }
+/* Hold the elements supplied by *v before evaluating later arguments.
+   Conversion copies a typed array but can return the caller's PolyArray. */
+static sp_RbVal sp_splat_snapshot(sp_RbVal v) {
+  sp_RbVal a = sp_splat_to_array(v);
+  SP_GC_ROOT_RBVAL(a);
+  sp_PolyArray *items = sp_poly_to_poly_array(a);
+  if (a.tag == SP_TAG_OBJ && a.v.p == (void *)items) items = sp_PolyArray_splat(items);
+  return sp_box_poly_array(items);
+}
+
 sp_PolyArray *sp_PolyArray_entries(sp_PolyArray *a);
 sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src);
 /* Array#replace where the SOURCE is of another kind -- `[1, 2].replace(["x"])`

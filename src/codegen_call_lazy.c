@@ -181,7 +181,7 @@ static int lazy_src_view(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, n) != NK_CallNode || cplan_user(c, n).dispatch != CP_NONE) return 0;
   if (nt_ref(nt, n, "receiver") < 0) return 0;
-  return repr_as_ty(c, n) == TY_ENUMERATOR || (is_to_array_alias(nt_str(nt, n, "name")) && nt_int(nt, n, "made_to_a", 0));
+  return repr_as_ty(c, n) == TY_ENUMERATOR || (nt_name_is2(nt, n, SYM_TO_A, SYM_ENTRIES) && nt_int(nt, n, "made_to_a", 0));
 }
 /* Is call n a String iterator's Enumerator over a String, or a String
    iterator on a boxed receiver? */
@@ -191,7 +191,7 @@ static int lazy_src_str_iter(Compiler *c, int n) {
   if (r < 0) return 0;
   TyKind rt = repr_as_ty(c, r);
   return ((ty_is_string(rt)) && repr_as_ty(c, n) == TY_ENUMERATOR) ||
-         (rt == TY_POLY && is_str_each_iter(nt_str(nt, n, "name")));
+         (rt == TY_POLY && nt_name_has(nt, n, BN_STR_EACH_ITER));
 }
 /* Is n a read of a local of write's scope that no write of it can rebind
    between `write` and the force: every write of it comes before `write` in

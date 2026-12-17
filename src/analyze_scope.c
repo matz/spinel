@@ -374,7 +374,7 @@ static int super_modifier_in_expression(const NodeTable *nt, const int *par, int
    drops? */
 static int def_drops_value(Compiler *c, int d) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, d, "receiver") >= 0 || !is_initialize_name(nt_str(nt, d, "name"))) return 0;
+  if (nt_ref(nt, d, "receiver") >= 0 || !nt_name_is(nt, d, SYM_INITIALIZE)) return 0;
   int si = elab_def_scope_of(c, d);
   if (si > 0 && si < c->nscopes) return !c->scopes[si].is_cmethod;
   int body = nt_ref(nt, d, "body");
@@ -3546,7 +3546,7 @@ static int builder_call(const NodeTable *nt, int def_node, int *module) {
   return b->call[def_node];
 }
 int class_eval_block(const NodeTable *nt, int call) {
-  if (nt_kind(nt, call) != NK_CallNode || !is_class_eval_family(nt_str(nt, call, "name")) || nt_ref(nt, call, "arguments") >= 0) return -1;
+  if (nt_kind(nt, call) != NK_CallNode || !nt_name_has(nt, call, BN_CLASS_EVAL_FAMILY) || nt_ref(nt, call, "arguments") >= 0) return -1;
   int blk = nt_ref(nt, call, "block");
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? blk : -1;
 }
@@ -5820,7 +5820,7 @@ static void bare_new_self(Compiler *c, int n, int *changed) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode || class_def_opens_frame(nt, n) || k == NK_SingletonClassNode) return;
-  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && is_new_name(nt_str(nt, n, "name"))) {
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_name_is(nt, n, SYM_NEW)) {
     int self = nt_new_node(nt, "SelfNode");
     if (self >= 0) {
       comp_grow_node_arrays(c);
@@ -13740,7 +13740,7 @@ void specialize_inherited_cls_new(Compiler *c) {
      subclasses. */
   int has_ie = 0;
   for (int id = 0; id < node_count; id++) {
-    if (nt_kind(nt, id) == NK_CallNode && is_instance_eval_family(nt_str(nt, id, "name"))) {
+    if (nt_kind(nt, id) == NK_CallNode && nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) {
       has_ie = 1;
       break;
     }
@@ -15647,7 +15647,7 @@ static int pivs_proc_param(Compiler *c, int lit, const char *pn, char *set, int 
   for (int w = comp_lvw_first_sc(c, (int)(s - c->scopes), pn); w >= 0; w = comp_lvw_next_sc(c, w))
     if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), pn)) return 0;
   for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
-    if (!is_call_or_yield(nt_str(nt, u, "name")) || !proc_lit_carrier(c, nt_ref(nt, u, "receiver"), lit)) continue;
+    if (!nt_name_has(nt, u, BN_CALL_OR_YIELD) || !proc_lit_carrier(c, nt_ref(nt, u, "receiver"), lit)) continue;
     int ac; const int *av = nt_call_args(nt, u, &ac);
     if (nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 0;
     if (at >= ac) return 0;
@@ -16464,7 +16464,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     int recv = nt_ref(c->nt, call, "receiver");
     /* Kernel#String dispatches a conversion on its argument. Keep that
        implicit receiver in the same per-call class memo. */
-    if (recv < 0 && is_string_class_name(nt_str(c->nt, call, "name"))) {
+    if (recv < 0 && nt_name_is(c->nt, call, SYM_STRING)) {
       int ac = 0, a = nt_ref(c->nt, call, "arguments");
       const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &ac) : NULL;
       if (ac == 1) recv = av[0];
@@ -17659,7 +17659,7 @@ int infer_ivar_types(Compiler *c) {
         if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
         continue;
       }
-      if (is_hash_merge_bang(nt_str(nt, id, "name")) || sp_streq(nt_str(nt, id, "name"), "replace")) {
+      if (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace")) {
         if (infer_hash_aset_call(c, id)) changed = 1;
         continue;
       }
@@ -18515,7 +18515,7 @@ static void bc_check_scoped(Bc *b, int v) {
   if (par < 0 || !nm) return;
   if (nt_kind(nt, par) == NK_ConstantPathNode) {
     bc_check_scoped(b, par);
-    if (sp_streq(nt_str(nt, par, "name"), "SpinelNoSuchConstant__")) return;
+    if (nt_name_is(nt, par, SYM_NO_SUCH_CONST)) return;
   }
   char *p = bc_resolve(b, par);
   if (p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, nm) == 0) {
@@ -18710,7 +18710,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         head = nt_ref(nt, head, "parent");
       if (head >= 0 && nt_kind(nt, head) == NK_ConstantReadNode) {
         bc_check(b, head, 1);
-        if (!sp_streq(nt_str(nt, head, "name"), "SpinelNoSuchConstant__")) bc_check_scoped(b, v);
+        if (!nt_name_is(nt, head, SYM_NO_SUCH_CONST)) bc_check_scoped(b, v);
         return;
       }
     }

@@ -2878,7 +2878,7 @@ static int const_local_writes(const NodeTable *nt, int n, const char *name, int 
       w += sp_streq(nt_str(nt, n, "name"), name);
       break;
     case NK_CallNode:
-      if (sp_streq(nt_str(nt, n, "name"), "binding")) w += 2;
+      if (nt_name_is(nt, n, SYM_BINDING)) w += 2;
       break;
     default: break;
   }
@@ -3031,8 +3031,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     int *ins = NULL, nins = 0, ok = 0;
     vis |= sce_bare_visibility(nt, st);
     int str = vis ? -1 : sce_eval_string(nt, st);
-    int each = !vis && str < 0 && nt_kind(nt, st) == NK_CallNode && nt_str(nt, st, "name") &&
-               is_each_name(nt_str(nt, st, "name")) && nt_ref(nt, st, "arguments") < 0;
+    int each = !vis && str < 0 && nt_kind(nt, st) == NK_CallNode && nt_name_is(nt, st, SYM_EACH) && nt_ref(nt, st, "arguments") < 0;
     if ((str >= 0 || each) && f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->scoped);
     if (f->gate > 0 || ((str >= 0 || each) && f->scoped.n > 0 && sce_scoped_reaches(nt, &f->scoped, owner, 0))) { str = -1; each = 0; }
     if ((str >= 0 || each) && known && !framed) {

@@ -1546,7 +1546,7 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
     for (int i = 0; i < nm; i++) if (mx[i].applied && mx[i].node >= 0 && mx[i].node < nt->count) rec[mx[i].node] = 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int a = !rec[id] && is_mixin_call(nt_str(nt, id, "name")) ? nt_ref(nt, id, "arguments") : -1, an = 0;
+    int a = !rec[id] && nt_name_has(nt, id, BN_P_IS_MIXIN_CALL) ? nt_ref(nt, id, "arguments") : -1, an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
@@ -2462,7 +2462,7 @@ int str_in(const char *s, const char *const *set) {
    which `singleton_class.attr_reader :x` defines what `class << self;
    attr_reader :x; end` does */
 int nt_self_singleton_class(const NodeTable *nt, int recv) {
-  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !is_singleton_class_name(nt_str(nt, recv, "name")) ||
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
       nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) return 0;
   int r = nt_ref(nt, recv, "receiver");
   return r < 0 || nt_kind(nt, r) == NK_SelfNode;
@@ -3086,9 +3086,9 @@ int an_lazy_sn_guard_src(Compiler *c, int id) {
   int lz = nt_ref(nt, id, "receiver");
   if (!chain_is_lazy_valued(c, lz)) return -1;
   while (lz >= 0 && nt_kind(nt, lz) == NK_CallNode && nt_safe_nav(nt, lz) &&
-         !(is_lazy_name(nt_str(nt, lz, "name")) && nt_ref(nt, lz, "block") < 0))
+         !(nt_name_is(nt, lz, SYM_LAZY) && nt_ref(nt, lz, "block") < 0))
     lz = nt_ref(nt, lz, "receiver");
-  if (lz < 0 || nt_kind(nt, lz) != NK_CallNode || !nt_safe_nav(nt, lz) || !is_lazy_name(nt_str(nt, lz, "name")))
+  if (lz < 0 || nt_kind(nt, lz) != NK_CallNode || !nt_safe_nav(nt, lz) || !nt_name_is(nt, lz, SYM_LAZY))
     return -1;
   int src = nt_paren_single(nt, nt_ref(nt, lz, "receiver"));
   return src >= 0 && !chain_is_lazy_valued(c, src) ? src : -1;
@@ -6111,7 +6111,7 @@ static int bp_value(Compiler *c, int v) {
   NodeKind k = nt_kind(nt, v);
   if (k == NK_NilNode) return BP_WITHOUT;
   if (k == NK_SymbolNode || k == NK_LambdaNode || is_proc_literal(c, v)) return BP_WITH;
-  return k == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && is_method_ref_name(nt_str(nt, v, "name")) &&
+  return k == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && nt_name_is(nt, v, SYM_METHOD) &&
          cplan_targets(c, v, NULL, 0) == 0 ? BP_WITH : BP_ANY;
 }
 /* What a read of local xn in scope s hands (self: the method whose calls
@@ -7374,8 +7374,7 @@ TyKind proc_call_ret(Compiler *c, int recv) {
 const char *method_sym_arg(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   /* <method>.super_method names the same method (in the parent class) */
-  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_str(nt, node, "name") &&
-      sp_streq(nt_str(nt, node, "name"), "super_method")) {
+  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_name_is(nt, node, SYM_SUPER_METHOD)) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     return imn >= 0 ? method_sym_arg(c, imn) : NULL;
   }
@@ -7448,7 +7447,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   if (sg) *sg = 0;
   /* <method>.super_method: the same-named method one step up the defining
      class's ancestor chain, or -1 (nil) when there is none (#3247). */
-  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && is_super_method_name(nt_str(nt, node, "name"))) {
+  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_name_is(nt, node, SYM_SUPER_METHOD)) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     int mi = imn >= 0 ? method_obj_lookup(c, imn, NULL, NULL) : -1;
     return mi >= 0 ? cplan_super_method_target(c, mi) : -1;
@@ -7887,8 +7886,7 @@ int method_recv_node(Compiler *c, int recv) {
     return method_recv_node(c, nt_ref(nt, recv, "receiver"));
   /* a super_method call IS a method node: method_obj_target_mi resolves it
      through the parent chain, so hand it back as-is (#3247) */
-  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "super_method") &&
+  if (nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_SUPER_METHOD) &&
       method_recv_node(c, nt_ref(nt, recv, "receiver")) >= 0)
     return recv;
   NodeKind rk = nt_kind(nt, recv);
@@ -7980,6 +7978,62 @@ int method_recv_nodes(Compiler *c, int recv, int **out) {
   *out = NULL;
   append_method_nodes(c, recv, out, &n, &cap);
   return n;
+}
+
+static int unbound_capture_name(const char *name) {
+  return is_instance_method_name(name) || is_unbind_name(name) || is_super_method_name(name);
+}
+
+/* Parameter inference and held dispatch need the same capture sites.
+   unbind keeps the function of the Method it was called on. super_method
+   selects a new function, so retain that call as the lookup site. */
+int an_unbound_method_captures(Compiler *c, int **out) {
+  if (an_calls_named_first(c, "unbind") < 0 && an_calls_named_first(c, "super_method") < 0)
+    return an_calls_named_if(c, is_instance_method_name, c->nt->count, out);
+  int *ids, count = an_calls_named_if(c, unbound_capture_name, c->nt->count, &ids);
+  int n = 0, cap = 0;
+  *out = NULL;
+  for (int i = 0; i < count; i++) {
+    int id = ids[i], recv = nt_ref(c->nt, id, "receiver");
+    const char *name = nt_str(c->nt, id, "name");
+    if (is_unbind_name(name)) {
+      int *nodes, nn = method_recv_nodes(c, recv, &nodes);
+      for (int j = 0; j < nn; j++) mrn_push(out, &n, &cap, nodes[j]);
+      free(nodes);
+    }
+    else if (!is_super_method_name(name) || method_expr_kind(c, recv) == MK_UNBOUND)
+      mrn_push(out, &n, &cap, id);
+  }
+  free(ids);
+  return n;
+}
+
+/* Additional targets of one unbound capture. A super_method on self
+   selects the parent of the actual override. If a container has erased
+   the source of a super_method, a captured implementation can also
+   escape as its parent. Inference and held dispatch share this set. */
+int an_unbound_alternatives(Compiler *c, int site, int **out) {
+  const NodeTable *nt = c->nt;
+  int parent = is_super_method_name(nt_str(nt, site, "name"));
+  int base = parent ? method_recv_node(c, nt_ref(nt, site, "receiver")) : site;
+  int *cls, *mis, n = method_obj_self_family(c, base, &cls, &mis);
+  free(cls);
+  int cap = n, kept = 0;
+  *out = mis;
+  for (int i = 0; i < n; i++) {
+    int mi = parent ? cplan_super_method_target(c, mis[i]) : mis[i];
+    if (mi >= 0) mis[kept++] = mi;
+  }
+  for (int id = an_calls_named_first(c, "super_method"); id >= 0; id = an_calls_named_next(id)) {
+    if (method_expr_kind(c, nt_ref(nt, id, "receiver")) != MK_UNTOLD) continue;
+    int mi = method_obj_target_mi(c, site);
+    if (mi >= 0 && c->scopes[mi].class_id >= 0) {
+      int sup = cplan_super_method_target(c, mi);
+      if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+    }
+    break;
+  }
+  return kept;
 }
 
 /* The #owner a bound builtin's or accessor's wrapper, method mi, stands
@@ -8901,8 +8955,7 @@ const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_scl
   for (int i = first; i < an; i++)
     if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return NULL;
   int recv = nt_ref(nt, st, "receiver"), sg = 0;
-  if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "singleton_class") &&
+  if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_SINGLETON_CLASS) &&
       nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0 && !nt_safe_nav(nt, recv)) {
     sg = 1;
     recv = nt_ref(nt, recv, "receiver");
@@ -8973,8 +9026,7 @@ const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st) {
   const char *nm = nt_str(nt, st, "name");
   if (!nm || (!sp_streq(nm, "prepend") && !sp_streq(nm, "include"))) return NULL;
   int sc = nt_ref(nt, st, "receiver");
-  if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || !nt_str(nt, sc, "name") ||
-      !sp_streq(nt_str(nt, sc, "name"), "singleton_class") ||
+  if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || !nt_name_is(nt, sc, SYM_SINGLETON_CLASS) ||
       nt_ref(nt, sc, "arguments") >= 0 || nt_ref(nt, sc, "block") >= 0 || nt_safe_nav(nt, sc))
     return NULL;
   int recv = nt_ref(nt, sc, "receiver");
@@ -9559,7 +9611,7 @@ static void si_facts(Compiler *c) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = (nt_is_const_ref_kind(k)) ? key_name(c, id) : NULL;
     if (nm && (sp_streq(nm, "Queue") || sp_streq(nm, "SizedQueue") || sp_streq(nm, "ClosedQueueError"))) f->queues = 1;
-    if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "lazy")) f->lazy = 1;
+    if (k == NK_CallNode && nt_name_is(nt, id, SYM_LAZY)) f->lazy = 1;
   }
   /* each method's own verdict and the methods it may call, then its callers,
      back along those edges */
@@ -9812,7 +9864,7 @@ int list_chain_shape(const NodeTable *nt, int id) {
   if (ac > 1) return 0;
   NodeKind ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
   /* (an object's list takes the flag the run decides too, an_object_methods_all_arg's 2; a class's instance-method list does not) */
-  return ak == NK_TrueNode || (!is_instance_method_list(nt_str(nt, id, "name")) && ak != NK_FalseNode && ak != NK_NilNode && ak != NK_SplatNode);
+  return ak == NK_TrueNode || (!nt_name_has(nt, id, BN_INSTANCE_METHOD_LIST) && ak != NK_FalseNode && ak != NK_NilNode && ak != NK_SplatNode);
 }
 /* See analyze_internal.h. */
 int list_own_object_shape(const NodeTable *nt, int id) {

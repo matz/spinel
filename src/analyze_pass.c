@@ -20032,6 +20032,33 @@ static int opw_bind_operator(Compiler *c, int id, int k, const char *op, int val
   if (!pp || pp->rbs_seeded) return 0;
   return slot_take(c, pp, infer_type(c, val), val);
 }
+/* A held call can run any captured implementation. When there are
+   competing captures, the arguments of another method are no evidence
+   to specialize a Method that escaped through unbind. Keep the affected
+   slots boxed, including a positional Hash supplied as keywords. */
+static int bind_held_params(Compiler *c, int id, int mi, const int *args, int n, int uncertain) {
+  if (!uncertain) return bind_args_params(c, id, mi, args, n);
+  Scope *m = &c->scopes[mi];
+  int changed = 0;
+  ArgLayout layout;
+  call_layout(c, m, args, n, &layout);
+  for (int i = 0; i < m->nparams; i++) {
+    if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i]) continue;
+    LocalVar *p = scope_local(m, m->pnames[i]);
+    if (!p || p->rbs_seeded || p->type == TY_METHOD) continue;
+    if (i >= layout.n || layout.from[i] == ARG_DEFAULT) continue;
+    int a = layout.from[i] == ARG_KWH ? layout.kwh : layout_source_arg(c, m, args, &layout, i);
+    if (layout.from[i] == ARG_BY_NAME && a < 0 && !layout.kw.spread && !layout.kw.computed) continue;
+    changed |= slot_take(c, p, TY_POLY, a);
+    p->poly_dispatch_widened = 1;
+  }
+  arg_layout_free(&layout);
+  /* A speculative candidate supplies no evidence for the ordinary
+     binder. In particular, do not rejoin an unrelated value into a
+     Method parameter that the layout walk deliberately skipped. */
+  return changed;
+}
+
 /* UnboundMethod#bind_call takes its receiver first. User methods keep
    self implicitly, whereas a bound builtin wrapper accepts that slot. */
 static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *name,
@@ -20047,16 +20074,35 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
       return 1;
     }
   }
-  if (rt == TY_POLY && an_program_builds_methods(c) && !an_user_defines_method(c, name)) {
+  /* A typed UnboundMethod can also reach this call through multiple
+     assignments or a parameter. Match the held dispatch in both cases. */
+  if ((rt == TY_METHOD || (rt == TY_POLY && !an_user_defines_method(c, name))) &&
+      an_program_builds_methods(c)) {
     if (!n) return 1;
     /* Share the ordered list of capture sites. Resolve targets against
        the current method table at each call, as for named receivers. */
     if (*ncaptures < 0)
-      *ncaptures = an_calls_named_if(c, is_instance_method_name, c->nt->count, captures);
+      *ncaptures = an_unbound_method_captures(c, captures);
     for (int j = 0; j < *ncaptures; j++) {
+      int uncertain = *ncaptures > 1 && !is_instance_method_name(nt_str(c->nt, (*captures)[j], "name"));
+      /* A Method unbound from self can hold a subclass override. */
+      int *overrides;
+      int count = an_unbound_alternatives(c, (*captures)[j], &overrides);
+      uncertain |= count > 0;
+      for (int k = 0; k < count; k++)
+        *changed |= bind_held_params(c, id, overrides[k], args + 1, n - 1, uncertain);
+      free(overrides);
       int mi = method_obj_target_mi(c, (*captures)[j]);
-      if (mi >= 0 && c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
-        *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
+      if (mi < 0) {
+        int cap = (*captures)[j], obj = nt_ref(c->nt, cap, "receiver"), *targets;
+        if (obj < 0) continue;
+        int narm = cplan_instance_targets(c, cap, infer_type(c, obj), &targets);
+        for (int k = 0; k < narm; k++)
+          *changed |= bind_held_params(c, id, targets[k], args + 1, n - 1, narm > 1 || *ncaptures > 1);
+        free(targets);
+      }
+      else if (c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
+        *changed |= bind_held_params(c, id, mi, args + 1, n - 1, uncertain);
     }
     return 1;
   }
@@ -20086,12 +20132,34 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
    before. A method the call's count or keywords cannot enter is no target:
    its ArgumentError comes before a parameter is read. *caps is the program's
    `method(:sym)` nodes, listed on first use (*ncaps -1 until then); *ctmi
-   the method each names, resolved once a round (CAP_UNASKED until a site
-   asks): every boxed site asked every capture again, and resolving a
-   capture (method_obj_target_mi) was most of the backstops phase on a large
-   program. A target a site changes within the round is read fresh by the
-   next round, which the change brings. -1 names no method to bind. */
-#define CAP_UNASKED (-2)
+   is their list of targets, resolved once per round on first use. A
+   capture on self can add several overrides. Keep the list until the next
+   round so each dynamic call need only walk the resolved targets. */
+static int *boxed_capture_targets(Compiler *c, const int *nodes, int count) {
+  int n = 0, cap = count + 1;
+  int *targets = sp_xmalloc(sizeof *targets * (size_t)cap);
+  for (int j = 0; j < count; j++) {
+    int mn = nodes[j], mi = method_obj_target_mi(c, mn);
+    if (mi < 0) {
+      int recv = nt_ref(c->nt, mn, "receiver"), *arms;
+      if (recv >= 0) {
+        int na = cplan_instance_targets(c, mn, infer_type(c, recv), &arms);
+        SP_VEC_ENSURE(targets, cap, n + na + 1, 8);
+        for (int k = 0; k < na; k++) targets[n++] = arms[k];
+        free(arms);
+      }
+    }
+    int *cls, *overrides;
+    int nf = method_obj_self_family(c, mn, &cls, &overrides);
+    SP_VEC_ENSURE(targets, cap, n + nf + 2, 8);
+    if (mi >= 0 && !method_call_param_shift(c, mn, mi)) targets[n++] = mi;
+    for (int k = 0; k < nf; k++) targets[n++] = overrides[k];
+    free(cls); free(overrides);
+  }
+  targets[n] = -1;
+  return targets;
+}
+
 static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
@@ -20119,24 +20187,19 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
     int cap = 0;
     *ncaps = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, mn) {
-      if (!is_method_obj_call(c, mn)) continue;
+      /* A Method returned by super_method can escape through bind, too. */
+      if (!is_method_obj_call(c, mn) &&
+          !(is_super_method_name(nt_str(nt, mn, "name")) && method_recv_node(c, mn) == mn)) continue;
       if (*ncaps == cap) {
         cap = cap ? cap * 2 : 8;
         *caps = sp_xrealloc(*caps, sizeof **caps * (size_t)cap);
-        *ctmi = sp_xrealloc(*ctmi, sizeof **ctmi * (size_t)cap);
       }
-      (*ctmi)[*ncaps] = CAP_UNASKED;
       (*caps)[(*ncaps)++] = mn;
     }
   }
-  for (int j = 0; j < *ncaps; j++) {
+  if (!*ctmi) *ctmi = boxed_capture_targets(c, *caps, *ncaps);
+  for (int j = 0; (*ctmi)[j] >= 0; j++) {
     int tmi = (*ctmi)[j];
-    if (tmi == CAP_UNASKED) {
-      tmi = method_obj_target_mi(c, (*caps)[j]);
-      if (tmi >= 0 && method_call_param_shift(c, (*caps)[j], tmi)) tmi = -1;
-      (*ctmi)[j] = tmi;
-    }
-    if (tmi < 0) continue;
     Scope *m = &c->scopes[tmi];
     if (!method_takes_call_args(c, m, id)) continue;
     ArgLayout L;
@@ -21151,7 +21214,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   const int *ids = ipt_sites(nt, &nids);
   MtabMark mt_pass = mtab_mark(c);
   for (;;) {
-  for (int j = 0; j < ncaps; j++) ctmi[j] = CAP_UNASKED;   /* (the captures' targets, as this round stands) */
+  free(ctmi); ctmi = NULL;   /* resolve the captures lazily in this round */
   for (int k = 0; k < nids; k++, wbas_share_step(&changed, &any)) {
     mtab_pop(c, mt_pass);
     int id = ids[k];
@@ -31051,6 +31114,20 @@ static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, in
    stands for (cplan_method_arms), which it does not */
 static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *cap) {
   int mi = method_obj_target_mi(c, m), to[2 * (VER_MAX_ARMS + 1)];
+  /* A captured alias may name no scope of its own. Mark the functions
+     the class switch can actually store, including the original body. */
+  if (mi < 0 && m >= 0 && is_instance_method_name(nt_str(c->nt, m, "name"))) {
+    int recv = nt_ref(c->nt, m, "receiver"), *targets;
+    if (recv < 0) return;
+    int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
+    for (int i = 0; i < count; i++) {
+      char mark[24];
+      snprintf(mark, sizeof mark, "\x01%d", targets[i]);
+      cr_add_name(out, n, cap, mark);
+    }
+    free(targets);
+    return;
+  }
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
   for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) {
     char mark[24];

@@ -1,0 +1,15 @@
+[:brush, 1]
+[:paint, 2]
+[:paint, "blue"]
+[:brush, "blue"]
+Paint
+[:paint, "red"]
+NameError
+:color
+Blank
+:shade
+BaseColor
+:gold
+:pigment
+Gold
+[:named, 4]

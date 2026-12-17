@@ -7982,6 +7982,62 @@ int method_recv_nodes(Compiler *c, int recv, int **out) {
   return n;
 }
 
+static int unbound_capture_name(const char *name) {
+  return is_instance_method_name(name) || is_unbind_name(name) || is_super_method_name(name);
+}
+
+/* Parameter inference and held dispatch need the same capture sites.
+   unbind keeps the function of the Method it was called on. super_method
+   selects a new function, so retain that call as the lookup site. */
+int an_unbound_method_captures(Compiler *c, int **out) {
+  if (an_calls_named_first(c, "unbind") < 0 && an_calls_named_first(c, "super_method") < 0)
+    return an_calls_named_if(c, is_instance_method_name, c->nt->count, out);
+  int *ids, count = an_calls_named_if(c, unbound_capture_name, c->nt->count, &ids);
+  int n = 0, cap = 0;
+  *out = NULL;
+  for (int i = 0; i < count; i++) {
+    int id = ids[i], recv = nt_ref(c->nt, id, "receiver");
+    const char *name = nt_str(c->nt, id, "name");
+    if (is_unbind_name(name)) {
+      int *nodes, nn = method_recv_nodes(c, recv, &nodes);
+      for (int j = 0; j < nn; j++) mrn_push(out, &n, &cap, nodes[j]);
+      free(nodes);
+    }
+    else if (!is_super_method_name(name) || method_expr_kind(c, recv) == MK_UNBOUND)
+      mrn_push(out, &n, &cap, id);
+  }
+  free(ids);
+  return n;
+}
+
+/* Additional targets of one unbound capture. A super_method on self
+   selects the parent of the actual override. If a container has erased
+   the source of a super_method, a captured implementation can also
+   escape as its parent. Inference and held dispatch share this set. */
+int an_unbound_alternatives(Compiler *c, int site, int **out) {
+  const NodeTable *nt = c->nt;
+  int parent = is_super_method_name(nt_str(nt, site, "name"));
+  int base = parent ? method_recv_node(c, nt_ref(nt, site, "receiver")) : site;
+  int *cls, *mis, n = method_obj_self_family(c, base, &cls, &mis);
+  free(cls);
+  int cap = n, kept = 0;
+  *out = mis;
+  for (int i = 0; i < n; i++) {
+    int mi = parent ? cplan_super_method_target(c, mis[i]) : mis[i];
+    if (mi >= 0) mis[kept++] = mi;
+  }
+  for (int id = an_calls_named_first(c, "super_method"); id >= 0; id = an_calls_named_next(id)) {
+    if (method_expr_kind(c, nt_ref(nt, id, "receiver")) != MK_UNTOLD) continue;
+    int mi = method_obj_target_mi(c, site);
+    if (mi >= 0 && c->scopes[mi].class_id >= 0) {
+      int sup = cplan_super_method_target(c, mi);
+      if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+    }
+    break;
+  }
+  return kept;
+}
+
 /* The #owner a bound builtin's or accessor's wrapper, method mi, stands
    for (desugar_builtin_method_obj records it on the def): the class
    declaring the accessor, or -1 and the builtin's class or module by name

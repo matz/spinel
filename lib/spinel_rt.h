@@ -1158,10 +1158,6 @@ static size_t sp_fstr_cap = 0, sp_fstr_len = 0;
 static void sp_mark_fstrings(void) {
   for (size_t i = 0; i < sp_fstr_cap; i++) sp_mark_string(sp_fstr_tab[i]);
 }
-static int sp_fstr_ascii_name(const char *s) {
-  sp_String *owner = sp_str_fd_owner(s);
-  return owner && owner->ascii_name;
-}
 static const char *sp_fstr_lookup_as(const char *s, int ascii_name) {  /* caller holds the heap lock */
   if (!sp_fstr_cap) return NULL;
   size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
@@ -1169,14 +1165,14 @@ static const char *sp_fstr_lookup_as(const char *s, int ascii_name) {  /* caller
     /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
        String's -@ is no UTF-8 one of the same bytes */
     if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s) &&
-        sp_fstr_ascii_name(sp_fstr_tab[idx]) == ascii_name)
+        sp_str_ascii_name(sp_fstr_tab[idx]) == ascii_name)
       return sp_fstr_tab[idx];
     idx = (idx + 1) & mask;
   }
   return NULL;
 }
 static const char *sp_fstr_lookup(const char *s) {
-  return sp_fstr_lookup_as(s, sp_fstr_ascii_name(s));
+  return sp_fstr_lookup_as(s, sp_str_ascii_name(s));
 }
 static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   if (sp_fstr_cap == 0 || sp_fstr_len * 2 >= sp_fstr_cap) {
@@ -1226,7 +1222,7 @@ static const char *sp_str_dedup_as(const char *s, int ascii_name) {
   return f;
 }
 static const char *sp_str_dedup(const char *s) {
-  return sp_str_dedup_as(s, sp_fstr_ascii_name(s));
+  return sp_str_dedup_as(s, sp_str_ascii_name(s));
 }
 static inline const char *sp_str_uminus_val(const char *s) {
   if (SP_UNLIKELY(!s)) sp_nil_recv("-@");
@@ -1255,10 +1251,8 @@ static sp_String **sp_sym_name_tab = NULL;
 static sp_int sp_sym_name_cap = 0;
 static SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
 {
-  /* Counted static spellings already are frozen Strings. Reuse their
-     literal owner rather than manufacture a second object around them. */
-  sp_String *literal = sp_String_of_literal(sp_sym_to_s(id));
-  if (literal) return literal;
+  /* Even counted static spellings must enter the encoding-aware
+     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
   if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
   SP_HEAP_LOCK();
   sp_String *hit = id < sp_sym_name_cap ? sp_sym_name_tab[id] : NULL;

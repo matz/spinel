@@ -17,3 +17,17 @@ p Label.name.equal?(name)
 class École; end
 p École.name.equal?("École")
 p École.name.equal?(:École.name)
+
+# Encoding survives a mutable copy, even before a local adopts it.
+p (-(+name)).equal?(name)
+p (-name.dup).equal?(name)
+p (-name.clone).equal?(name)
+p (-name.clone(freeze: false)).equal?(name)
+p (-name.dup).equal?("Label")
+p (-name.dup.force_encoding("UTF-8")).equal?("Label")
+
+# Counted spellings use the same table as ordinary names.
+p name_of(:"é\0x").equal?("é\0x")
+p :"é\0x".name.equal?("é\0x")
+p name_of(:"a\0x").equal?("a\0x")
+p :"a\0x".name.bytesize

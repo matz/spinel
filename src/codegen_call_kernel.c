@@ -695,7 +695,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
   if (!repr_of(c, av[0]).may_nil)
     buf_printf(b, "%s(_t%d, _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
-    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(_t%d), _t%d)", tf, ta);
+    buf_printf(b, "%s(sp_str_arg_not_nil(_t%d), _t%d)", str_format_fn_lit(NULL), tf, ta);
   return 1;
   return 0;
 }

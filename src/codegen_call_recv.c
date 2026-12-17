@@ -19784,8 +19784,9 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
 static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv, int arg, Buf *b) {
   int ta = ++g_tmp, tmi = ++g_tmp;
   Buf nb; memset(&nb, 0, sizeof nb);
-  buf_printf(&nb, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, &nb);
-  buf_printf(&nb, "; SP_GC_ROOT_RBVAL(_t%d); sp_oint _t%d = sp_poly_match_index(_t%d, ", ta, tmi, ta);
+  buf_puts(&nb, "({ ");
+  ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &nb);
+  buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, ", tmi, ta);
   emit_boxed(c, arg, &nb);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
   else buf_printf(&nb, "); (sp_bool)_t%d.nil; })", tmi);
@@ -19822,8 +19823,9 @@ static int emit_poly_unpack_off(Compiler *c, int id, Buf *b, const NodeTable *nt
 static void emit_poly_match_call1(Compiler *c, int id, int recv, int arg, Buf *b) {
   int ta = ++g_tmp;
   Buf mb = {0};
-  buf_printf(&mb, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, &mb);
-  buf_printf(&mb, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_match_call(_t%d, ", ta, ta);
+  buf_puts(&mb, "({ ");
+  ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &mb);
+  buf_printf(&mb, "sp_poly_match_call(_t%d, ", ta);
   emit_boxed(c, arg, &mb);
   buf_puts(&mb, "); })");
   Repr wr = repr_of(c, id);
@@ -19837,10 +19839,11 @@ static void emit_poly_match_call1(Compiler *c, int id, int recv, int arg, Buf *b
 static void emit_poly_clamp1(Compiler *c, int recv, int arg, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arg);
+  buf_puts(b, "({ ");
+  int tv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
   if (nt_kind(nt, arg) == NK_RangeNode && at == TY_FLOAT_RANGE) {
-    int tv = ++g_tmp, tf = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_FloatRange _t%d = ", tv, tf); emit_expr(c, arg, b);
+    int tf = ++g_tmp;
+    buf_printf(b, "sp_FloatRange _t%d = ", tf); emit_expr(c, arg, b);
     buf_printf(b, "; sp_poly_recv_ck(_t%d, \"clamp\");"
                   " if (_t%d.excl && !(_t%d.omitted & SP_FRANGE_NO_END))"
                   " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");"
@@ -19850,25 +19853,23 @@ static void emit_poly_clamp1(Compiler *c, int recv, int arg, Buf *b) {
     return;
   }
   if (at == TY_RANGE) {
-    int tv = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_clamp_range(_t%d, ", tv, tv);
-    emit_expr(c, arg, b); buf_puts(b, "); })");
-    return;
+    buf_printf(b, "sp_poly_clamp_range(_t%d, ", tv);
+    emit_expr(c, arg, b);
   }
-  int tv = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_clamp_val(_t%d, ", tv, tv);
-  emit_boxed(c, arg, b); buf_puts(b, "); })");
+  else {
+    buf_printf(b, "sp_poly_clamp_val(_t%d, ", tv);
+    emit_boxed(c, arg, b);
+  }
+  buf_puts(b, "); })");
 }
 
 /* Boxed 2-arg #clamp(lo, hi): root receiver and lower bound across boxing
    subsequent operands so GC stress cannot sweep a freshly boxed Rational/Bignum. */
 static void emit_poly_clamp2(Compiler *c, int recv, int lo, int hi, Buf *b) {
-  int tv = ++g_tmp, tl = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, tl); emit_boxed(c, lo, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_clamp(_t%d, _t%d, ", tl, tv, tl);
+  buf_puts(b, "({ ");
+  int tv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int tl = hold_operand(c, lo, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  buf_printf(b, "sp_poly_clamp(_t%d, _t%d, ", tv, tl);
   emit_boxed(c, hi, b); buf_puts(b, "); })");
 }
 
@@ -20149,9 +20150,9 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
       if (nt_kind(nt, argv[0]) != NK_SplatNode && !user_defines_or_reads(c, name)) {
         int res_boxed = repr_of(c, id).kind == RK_BOXED;
         if (res_boxed) buf_puts(b, "sp_box_bool(");
-        int to = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", to); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_range_overlap_v(_t%d, ", to, to);
+        buf_puts(b, "({ ");
+        int to = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+        buf_printf(b, "sp_range_overlap_v(_t%d, ", to);
         emit_boxed(c, argv[0], b); buf_puts(b, "); })");
         if (res_boxed) buf_puts(b, ")");
         return 1;
@@ -20478,8 +20479,9 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
         const char *fn = is_mp ? "sp_poly_match_p" : "sp_poly_match_data";
         int ta = ++g_tmp, tb = ++g_tmp;
         Buf mb; memset(&mb, 0, sizeof mb);
-        buf_printf(&mb, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, &mb);
-        buf_printf(&mb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d[2]; _t%d[0] = ", ta, tb, tb); emit_boxed(c, argv[0], &mb);
+        buf_puts(&mb, "({ ");
+        ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &mb);
+        buf_printf(&mb, "sp_RbVal _t%d[2]; _t%d[0] = ", tb, tb); emit_boxed(c, argv[0], &mb);
         buf_printf(&mb, "; SP_GC_ROOT_RBVAL(_t%d[0]); ", tb);
         if (argc == 2) {
           buf_printf(&mb, "_t%d[1] = ", tb); emit_boxed(c, argv[1], &mb);

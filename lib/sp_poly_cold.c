@@ -12828,6 +12828,19 @@ sp_RbVal sp_env_store_arg(sp_RbVal value) {
   return sp_box_nil();
 }
 
+/* The caller supplies a private array of evaluated operands. A name's
+   to_str can change ENV, so read each value immediately after conversion. */
+sp_PolyArray *sp_env_values_at(sp_PolyArray *keys) {
+  SP_GC_ROOT(keys);
+  for (sp_int i = 0; i < keys->len; i++) {
+    sp_RbVal name = sp_env_store_arg(keys->data[i]);
+    SP_GC_ROOT_RBVAL(name);
+    const char *value = getenv(sp_env_chk(sp_strface_b_box(name), 0));
+    sp_PolyArray_set(keys, i, sp_box_nullable_str_new(sp_env_str(value)));
+  }
+  return keys;
+}
+
 sp_RbVal sp_env_aset(sp_RbVal key, sp_RbVal value, int assignment) {
   SP_GC_ROOT_RBVAL(key);
   SP_GC_ROOT_RBVAL(value);

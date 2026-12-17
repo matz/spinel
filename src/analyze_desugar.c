@@ -24899,6 +24899,54 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written) {
   }
   return how;
 }
+/* Keep reflection separate from binding order. A destructuring group
+   has one nameless slot. A trailing comma has no slot at all. */
+static int visit_parameter(const NodeTable *nt, int p, const char *kind, const char *anon,
+                           ParamVisitor visit, void *data) {
+  const char *name;
+  switch (desugared_param_name(nt, p, &name)) {
+  case DPN_NONE: return 0;
+  case DPN_NAMELESS: name = NULL; break;
+  case DPN_WRITTEN: break;
+  default: name = nt_str(nt, p, "name") ? nt_wname(nt, p) : anon; break;
+  }
+  visit(data, kind, name);
+  return 1;
+}
+
+int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data) {
+  if (pn < 0) return 0;
+  int req = 0, opt = 0, rest = 0, keyreq = 0, keyopt = 0;
+  int n;
+  const int *ids = nt_arr(nt, pn, "requireds", &n);
+  for (int i = 0; i < n; i++) req += visit_parameter(nt, ids[i], "req", NULL, visit, data);
+  ids = nt_arr(nt, pn, "optionals", &n);
+  for (int i = 0; i < n; i++) opt |= visit_parameter(nt, ids[i], "opt", NULL, visit, data);
+  int r = nt_ref(nt, pn, "rest");
+  if (nt_kind(nt, r) == NK_RestParameterNode)
+    rest = visit_parameter(nt, r, "rest", "*", visit, data);
+  ids = nt_arr(nt, pn, "posts", &n);
+  for (int i = 0; i < n; i++) req += visit_parameter(nt, ids[i], "req", NULL, visit, data);
+  ids = nt_arr(nt, pn, "keywords", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, ids[i]) == NK_RequiredKeywordParameterNode)
+      keyreq |= visit_parameter(nt, ids[i], "keyreq", NULL, visit, data);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, ids[i]) == NK_OptionalKeywordParameterNode)
+      keyopt |= visit_parameter(nt, ids[i], "key", NULL, visit, data);
+  int kwr = nt_ref(nt, pn, "keyword_rest");
+  if (nt_kind(nt, kwr) == NK_NoKeywordsParameterNode) visit(data, "nokey", NULL);
+  else if (nt_kind(nt, kwr) == NK_KeywordRestParameterNode)
+    keyopt |= visit_parameter(nt, kwr, "keyrest", "**", visit, data);
+  int block = nt_ref(nt, pn, "block");
+  if (nt_kind(nt, block) == NK_BlockParameterNode) visit_parameter(nt, block, "block", "&", visit, data);
+
+  /* All required keywords together add one argument. Only a lambda
+     counts optional arguments toward a variable arity. */
+  req += keyreq;
+  return rest || (lambda && (opt || (keyopt && !keyreq))) ? -req - 1 : req;
+}
+
 /* The anonymous parameters of parameter list pn (bit 0 the block, 1 the
    rest, 2 the keyword rest); with `name`, each is given its name. */
 static unsigned anon_params_of(NodeTable *nt, int pn, int name) {

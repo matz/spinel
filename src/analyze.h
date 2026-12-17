@@ -1985,6 +1985,11 @@ int ie_call_kwhash(Compiler *c, int id);
    "desugared_param" mark says (desugared_param_name) */
 enum { DPN_OWN, DPN_WRITTEN, DPN_NAMELESS, DPN_NONE };
 int desugared_param_name(const NodeTable *nt, int p, const char **written);
+/* Visit the public parameters of a ParametersNode in Ruby reflection order.
+   The name is NULL for a nameless slot. Return the Proc arity for this view. */
+typedef void (*ParamVisitor)(void *data, const char *kind, const char *name);
+int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data);
+
 int ie_kwhash_value(Compiler *c, int kwhash, const char *name);
 TyKind ie_kwhash_computed_type(Compiler *c, int kwhash);
 int ie_kwhash_computed_value(const NodeTable *nt, int el);

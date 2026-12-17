@@ -11472,20 +11472,50 @@ static TyKind lambda_nonlocal_return_ty(Compiler *c, int id) {
   vp_each_jump(c->nt, id, elab_return_jumps(c), lambda_return_ty_add, &lr);
   return lr.ty;
 }
-/* The symbol Proc#parameters reports for parameter node p: the name the
-   program wrote (nt_wname), `anon` for one with no name, CRuby's
-   text for an anonymous one the desugar named; -1 for a destructuring
-   group's slot, which has no name, and -2 for a parameter the desugar made
-   that is none, the implicit rest of a trailing comma (`|a,|`, #4045)
-   (desugared_param_name) */
-static int proc_param_sym(Compiler *c, int p, const char *anon) {
-  const char *w, *nm = nt_str(c->nt, p, "name");
-  switch (desugared_param_name(c->nt, p, &w)) {
-  case DPN_NONE: return -2;
-  case DPN_NAMELESS: return -1;
-  case DPN_WRITTEN: return comp_sym_intern(c, w);
-  default: return comp_sym_intern(c, nm ? nt_wname(c->nt, p) : anon);
+/* Write the kind ids directly, buffering the parallel names until the
+   kinds are complete. No fixed-size parameter table on the C stack. */
+typedef struct {
+  Compiler *c;
+  const char *pid;
+  Buf names;
+  int count, arity;
+  char args[2 * UNIT_TAG_MAX + 64];
+} ProcMetadata;
+
+static void emit_proc_parameter(void *data, const char *kind, const char *name) {
+  ProcMetadata *m = data;
+  if (!m->count) buf_printf(&g_procs, "static const sp_sym _proc_kinds_%s[] = {", m->pid);
+  const char *sep = m->count++ ? ", " : "";
+  buf_printf(&g_procs, "%s(sp_sym)%d", sep, comp_sym_intern(m->c, kind));
+  buf_printf(&m->names, "%s(sp_sym)%d", sep, name ? comp_sym_intern(m->c, name) : -1);
+}
+
+static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lambda,
+                               int numbered, ProcMetadata *m) {
+  *m = (ProcMetadata){ .c = c, .pid = pid };
+  int pn = proc_params_node(c, create);
+  if (pn >= 0) m->arity = an_each_parameter(c->nt, pn, lambda, emit_proc_parameter, m);
+  else if (numbered) {
+    int it = proc_implicit_it(c, create);
+    m->arity = numbered;
+    for (int i = 1; i <= numbered; i++) {
+      char name[16];
+      snprintf(name, sizeof name, "_%d", i);
+      emit_proc_parameter(m, "req", it ? NULL : name);
+    }
   }
+  if (nt_int(c->nt, create, "stp_arity", 0)) m->arity = -2;
+  if (!m->count) {
+    snprintf(m->args, sizeof m->args, "NULL, NULL");
+    return;
+  }
+  /* Both modes of parameters(lambda:) use the same canonical kinds. */
+  comp_sym_intern(c, "req");
+  comp_sym_intern(c, "opt");
+  buf_printf(&g_procs, "};\nstatic const sp_sym _proc_names_%s[] = {", pid);
+  buf_drain_to(&m->names, &g_procs);
+  buf_puts(&g_procs, "};\n");
+  snprintf(m->args, sizeof m->args, "_proc_kinds_%s, _proc_names_%s", pid, pid);
 }
 
 /* Lower a `proc {}` / `lambda {}` / `Proc.new {}` / `->(){}` literal: emit a
@@ -12463,65 +12493,6 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const char *cn = nt_str(nt, create, "name");
   int is_lambda = is_lambda_node || (cn && sp_streq(cn, "lambda"));
 
-  /* The arity reported by Proc#arity (CRuby's "at least this many" encoding).
-     `arity` above counts the leading required positionals; a post param (after a
-     rest) is also required, and a required keyword adds one mandatory slot (the
-     keyword hash), keeping the count positive. The arity is negative when the
-     signature accepts a variable count: a rest positional, an optional keyword /
-     keyword-rest *without* a required keyword (a required keyword makes the hash
-     mandatory), or an optional positional -- but only for a lambda. A non-lambda
-     proc is lenient about optional positionals, so they keep the positive count
-     (`proc { |a, b=1| }.arity == 1`, while `->(a, b=1){}.arity == -2`). */
-  int meta_arity = arity;
-  /* numbered params have no parameters node; the highest _N used is the
-     mandatory count (-> { _2 }.arity == 2). */
-  if (nnumbered > 0) meta_arity = nnumbered;
-
-  {
-    int pn = proc_params_node(c, create);
-    if (pn >= 0) {
-      int nopt = 0, npost = 0, nkw = 0;
-      nt_arr(nt, pn, "optionals", &nopt);
-      nt_arr(nt, pn, "posts", &npost);
-      const int *kw = nt_arr(nt, pn, "keywords", &nkw);
-      int rest = nt_ref(nt, pn, "rest");
-      int kwrest = nt_ref(nt, pn, "keyword_rest");
-      int has_req_kw = 0, has_opt_kw = 0;
-      for (int i = 0; i < nkw; i++) {
-        NodeKind kt_k = nt_kind(nt, kw[i]);
-        if (kt_k == NK_RequiredKeywordParameterNode) has_req_kw = 1;
-        else if (kt_k == NK_OptionalKeywordParameterNode) has_opt_kw = 1;
-      }
-      NodeKind kwk = nt_kind(nt, kwrest);
-      int has_kwrest = kwk == NK_KeywordRestParameterNode;
-      int mandatory = arity + npost + (has_req_kw ? 1 : 0);
-      /* `|a,|`'s rest is an ImplicitRestNode: it names nothing and collects
-         nothing, and CRuby reports the signature as exactly its required
-         count (`lambda { |a,| }.arity == 1`). */
-      NodeKind rest_k = nt_kind(nt, rest);
-      if (rest_k == NK_ImplicitRestNode) rest = -1;
-      /* Only a rest parameter makes a PROC's arity negative: optional
-         keywords and a keyword rest leave it at the required count, where a
-         LAMBDA reports them as negative -- unless a required keyword is there
-         too, which pins the count for both (#3652). */
-      int neg = rest >= 0 || (nopt > 0 && is_lambda) ||
-                (is_lambda && (has_opt_kw || has_kwrest) && !has_req_kw);
-      meta_arity = neg ? -(mandatory + 1) : mandatory;
-      /* the trailing parameter synthesized for a `|x,|` rest is not one the
-         signature has -- CRuby reports `proc { |x,| }.arity` as 1 */
-      int nreq = 0; const int *reqs = nt_arr(nt, pn, "requireds", &nreq);
-      for (int k = 0; k < nreq; k++) {
-        const char *w;
-        if (desugared_param_name(nt, reqs[k], &w) == DPN_NONE) {
-          meta_arity = meta_arity < 0 ? meta_arity + 1 : meta_arity - 1;
-          break;
-        }
-      }
-    }
-  }
-  /* the Symbol#to_proc lambda answers -2 whatever it was synthesized with */
-  if (create >= 0 && nt_int(nt, create, "stp_arity", 0)) meta_arity = -2;
-
   /* An explicit `return <expr>` tail is a ReturnNode; its value node is the
      argument. Treating it as the effective tail keeps the body's return ABI
      (pointer launder / poly slot) consistent with an implicit tail expression,
@@ -12741,98 +12712,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     }
   }
 
-  /* parameter metadata for Proc#parameters: every parameter kind in signature
-     order. Positionals (leading + post) are :req for a lambda and :opt for a
-     proc; defaulted positionals are :opt in both; then :rest, :keyreq / :key,
-     :keyrest, :block. An anonymous rest/kwrest/block reports the CRuby
-     placeholder name (:*, :**, :&); numbered params report as (:opt, :_N), an `it` as (:opt).
-     Kinds and names are interned symbol ids. */
-  char meta_args[2 * UNIT_TAG_MAX + 64];
-  int meta_count = 0;
-  {
-    enum { PMETA_MAX = 64 };
-    const char *pkind[PMETA_MAX]; int pname[PMETA_MAX];
-    int pn = proc_params_node(c, create);
-    if (pn >= 0) {
-      int n = 0; const int *ids;
-      /* kinds are stored CANONICALLY (lambda-style): a plain positional is
-         "req", a defaulted one "opt". sp_proc_parameters_ids remaps req->opt
-         at print time when the wanted mode is proc, so parameters() and
-         parameters(lambda:) both read the same array (#2693). */
-      const char *pos_kind = "req";
-      (void)is_lambda;
-      ids = nt_arr(nt, pn, "requireds", &n);
-      /* each by proc_param_sym: a destructuring group has no name of its
-         own, and neither the synthesized one nor a renamed local's suffix
-         leaks (#3679) */
-      for (int i = 0; i < n && meta_count < PMETA_MAX; i++) {
-        int s = proc_param_sym(c, ids[i], NULL);
-        if (s == -2) continue;
-        pkind[meta_count] = pos_kind;
-        pname[meta_count++] = s;
-      }
-      ids = nt_arr(nt, pn, "optionals", &n);
-      for (int i = 0; i < n && meta_count < PMETA_MAX; i++) {
-        int s = proc_param_sym(c, ids[i], NULL);
-        if (s == -2) continue;
-        pkind[meta_count] = "opt";
-        pname[meta_count++] = s;
-      }
-      int rest = nt_ref(nt, pn, "rest");
-      NodeKind rk = nt_kind(nt, rest);
-      if (rk == NK_RestParameterNode && meta_count < PMETA_MAX) {
-        pkind[meta_count] = "rest";
-        pname[meta_count++] = proc_param_sym(c, rest, "*");
-      }
-      ids = nt_arr(nt, pn, "posts", &n);
-      for (int i = 0; i < n && meta_count < PMETA_MAX; i++) {
-        pkind[meta_count] = pos_kind;
-        pname[meta_count++] = proc_param_sym(c, ids[i], NULL);
-      }
-      ids = nt_arr(nt, pn, "keywords", &n);
-      for (int i = 0; i < n && meta_count < PMETA_MAX; i++) {
-        NodeKind kk = nt_kind(nt, ids[i]);
-        pkind[meta_count] = (kk == NK_OptionalKeywordParameterNode) ? "key" : "keyreq";
-        pname[meta_count++] = proc_param_sym(c, ids[i], NULL);
-      }
-      int kwrest = nt_ref(nt, pn, "keyword_rest");
-      NodeKind kwty_k = nt_kind(nt, kwrest);
-      if (kwty_k == NK_KeywordRestParameterNode && meta_count < PMETA_MAX &&
-          proc_param_sym(c, kwrest, "**") != -2) {
-        pkind[meta_count] = "keyrest";
-        pname[meta_count++] = proc_param_sym(c, kwrest, "**");
-      }
-      int bpar = nt_ref(nt, pn, "block");
-      NodeKind bk = nt_kind(nt, bpar);
-      if (bk == NK_BlockParameterNode && meta_count < PMETA_MAX &&
-          proc_param_sym(c, bpar, "&") != -2) {
-        pkind[meta_count] = "block";
-        pname[meta_count++] = proc_param_sym(c, bpar, "&");
-      }
-    }
-    else if (nnumbered > 0) {
-      for (int i = 0; i < nnumbered && meta_count < PMETA_MAX; i++) {
-        char nbuf[4];
-        snprintf(nbuf, sizeof nbuf, "_%d", i + 1);
-        pkind[meta_count] = "req";  /* canonical, like a named plain positional */
-        pname[meta_count++] = proc_implicit_it(c, create) ? -1 : comp_sym_intern(c, nbuf);
-      }
-    }
-    if (meta_count > 0) {
-      /* the print-time remap needs both ids resolvable regardless of which
-         kinds this particular proc uses */
-      comp_sym_intern(c, "req");
-      comp_sym_intern(c, "opt");
-      buf_printf(&g_procs, "static const sp_sym _proc_kinds_%s[] = {", pid);
-      for (int k = 0; k < meta_count; k++) buf_printf(&g_procs, "%s(sp_sym)%d", k ? ", " : "", comp_sym_intern(c, pkind[k]));
-      buf_puts(&g_procs, "};\n");
-      buf_printf(&g_procs, "static const sp_sym _proc_names_%s[] = {", pid);
-      for (int k = 0; k < meta_count; k++) buf_printf(&g_procs, "%s(sp_sym)%d", k ? ", " : "", pname[k]);
-      buf_puts(&g_procs, "};\n");
-      snprintf(meta_args, sizeof meta_args, "_proc_kinds_%s, _proc_names_%s", pid, pid);
-    }
-    else snprintf(meta_args, sizeof meta_args, "NULL, NULL");
-  }
+  ProcMetadata meta;
+  emit_proc_metadata(c, create, pid, is_lambda, nnumbered, &meta);
 
   /* capture struct + GC scan (only when the proc captures). cap_scan marks
      the cap struct itself first (sp_Proc_scan does not), then each cell --
@@ -13540,7 +13421,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk &&
       (!re_lex || !g_pre)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
-               pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
+               pid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
   else {
     /* Allocate + populate the cap struct in the enclosing statement's prelude
@@ -13586,7 +13467,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_rehome = sp_re_home();\n", pid); }
     }
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
-               pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
+               pid, pid, pid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
   if (bself >= 0) {
     Buf st; memset(&st, 0, sizeof st);

@@ -4438,10 +4438,20 @@ typedef enum { PM_SAVE_PIN, PM_SAVE_SHAPE, PM_SAVE_QUALIFIED, PM_SAVE_FIND } PmS
 static PmCheck pm_check_tmp_new(Compiler *c, PmCx *px, int pat, PmSave save);
 static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b);
 
+/* Only the original boxed subject shares a projection. Each pattern
+   checks its own qualifier before reaching this expression. */
+static void emit_pm_projection(Compiler *c, int pat, const char *v, int may_md, int cache, Buf *b) {
+  if (cache >= 0)
+    buf_printf(b, "(_pm_array_ready%d ? _t%d : (_t%d = ", cache, cache, cache);
+  pm_deconstructed(c, pat, v, may_md, b);
+  if (cache >= 0)
+    buf_printf(b, ", _pm_array_ready%d = 1, _t%d))", cache, cache);
+}
+
 /* Evaluate a boxed subject once. The qualifier tests the original value
    before either protocol runs. Retain the answer for binding and for the
    failed match's diagnostic walk, which must not call user code again. */
-static void emit_pm_shape(Compiler *c, PmCx *px, int pat, const char *src, int check_const, int may_md, Buf *b) {
+static void emit_pm_shape(Compiler *c, PmCx *px, int pat, const char *src, int check_const, int may_md, int cache, Buf *b) {
   int k = check_const ? nt_ref(c->nt, pat, "constant") : -1;
   PmCheck saved = px->replay ? pm_check_of(px, pat) :
                   pm_check_tmp_new(c, px, pat, k >= 0 ? PM_SAVE_QUALIFIED : PM_SAVE_SHAPE);
@@ -4462,7 +4472,7 @@ static void emit_pm_shape(Compiler *c, PmCx *px, int pat, const char *src, int c
     else buf_printf(b, "(%s) ? ", cond.p);
   }
   if (nt_kind(c->nt, pat) == NK_HashPatternNode) pm_keyed(c, pat, v, b);
-  else pm_deconstructed(c, pat, v, may_md, b);
+  else emit_pm_projection(c, pat, v, may_md, cache, b);
   if (cond.p) buf_puts(b, " : sp_box_nil()");
   buf_puts(b, "; })");
   free(cond.p);
@@ -4473,7 +4483,7 @@ static void emit_pm_shape(Compiler *c, PmCx *px, int pat, const char *src, int c
    length and every required/post element matches its sub-pattern (a literal,
    class, alternation, range, or nested container -- anything the general
    sub-pattern matcher checks). */
-static void emit_pm_array_cond(Compiler *c, PmCx *px, int pat, const char *arr, int check_const, int may_md, Buf *b) {
+static void emit_pm_array_cond(Compiler *c, PmCx *px, int pat, const char *arr, int check_const, int may_md, int cache, Buf *b) {
   const NodeTable *nt = c->nt;
   /* the deconstructed temp's name is read by every element accessor below, so
      it lives as long as this call -- and per call, since this recurses */
@@ -4495,7 +4505,7 @@ static void emit_pm_array_cond(Compiler *c, PmCx *px, int pat, const char *arr, 
      match `[x, y]` (a Hash has no #deconstruct in CRuby). */
   int tda = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tda);
-  emit_pm_shape(c, px, pat, arr, check_const, may_md, b);
+  emit_pm_shape(c, px, pat, arr, check_const, may_md, cache, b);
   snprintf(pm_arr_name, sizeof pm_arr_name, "_t%d", tda);
   arr = pm_arr_name;
   buf_printf(b, "; ((%s).tag == SP_TAG_OBJ && sp_poly_is_array_kind((%s).cls_id) && sp_poly_length(%s) %s %dLL",
@@ -4606,7 +4616,7 @@ static void emit_pm_hash_cond_poly(Compiler *c, PmCx *px, int pat, const char *h
   int th = ++g_tmp, tok = ++g_tmp, tf = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", th);
   if (projected) buf_puts(b, hexpr);
-  else emit_pm_shape(c, px, pat, hexpr, 1, 0, b);
+  else emit_pm_shape(c, px, pat, hexpr, 1, 0, -1, b);
   buf_printf(b, "; sp_bool _t%d = 0; (void)_t%d; "
                 "int _t%d = (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id));",
              tf, tf, tok, th, th);
@@ -4719,7 +4729,7 @@ static PmCheck pm_check_tmp_new(Compiler *c, PmCx *px, int pat, PmSave save) {
 /* Find-pattern match condition over a BOXED value (an array), expression
    form: scan for the first window whose elements all match the requireds.
    The binder reads the saved match without running its pins again. */
-static void emit_pm_find_cond_poly(Compiler *c, PmCx *px, int pat, const char *aexpr, Buf *b) {
+static void emit_pm_find_cond_poly(Compiler *c, PmCx *px, int pat, const char *aexpr, int cache, Buf *b) {
   /* the message walk reads the window the match found; one the match kept none of is scanned again, its pins
      with it */
   int replay = px->replay;
@@ -4739,7 +4749,7 @@ static void emit_pm_find_cond_poly(Compiler *c, PmCx *px, int pat, const char *a
     buf_puts(b, ") { ");
   }
   buf_printf(b, "_t%d = ", ta);
-  pm_deconstructed(c, pat, subject, 1, b);
+  emit_pm_projection(c, pat, subject, 1, cache, b);
   buf_puts(b, "; ");
   emit_pm_find_scan_poly(c, px, pat, ta, tp, saved, b);
   if (qual >= 0) buf_puts(b, " } ");
@@ -4763,9 +4773,9 @@ static int emit_pm_subcond_expr(Compiler *c, PmCx *px, int spat, const char *ele
     return 0;
   if (pk == NK_CapturePatternNode)
     return emit_pm_subcond_expr(c, px, nt_ref(nt, spat, "value"), elem, b);
-  if (pk == NK_ArrayPatternNode) { emit_pm_array_cond(c, px, spat, elem, 1, 1, b); return 1; }
+  if (pk == NK_ArrayPatternNode) { emit_pm_array_cond(c, px, spat, elem, 1, 1, -1, b); return 1; }
   if (pk == NK_HashPatternNode) { emit_pm_hash_cond_poly(c, px, spat, elem, 0, b); return 1; }
-  if (pk == NK_FindPatternNode) { emit_pm_find_cond_poly(c, px, spat, elem, b); return 1; }
+  if (pk == NK_FindPatternNode) { emit_pm_find_cond_poly(c, px, spat, elem, -1, b); return 1; }
   int tn = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = %s; ", tn, elem);
   Buf sub; memset(&sub, 0, sizeof sub);
@@ -5715,7 +5725,8 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
       }
       /* A mixed Array is itself the subject. Only an arm's projection
          (e.g. Struct members) has already qualified the original value. */
-      emit_pm_array_cond(c, px, pat, boxed.p ? boxed.p : arr, subj != PM_SUBJ_FRESH, pt != TY_POLY_ARRAY, b);
+      emit_pm_array_cond(c, px, pat, boxed.p ? boxed.p : arr, subj != PM_SUBJ_FRESH, pt != TY_POLY_ARRAY,
+                         pt == TY_POLY && t == px->array_subject ? px->array_cache : -1, b);
       free(boxed.p);
       return 1;
     }
@@ -5877,7 +5888,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
        also expose the window position for binding). */
     if (pt == TY_POLY) {
       char ae[24]; snprintf(ae, sizeof ae, "_t%d", t);
-      emit_pm_find_cond_poly(c, px, pat, ae, b);
+      emit_pm_find_cond_poly(c, px, pat, ae, t == px->array_subject ? px->array_cache : -1, b);
       return 1;
     }
     return 0;
@@ -6803,7 +6814,7 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
     if (is_find) {
       char an[24]; snprintf(an, sizeof an, "_t%d", ta);
       Buf fb; memset(&fb, 0, sizeof fb);
-      emit_pm_find_cond_poly(c, px, pat, an, &fb);
+      emit_pm_find_cond_poly(c, px, pat, an, -1, &fb);
       snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not match to find pattern\", _t%d)", ta);
       emit_pm_diag_fail(d, fb.p ? fb.p : "1", msg, NULL, ind, b);
       free(fb.p);
@@ -6960,39 +6971,43 @@ static int pm_lambda_binds(Compiler *c, int lam, int t, TyKind pt) {
 
 /* Only alternatives and captures keep matching the same subject.
    An array element or hash value has its own deconstruction. */
-static int pm_array_attempts(const NodeTable *nt, int pat, int *first) {
+static int pm_array_attempts(const NodeTable *nt, int pat, int boxed, int *first) {
   switch (nt_kind(nt, pat)) {
+  case NK_FindPatternNode: return boxed;
   case NK_ArrayPatternNode:
     if (*first < 0) *first = pat;
     return 1;
   case NK_CapturePatternNode:
-    return pm_array_attempts(nt, nt_ref(nt, pat, "value"), first);
+    return pm_array_attempts(nt, nt_ref(nt, pat, "value"), boxed, first);
   case NK_AlternationPatternNode: {
-    int left = pm_array_attempts(nt, nt_ref(nt, pat, "left"), first);
-    return left + pm_array_attempts(nt, nt_ref(nt, pat, "right"), first);
+    int left = pm_array_attempts(nt, nt_ref(nt, pat, "left"), boxed, first);
+    return left + pm_array_attempts(nt, nt_ref(nt, pat, "right"), boxed, first);
   }
   default: return 0;
   }
 }
 
-/* A case tries several array arms against one subject. Cache its typed
+/* A case tries several array arms against one subject. Cache its
    #deconstruct answer lazily: an earlier arm or a class qualifier may keep
    the call from being reached, and a failed guard still reuses the answer. */
 static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn, int indent, Buf *b) {
-  if (!ty_is_object(pt)) return -1;
+  if (pt != TY_POLY && !ty_is_object(pt)) return -1;
   int arrays = 0, first = -1;
   for (int w = 0; w < cn; w++) {
     int guard = -1, neg = 0;
     int pat = pm_unwrap_guard(c->nt, nt_ref(c->nt, conds[w], "pattern"), &guard, &neg);
-    arrays += pm_array_attempts(c->nt, pat, &first);
+    arrays += pm_array_attempts(c->nt, pat, pt == TY_POLY, &first);
   }
   if (arrays < 2) return -1;
-  int dm = comp_deconstruct_method(c, first, ty_object_class(pt), NULL);   /* the method the arms call */
-  if (dm < 0 || c->scopes[dm].ret == TY_UNKNOWN) return -1;
-  TyKind rt = pm_array_type(c, dm);
+  TyKind rt = TY_POLY;
+  if (pt != TY_POLY) {
+    int dm = comp_deconstruct_method(c, first, ty_object_class(pt), NULL);
+    if (dm < 0 || c->scopes[dm].ret == TY_UNKNOWN) return -1;
+    rt = pm_array_type(c, dm);
+  }
   int t = ++g_tmp;
   emit_indent(b, indent); emit_ctype(c, rt, b);
-  buf_printf(b, " _t%d = NULL; ", t);
+  buf_printf(b, " _t%d = %s; ", t, rt == TY_POLY ? "sp_box_nil()" : "NULL");
   emit_gc_root_tmp(c, rt, t, b);
   buf_printf(b, " sp_bool _pm_array_ready%d = 0;\n", t);
   return t;
@@ -7328,7 +7343,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         char src[24]; snprintf(src, sizeof src, "_t%d", t);
         if (pt == TY_POLY) buf_puts(&find_subject, src);
         else emit_boxed_text(c, pt, src, &find_subject);
-        emit_pm_find_cond_poly(c, px, pat, find_subject.p, &cond_buf);
+        emit_pm_find_cond_poly(c, px, pat, find_subject.p, pt == TY_POLY ? array_cache : -1, &cond_buf);
       }
       else buf_puts(&cond_buf, "0");
       has_cond = 1;

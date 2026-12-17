@@ -104,18 +104,6 @@ void vo_memo_init_pred(VoMemo *m, int max_depth, int absorb, int capped_val, int
   m->cur_cyc_min = INT_MAX;
 }
 
-void vo_memo_reset(VoMemo *m) {
-  m->n = 0;
-  if (m->head) {
-    for (int i = 0; i < m->nbuckets; i++) m->head[i] = -1;
-  }
-  m->active_depth = 0;
-  m->cur_cyc_min = INT_MAX;
-  m->cur_hit_cap = 0;
-  m->cur_max_depth = 0;
-  m->scc_n = 0;
-}
-
 void vo_memo_free(VoMemo *m) {
   if (m->entries && m->entries != m->small) free(m->entries);
   if (m->scc && m->scc != m->scc_small) free(m->scc);
@@ -490,10 +478,6 @@ static int vo_walk_node_keyed(VoWalk *w, int node, int sub, int depth) {
 
 int vo_walk_node(VoWalk *w, int node, int depth) {
   return vo_walk_node_keyed(w, node, 0, depth);
-}
-
-int vo_walk_node_sub(VoWalk *w, int node, int sub, int depth) {
-  return vo_walk_node_keyed(w, node, sub, depth);
 }
 
 int vo_walk_run(Compiler *c, const VoConfig *cfg, int root, void *ud) {

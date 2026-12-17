@@ -4614,15 +4614,6 @@ int scope_body_value(Compiler *c, int mi) {
   int last = scope_body_last(c, mi), body = c->scopes[mi].body;
   return last < 0 && body >= 0 && nt_kind(c->nt, body) == NK_BeginNode ? body : last;
 }
-/* The ivar a memoizing reader hands out: method `mi`'s value is `@x ||= v`,
-   bare or in parentheses, and so is the ivar's slot itself. NULL for any
-   other body. */
-const char *an_memo_reader_ivar(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  int last = nt_paren_single(nt, scope_body_last(c, mi));
-  if (last < 0 || nt_kind(nt, last) != NK_InstanceVariableOrWriteNode) return NULL;
-  return nt_str(nt, last, "name");
-}
 int is_blk_param_call(Compiler *c, int node, int mi) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
@@ -6831,6 +6822,21 @@ static NtWalkAction hash_new_body_returns_cb(const NodeTable *nt, int id, int de
 static int hash_new_body_returns(Compiler *c, int id) {
   return nt_walk_preorder(c->nt, id, hash_new_body_returns_cb, c);
 }
+/* ...and a `break` of the block itself (not of a loop or a block inside it): the bare function has no break target,
+   where a proc with its frame raises as CRuby does */
+static NtWalkAction hash_new_body_breaks_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_BreakNode) return NT_WALK_STOP;
+  if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode ||
+      k == NK_ForNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || is_proc_literal(c, id))
+    return NT_WALK_SKIP;
+  return NT_WALK_CONTINUE;
+}
+static int hash_new_body_breaks(Compiler *c, int id) {
+  return id >= 0 && nt_walk_preorder(c->nt, id, hash_new_body_breaks_cb, c);
+}
 /* Marks the Hash.new calls written in a def's own statements, with no block,
    lambda or class body between: there the frame that makes the hash is the
    method's. */
@@ -6873,6 +6879,7 @@ int hash_new_block_is_proc(Compiler *c, int id) {
      a home can do: in the bare function it ended the block. Taken where the
      hash is made in the method's own frame. */
   if (hash_new_in_def(c, id) && hash_new_body_returns(c, nt_ref(nt, blk, "body"))) return 1;
+  if (hash_new_body_breaks(c, nt_ref(nt, blk, "body"))) return 1;
   return hash_new_body_needs_frame(c, nt_ref(nt, blk, "body"),
                                    block_param_name(c, blk, 0), block_param_name(c, blk, 1));
 }

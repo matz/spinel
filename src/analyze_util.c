@@ -4594,6 +4594,20 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
   }
   return -1;
 }
+int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count, int *path) {
+  ClassInfo *cur = *owner;
+  for (int i = 0; i < count; i++) {
+    int m = struct_member_idx(c, cur, keys[i]);
+    if (m < 0) return -1;
+    if (path) path[i] = m;
+    if (i + 1 == count) { *owner = cur; return m; }
+    TyKind t = cur->ivar_types[m];
+    if (!ty_is_object(t)) return -1;
+    cur = &c->classes[ty_object_class(t)];
+    if (!cur->is_struct) return -1;
+  }
+  return -1;
+}
 /* The member a Float literal offset names: it is cut to the Integer it
    converts to, as CRuby's does. -1 for anything else. Only the `[]=` rewrite
    asks, so that the member's type unifies with the stored value. */

@@ -26721,12 +26721,15 @@ static int enum_undef_history(Compiler *c, int k, const char *name, CplanCells *
    not duplicate a copy already in the class's ancestors. A wrapper
    can itself lose the name after the prepend. Test that change ahead
    of the shared Enumerable copy. */
-static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanCells *out) {
+static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanEnumUndef *plan) {
+  CplanCells *out = &plan->cells;
+  int start = out->n;
   int nm, front[VER_MAX_ARMS], nf = 0;
   const LrMixin *mx = elab_class_mixins(c, k, &nm);
-  for (int i = 0; i < nm; i++) {
+  for (int i = nm - 1; i >= 0; i--) {
     const LrMixin *m = &mx[i];
     if (m->kind != LR_PREPEND) continue;
+    int first = out->n;
     if (!(m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref)))) {
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || !comp_enum_reaches(c, mod)) continue;
@@ -26734,16 +26737,21 @@ static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanCells *
       LoadPoint p = elab_point_of(c, m->node);
       if (elab_method_at(c, mod, name, 0, (LoadPoint){ -1, -1, -1 }, &d) == ELAB_NO &&
           d && d->kind == LR_UNDEF) {
-        if (m->cond || m->may || !m->applied || elab_cmp(p, elab_point_of(c, d->node)) != PROG_BEFORE ||
-            !enum_undef_history(c, mod, name, out)) return 0;
+        /* Either operation can run first. The module hides the name
+           only while both the prepend and its undef are live. */
+        if (!enum_undef_history(c, mod, name, out)) return 0;
       }
-      if (elab_method_at(c, mod, name, 0, p, NULL) == ELAB_NO) continue;
+      if (out->n == first && elab_method_at(c, mod, name, 0, p, NULL) == ELAB_NO) continue;
     }
     int cell = (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0);
     if (!cell || nf == VER_MAX_ARMS) return 0;
     front[nf++] = cell;
+    for (int u = first; u < out->n; u++) plan->gate[u] = nf;
   }
+  /* The wrappers share one Enumerable copy behind their own methods.
+     Turn the local prepend numbers into indices in the shared test list. */
   if (out->n + nf > VER_MAX_ARMS) return 0;
+  for (int u = start; u < out->n; u++) plan->gate[u] += out->n;
   for (int i = 0; i < nf; i++) {
     int j = out->n++;
     ver_prepend_cell_name(front[i], out->cell[j]);
@@ -26756,11 +26764,14 @@ static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanCells *
 
 /* See call_plan.h. An unreopened builtin stops elab_chain_versions.
    Walk down to it, reading each class's own history in lookup order. */
-int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanCells *out) {
+int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan) {
+  CplanCells *out = &plan->cells;
   out->n = out->els = 0;
+  memset(plan->gate, 0, sizeof plan->gate);
   for (int k = cls; k >= 0; k = c->classes[k].parent) {
     const ClassInfo *ci = &c->classes[k];
-    if ((ci->enum_prepended || ci->nprepended_mods) && !enum_prepend_cells(c, k, name, out)) return -1;
+    /* Conditional prepends live in the load record even when absent from the static chain. */
+    if (!enum_prepend_cells(c, k, name, plan)) return -1;
     if (name_list_has(ci->undefs, ci->nundefs, name) && !enum_undef_history(c, k, name, out)) return -1;
   }
   return !cplan_cells_fixed(out);

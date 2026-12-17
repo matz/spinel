@@ -3067,9 +3067,12 @@ int cplan_presence_class(Compiler *c, int id);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* A wrapper's undef only participates after its prepend runs.
+   gate[i] is the one-based index of that prepend's test, or zero. */
+typedef struct { CplanCells cells; int gate[VER_MAX_ARMS]; } CplanEnumUndef;
 /* The version cells that hide an inherited Enumerable method on cls.
    1 for class-body undefs, 0 for none, -1 for a mixed history. */
-int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanCells *out);
+int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 /* One name removed or undefined by a versioned method-body remove_method,
    undef_method or `undef`: its cell presence test (before the action;
    ans==1 means the method is currently defined, else raise NameError),

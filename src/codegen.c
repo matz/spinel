@@ -26999,8 +26999,10 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
 }
 
 /* Does the text call sp_poly_is_a? Its definition and its prototype are
-   not calls. */
+   not calls. A boxed pattern's === (sp_poly_case_eq and its forms) asks it
+   through the runtime's hook, for a class value too. */
 static int calls_poly_is_a(const char *t) {
+  if (t && strstr(t, "sp_poly_case_eq")) return 1;
   for (const char *q = t ? strstr(t, "sp_poly_is_a(") : NULL; q; q = strstr(q + 1, "sp_poly_is_a(")) {
     if (q > t && (q[-1] == '_' || isalnum((unsigned char)q[-1]))) continue;
     if (q - t >= 4 && !strncmp(q - 4, "int ", 4)) continue;

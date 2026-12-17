@@ -109,7 +109,7 @@ it runs. By default the compiler warns about the missing file. A call
 guarded by `rescue LoadError` can handle it without a warning.
 
 With `--strict-require`, that warning becomes a compile error in the main
-file and in files the program always loads. For example, a strict build
+file and in files the compiler can prove will load. For example, a strict build
 of a `main.rb` that starts with `require "missing_feature"` reports
 
 ```
@@ -117,13 +117,16 @@ spinel: /path/to/main.rb:1: cannot load such file -- missing_feature (require "m
 ```
 
 Putting that call inside a method in `main.rb` still fails the strict
-build. Moving it into `extra.rb` changes the result if the only call
-that loads `extra.rb` is conditional, for example
-`require_relative "extra" unless ARGV.empty?`. In that case even a strict
-build warns, and the missing require raises `LoadError` only if it runs.
-A call inside a method or block also counts as a conditional load.
-If any unconditional load reaches `extra.rb` from a file the program
-always loads, the strict build fails again.
+build. Now move it to `extra.rb` and let `main.rb` load it only with
+`require_relative "extra" unless ARGV.empty?`. The compiler cannot prove
+that `extra.rb` will load, so even a strict build warns and the missing
+require raises `LoadError` only if it runs.
+
+Spinel also treats a load in a method, a block or a `begin` with a
+`rescue` clause as deferred. For example, a `rescue LoadError` around
+`require_relative "extra"` can catch the error from inside `extra.rb`.
+If another chain of loads from the main file reaches `extra.rb` without
+a deferred step, the strict build fails again.
 
 `require`, `require_relative`, and `autoload` calls inside branches ruled out by
 provably fixed compile-time guards (`RUBY_ENGINE`, `RUBY_PLATFORM`,

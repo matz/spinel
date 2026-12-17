@@ -1927,10 +1927,24 @@ static int ie_blk_iter_name(const char *nm) {
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+/* Is scope s a method a call of name nm may run: its own name, or an
+   alias of its class (`alias keep store`) that names it? An alias has no
+   scope under its own name. */
+static int ie_scope_answers(const Compiler *c, int s, const char *nm) {
+  const Scope *sc = &c->scopes[s];
+  if (!sc->name || !nm) return 0;
+  if (sp_streq(sc->name, nm)) return 1;
+  if (sc->class_id < 0) return 0;
+  const ClassInfo *ci = &c->classes[sc->class_id];
+  for (int i = 0; i < ci->naliases; i++)
+    if (ci->alias_new[i] && ci->alias_old[i] && sp_streq(ci->alias_new[i], nm) &&
+        sp_streq(ci->alias_old[i], sc->name) && !!(ci->alias_sg && ci->alias_sg[i]) == !!sc->is_cmethod) return 1;
+  return 0;
+}
 /* Does a method of the program take a block under the name? */
 static int ie_blk_user_named(Compiler *c, const char *nm) {
   for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, nm)) return 1;
+    if (c->scopes[s].blk_param && ie_scope_answers(c, s, nm)) return 1;
   return 0;
 }
 /* The uses of method si's `&block` parameter in node n (parent p, its
@@ -1979,9 +1993,9 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
         /* (self may be an instance of a subclass, whose own method of the name runs instead) */
         for (int s = 0; s < c->nscopes; s++) {
           const Scope *o = &c->scopes[s];
-          if (s != si && o->name && o->blk_param && esc[s] && o->class_id >= 0 && ss->class_id >= 0 &&
+          if (s != si && o->blk_param && esc[s] && o->class_id >= 0 && ss->class_id >= 0 &&
               !!o->is_cmethod == !!ss->is_cmethod && o->class_id != ss->class_id &&
-              is_descendant(c, o->class_id, ss->class_id) && sp_streq(o->name, gn)) return 1;
+              is_descendant(c, o->class_id, ss->class_id) && ie_scope_answers(c, s, gn)) return 1;
         }
         return 0;
       }
@@ -1989,7 +2003,7 @@ static int ie_blk_escapes_in(Compiler *c, int si, const char *bp, int n, int p, 
          keep the block, or a builtin that does (`Kernel.proc(&b)`) beside a
          user one that only runs it */
       for (int s = 0; s < c->nscopes; s++)
-        if (s != si && c->scopes[s].name && c->scopes[s].blk_param && esc[s] && sp_streq(c->scopes[s].name, gn)) return 1;
+        if (s != si && c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, gn)) return 1;
       return !ie_blk_iter_name(gn) && (builtin_method_known_any(gn) || builtin_cmethod_known_any(gn) ||
                                        !ie_blk_user_named(c, gn));
     }
@@ -2056,7 +2070,7 @@ static void ie_rself_mark_literals(Compiler *c) {
     if (known >= 0) take = known;
     /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
-      take = c->scopes[s].name && c->scopes[s].blk_param && esc[s] && sp_streq(c->scopes[s].name, sp_streq(nm, "new") ? "initialize" : nm);
+      take = c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, sp_streq(nm, "new") ? "initialize" : nm);
     if (take) ie_rself_literal(c, blk);
   }
   free(live);

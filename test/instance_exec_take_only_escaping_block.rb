@@ -117,6 +117,22 @@ class ExplicitKernelProcMaker
   def go = keep { @kproc2 = 9 }
 end
 
+# A method reached through an alias keeps the block as the one it names.
+class AliasRuns
+  def keep(&b) = b.call
+end
+
+class AliasHolder
+  def store(&b) = (@saved = b)
+  alias keep store
+  def saved = @saved
+end
+
+class AliasMaker
+  def relay(h, &b) = h.keep(&b)
+  def go(h) = relay(h) { @aliased = 10 }
+end
+
 Other.new { 1 }
 r2 = Rec.new
 Maker.new.go.run(r2)
@@ -129,4 +145,8 @@ r2.instance_exec(&FactoryUser.new.go)
 Runs.new.proc { 1 }
 r2.instance_exec(&KernelProcMaker.new.go)
 r2.instance_exec(&ExplicitKernelProcMaker.new.go)
+AliasRuns.new.keep { 1 }
+ah = AliasHolder.new
+AliasMaker.new.go(ah)
+r2.instance_exec(&ah.saved)
 p r2.instance_variables

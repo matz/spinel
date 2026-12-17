@@ -46732,14 +46732,42 @@ static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm) {
   }
   return 0;
 }
+/* The statements of a plain `begin ... end` (no rescue, else or ensure) that stands as a statement of the body:
+   the body's own, as one written there is (NULL for any other node) */
+static const int *body_send_decl_begin(const NodeTable *nt, int id, int *n) {
+  *n = 0;
+  if (nt_kind(nt, id) != NK_BeginNode || nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0 ||
+      nt_ref(nt, id, "ensure_clause") >= 0)
+    return NULL;
+  int b = nt_ref(nt, id, "statements");
+  return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", n) : NULL;
+}
+/* Is body owner's body, or the statements of a plain `begin` that stands in it (what a mixin hook's splice at
+   `begin include M end` visits)? */
+static int body_send_decl_own_body(Compiler *c, LowerCtx *lc, int owner, int body) {
+  const NodeTable *nt = c->nt;
+  int own = class_def_body(nt, owner);
+  if (body == own) return 1;
+  const int *par = lower_parents(c, lc);
+  int bn;
+  for (int b = body, hop = 0; b >= 0 && hop < 64; hop++) {
+    int bg = par[b];
+    if (bg < 0 || !body_send_decl_begin(nt, bg, &bn) || nt_ref(nt, bg, "statements") != b) return 0;
+    b = par[bg];
+    if (b == own) return 1;
+  }
+  return 0;
+}
 int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
+  int bn; const int *bb = body_send_decl_begin(nt, id, &bn);
+  for (int i = 0; i < bn; i++) if (desugar_body_send_decl_left(c, lc, bb[i])) return 1;
   if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !(is_send_family(nm))) return 0;
   int owner = lc->owner;
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NilNode;
-  if ((!nt_is_class_or_mod_kind(ok)) || class_def_body(nt, owner) != lc->body) return 0;
+  if ((!nt_is_class_or_mod_kind(ok)) || !body_send_decl_own_body(c, lc, owner, lc->body)) return 0;
   int rv = nt_ref(nt, id, "receiver");
   if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
     const char *on = class_def_bare_name(nt, owner);
@@ -46754,6 +46782,15 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
 int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_body_send_decl_left(c, lc, id)) return 0;
+  int bn; const int *bb = body_send_decl_begin(nt, id, &bn);
+  if (bb) {
+    /* (a copy: a statement a visit rewrites stays where it stood) */
+    int *st = sp_xmalloc(sizeof(int) * (size_t)bn), done = 0;
+    memcpy(st, bb, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; i++) done |= desugar_body_send_decl_at(c, lc, st[i]);
+    free(st);
+    return done;
+  }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
   char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], "value"));
   int rest[64], nrest = sac - 1;

@@ -208,6 +208,9 @@ struct LoadRecord {
   unsigned char *nbf; int nnbf, cnbf;
   struct HostStep *host;     /* ...and the host a walk-time form splices through (elab_walk_host) */
   LrEvent *ev; int nev, cev;   /* the hook events of the statements recorded and not yet left by the scope walk */
+  /* Calls spliced by the walk survive a rebuild of the histories. */
+  struct LrUndefHook { int cls, sg, node, call; char *name; } *undef_hooks;
+  int nundef_hooks, cundef_hooks;
   struct LrHist *hist; int nhist, chist, *hhead, nhbuckets;   /* nhbuckets: hhead's heads, grown with the histories (lr_hist) */
   /* [ncls] main's history (Object's) and each class the walk made, a
      record class's among them (elab_rec_open). One registration makes
@@ -10963,6 +10966,27 @@ static void lr_later_settle(Compiler *c) {
 static void lr_mixin_dups_settle(Compiler *c);
 
 
+/* Link the spliced calls to the final versions, after lr_nested_hold
+   and check mode have finished rebuilding the record. The statement
+   alone does not distinguish the names of a multi-name undef. */
+static void lr_link_undef_hooks(LoadRecord *r) {
+  for (int i = 0; i < r->nundef_hooks; i++) {
+    const struct LrUndefHook *u = &r->undef_hooks[i];
+    LrHist *h = lr_hist(r, u->cls, u->sg, u->name, 0);
+    for (int j = h ? h->n - 1 : -1; j >= 0; j--) {
+      LrDef *v = &h->v[j];
+      if (v->node == u->node && v->kind == LR_UNDEF) {
+        v->undef_hook = u->call;
+        break;
+      }
+    }
+    free(u->name);
+  }
+  free(r->undef_hooks);
+  r->undef_hooks = NULL;
+  r->nundef_hooks = r->cundef_hooks = 0;
+}
+
 /* The scope walk of each file's top level, in the order the load phase
    runs them (elab_points_walk), which records what each statement defines
    once the walk has passed it, in that order. Besides the record, a
@@ -11007,6 +11031,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
     lr_check_walked(c, walked);
     free(walked);
   }
+  lr_link_undef_hooks(r);
   r->rec = NULL;
   free(x.fc); free(x.fs); free(x.vs); free(x.vmain);
   unsigned long long mw = nt_work_now();
@@ -23442,18 +23467,11 @@ int elab_fire_after(Compiler *c, int list, int j) {
         nt_node_set_int(nt, calls[n], "self_call", 1);
         nt_set_ignore_visibility(nt, calls[n], 1);
       }
-      /* A multi-name undef fires each hook before trying the next
-         name. Remember where that name takes effect, even if an
-         earlier hook raises and the later call never runs. */
+      /* The first name takes effect at the undef itself. Each later
+         name waits for its own call, which an earlier hook may prevent. */
       if (n && v->kind == LR_UNDEF) {
-        LrHist *hist = lr_hist(r, v->cls, v->sg, v->name, 0);
-        for (int j = hist ? hist->n - 1 : -1; j >= 0; j--) {
-          LrDef *def = &hist->v[j];
-          if (def->node == v->node && def->kind == LR_UNDEF) {
-            def->undef_hook = calls[n];
-            break;
-          }
-        }
+        r->undef_hooks = lr_grow(r->undef_hooks, &r->cundef_hooks, r->nundef_hooks, sizeof *r->undef_hooks);
+        r->undef_hooks[r->nundef_hooks++] = (struct LrUndefHook){ v->cls, v->sg, v->node, calls[n], sp_xstrdup(v->name) };
       }
       nt_pass_flag_set(nt, calls[n++], NT_PF_EVENT_HOOK);
     }

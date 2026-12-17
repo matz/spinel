@@ -15267,9 +15267,9 @@ static int array_preserves_recv_kind(Compiler *c, const char *nm, const int *av,
    pass member iv a new Array literal, or leave it out? A member the walk
    widens directly (ivar_src_walk's member step) widens those arguments in
    the rounds after it, a parameter among them with its callers, which
-   no_params does not follow. A `new` or `[]` on any receiver not a
-   constant naming another class or a builtin, or self in another class,
-   is taken to be one. */
+   no_params does not follow. A `new` or `[]` on a constant naming this
+   class or one it shares the member with, on self in one, or a `new` on
+   a class value no analysis names, is taken to be one. */
 static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -15285,7 +15285,12 @@ static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
     }
     else if (rk == NK_SelfNode) { Scope *sc = comp_scope_of(c, id); rc = sc ? sc->class_id : -1; }
     if (rc >= 0 && rc != cls && !is_descendant(c, rc, cls) && !is_descendant(c, cls, rc)) continue;
-    if (rc == -2 && sp_streq(cn, "[]")) continue;   /* (an index read on a value) */
+    /* (on any other receiver, one that can be a class value: an object's
+       own `new` or an index read on a value constructs nothing) */
+    if (rc == -2) {
+      TyKind rt = infer_type(c, r);
+      if (sp_streq(cn, "[]") || (rt != TY_CLASS && rt != TY_POLY)) continue;
+    }
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
     if (iv >= an) continue;

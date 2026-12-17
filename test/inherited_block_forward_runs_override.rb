@@ -30,3 +30,27 @@ p Grand.new.relay { 4 }
 p Base.new.twice { |x| x * 2 }
 p Yielder.new.twice { |x| x * 2 }
 p Child.new.twice { |x| x + 1 }
+
+# ... and past a forwarder (`...`, `&`) a block literal still reaches the
+# method the subclass runs.
+class Fwd
+  def outer = relay { |x| yield x }
+  def relay(...) = keep(...)
+  def keep = yield(1)
+  def outer2 = relay2 { |x| x * 10 }
+  def relay2(&) = keep(&)
+end
+
+class FwdChild < Fwd; end
+
+class FwdOver < Fwd
+  def keep = yield(5)
+end
+
+class FwdPlain < Fwd
+  def keep(&b) = :plain
+end
+
+[FwdChild, FwdOver, FwdPlain].each do |k|
+  p [k.new.outer { |x| x + 1 }, k.new.outer2]
+end

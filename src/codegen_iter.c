@@ -750,6 +750,12 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
          body is written in (`relay(&b) = keep(&b)` inherited by a Child
          that overrides keep spliced the base's keep) */
       int own = call_target(c, id, disp_cls, name, 0, NULL);
+      /* (compared as mi was found: past a forwarder a literal block is handed through) */
+      int blk1 = nt_ref(nt, id, "block");
+      if (own >= 0 && blk1 >= 0 && nt_kind(nt, blk1) == NK_BlockNode) {
+        int t = cplan_forwarded_yield_target(c, own);
+        if (t >= 0) own = t;
+      }
       if (own >= 0 && own != mi) {
         if (!c->scopes[own].yields) return 0;
         mi = own;

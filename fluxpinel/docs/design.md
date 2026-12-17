@@ -613,7 +613,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     with `FNM_PATHNAME` and the braces. The start of a match is the
     start of the pattern as the program wrote it, so a `..` stays. A
     pattern with `/` at its end takes the directories only. A `..`
-    after the first wildcard has no match. `Dir.exist?`, `Dir.children`,
+    after the first wildcard has no match. A pattern that ends with
+    `**/` lists the directories of one level only. `Dir.exist?`, `Dir.children`,
     `Dir.entries`, `Dir.each_child` and `Dir.foreach` answer for a
     directory of the table. `File.stat` and a Dir handle (`Dir.new`) ask
     the disk, which has no such path.

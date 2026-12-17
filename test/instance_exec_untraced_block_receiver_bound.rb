@@ -54,3 +54,13 @@ tag.call
 Invoker.new(Record.new(1), marker).run
 Invoker.new(Record.new(2), tag).run
 p box.instance_variables
+
+# A block made in another class's method runs on the receiver too: the write
+# lands on the Record, which the walk from the maker's class alone missed.
+class Holder
+  def make = proc { @held = :holder }
+end
+
+held = Record.new(3)
+Invoker.new(held, Holder.new.make).run
+p held.instance_variables

@@ -171,6 +171,9 @@ static const PolyFace ty_poly_face_tbl[] = {
      (`x.merge(*hs)` passed the list itself, a TypeError): the typed
      emitter spreads them. A plain merge keeps its boxed arm. */
   {"merge", PF_HASH | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, -1},
+  /* and merge!'s and update's, blockless, which the typed emitter walks the list for */
+  {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
+  {"update", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
 
   {"union", PF_ARRAY, 0, 0, 0}, {"difference", PF_ARRAY, 0, 0, 0}, {"intersection", PF_ARRAY, 0, 0, 0},
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
@@ -183,7 +186,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {0, 0, 0, 0, 0}
 };
 static int face_row_matches(const PolyFace *r, int argc, int has_blk, int plain) {
-  if (!plain) return (r->flags & PF_SPREAD) || (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
+  if (!plain) return ((r->flags & PF_SPREAD) && (r->blk < 0 || r->blk == (has_blk != 0))) ||
+                    (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
   if (r->flags & PF_SPREAD_ONLY) return 0;
   if (argc < r->argc_min || (r->argc_max >= 0 && argc > r->argc_max)) return 0;
   return r->blk < 0 || r->blk == (has_blk != 0);

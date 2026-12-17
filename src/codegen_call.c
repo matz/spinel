@@ -21068,7 +21068,7 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   PolyKindArms psa = {0};
   if (boxed && plain && rt == TY_POLY && rr.kind == RK_BOXED) poly_kind_arms_open(c, id, &psa, b);
   buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
-  if (rt == TY_METHOD && (!plain || comp_super_blockarg_effect(nt, id) >= 0))
+  if (rt == TY_METHOD && (!plain || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode))
     emit_gathered_missing_message(c, id, nm, recv, argc, argv, b);
   else emit_gate_msg_args(c, nm, recv, plain, argc, argv, b);
   if (boxed) {

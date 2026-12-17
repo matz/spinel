@@ -10,3 +10,7 @@
 :block
 [5]
 "still callable"
+:argument
+NoMethodError
+:argument
+TypeError

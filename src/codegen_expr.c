@@ -818,7 +818,7 @@ int frozen_literal_id(Compiler *c, int v) {
 int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
   int id = frozen_literal_id(c, v);
   if (id < 0) return 0;
-  buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
+  emit_frozen_literal_object(b, id);
   return 1;
 }
 
@@ -1113,6 +1113,19 @@ static int emit_arm_text_as_bigint(TyKind res, TyKind at, const char *txt, Buf *
              txt && txt[0] ? txt : "0");
   return 1;
 }
+/* A comma expression ending in NULL is a void pointer in C. Give the
+   conditional its result type so a field can be read directly from it. */
+static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const char *value, Buf *b) {
+  buf_printf(b, "(%s, ", expr);
+  if (value && sp_streq(value, "NULL")) {
+    const char *cn = c_bytes_type_name(res);
+    if (ty_is_object(res) && !comp_ty_value_obj(c, res)) {
+      buf_puts(b, "("); emit_ctype(c, res, b); buf_puts(b, ")");
+    } else if (cn && strchr(cn, '*')) buf_printf(b, "(%s)", cn);
+  }
+  buf_printf(b, "%s)", value);
+}
+
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
@@ -1178,7 +1191,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
          the handle) */
       if (res == TY_STRING) nv = "((const char *)0)";
       /* a bare `nil` arm emits nothing at all; only a call needs sequencing */
-      if (ab.p && ab.p[0]) buf_printf(b, "(%s, %s)", ab.p, nv);
+      if (ab.p && ab.p[0]) emit_arm_default(c, res, ab.p, nv, b);
       else buf_puts(b, nv);
       free(ab.p);
       return;
@@ -1232,16 +1245,11 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        So does an arm that jumps away (value_jump_away: `c ? (break 7) : pr`)
        where its statement expression ends in a placeholder of another C type
        than the result's (jump_placeholder: an int beside a pointer). */
-    /* (a pointer's NULL takes the slot's type: a bare one is a void *,
-       which makes the ternary's type void * where the other arm's is a
-       struct pointer, and a member read on the value does not compile) */
-    const char *dv = default_value_from_compiler(c, res), *cn = c_bytes_type_name(res);
-    int null_cast = dv && sp_streq(dv, "NULL") && cn && strchr(cn, '*');
+    const char *dv = default_value_from_compiler(c, res);
     int jump = value_jump_away(c, nd);
     if (ab.p && res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID &&
         (text_diverges(ab.p) || (jump >= 0 && dv && !sp_streq(dv, jump_placeholder(c, jump))))) {
-      if (null_cast) buf_printf(b, "(%s, (%s)NULL)", ab.p, cn);
-      else buf_printf(b, "(%s, %s)", ab.p, dv);
+      emit_arm_default(c, res, ab.p, dv, b);
     }
     else if (ab.p && repr_as_ty(c, un) == TY_UNKNOWN && !ty_is_untyped(res) &&
              res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
@@ -4666,7 +4674,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   ConstReadEffect effect = an_const_read_effect(c, v);
   const char *res = NULL;
   if (vt) {
-    if (vk == NK_LocalVariableReadNode) res = "local-variable";
+    if (vk == NK_LocalVariableReadNode ||
+        (vk == NK_GlobalVariableReadNode && nt_int(nt, v, "was_local", 0))) res = "local-variable";
     else if (vk == NK_InstanceVariableReadNode) {
       /* Return "instance-variable" only when the ivar is known to be assigned. */
       const char *inm = nt_str(nt, v, "name");

@@ -1433,6 +1433,7 @@ void sp_env_clear_through(void);
 static int sp_StrStrHash_is_env(sp_StrStrHash *h) {
   return h && ((sp_gc_hdr *)((char *)h - sizeof(sp_gc_hdr)))->finalize == sp_StrStrHash_env_fin;
 }
+int sp_StrStrHash_env_p(sp_StrStrHash *h) { return sp_StrStrHash_is_env(h); }
 void sp_StrStrHash_mark_env(sp_StrStrHash *h) {
   if (h) ((sp_gc_hdr *)((char *)h - sizeof(sp_gc_hdr)))->finalize = sp_StrStrHash_env_fin;
 }

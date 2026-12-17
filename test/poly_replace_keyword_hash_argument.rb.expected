@@ -1,0 +1,6 @@
+{b: 12}
+{b: 12, c: "x"}
+{b: 12, c: "x"}
+{b: 13}
+{b: 13}
+"undefined method 'replace' for an instance of Float"

@@ -9,6 +9,11 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE   /* pipe2 */
 #endif
+/* CRuby's ext/socket requests the RFC 3542 IPv6 options before the
+   first Darwin socket header. The legacy RFC 2292 API is incompatible. */
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_2292) && !defined(__APPLE_USE_RFC_3542)
+#define __APPLE_USE_RFC_3542
+#endif
 #include "sp_io.h"
 #include "sp_net.h"
 #include "sp_gc.h"   /* sp_mark_string */
@@ -2409,10 +2414,10 @@ sp_bool sp_io_instance_of(sp_File *f, const char *cls) {SP_GC_ROOT(f);
 /* Socket:: numeric constants. Their values differ between Linux and the BSDs
    (SO_REUSEADDR is 2 on Linux, 0x0004 on macOS), so they are resolved here --
    where the system headers are in scope -- rather than baked into the emitted
-   C as literals. Unknown names answer -1; the caller raises NameError. */
-sp_int sp_sock_const(const char *n) {
-  if (!n) return -1;
-  struct { const char *n; sp_int v; } T[] = {
+   C as literals. Some systems define EAI_BADFLAGS as -1, so a numeric
+   result alone cannot tell a Ruby constant from a missing name. */
+typedef struct { const char *name; sp_int value; } SpSockConst;
+static const SpSockConst sp_sock_constants[] = {
     { "SOL_SOCKET", SOL_SOCKET }, { "IPPROTO_TCP", IPPROTO_TCP },
     { "IPPROTO_IP", IPPROTO_IP }, { "IPPROTO_UDP", IPPROTO_UDP },
     { "SO_REUSEADDR", SO_REUSEADDR }, { "SO_KEEPALIVE", SO_KEEPALIVE },
@@ -2428,8 +2433,6 @@ sp_int sp_sock_const(const char *n) {
        differ across platforms (macOS spells the idle timer TCP_KEEPALIVE). */
 #ifdef TCP_KEEPIDLE
     { "TCP_KEEPIDLE", TCP_KEEPIDLE },
-#elif defined(TCP_KEEPALIVE)
-    { "TCP_KEEPIDLE", TCP_KEEPALIVE },
 #endif
 #ifdef TCP_KEEPALIVE
     { "TCP_KEEPALIVE", TCP_KEEPALIVE },
@@ -2442,6 +2445,39 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef TCP_MAXSEG
     { "TCP_MAXSEG", TCP_MAXSEG },
+#endif
+#ifdef TCP_CONNECTION_INFO
+    { "TCP_CONNECTION_INFO", TCP_CONNECTION_INFO },
+#endif
+#ifdef TCP_CONGESTION
+    { "TCP_CONGESTION", TCP_CONGESTION },
+#endif
+#ifdef TCP_COOKIE_TRANSACTIONS
+    { "TCP_COOKIE_TRANSACTIONS", TCP_COOKIE_TRANSACTIONS },
+#endif
+#ifdef TCP_QUEUE_SEQ
+    { "TCP_QUEUE_SEQ", TCP_QUEUE_SEQ },
+#endif
+#ifdef TCP_REPAIR
+    { "TCP_REPAIR", TCP_REPAIR },
+#endif
+#ifdef TCP_REPAIR_OPTIONS
+    { "TCP_REPAIR_OPTIONS", TCP_REPAIR_OPTIONS },
+#endif
+#ifdef TCP_REPAIR_QUEUE
+    { "TCP_REPAIR_QUEUE", TCP_REPAIR_QUEUE },
+#endif
+#ifdef TCP_THIN_DUPACK
+    { "TCP_THIN_DUPACK", TCP_THIN_DUPACK },
+#endif
+#ifdef TCP_THIN_LINEAR_TIMEOUTS
+    { "TCP_THIN_LINEAR_TIMEOUTS", TCP_THIN_LINEAR_TIMEOUTS },
+#endif
+#ifdef TCP_TIMESTAMP
+    { "TCP_TIMESTAMP", TCP_TIMESTAMP },
+#endif
+#ifdef TCP_USER_TIMEOUT
+    { "TCP_USER_TIMEOUT", TCP_USER_TIMEOUT },
 #endif
 #ifdef SO_RCVTIMEO
     { "SO_RCVTIMEO", SO_RCVTIMEO },
@@ -2464,11 +2500,92 @@ sp_int sp_sock_const(const char *n) {
 #ifdef SO_ACCEPTCONN
     { "SO_ACCEPTCONN", SO_ACCEPTCONN },
 #endif
+#ifdef SO_SNDBUFFORCE
+    { "SO_SNDBUFFORCE", SO_SNDBUFFORCE },
+#endif
+#ifdef SO_RCVBUFFORCE
+    { "SO_RCVBUFFORCE", SO_RCVBUFFORCE },
+#endif
+#ifdef SO_SECURITY_AUTHENTICATION
+    { "SO_SECURITY_AUTHENTICATION", SO_SECURITY_AUTHENTICATION },
+#endif
+#ifdef SO_SECURITY_ENCRYPTION_TRANSPORT
+    { "SO_SECURITY_ENCRYPTION_TRANSPORT", SO_SECURITY_ENCRYPTION_TRANSPORT },
+#endif
+#ifdef SO_SECURITY_ENCRYPTION_NETWORK
+    { "SO_SECURITY_ENCRYPTION_NETWORK", SO_SECURITY_ENCRYPTION_NETWORK },
+#endif
+#ifdef SO_GET_FILTER
+    { "SO_GET_FILTER", SO_GET_FILTER },
+#endif
+#ifdef SO_PEERSEC
+    { "SO_PEERSEC", SO_PEERSEC },
+#endif
+#ifdef SO_PASSSEC
+    { "SO_PASSSEC", SO_PASSSEC },
+#endif
+#ifdef SO_MARK
+    { "SO_MARK", SO_MARK },
+#endif
+#ifdef SO_TIMESTAMPING
+    { "SO_TIMESTAMPING", SO_TIMESTAMPING },
+#endif
+#ifdef SO_PROTOCOL
+    { "SO_PROTOCOL", SO_PROTOCOL },
+#endif
+#ifdef SO_DOMAIN
+    { "SO_DOMAIN", SO_DOMAIN },
+#endif
+#ifdef SO_RXQ_OVFL
+    { "SO_RXQ_OVFL", SO_RXQ_OVFL },
+#endif
+#ifdef SO_WIFI_STATUS
+    { "SO_WIFI_STATUS", SO_WIFI_STATUS },
+#endif
+#ifdef SO_PEEK_OFF
+    { "SO_PEEK_OFF", SO_PEEK_OFF },
+#endif
+#ifdef SO_NOFCS
+    { "SO_NOFCS", SO_NOFCS },
+#endif
+#ifdef SO_LOCK_FILTER
+    { "SO_LOCK_FILTER", SO_LOCK_FILTER },
+#endif
+#ifdef SO_SELECT_ERR_QUEUE
+    { "SO_SELECT_ERR_QUEUE", SO_SELECT_ERR_QUEUE },
+#endif
+#ifdef SO_BUSY_POLL
+    { "SO_BUSY_POLL", SO_BUSY_POLL },
+#endif
+#ifdef SO_MAX_PACING_RATE
+    { "SO_MAX_PACING_RATE", SO_MAX_PACING_RATE },
+#endif
+#ifdef SO_BPF_EXTENSIONS
+    { "SO_BPF_EXTENSIONS", SO_BPF_EXTENSIONS },
+#endif
+#ifdef SO_SETFIB
+    { "SO_SETFIB", SO_SETFIB },
+#endif
+#ifdef SO_RTABLE
+    { "SO_RTABLE", SO_RTABLE },
+#endif
+#ifdef SO_INCOMING_CPU
+    { "SO_INCOMING_CPU", SO_INCOMING_CPU },
+#endif
+#ifdef SO_INCOMING_NAPI_ID
+    { "SO_INCOMING_NAPI_ID", SO_INCOMING_NAPI_ID },
+#endif
+#ifdef SO_CONNECT_TIME
+    { "SO_CONNECT_TIME", SO_CONNECT_TIME },
+#endif
 #ifdef IPPROTO_IPV6
     { "IPPROTO_IPV6", IPPROTO_IPV6 },
 #endif
 #ifdef IPV6_V6ONLY
     { "IPV6_V6ONLY", IPV6_V6ONLY },
+#endif
+#ifdef IPV6_MTU_DISCOVER
+    { "IPV6_MTU_DISCOVER", IPV6_MTU_DISCOVER },
 #endif
 #ifdef IP_TTL
     { "IP_TTL", IP_TTL },
@@ -2478,6 +2595,12 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef IP_HDRINCL
     { "IP_HDRINCL", IP_HDRINCL },
+#endif
+#ifdef IP_XFRM_POLICY
+    { "IP_XFRM_POLICY", IP_XFRM_POLICY },
+#endif
+#ifdef IP_TRANSPARENT
+    { "IP_TRANSPARENT", IP_TRANSPARENT },
 #endif
 #ifdef IP_MULTICAST_IF
     { "IP_MULTICAST_IF", IP_MULTICAST_IF },
@@ -2529,12 +2652,19 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef IPPROTO_ICMP
     { "IPPROTO_ICMP", IPPROTO_ICMP },
+#else
+    { "IPPROTO_ICMP", 1 },
 #endif
 #ifdef IPPROTO_ICMPV6
     { "IPPROTO_ICMPV6", IPPROTO_ICMPV6 },
 #endif
 #ifdef IPPROTO_RAW
     { "IPPROTO_RAW", IPPROTO_RAW },
+#else
+    { "IPPROTO_RAW", 255 },
+#endif
+#ifdef IPPROTO_BIP
+    { "IPPROTO_BIP", IPPROTO_BIP },
 #endif
 #ifdef SOCK_RAW
     { "SOCK_RAW", SOCK_RAW },
@@ -2553,6 +2683,8 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef SOMAXCONN
     { "SOMAXCONN", SOMAXCONN },
+#else
+    { "SOMAXCONN", 5 },
 #endif
 #ifdef MSG_WAITALL
     { "MSG_WAITALL", MSG_WAITALL },
@@ -2563,14 +2695,22 @@ sp_int sp_sock_const(const char *n) {
 #ifdef MSG_OOB
     { "MSG_OOB", MSG_OOB },
 #endif
+#ifdef MSG_FIN
+    { "MSG_FIN", MSG_FIN },
+#endif
+#ifdef MSG_SYN
+    { "MSG_SYN", MSG_SYN },
+#endif
+#ifdef MSG_RST
+    { "MSG_RST", MSG_RST },
+#endif
+#ifdef MSG_FASTOPEN
+    { "MSG_FASTOPEN", MSG_FASTOPEN },
+#endif
     { "AF_INET", AF_INET }, { "AF_INET6", AF_INET6 }, { "AF_UNIX", AF_UNIX },
     { "PF_INET", PF_INET }, { "PF_INET6", PF_INET6 }, { "PF_UNIX", PF_UNIX },
     { "SOCK_STREAM", SOCK_STREAM }, { "SOCK_DGRAM", SOCK_DGRAM },
     { "SHUT_RD", SHUT_RD }, { "SHUT_WR", SHUT_WR }, { "SHUT_RDWR", SHUT_RDWR },
-    /* the rest of the names CRuby's ext/socket/mkconstants.rb lists, each
-       where the platform's headers have it (the EAI_ codes, negative on
-       some systems, are left out: a negative answer here is "no such
-       constant") */
 #ifdef SOCK_PACKET
     { "SOCK_PACKET", SOCK_PACKET },
 #endif
@@ -3002,30 +3142,51 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef IPPORT_RESERVED
     { "IPPORT_RESERVED", IPPORT_RESERVED },
+#else
+    { "IPPORT_RESERVED", 1024 },
 #endif
 #ifdef IPPORT_USERRESERVED
     { "IPPORT_USERRESERVED", IPPORT_USERRESERVED },
+#else
+    { "IPPORT_USERRESERVED", 5000 },
+#endif
+#ifdef IPX_TYPE
+    { "IPX_TYPE", IPX_TYPE },
 #endif
 #ifdef INADDR_ANY
     { "INADDR_ANY", INADDR_ANY },
+#else
+    { "INADDR_ANY", 0x00000000 },
 #endif
 #ifdef INADDR_BROADCAST
     { "INADDR_BROADCAST", INADDR_BROADCAST },
+#else
+    { "INADDR_BROADCAST", 0xffffffff },
 #endif
 #ifdef INADDR_LOOPBACK
     { "INADDR_LOOPBACK", INADDR_LOOPBACK },
+#else
+    { "INADDR_LOOPBACK", 0x7F000001 },
 #endif
 #ifdef INADDR_UNSPEC_GROUP
     { "INADDR_UNSPEC_GROUP", INADDR_UNSPEC_GROUP },
+#else
+    { "INADDR_UNSPEC_GROUP", 0xe0000000 },
 #endif
 #ifdef INADDR_ALLHOSTS_GROUP
     { "INADDR_ALLHOSTS_GROUP", INADDR_ALLHOSTS_GROUP },
+#else
+    { "INADDR_ALLHOSTS_GROUP", 0xe0000001 },
 #endif
 #ifdef INADDR_MAX_LOCAL_GROUP
     { "INADDR_MAX_LOCAL_GROUP", INADDR_MAX_LOCAL_GROUP },
+#else
+    { "INADDR_MAX_LOCAL_GROUP", 0xe00000ff },
 #endif
 #ifdef INADDR_NONE
     { "INADDR_NONE", INADDR_NONE },
+#else
+    { "INADDR_NONE", 0xffffffff },
 #endif
 #ifdef IP_OPTIONS
     { "IP_OPTIONS", IP_OPTIONS },
@@ -3374,18 +3535,202 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef INET_ADDRSTRLEN
     { "INET_ADDRSTRLEN", INET_ADDRSTRLEN },
+#else
+    { "INET_ADDRSTRLEN", 16 },
 #endif
 #ifdef INET6_ADDRSTRLEN
     { "INET6_ADDRSTRLEN", INET6_ADDRSTRLEN },
+#else
+    { "INET6_ADDRSTRLEN", 46 },
 #endif
 #ifdef IFNAMSIZ
     { "IFNAMSIZ", IFNAMSIZ },
+#endif
+#ifdef IFF_802_1Q_VLAN
+    { "IFF_802_1Q_VLAN", IFF_802_1Q_VLAN },
+#endif
+#ifdef IFF_ALLMULTI
+    { "IFF_ALLMULTI", IFF_ALLMULTI },
+#endif
+#ifdef IFF_ALTPHYS
+    { "IFF_ALTPHYS", IFF_ALTPHYS },
+#endif
+#ifdef IFF_AUTOMEDIA
+    { "IFF_AUTOMEDIA", IFF_AUTOMEDIA },
+#endif
+#ifdef IFF_BONDING
+    { "IFF_BONDING", IFF_BONDING },
+#endif
+#ifdef IFF_BRIDGE_PORT
+    { "IFF_BRIDGE_PORT", IFF_BRIDGE_PORT },
+#endif
+#ifdef IFF_BROADCAST
+    { "IFF_BROADCAST", IFF_BROADCAST },
+#endif
+#ifdef IFF_CANTCONFIG
+    { "IFF_CANTCONFIG", IFF_CANTCONFIG },
+#endif
+#ifdef IFF_DEBUG
+    { "IFF_DEBUG", IFF_DEBUG },
+#endif
+#ifdef IFF_DISABLE_NETPOLL
+    { "IFF_DISABLE_NETPOLL", IFF_DISABLE_NETPOLL },
+#endif
+#ifdef IFF_DONT_BRIDGE
+    { "IFF_DONT_BRIDGE", IFF_DONT_BRIDGE },
+#endif
+#ifdef IFF_DORMANT
+    { "IFF_DORMANT", IFF_DORMANT },
+#endif
+#ifdef IFF_DRV_OACTIVE
+    { "IFF_DRV_OACTIVE", IFF_DRV_OACTIVE },
+#endif
+#ifdef IFF_DRV_RUNNING
+    { "IFF_DRV_RUNNING", IFF_DRV_RUNNING },
+#endif
+#ifdef IFF_DYING
+    { "IFF_DYING", IFF_DYING },
+#endif
+#ifdef IFF_DYNAMIC
+    { "IFF_DYNAMIC", IFF_DYNAMIC },
+#endif
+#ifdef IFF_EBRIDGE
+    { "IFF_EBRIDGE", IFF_EBRIDGE },
+#endif
+#ifdef IFF_ECHO
+    { "IFF_ECHO", IFF_ECHO },
+#endif
+#ifdef IFF_ISATAP
+    { "IFF_ISATAP", IFF_ISATAP },
+#endif
+#ifdef IFF_LINK0
+    { "IFF_LINK0", IFF_LINK0 },
+#endif
+#ifdef IFF_LINK1
+    { "IFF_LINK1", IFF_LINK1 },
+#endif
+#ifdef IFF_LINK2
+    { "IFF_LINK2", IFF_LINK2 },
+#endif
+#ifdef IFF_LIVE_ADDR_CHANGE
+    { "IFF_LIVE_ADDR_CHANGE", IFF_LIVE_ADDR_CHANGE },
+#endif
+#ifdef IFF_LOOPBACK
+    { "IFF_LOOPBACK", IFF_LOOPBACK },
+#endif
+#ifdef IFF_LOWER_UP
+    { "IFF_LOWER_UP", IFF_LOWER_UP },
+#endif
+#ifdef IFF_MACVLAN_PORT
+    { "IFF_MACVLAN_PORT", IFF_MACVLAN_PORT },
+#endif
+#ifdef IFF_MASTER
+    { "IFF_MASTER", IFF_MASTER },
+#endif
+#ifdef IFF_MASTER_8023AD
+    { "IFF_MASTER_8023AD", IFF_MASTER_8023AD },
+#endif
+#ifdef IFF_MASTER_ALB
+    { "IFF_MASTER_ALB", IFF_MASTER_ALB },
+#endif
+#ifdef IFF_MASTER_ARPMON
+    { "IFF_MASTER_ARPMON", IFF_MASTER_ARPMON },
+#endif
+#ifdef IFF_MONITOR
+    { "IFF_MONITOR", IFF_MONITOR },
+#endif
+#ifdef IFF_MULTICAST
+    { "IFF_MULTICAST", IFF_MULTICAST },
+#endif
+#ifdef IFF_NOARP
+    { "IFF_NOARP", IFF_NOARP },
+#endif
+#ifdef IFF_NOTRAILERS
+    { "IFF_NOTRAILERS", IFF_NOTRAILERS },
+#endif
+#ifdef IFF_OACTIVE
+    { "IFF_OACTIVE", IFF_OACTIVE },
+#endif
+#ifdef IFF_OVS_DATAPATH
+    { "IFF_OVS_DATAPATH", IFF_OVS_DATAPATH },
+#endif
+#ifdef IFF_POINTOPOINT
+    { "IFF_POINTOPOINT", IFF_POINTOPOINT },
+#endif
+#ifdef IFF_PORTSEL
+    { "IFF_PORTSEL", IFF_PORTSEL },
+#endif
+#ifdef IFF_PPROMISC
+    { "IFF_PPROMISC", IFF_PPROMISC },
+#endif
+#ifdef IFF_PROMISC
+    { "IFF_PROMISC", IFF_PROMISC },
+#endif
+#ifdef IFF_RENAMING
+    { "IFF_RENAMING", IFF_RENAMING },
+#endif
+#ifdef IFF_ROUTE
+    { "IFF_ROUTE", IFF_ROUTE },
+#endif
+#ifdef IFF_RUNNING
+    { "IFF_RUNNING", IFF_RUNNING },
+#endif
+#ifdef IFF_SIMPLEX
+    { "IFF_SIMPLEX", IFF_SIMPLEX },
+#endif
+#ifdef IFF_SLAVE
+    { "IFF_SLAVE", IFF_SLAVE },
+#endif
+#ifdef IFF_SLAVE_INACTIVE
+    { "IFF_SLAVE_INACTIVE", IFF_SLAVE_INACTIVE },
+#endif
+#ifdef IFF_SLAVE_NEEDARP
+    { "IFF_SLAVE_NEEDARP", IFF_SLAVE_NEEDARP },
+#endif
+#ifdef IFF_SMART
+    { "IFF_SMART", IFF_SMART },
+#endif
+#ifdef IFF_STATICARP
+    { "IFF_STATICARP", IFF_STATICARP },
+#endif
+#ifdef IFF_SUPP_NOFCS
+    { "IFF_SUPP_NOFCS", IFF_SUPP_NOFCS },
+#endif
+#ifdef IFF_TEAM_PORT
+    { "IFF_TEAM_PORT", IFF_TEAM_PORT },
+#endif
+#ifdef IFF_TX_SKB_SHARING
+    { "IFF_TX_SKB_SHARING", IFF_TX_SKB_SHARING },
+#endif
+#ifdef IFF_UNICAST_FLT
+    { "IFF_UNICAST_FLT", IFF_UNICAST_FLT },
+#endif
+#ifdef IFF_UP
+    { "IFF_UP", IFF_UP },
+#endif
+#ifdef IFF_WAN_HDLC
+    { "IFF_WAN_HDLC", IFF_WAN_HDLC },
+#endif
+#ifdef IFF_XMIT_DST_RELEASE
+    { "IFF_XMIT_DST_RELEASE", IFF_XMIT_DST_RELEASE },
+#endif
+#ifdef IFF_VOLATILE
+    { "IFF_VOLATILE", IFF_VOLATILE },
+#endif
+#ifdef IFF_CANTCHANGE
+    { "IFF_CANTCHANGE", IFF_CANTCHANGE },
 #endif
 #ifdef IF_NAMESIZE
     { "IF_NAMESIZE", IF_NAMESIZE },
 #endif
 #ifdef SCM_RIGHTS
     { "SCM_RIGHTS", SCM_RIGHTS },
+#endif
+#ifdef SCM_TIMESTAMPING
+    { "SCM_TIMESTAMPING", SCM_TIMESTAMPING },
+#endif
+#ifdef SCM_WIFI_STATUS
+    { "SCM_WIFI_STATUS", SCM_WIFI_STATUS },
 #endif
 #ifdef SCM_TIMESTAMP
     { "SCM_TIMESTAMP", SCM_TIMESTAMP },
@@ -3414,10 +3759,72 @@ sp_int sp_sock_const(const char *n) {
 #ifdef LOCAL_CONNWAIT
     { "LOCAL_CONNWAIT", LOCAL_CONNWAIT },
 #endif
-    { NULL, 0 }
-  };
-  for (int i = 0; T[i].n; i++) if (strcmp(T[i].n, n) == 0) return T[i].v;
-  return -1;
+#ifdef EAI_ADDRFAMILY
+    { "EAI_ADDRFAMILY", EAI_ADDRFAMILY },
+#endif
+#ifdef EAI_AGAIN
+    { "EAI_AGAIN", EAI_AGAIN },
+#endif
+#ifdef EAI_BADFLAGS
+    { "EAI_BADFLAGS", EAI_BADFLAGS },
+#endif
+#ifdef EAI_BADHINTS
+    { "EAI_BADHINTS", EAI_BADHINTS },
+#endif
+#ifdef EAI_FAIL
+    { "EAI_FAIL", EAI_FAIL },
+#endif
+#ifdef EAI_FAMILY
+    { "EAI_FAMILY", EAI_FAMILY },
+#endif
+#ifdef EAI_MEMORY
+    { "EAI_MEMORY", EAI_MEMORY },
+#endif
+#ifdef EAI_NODATA
+    { "EAI_NODATA", EAI_NODATA },
+#endif
+#ifdef EAI_NONAME
+    { "EAI_NONAME", EAI_NONAME },
+#endif
+#ifdef EAI_OVERFLOW
+    { "EAI_OVERFLOW", EAI_OVERFLOW },
+#endif
+#ifdef EAI_PROTOCOL
+    { "EAI_PROTOCOL", EAI_PROTOCOL },
+#endif
+#ifdef EAI_SERVICE
+    { "EAI_SERVICE", EAI_SERVICE },
+#endif
+#ifdef EAI_SOCKTYPE
+    { "EAI_SOCKTYPE", EAI_SOCKTYPE },
+#endif
+#ifdef EAI_SYSTEM
+    { "EAI_SYSTEM", EAI_SYSTEM },
+#endif
+#ifdef EAI_MAX
+    { "EAI_MAX", EAI_MAX },
+#endif
+};
+
+static const SpSockConst *sp_sock_const_find(const char *name) {
+  if (!name) return NULL;
+  for (size_t i = 0; i < sizeof sp_sock_constants / sizeof sp_sock_constants[0]; i++) {
+    const SpSockConst *entry = &sp_sock_constants[i];
+    if (entry->name[0] == name[0] && strcmp(entry->name, name) == 0) return entry;
+  }
+  return NULL;
+}
+
+/* Family, type and option callers use -1 for an unknown name. */
+sp_int sp_sock_const(const char *name) {
+  const SpSockConst *entry = sp_sock_const_find(name);
+  return entry ? entry->value : -1;
+}
+
+sp_int sp_sock_const_get(const char *name) {
+  const SpSockConst *entry = sp_sock_const_find(name);
+  if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  return entry->value;
 }
 
 /* Socket.const_defined?(name) for a name known at run time. CRuby walks a
@@ -3444,7 +3851,7 @@ sp_bool sp_sock_const_defined(const char *n) {
   /* a path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
      names the table's constant, as CRuby resolves the path */
   if (len == 6 && strncmp(seg, "Socket", 6) == 0 && sep && sep[2]) return sp_sock_const_defined(sep + 2);
-  return sp_sock_const(s) >= 0;
+  return sp_sock_const_find(s) != NULL;
 }
 
 /* Socket.const_defined?(name, inherit) of a run-time name: a String or a

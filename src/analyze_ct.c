@@ -815,15 +815,13 @@ int ct_method_defined(const NodeTable *nt, const char *meth) {
    a use that leaves it as it is (or no use), -1 any other use */
 static int ct_table_use(const NodeTable *nt, const int *parent, int id, const char *name, int loop) {
   NodeKind k = nt_kind(nt, id);
+  uint32_t t = nt_kind_traits(k);
+  if ((t & NTK_CONST) && (t & NTK_ASSIGN_W)) return ct_eq(nt_str(nt, id, "name"), name) ? 1 : 0;
+  if ((t & NTK_CONST_SLOT) && (t & NTK_ANY_WRITE)) {
+    int cn = (t & NTK_TARGET) ? id : nt_ref(nt, id, "target");
+    return ct_eq(nt_str(nt, cn, "name"), name) ? -1 : 0;
+  }
   switch (k) {
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
-  case NK_ConstantOperatorWriteNode:
-    return ct_eq(nt_str(nt, id, "name"), name) ? 1 : 0;
-  case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-    return ct_eq(nt_str(nt, id, "name"), name) ? -1 : 0;
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathOperatorWriteNode:
-    return ct_eq(nt_str(nt, nt_ref(nt, id, "target"), "name"), name) ? -1 : 0;
   case NK_ConstantReadNode: case NK_ConstantPathNode: {
     if (!ct_eq(nt_str(nt, id, "name"), name)) return 0;
     int p = parent[id];

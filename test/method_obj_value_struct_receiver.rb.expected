@@ -9,3 +9,8 @@ true
 false
 "cannot exclude non Integer end value"
 "can't iterate from Float"
+[[:rest]]
+[[:req]]
+1
+[]
+"undefined method 'nope' for class 'Range'"

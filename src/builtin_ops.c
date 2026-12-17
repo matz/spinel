@@ -1533,10 +1533,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT_RANGE, "respond_to?",      0, 127, BF_ANY,      TY_BOOL,        BOPE_NONE },
   { TY_FLOAT_RANGE, "to_s",             0, 127, BF_ANY,      TY_STRING,      BOPE_NONE },
   { TY_FLOAT_RANGE, "inspect",          0, 127, BF_ANY,      TY_STRING,      BOPE_NONE },
-  /* Range#minmax reads the two ends (the max first, as CRuby's error for an endless one names it); only with a
-     block does it iterate. The raising arm still answers the row's FloatArray: a boxed nil there was no pointer. */
-  { TY_FLOAT_RANGE, "minmax",           0,   0, BF_NONE,     TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$t = $r; sp_ofloat _t$u = sp_frange_max_v(_t$t); sp_FloatArray *_r$t = sp_FloatArray_new(); SP_GC_ROOT(_r$t); sp_FloatArray_push_nilable(_r$t, sp_frange_min_v(_t$t)); sp_FloatArray_push_nilable(_r$t, _t$u); _r$t; })" },
-  { TY_FLOAT_RANGE, "minmax",           0,   0, BF_REQUIRED, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_frange_iter_raise($r, 0); (sp_FloatArray *)NULL; })" },
+  /* (without a block the row above reads the two ends; with one it iterates, and raises -- boxed, as the
+     other iterating rows answer: typed as the FloatArray, the Enumerable arm that runs `each` for it boxed
+     each's nil as that array's pointer) */
+  { TY_FLOAT_RANGE, "minmax",           0,   0, BF_REQUIRED, TY_POLY,        BOPE_TEMPLATE, "({ sp_frange_iter_raise($r, 0); sp_box_nil(); })" },
   { TY_FLOAT_RANGE, "step",             0, 127, BF_REQUIRED, TY_FLOAT_RANGE, BOPE_NONE },  /* with a block: the receiver, as CRuby */
   { TY_FLOAT_RANGE, "step",             0, 127, BF_ANY,      TY_FLOAT_ARRAY, BOPE_NONE },
   { TY_FLOAT_RANGE, "bsearch",          0, 127, BF_REQUIRED, TY_FLOAT,       BOPE_NONE },

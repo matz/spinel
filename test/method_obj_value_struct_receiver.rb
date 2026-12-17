@@ -21,3 +21,12 @@ begin
 rescue TypeError => e
   p e.message
 end
+p (1.0..2.0).method(:min).parameters
+p (1.0..2.0).method(:include?).parameters
+p (1.0..2.0).method(:include?).arity
+p ("a".."c").method(:to_a).parameters
+begin
+  (1.0..2.0).method(:nope)
+rescue NameError => e
+  p e.message
+end

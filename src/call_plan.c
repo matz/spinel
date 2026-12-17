@@ -6,6 +6,7 @@
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "analyze_internal.h"
+#include "ast_build.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "repr.h"
@@ -27118,6 +27119,34 @@ static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, con
    side's, or a builtin's class side's (sg) */
 static void ver_need_history_vis(Compiler *c, int cls, int sg, const char *name) {
   ver_need_history_guard(c, cls, sg, name)->vis = 1;
+}
+/* A kept block can run on either side of the definition or its undef.
+   Test the original's version before publishing the alias's own cell. */
+int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, int def) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int list = comp_parent_map(c)[node];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_history_versions(c, cls, 1, target, vs, VER_MAX_ARMS);
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->node != def) continue;
+    ver_need_history_vis(c, cls, 1, target);
+    int base = nt->count;
+    char cell[32], msg[512];
+    ver_cell_name(vs[i].cell, cell);
+    DispArm arm = { cell, vs[i].n, NULL, 0 };
+    snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", target, class_ruby_name(c, cls));
+    int args[] = { ast_const_read(nt, "NameError"), ast_str(nt, msg) };
+    int err = ast_call_args(nt, -1, "raise", args, 2);
+    nt_mark_builtin_call(nt, err);
+    nt_node_set_int(nt, err, "kernel_recv", 1);
+    int guard = disp_choose(nt, disp_cell_any(nt, &arm, 1), nt_new_node(nt, "NilNode"), err);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[node];
+    ver_list_put(nt, list, node, 0, guard);
+    return 1;
+  }
+  return 0;
 }
 /* ...and one whose chain version cells a runtime operator/protocol hook tests (VerGuard.chain) */
 static void ver_need_chain_guard(Compiler *c, int cls, const char *name) {

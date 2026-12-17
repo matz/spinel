@@ -12,8 +12,14 @@ class K
     end
   end
 end
+begin
+  $pending.call
+rescue NameError
+  p :too_early
+end
 def K.foo = :new
 $pending.call
+p K.saved
 
 begin
   class << K
@@ -23,3 +29,11 @@ begin
 rescue NameError
   p :missing
 end
+p K.saved
+
+begin
+  $pending.call
+rescue NameError
+  p :too_late
+end
+p K.saved

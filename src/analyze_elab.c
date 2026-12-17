@@ -25651,6 +25651,27 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   return out;
 }
 
+/* A saved block starts behind an explicit singleton undef. If there
+   is just one possible later definition, the alias can copy its body.
+   The source's version cell decides whether it exists at invocation. */
+static int lr_kept_alias_source(Compiler *c, const LrHist *h, const LrDef *d) {
+  const LrStmt *st = lr_stmt_of(c->lrec, d->node);
+  if (!h->b || !st || !st->kept) return -1;
+  LoadPoint p = elab_point_of(c, d->node);
+  if (!elab_cmethod_stops_at(c, h->a, d->target, p)) return -1;
+  const LrHist *src = lr_hist(c->lrec, h->a, 1, d->target, 0);
+  int si = -1;
+  for (int q = 0; src && q < src->n; q++) {
+    const LrDef *v = &src->v[q];
+    if (v->unplaced || v->body) return -1;
+    if (elab_cmp(elab_point_of(c, v->node), p) == PROG_BEFORE || v->kind == LR_UNDEF) continue;
+    if (v->kind != LR_DEF || v->may || si >= 0) return -1;
+    si = elab_def_scope_of(c, v->node);
+    if (si <= 0) return -1;
+  }
+  return si;
+}
+
 /* See analyze.h. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -25661,9 +25682,11 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
     if (h->a < 0) continue;
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if (d->kind != LR_ALIAS || !d->body || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
+      if (d->kind != LR_ALIAS || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
+      int source = d->body ? d->scope : lr_kept_alias_source(c, h, d);
+      if (!d->body && source <= 0) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
-      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, d->target, d->scope, 1 };
+      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, d->target, source, d->body != 0 };
     }
   }
   *n = k;

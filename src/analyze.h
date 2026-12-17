@@ -1491,6 +1491,8 @@ void elab_absent_aliases(Compiler *c);
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
    program method and whose scope is not yet linked; *n of them, caller frees the array. */
+/* Also returns aliases in kept blocks with one possible source. For
+   these entries body is zero and scope identifies the source to copy. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose

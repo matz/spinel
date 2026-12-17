@@ -21933,7 +21933,7 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
 int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an) {
   if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
   int word = an >= 0 ? nt_int(c->nt, an, "record_alias_word", 0) - 1 : -1;
-  if (word < 0 || elab_def_before_call(c, id, word))
+  if (word < 0 || (!nt_int(c->nt, an, "record_alias_cond", 0) && elab_def_before_call(c, id, word)))
     return cplan_cmethod_visible(c, id, ci, name) ? SP_VIS_PUBLIC : -1;
   int hidden = nt_int(c->nt, an, "record_alias_hidden", 0);
   return cmethod_visible_as(c, id, ci, ci, hidden) ? SP_VIS_PUBLIC : hidden;

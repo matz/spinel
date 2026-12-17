@@ -43679,7 +43679,8 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
   if (a->last_word) {
     for (const LrDef *v = a->capture + 1; v <= a->last_word; v++) {
       if (v->kind != LR_VIS) continue;
-      if (!vis_word_literal(nt, v->node, NULL) || nt_kind(nt, par[v->node]) != NK_StatementsNode) return 0;
+      const char *word = vis_word_literal(nt, v->node, NULL);
+      if (!word || (nt_kind(nt, par[v->node]) != NK_StatementsNode && !class_method_vis_of_name(word))) return 0;
     }
   }
   if (a->prior >= 0) {
@@ -43692,8 +43693,17 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
     for (const LrDef *v = a->capture + 1; v <= a->last_word; v++) {
       if (v->kind != LR_VIS) continue;
       CmAliasState state = v->vis == SP_VIS_PUBLIC ? CMA_PUBLIC : CMA_CLOSED;
-      cm_alias_mark(c, after, par[v->node], v->node, flag, state, alias);
+      if (nt_kind(nt, par[v->node]) == NK_StatementsNode)
+        cm_alias_mark(c, after, par[v->node], v->node, flag, state, alias);
+      else {
+        int base = nt->count;
+        int val = state == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, "TrueNode");
+        int *pre = sp_xmalloc(2 * sizeof *pre);
+        pre[0] = ast_gvar_write(nt, flag, val);
+        cm_alias_guard(c, v->node, base, pre, 1, cm_alias_class_ref(c, alias->ci));
+      }
     }
+    if (a->last_word->may) nt_node_set_int(nt, an, "record_alias_cond", 1);
     nt_node_set_int(nt, an, "record_alias_word", a->last_word->node + 1);
     nt_node_set_int(nt, an, "record_alias_hidden", a->hidden);
   }

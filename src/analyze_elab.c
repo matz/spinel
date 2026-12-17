@@ -9144,7 +9144,7 @@ static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   x->r->nb[b].vs = vs;   /* (the visibility the rest of the body, lr_body_defs, goes on in) */
 }
 /* A send inside a value can change an alias between two calls.
-   Only record the statement form the constructor guard can follow.
+   The constructor guard follows a conditional word at its value site.
    Ordinary methods have their own rules for visibility in a body. */
 static int lr_nested_alias_word(LrNested *n, int id, const char *name) {
   Compiler *c = n->x->c;
@@ -9152,8 +9152,7 @@ static int lr_nested_alias_word(LrNested *n, int id, const char *name) {
   if (!name || !is_send_family(name) || n->fc < 0 || n->fs != LR_FS_NONE || nt_ref(nt, id, "block") >= 0) return 0;
   int rv = nt_ref(nt, id, "receiver"), arg;
   if ((rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || !class_method_vis_of_name(vis_word_literal(nt, id, &arg))) return 0;
-  return nt_kind(nt, comp_parent_map(c)[id]) == NK_StatementsNode &&
-         lr_record_alias_at(c, n->fc, arg, elab_point_of(c, id));
+  return lr_record_alias_at(c, n->fc, arg, elab_point_of(c, id));
 }
 
 static int lr_nested_part(void *ud, int ch, ElabPos *q) {
@@ -9190,7 +9189,7 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   }
   if (k == NK_CallNode) {
     const char *name = nt_str(nt, ch, "name");
-    if (lr_nested_form(name) || (!may && !q->partial && lr_nested_alias_word(n, ch, name))) {
+    if (lr_nested_form(name) || (!q->partial && lr_nested_alias_word(n, ch, name))) {
       lr_call(n->x, ch, n->fc, n->fs, n->vs, n->fnode, may, 1);
       return 0;
     }
@@ -15340,7 +15339,7 @@ int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecord
       continue;
     }
     if (out->capture && v->kind == LR_VIS) {
-      if (v->may || v->body || v->cut || v->gate || elab_point_partial(c, v->node)) return 0;
+      if ((v->may && v->may != LR_MAY_IN) || v->body || v->cut || v->gate || elab_point_partial(c, v->node)) return 0;
       out->last_word = v;
     } else {
       if (!v->record_ctor || nt_str(c->nt, v->node, "alias_absent")) return 0;

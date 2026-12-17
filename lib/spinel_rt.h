@@ -1197,19 +1197,20 @@ static void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
   while (sp_fstr_tab[idx]) idx = (idx + 1) & mask;
   sp_fstr_tab[idx] = f; sp_fstr_len++;
 }
-/* The program's frozen literals (codegen's sp_fzl_all, which a program that
-   dedups hands over from its constructor): interned at the first dedup, as
-   CRuby's fstring table holds a literal from the program's load on, so `-x`
-   of a content a literal has answers that literal (`(-("ab" + "c"))
-   .equal?("abc")`). A literal never written there was a copy of its own. */
-static const char *const *sp_fzl_lits = NULL;
-static int sp_fzl_nlits = 0;
-static void sp_fzl_intern(void) {  /* caller holds the heap lock */
-  if (SP_LIKELY(!sp_fzl_lits)) return;
-  const char *const *l = sp_fzl_lits;
-  int n = sp_fzl_nlits;
-  sp_fzl_lits = NULL;
-  for (int i = 0; i < n; i++) if (!sp_fstr_lookup(l[i])) sp_fstr_insert(l[i]);
+/* A generated unit supplies its frozen literals. Seed the fstring table
+   once, under the heap lock, on the first intern request from any path
+   (including boxed unary minus). Standalone runtime users have no pool. */
+#ifdef SP_TU_FROZEN_LITERALS
+static const char *const *sp_fzl_literals(void);
+static int sp_fzl_seeded;
+#endif
+static void sp_fzl_intern(void) {
+#ifdef SP_TU_FROZEN_LITERALS
+  if (SP_LIKELY(sp_fzl_seeded)) return;
+  sp_fzl_seeded = 1;
+  for (const char *const *p = sp_fzl_literals(); *p; p++)
+    if (!sp_fstr_lookup(*p)) sp_fstr_insert(*p);
+#endif
 }
 static const char *sp_str_dedup(const char *s) {
   SP_HEAP_LOCK();

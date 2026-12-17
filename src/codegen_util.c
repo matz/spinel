@@ -5646,10 +5646,6 @@ void fzl_emit_defs(const char *t, Buf *out) {
     if (k >= 0) used[k] = 1;
     p = q;
   }
-  /* a program that dedups a String (-@, dedup, Symbol#name) hands its
-     literals to the runtime's fstring table (sp_fzl_intern): `-x` of a
-     literal's content answers the literal. One that does not pays nothing. */
-  int dedups = strstr(t, "sp_str_uminus_val(") || strstr(t, "sp_str_dedup(");
   int nlit = 0;
   for (int k = 0; k < g_fzl_n; k++) {
     FzlLit *f = &g_fzl[k];
@@ -5663,12 +5659,14 @@ void fzl_emit_defs(const char *t, Buf *out) {
                f->ascii7 ? " | SP_STR_SIZE_ASCII7" : "",
                f->raw_len, (unsigned long long)f->str_hash, f->esc, f->name, f->name, f->name, f->raw_len);
   }
-  if (dedups && nlit) {
-    buf_puts(out, "static const char *const sp_fzl_all[] = {");
-    for (int k = 0, i = 0; k < g_fzl_n; k++)
-      if (used[k]) buf_printf(out, "%s_fzl_%s.d", i++ ? ", " : " ", g_fzl[k].name);
-    buf_printf(out, " };\nstatic void __attribute__((constructor)) sp_fzl_all_set(void) "
-                    "{ sp_fzl_lits = sp_fzl_all; sp_fzl_nlits = %d; }\n", nlit);
+  /* The runtime decides when to intern. An unused provider and its
+     table can be dropped together, without a startup constructor. */
+  if (nlit) {
+    buf_puts(out, "static const char *const *sp_fzl_literals(void) {\n"
+                  "  static const char *const lits[] = {");
+    for (int k = 0; k < g_fzl_n; k++)
+      if (used[k]) buf_printf(out, " _fzl_%s.d,", g_fzl[k].name);
+    buf_puts(out, " NULL };\n  return lits;\n}\n");
   }
   for (int k = 0; k < g_fzl_n; k++) free(g_fzl[k].esc);
   free(used);

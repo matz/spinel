@@ -30415,8 +30415,8 @@ char *codegen_program(const NodeTable *nt) {
      this TU deliberately omits). */
   if (!g_emit_sym_rt)
     buf_puts(&b, "#define SP_TU_NO_POLY_RENDER 1\n");
-  /* Emitting a boxed object Array can still require the poly walkers. */
-  size_t no_poly_at = b.len;
+  /* Runtime features known only once emission has finished. */
+  size_t features_at = b.len;
   /* a reopened builtin class: sp_class_eq maps its id to the builtin's */
   if (g_needs_class_machinery && program_reopens_builtin_class(c))
     buf_puts(&b, "#define SP_TU_REOPENS_BUILTIN_CLASS 1\n");
@@ -31214,7 +31214,10 @@ char *codegen_program(const NodeTable *nt) {
   tcg = cg_phase(tcg, "cg_write_barriers");
   { Buf fz; memset(&fz, 0, sizeof fz);
     fzl_emit_defs(b.p ? b.p : "", &fz);
-    if (fz.len) buf_insert_at(&b, fzl_at, fz.p);
+    if (fz.len) {
+      buf_insert_at(&b, fzl_at, fz.p);
+      buf_insert_at(&b, features_at, "#define SP_TU_FROZEN_LITERALS 1\n");
+    }
     free(fz.p); }
   /* String#% without its float arm (str_format_fn) only pays where every
      format call can take it: a unit that also formats a Float would link both
@@ -31224,8 +31227,9 @@ char *codegen_program(const NodeTable *nt) {
     for (char *q = b.p; (q = strstr(q, "sp_str_format_polyarr_nf(")) != NULL; q += 21)
       memset(q + 21, ' ', 3);
   }
+  /* Emitting a boxed object Array can still require the poly walkers. */
   if (g_emit_sym_rt && !g_tu_poly_values)
-    buf_insert_at(&b, no_poly_at, "#define SP_TU_NO_POLY_VALUES 1\n");
+    buf_insert_at(&b, features_at, "#define SP_TU_NO_POLY_VALUES 1\n");
   if (g_debug) bt_block_table(&b);
   if (g_line_map) line_map_reanchor(&b);
   free(g_procs.p); free(g_proc_protos.p);

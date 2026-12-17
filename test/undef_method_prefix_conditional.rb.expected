@@ -1,0 +1,10 @@
+"first"
+Absent
+true
+"undefined method 'first' for class 'Absent'"
+2
+:first
+"missing"
+Present
+true
+2

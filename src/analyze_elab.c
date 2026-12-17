@@ -663,6 +663,14 @@ static ElabPos elab_body_pos(const NodeTable *nt, int b, ElabPos q) {
 
 /* A written value on the statement's path: a call's (its block), a
    require's (its file), or the parts of `x rescue y` */
+/* Is n a call with a literal block the record proves runs at once (a
+   builtin iterator's: elab_block_when)? */
+static int elab_block_call(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
+  int b = nt_ref(nt, n, "block");
+  return b >= 0 && nt_kind(nt, b) == NK_BlockNode && elab_block_when(c, n, 0) == ELAB_BLK_NOW;
+}
 static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
   if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode) q.kind = EP_SPINE;
@@ -831,7 +839,25 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
       if (!spine) break;
       if (ch == nt_ref(nt, p, "rescue_expression")) q.may = q.fmay = 1;
       return elab_value_pos(nt, ch, q);
+    case NK_ArgumentsNode:   /* (a call's argument on the path, below) */
+      if (spine && elab_block_call(c, ch)) q.kind = EP_SPINE;
+      break;
     case NK_CallNode: {
+      /* a call with a block among a call's receiver and arguments on a
+         statement's path runs where the statement stands, ahead of the
+         call, as a write's value does: a block it runs at once runs there
+         too (`p([1].each { include M })` in a class body). Past a `&.` an
+         argument may not run. (A body in a value keeps its own order
+         against the calls around it: nested_body_in_value.) */
+      if (spine && ch >= 0 && ch == nt_ref(nt, p, "receiver")) {
+        if (elab_block_call(c, ch)) q.kind = EP_SPINE;
+        break;
+      }
+      if (spine && ch >= 0 && ch == nt_ref(nt, p, "arguments")) {
+        if (nt_safe_nav(nt, p)) q.may = q.fmay = 1;
+        q.kind = EP_SPINE;
+        break;
+      }
       if (ch != nt_ref(nt, p, "block") || nt_kind(nt, ch) != NK_BlockNode) break;
       int runs = elab_block_when(c, p, 0);
       if (runs == ELAB_BLK_LATER) { q.defer = 1; break; }
@@ -9162,7 +9188,9 @@ static void lr_record_stmt(ElabRec *x, int e) {
   const NodeTable *nt = x->c->nt;
   LoadRecord *r = x->r;
   const LrStmt *s = &r->st[e];
-  int node = s->node, f = s->frame, may = s->may, wmay = s->may || s->partial;
+  /* (a statement of an iterator's block that surely runs no time, `0.times { private :a }`, or past one that surely
+     leaves it: LrStmt.skip, made as one that may not run) */
+  int node = s->node, f = s->frame, may = s->may || s->skip, wmay = s->may || s->partial || s->skip;
   int fc = f >= 0 ? x->fc[f] : LR_MAIN, fs = f >= 0 ? x->fs[f] : 0;
   unsigned char *vs = f >= 0 ? &x->vs[f] : &x->vmain[s->file];
   NodeKind k = nt_kind(nt, node);

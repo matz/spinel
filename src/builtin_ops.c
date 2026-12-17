@@ -19,9 +19,8 @@ static const struct {
 };
 
 /* The rows of a name, in table order: the first through a table hashed on
-   the first ask, the rest down a chain. The two lookups below compared the
-   name with every row, and are asked about a call's name per call, in each
-   round of the share pass and for every receiver the site index classifies. */
+   the first ask, the rest down a chain. The site index asks about each
+   receiver, so a lookup should visit only the rows for the call's name. */
 #define BOP_TRAIT_N ((int)(sizeof bop_name_traits / sizeof bop_name_traits[0]))
 #define BOP_TRAIT_CAP 1024   /* a power of two above 4 * BOP_TRAIT_N */
 static short bop_trait_head[BOP_TRAIT_CAP], bop_trait_next[BOP_TRAIT_N];
@@ -4664,50 +4663,16 @@ static const BopShareRow bop_share_rows[] = {
 
 /* ---- What a builtin iterator yields to its block, and answers (#6765) ----
 
-   The iterators some reader knows, by receiver family. A row says what
-   CRuby does; its IRF_GAP_* bits record where a reader's hand table (the
-   share rows' BSH_ITER_*, bs_yield_count, ty_block_yield) did not follow
-   it, so each reader answers as it did before the rows. The gaps, to be
-   cleared one at a time, each with a test:
-   - Receivers. The share analysis reads the String, Array, Hash, Kernel
-     and any-receiver rows: a number's or a Range's iterators hand numbers,
-     and the family's "*" row answers for them. The block-shape desugar
-     reads no Kernel row, and on a boxed receiver only the any-receiver
-     rows and the IRF_SHAPE_BOXED Array and Hash rows (names one of the two
-     answers alone, and not all of those). ty_block_yield (the
-     forwarded-&callable desugar, and the boxed-element widening) reads
-     only the Array (not an object Array's), Hash, Range, Integer and
-     String rows.
-   - Array. The share analysis does not read collect_concat, find_all or
-     to_h. The shape desugar does not read those two, uniq!, the
-     comparators (sort, sort!, min, max, minmax, bsearch, slice_when,
-     chunk_while), cycle, find, detect, min_by and max_by with an argument,
-     the seedless inject, product without an argument or zip with other
-     than one. ty_block_yield reads none of uniq, uniq!, inject,
-     each_with_object, the comparators but sort, sort!, min, max and
-     minmax, cycle, or the run and tuple
-     iterators but each_slice and each_cons. Neither reads slice_before or slice_after:
-     only the share analysis does.
-   - Hash. The share analysis does not read each_entry, reverse_each,
-     collect_concat, find_all, filter!, find_index, one?, take_while,
-     drop_while, each_slice or each_cons. The shape desugar reads none with
-     an argument (each_slice, each_cons, find(ifnone), sum(init), ...), nor
-     reverse_each, find_all, to_h, inject, reduce or the transforms.
-     ty_block_yield does not read the in-place filters, the transforms,
-     inject, each_with_object or each_with_index.
-   - each_with_index over a Hash: two values to the shape desugar, which
-     reads it on any receiver; none to ty_block_yield.
-   - Range. The shape desugar does not read reverse_each, find_all, to_h,
-     find, detect, min_by and max_by with an argument, or the seedless
-     inject; ty_block_yield does not read inject, each_with_object
-     or step.
-   - String. The shape desugar reads only each_char and each_line without
-     arguments and each_byte; ty_block_yield does not read scan; the
-     share analysis does not read split.
-   - Integer: ty_block_yield does not read step.
-   - Element kinds: the shape desugar types each_slice's and each_cons's
-     run as a boxed Array (IRF_GAP_RUN_BOXED), combination's as the
-     receiver's kind; ty_block_yield leaves a run untyped. */
+   A row describes the yield and result for one receiver family, name and
+   argument range. Each reader selects the rows it can use. bop_share_find
+   checks explicit contracts first, then derives a contract from the first
+   eligible iterator row for the name. iter_shape_count filters by argument
+   count when known. ty_block_yield asks for a forwardable row regardless
+   of argument count.
+
+   The IRF_GAP_* flags on the rows record those differences. For example,
+   String#scan has a sharing contract even though neither block reader uses
+   its row. When extending a reader, change its flag with a regression test. */
 static const IterRow iter_rows[] = {
   { TY_STRING, "bytes", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
   { TY_STRING, "chars", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
@@ -5218,17 +5183,14 @@ static int iter_row_share(const IterRow *r) {
 }
 
 
-/* The families whose iterator rows the share analysis reads: a number's or
-   a Range's iterators hand their blocks numbers, and the family's "*" row
-   answers for them. Numeric and Range rows now participate too: a memo
-   or a block's answer can hold Strings even when yielded elements cannot. */
+/* Even a numeric iterator can carry a String in its memo or block result. */
 static int iter_share_family(TyKind fam) {
   return fam == TY_STRING || fam == BOP_ANY_ARRAY || fam == BOP_ANY_HASH || fam == BOP_KERNEL ||
          fam == BOP_ANY_RECV || fam == TY_RANGE || fam == TY_FLOAT_RANGE || fam == TY_INT || fam == TY_FLOAT;
 }
 
-/* The share answer of the iterator row the analysis reads for the name,
-   or 0: the first one (the analysis reads the argument count itself). */
+/* Check a hand-written contract against the same first eligible row
+   bop_share_find would use in its absence. */
 static int iter_share(TyKind fam, const char *name) {
   if (!iter_share_family(fam)) return 0;
   const IterRow *r = iter_row(fam, name, -1, IRF_GAP_SHARE);

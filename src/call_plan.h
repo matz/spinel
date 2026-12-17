@@ -1969,6 +1969,13 @@ static inline int pa_class_value_trial(const PolyArm *a) {
          ? a->key - PA_KEY_CLASS_VALUE : -1;
 }
 
+/* Class keys for a boxed numeric dispatch. -1 leaves that representation
+   on its ordinary builtin path. A NULL name asks for the generic switch. */
+typedef struct {
+  int integer, floating, bigint, rational, complex_key;
+} CplanNumericKeys;
+CplanNumericKeys cplan_numeric_keys(Compiler *c, const char *name);
+
 /* how the dispatch holds its receiver and keys its switch */
 enum {
   PPF_ROOT     = 1,   /* the receiver temp is rooted: an arm can allocate */
@@ -2876,6 +2883,10 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc);
    (ie_class_of), as emission's g_ie_class_id is, so a block an instance_eval runs on another class asks that class's
    chain, not the lexical one; the class being emitted is not known to it (emc -1). */
 int cplan_kernel_owned_in_tree(Compiler *c, int id);
+/* Does the self the code names explicitly undefine receiverless call id on its
+   chain so it raises NoMethodError / hits method_missing instead of reaching
+   Kernel? Shared by cplan_kernel_fn and the output/kernel emitters. */
+int cplan_kernel_undef_at(Compiler *c, int id, int iec, int emc);
 /* Does Kernel's conversion `name` (Integer, Float, ...) answer a call whose receiver has type rt: an object of the
    program whose chain defines no method of the name, or a nil, boxed or untyped receiver where no class of the
    program and no top-level def defines it (for a send, which reaches private methods: no top-level def does)?

@@ -1987,14 +1987,6 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
 /* The reopening of builtin `cls` an OBJ box of it keys to in a dispatch of
    `nm`: the program's class, when it has the method (or the dispatch is
    not of one name), else -1. */
-/* whether the method is one of builtins/numeric.rb's (its def's file) */
-static int numeric_rb_method(Compiler *c, int mi) {
-  int d = c->scopes[mi].def_node;
-  if (d < 0) return 0;
-  const char *f = nt_file_path(c->nt, (int)nt_int(c->nt, d, "node_file", 0));
-  size_t n = f ? strlen(f) : 0, k = strlen("builtins/numeric.rb");
-  return n >= k && sp_streq(f + n - k, "builtins/numeric.rb");
-}
 static int poly_key_reopen(Compiler *c, int cls, const char *nm) {
   if (g_poly_key_builtin) return -1;
   int idx = comp_core_class(c, cls);
@@ -2091,11 +2083,6 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     else buf_printf(b, "_t%d.cls_id", tv);
     return;
   }
-  static const struct { const char *tag; int cls; } P[] = {
-    {"SP_TAG_INT", CORE_INTEGER}, {"SP_TAG_FLT", CORE_FLOAT},
-    {"SP_TAG_SYM", CORE_SYMBOL},
-    {"SP_TAG_NIL", CORE_NILCLASS},
-  };
   /* a boxed Time / Range is an OBJ box whose cls_id names the builtin, so
      it has to be asked before the plain cls_id read below claims it */
   /* An OBJ box of a builtin the program reopens keys to the reopening --
@@ -2129,53 +2116,23 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     { int si = poly_key_reopen(c, CORE_STRING, pick_name);
       if (si >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STRBUF) ? %d : ", tv, tv, si); } }
   }
-  /* an Integer or Float whose own reopening (if any) lacks the name takes
-     the Numeric reopening's arm (the plan's no-site asks: the key picks
-     among the arms the dispatch emits, one per reopening that has the
-     method anywhere, as poly_key_reopen asks) */
-  int nmi = comp_builtin_class_named(c, "Numeric");
-  int nmm = nmi >= 0 && pick_name ? call_target(c, -1, nmi, pick_name, CT_METHODS, NULL) : -1;
-  if (nmi >= 0 && !(class_is_prim_reopen(c, nmi) && (!pick_name || nmm >= 0))) nmi = -1;
-  /* (not a method of builtins/numeric.rb's, which is there for a program's
-     own Numeric subclass: an Integer or Float answers each of its names
-     with its own, as CRuby's do -- Float#infinite? is 1 for Infinity, where
-     Numeric's answered nil once a subclass of Numeric loaded the file) */
-  if (nmi >= 0 && nmm >= 0 && numeric_rb_method(c, nmm)) nmi = -1;
-  /* A boxed Rational or Complex is a Numeric too, an OBJ box naming the
-     builtin: the Numeric reopening's arm, which takes self boxed, answers
-     it where neither the builtin class nor a reopening of it has the name,
-     nor undefines it (Complex#positive?) */
-  if (nmi >= 0 && pick_name) {
-    static const struct { const char *cls; const char *ids[3]; } nb[] = {
-      { "Rational", { "SP_BUILTIN_RATIONAL", "SP_BUILTIN_BIG_RATIONAL", NULL } },
-      { "Complex", { "SP_BUILTIN_COMPLEX", NULL, NULL } } };
-    for (unsigned i = 0; i < sizeof nb / sizeof nb[0]; i++) {
-      if (builtin_method_known(nb[i].cls, pick_name) || core_method_undefined(nb[i].cls, pick_name)) continue;
-      int rk = comp_builtin_class_named(c, nb[i].cls);
-      if (rk >= 0 && rk != nmi && call_target(c, -1, rk, pick_name, CT_METHODS, NULL) != nmm) continue;
-      opened++;
-      buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (", tv);
-      for (int q = 0; nb[i].ids[q]; q++) buf_printf(b, "%s_t%d.cls_id == %s", q ? " || " : "", tv, nb[i].ids[q]);
-      buf_printf(b, ")) ? %d : ", nmi);
-    }
+  CplanNumericKeys keys = cplan_numeric_keys(c, pick_name);
+  if (keys.rational >= 0) {
+    opened++;
+    buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RATIONAL || _t%d.cls_id == SP_BUILTIN_BIG_RATIONAL)) ? %d : ",
+               tv, tv, tv, keys.rational);
+  }
+  if (keys.complex_key >= 0) {
+    opened++;
+    buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_COMPLEX)) ? %d : ", tv, tv, keys.complex_key);
   }
   buf_printf(b, "(_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id", tv, tv);
-  /* (and, below, not for a name Integer or Float defines itself: a
-     Numeric#round of the program's answers to_f.round, and a Numeric
-     subclass anywhere in the program sent `1.round(1)` there, giving 1.0) */
-  for (unsigned i = 0; i < sizeof P / sizeof P[0]; i++) {
-    int idx = comp_core_class(c, P[i].cls);
-    if (nmi >= 0 && (P[i].cls == CORE_INTEGER || P[i].cls == CORE_FLOAT) &&
-        !(pick_name && builtin_method_known(P[i].cls == CORE_INTEGER ? "Integer" : "Float", pick_name)) &&
-        (idx < 0 || (pick_name && call_target(c, -1, idx, pick_name, CT_METHODS, NULL) < 0))) idx = nmi;
-    if (idx >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, P[i].tag, idx);
-    /* a Bignum is an Integer too: the Numeric reopening's arm, which takes
-       self boxed, serves it as it serves a machine Integer (the Integer
-       reopening's arm takes the machine Integer alone; a Bignum has its
-       own arm ahead of the switch, emit_poly_bigint_prearm) */
-    if (idx >= 0 && idx == nmi && P[i].cls == CORE_INTEGER)
-      buf_printf(b, " : _t%d.tag == SP_TAG_BIGINT ? %d", tv, idx);
-  }
+  const struct { const char *tag; int key; } scalars[] = {
+    {"SP_TAG_INT", keys.integer}, {"SP_TAG_BIGINT", keys.bigint}, {"SP_TAG_FLT", keys.floating},
+    {"SP_TAG_SYM", comp_core_class(c, CORE_SYMBOL)}, {"SP_TAG_NIL", comp_core_class(c, CORE_NILCLASS)}
+  };
+  for (unsigned i = 0; i < sizeof scalars / sizeof scalars[0]; i++)
+    if (scalars[i].key >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, scalars[i].tag, scalars[i].key);
   { int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
     if (ti >= 0 || fi >= 0)
       buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.b ? %d : %d)", tv, tv,
@@ -13446,8 +13403,11 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        Struct#eql?): `S.new(1).eql?(S.new(1.0))` is false. */
     if (ty_is_object(rt) && rt == a0) {
       int scid = ty_object_class(rt);
+      /* (a Struct class that includes Comparable answers == by its <=>:
+         Comparable#== comes ahead of Struct#== in its ancestors) */
       if (scid >= 0 && scid < c->nclasses && c->classes[scid].is_struct &&
-          call_target(c, id, scid, "==", 0, NULL) < 0) {
+          call_target(c, id, scid, "==", 0, NULL) < 0 &&
+          !(name && !sp_streq(name, "eql?") && (c->classes[scid].cmp_inc_at || c->classes[scid].cmp_prepended))) {
         ClassInfo *sci = &c->classes[scid];
         const char *peq = name && sp_streq(name, "eql?") ? "sp_poly_eql" : "sp_poly_eq";
         int ta = ++g_tmp, tb2 = ++g_tmp;
@@ -20605,8 +20565,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
   int splat = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
   int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
                !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
-               (kw ? nt_ref(nt, m, "block") < 0 : !splat);
-  int gather = staged && kw && (splat || nt_kwh_splats_only(nt, argv[argc - 1]));
+               (!(kw || splat) || nt_ref(nt, m, "block") < 0 || nt_int(nt, m, "fwd_forwarded", 0));
+  int gather = staged && (splat || (kw && nt_kwh_splats_only(nt, argv[argc - 1])));
   int t0 = g_tmp + 1;
   g_tmp += argc;
   /* (the operands, written first: a raise that runs none has no
@@ -20629,9 +20589,13 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    if (kind == CM_NAMEERROR || vis) {
+    int undef_self = kind == CM_NOMETHOD_SELF && (kernel_private_method(name) || kernel_fn_alias_name(name)) &&
+                     (!nt_str(nt, m, "vis_enforce") || cplan_bare_raises(c, m));
+    if (kind == CM_NAMEERROR || vis || undef_self) {
       int td = ++g_tmp;
-      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for" : missing_vis_text(kind);
+      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
+                       : undef_self           ? "undefined method '%s' for"
+                       : missing_vis_text(kind);
       int cls = vr && vr->cls ? vr->cls : kind;
       /* (the name is the format's argument, not its text: a `%` in it, `private def %`, is no conversion) */
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
@@ -21481,7 +21445,7 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
     emit_missing_each(c, id, argc, argv, b);
     return 1;
   }
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_ref(nt, id, "block") >= 0 && !cplan_bare_raises_at(c, id, g_ie_class_id)) return 0;
   /* Redirecting a bare identifier onto self preserves its vcall flag
      and the NameError a rescue observes (#3037). */
   if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {
@@ -21500,7 +21464,8 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   int kw = nt_argv_has_keywords(nt, argv, argc);
   BareFallback how = BARE_FALL_NONE;
   if (!other) {
-    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | (kw ? 0 : NT_ARG_SPLAT))) return 0;
+    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+    if (!kw && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) && !cplan_bare_raises(c, id)) return 0;
     /* A rescue alone cannot rule out a subclass's reader or a
        method_missing that takes keywords. */
     if (kw && !cplan_bare_misses(c, id)) return 0;
@@ -29960,7 +29925,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       int ecls0 = g_ie_class_id >= 0 ? g_ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
       /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
          class a copy is made for, or of the scope's; a class or module body's own class method) */
-      int shad0 = cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id);
+      int shad0 = cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) ||
+                  cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id);
       /* a descendant of self's class overrides the def: the dispatch on
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls0) &&

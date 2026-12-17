@@ -14006,7 +14006,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           /* a program's Enumerable#to_set answers every receiver but a Set */
           if (an_enum_prog_method(c, "to_set") &&
               (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
-               rt == TY_STR_RANGE || rt == TY_ENUMERATOR)) decline = 1;
+               rt == TY_STR_RANGE || rt == TY_ENUMERATOR ||
+               rt == TY_POLY)) decline = 1;   /* (a value of several types: its dispatch picks) */
           /* Set#to_set is the receiver itself, which is also what keeps a
              `to_set.to_set` chain from nesting one Set.new inside another (#3623) */
           else if (ty_is_object(rt) && ty_object_class(rt) == ctx->set_cid &&
@@ -27623,8 +27624,7 @@ static int array_call_store_values(Compiler *c, int w, StoreVals *sv) {
   sv->n = 0;
   if (!wcn) return 0;
   int add = array_unseen_add_kind(wcn);
-  /* prepend and insert, whose rule demands what they
-     store (the default build refuses a named String they add: sa_refuse) */
+  /* All prepend arguments are elements. The first insert argument is the index. */
   if (is_push_unshift(wcn) || ((add == ARRAY_ADD_PREPEND || (add == ARRAY_ADD_INSERT && an >= 2))))
     for (int e = add == ARRAY_ADD_INSERT ? 1 : 0; e < an; e++) store_vals_add(sv, av[e]);
   else if (is_index_assign(wcn) && an >= 2) store_vals_add(sv, av[an - 1]);
@@ -27981,8 +27981,8 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
      every call on all of them through its receiver's classes. The names
      found are walked in turn (`all` grows under the walk), each through the
      aliases of that old name: reading every class's aliases per step, for
-     every method the pass walked back from, was 4% of a Rails program's
-     share pass. */
+     every method the pass walked back from, cost 4% of the former
+     String sharing pass on a Rails program. */
   for (int i = 0; i < nnames; i++)
     for (int e = an_alias_by_old_first(c, all[i]); e >= 0; e = ao_next[e]) {
       const char *an = ao_new[e];
@@ -38108,7 +38108,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (between?'s arms compare the receiver with the elements' boxes as
      integers, which the C build rejects: it keeps its splat call) */
   if (sp_streq(name, "between?")) return 0;
-  if (!builtin_name_arity_span(name, 0, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
+     `m.call { }` of a Method of reduce taking none) */
+  if (!builtin_name_arity_span(name, splat_bam_block(nt, nt_ref(nt, id, "block")), &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
@@ -41847,6 +41849,26 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
+    /* A call that cannot reach this def passes it nothing: one on a
+       receiver of a known class reaches that class's method only, and one
+       on self (a receiverless call, such as the `initialize(...)` a `super`
+       of another class's initialize makes) an instance method of its own
+       class chain only. A splat such a call passes (DateTime.new's
+       `instance.__send__(:initialize, *args)`) made every initialize
+       parameter of the program a Symbol made at run time. */
+    {
+      int crv = nt_ref(nt, call, "receiver");
+      int self_recv = crv < 0 || nt_kind(nt, crv) == NK_SelfNode;
+      if (!self_recv && sc->class_id >= 0) {
+        TyKind rt = infer_type(c, crv);
+        if (ty_is_object(rt) && !cr_class_is_ancestor(c, sc->class_id, ty_object_class(rt))) continue;
+      }
+      int csi = c->nscope[call];
+      int ccls = csi >= 0 && csi < c->nscopes && !c->scopes[csi].is_cmethod ? c->scopes[csi].class_id : -1;
+      if (self_recv && ccls >= 0 && sc->class_id >= 0 && !sc->is_cmethod &&
+          !comp_class_is_module(c, &c->classes[ccls]) && !comp_class_is_module(c, &c->classes[sc->class_id]) &&
+          !cr_class_is_ancestor(c, sc->class_id, ccls) && !cr_class_is_ancestor(c, ccls, sc->class_id)) continue;
+    }
     int plain = 1;
     for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
     if (!plain) { if (!s->spec) s->dyn = 1; continue; }
@@ -42239,7 +42261,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int first = nt->count;
-    int nv = k == NK_CallNode ? sym_block_values(c, id) : 0;
+    int nv = k == NK_CallNode || k == NK_SuperNode ? sym_block_values(c, id) : 0;
     /* over a call that passes its block several values a value that is only
        ever a Symbol is sent as a local is: the comparators and a seeded
        inject run no Proc block argument */
@@ -44063,6 +44085,23 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
    and the block as lower_super_call has it. Array's initialize and
    Class#new stay with rewrite_array_subclass_super. A super with a program
    target, or an owner not carried yet, is not touched. */
+/* Is the super in method st of a reopened Array, Hash or Range (the class
+   itself, not a module prepended to it) one Enumerable answers, behind the
+   builtin's own: a name Enumerable has that the reopening replaced. Where
+   the builtin has a method of the name of its own (a Hash's select, a
+   Range's count), Enumerable's walks the elements each gives: the Array's
+   method over the builtin's to_a (*elems). An Array's own are Enumerable's
+   over its elements already. */
+static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, int *elems) {
+  *elems = 0;
+  if (!st || st->is_prepend_copy || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, st->class_id, &self);
+  int slot = root ? builtin_core_class_slot(root) : -1;
+  if (!self || (slot != CORE_ARRAY && slot != CORE_HASH && slot != CORE_RANGE)) return 0;
+  *elems = slot != CORE_ARRAY && builtin_method_known(root, mname);
+  return 1;
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -44090,7 +44129,10 @@ static void lower_builtin_supers(Compiler *c) {
     const char *mname = comp_scope_user_name(st);
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
-    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && comp_enum_reaches(c, st->class_id) &&
+    /* (a reopened Array, Hash or Range has Enumerable behind the builtin: reopen_enum_super) */
+    int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
+    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
+                     (comp_enum_reaches(c, st->class_id) || reopen_enum) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
@@ -44156,6 +44198,14 @@ static void lower_builtin_supers(Compiler *c) {
       int toa = an_interpose_recv_call(c, n, "to_a", -1);
       if (toa >= 0) nt_mark_builtin_call(nt, toa);
       if (!sp_streq(mn, "sum")) nt_node_set_str(nt, n, "name", "include?");
+    }
+    /* (a reopened Hash's or Range's method of a name it has of its own: Enumerable's walks the elements, the
+       Array's method over the builtin's to_a, reopen_enum_super) */
+    for (int n = id; relems && n < m0; n = n == id ? pre : n + 1) {
+      if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), mn) ||
+          !cplan_builtin_call(c, n)) continue;
+      int toa = an_interpose_recv_call(c, n, "to_a", -1);
+      if (toa >= 0) nt_mark_builtin_call(nt, toa);
     }
     m0 = nt->count;
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */

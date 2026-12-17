@@ -14974,6 +14974,7 @@ void sp_srange_sym_float_step_gen(sp_Fiber *f);
    the begin. */
 void sp_srange_sym_begin_step_gen(sp_Fiber *f);
 sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op) SP_UNUSED;
+sp_float sp_poly_step_to_f(sp_RbVal v) SP_UNUSED;
 sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op);
 /* Range#% on a boxed String Range (sp_poly_mod): the Enumerator of the rows */
 sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b);

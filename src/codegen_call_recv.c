@@ -14411,7 +14411,11 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
 /* The stride of a Range#step: its first operand, or CRuby's 1 for a call
    written without one (the call stays as written). */
 void emit_range_step_stride(Compiler *c, int argc, const int *argv, int as_float, Buf *b) {
-  if (argc >= 1) { if (as_float) emit_float_expr(c, argv[0], b); else emit_int_expr(c, argv[0], b); }
+  /* (a boxed step of a Float Range: a value no number is the failed coerce, sp_poly_step_to_f) */
+  if (argc >= 1 && as_float && repr_of(c, argv[0]).kind == RK_BOXED) {
+    buf_puts(b, "sp_poly_step_to_f("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+  }
+  else if (argc >= 1) { if (as_float) emit_float_expr(c, argv[0], b); else emit_int_expr(c, argv[0], b); }
   else buf_puts(b, as_float ? "1.0" : "1");
 }
 

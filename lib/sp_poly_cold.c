@@ -5037,15 +5037,8 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   }
   /* Struct#[n] is the nth MEMBER in declaration order, not an array index --
      a Struct read out of a poly container reaches here (#3369). */
-  if (a.tag == SP_TAG_OBJ && a.cls_id >= 0 && sp_obj_to_h_fn) {
-    sp_RbVal hh = sp_obj_to_h_fn(a);
-    if (hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH) {
-      sp_SymPolyHash *sh = (sp_SymPolyHash *)hh.v.p;
-      sp_int n = sh->len, k = i < 0 ? n + i : i;
-      if (k < 0 || k >= n) return sp_box_nil();
-      return sh->vals[sh->order[k]];
-    }
-  }
+  /* (an offset past the members raises as a boxed key's does) */
+  if (a.tag == SP_TAG_OBJ && a.cls_id >= 0) { sp_RbVal r; if (sp_poly_struct_member(a, sp_box_int(i), 0, &r)) return r; }
   /* Integer#[]: one bit, a Bignum's included; the shift is clamped (#4665) */
   if (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) return sp_box_int(sp_poly_int_bit(a, i));
   /* ...and a shared-string handle is a String, so it takes the same arm: it
@@ -7869,11 +7862,8 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* A Struct / Data read out of a poly container still answers `o[:member]`:
      the member table is the same one #to_h walks, so go through that rather
      than returning nil for every subscript (#3369). */
-  if (v.cls_id >= 0 && sp_obj_to_h_fn) {
-    sp_RbVal h = sp_obj_to_h_fn(v);
-    if (h.tag == SP_TAG_OBJ && h.cls_id == SP_BUILTIN_SYM_POLY_HASH)
-      return sp_SymPolyHash_get((sp_SymPolyHash *)h.v.p, key);
-  }
+  /* (a name no member has raises as a boxed key's does, sp_poly_struct_member) */
+  if (v.cls_id >= 0) { sp_RbVal r; if (sp_poly_struct_member(v, sp_box_sym(key), 0, &r)) return r; }
   else if (sp_poly_is_array_kind(v.cls_id)) {
     /* An Array indexed by a Symbol is a TypeError, as the store raises it
        (sp_poly_set_sym): the read answered nil. */

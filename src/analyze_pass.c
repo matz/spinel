@@ -2828,6 +2828,83 @@ static int local_only_names_slot(Compiler *c, const LocalVar *lv, TyRef slot) {
   }
   return saw;
 }
+/* The local writes of the program by the LocalVar they write, built once
+   per store pass on first use (lv_writes_build): the name-keyed index
+   (comp_lvw_first) walks every write of a name in the program, which a
+   question asked per push made quadratic in a program reusing a name. */
+typedef struct { LocalVar **key; int *head, *next, nb, built; } LvWrites;
+static unsigned lv_writes_bucket(const LocalVar *lv, int nb) {
+  return (unsigned)(((uintptr_t)lv >> 4) * 2654435761u) & (unsigned)(nb - 1);
+}
+static void lv_writes_build(Compiler *c, LvWrites *ix) {
+  const NodeTable *nt = c->nt;
+  int nw = 0;
+  for (int w = 0; w < nt->count; w++) nw += comp_is_local_write(nt_kind(nt, w)) != 0;
+  int nb = 16;
+  while (nb < 2 * nw) nb *= 2;
+  ix->nb = nb;
+  ix->key = sp_xcalloc((size_t)nb, sizeof(LocalVar *));
+  ix->head = sp_xmalloc(sizeof(int) * (size_t)nb);
+  ix->next = sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+  for (int i = 0; i < nb; i++) ix->head[i] = -1;
+  for (int w = nt->count - 1; w >= 0; w--) {   /* (chains in node order) */
+    ix->next[w] = -1;
+    if (!comp_is_local_write(nt_kind(nt, w))) continue;
+    const char *wn = nt_str(nt, w, "name");
+    Scope *ws = wn ? comp_scope_of(c, w) : NULL;
+    LocalVar *lv = ws ? scope_local(ws, wn) : NULL;
+    if (!lv) continue;
+    unsigned b = lv_writes_bucket(lv, nb);
+    while (ix->key[b] && ix->key[b] != lv) b = (b + 1) & (unsigned)(nb - 1);
+    ix->key[b] = lv;
+    ix->next[w] = ix->head[b];
+    ix->head[b] = w;
+  }
+  ix->built = 1;
+}
+static int lv_writes_first(Compiler *c, LvWrites *ix, const LocalVar *lv) {
+  if (!ix->built) lv_writes_build(c, ix);
+  for (unsigned b = lv_writes_bucket(lv, ix->nb); ix->key[b]; b = (b + 1) & (unsigned)(ix->nb - 1))
+    if (ix->key[b] == lv) return ix->head[b];
+  return -1;
+}
+static void lv_writes_free(LvWrites *ix) { free(ix->key); free(ix->head); free(ix->next); }
+
+/* #808: the slot a push through local `recv` stores into, where the local
+   is only another name for it (every write of it reads one slot, as
+   local_only_names_slot asks: `b = a`, `ek = @e`, `ek = o.items` of a
+   reader): the read its writes make, followed through a few such locals,
+   else -1. A push through the name is a push into the slot's Array, and
+   taken on the name alone it typed the name while the empty `[]` it names
+   stayed untyped and became the general Array, which then widened the name
+   back. */
+static int local_alias_store_source(Compiler *c, LvWrites *ix, int recv) {
+  const NodeTable *nt = c->nt;
+  int src = -1;
+  TyKind kind = TY_UNKNOWN;
+  for (int hop = 0; hop < 4 && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode; hop++) {
+    const char *nm = nt_str(nt, recv, "name");
+    Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) break;
+    int v0 = -1, ok = 1;
+    TyRef slot = NULL;
+    for (int w = lv_writes_first(c, ix, lv); w >= 0 && ok; w = ix->next[w]) {
+      int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, w, "value")) : -1;
+      AliasSide s;
+      ok = v >= 0 && (alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) && alias_side(c, v, &s) &&
+           (!slot || s.slot == slot);
+      if (ok && !slot) { slot = s.slot; v0 = v; }
+    }
+    if (!ok || !slot) break;
+    src = recv = v0;
+    kind = *slot;
+  }
+  /* (only a slot no evidence has typed yet: a typed one a push of another
+     kind widens through the name, where the alias widening also builds its
+     literals as the general Array, propagate_alias_widening) */
+  return kind == TY_UNKNOWN ? src : -1;
+}
 /* Does a class that inherits from cid, or that cid inherits from, also have
    ivar ivn? The layouts are copied down, so the two copies of the slot join
    on every round: a subclass no reached code names counts too
@@ -2910,8 +2987,11 @@ static int join_container_alias_groups(Compiler *c) {
    lv_keep_decisions puts the pin back only at the end of this pass. Its
    Array of objects joins no group, as a `[]` seed's does not: joined as
    the general Array, it made every site of a typed Array the walk put in
-   its group allocate the general Array, for good) */
-#define CTR_OA_HELD(lv) (ty_is_obj_array((lv)->oa_pin) && (lv)->type == TY_POLY_ARRAY)
+   its group allocate the general Array, for good. So does one narrowed
+   to a table of typed rows: joined as the general Array, it widened the
+   locals that hold the table with it, `x = each_row(t) { }` among them,
+   and they kept the general Array when its pin came back) */
+#define CTR_OA_HELD(lv) ((ty_is_obj_array((lv)->oa_pin) || ty_is_ptr_array((lv)->oa_pin)) && (lv)->type == TY_POLY_ARRAY)
 #define CTR_JOINS_LV(lv) (!(lv)->rbs_seeded && !(lv)->is_block_param && !CTR_OA_HELD(lv) && (ty_is_array((lv)->type) || ty_is_hash((lv)->type)))
   unsigned char *excl = sp_xcalloc((size_t)n, 1);
   for (int s = 0; s < ns; s++)
@@ -5964,6 +6044,8 @@ static int tap_param_recv(Compiler *c, int recv) {
    `r[1] += 0.5`, through which b widens as it does for a local alias. */
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
+  /* (a sequence's leaf is read again: a tap's block parameter there, `(0; x).push(:b)`, names the receiver too) */
+  for (int seq = 0; seq < 4; seq++) {
   for (int hop = 0; hop < 8; hop++) {
     NodeKind k = nt_kind(nt, recv);
     int r = k == NK_LocalVariableReadNode ? tap_param_recv(c, recv) : -1;
@@ -5977,12 +6059,20 @@ static int store_recv_target(Compiler *c, int recv) {
   int recv1 = nt_paren_single(nt, recv);
   if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
     int leaf = -1;
-    if (value_leaves(c, recv, &leaf, 0, 1) == 1) return leaf;
+    if (value_leaves(c, recv, &leaf, 0, 1) == 1) {
+      if (leaf >= 0 && leaf != recv && nt_kind(nt, leaf) == NK_LocalVariableReadNode && tap_param_recv(c, leaf) >= 0) {
+        recv = leaf;
+        continue;
+      }
+      return leaf;
+    }
   }
   else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
                              nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
                              nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
     return recv1;
+  return recv;
+  }
   return recv;
 }
 /* Is `recv`, a store's receiver, an expression that hands on an Array it
@@ -7201,6 +7291,7 @@ static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int 
 
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
+  LvWrites lvw_ix = { 0 };   /* (local_alias_store_source's, built on first use) */
   if (++vk_round == 0) vk_round = 1;
   /* the walks the stores start share what they found unchanged, until a
      store reports a change (widen_boxed_array_sources) */
@@ -7275,6 +7366,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
     else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;
     if (elem_splat_index && rk != NK_LocalVariableReadNode) continue;
+    /* a push through a local that only names another slot is the slot's
+       push (local_alias_store_source); the name takes its kind back from
+       its write */
+    if (is_push && rk == NK_LocalVariableReadNode) {
+      int src = local_alias_store_source(c, &lvw_ix, recv);
+      if (src >= 0) { recv = src; rk = nt_kind(nt, recv); }
+    }
     /* an element read out of an Array whose Strings are
        shared is boxed, the Array being the general one that holds their
        handles, where the default build reads a String out of a String
@@ -8029,6 +8127,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       changed |= retype_ivar_empty_hash_literals(c, &ivw_ix, watch_cls, watch_nm, *slot);
   }
   wbas_share_end();
+  lv_writes_free(&lvw_ix);
   return changed | any;
 }
 
@@ -24204,16 +24303,22 @@ int widen_block_key_cmp_params(Compiler *c) {
 /* A block that may be materialized as a real proc rather than spliced: its
    call name is one an instantiated user class owns as a yielding or
    &blk-taking method, so a poly receiver there dispatches and the block is
-   lifted. Decided from the name alone because this runs before the types
-   settle; over-answering only costs a wrapper the emitter would otherwise not
-   need. */
+   lifted. This runs before the types settle, so it asks the class facts,
+   solved once ahead of the fixpoint: a class the receiver cannot hold
+   (cls_fact_excludes_instance) is no target. A wrapper around a block that
+   is spliced after all turns the enclosing block into a Proc the emitter
+   calls with boxed values, so over-answering is not free (`preds.each {
+   f.puts }` in File.open's block, with a yielding `each` of the program's
+   own or of IO::Buffer's). */
 static int block_may_lift_by_name(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   if (nt_ref(nt, id, "block") < 0) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !poly_enum_op_for(nm)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
   for (int k = 0; k < c->nclasses; k++) {
+    if (recv >= 0 && cls_fact_excludes_instance(c, recv, k)) continue;
     int mi = call_target(c, id, k, nm, 0, NULL);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];

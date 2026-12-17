@@ -187,6 +187,8 @@ rm -rf "${PARTS:?}"
 awk -v verbose="$VERBOSE" -v quiet="$QUIET" -v progs="$PROGS" -v fail="$FAIL_FAMILIES" '
   / method-table-check: read / {
     f = $4; sites[f]++; total++
+    # the program and position of each site of a failing family, so a failure names where it is
+    if (index(" " fail " ", " " f " ")) { k = $1; sub(/:$/, "", k); at[f " " k " " $6]++ }
     ver = $NF == "versioned"
     if (ver) vers[f]++
     prim[$(NF - (ver ? 1 : 0))]++
@@ -196,7 +198,7 @@ awk -v verbose="$VERBOSE" -v quiet="$QUIET" -v progs="$PROGS" -v fail="$FAIL_FAM
   }
   / method-table-check: table / { why[$4]++; tables++; next }
   / method-table-check: unbalanced bracket in / { unbal++; next }
-  / method-table-check-exit: / { failed++; next }
+  / method-table-check-exit: / { failed++; k = $1; sub(/:$/, "", k); nocomp[k] = $NF; next }
   / method-table-check-flag-exit: / { flagfail++; k = $1; sub(/:$/, "", k); flagged[k] = $NF; next }
   END {
     split("call implied presence super send lists other pass", order, " ")
@@ -226,10 +228,19 @@ awk -v verbose="$VERBOSE" -v quiet="$QUIET" -v progs="$PROGS" -v fail="$FAIL_FAM
     }
     bad = flagfail > 0
     if (unbal > 0) { printf "method-table-check: %.0f passes left a bracket open or closed one too often\n", unbal; bad = 1 }
+    shown = 0
+    for (k in nocomp) if (shown++ < 20) printf "method-table-check: did not compile (exit %s): %s\n", nocomp[k], k
     nf = split(fail, fl, " ")
     counts = ""
     for (i = 1; i <= nf; i++) {
       if (sites[fl[i]] > 0) { printf "method-table-check: family %s still has %.0f sites\n", fl[i], sites[fl[i]]; bad = 1 }
+      if (sites[fl[i]] > 0) {
+        shown = 0
+        for (a in at) {
+          split(a, ap, " ")
+          if (ap[1] == fl[i] && shown++ < 20) printf "method-table-check:   %s site in %s at %s\n", ap[1], ap[2], ap[3]
+        }
+      }
       counts = counts sprintf("%s%s %.0f", i > 1 ? ", " : "", fl[i], sites[fl[i]])
     }
     printf "method-table-check: %s (%.0f programs, %.0f did not compile; %s sites; %.0f fail only under the flag)\n", bad ? "FAIL" : "pass", progs, failed, counts, flagfail

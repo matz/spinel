@@ -6111,6 +6111,40 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
   return 0;
 }
 
+static int record_index_at(Compiler *c, int ci, int at) {
+  LoadPoint p = elab_point_of(c, at);
+  return elab_original_cmethod_at(c, ci, "[]", p) &&
+         elab_own_cmethod_at(c, ci, "[]", p) == ELAB_NO;
+}
+
+/* Only lower a direct call when [] still meant the constructor at the
+   alias. Leave the class method table intact for dynamic receivers. */
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
+  ClassInfo *cl = &c->classes[ci];
+  if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
+  int at = cl->alias_node[i];
+  const char *name = cl->alias_new[i];
+  /* A singleton prepend can answer either name ahead of the class.
+     Visibility on [] itself also carries over to the alias. */
+  int n;
+  const LrMixin *mx = elab_class_mixins(c, ci, &n);
+  for (int j = 0; j < n; j++)
+    if (mx[j].kind == LR_SG_PREPEND) return 0;
+  if (nt_str(c->nt, at, "alias_absent")) return 0;
+  ElabVersion vs[2];
+  int nv = elab_history_versions(c, ci, 1, name, vs, 2);
+  *prior = -1;
+  if (nv == 2) {
+    if (vs[0].v->kind != LR_DEF || vs[0].v->scope <= 0 || !elab_def_before_call(c, at, vs[0].v->node)) return 0;
+    *prior = vs[0].v->scope;
+  }
+  return nv > 0 && vs[nv - 1].v->kind == LR_ALIAS && vs[nv - 1].v->node == at &&
+         !elab_history_vis_word(c, ci, 1, name) && !elab_history_vis_word(c, ci, 1, "[]") &&
+         !elab_history_unplaced(c, ci, 1, name, 1) &&
+         !elab_point_may(c, at) && !elab_point_partial(c, at) &&
+         record_index_at(c, ci, at);
+}
+
 /* The class or module body node `n` stands in, innermost first, or -1 at the
    top level: its nearest class or module ancestor. (A class body was the id
    range under its node, which held only while node ids ran through one
@@ -6254,6 +6288,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
   }
   comp_add_alias_from(cls, nw, od, s);
   alias_mark_sg(cls, s, singleton);
+  if (singleton && cls->is_struct && is_aref_name(od)) c->has_cm_builtin_alias = 1;
   /* In a reopened primitive, an alias of a name the program has not defined
      there yet names the builtin method: it keeps naming it when the class
      later defines or re-aliases that name (`alias_method :plus_without, :+`
@@ -6765,7 +6800,12 @@ void register_aliases(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (a[i].kind != LR_ALIAS || !a[i].target || a[i].cls < 0 || alias_replaced_later(a, n, i)) continue;
     acc[i] = alias_accessor_version(c, &a[i]);
-    int si = acc[i] ? -1 : alias_copy_source(c, &a[i]);
+    /* Struct and Data install [] on the singleton itself. An extend or
+       singleton include sits behind it, so do not copy that module's
+       implementation into the alias. A prepend still comes first. */
+    int record = a[i].sg && c->classes[a[i].cls].is_struct && is_aref_name(a[i].target) &&
+                 record_index_at(c, a[i].cls, a[i].node);
+    int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i]);
     /* (the def is kept on the alias for register_alias_methods, which makes
        its copy: asked again there, a method made since, an accessor alias's
        `def foo = @foo` under another name, reads as a later def of the
@@ -10094,7 +10134,7 @@ static const char *include_shadow_copy(Compiler *c, int ci, int mod, const char 
   if (src < 0) return NULL;
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (sc->class_id == ci && !sc->is_cmethod && sc->shadow == SHADOW_INC &&
+    if (sc->class_id == ci && !sc->is_cmethod && (sc->shadow == SHADOW_INC || (sc->shadow && !sc->mixin_guarded && sc->is_include_copy)) &&
         sc->def_node == c->scopes[src].def_node && sp_streq(sc->shadow_user, m)) {
       { sc->reachable = 1; comp_touch_scope(sc->idx); }
       return sc->name;
@@ -10468,16 +10508,27 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     /* (a hidden copy the module holds stands behind the module's method of its own name: where the class defines that
        name itself and nothing reaches the module's version before the def, the class's def answers and the copies
        are never reached, as a method of the module the def overrides is not) */
+    /* (...but where the module aliases it, the one such copy comes over for the alias alone, include_shadow_copy,
+       unguarded: no call of the name reaches it) */
+    int alias_only = 0;
     if (src->shadow && src->mixin_guarded) {
       const char *un = comp_scope_user_name(src);
       int uoc = -1, uown = comp_self_method_in_chain(c, ci, un, &uoc);
       if (uoc == ci && uown >= 0 && !c->scopes[uown].is_include_copy && !c->scopes[uown].shadow &&
           !elab_history_absent(c, ci, 0, un) && !mixin_reached_behind_own(c, ci, 0, uown, ms) &&
-          !module_aliases_name(&c->classes[mod_id], un) && !class_aliases_name(c, &c->classes[ci], un, NULL) &&
+          !class_aliases_name(c, &c->classes[ci], un, NULL) &&
           !scope_calls_super(c, uown) &&
           !program_removes_dynamically(c) &&
-          !(c->classes[ci].nremoves && name_list_has(c->classes[ci].removes, c->classes[ci].nremoves, un)))   /* (a name the class removes leaves the copy the answer) */
-        continue;
+          !(c->classes[ci].nremoves && name_list_has(c->classes[ci].removes, c->classes[ci].nremoves, un))) {   /* (a name the class removes leaves the copy the answer) */
+        if (!module_aliases_name(&c->classes[mod_id], un)) continue;
+        /* (one such copy alone: of two, which the alias names only the run tells) */
+        int ng = 0;
+        for (int k = 0; k < snap; k++)
+          if (c->scopes[k].class_id == mod_id && c->scopes[k].shadow && c->scopes[k].mixin_guarded && !c->scopes[k].is_cmethod &&
+              sp_streq(comp_scope_user_name(&c->scopes[k]), un))
+            ng++;
+        alias_only = ng == 1;
+      }
     }
     if (oc != ci) own = -1;
     if (own < 0 && !src->shadow && ci == comp_core_class(c, CORE_OBJECT)) {
@@ -10659,7 +10710,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
     }
     else if (vguard >= 0) { dst->mixin_guarded = c->scopes[vguard].mixin_guarded; dst->guard_behind = c->scopes[vguard].guard_behind; }
-    else if (src->mixin_guarded) { dst->mixin_guarded = src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind; }
+    else if (src->mixin_guarded && !alias_only) { dst->mixin_guarded = src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind; }
+    /* (a clone of the module's method behind its guarded copies is one too: a lookup past it finds what the class's
+       own super does, guard_behind_finds_none) */
+    if (src->super_behind) dst->super_behind = src->super_behind;
     made[ms] = dst_idx + 1;
     /* Scan source body for ivar accesses and register them in the
        destination class so codegen's struct layout includes them. */
@@ -11191,10 +11245,10 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   for (int j = 0; j < n; j++) {
     int arg = mx[j].ref, mod_id = mx[j].mod;
     /* (a conditional prepend is the prepend pass's alone; a conditional
-       include is late from its body where no reopening makes it so. Not a
-       module's: its includers' clones of the copies carry no reader of
-       their cells) */
-    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0 || comp_class_is_module(c, &c->classes[ci])))
+       include is late from its body where no reopening makes it so. A
+       module's too: its includers' clones of the guarded copies keep the
+       include's cell, include_module_methods) */
+    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0))
       continue;
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);

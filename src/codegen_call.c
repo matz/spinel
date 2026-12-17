@@ -14371,6 +14371,18 @@ void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
                   ((range_node >= 0 && subtree_has_side_effect(c, range_node)) ||
                    (start_node >= 0 && subtree_has_side_effect(c, start_node)) ||
                    (len_node >= 0 && subtree_has_side_effect(c, len_node)));
+  /* Ruby reads the receiver before the indices and the value: one of those
+     that runs code may hoist statements into the prelude (a `begin ...
+     ensure` value), which ran ahead of the receiver's read in the arm, so
+     a value that replaced the receiver (`b.s[0, 1] = (b.swap!; begin ...
+     end)`) stored into the new Array. The receiver is read first, into the
+     prelude, when an operand after it runs code. */
+  if (g_pre && recv >= 0 && !arg_ran_first(recv, 0) && nt_kind(c->nt, recv) != NK_SelfNode &&
+      (subtree_has_side_effect(c, rhs_node) ||
+       (range_node >= 0 && subtree_has_side_effect(c, range_node)) ||
+       (start_node >= 0 && subtree_has_side_effect(c, start_node)) ||
+       (len_node >= 0 && subtree_has_side_effect(c, len_node))))
+    hold_and_bind_pre(c, recv, 1);
   emit_array_splice_1(c, id, recv, rt, start_node, len_node, range_node, rhs_node, b);
   g_splice_hold = held;
   view_unbind(sv);

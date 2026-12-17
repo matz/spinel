@@ -8728,7 +8728,7 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
          owner == cls && lr_record_capture(c, cls, v);
 }
 
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p);
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard);
 
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
@@ -8769,10 +8769,18 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
      Neither case installs a visibility word for the named method. */
   if (cvis && self && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
-    if (lr_record_alias_at(x->c, cls, av[0], p) && (lr_word_overridden(x->c, cls, nm, p) ||
-        (sent && lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p)))) {
-      nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
-      return;
+    if (lr_record_alias_at(x->c, cls, av[0], p)) {
+      int guard = -1;
+      int word = lr_word_overridden(x->c, cls, nm, p, &guard);
+      int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL) : ELAB_NO;
+      if (word == ELAB_YES || send == ELAB_YES) {
+        nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
+        return;
+      }
+      if (word == ELAB_UNKNOWN && send == ELAB_NO && guard >= 0) {
+        nt_node_set_int((NodeTable *)nt, node, "vis_word_extend", guard + 1);
+        may = LR_MAY_IN;
+      } else if (word == ELAB_UNKNOWN || send == ELAB_UNKNOWN) may = 1;
     }
   }
   if (lr_form_never_runs(x, node, fc, fs)) {
@@ -14296,7 +14304,25 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
 
 /* A forwarding definition resumes lookup at the next chain entry,
    which can be an extended module on the very same singleton. */
-typedef struct { Compiler *c; const char *name; LoadPoint point; } LrWordWalk;
+typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure, guard; } LrWordWalk;
+static int lr_word_skip(void *ud, int cls, const LrMixin *m) {
+  LrWordWalk *w = ud;
+  (void)cls;
+  int before = lr_mixed_before(w->c, m, w->point, 0, m->cond || m->unplaced || elab_mixin_may(w->c, m));
+  if (before == ELAB_UNKNOWN) {
+    /* A single conditional extend with a known override can be tested
+       using the same ancestry as is_a?. Opaque chains stay uncertain. */
+    int mod = m->kind == LR_EXTEND && !m->body && !m->unplaced ? elab_mixin_module(w->c, m) : -1;
+    const LrDef *v = NULL;
+    int unsure = 0;
+    if (mod >= 0 && w->guard < 0 &&
+        lr_search_own(w->c, mod, 0, w->name, w->point, 0, 0, &v, &unsure, 0) == ELAB_YES &&
+        !unsure && v && v->kind == LR_DEF && v->scope > 0 && !send_def_just_supers(w->c, v->scope))
+      w->guard = mod;
+    else w->unsure = 1;
+  }
+  return before != ELAB_YES;
+}
 static int lr_word_own(void *ud, int cls, int sg) {
   LrWordWalk *w = ud;
   const LrDef *v = NULL;
@@ -14306,10 +14332,21 @@ static int lr_word_own(void *ud, int cls, int sg) {
   if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && send_def_just_supers(w->c, v->scope))) return 0;
   return LR_W_STOP;
 }
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
-  LrWordWalk x = { c, name, p };
-  LrWalker w = { .own = lr_word_own, .name = name };
-  return lr_walk(c, &w, &x, cls, 1, 0) == LR_W_STOP;
+static int lr_word_mixin(void *ud, int cls, int ref) {
+  LrWordWalk *w = ud;
+  (void)cls;
+  return lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(w->c, ref), w->name) ? 0 : LR_W_END;
+}
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard) {
+  LrWordWalk x = { c, name, p, 0, -1 };
+  LrWalker w = { .own = lr_word_own, .mixin = lr_word_mixin, .name = name,
+                 .skip = lr_word_skip, .unsure = lr_word_mixin };
+  int rc = lr_walk(c, &w, &x, cls, 1, 0);
+  if (x.unsure || rc == LR_W_END || rc < 0) return ELAB_UNKNOWN;
+  if (rc == LR_W_STOP) return ELAB_YES;
+  if (x.guard < 0) return ELAB_NO;
+  if (guard) *guard = x.guard;
+  return ELAB_UNKNOWN;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
 typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; } LrVers_;

@@ -403,6 +403,11 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
 #define IE_FWD_AMBIG (-2)
 static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_POLY - (v | (rb ? 1 : 0)); }
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
+/* A method supplied by the program can yield without rebinding self.
+   Its body, not the spelling of the call, determines the target. */
+static int ie_builtin_class_runner(Compiler *c, int id, int sci) {
+  return sci < 0 || call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, NULL) < 0;
+}
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
 
@@ -1357,7 +1362,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && (sci < 0 || call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0)) {
+    if (is_instance_eval_family(nm) && ie_builtin_class_runner(c, id, sci)) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -2802,6 +2807,12 @@ int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
 }
 
+static int ie_direct_class_runner(Compiler *c, int call) {
+  int recv = nt_ref(c->nt, call, "receiver");
+  int sci = recv >= 0 ? class_recv_static_ci(c, recv) : -1;
+  return ie_builtin_class_runner(c, call, sci) ? sci : -1;
+}
+
 /* Protected singleton access is relative to the effective self. The
    early alias pass may have rebound marks before the target map is
    populated. Only a direct class receiver proves the caller then. */
@@ -2820,8 +2831,7 @@ int ie_caller_class_value(Compiler *c, int id) {
     if (nt_kind(c->nt, at) != NK_BlockNode) continue;
     int call = par[at];
     if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) continue;
-    int r = nt_ref(c->nt, call, "receiver");
-    return r >= 0 ? class_recv_static_ci(c, r) : -1;
+    return ie_direct_class_runner(c, call);
   }
   return -1;
 }

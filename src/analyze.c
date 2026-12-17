@@ -43816,6 +43816,26 @@ static void cm_alias_apply_marks(NodeTable *nt, int n0, const int *after) {
   }
 }
 
+/* A builtin class visibility word returns the class. Resolve it at
+   the word's load point, before later extensions can change lookup.
+   A conditional extension runs the original call only on its live arm. */
+static void cm_alias_class_word(Compiler *c, int id, int ci, const char *flag, int vis) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, mod = nt_int(nt, id, "vis_word_extend", 0) - 1;
+  int ops[] = { ast_gvar_write(nt, flag, vis == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, "TrueNode")), cm_alias_class_ref(c, ci) };
+  int arm = ast_paren(nt, ast_stmts(nt, ops, 2));
+  if (mod >= 0) {
+    int ref = cm_alias_class_ref(c, mod);
+    int test = ast_call_args(nt, cm_alias_class_ref(c, ci), "is_a?", &ref, 1);
+    nt_mark_builtin_call(nt, test);
+    int user = nt_clone_subtree(nt, id);
+    nt_node_set_int(nt, user, "vis_word_shadow", 1);
+    if (nt_ref(nt, user, "receiver") < 0) nt_node_set_ref(nt, user, "receiver", cm_alias_class_ref(c, ci));
+    arm = disp_choose(nt, test, user, arm);
+  }
+  cm_alias_guard(c, id, base, NULL, 0, arm);
+}
+
 /* Validate the whole run before inserting any writes. A word with
    several names may raise between them and needs a different guard. */
 static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const ElabRecordAlias *a, const char *flag, const CmAlias *alias) {
@@ -43840,15 +43860,9 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
       if (v->kind != LR_VIS) continue;
       int stmt = cm_alias_statement(nt, par, v->node);
       CmAliasState state = v->vis == SP_VIS_PUBLIC ? CMA_PUBLIC : CMA_CLOSED;
-      if (nt_kind(nt, par[stmt]) == NK_StatementsNode)
-        cm_alias_mark(c, after, par[stmt], stmt, flag, state, alias);
-      else {
-        int base = nt->count;
-        int val = state == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, "TrueNode");
-        int *pre = sp_xmalloc(2 * sizeof *pre);
-        pre[0] = ast_gvar_write(nt, flag, val);
-        cm_alias_guard(c, v->node, base, pre, 1, cm_alias_class_ref(c, alias->ci));
-      }
+      if (class_method_vis_of_name(vis_word_literal(nt, v->node, NULL)))
+        cm_alias_class_word(c, v->node, alias->ci, flag, state);
+      else cm_alias_mark(c, after, par[stmt], stmt, flag, state, alias);
     }
     if (a->last_word->may) nt_node_set_int(nt, an, "record_alias_cond", 1);
     nt_node_set_int(nt, an, "record_alias_word", a->last_word->node + 1);

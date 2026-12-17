@@ -639,10 +639,16 @@ static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   /* a block handed on as `&b` to a builtin that leaves it unused
      (`def take(*a, &b) = to_a.take(*a, &b)`): the builtin's answer is the
      call's without it, which the rows know */
+  /* (a block's break leaves the call through its wrapper, which holds the
+     break's value: the builtin answers what it returns, as the wrapper asks
+     of the call's own type) */
+  int was_ig = c->an.infer_ignore_brk;
+  c->an.infer_ignore_brk = 1;
   TyKind t;
   if (omit_block || an_block_unused_by_builtin(c, id)) {
     t = infer_call_without_block(c, id);
   } else t = infer_call(c, id);
+  c->an.infer_ignore_brk = was_ig;
   an_builtin_only = was;
   an_bo_recv = was_recv;
   return t;

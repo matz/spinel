@@ -6111,38 +6111,17 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
   return 0;
 }
 
-static int record_index_at(Compiler *c, int ci, int at) {
-  LoadPoint p = elab_point_of(c, at);
-  return elab_original_cmethod_at(c, ci, "[]", p) &&
-         elab_own_cmethod_at(c, ci, "[]", p) == ELAB_NO;
-}
-
 /* Only lower a direct call when [] still meant the constructor at the
    alias. Leave the class method table intact for dynamic receivers. */
 int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
   ClassInfo *cl = &c->classes[ci];
   if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
-  int at = cl->alias_node[i];
-  const char *name = cl->alias_new[i];
-  /* A singleton prepend can answer either name ahead of the class.
-     Visibility on [] itself also carries over to the alias. */
+  /* A singleton prepend can answer either name ahead of the class. */
   int n;
   const LrMixin *mx = elab_class_mixins(c, ci, &n);
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
-  if (nt_str(c->nt, at, "alias_absent")) return 0;
-  ElabVersion vs[2];
-  int nv = elab_history_versions(c, ci, 1, name, vs, 2);
-  *prior = -1;
-  if (nv == 2) {
-    if (vs[0].v->kind != LR_DEF || vs[0].v->scope <= 0 || !elab_def_before_call(c, at, vs[0].v->node)) return 0;
-    *prior = vs[0].v->scope;
-  }
-  return nv > 0 && vs[nv - 1].v->kind == LR_ALIAS && vs[nv - 1].v->node == at &&
-         !elab_history_vis_word(c, ci, 1, name) && !elab_history_vis_word(c, ci, 1, "[]") &&
-         !elab_history_unplaced(c, ci, 1, name, 1) &&
-         !elab_point_may(c, at) && !elab_point_partial(c, at) &&
-         record_index_at(c, ci, at);
+  return elab_public_builtin_alias(c, ci, cl->alias_new[i], "[]", cl->alias_node[i], prior);
 }
 
 /* The class or module body node `n` stands in, innermost first, or -1 at the
@@ -6804,7 +6783,7 @@ void register_aliases(Compiler *c) {
        singleton include sits behind it, so do not copy that module's
        implementation into the alias. A prepend still comes first. */
     int record = a[i].sg && c->classes[a[i].cls].is_struct && is_aref_name(a[i].target) &&
-                 record_index_at(c, a[i].cls, a[i].node);
+                 elab_builtin_cmethod_at(c, a[i].cls, "[]", elab_point_of(c, a[i].node));
     int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i]);
     /* (the def is kept on the alias for register_alias_methods, which makes
        its copy: asked again there, a method made since, an accessor alias's

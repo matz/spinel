@@ -78,3 +78,11 @@ module Local
   Array = Factory.new
   p Array.new(9)
 end
+
+# Named builtin methods must also respect the resolved receiver.
+module Local
+  Thread = Factory.new
+  p Thread.new(10) { 0 } + 1
+end
+p Local::Thread.new(11) { 0 } + 1
+p Thread.new { 13 }.value

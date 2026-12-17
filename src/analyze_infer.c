@@ -6949,6 +6949,9 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
   if (recv >= 0) {
     const char *rty = nt_type(nt, recv);
     NodeKind rk = nt_kind(nt, recv);
+    /* The named rows below also fall back to the spelling of a constant.
+       A value slot takes instance dispatch even when named Thread or Fiber. */
+    if (const_recv_is_value(c, recv)) return 0;
     int bcore = const_recv_core_class(c, recv);
     const char *bcn = const_recv_builtin_name(c, recv);
     int has_blk = nt_ref(nt, id, "block") >= 0;

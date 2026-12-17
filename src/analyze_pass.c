@@ -692,6 +692,29 @@ int unassigned_param_read(Compiler *c, Scope *sc, int n) {
   int k = unassigned_param_or_kwarg_read(c, sc, n);
   return k >= 0 && callee_param_is_declared_kwarg(c, sc, sc->pnames[k]) ? -1 : k;
 }
+/* Is n a read of a local whose every write is a read of such a parameter
+   (`list = items; list << :x`)? It holds what the caller passes, as the
+   parameter does. */
+static int local_param_alias(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  n = nt_paren_single(nt, n);
+  if (n < 0 || nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param) return 0;
+  int si = (int)(sc - c->scopes), any = 0;
+  for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (c->nscope[w] != si) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    if (v < 0 || unassigned_param_read(c, sc, v) < 0) return 0;
+    any = 1;
+  }
+  return any;
+}
 
 /* Sets bit `k` of `*mask`; 1 when it was clear. */
 static int mask_add(unsigned long long *mask, int k) {
@@ -6683,7 +6706,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          class's) */
       if (sp_streq(name, "<<") && recv >= 0 &&
           (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
-          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 &&
+          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 && !local_param_alias(c, recv) &&
           !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
           !shl_recv_answers_array(c, recv)) return 0;
       is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);

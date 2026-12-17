@@ -657,3 +657,131 @@ void narrow_nil_guard_params(Compiler *c) {
   }
   anh_free(&dupn);
 }
+
+/* ---- `w = io.write_nonblock(s, exception: false)` then an early exit on
+   both wait markers -------------------------------------------------------
+   The call answers an Integer or :wait_writable / :wait_readable, so its
+   local is poly. After `return x if w == :wait_writable || w == :wait_readable`
+   (or one such guard per marker) every later read of w is the Integer, and
+   `count += w` types Integer. Only the reads are narrowed: the slot stays
+   boxed. The local has this one write in its scope, and a read inside a
+   block or lambda keeps the box (it can run when the write ran again). */
+static int nbw_count_writes(Compiler *c, int root, const char *pn) {
+  if (root < 0) return 0;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, root);
+  int n = 0;
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+      k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+      k == NK_LocalVariableAndWriteNode) {
+    const char *nm = nt_str(nt, root, "name");
+    if (nm && sp_streq(nm, pn)) n++;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) n += nbw_count_writes(c, _ch, pn); }
+  return n;
+}
+
+/* `x.write_nonblock(..., exception: false)` with a literal false */
+static int nbw_call_p(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, call) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  if (!cn || !sp_streq(cn, "write_nonblock") || nt_ref(nt, call, "receiver") < 0) return 0;
+  /* (`io&.write_nonblock(...)` answers nil for a nil io, which passes both marker tests) */
+  if (nt_safe_nav(nt, call)) return 0;
+  /* (a receiver the inference holds as a builtin IO handle, a File, pipe end or socket: another class's
+     write_nonblock, a class method of a program class included, answers what its def returns) */
+  if (infer_type(c, nt_ref(nt, call, "receiver")) != TY_IO) return 0;
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (!av || an < 2 || nt_kind(nt, av[an - 1]) != NK_KeywordHashNode) return 0;
+  int e = kwh_lookup(nt, av[an - 1], "exception");
+  return e >= 0 && nt_kind(nt, e) == NK_FalseNode;
+}
+
+/* the markers an `||` chain of `w == :marker` tests names: bit 1 for
+   :wait_writable, bit 2 for :wait_readable; 0 when a part is anything else */
+static int nbw_markers(Compiler *c, int p, const char *pn, Scope *s) {
+  const NodeTable *nt = c->nt;
+  p = nt_paren_single(nt, p);
+  if (p < 0) return 0;
+  NodeKind k = nt_kind(nt, p);
+  if (k == NK_OrNode) {
+    int l = nbw_markers(c, nt_ref(nt, p, "left"), pn, s);
+    int r = l ? nbw_markers(c, nt_ref(nt, p, "right"), pn, s) : 0;
+    return l && r ? (l | r) : 0;
+  }
+  if (k != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, p, "name");
+  int recv = nt_ref(nt, p, "receiver");
+  int an; const int *av = nt_call_args(nt, p, &an);
+  if (!cn || !sp_streq(cn, "==") || recv < 0 || an != 1) return 0;
+  int rd = recv, sy = av[0];
+  if (nt_kind(nt, rd) != NK_LocalVariableReadNode) { rd = av[0]; sy = recv; }
+  if (nt_kind(nt, rd) != NK_LocalVariableReadNode || nt_kind(nt, sy) != NK_SymbolNode) return 0;
+  const char *nm = nt_str(nt, rd, "name");
+  const char *sv = nt_str(nt, sy, "value");
+  if (!nm || !sv || !sp_streq(nm, pn) || comp_scope_of(c, rd) != s) return 0;
+  if (sp_streq(sv, "wait_writable")) return 1;
+  if (sp_streq(sv, "wait_readable")) return 2;
+  return 0;
+}
+
+static void nbw_mark_reads(Compiler *c, int root, Scope *s, const char *pn) {
+  if (root < 0) return;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_BlockNode || k == NK_LambdaNode || nt_is_class_mod_def_kind(k)) return;
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, root, "name");
+    if (nm && sp_streq(nm, pn) && comp_scope_of(c, root) == s) comp_set_nilnarrow(c, root, TY_INT);
+    return;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) nbw_mark_reads(c, _ch, s, pn); }
+}
+
+static void nbw_scan(Compiler *c, int root, Scope *s) {
+  if (root < 0) return;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, root) == NK_StatementsNode) {
+    int n = 0; const int *bb = nt_arr(nt, root, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, bb[i]) != NK_LocalVariableWriteNode) continue;
+      const char *pn = nt_str(nt, bb[i], "name");
+      if (!pn || comp_scope_of(c, bb[i]) != s || !nbw_call_p(c, nt_ref(nt, bb[i], "value"))) continue;
+      LocalVar *lv = scope_local(s, pn);
+      if (!lv || lv->type != TY_POLY || lv->is_param || lv->is_block_param) continue;
+      if (nbw_count_writes(c, s->body, pn) != 1) continue;
+      int seen = 0;
+      for (int j = i + 1; j < n; j++) {
+        if (seen == 3) { nbw_mark_reads(c, bb[j], s, pn); continue; }
+        if (nt_kind(nt, bb[j]) != NK_IfNode || nt_ref(nt, bb[j], "subsequent") >= 0) continue;
+        int m = nbw_markers(c, nt_ref(nt, bb[j], "predicate"), pn, s);
+        if (m && isa_node_diverges(c, nt_ref(nt, bb[j], "statements"))) seen |= m;
+      }
+    }
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) nbw_scan(c, _ch, s); }
+}
+
+/* Does the program give Symbol, Integer, Numeric or Comparable an `==` (a
+   def, an alias, a define_method or a prepended module's)? The guard's test
+   of a marker may then answer false for one. */
+static int nbw_eq_reopened(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *n = c->classes[k].name;
+    if (!n || !is_builtin_reopen(n)) continue;
+    if (!sp_streq(n, "Symbol") && !sp_streq(n, "Integer") && !sp_streq(n, "Numeric") && !sp_streq(n, "Comparable")) continue;
+    if (cplan_implied_target(c, -1, -1, k, "==", 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
+void narrow_nonblock_write_guards(Compiler *c) {
+  /* a program method named write_nonblock may answer anything */
+  if (an_user_defines_or_reads(c, "write_nonblock") || nbw_eq_reopened(c)) return;
+  for (int mi = 0; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    if (s->body < 0 || s->cs_synth) continue;
+    nbw_scan(c, s->body, s);
+  }
+}

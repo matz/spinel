@@ -51102,6 +51102,8 @@ static void an_phase_post_fixpoint(Compiler *c) {
      then-arm narrow to K's concrete type (post-fixpoint, same read-site unbox
      as the nil guards above). */
   narrow_isa_guards(c);
+  /* `w = io.write_nonblock(.., exception: false)` and an early exit on both wait markers: reads of w after it are Integer. */
+  narrow_nonblock_write_guards(c);
   /* `rescue K => e` where a second arm binds the same name: reads inside an
      arm take that arm's class (#4343). */
   narrow_rescue_arm_reads(c);

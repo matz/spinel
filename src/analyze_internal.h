@@ -1930,6 +1930,7 @@ void mp_free(MpIx *ix);
 /* analyze_narrow.c */
 void narrow_rescue_arm_reads(Compiler *c);
 void narrow_isa_guards(Compiler *c);
+void narrow_nonblock_write_guards(Compiler *c);
 void narrow_nil_guard_locals(Compiler *c);
 void narrow_nil_guard_params(Compiler *c);
 /* shared by analyze.c and analyze_ie.c (the instance_eval self map) */

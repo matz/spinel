@@ -40,6 +40,8 @@ cd "$ROOT" || exit 2
 # dispatch, a survey of the program's Object asked once per program with no call behind it.
 # pf_implied_version_wanted: a yielding deconstruct can also run through the program-wide array dispatcher
 # (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
+# nbw_eq_reopened: whether the program gives Symbol, Integer, Numeric or Comparable an `==`, a survey asked once per
+# program by the write_nonblock guard narrowing, with no call behind it.
 FUNCS="
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -122,6 +124,7 @@ src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
+src/analyze_narrow.c:nbw_eq_reopened
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 bad=0

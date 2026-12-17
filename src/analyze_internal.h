@@ -971,7 +971,6 @@ int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int
 int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit fn, void *ctx);
 int block_settle_types(Compiler *c, int blk, const BlockSig *s,
                        const TyKind *pos, const char *absent, const TyKind *kws);
-int a_proc_params_node(Compiler *c, int create);
 int infer_block_params(Compiler *c);
 int narrow_site_boxed_block_params(Compiler *c);
 int desugar_to_proc_block_arg(Compiler *c);
@@ -1746,8 +1745,6 @@ int an_scopes_named_first(Compiler *c, const char *nm);
 int an_scopes_named_next(Compiler *c, const char *nm, int s);
 int an_scopes_named_top_def(Compiler *c, const char *nm);
 void a_collect_used(Compiler *c, int id, ANameSet *out);
-int a_proc_params_node(Compiler *c, int create);
-int a_proc_body(Compiler *c, int create);
 const char *a_type_proc_block_param(Compiler *c, int create, int pn);  /* analyze.c */
 int a_block_is_lifted(Compiler *c, int id);
 /* 1 if scope `si` creates a proc whose `return` leaves it (codegen.c): the method needs a proc-return frame. */

@@ -132,6 +132,8 @@ static int fx_object_method_name(const char *name);
    builtin method has no entry to copy: the alias is an entry that calls
    the builtin method by its name (FX_M_BUILTIN), private when Kernel
    keeps it private. */
+static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+static FxEntry *fx_entry_up(const FxEntry *e);
 static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   FxMethod *m = singleton ? fx_find_smethod(k, from) : fx_find_method(k, from);
   FxMethod *c;
@@ -145,6 +147,10 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
     c = fx_method_new(FX_M_BUILTIN, to, NULL, 0, k);
     c->builtin = from;
     c->vis = fx_kernel_private(n) ? FX_VIS_PRIVATE : FX_VIS_PUBLIC;
+    /* select of Enumerable, which the class includes, is before the
+       private one of Kernel */
+    for (const FxEntry *e = singleton ? NULL : k->chain; e && c->vis == FX_VIS_PRIVATE; e = fx_entry_up(e))
+      if (!e->bare && fx_builtin_module_has(e->mod, from)) c->vis = FX_VIS_PUBLIC;
   }
   c->name = to;
   c->orig = m && m->orig ? m->orig : from;
@@ -187,6 +193,10 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
    the program, and a class on the way has the undef entry, so the builtin
    method of the name must not answer either. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+/* Set when a class, a module or an object takes Math in (include Math,
+   extend Math): a call of a function of Math with self as the receiver
+   looks for it then (fx_math_self). */
+static int fx_math_mixed;
 static FxClass *fx_meta_of(FxClass *k);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static const FxMethodTable *fx_entry_table(const FxEntry *e);
@@ -355,6 +365,7 @@ static int fx_entry_cyclic(const FxEntry *klass, const FxClass *module) {
 static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int search_super, int check_cyclic) {
   FxEntry *klass_origin = klass->origin;
   if (check_cyclic && fx_entry_cyclic(klass, module)) return -1;
+  if (module->cls_id < 0 && !strcmp(module->name, "Math")) fx_math_mixed = 1;
   /* the bare copies whose origin is not copied yet, each with the entry of
      the module that is its origin */
   int nbare = 0, nheads = 0;

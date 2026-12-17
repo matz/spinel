@@ -642,6 +642,8 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_ARRAY_ASSOC] = emit_op_array_assoc,
   [BOPE_ARRAY_COMBINATION] = emit_op_array_combination,
   [BOPE_ARRAY_PRODUCT] = emit_op_array_product,
+  [BOPE_ARRAY_VALUES_AT] = emit_op_array_values_at,
+  [BOPE_ARRAY_FETCH_VALUES] = emit_op_array_fetch_values,
   [BOPE_ARRAY_FETCH_VALUES0] = emit_op_array_fetch_values0,
   [BOPE_ARRAY_PRED0] = emit_op_array_pred0,
   [BOPE_ARRAY_DIG_N] = emit_op_array_dig_n,
@@ -740,7 +742,9 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);
   /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
      the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
-  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) && cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
+  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) &&
+      (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) ||
+       cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)))
     return 0;
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */

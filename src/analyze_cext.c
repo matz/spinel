@@ -14,8 +14,7 @@ static const char *text(Compiler *c, int site, int n) {
 }
 static long long integer(Compiler *c, int site, int n) {
   if (nt_kind(c->nt, n) == NK_IntegerNode) return nt_int(c->nt, n, "value", 0);
-  if (nt_kind(c->nt, n) == NK_CallNode && nt_str(c->nt, n, "name") &&
-      sp_streq(nt_str(c->nt, n, "name"), "-@"))
+  if (nt_kind(c->nt, n) == NK_CallNode && nt_name_is(c->nt, n, SYM_UMINUS))
     return -integer(c, site, nt_ref(c->nt, n, "receiver"));
   unsupported_feature(c, site, "C extension declarations require literal integers");
 }

@@ -4189,8 +4189,9 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
      a class that does not define one (#3501) */
   { sp_RbVal _u; if (sp_poly_user_cmp("==", a, b, &_u)) return sp_poly_truthy(_u); }
   /* a number hands a program object back to it, so `3 == obj` answers
-     `obj == 3` as a boolean; an object without its own == is not equal */
-  { sp_RbVal _u; if (sp_poly_tower_p(a) && sp_poly_is_user_obj(b) && sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
+     `obj == 3` as a boolean; an object without its own == is not equal (an
+     object of a subclass of Array, Hash or String is one too) */
+  { sp_RbVal _u; if (sp_poly_tower_p(a) && sp_poly_is_user_obj(sp_poly_bsub_obj(b)) && sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p && b.v.p) {
     if (a.cls_id == SP_BUILTIN_RANGE && b.cls_id == SP_BUILTIN_FLOAT_RANGE)
       return sp_range_frange_eq(*(sp_Range *)a.v.p, *(sp_FloatRange *)b.v.p);
@@ -5702,6 +5703,8 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(
   /* a scalar is eql? to no object of a program's class: unlike Integer#== and String#==, eql? does not ask
      the operand's == (`1.eql?(x)` is false where x's == returns true for anything) */
   if (a.tag != SP_TAG_OBJ && b.tag == SP_TAG_OBJ && b.cls_id >= 0) return FALSE;
+  /* (nor is a number to one of a subclass of Array, Hash or String, which == below would ask) */
+  if ((a_int || a.tag == SP_TAG_FLT) && sp_poly_is_user_obj(sp_poly_bsub_obj(b))) return FALSE;
   /* eql? is == within one class: Rational(1, 1) is not eql? to 1, nor a
      Complex to a real (a small and a big Rational are both Rationals) */
   {
@@ -7573,6 +7576,17 @@ sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   return c <= 0;
 }
 
+/* Regexp.linear_time? of a boxed value: a Regexp's pattern, or a String's
+   (#to_str's) as the source it compiles, inspected for what defeats a linear
+   match; any other value is the TypeError of its conversion to a String */
+sp_bool sp_poly_re_linear_time(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return sp_re_src_linear_time(sp_re_source(v.v.p));
+  SP_GC_ROOT_RBVAL(v);
+  const char *s = sp_rbval_is_string(v) ? sp_rbval_string_bytes(v) : sp_poly_check_str(v);
+  if (!s) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(v)));
+  return sp_re_src_linear_time(s);
+}
+
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
@@ -8971,6 +8985,10 @@ sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                  stride.tag == SP_TAG_NIL ? "nil" : stride.tag == SP_TAG_BOOL ? (stride.v.b ? "true" : "false") : "Symbol"));
   }
+  /* a String Range steps by an Integer (or a String, above): any other
+     stride is CRuby's failed conversion to String */
+  if (!sym && stride.tag != SP_TAG_INT && stride.tag != SP_TAG_BIGINT && stride.tag != SP_TAG_FLT)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(stride)));
   /* an Integer stride: a bounded Range's stepped members are materialized,
      an endless one's follow by succ (sp_cold.c) */
   if (stride.tag != SP_TAG_FLT) return sp_srange_stepped_enum(src, sp_poly_arg_int_chk(stride), op, 1);
@@ -14508,8 +14526,12 @@ void sp_File_puts_val(sp_File *f, sp_RbVal v) { v = sp_arr_res(v);
   SP_GC_ROOT_RBVAL(v);
   v = sp_poly_puts_operand(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
+    /* an Array inside itself is "[...]", as in sp_puts_elems */
+    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_puts_bin(f, SPL("[...]")); return; }
+    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
     sp_int n = sp_poly_length(v);
     for (sp_int i = 0; i < n; i++) sp_File_puts_val(f, sp_poly_arr_get(v, i));
+    sp_poly_recur_pop(pmark);
     return;
   }
   /* a String keeps its byte length: an embedded NUL is a byte of the line */
@@ -22123,3 +22145,14 @@ sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *bl
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility pop
 #endif
+
+/* A Float Range's step read out of a box: a number is its Float, and any
+   other builtin value is CRuby's failed coerce ("Hash can't be coerced into
+   Float"); the program's objects keep sp_poly_to_f's conversion */
+sp_float sp_poly_step_to_f(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM ||
+      (v.tag == SP_TAG_OBJ && v.cls_id < 0 && !sp_poly_is_rational(v) && !sp_poly_is_brat(v) &&
+       v.cls_id != SP_BUILTIN_COMPLEX))
+    sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Float", sp_cmperr_desc(v)));
+  return sp_poly_to_f(v);
+}

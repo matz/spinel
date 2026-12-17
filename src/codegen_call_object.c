@@ -258,8 +258,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tb[i]);
         }
         else {
-          buf_printf(b, "sp_RbVal _t%d = ", tb[i]); emit_boxed(c, argv[i], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tb[i]);
+          emit_root_boxed_node(c, argv[i], tb[i], " ", b);
         }
       }
       if (!recv_never_nil(c, recv)) { nil_recv_check("between?", tv, b); buf_puts(b, " "); }
@@ -807,7 +806,7 @@ static int g_ie_split_node = -1, g_ie_split_side = 0;
 static int emit_ie_own_split(Compiler *c, int id, int recv, Buf *b) {
   int tv = hoist_boxed_rooted(c, recv), tr = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+  emit_root_rbval(g_pre, tr, NULL, "\n");
   Buf cond = {0};
   int n = 0;
   int nk = 0;
@@ -1062,10 +1061,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int tr = ++g_tmp, tp = ++g_tmp;
         emit_boxed(c, recv, &rb);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
+        emit_root_rbval(g_pre, tr, rb.p, "\n");
         if (nexec) emit_args_off_self(c, av, an, g_pre);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, g_yield_proc_ref, tp);
+        emit_root_ptr(g_pre, "sp_Proc", tp, g_yield_proc_ref, "\n");
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
                    nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
@@ -1769,7 +1768,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_expr(c, recv, b);
         buf_printf(b, "; SP_GC_ROOT(_t%d); ", to);
         if (nil_arm) {
-          buf_printf(b, "sp_%s *_t%d = NULL; SP_GC_ROOT(_t%d); ", cn, td, td);
+          emit_root_ptr_kind(b, cn, "", td, NULL, " ");
           if (freeze_mode == 0)
             buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
           buf_printf(b, "if (SP_LIKELY(_t%d != NULL)) { ", to);
@@ -2255,10 +2254,16 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
       if (rrt == TY_NIL) {
-        /* nil&.foo always returns nil */
+        /* nil&.foo always returns nil, once the receiver has run (`f&.foo` with a method f that always answers
+           nil still calls f) */
         TyKind ret = repr_as_ty(c, id);
         const char *dv = default_value_from_compiler(c, ret);
-        buf_puts(b, dv ? dv : "0");
+        if (lzsrc < 0 && subtree_has_side_effect(c, recv)) {
+          buf_puts(b, "((void)(");
+          emit_expr(c, recv, b);
+          buf_printf(b, "), %s)", dv ? dv : "0");
+        }
+        else buf_puts(b, dv ? dv : "0");
         return 1;
       }
       if (emit_safe_nav_freeze_handle(c, id, name, recv, b)) return 1;
@@ -2506,7 +2511,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
           tsh = ++g_tmp;
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", tsh, hb.p, tsh);
+          emit_root_ptr(g_pre, "sp_String", tsh, hb.p, "\n");
           buf_printf(&rsn, "_t%d ? sp_strbuf_read(_t%d) : (const char *)NULL", tsh, tsh);
           free(hb.p);
         }
@@ -2781,7 +2786,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            class the way CRuby does -- a Regexp matches, a Range covers, a
            Class tests membership. Plain equality answered false for all of
            them (#3963). */
-        buf_printf(&pb3, ") : sp_poly_case_eq_val(_t%d, ", tp3);
+        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body) */
+        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) ? "" : "_match", tp3);
         buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()"); free(ab3.p); }
       buf_puts(&pb3, "); })");
       emit_unbox_text(c, repr_as_ty(c, id), pb3.p ? pb3.p : "sp_box_nil()", b);
@@ -3547,7 +3553,7 @@ void emit_ivar_list_fill_declared(Compiler *c, int k, const char *obj, const cha
 static int ivar_list_mixed(Compiler *c, int recv, int cid) {
   ClassInfo *ci = &c->classes[cid];
   if (ci->is_value_type || ci->is_struct) return 0;
-  if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && is_new_name(nt_str(c->nt, recv, "name"))) {
+  if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && nt_name_is(c->nt, recv, SYM_NEW)) {
     int r = nt_ref(c->nt, recv, "receiver");
     if (r >= 0 && nt_kind(c->nt, r) == NK_ConstantReadNode && const_node_class_index(c, r) == cid &&
         cplan_user_new(c, recv, cid) < 0) return 0;
@@ -3632,7 +3638,7 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   else if (any1 || tbl) { buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b); buf_puts(b, ";"); }
   else { buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");"); }
   if (tracked || tbl) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tia, tia);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tia, " ");
   /* a ranked class lists them in the order they were first assigned */
   int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
   if (ranked) {

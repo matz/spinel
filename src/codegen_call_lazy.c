@@ -181,7 +181,7 @@ static int lazy_src_view(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, n) != NK_CallNode || cplan_user(c, n).dispatch != CP_NONE) return 0;
   if (nt_ref(nt, n, "receiver") < 0) return 0;
-  return repr_as_ty(c, n) == TY_ENUMERATOR || (is_to_array_alias(nt_str(nt, n, "name")) && nt_int(nt, n, "made_to_a", 0));
+  return repr_as_ty(c, n) == TY_ENUMERATOR || (nt_name_is2(nt, n, SYM_TO_A, SYM_ENTRIES) && nt_int(nt, n, "made_to_a", 0));
 }
 /* Is call n a String iterator's Enumerator over a String, or a String
    iterator on a boxed receiver? */
@@ -191,7 +191,7 @@ static int lazy_src_str_iter(Compiler *c, int n) {
   if (r < 0) return 0;
   TyKind rt = repr_as_ty(c, r);
   return ((ty_is_string(rt)) && repr_as_ty(c, n) == TY_ENUMERATOR) ||
-         (rt == TY_POLY && is_str_each_iter(nt_str(nt, n, "name")));
+         (rt == TY_POLY && nt_name_has(nt, n, BN_STR_EACH_ITER));
 }
 /* Is n a read of a local of write's scope that no write of it can rebind
    between `write` and the force: every write of it comes before `write` in
@@ -446,7 +446,7 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   if (np > 1 || (name && block_rest_marker(c, block))) {
     int t = ++g_tmp;
     emit_indent(g_pre, indent);
-    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", t, value, t);
+    emit_root_rbval(g_pre, t, value, "\n");
     if (*pair != '0') {
       /* An earlier predicate can shrink a spread Array to one argument. */
       emit_indent(g_pre, indent);
@@ -745,7 +745,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   int tres = ++g_tmp;
   if (!is_each) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+    emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
   }
   /* Per-stage state for the blockless counter stages: evaluate the count once
      into a limit temp and start a zeroed counter, both before the loop. */
@@ -769,8 +769,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
       ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n",
-                 ops[oi].cnt, ops[oi].cnt);
+      emit_root_new(g_pre, "sp_PolyArray", ops[oi].cnt, "\n");
       continue;
     }
     if (ops[oi].kind != OP_TAKE && ops[oi].kind != OP_DROP) continue;
@@ -801,14 +800,14 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   if (src_is_intarr) {
     Buf sb = expr_buf(c, lazy_src);
     tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_IntArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", tsrc, sb.p ? sb.p : "0", tsrc); free(sb.p);
+    emit_root_ptr(g_pre, "sp_IntArray", tsrc, sb.p ? sb.p : "0", "\n"); free(sb.p);
   }
   if (src_is_arr) {
     /* snapshot the source's elements boxed (shared element walker) */
     Buf sb = {0};
     emit_boxed(c, lazy_src, &sb);
     tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n", tsrc, sb.p ? sb.p : "0", tsrc); free(sb.p);
+    emit_root_ptrf(g_pre, "sp_PolyArray", tsrc, "\n", "sp_enum_items_from(%s)", sb.p ? sb.p : "0"); free(sb.p);
   }
 
   int tloop = ++g_tmp, tv = ++g_tmp;
@@ -854,15 +853,14 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d)%s; _t%d++) {\n",
                tloop, tloop, tsrc, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_oint(sp_IntArray_oget(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);\n",
-               tv, tsrc, tloop, tv);
+    emit_root_rbvalf(g_pre, tv, "\n", "sp_box_oint(sp_IntArray_oget(_t%d, _t%d))", tsrc, tloop);
   }
   else if (src_is_arr) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len%s; _t%d++) {\n",
                tloop, tloop, tsrc, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_RbVal _t%d = _t%d->data[_t%d]; SP_GC_ROOT_RBVAL(_t%d);\n", tv, tsrc, tloop, tv);
+    emit_root_rbvalf(g_pre, tv, "\n", "_t%d->data[_t%d]", tsrc, tloop);
   }
   else {
     /* Enumerator source: drive a fresh run one value at a time -- a generator
@@ -873,11 +871,11 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     Buf sb = expr_buf(c, lazy_src);
     emit_indent(g_pre, g_indent);
     if (src_is_srange)
-      buf_printf(g_pre, "sp_Enumerator *_t%d = sp_poly_lazy_src(sp_box_srange(%s)); SP_GC_ROOT(_t%d);\n", te, sb.p ? sb.p : "(sp_StrRange){0}", te);
+      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(sp_box_srange(%s))", sb.p ? sb.p : "(sp_StrRange){0}");
     else if (src_is_poly)
-      buf_printf(g_pre, "sp_Enumerator *_t%d = sp_poly_lazy_src(%s); SP_GC_ROOT(_t%d);\n", te, sb.p ? sb.p : "sp_box_nil()", te);
+      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(%s)", sb.p ? sb.p : "sp_box_nil()");
     else
-      buf_printf(g_pre, "sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", te, sb.p ? sb.p : "0", te);
+      emit_root_ptr(g_pre, "sp_Enumerator", te, sb.p ? sb.p : "0", "\n");
     free(sb.p);
     /* the walk starts here, where an Enumerator over a
        String handle lays its items out from the String; the walk reads a
@@ -1055,7 +1053,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
       int tfm = ++g_tmp, tfj = ++g_tmp;
       emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tfm, eb.p ? eb.p : "sp_box_nil()", tfm); free(eb.p);
+      emit_root_rbval(g_pre, tfm, eb.p, "\n"); free(eb.p);
       /* a program object answering #to_ary splices as that Array, and one
          whose to_ary gives a non-Array is CRuby's TypeError (the eager
          flat_map's rule) */

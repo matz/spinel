@@ -639,7 +639,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
       }
       else if (held_string) {
         int th = ++g_tmp;
-        buf_printf(&decls, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, conv.p, th);
+        emit_root_ptr(&decls, "sp_String", th, conv.p, " ");
         interp_read_held_bytes(&late, tv2, th);
       }
       else {
@@ -818,7 +818,7 @@ int frozen_literal_id(Compiler *c, int v) {
 int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
   int id = frozen_literal_id(c, v);
   if (id < 0) return 0;
-  buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
+  emit_frozen_literal_object(b, id);
   return 1;
 }
 
@@ -1113,6 +1113,19 @@ static int emit_arm_text_as_bigint(TyKind res, TyKind at, const char *txt, Buf *
              txt && txt[0] ? txt : "0");
   return 1;
 }
+/* A comma expression ending in NULL is a void pointer in C. Give the
+   conditional its result type so a field can be read directly from it. */
+static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const char *value, Buf *b) {
+  buf_printf(b, "(%s, ", expr);
+  if (value && sp_streq(value, "NULL")) {
+    const char *cn = c_bytes_type_name(res);
+    if (ty_is_object(res) && !comp_ty_value_obj(c, res)) {
+      buf_puts(b, "("); emit_ctype(c, res, b); buf_puts(b, ")");
+    } else if (cn && strchr(cn, '*')) buf_printf(b, "(%s)", cn);
+  }
+  buf_printf(b, "%s)", value);
+}
+
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
@@ -1178,7 +1191,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
          the handle) */
       if (res == TY_STRING) nv = "((const char *)0)";
       /* a bare `nil` arm emits nothing at all; only a call needs sequencing */
-      if (ab.p && ab.p[0]) buf_printf(b, "(%s, %s)", ab.p, nv);
+      if (ab.p && ab.p[0]) emit_arm_default(c, res, ab.p, nv, b);
       else buf_puts(b, nv);
       free(ab.p);
       return;
@@ -1232,16 +1245,11 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        So does an arm that jumps away (value_jump_away: `c ? (break 7) : pr`)
        where its statement expression ends in a placeholder of another C type
        than the result's (jump_placeholder: an int beside a pointer). */
-    /* (a pointer's NULL takes the slot's type: a bare one is a void *,
-       which makes the ternary's type void * where the other arm's is a
-       struct pointer, and a member read on the value does not compile) */
-    const char *dv = default_value_from_compiler(c, res), *cn = c_bytes_type_name(res);
-    int null_cast = dv && sp_streq(dv, "NULL") && cn && strchr(cn, '*');
+    const char *dv = default_value_from_compiler(c, res);
     int jump = value_jump_away(c, nd);
     if (ab.p && res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID &&
         (text_diverges(ab.p) || (jump >= 0 && dv && !sp_streq(dv, jump_placeholder(c, jump))))) {
-      if (null_cast) buf_printf(b, "(%s, (%s)NULL)", ab.p, cn);
-      else buf_printf(b, "(%s, %s)", ab.p, dv);
+      emit_arm_default(c, res, ab.p, dv, b);
     }
     else if (ab.p && repr_as_ty(c, un) == TY_UNKNOWN && !ty_is_untyped(res) &&
              res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
@@ -3343,6 +3351,16 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* `$g = v` as a value: ({ <the write>; gv_g; }) -- the statement form
        builds the slot's value, and the slot is the expression's value */
     const char *nm = nt_str(nt, id, "name");
+    /* a version cell no emitted code reads is not declared, nor written
+       (ver_cells_settle): the write in a value position (`(attr_reader :a)
+       if c`) is its value, as the statement form is nothing */
+    if (cplan_cell_write_dropped(c, id)) {
+      int rv = nt_ref(nt, id, "value");
+      LocalVar *cg = comp_gvar(c, nm + 1);
+      if (rv >= 0 && cg) emit_coerce(c, rv, cg->type, CO_HOLD, "a version cell's write", b);
+      else buf_puts(b, "0");
+      return 1;
+    }
     /* `$/ = s` as a value: the String, which $/ holds a frozen copy of */
     if (nm && sp_streq(nm, "$/")) {
       int rv = nt_ref(nt, id, "value");
@@ -3904,9 +3922,13 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     LocalVar *cv = raw_cv;
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
     /* a constant holding the shared handle (#6765) */
-    if (cv && !slot && ch.r.handle && !cv->init_guarded) {
+    if (cv && !slot && ch.r.handle) {
       Buf ref = {0};
-      buf_printf(&ref, "cst_%s", nm);
+      /* (a read during the const's own Class.new init raises, as below) */
+      if (cv->init_guarded)
+        buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), cst_%s) : cst_%s)",
+                   nm, nm, nm, nm);
+      else buf_printf(&ref, "cst_%s", nm);
       emit_const_read_open(c, id, cv, b);
       emit_strbuf_slot_read(0, ref.p, b);
       emit_const_read_close(c, id, cv, b);
@@ -4652,7 +4674,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   ConstReadEffect effect = an_const_read_effect(c, v);
   const char *res = NULL;
   if (vt) {
-    if (vk == NK_LocalVariableReadNode) res = "local-variable";
+    if (vk == NK_LocalVariableReadNode ||
+        (vk == NK_GlobalVariableReadNode && nt_int(nt, v, "was_local", 0))) res = "local-variable";
     else if (vk == NK_InstanceVariableReadNode) {
       /* Return "instance-variable" only when the ivar is known to be assigned. */
       const char *inm = nt_str(nt, v, "name");
@@ -5241,7 +5264,9 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
           Buf el; memset(&el, 0, sizeof el); emit_expr(c, inner, &el);
           const char *ep = el.p ? el.p : "NULL";
           emit_indent(g_pre, g_indent);
-          if (ir.range == TY_INT || ir.range == TY_STRING) {
+          if (ir.range == TY_FLOAT)
+            buf_printf(g_pre, "sp_frange_iter_raise(%s, 1);\n", ep);
+          else if (ir.range == TY_INT || ir.range == TY_STRING) {
             /* check if it's a string range (bounds are TY_STRING) */
             int rn = nt_kind(nt, inner) == NK_RangeNode ? inner : -1;
             int rlo = rn >= 0 ? nt_ref(nt, rn, "left") : -1;
@@ -5359,7 +5384,9 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
         Buf el; memset(&el, 0, sizeof el); emit_expr(c, inner, &el);
         const char *ep = el.p ? el.p : "NULL";
         emit_indent(g_pre, g_indent);
-        if (ir.range == TY_INT || ir.range == TY_STRING) {
+        if (ir.range == TY_FLOAT)
+          buf_printf(g_pre, "sp_frange_iter_raise(%s, 1);\n", ep);
+        else if (ir.range == TY_INT || ir.range == TY_STRING) {
           int rn2 = nt_kind(nt, inner) == NK_RangeNode ? inner : -1;
           int rlo2 = rn2 >= 0 ? nt_ref(nt, rn2, "left") : -1;
           /* the argument is Prism's bit, as above */
@@ -6928,7 +6955,7 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
       lazy_endpoint_is_infinite(c, left);
   /* `-Float::INFINITY` is the negation call around the constant */
   if (!left_unbounded && left >= 0 && nt_kind(nt, left) == NK_CallNode &&
-      nt_str(nt, left, "name") && sp_streq(nt_str(nt, left, "name"), "-@") &&
+      nt_name_is(nt, left, SYM_UMINUS) &&
       lazy_endpoint_is_infinite(c, nt_ref(nt, left, "receiver")))
     left_unbounded = 1;
   /* An explicit Float::INFINITY still has a value. The Float-end
@@ -7225,7 +7252,7 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       emit_str_form_handle(c, v, &hw);
       int th = ++g_tmp;
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, hw.p ? hw.p : "NULL", th);
+      emit_root_ptr(g_pre, "sp_String", th, hw.p, "\n");
       free(hw.p);
       ran_first_bind_read(v, th);
       held++;
@@ -7494,7 +7521,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
       if (g_pre) {
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+        emit_root_rbval(g_pre, tr, NULL, "\n");
         emit_control_loop(c, id, g_pre, g_indent, bvbuf);
         buf_printf(b, "_t%d", tr);
       }
@@ -7502,7 +7529,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         /* No prelude available (e.g. inside another expression's prelude): fall
            back to a GCC statement expression, mirroring BeginNode. */
         buf_puts(b, "({ ");
-        buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+        emit_root_rbval(b, tr, NULL, "\n");
         emit_control_loop(c, id, b, 0, bvbuf);
         buf_printf(b, "_t%d; })", tr);
       }
@@ -7548,7 +7575,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     Buf rb; memset(&rb, 0, sizeof rb);
     if (coll >= 0) emit_boxed(c, coll, &rb);
     emit_indent(&lb, ind);
-    buf_printf(&lb, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
+    emit_root_rbval(&lb, tr, rb.p, "\n");
     free(rb.p);
     char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
     emit_control_loop(c, id, &lb, ind, bvbuf);

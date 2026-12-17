@@ -152,14 +152,16 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
-typedef struct { const LocalVar *presence; int class_presence; } ConstReadEffect;
+/* mixin_guard: 1 + the class of a path `K::NM` whose NM only an include that may not run brings,
+   mixin_mod that include's module: the read asks whether it ran */
+typedef struct { const LocalVar *presence; int class_presence; int mixin_guard, mixin_mod; } ConstReadEffect;
 /* Does a constant read with this effect run nothing of its own: no autoload,
    no presence check that can raise NameError, no class-presence check? The
    one answer the value-position predicates ask (poly_inert, the order
    record's walk_value_only, the String operand binder, the read's prefix).
    A path's parent is asked separately. */
 static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
-  return !e.presence && !e.class_presence;
+  return !e.presence && !e.class_presence && !e.mixin_guard;
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
@@ -473,6 +475,7 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may st
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_class_remove_builtin(Compiler *c, int node, int cls);
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
+int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -1079,6 +1082,12 @@ int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int
 /* ...and the versions of cls's own history of `name` alone, numbered as
    there */
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
+   alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
+   the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
+int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
+/* ...is the instance-side alias of `name` made at node in class cls one such alias? */
+int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node);
 /* ...and whether one of them is the method scope `scope` made of (its def
    or alias: LrDef.scope): 1, 0, or -1 with no record */
 int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int scope);
@@ -1394,6 +1403,10 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name);
    The later of the two answers: 1 main's, 0 Object's, -1 where the record
    cannot tell (as elab_main_method_vis_at). */
 int elab_main_def_live_at(Compiler *c, int node, const char *name);
+/* Is every entry of class cls's own instance-side history of `name` placed after node, which runs once where the
+   record places it: no method of the class's own of the name has been made there (an own method list leaves it out);
+   0 where the record cannot tell */
+int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node);
 /* ... when no change of it follows: elab_method_vis_at's answer at p, or -1
    where an entry of the name's histories along cls's superclass chain at or
    after p (one in another region too, whose order is not known, and an
@@ -1619,6 +1632,9 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
 int an_indexed_each_source(const NodeTable *nt, int recv);
+/* The absolute path a whole-file read in a required library names, from an absolute literal or
+   File.expand_path("...", __dir__) (malloc'd), or NULL. */
+char *an_library_read_path(Compiler *c, int nid);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
 
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen

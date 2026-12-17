@@ -282,6 +282,7 @@ static const char *class_leaf_name(const char *n) {
    (0: not yet): a class met again no nearer is not searched again, since
    modules that each include several of the ones before them are reached by
    a number of routes that grows with every link. */
+static int g_cmhc_sure;   /* (class_sure_has_const: the mixins that may not run are not walked) */
 static int class_may_have_const_from(Compiler *c, int k, const char *nm, int *sub, int depth, int *seen) {
   if (k < 0 || k >= c->nclasses || depth > 32) return 0;
   if (seen[k] && seen[k] <= depth + 1) return 0;
@@ -313,6 +314,17 @@ static int class_may_have_const_from(Compiler *c, int k, const char *nm, int *su
     if (class_may_have_const_from(c, ki->included_mods[i], nm, sub, depth + 1, seen)) return 1;
   for (int i = 0; i < ki->nprepended_mods; i++)
     if (class_may_have_const_from(c, ki->prepended_mods[i], nm, sub, depth + 1, seen)) return 1;
+  /* an include or a prepend the record holds that may not run (under a
+     condition the run decides) brings the module's constants when it does */
+  if (!g_cmhc_sure) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      int m = elab_mixin_module(c, &mx[i]);
+      if (m >= 0 && m < c->nclasses && class_may_have_const_from(c, m, nm, sub, depth + 1, seen)) return 1;
+    }
+  }
   /* a class's chain ends at Object, whose modules (a top-level include,
      Kernel) a scoped read reaches, though not Object's own constants: not a
      module's, nor a class's below BasicObject (`K::C`, with C in a module
@@ -441,6 +453,28 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
     if (sp_streq(c->ffi_consts[i].mod, pn) && sp_streq(c->ffi_consts[i].name, nm)) return -1;
   *missing = 1;
   return -1;
+}
+/* The module among the includes and prepends of program class or module
+   k that may not run whose constants hold nm, where k's ancestry as it
+   stands for sure holds no such constant: the one whose run decides
+   whether `K::NM` finds it. -1 for none, or for more than one. */
+int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
+  if (k < 0 || k >= c->nclasses || !nm || c->classes[k].is_builtin_const || c->classes[k].is_native_class) return -1;
+  int sub = -1;
+  g_cmhc_sure = 1;
+  int sure = class_may_have_const(c, k, nm, &sub, 0);
+  g_cmhc_sure = 0;
+  if (sure) return -1;
+  int nmx = 0, mod = -1;
+  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+    int m = elab_mixin_module(c, &mx[i]);
+    if (m < 0 || m >= c->nclasses || m == mod || !class_may_have_const(c, m, nm, &sub, 1)) continue;
+    if (mod >= 0) return -1;
+    mod = m;
+  }
+  return mod;
 }
 /* See compiler.h. */
 int class_lacks_const(Compiler *c, int k, const char *nm) {
@@ -1546,7 +1580,7 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
     for (int i = 0; i < nm; i++) if (mx[i].applied && mx[i].node >= 0 && mx[i].node < nt->count) rec[mx[i].node] = 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int a = !rec[id] && is_mixin_call(nt_str(nt, id, "name")) ? nt_ref(nt, id, "arguments") : -1, an = 0;
+    int a = !rec[id] && nt_name_has(nt, id, BN_P_IS_MIXIN_CALL) ? nt_ref(nt, id, "arguments") : -1, an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
@@ -2462,7 +2496,7 @@ int str_in(const char *s, const char *const *set) {
    which `singleton_class.attr_reader :x` defines what `class << self;
    attr_reader :x; end` does */
 int nt_self_singleton_class(const NodeTable *nt, int recv) {
-  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !is_singleton_class_name(nt_str(nt, recv, "name")) ||
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
       nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) return 0;
   int r = nt_ref(nt, recv, "receiver");
   return r < 0 || nt_kind(nt, r) == NK_SelfNode;
@@ -3086,9 +3120,9 @@ int an_lazy_sn_guard_src(Compiler *c, int id) {
   int lz = nt_ref(nt, id, "receiver");
   if (!chain_is_lazy_valued(c, lz)) return -1;
   while (lz >= 0 && nt_kind(nt, lz) == NK_CallNode && nt_safe_nav(nt, lz) &&
-         !(is_lazy_name(nt_str(nt, lz, "name")) && nt_ref(nt, lz, "block") < 0))
+         !(nt_name_is(nt, lz, SYM_LAZY) && nt_ref(nt, lz, "block") < 0))
     lz = nt_ref(nt, lz, "receiver");
-  if (lz < 0 || nt_kind(nt, lz) != NK_CallNode || !nt_safe_nav(nt, lz) || !is_lazy_name(nt_str(nt, lz, "name")))
+  if (lz < 0 || nt_kind(nt, lz) != NK_CallNode || !nt_safe_nav(nt, lz) || !nt_name_is(nt, lz, SYM_LAZY))
     return -1;
   int src = nt_paren_single(nt, nt_ref(nt, lz, "receiver"));
   return src >= 0 && !chain_is_lazy_valued(c, src) ? src : -1;
@@ -3886,7 +3920,10 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
       !builtin_io_const_own(c, recv, cgn))
     return NULL;
   int kc = -1;
-  const char *key = const_get_resolve_at(c, id, rk, cgn, &kc);
+  /* (a constant only an include that may not run brings: the module's, codegen asks the run) */
+  int inherit = argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_TrueNode);
+  int mm = inherit && rk >= 0 && rk < c->nclasses ? class_const_by_may_mixin(c, rk, cgn) : -1;
+  const char *key = const_get_resolve_at(c, id, mm >= 0 ? mm : rk, cgn, &kc);
   if (!key && kc >= 0) { *cls = kc; return NULL; }
   /* a leaf the receiver does not see is a NameError (cg_flat_seen) */
   if (!key && !cg_flat_seen(c, rk, cgn)) return NULL;
@@ -4743,6 +4780,8 @@ static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void 
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_DefNode) return NT_WALK_SKIP;
   if (ty_k == NK_BlockNode && depth > 0) return NT_WALK_SKIP; /* inner block's breaks don't escape */
+  /* nor an inner while's, until's or for's: they leave that loop */
+  if ((ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode) && depth > 0) return NT_WALK_SKIP;
   if (ty_k == NK_BreakNode) {
     TyKind t = TY_NIL;
     int v = nt_ref(nt, id, "arguments");
@@ -6111,7 +6150,7 @@ static int bp_value(Compiler *c, int v) {
   NodeKind k = nt_kind(nt, v);
   if (k == NK_NilNode) return BP_WITHOUT;
   if (k == NK_SymbolNode || k == NK_LambdaNode || is_proc_literal(c, v)) return BP_WITH;
-  return k == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && is_method_ref_name(nt_str(nt, v, "name")) &&
+  return k == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && nt_name_is(nt, v, SYM_METHOD) &&
          cplan_targets(c, v, NULL, 0) == 0 ? BP_WITH : BP_ANY;
 }
 /* What a read of local xn in scope s hands (self: the method whose calls
@@ -7374,8 +7413,7 @@ TyKind proc_call_ret(Compiler *c, int recv) {
 const char *method_sym_arg(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   /* <method>.super_method names the same method (in the parent class) */
-  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_str(nt, node, "name") &&
-      sp_streq(nt_str(nt, node, "name"), "super_method")) {
+  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_name_is(nt, node, SYM_SUPER_METHOD)) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     return imn >= 0 ? method_sym_arg(c, imn) : NULL;
   }
@@ -7448,7 +7486,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   if (sg) *sg = 0;
   /* <method>.super_method: the same-named method one step up the defining
      class's ancestor chain, or -1 (nil) when there is none (#3247). */
-  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && is_super_method_name(nt_str(nt, node, "name"))) {
+  if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_name_is(nt, node, SYM_SUPER_METHOD)) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     int mi = imn >= 0 ? method_obj_lookup(c, imn, NULL, NULL) : -1;
     return mi >= 0 ? cplan_super_method_target(c, mi) : -1;
@@ -7887,8 +7925,7 @@ int method_recv_node(Compiler *c, int recv) {
     return method_recv_node(c, nt_ref(nt, recv, "receiver"));
   /* a super_method call IS a method node: method_obj_target_mi resolves it
      through the parent chain, so hand it back as-is (#3247) */
-  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "super_method") &&
+  if (nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_SUPER_METHOD) &&
       method_recv_node(c, nt_ref(nt, recv, "receiver")) >= 0)
     return recv;
   NodeKind rk = nt_kind(nt, recv);
@@ -8957,8 +8994,7 @@ const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_scl
   for (int i = first; i < an; i++)
     if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return NULL;
   int recv = nt_ref(nt, st, "receiver"), sg = 0;
-  if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "singleton_class") &&
+  if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_SINGLETON_CLASS) &&
       nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0 && !nt_safe_nav(nt, recv)) {
     sg = 1;
     recv = nt_ref(nt, recv, "receiver");
@@ -9029,8 +9065,7 @@ const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st) {
   const char *nm = nt_str(nt, st, "name");
   if (!nm || (!sp_streq(nm, "prepend") && !sp_streq(nm, "include"))) return NULL;
   int sc = nt_ref(nt, st, "receiver");
-  if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || !nt_str(nt, sc, "name") ||
-      !sp_streq(nt_str(nt, sc, "name"), "singleton_class") ||
+  if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || !nt_name_is(nt, sc, SYM_SINGLETON_CLASS) ||
       nt_ref(nt, sc, "arguments") >= 0 || nt_ref(nt, sc, "block") >= 0 || nt_safe_nav(nt, sc))
     return NULL;
   int recv = nt_ref(nt, sc, "receiver");
@@ -9307,8 +9342,11 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
       if (r->recv_const && !lower_const_is(nt, nt_ref(nt, recv, "receiver"), r->recv_const)) continue;
       if (!lower_args_fit(nt, recv, r->rargc_min, r->rargc_max, r->rflags)) continue;
     }
-    if (r->recv_calls && recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
-      const char *rn = nt_str(nt, recv, "name");
+    /* (an each on a held Enumerator, lowered onto the local that holds its source: that source's call) */
+    int rc = r->recv_calls ? (int)nt_int(nt, id, "enum_held_src", -1) : -1;
+    if (rc < 0) rc = recv;
+    if (r->recv_calls && rc >= 0 && nt_kind(nt, rc) == NK_CallNode && nt_ref(nt, rc, "block") < 0) {
+      const char *rn = nt_str(nt, rc, "name");
       int k = 0;
       while (rn && r->recv_calls[k] && !sp_streq(rn, r->recv_calls[k])) k++;
       if (!rn || !r->recv_calls[k]) continue;
@@ -9615,7 +9653,7 @@ static void si_facts(Compiler *c) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = (nt_is_const_ref_kind(k)) ? key_name(c, id) : NULL;
     if (nm && (sp_streq(nm, "Queue") || sp_streq(nm, "SizedQueue") || sp_streq(nm, "ClosedQueueError"))) f->queues = 1;
-    if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "lazy")) f->lazy = 1;
+    if (k == NK_CallNode && nt_name_is(nt, id, SYM_LAZY)) f->lazy = 1;
   }
   /* each method's own verdict and the methods it may call, then its callers,
      back along those edges */
@@ -9868,7 +9906,7 @@ int list_chain_shape(const NodeTable *nt, int id) {
   if (ac > 1) return 0;
   NodeKind ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
   /* (an object's list takes the flag the run decides too, an_object_methods_all_arg's 2; a class's instance-method list does not) */
-  return ak == NK_TrueNode || (!is_instance_method_list(nt_str(nt, id, "name")) && ak != NK_FalseNode && ak != NK_NilNode && ak != NK_SplatNode);
+  return ak == NK_TrueNode || (!nt_name_has(nt, id, BN_INSTANCE_METHOD_LIST) && ak != NK_FalseNode && ak != NK_NilNode && ak != NK_SplatNode);
 }
 /* See analyze_internal.h. */
 int list_own_object_shape(const NodeTable *nt, int id) {

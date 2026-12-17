@@ -9983,6 +9983,9 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1, self = 0;
     const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
     int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
+    /* (BasicObject#initialize, which the facts do not list, takes no arguments: `new` with the module's is the
+       ArgumentError it raises, and `new` with none runs it) */
+    if (bp == -2 && bo && sp_streq(bo, "BasicObject") && sp_streq(name, "initialize")) bp = -1;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
     /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
     def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);

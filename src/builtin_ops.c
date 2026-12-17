@@ -4666,8 +4666,9 @@ static const BopShareRow bop_share_rows[] = {
    A row describes the yield and result for one receiver family, name and
    argument range. Each reader selects the rows it can use. bop_share_find
    checks explicit contracts first, then derives a contract from the first
-   eligible iterator row for the name. iter_shape_count and ty_block_yield
-   also check arity, and can use different rows for the same method.
+   eligible iterator row for the name. iter_shape_count filters by argument
+   count when known. ty_block_yield asks for a forwardable row regardless
+   of argument count.
 
    The IRF_GAP_* flags on the rows record those differences. For example,
    String#scan has a sharing contract even though neither block reader uses

@@ -908,9 +908,7 @@ int bop_share_kinds(const char *name, int *out, int max);
    The readers are bop_share (the BSH_ITER_* contracts), the block-shape desugar
    (iter_shape_count) and ty_block_yield, which the forwarded-&callable
    desugar and the boxed-element widening (analyze_pass.c
-   widen_boxed_elem_sources) ask.
-   The families are TY_STRING, BOP_ANY_ARRAY, BOP_ANY_HASH, TY_RANGE,
-   TY_FLOAT_RANGE, TY_INT, TY_FLOAT, BOP_KERNEL and BOP_ANY_RECV. */
+   widen_boxed_elem_sources) ask. See iter_rows for the receiver families. */
 typedef enum {
   YS_NONE,
   YS_ELEM,      /* an element of the receiver */

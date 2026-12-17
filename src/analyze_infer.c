@@ -3674,15 +3674,35 @@ static int an_poly_name_live(Compiler *c, const char *name) {
   const PolyCand *pcs = comp_poly_candidates(c, name, &npc);
   return an_poly_cands_live(c, pcs, npc, name);
 }
+/* ...the readers among them, a Struct's or a Data's member or an attr_reader of a class with no method of the name:
+   the instance variable's type, unified into *r (the dispatch's arm reads the slot) */
+static void an_user_attr_read_ty(Compiler *c, int id, const char *name, int argc, TyKind *r, int *found) {
+  if (argc != 0 || !comp_name_reader_any(c, name)) return;
+  int recv = nt_ref(c->nt, id, "receiver");
+  int live = an_poly_name_live(c, name);
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || cls_fact_excludes(c, recv, k) || (live && !an_poly_class_live(c, k))) continue;
+    if (comp_name_responder(c, k, name, 0) >= 0 || !call_attr_target(c, id, k, name, CT_ATTR, NULL)) continue;
+    int ix = comp_attr_ivar_index(ci, name);
+    IMEMO_DEP_CLASS(k);
+    TyKind t = ix >= 0 ? ci->ivar_types[ix] : TY_UNKNOWN;
+    if (t == TY_UNKNOWN) continue;
+    *r = *found ? ty_unify(*r, t) : t;
+    *found = 1;
+  }
+}
 /* The return a user class gives `name` at this arity, unified over every class
    that defines it and the receiver of call `id` can hold (cls_fact_excludes,
    as comp_poly_candidates_at counts the dispatch's arms), or TY_UNKNOWN when
    none does (or none has settled). The poly-dispatch union rules ask this to
    tell a name whose user answer AGREES with the builtin one from a name whose
    answer does not. */
+static void an_user_attr_read_ty(Compiler *c, int id, const char *name, int argc, TyKind *r, int *found);
 static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
   if (an_builtin_only) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN; int found = 0;
+  an_user_attr_read_ty(c, id, name, argc, &r, &found);
   int live = an_poly_name_live(c, name);
   int recv = nt_ref(c->nt, id, "receiver");
   int nr = -1;

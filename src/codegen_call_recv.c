@@ -11789,12 +11789,17 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     }
   }
   /* #hash: combine the boxed member hashes so equal-valued structs agree.
-     A member literally named `hash` shadows this with its reader (#2975). */
+     A member literally named `hash` shadows this with its reader (#2975).
+     The struct is marked while its members hash, as the runtime's hook path
+     marks a boxed one (sp_rbval_hash_key): a member that holds the struct
+     itself hashes as the fixed recursion value at the same depth either way. */
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
-    int tv5 = ++g_tmp, th5 = ++g_tmp;
+    int tv5 = ++g_tmp, th5 = ++g_tmp, tm5 = ++g_tmp, tr5 = ++g_tmp;
     Buf rb5 = expr_buf(c, recv);
-    buf_printf(b, "({ sp_%s *_t%d = %s; uint64_t _t%d = 1469598103934665603ULL;",
-               sc->c_name, tv5, rb5.p ? rb5.p : "", th5);
+    buf_printf(b, "({ sp_%s *_t%d = %s; sp_int _t%d;"
+               " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, _t%d, NULL)) { sp_poly_recur_hash_cycles++; _t%d = SP_POLY_RECUR_HASH_VALUE; }"
+               " else { int _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH, _t%d, NULL); uint64_t _t%d = 1469598103934665603ULL;",
+               sc->c_name, tv5, rb5.p ? rb5.p : "", tr5, tv5, tr5, tm5, tv5, th5);
     free(rb5.p);
     for (int i5 = 0; i5 < sc->nmembers; i5++) {
       char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
@@ -11802,7 +11807,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       emit_member_box(c, sc, i5, fb5, b);
       buf_puts(b, ")) * 1099511628211ULL;");
     }
-    buf_printf(b, " (sp_int)(_t%d >> 1); })", th5);
+    buf_printf(b, " sp_poly_recur_pop(_t%d); _t%d = (sp_int)(_t%d >> 1); } _t%d; })", tm5, tr5, th5, tr5);
     { *out = 1; return 1; }
   }
   if (is_len_alias(name) && argc == 0 && !sc->is_data) {

@@ -7635,6 +7635,28 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, lone, "right", n0nil);
         int clr = ast_call(nt, ast_lvar_read(nt, kn), "clear", -1);
         int unnil = minmax_if(nt, lone, clr, -1);
+        /* (a negative count raises before the comparator runs, as CRuby checks it first:
+           `[1, 2].max(-1) { raise }` is the ArgumentError, not the block's error) */
+        int one2 = ast_int(nt, 1), zero2 = ast_int(nt, 0);
+        int sole2 = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &one2, 1);
+        int ic = ast_const_read(nt, "Integer");
+        int isint = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "is_a?", &ic, 1);
+        int neg = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "<", &zero2, 1);
+        int intneg = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, intneg, "left", isint);
+        nt_node_set_ref(nt, intneg, "right", neg);
+        int negc = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, negc, "left", sole2);
+        nt_node_set_ref(nt, negc, "right", intneg);
+        int nts = ast_call(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "to_s", -1);
+        int m1 = ast_call_args(nt, ast_str(nt, "negative size ("), "+", &nts, 1);
+        int rp = ast_str(nt, ")");
+        int msg = ast_call_args(nt, m1, "+", &rp, 1);
+        int rargs[2] = { ast_const_read(nt, "ArgumentError"), msg };
+        int nraise = ast_call(nt, -1, "raise", ast_args(nt, rargs, 2));
+        nt_node_set_int(nt, nraise, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, nraise);
+        int negchk = minmax_if(nt, negc, nraise, -1);
         int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
         if (top < 0) return;
         int ta = an_interpose_recv_call(c, top, "to_a", -1);
@@ -7679,11 +7701,12 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, fin, "block", -1);
         nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
         if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
-        int body[4];
+        int body[5];
         int nb = 0;
         if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
         body[nb++] = hold;
         body[nb++] = unnil;
+        body[nb++] = negchk;
         body[nb++] = fin;
         int run = ast_stmts(nt, body, nb);
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
@@ -10280,6 +10303,15 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (poly_self && brt == -1 && !accessor) bam_pin_class_arms(c, id, sym, call, bcall);
     comp_grow_node_arrays(c);
     walk_scope(c, body, ws_idx, -1);
+    /* the block lane's min(n) { } or max(n) { }: the comparator's sort the enum-chain row lowers it to, as for a
+       call written so (a wrapper is made after the lowerings ran; desugar_public_send_recv asks the row the same way) */
+    if (bcall >= 0 && is_minmax_query(sym) && nt_ref(nt, bcall, "arguments") >= 0) {
+      /* (its `first(*__minmax_n)` takes the count the rest holds, split by its length: the splats of the
+         program were split before the wrapper existed) */
+      int lbase = nt->count;
+      lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, bcall);
+      expand_static_splat_args(c, lbase, nt->count);
+    }
     /* the builtin takes the rest by its run-time length, as any
        `recv.m(*a)` of a range of counts does (the splat expansion ran
        before this wrapper existed) */

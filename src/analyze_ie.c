@@ -2629,6 +2629,32 @@ int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
 }
 
+/* Protected singleton access is relative to the effective self. The
+   early alias pass may have rebound marks before the target map is
+   populated. Only a direct class receiver proves the caller then. */
+int ie_caller_class_value(Compiler *c, int id) {
+  int target = ie_class_eval_target(c, id);
+  if (target >= -1) return target;
+  if (ie_class_of(c, id) != -1) return -1;
+  if (!ie_rebound_node(c, id)) {
+    int body = self_class_body(c, id);
+    if (body >= 0) return body;
+    Scope *s = comp_scope_of(c, id);
+    return s && s->is_cmethod ? s->class_id : -1;
+  }
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int at = id; at >= 0 && at < n; at = par[at]) {
+    if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
+    if (nt_kind(c->nt, at) != NK_BlockNode) continue;
+    int call = par[at];
+    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) continue;
+    int r = nt_ref(c->nt, call, "receiver");
+    return r >= 0 ? class_recv_static_ci(c, r) : -1;
+  }
+  return -1;
+}
+
 int ie_class_eval_target(Compiler *c, int body) {
   if (!c->ie_map.ccls || body < 0 || body >= c->ie_map.cap || !c->ie_map.ccls[body]) return -2;
   return c->ie_map.ccls[body] - 2;

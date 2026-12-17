@@ -43153,9 +43153,8 @@ static void rewrite_ivar_reflection_supers(Compiler *c) {
    constant would not */
 static int cm_alias_has_subclass(Compiler *c, int ci) {
   for (int k = 0; k < c->nclasses; k++) {
-    int sc = k != ci ? class_def_super(c->nt, c->classes[k].def_node) : -1;
-    const char *sn = sc >= 0 ? nt_str(c->nt, sc, "name") : NULL;
-    if (sn && sp_streq(sn, c->classes[ci].name)) return 1;
+    int wr = -1;
+    if (k != ci && class_super_index(c, k, &wr) == ci) return 1;
   }
   return 0;
 }
@@ -43365,7 +43364,8 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
   if (index && nt_ref(nt, id, "block") >= 0) return;
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci)) return;
+  int dynamic_self = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci);
+  if (dynamic_self && !index) return;
   /* A known class receiver cannot be nil. Its missing arm must still
      be eligible for the ordinary class-side hook rewrite. */
   if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);
@@ -43414,12 +43414,23 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   /* A saved constructor either follows its first capture or has a
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
-  char *target = sp_xstrdup(rn);
-  cm_alias_set_receiver(c, id, ci);
-  if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
-  nt_node_set_str(nt, id, "name", target);
+  /* An inherited constructor builds the receiving subclass. Preserve
+     self and use the same builtin constructor marker as Record.[] calls. */
+  if (dynamic_self && recv < 0) {
+    int sn = nt_new_node(nt, "SelfNode");
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    nt_set_self_receiver(nt, id, sn);
+  }
+  if (dynamic_self) mark_record_index_ctor(nt, id, ci);
+  else {
+    char *target = sp_xstrdup(rn);
+    cm_alias_set_receiver(c, id, ci);
+    if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
+    nt_node_set_str(nt, id, "name", target);
+    free(target);
+  }
   nt_mark_builtin_call(nt, id);
-  free(target);
 }
 /* Can the program's order not prove that call id runs after the singleton
    alias statement an? A call written in a block, lambda or proc ahead of the
@@ -43627,6 +43638,9 @@ static int desugar_record_value_aliases(Compiler *c) {
 /* nil before the first binding, false for the prior def, true for a
    public alias and the SP_VIS_* integer for a nonpublic one. */
 enum { CMA_PRIOR = -1 };
+static int cm_alias_state(NodeTable *nt, int vis) {
+  return vis == CMA_PRIOR ? nt_new_node(nt, "FalseNode") : vis == SP_VIS_PUBLIC ? nt_new_node(nt, "TrueNode") : ast_int(nt, vis);
+}
 
 /* Queue writes against the original statements. after[statement] is
    its write. after[list] is zero for an untouched list, -1 for a list
@@ -43634,7 +43648,7 @@ enum { CMA_PRIOR = -1 };
 static void cm_alias_mark(Compiler *c, int *after, int st, int at, const char *flag, int vis, const CmAlias *alias) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count;
-  int value = vis == CMA_PRIOR ? nt_new_node(nt, "FalseNode") : vis == SP_VIS_PUBLIC ? nt_new_node(nt, "TrueNode") : ast_int(nt, vis);
+  int value = cm_alias_state(nt, vis);
   after[at] = ast_gvar_write(nt, flag, value);
   if (!after[st]) after[st] = -1;
   int bn = 0; const int *b = nt_arr(nt, st, "body", &bn);
@@ -43676,7 +43690,8 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
   if (a->last_word) {
     for (const LrDef *v = a->capture + 1; v <= a->last_word; v++) {
       if (v->kind != LR_VIS) continue;
-      if (!vis_word_literal(nt, v->node, NULL) || nt_kind(nt, par[v->node]) != NK_StatementsNode) return 0;
+      const char *word = vis_word_literal(nt, v->node, NULL);
+      if (!word || (nt_kind(nt, par[v->node]) != NK_StatementsNode && !class_method_vis_of_name(word))) return 0;
     }
   }
   if (a->prior >= 0) {
@@ -43688,8 +43703,16 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
   if (a->last_word) {
     for (const LrDef *v = a->capture + 1; v <= a->last_word; v++) {
       if (v->kind != LR_VIS) continue;
-      cm_alias_mark(c, after, par[v->node], v->node, flag, v->vis, alias);
+      if (nt_kind(nt, par[v->node]) == NK_StatementsNode)
+        cm_alias_mark(c, after, par[v->node], v->node, flag, v->vis, alias);
+      else {
+        int base = nt->count;
+        int *pre = sp_xmalloc(2 * sizeof *pre);
+        pre[0] = ast_gvar_write(nt, flag, cm_alias_state(nt, v->vis));
+        cm_alias_guard(c, v->node, base, pre, 1, cm_alias_class_ref(c, alias->ci));
+      }
     }
+    if (a->last_word->may) nt_node_set_int(nt, an, "record_alias_cond", 1);
     nt_node_set_int(nt, an, "record_alias_word", a->last_word->node + 1);
     nt_node_set_int(nt, an, "record_alias_vis_mask", a->vis_mask);
   }

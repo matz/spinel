@@ -31,3 +31,16 @@ pool.relabel
 p pool.size
 p pool.instance_variables
 p proxy.instance_variables
+
+# a block forwarded to the constructor through a method, and one a
+# constructor hands on to another, still count on the Proxy
+class Pair
+  def initialize = (@inner = Pool.new(1) { yield })
+  def inner = @inner
+end
+class Proxy
+  def build(&) = Pool.new(1, &)
+end
+proxy.instance_eval { build { @made += 1; 0 } }
+proxy.instance_eval { Pair.new { @made += 1; 0 } }
+p proxy.made

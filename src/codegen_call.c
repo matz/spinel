@@ -329,12 +329,14 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   const char *saved_self_fb = g_yield_self_fallback;
   const char *saved_deref_fb = g_yield_self_deref_fallback;
   int saved_emcls_fb = g_yield_emitting_class_fallback;
+  int saved_ie_fb = g_yield_ie_class_fallback;
   if (!fwd_block) {
     /* a literal block runs under this call site's self; the block that was
        current keeps its own self one level out (see codegen_iter.c) */
     g_yield_self_fallback2 = saved_self_fb;
     g_yield_self_deref_fallback2 = saved_deref_fb;
     g_yield_emitting_class_fallback2 = saved_emcls_fb;
+    g_yield_ie_class_fallback2 = saved_ie_fb;
     g_yield_self_fallback = g_self;
     g_yield_self_deref_fallback = g_self_deref;
     g_yield_emitting_class_fallback = g_emitting_class_id;
@@ -348,6 +350,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     g_yield_slot_handle_fallback = g_yield_slot_handle;
     g_yield_lowered_fallback = g_current_scope_is_lowered;
     g_yield_lowered_blk_fallback = g_lowered_blk_name;
+    g_yield_ie_class_fallback = g_ie_class_id;
   }
   g_block_id = fwd_block ? saved_block : block;
   g_block_nren = fwd_block ? saved_bnren : saved_nren;
@@ -638,14 +641,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      typed it (`Pool.new(@size) { }` in `proxy.instance_eval { }` stored the
      Integer the Proxy holds into the boxed slot the Pool's @x is). The
      block it yields to is the caller's, and takes the caller's back. */
-  int sv_ie_cls = g_ie_class_id, sv_ie_fb = g_yield_ie_class_fallback;
-  if (!fwd_block) g_yield_ie_class_fallback = sv_ie_cls;
+  int sv_ie_cls = g_ie_class_id;
   g_ie_class_id = -1;
   int save_ind = g_indent; g_indent = din;
   emit_stmts(c, m->body, b, din);
   g_indent = save_ind;
   g_ie_class_id = sv_ie_cls;
-  g_yield_ie_class_fallback = sv_ie_fb;
   emit_indent(b, g_indent + 1);
   buf_printf(b, "_t%d;\n", st);
   emit_indent(b, g_indent); buf_puts(b, "})");

@@ -431,7 +431,8 @@ typedef struct {
   const char *self_fallback2;
   const char *self_deref_fallback2;
   int         emitting_class_fallback2;
-  int         ie_class_fallback;    /* the caller's instance_eval class for a block a spliced constructor yields to; -2 none */
+  int         ie_class_fallback;     /* beside emitting_class_fallback: the instance_eval class the block was written under */
+  int         ie_class_fallback2;
   int         lowered_fallback;
   const char *lowered_blk_fallback;
   const char *proc_ref;
@@ -597,6 +598,7 @@ static inline void cg_loop_leave(CgLoopState sv) { g_cg.loop = sv; }
 #define g_yield_self_deref_fallback2       (g_cg.yield.self_deref_fallback2)
 #define g_yield_emitting_class_fallback2   (g_cg.yield.emitting_class_fallback2)
 #define g_yield_ie_class_fallback          (g_cg.yield.ie_class_fallback)
+#define g_yield_ie_class_fallback2         (g_cg.yield.ie_class_fallback2)
 #define g_yield_lowered_fallback           (g_cg.yield.lowered_fallback)
 #define g_yield_lowered_blk_fallback       (g_cg.yield.lowered_blk_fallback)
 #define g_yield_proc_ref                   (g_cg.yield.proc_ref)

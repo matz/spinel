@@ -10272,6 +10272,15 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (poly_self && brt == -1 && !accessor) bam_pin_class_arms(c, id, sym, call, bcall);
     comp_grow_node_arrays(c);
     walk_scope(c, body, ws_idx, -1);
+    /* the block lane's min(n) { } or max(n) { }: the comparator's sort the enum-chain row lowers it to, as for a
+       call written so (a wrapper is made after the lowerings ran; desugar_public_send_recv asks the row the same way) */
+    if (bcall >= 0 && is_minmax_query(sym) && nt_ref(nt, bcall, "arguments") >= 0) {
+      /* (its `first(*__minmax_n)` takes the count the rest holds, split by its length: the splats of the
+         program were split before the wrapper existed) */
+      int lbase = nt->count;
+      lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, bcall);
+      expand_static_splat_args(c, lbase, nt->count);
+    }
     /* the builtin takes the rest by its run-time length, as any
        `recv.m(*a)` of a range of counts does (the splat expansion ran
        before this wrapper existed) */

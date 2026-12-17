@@ -1329,8 +1329,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); ", tpa);
       buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tfv, tpa, tfv);
       buf_printf(b, "const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT_STR(_t%d); ", tfs, tfv, tfs);
-      buf_printf(b, "sp_File_write_bin(_t%d, sp_str_format_polyarr(_t%d, _t%d)); sp_box_nil(); })",
-                 tio3, tfs, tpa);
+      buf_printf(b, "sp_File_write_bin(_t%d, %s(_t%d, _t%d)); sp_box_nil(); })",
+                 tio3, str_format_fn_lit(NULL), tfs, tpa);
       c->args_in_call = recv;
       return 1;
     }

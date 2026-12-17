@@ -2064,7 +2064,16 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (cg_qm && !cg_own) {
       /* the value or the class of that leaf, as the typing chose */
       int cg_cls;
-      const char *cg_key = const_get_resolve_at(c, id, cg_rk, cg_qm, &cg_cls);
+      /* a constant only an include that may not run brings (`include Base if c`):
+         the module's, where the run says the include ran, else NameError */
+      int cg_mm = cg_inherit && cg_rk >= 0 && cg_rk < c->nclasses ? class_const_by_may_mixin(c, cg_rk, cg_qm) : -1;
+      const char *cg_key = const_get_resolve_at(c, id, cg_mm >= 0 ? cg_mm : cg_rk, cg_qm, &cg_cls);
+      int cg_mg = cg_mm >= 0 && (cg_key || cg_cls >= 0);
+      if (cg_mg) {
+        const char *cgq = class_ruby_name(c, cg_rk);
+        buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
+                   cg_rk, cg_mm, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+      }
       /* a class value receiver reads the one slot only where its class
          sees it: a class whose chain holds no such constant raises
          NameError, as CRuby's lookup misses (`[Own, Other].each { |k|
@@ -2109,7 +2118,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && cgh.r.handle && !cgv->init_guarded) {
+        if (cgv && cgh.r.handle) {
           size_t sref_len = strlen(cg_key) + 5;
           char *sref = sp_xmalloc(sref_len);
           snprintf(sref, sref_len, "cst_%s", cg_key);
@@ -2119,6 +2128,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         else buf_printf(b, "cst_%s", cg_key);
         if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
+        if (cg_mg) buf_puts(b, ")");
         return 1;
       }
       /* A CLASS or module name: const_get answers the class object. The lookup
@@ -2127,6 +2137,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (cg_cls >= 0) {
         if (repr_as_ty(c, id) == TY_CLASS) buf_printf(b, "((sp_Class){%d})", cg_cls);
         else buf_printf(b, "sp_box_class((sp_Class){%d})", cg_cls);
+        if (cg_mg) buf_puts(b, ")");
         return 1;
       }
       /* a builtin class or module the receiver's chain does not hold is the top-level one
@@ -6453,6 +6464,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         int yes = lit0 ? const_defined_from(c, rk0c, cn0) &&
                          !(vci < 0 && const_defined_basic_object_misses(c, recv, cn0))
                        : const_defined_known(c, CG_NONE, cn0);
+        /* a constant only an include that may not run brings: defined where it ran */
+        int mm0 = lit0 && !yes && rk0c >= 0 && rk0c < c->nclasses && !strstr(cn0, "::") ? class_const_by_may_mixin(c, rk0c, cn0) : -1;
+        if (mm0 >= 0) {
+          buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
+          buf_printf(b, "), sp_class_le((sp_Class){%d}, (sp_Class){%d}))", rk0c, mm0);
+          return 1;
+        }
         /* a constant two modules own (A__X, B__X) has no flat X: the classes
            that see it answer below */
         if (!lit0 && !yes) yes = const_defined_any_class(c, cn0);
@@ -7476,6 +7494,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* a descendant of self's class overrides the def (cplan_self_root_override) */
     if (!shadowed && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls) &&
         cplan_root_switch(c, id, ecls)) shadowed = 1;
+    if (!shadowed && cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)) shadowed = 1;
     if (!shadowed) { emit_method_call(c, id, b); return 1; }
   }
   /* bare call to a sibling class method (inside def self.foo, calling bar()) */

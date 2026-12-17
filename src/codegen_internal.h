@@ -186,7 +186,6 @@ const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);
-int civ_slot_shares_module(Compiler *c, int cid, const char *nm);   /* the Module reopening whose slots the Class reopening's ivar nm shares, or -1 */
 int civ_slot_per_builtin(Compiler *c, int cid);   /* a Class or Module reopening: its class-level ivars are a slot per builtin class */
 void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype, TyKind t,
                         const char *init, Buf *b);
@@ -3725,8 +3724,6 @@ int diagnose_eval_call(Compiler *c, int id);
 int diagnose_unsupported_call(Compiler *c, int id);
 int cls_value_owns_name(Compiler *c, int id, const char *name);
 int diag_user_defines(Compiler *c, int id, const char *name);
-int recv_user_defines(Compiler *c, const char *name);
-int recv_user_defines_instance(Compiler *c, const char *name);
 int emit_object_ivar_list(Compiler *c, int recv, int cid, Buf *b);
 void emit_exc_user_cls_id(const char *p, Buf *b);
 void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, TyKind rt, int cid, const char *sym, Buf *b);

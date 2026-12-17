@@ -282,6 +282,7 @@ static const char *class_leaf_name(const char *n) {
    (0: not yet): a class met again no nearer is not searched again, since
    modules that each include several of the ones before them are reached by
    a number of routes that grows with every link. */
+static int g_cmhc_sure;   /* (class_sure_has_const: the mixins that may not run are not walked) */
 static int class_may_have_const_from(Compiler *c, int k, const char *nm, int *sub, int depth, int *seen) {
   if (k < 0 || k >= c->nclasses || depth > 32) return 0;
   if (seen[k] && seen[k] <= depth + 1) return 0;
@@ -313,6 +314,17 @@ static int class_may_have_const_from(Compiler *c, int k, const char *nm, int *su
     if (class_may_have_const_from(c, ki->included_mods[i], nm, sub, depth + 1, seen)) return 1;
   for (int i = 0; i < ki->nprepended_mods; i++)
     if (class_may_have_const_from(c, ki->prepended_mods[i], nm, sub, depth + 1, seen)) return 1;
+  /* an include or a prepend the record holds that may not run (under a
+     condition the run decides) brings the module's constants when it does */
+  if (!g_cmhc_sure) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      int m = elab_mixin_module(c, &mx[i]);
+      if (m >= 0 && m < c->nclasses && class_may_have_const_from(c, m, nm, sub, depth + 1, seen)) return 1;
+    }
+  }
   /* a class's chain ends at Object, whose modules (a top-level include,
      Kernel) a scoped read reaches, though not Object's own constants: not a
      module's, nor a class's below BasicObject (`K::C`, with C in a module
@@ -441,6 +453,28 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
     if (sp_streq(c->ffi_consts[i].mod, pn) && sp_streq(c->ffi_consts[i].name, nm)) return -1;
   *missing = 1;
   return -1;
+}
+/* The module among the includes and prepends of program class or module
+   k that may not run whose constants hold nm, where k's ancestry as it
+   stands for sure holds no such constant: the one whose run decides
+   whether `K::NM` finds it. -1 for none, or for more than one. */
+int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
+  if (k < 0 || k >= c->nclasses || !nm || c->classes[k].is_builtin_const || c->classes[k].is_native_class) return -1;
+  int sub = -1;
+  g_cmhc_sure = 1;
+  int sure = class_may_have_const(c, k, nm, &sub, 0);
+  g_cmhc_sure = 0;
+  if (sure) return -1;
+  int nmx = 0, mod = -1;
+  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+    int m = elab_mixin_module(c, &mx[i]);
+    if (m < 0 || m >= c->nclasses || m == mod || !class_may_have_const(c, m, nm, &sub, 1)) continue;
+    if (mod >= 0) return -1;
+    mod = m;
+  }
+  return mod;
 }
 /* See compiler.h. */
 int class_lacks_const(Compiler *c, int k, const char *nm) {
@@ -3886,7 +3920,10 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
       !builtin_io_const_own(c, recv, cgn))
     return NULL;
   int kc = -1;
-  const char *key = const_get_resolve_at(c, id, rk, cgn, &kc);
+  /* (a constant only an include that may not run brings: the module's, codegen asks the run) */
+  int inherit = argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_TrueNode);
+  int mm = inherit && rk >= 0 && rk < c->nclasses ? class_const_by_may_mixin(c, rk, cgn) : -1;
+  const char *key = const_get_resolve_at(c, id, mm >= 0 ? mm : rk, cgn, &kc);
   if (!key && kc >= 0) { *cls = kc; return NULL; }
   /* a leaf the receiver does not see is a NameError (cg_flat_seen) */
   if (!key && !cg_flat_seen(c, rk, cgn)) return NULL;
@@ -4743,6 +4780,8 @@ static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void 
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_DefNode) return NT_WALK_SKIP;
   if (ty_k == NK_BlockNode && depth > 0) return NT_WALK_SKIP; /* inner block's breaks don't escape */
+  /* nor an inner while's, until's or for's: they leave that loop */
+  if ((ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode) && depth > 0) return NT_WALK_SKIP;
   if (ty_k == NK_BreakNode) {
     TyKind t = TY_NIL;
     int v = nt_ref(nt, id, "arguments");

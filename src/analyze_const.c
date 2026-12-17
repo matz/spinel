@@ -809,8 +809,16 @@ ConstReadEffect an_const_read_effect(Compiler *c, int id) {
      flag, asks none) */
   int cp = const_class_presence(c, id, 0);
   if (cp && !an_class_presence_is_read(c, cp - 1)) cp = 0;
+  /* `Own::LIMIT` with LIMIT in a module Own includes under a condition: found where the include ran */
+  int mg = 0, mm = -1, par = k == NK_ConstantPathNode ? nt_ref(c->nt, id, "parent") : -1;
+  if (par >= 0 && nt_kind_is_constant(nt_kind(c->nt, par))) {
+    int pk = const_node_class_index(c, par);
+    const char *leaf = nt_str(c->nt, id, "qc_orig_name") ? nt_str(c->nt, id, "qc_orig_name") : nt_str(c->nt, id, "name");
+    mm = pk >= 0 ? class_const_by_may_mixin(c, pk, leaf) : -1;
+    if (mm >= 0) mg = pk + 1;
+  }
   return (ConstReadEffect){ const_has_flag(lv) && (k != NK_ConstantPathNode || const_path_reaches_leaf_const(c, id)) ? lv : NULL,
-                           cp };
+                           cp, mg, mm };
 }
 
 /* See analyze.h. */

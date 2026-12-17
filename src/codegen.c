@@ -30701,7 +30701,7 @@ char *codegen_program(const NodeTable *nt) {
         char name[512]; snprintf(name, sizeof name, "civ_%s_%s", ci->name, iv);
         /* (a slot per builtin class, emit_civ_slot_decl: each one's) */
         if (civ_slot_per_builtin(c, i)) {
-          if (civ_slot_shares_module(c, i, ci->ivars[j]) >= 0) continue;   /* (marked as Module's) */
+          if (holder_shared_module_ivar(c, i, ci->ivars[j]) >= 0) continue;   /* (marked as Module's) */
           snprintf(name, sizeof name, "civ_%s_%s__tab[_ci]", ci->name, iv);
           size_t at = mk.len;
           buf_puts(&mk, "  for (int _ci = 0; _ci < SP_CIV_NSLOT; _ci++) {\n");

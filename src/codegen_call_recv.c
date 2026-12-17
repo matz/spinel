@@ -12820,6 +12820,18 @@ static void emit_obj_builtin_text(Compiler *c, int id, int recv, int cid, int wa
   free(obj.p);
 }
 
+/* Is class id k in the "iof_skip" list skip (",3,7") a method_missing split wrote on its instance_of? test? */
+static int iof_skip_has(const char *skip, int k) {
+  for (const char *p = skip; p && *p; ) {
+    if (*p == ',') p++;
+    char *e;
+    long v = strtol(p, &e, 10);
+    if (e == p) break;
+    if (v == k) return 1;
+    p = e;
+  }
+  return 0;
+}
 int emit_object_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -12994,8 +13006,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
             buf_printf(b, "({ sp_int _t%d = (", t9); emit_expr(c, recv, b);
             buf_printf(b, ")->cls_id; ");
             int first = 1;
+            /* (a method_missing split's test leaves out the singleton classes whose own method answers its name:
+               iof_skip, mm_iof_skip_mark) */
+            const char *skip = nt_str(nt, id, "iof_skip");
             for (int k = 0; k < c->nclasses; k++) {
               if (!visible_as_target(c, k, target)) continue;
+              if (skip && iof_skip_has(skip, k)) continue;
               buf_printf(b, "%s_t%d == %d", first ? "" : " || ", t9, k);
               first = 0;
             }

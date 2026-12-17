@@ -44576,6 +44576,20 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
   return VO_CONT;
 }
 
+/* The singleton classes in sg[0..n) of objects of class k (an object's own `def o.m`, `extend`, `class << o`):
+   written on the method_missing split's `instance_of?(K)` test q as "iof_skip", the cls ids the test leaves out
+   (emit_object_call), as an object whose singleton class answers the name is no miss though instance_of?(K)
+   holds for it */
+static void mm_iof_skip_mark(Compiler *c, NodeTable *nt, int q, int k, const int *sg, int n) {
+  char buf[16 * 12 + 1];
+  size_t len = 0;
+  buf[0] = 0;
+  for (int i = 0; i < n; i++)
+    if (c->classes[sg[i]].is_singleton_of - 1 == k && len + 12 < sizeof buf)
+      len += (size_t)snprintf(buf + len, sizeof buf - len, ",%d", sg[i]);
+  if (len) nt_node_set_str(nt, q, "iof_skip", sp_xstrdup(buf));
+}
+
 static int mm_value_may_be_nil(Compiler *c, int n) {
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
@@ -45235,6 +45249,9 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (the classes with a method_missing whose method of the name a run-time visibility edit may close: an arm each,
        taken where the receiver no longer answers the name publicly) */
     int vmiss[16], nvmiss = 0;
+    /* (the singleton classes of an object the call may have whose own method answers the name: instance_of? holds
+       for such an object too, and its test of a missing class leaves them out, iof_skip) */
+    int ansg[16], nansg = 0;
     int vsite = vis_rt && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !is_send_family(nm) && !dedit_call_vis_exempt(nt, id) &&
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
@@ -45304,7 +45321,11 @@ int desugar_missing_method_calls(Compiler *c) {
           if (any_built && !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
           int mu = mm_user_cached(c, id, k, mm_cls_cache);
           if (mu < 0) { others = 1; continue; }
-          if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) { others = 1; continue; }
+          if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
+            if (c->classes[k].is_singleton_of) { if (nansg >= 16) { nmiss = -1; break; } ansg[nansg++] = k; }
+            others = 1;
+            continue;
+          }
           /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
              plan's arms have it, mm_made_after_a_call) */
           if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) { others = 1; continue; }
@@ -45410,6 +45431,7 @@ int desugar_missing_method_calls(Compiler *c) {
           if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
             if (vsite && mu >= 0 && nvmiss < 16 && !c->classes[k].is_singleton_of && !comp_class_anonymous(c, k))
               vmiss[nvmiss++] = k;
+            if (c->classes[k].is_singleton_of) { if (nansg >= 16) { nmiss = -1; break; } ansg[nansg++] = k; }
             others = 1;
             continue;
           }
@@ -45646,6 +45668,7 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_ref(nt, q, "arguments", qa);
       /* (Kernel's, not a class's own `instance_of?`) */
       nt_mark_builtin_call(nt, q);
+      mm_iof_skip_mark(c, nt, q, miss[i], ansg, nansg);
       if (str_arm && miss[i] == str_class) {
         if (str_guard >= 0) {
           int test = fwd_new_node_like(nt, id, "AndNode");

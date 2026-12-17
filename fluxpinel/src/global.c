@@ -690,6 +690,9 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
         sp_RbVal v;
         FX_UNLOCKED(v = sp_File_flock(io, op | LOCK_NB));
         if (sp_poly_truthy(v)) { *out = v; return 1; }
+        /* a signal that came between two sleeps: its trap runs, or the
+           default SIGINT raises, while the call waits */
+        fx_poll();
         FX_UNLOCKED(sp_sleep(0.001));
       }
     }

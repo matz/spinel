@@ -52,3 +52,11 @@ end
 S.make(3) { |s| p [:sblk, s.a] }
 p S.made(4) { |s| p [:sblk, s.a] }
 p S.made(5)
+
+# a method of the program spelled as the entry's clone is in C keeps apart
+class R
+  def initialize_entry_pf = :own
+  def initialize_entry = :own_entry
+end
+p R.make(6).initialize_entry_pf
+p R.make(7).initialize_entry

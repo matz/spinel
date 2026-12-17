@@ -15582,18 +15582,18 @@ const char *cplan_bare_fixed_self_text(Compiler *c, int id, char *buf, size_t ca
 /* Every self bare call id may run on explicitly undefs the Kernel function and
    raises NoMethodError / NameError (so even core Kernel names like `puts` or
    `rand` must raise instead of falling through to the builtin). Only shapes
-   emit_unresolved_self lowers (no block, no splat/block-arg) return 1 so
+   emit_unresolved_self lowers (no evaluated block argument or raw forwarding) return 1 so
    inference, call_plan, and codegen stay symmetric. */
 static int bare_all_undef_raise(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!kernel_private_method(nm) && !kernel_fn_alias_name(nm))) return 0;
-  if (!cplan_bare_site(c, id) || cplan_top_self_held(c, id)) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (!cplan_bare_site(c, id)) return 0;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && !nt_int(nt, id, "fwd_forwarded", 0)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
-  int kw = nt_argv_has_keywords(nt, argv, argc);
-  if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | (kw ? 0 : NT_ARG_SPLAT))) return 0;
+  if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
   int sel[64], n = cplan_bare_selves(c, id, sel, 64);
   if (n <= 0) return 0;
   for (int i = 0; i < n; i++) {
@@ -15615,7 +15615,7 @@ int cplan_bare_raises(Compiler *c, int id) {
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
-  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 && cplan_bare_raises(c, id);
+  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
 }
@@ -15754,7 +15754,6 @@ int cplan_kernel_undef_at(Compiler *c, int id, int iec, int emc) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm || nt_ref(nt, id, "receiver") >= 0 || cplan_builtin_call(c, id)) return 0;
   if (bare_all_undef_raise(c, id)) return 1;
-  if (cplan_top_self_held(c, id)) return 0;
   int self = cplan_bare_self_at(c, id, iec, emc);
   if (self < 0 || !cplan_undefined(c, self, 0, nm)) return 0;
   BareArm a = cplan_bare_arm(c, id, self);

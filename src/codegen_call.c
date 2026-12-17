@@ -20651,8 +20651,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
   int splat = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
   int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
                !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
-               (kw ? nt_ref(nt, m, "block") < 0 : !splat);
-  int gather = staged && kw && (splat || nt_kwh_splats_only(nt, argv[argc - 1]));
+               (!(kw || splat) || nt_ref(nt, m, "block") < 0 || nt_int(nt, m, "fwd_forwarded", 0));
+  int gather = staged && (splat || (kw && nt_kwh_splats_only(nt, argv[argc - 1])));
   int t0 = g_tmp + 1;
   g_tmp += argc;
   /* (the operands, written first: a raise that runs none has no
@@ -21233,7 +21233,7 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
     emit_missing_each(c, id, argc, argv, b);
     return 1;
   }
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_ref(nt, id, "block") >= 0 && !cplan_bare_raises_at(c, id, g_ie_class_id)) return 0;
   /* Redirecting a bare identifier onto self preserves its vcall flag
      and the NameError a rescue observes (#3037). */
   if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {
@@ -21252,7 +21252,8 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   int kw = nt_argv_has_keywords(nt, argv, argc);
   BareFallback how = BARE_FALL_NONE;
   if (!other) {
-    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | (kw ? 0 : NT_ARG_SPLAT))) return 0;
+    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+    if (!kw && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) && !cplan_bare_raises(c, id)) return 0;
     /* A rescue alone cannot rule out a subclass's reader or a
        method_missing that takes keywords. */
     if (kw && !cplan_bare_misses(c, id)) return 0;

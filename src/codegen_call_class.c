@@ -2110,7 +2110,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && cgh.r.handle && !cgv->init_guarded) {
+        if (cgv && cgh.r.handle) {
           size_t sref_len = strlen(cg_key) + 5;
           char *sref = sp_xmalloc(sref_len);
           snprintf(sref, sref_len, "cst_%s", cg_key);

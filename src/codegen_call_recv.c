@@ -6717,11 +6717,76 @@ static void emit_boxed_merge_pairs(Compiler *c, int mblk, int tr, int tb, Buf *b
   if (view >= 0) view_pop(c, view);
 }
 
+/* Keep a fixed argument list on the stack and take a snapshot of each
+   splat as it occurs. The first lookup sees the effects of the last operand. */
+static int emit_boxed_operand_list(Compiler *c, const int *argv, int argc, int n, Buf *b) {
+  int keys;
+  if (nt_argv_has_splat(c->nt, argv, argc)) {
+    int ts = emit_splat_keys(c, argc, argv, b);
+    keys = ++g_tmp;
+    buf_printf(b, "sp_RbVal *_t%d = _t%d->data; sp_int _t%d = _t%d->len; ", keys, ts, n, ts);
+  }
+  else {
+    keys = emit_rooted_key_list(c, argv, argc, b);
+    buf_printf(b, "sp_int _t%d = %d; ", n, argc);
+  }
+  return keys;
+}
+
+/* The receiver and all the arguments have run. Converting a source
+   through #to_hash and resolving conflicts come after the frozen check. */
+static void emit_hash_update_check(TyKind rt, const char *name, int tr, Buf *b) {
+  buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\");", tr, name);
+  buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
+}
+
+/* A splat supplies zero or more hashes. Hold the whole argument list
+   before evaluating &block and before copying or mutating the receiver. */
+int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  int argc, block = nt_ref(c->nt, id, "block");
+  const int *argv = call_args(c->nt, id, &argc);
+  int copy = sp_streq(name, "merge");
+  buf_puts(b, "({ ");
+  int tr = ++g_tmp;
+  if (recv >= 0) tr = hold_operand(c, recv, rt, copy || rt == TY_POLY, tr, 1, " ", b);
+  else {
+    buf_printf(b, "sp_RbVal _t%d = ", tr); emit_call_self_boxed(c, id, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  }
+  int count = ++g_tmp, args = emit_boxed_operand_list(c, argv, argc, count, b);
+  int tp = block >= 0 ? emit_held_block_proc(c, block, b) : -1;
+  if (copy || rt == TY_POLY)
+    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
+                  " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, _t%d, _t%d)); ",
+               tr, tr, name, tr, count, args);
+  if (copy) {
+    int original = tr;
+    tr = ++g_tmp;
+    buf_printf(b, "sp_PolyPolyHash *_t%d = sp_poly_hash_merge(_t%d, sp_box_nil()); SP_GC_ROOT(_t%d); ", tr, original, tr);
+    rt = TY_POLY_POLY_HASH;
+  }
+  else if (rt == TY_POLY) buf_printf(b, "sp_poly_hash_check_mutable(_t%d); ", tr);
+  else emit_hash_update_check(rt, name, tr, b);
+  int ti = ++g_tmp;
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) { sp_RbVal _src = _t%d[_t%d]; ",
+             ti, ti, count, ti, args, ti);
+  char dst[32]; snprintf(dst, sizeof dst, "_t%d", tr);
+  buf_puts(b, tp >= 0 ? "sp_poly_hash_merge_blk(" : "sp_poly_hash_merge_into(");
+  emit_boxed_text(c, rt, dst, b);
+  if (tp >= 0) buf_printf(b, ", _src, _t%d, \"%s\");", tp, name);
+  else buf_puts(b, ", sp_poly_hash_merge_arg(_src));");
+  buf_printf(b, " } _t%d; })", tr);
+  return 1;
+}
+
 /* Evaluate the source and explicit block before copying. The implicit
    to_hash conversion runs inside merge, after the copy already exists. */
 static int emit_merge_any_block_boxed(Compiler *c, int id, int recv, int arg, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
+  if (nt_kind(nt, arg) == NK_SplatNode)
+    return emit_hash_merge_sources(c, id, recv, TY_POLY, b);
   int blk = resolve_forwarded_block(c, block);
   int literal = nt_kind(nt, blk) == NK_BlockNode;
   if (!literal && nt_kind(nt, block) != NK_BlockArgumentNode) return 0;
@@ -6967,37 +7032,6 @@ static int emit_merge_bang_boxed_block(Compiler *c, int id, int recv, const int 
   return 1;
 }
 
-/* The receiver and all the arguments have run. Converting a source
-   through #to_hash and resolving conflicts come after the frozen check. */
-static void emit_hash_update_check(TyKind rt, const char *name, int tr, Buf *b) {
-  buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\");", tr, name);
-  buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
-}
-
-/* A boxed table accepts every source layout. A splat can likewise bring
-   any layout to a typed table. The runtime snapshots the source's keys. */
-static int emit_hash_update_sources(Compiler *c, int recv, TyKind rt, const char *name,
-                                    const int *argv, int argc, int blk, Buf *b) {
-  buf_puts(b, "({ ");
-  int tr = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
-  int splat = nt_argv_has_splat(c->nt, argv, argc);
-  int args = splat ? emit_splat_keys(c, argc, argv, b) : emit_rooted_key_list(c, argv, argc, b);
-  int tp = blk >= 0 ? emit_held_block_proc(c, blk, b) : -1;
-  emit_hash_update_check(rt, name, tr, b);
-  int ti = ++g_tmp;
-  buf_printf(b, " for (sp_int _t%d = 0; _t%d < ", ti, ti);
-  if (splat) buf_printf(b, "_t%d->len", args);
-  else buf_printf(b, "%d", argc);
-  buf_printf(b, "; _t%d++) { sp_RbVal _src = _t%d%s[_t%d]; ", ti, args, splat ? "->data" : "", ti);
-  char dst[32]; snprintf(dst, sizeof dst, "_t%d", tr);
-  buf_puts(b, tp >= 0 ? "sp_poly_hash_merge_blk(" : "sp_poly_hash_merge_into(");
-  emit_boxed_text(c, rt, dst, b);
-  if (tp >= 0) buf_printf(b, ", _src, _t%d, \"%s\");", tp, name);
-  else buf_puts(b, ", sp_poly_hash_merge_arg(_src));");
-  buf_printf(b, " } _t%d; })", tr);
-  return 1;
-}
-
 /* A boxed value slot can accept a source of another layout without
    coercing its values. Both tables are held across the conflict block. */
 static void emit_hash_update_widen(Compiler *c, TyKind rt, TyKind at, int blk, int tr, int to, Buf *b) {
@@ -7097,14 +7131,14 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-static int emit_hash_update_one(Compiler *c, int recv, TyKind rt, const char *name,
+static int emit_hash_update_one(Compiler *c, int id, int recv, TyKind rt, const char *name,
                                 int arg, int blk, Buf *b) {
   Repr ar = repr_of(c, arg);
   TyKind at = ar.as_ty, kt = ty_hash_key(rt), vt = ty_hash_val(rt);
   int widen = ar.key != TY_UNKNOWN && !repr_hash_is(ar, kt, vt) && !repr_hash_is(ar, TY_POLY, TY_POLY) &&
               vt == TY_POLY && (kt == TY_POLY || kt == ar.key);
   if (!widen && blk < 0 && at != rt && (ty_is_hash(at) || at == TY_POLY))
-    return emit_hash_update_sources(c, recv, rt, name, &arg, 1, -1, b);
+    return emit_hash_merge_sources(c, id, recv, rt, b);
   int mdef = -1;
   if (!widen && at != rt && (!ty_is_object(at) || obj_container_conv(c, arg, at, "to_hash", &mdef) != rt))
     return 0;
@@ -7137,20 +7171,20 @@ static int emit_hash_update(Compiler *c, int id, int recv, TyKind rt, const char
     buf_printf(b, " _t%d; })", tr);
     return 1;
   }
-  if (block < 0 && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
-    return emit_hash_update_sources(c, recv, rt, name, argv, argc, -1, b);
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
+    return emit_hash_merge_sources(c, id, recv, rt, b);
   if (rt == TY_POLY_POLY_HASH && (block < 0 || nt_kind(nt, block) == NK_BlockArgumentNode)) {
     for (int i = 0; i < argc; i++) {
       TyKind at = repr_as_ty(c, argv[i]);
       if (!ty_is_hash(at) && at != TY_POLY && !hash_lit_empty(nt, argv[i])) return 0;
     }
-    return emit_hash_update_sources(c, recv, rt, name, argv, argc, block, b);
+    return emit_hash_merge_sources(c, id, recv, rt, b);
   }
   if (argc != 1) return 0;
   if (emit_merge_bang_boxed_block(c, id, recv, argv, argc, block, rt, b)) return 1;
   int blk = resolve_forwarded_block(c, block);
   if (blk < 0 && forwarded_real_proc(block, blk)) blk = block;
-  return emit_hash_update_one(c, recv, rt, name, argv[0], blk, b);
+  return emit_hash_update_one(c, id, recv, rt, name, argv[0], blk, b);
 }
 
 /* `h.fetch(k, default)` past the key: the hit or the default, as the value
@@ -7374,22 +7408,6 @@ static void emit_hash_fetch_values_miss(Compiler *c, int id, int blk, int tp, in
   buf_puts(b, "})");
 }
 
-/* Keep a fixed argument list on the stack and take a snapshot of each
-   splat as it occurs. The first lookup sees the effects of the last key. */
-static int emit_hash_key_list(Compiler *c, const int *argv, int argc, int n, Buf *b) {
-  int keys;
-  if (nt_argv_has_splat(c->nt, argv, argc)) {
-    int ts = emit_splat_keys(c, argc, argv, b);
-    keys = ++g_tmp;
-    buf_printf(b, "sp_RbVal *_t%d = _t%d->data; sp_int _t%d = _t%d->len; ", keys, ts, n, ts);
-  }
-  else {
-    keys = emit_rooted_key_list(c, argv, argc, b);
-    buf_printf(b, "sp_int _t%d = %d; ", n, argc);
-  }
-  return keys;
-}
-
 /* slice and except keep the receiver's layout, with no default. Only a
    key of the table's kind can match. In particular, a splat does not
    convert a String key to a Symbol or a Float to an Integer. */
@@ -7401,7 +7419,7 @@ int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   buf_puts(b, "({ ");
   int th = hold_operand(c, x->recv, rt, 0, ++g_tmp, 1, " ", b);
-  int n = ++g_tmp, keys = emit_hash_key_list(c, argv, argc, n, b);
+  int n = ++g_tmp, keys = emit_boxed_operand_list(c, argv, argc, n, b);
   int tr = ++g_tmp, ti = ++g_tmp;
   buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); sp_%sHash *_t%d = ", th, x->name, hn, tr);
   if (slice) {
@@ -7454,7 +7472,7 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int th = ++g_tmp, keys, n = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, x->recv, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
-  keys = emit_hash_key_list(c, argv, argc, n, b);
+  keys = emit_boxed_operand_list(c, argv, argc, n, b);
   int tp = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? emit_held_block_proc(c, blk, b) : -1;
   int tr = ++g_tmp, i = ++g_tmp, key = ++g_tmp, val = ++g_tmp;
   buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\"); "
@@ -7579,20 +7597,8 @@ static int emit_hash_merge(Compiler *c, int id, int recv, int arg, TyKind rt, co
       return 1;
     }
   }
-  else if (nt_kind(nt, arg) == NK_SplatNode) {
-    /* Snapshot the sources first. The accumulator is already a private
-       copy, so there is no need to copy it again for every member. */
-    buf_puts(b, "({ ");
-    int tc = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
-    int src = emit_splat_keys(c, 1, &arg, b);
-    int tr = ++g_tmp, i = ++g_tmp;
-    buf_printf(b, " sp_PolyPolyHash *_t%d = sp_poly_hash_merge(_t%d, sp_box_nil()); SP_GC_ROOT(_t%d);"
-                  " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
-                  " sp_poly_hash_merge_into(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH),"
-                  " sp_poly_hash_merge_arg(_t%d->data[_t%d])); _t%d; })",
-               tr, tc, tr, i, i, src, i, tr, src, i, tr);
-    return 1;
-  }
+  else if (nt_kind(nt, arg) == NK_SplatNode)
+    return emit_hash_merge_sources(c, id, recv, rt, b);
   return emit_hash_merge_plain(c, id, recv, arg, rt, hn, b);
 }
 

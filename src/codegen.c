@@ -5209,6 +5209,9 @@ static void emit_iter_recv(Compiler *c, int k, int mi, int tv, Buf *b) {
   if (sp_streq(dn, "Object")) cn = dn;
   if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric"))
     buf_printf(b, "_t%d", tv);
+  /* (a method of a class laid out by value takes its self as the struct) */
+  else if (repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ)
+    buf_printf(b, "*(sp_%s *)_t%d.v.p", cn, tv);
   else
     buf_printf(b, "(sp_%s *)_t%d.v.p", cn, tv);
 }

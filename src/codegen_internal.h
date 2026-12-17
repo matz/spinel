@@ -4213,6 +4213,7 @@ void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *
 void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
                           const char *left, const char *right, Buf *b);
 /* the head of a Range walk that stops at the ends of sp_int (see codegen_util.c) */
+void emit_for_int_range(Compiler *c, int coll, Buf *b);
 void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const char *first,
                           const char *step, const char *last, const char *nonempty);
 int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,

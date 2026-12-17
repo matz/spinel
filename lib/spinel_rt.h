@@ -4352,9 +4352,11 @@ SP_UNUSED sp_bool sp_range_poly_cover(sp_RbVal lo, sp_RbVal hi, sp_int excl, sp_
 static SP_UNUSED sp_Range sp_range_new_pend_w(sp_oint f, sp_RbVal e, sp_int x, int walk) {
   sp_range_bigint_bound_check(e);
   e = sp_range_int_bound(sp_range_num_end(e), walk && sp_poly_is_rational(e));
-  /* the walk stops at the last Integer <= the end: floor, not truncation
-     ((-3..-5r/2) walks only -3) */
-  if (walk && sp_poly_is_rational(e)) e = sp_box_int(sp_rational_floor_i(sp_poly_as_rational(e)));
+  /* i <= e iff i <= floor(e), and i < e iff i < ceil(e). */
+  if (walk && sp_poly_is_rational(e)) {
+    sp_Rational r = sp_poly_as_rational(e);
+    e = sp_box_int(x ? sp_rational_ceil_i(r) : sp_rational_floor_i(r));
+  }
   if (e.tag == SP_TAG_FLT) return sp_range_new_fend_o(f, e.v.f, x);
   return sp_range_new_o(f, e.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_to_i(e)), x);
 }
@@ -4369,6 +4371,13 @@ static SP_UNUSED sp_oint sp_range_lo_bound(sp_RbVal v) {
   if (SP_UNLIKELY(v.tag == SP_TAG_FLT))
     sp_raise_cls("NotImplementedError", "a Range with a Float begin decided at run time is not supported by spinel");
   return v.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_to_i(v));
+}
+/* The walk of a literal need not store a Float begin in an Integer Range.
+   Both ends have run by the time the walk rejects it. */
+static SP_UNUSED sp_Range sp_for_range(sp_RbVal lo, sp_RbVal hi, sp_int excl) {
+  if (SP_UNLIKELY(lo.tag == SP_TAG_NIL)) return sp_range_new_o(sp_oint_nil(), sp_oint_nil(), excl);
+  if (SP_UNLIKELY(lo.tag == SP_TAG_FLT)) sp_raise_cls("TypeError", "can't iterate from Float");
+  return sp_range_new_pend_walk(sp_range_lo_bound(lo), hi, excl);
 }
 /* Range#include? / #member? of a boxed String Range: a String (a Symbol in
    a Range of Symbols) is a member by succession, anything else is not one
@@ -4741,23 +4750,6 @@ static SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v);
 static SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v);
 static SP_UNUSED sp_float sp_poly_frange_bound(sp_RbVal v, sp_float none) { v = sp_range_num_end(v); return v.tag == SP_TAG_NIL ? none : sp_poly_to_f(v); }
 static SP_UNUSED sp_int sp_poly_frange_bits(sp_RbVal v, sp_int nil_bit, sp_int int_bit) { return v.tag == SP_TAG_NIL ? nil_bit : v.tag == SP_TAG_INT ? (int_bit | (int_bit << 2)) : 0; }
-static SP_UNUSED sp_int sp_for_hi_i(sp_oint v) { return v.nil ? (sp_int)INTPTR_MAX : v.v; }
-static SP_UNUSED sp_int sp_for_lo_i(sp_oint v) { if (SP_UNLIKELY(v.nil)) sp_raise_cls("TypeError", "can't iterate from NilClass"); return v.v; }
-/* A boxed Float end bounds the walk as written: `i <= 2.5` is `i <= 2`
-   (floor), `i < 2.5` is `i < 3` (ceil) -- converted, 2.5 was 2 either way */
-static SP_UNUSED sp_int sp_for_hi_f(sp_float f, int excl) {
-  sp_float g = excl ? ceil(f) : floor(f);
-  if (g != g || g >= 9.2e18) return (sp_int)INTPTR_MAX;
-  if (g <= -9.2e18) return (sp_int)INTPTR_MIN + 1;
-  return (sp_int)g;
-}
-static SP_UNUSED sp_int sp_for_hi(sp_RbVal v) { if (v.tag == SP_TAG_FLT) return sp_for_hi_f(v.v.f, 0); return v.tag == SP_TAG_NIL ? (sp_int)INTPTR_MAX : sp_poly_to_i(v); }
-static SP_UNUSED sp_int sp_for_hi_x(sp_RbVal v) { if (v.tag == SP_TAG_FLT) return sp_for_hi_f(v.v.f, 1); return sp_for_hi(v); }
-static SP_UNUSED sp_int sp_for_lo(sp_RbVal v) {
-  if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_cls("TypeError", "can't iterate from NilClass");
-  if (SP_UNLIKELY(v.tag == SP_TAG_FLT)) sp_raise_cls("TypeError", "can't iterate from Float");
-  return sp_poly_to_i(v);
-}
 static SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_nomethod(sp_nomethod_msg(m, v)); return sp_poly_to_i(v); }
 /* Time.new / Time.utc / Time.local field `i` read out of a box: a nil month
    or day is 1 and a nil hour, minute or second 0, as CRuby defaults them; a

@@ -3012,6 +3012,27 @@ static int chain_is_lazy_valued_1(Compiler *c, int node) {
   return 0;
 }
 
+/* A rewrite can leave several references to a node. Keep the first
+   direct consumer in table order in that case. Use the live parent
+   index when unambiguous, without refreshing a caller's borrowed map. */
+int an_lazy_next_call(const NodeTable *nt, int node) {
+  if (node < 0 || node >= nt->count) return -1;
+  if (nt->par && node < nt->par_cap && nt->par_nref[node] <= 1) {
+    int p = nt->par[node];
+    return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == node ? p : -1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k)
+    if (nt_ref(nt, k, "receiver") == node) return k;
+  return -1;
+}
+
+/* each_slice and each_cons fuse only immediately before a terminal.
+   Over a finite source desugaring can make the chain eager. */
+int an_lazy_past_window(const NodeTable *nt, int call) {
+  int next = an_lazy_next_call(nt, call);
+  return next >= 0 && !an_lazy_terminal_fuses(nt, next);
+}
+
 /* Is call id a terminal the lazy emitters fuse a chain into
    (emit_lazy_pipeline_expr): a blockless `first`, `first(n)`, `to_a` or
    `force`? The other calls that force a Lazy (`size`, `each { }`, `eager`)

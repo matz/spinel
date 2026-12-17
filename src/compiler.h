@@ -2988,6 +2988,10 @@ int ostruct_boxed_delete_call(Compiler *c, int id);
 /* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
 int ostruct_boxed_member_write(Compiler *c, int id);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
+/* The first call directly on node, or -1. Follows the written stages of
+   a lazy chain, without looking through parentheses. */
+int an_lazy_next_call(const NodeTable *nt, int node);
+int an_lazy_past_window(const NodeTable *nt, int call); /* an unfused stage follows this window */
 int an_lazy_terminal_fuses(const NodeTable *nt, int id); /* a terminal the lazy emitters fuse a chain into */
 int an_lazy_each_fuses(Compiler *c, int id);          /* an `each { }` the lazy emitters fuse a staged chain into */
 int an_lazy_sn_guard_src(Compiler *c, int id);      /* the node a `&.` lazy terminal's guard tests, or -1 */

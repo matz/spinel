@@ -3731,12 +3731,31 @@ static int ct_send_shadow(Compiler *c, int id, const char *name) {
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
 }
 
+int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
+  if (!c->has_cm_builtin_alias || !name || cls < 0 || cls >= c->nclasses || !c->classes[cls].is_struct) return -1;
+  ClassInfo *cl = &c->classes[cls];
+  for (int i = 0; i < cl->naliases; i++)
+    if (cl->alias_sg[i] && sp_streq(cl->alias_new[i], name) &&
+        nt_int(c->nt, cl->alias_node[i], "record_index_alias", 0)) return cl->alias_node[i];
+  return -1;
+}
+
+/* On the owner, following the fallback's alias into a later definition
+   of [] would give a missing call a target. */
+int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
+  if (!c->has_cm_builtin_alias || id < 0) return 0;
+  int call = nt_int(c->nt, id, "record_alias_else", 0) - 1;
+  if (call < 0 || !sp_streq(name, call_node_own_name(c->nt, id))) return 0;
+  int an = cplan_record_index_alias_node(c, cls, name);
+  return an >= 0 && !elab_def_before_call(c, call, an);
+}
+
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);
 /* A plan-only reader must not lose a user target. This assertion belongs
    with resolution, and never supplies an emission target on a miss. */
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site) {
   if (!g_plan_check || mi >= 0 || ci < 0 || !name || cplan_builtin_call(c, id)) return;
-  if (ct_send_shadow(c, id, name)) return;
+  if (ct_send_shadow(c, id, name) || (cmeth && cplan_before_record_alias(c, id, ci, name))) return;
   /* (a remove_method the record proves has run at the call: the record's none, ct_removed_at) */
   if (!cmeth && ct_removed_at(c, id, ci, name, 0)) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
@@ -3936,7 +3955,7 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip) {
     return NULL;
   return w;
 }
-static const char *call_node_own_name(const NodeTable *nt, int id) {
+const char *call_node_own_name(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
 }
 int call_node_names(Compiler *c, int id, const char *out[2]) {
@@ -10541,7 +10560,7 @@ static int ct_builtin_own(Compiler *c, int id, const char *name, unsigned flags)
   /* (no call marked, no read: call_target is asked at every site in every round) */
   if (!nt_any_builtin_call(c->nt) || id < 0 || !name || (flags & (CT_REACH | CT_CAPTURE | CT_IMPLIED)) || !cplan_builtin_call(c, id) ||
       cplan_main_text_call(c, id) || nt_int(c->nt, id, "concat_builtin_version", 0)) return 0;
-  const char *own = nt_str(c->nt, id, "name"), *orig = nt_str(c->nt, id, "orig_name");
+  const char *own = call_node_own_name(c->nt, id), *orig = nt_str(c->nt, id, "orig_name");
   return ((own && sp_streq(own, name)) || (orig && sp_streq(orig, name))) && !ct_native_twin_call(c, id);
 }
 /* Has a remove_method of `name` on cls's chain (ClassInfo.removes) run where instance call id runs, leaving no
@@ -10607,7 +10626,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (open) mtab_enter(c);
   flags = ct_vis_flags(c, id, name, flags);
   *ml = (MethodLookup){ .def_class = dc0 };
-  if (ct_send_shadow(c, id, name)) {
+  if (ct_send_shadow(c, id, name) || ((flags & CT_CMETHOD) && cplan_before_record_alias(c, id, cls, name))) {
     ml->kind = ML_NONE;
     r = -1;
   }
@@ -16554,6 +16573,26 @@ CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name,
   return f;
 }
 
+int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
+  int n = 0;
+  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
+      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
+      builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
+  const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++)
+    if (!cplan_before_record_alias(c, id, pc[i].cls, name)) return 0;
+  if (cplan_object_method_named(c, name)) return 0;
+  comp_cmethod_candidates(c, "method_missing", &n);
+  if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
+  int argc = 0; nt_call_args(c->nt, id, &argc);
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, k, name, 0)) return 0;
+    if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
+  }
+  return 1;
+}
+
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
 static int ct_held(Compiler *c, int id) {
@@ -17204,6 +17243,19 @@ int cplan_cls_value_arm(Compiler *c, int id) {
   }
   if (cplan_boxed_sg_reaches_any(c, id, name)) return 1;
   return 0;
+}
+
+CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id) {
+  if (!cplan_cls_value_arm(c, id)) return (CplanTagFallback){ CP_TAG_CALL, TY_UNKNOWN };
+  /* A synthesized writer returns its argument even for public_send.
+     Its representation can change after inference (integer promotion),
+     and an already boxed argument leaves no builtin type to restore. */
+  char base[256];
+  if (setter_base_name(view_call_name(c, id), base, sizeof base) &&
+      nt_ref(c->nt, id, "block") < 0 && call_plain_argc(c, id) == 1 && comp_name_writer_any(c, base))
+    return (CplanTagFallback){ CP_TAG_WRITER, TY_POLY };
+  TyKind bt = c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
+  return (CplanTagFallback){ CP_TAG_BUILTIN, bt };
 }
 
 /* ---- CP_REFUSE ---- */
@@ -23014,7 +23066,11 @@ int cplan_nil(Compiler *c, int id) {
      call converts an argument or reads an ivar the plan tests (conv and
      ivar_tested, as above) */
   int why = nil_fact_why(c, r);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested) return CN_NONE;
+  /* (an attr reader's answer is its ivar's: an Array one that no class's
+     initialize sets first is tested as the ivar's read is,
+     cplan_nil_ivar_tested) */
+  int reader_tested = rk == NK_CallNode && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;
@@ -27163,9 +27219,11 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      /* (not a module's own method's super: the module's methods run as its includers' copies, whose supers ask
-         their own entries) */
-      if (!n && t >= 0 && super_through_guard(c, t) && !comp_class_is_module(c, &c->classes[s->class_id])) {
+      /* A module's instance methods run as copies on its includers.
+         Singleton methods run on the module itself, so their super
+         calls still need the guard for the next method. */
+      if (!n && t >= 0 && super_through_guard(c, t) &&
+          (s->is_cmethod || !comp_class_is_module(c, &c->classes[s->class_id]))) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,

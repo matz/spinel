@@ -12438,6 +12438,58 @@ static void emit_lambda_arity_check(Compiler *c, int create, int lreq, int max, 
   emit_arity_check(pb, "argc", lreq, max, kw);
   buf_puts(pb, ";\n");
 }
+/* Materialize only the arguments the signature consumes. The boxed
+   channel carries every argument, while only leading required slots
+   can read the raw carrier. A named rest or posts after a rest need the
+   full array to find the middle or the trailing elements. */
+static void emit_proc_autosplat(Compiler *c, int block, int arity, int limit, const char *guard, Buf *pb) {
+  g_needs_proc_poly_argslot = 1;
+  int bp = nt_ref(c->nt, block, "parameters");
+  if (arity > 0) {
+    if (arity <= SP_PROC_ARG_SLOTS) buf_printf(pb, "    sp_int _sp_as_buf[%d];\n", arity);
+    else buf_puts(pb, "    sp_int *_sp_as_buf = NULL; SP_GC_ROOT(_sp_as_buf);\n");
+  }
+  buf_printf(pb, "    if (%s) {\n", guard);
+  /* A conversion may itself enter a Proc. Keep the operand alive and
+     restore it on a nil answer instead of rereading the nested call. */
+  int src = ++g_tmp;
+  buf_printf(pb, "      sp_RbVal _t%d = _sp_proc_poly_args[0]; SP_GC_ROOT_RBVAL(_t%d);\n", src, src);
+  int arr = bp >= 0 ? emit_boxed_to_ary(c, bp, NTI_YIELDED, src, pb, 3) : src;
+  if (arr != src) buf_printf(pb, "      _sp_proc_poly_args[0] = _t%d;\n", arr);
+  buf_printf(pb, "      if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {\n", arr, arr);
+  buf_printf(pb, "        argc = sp_poly_length(_t%d);\n", arr);
+  if (limit >= 0) buf_printf(pb, "        if (argc > %d) argc = %d;\n", limit, limit);
+  if (limit < 0 || limit > SP_PROC_ARG_SLOTS) buf_puts(pb, "        sp_proc_wide_open(argc);\n");
+  if (arity > SP_PROC_ARG_SLOTS)
+    buf_printf(pb, "        _sp_as_buf = (sp_int *)sp_gc_alloc(sizeof(sp_int) * %d, NULL, NULL);\n", arity);
+  buf_puts(pb, "        for (sp_int _i = 0; _i < argc; _i++) {\n");
+  buf_printf(pb, "          sp_RbVal _e = sp_poly_arr_get(_t%d, _i);\n", arr);
+  buf_puts(pb, "          sp_proc_arg_set(_i, _e);\n");
+  if (arity) {
+    buf_printf(pb, "          if (_i < %d) _sp_as_buf[_i] = sp_rbval_is_string(_e) ? (sp_int)(uintptr_t)sp_poly_unbox_s(_e)\n", arity);
+    buf_puts(pb, "              : _e.tag == SP_TAG_OBJ ? (sp_int)(uintptr_t)_e.v.p : _e.v.i;\n");
+  }
+  buf_puts(pb, "        }\n");
+  if (arity) buf_puts(pb, "        args = _sp_as_buf;\n");
+  buf_puts(pb, "      }\n    }\n");
+}
+
+/* A define_method body chooses between Proc and lambda arity at run time. */
+static void emit_proc_arity(Compiler *c, int create, int is_lambda, int arity, int nopts,
+                            int nposts, int nnumbered, int has_kwp, int save_kwpos, Buf *pb) {
+  if (!has_kwp) {
+    if (save_kwpos || nt_int(c->nt, create, "stp_block_arity", 0))
+      buf_puts(pb, "    int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0;\n");
+    else buf_puts(pb, "    _sp_proc_kwpos = 0;\n");
+  }
+  if (is_lambda || g_proc_as_lambda) {
+    int req = arity + nposts + (proc_numbered_params_node(c, create) < 0 ? nnumbered : 0);
+    if (!is_lambda) buf_puts(pb, "    if (_sp_as_lambda) {\n");
+    emit_lambda_arity_check(c, create, req, proc_has_rest(c, create) ? -1 : req + nopts, pb);
+    if (!is_lambda) buf_puts(pb, "    }\n");
+  }
+}
+
 /* Does a lifted body or its parameters read self as an instance of class_id
    (proc_body_uses_self)? */
 static int proc_uses_self(Compiler *c, int create, int body, int class_id) {
@@ -13013,82 +13065,22 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      takes keywords only from a call site that passed them, and refuses them. */
   int has_kwp = nkw > 0 || has_kwrest;
   if (has_kwp) emit_proc_kw_head(no_kw, arity + nposts, pb);
-  /* A block that takes only leading requireds (a trailing comma's rest
-     among them) auto-splats a lone Array whatever keywords came; any other
-     shape only for a call that passed none, an empty `**h` too (kwpos 3):
-     `proc { |a, *r| }.call([1, 2], **{})` binds a = [1, 2]. */
-  int as_lead_only = 0, has_rest_marker = 0;
-  { int pnr = proc_params_node(c, create);
-    int rn = pnr >= 0 ? nt_ref(nt, pnr, "rest") : -1;
-    has_rest_marker = rn >= 0;
-    as_lead_only = !nopts && !nposts && !has_kwp &&
-                   (rn < 0 ? arity > 1 : arity >= 1 && nt_kind(nt, rn) == NK_ImplicitRestNode); }
-  int as_gate = !is_lambda && !as_lead_only && block_auto_splats(arity, nopts, nposts, has_rest_marker);
-  if (!has_kwp && (as_gate || nt_int(nt, create, "stp_block_arity", 0)))
-    buf_puts(pb, "    int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0;\n");
-  else if (!has_kwp) buf_puts(pb, "    _sp_proc_kwpos = 0;\n");
-  /* `arity` counts numbered parameters when the block carries a
-     NumberedParametersNode, so adding nnumbered there counts them twice and a
-     `lambda { _1 }.call("a")` was rejected as taking two. Only the
-     no-parameters-node form (`-> { _1 }`) has them outside `arity`. */
-  int num_extra = proc_numbered_params_node(c, create) < 0 ? nnumbered : 0;
-  if (is_lambda) {
-    int lreq = arity + nposts + num_extra;
-    emit_lambda_arity_check(c, create, lreq, proc_has_rest(c, create) ? -1 : lreq + nopts, pb);
-  }
-  else if (g_proc_as_lambda) {
-    int lreq = arity + nposts + num_extra;
-    buf_puts(pb, "    if (_sp_as_lambda) {\n");
-    emit_lambda_arity_check(c, create, lreq, proc_has_rest(c, create) ? -1 : lreq + nopts, pb);
-    buf_puts(pb, "    }\n");
-  }
-  /* A non-lambda proc uses the same auto-splat rule as a yield's block.
-     Destructure its single Array argument into both the scalar slots
-     and the boxed channel before binding the parameters. */
-  if (!is_lambda && block_auto_splats(arity, nopts, nposts, has_rest_marker)) {
-    g_needs_proc_poly_argslot = 1;
-    /* a lone object of the program's, or a String, converts through its
-       own to_ary first, as a yield's does (the parameters' implied to_ary, its row):
-       the Array it answers splats, a nil answer keeps the object */
-    { int bpn = -1;
-      NodeKind ck = nt_kind(nt, create);
-      if (ck == NK_BlockNode) bpn = nt_ref(nt, create, "parameters");
-      else if (ck != NK_LambdaNode && nt_ref(nt, create, "block") >= 0) bpn = nt_ref(nt, nt_ref(nt, create, "block"), "parameters");
-      int *ks = bpn >= 0 ? sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)) : NULL;
-      CplanToAry *vs = bpn >= 0 ? sp_xmalloc(sizeof *vs * (size_t)(c->nclasses + 1)) : NULL;
-      if (bpn >= 0 && (!ks || !vs)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      int nk = ks ? cplan_boxed_to_ary_classes(c, bpn, NTI_YIELDED, ks, vs, c->nclasses + 1) : 0;
-      if (nk > 0) {
-        char guard[96];
-        snprintf(guard, sizeof guard, "argc == 1%s%s%s && ", has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "",
-                 g_proc_as_lambda ? " && !_sp_as_lambda" : "");
-        emit_boxed_to_ary_arms(c, ks, vs, nk, guard, "_sp_proc_poly_args[0]", 0, pb, 2);
-      }
-      free(ks);
-      free(vs); }
-    /* an Array past 16 elements splats in full, as CRuby does: its slots go
-       to a GC buffer and its boxed elements past the channel to the call's
-       wide store, as sp_proc_call_spread_wide publishes a wide call */
-    buf_puts(pb, "    sp_int _sp_as_buf[16]; sp_int *_sp_as_wide = NULL; SP_GC_ROOT(_sp_as_wide);\n");
-    buf_printf(pb, "    if (argc == 1%s%s%s && _sp_proc_poly_args[0].tag == SP_TAG_OBJ && sp_poly_is_array_kind(_sp_proc_poly_args[0].cls_id)) {\n",
-               has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "",
-               g_proc_as_lambda ? " && !_sp_as_lambda" : "");
-    buf_puts(pb, "      sp_RbVal _sp_as_a = _sp_proc_poly_args[0];\n");
-    buf_puts(pb, "      SP_GC_ROOT_RBVAL(_sp_as_a);\n");
-    buf_puts(pb, "      sp_int _sp_as_n = sp_poly_length(_sp_as_a); sp_int *_sp_as_s = _sp_as_buf;\n");
-    buf_puts(pb, "      if (_sp_as_n > 16) {\n"
-                 "        if ((size_t)_sp_as_n > SIZE_MAX / sizeof(sp_int)) { fprintf(stderr, \"spinel: out of memory\\n\"); abort(); }\n"
-                 "        _sp_as_wide = (sp_int *)sp_gc_alloc(sizeof(sp_int) * (size_t)_sp_as_n, NULL, NULL); _sp_as_s = _sp_as_wide;\n"
-                 "        sp_proc_wide_open(_sp_as_n);\n"
-                 "      }\n");
-    buf_puts(pb, "      for (sp_int _i = 0; _i < _sp_as_n; _i++) {\n");
-    buf_puts(pb, "        sp_RbVal _e = sp_poly_arr_get(_sp_as_a, _i);\n");
-    buf_puts(pb, "        sp_proc_arg_set(_i, _e);\n");
-    buf_puts(pb, "        _sp_as_s[_i] = sp_rbval_is_string(_e) ? (sp_int)(uintptr_t)sp_poly_unbox_s(_e)\n"
-                 "            : _e.tag == SP_TAG_OBJ ? (sp_int)(uintptr_t)_e.v.p : _e.v.i;\n");
-    buf_puts(pb, "      }\n");
-    buf_puts(pb, "      args = _sp_as_s; argc = _sp_as_n;\n");
-    buf_puts(pb, "    }\n");
+  int sig = proc_params_node(c, create);
+  int rest = sig >= 0 ? nt_ref(nt, sig, "rest") : -1;
+  int spread = !is_lambda && block_auto_splats(arity, nopts, nposts, rest >= 0);
+  /* Empty **{} suppresses spreading except for a simple list of leading
+     parameters. An explicit &block also disqualifies that fast path. */
+  int lead = spread && !nopts && !nposts && !has_kwp && nt_ref(nt, sig, "block") < 0 &&
+             (rest < 0 || nt_kind(nt, rest) == NK_ImplicitRestNode);
+  int has_rest_marker = rest >= 0;
+  emit_proc_arity(c, create, is_lambda, arity, nopts, nposts, nnumbered, has_kwp, spread && !lead, pb);
+  if (spread) {
+    int block = nt_kind(nt, create) == NK_BlockNode ? create : nt_ref(nt, create, "block");
+    int full = (restn && restn[0]) || (nposts && rest >= 0);
+    char guard[96];
+    snprintf(guard, sizeof guard, "argc == 1%s%s%s", has_kwp ? " && !_sp_haskw" : "",
+             lead ? "" : " && _sp_kwpos != 3", g_proc_as_lambda ? " && !_sp_as_lambda" : "");
+    emit_proc_autosplat(c, block, arity, full ? -1 : arity + nopts + nposts, guard, pb);
   }
   if (nkw) emit_block_keyword_check(c, kwn, nkw, has_kwrest, "_sp_kwh", pb);
   for (int k = 0; k < arity; k++) {
@@ -13241,7 +13233,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      here makes the previous result stale, so both can be dropped. Cleared
      whatever this proc's own shape is: the CALLER published into them.
      Same discipline as _sp_proc_blk. */
-  buf_printf(pb, "    for (int _sp_ac = 0; _sp_ac < argc%s && _sp_ac < 16; _sp_ac++)"
+  buf_printf(pb, "    for (int _sp_ac = 0; _sp_ac < argc%s && _sp_ac < SP_PROC_ARG_SLOTS; _sp_ac++)"
                  " _sp_proc_poly_args[_sp_ac] = sp_box_nil();\n", has_kwp ? " + _sp_haskw" : "");
   buf_puts(pb, "    _sp_proc_poly_ret = sp_box_nil();\n");
   for (int i = 0; i < locals.n; i++) {

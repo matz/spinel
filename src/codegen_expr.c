@@ -818,7 +818,7 @@ int frozen_literal_id(Compiler *c, int v) {
 int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
   int id = frozen_literal_id(c, v);
   if (id < 0) return 0;
-  buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
+  emit_frozen_literal_object(b, id);
   return 1;
 }
 
@@ -4674,7 +4674,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   ConstReadEffect effect = an_const_read_effect(c, v);
   const char *res = NULL;
   if (vt) {
-    if (vk == NK_LocalVariableReadNode) res = "local-variable";
+    if (vk == NK_LocalVariableReadNode ||
+        (vk == NK_GlobalVariableReadNode && nt_int(nt, v, "was_local", 0))) res = "local-variable";
     else if (vk == NK_InstanceVariableReadNode) {
       /* Return "instance-variable" only when the ivar is known to be assigned. */
       const char *inm = nt_str(nt, v, "name");

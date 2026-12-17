@@ -27316,9 +27316,11 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      /* (not a module's own method's super: the module's methods run as its includers' copies, whose supers ask
-         their own entries) */
-      if (!n && t >= 0 && super_through_guard(c, t) && !comp_class_is_module(c, &c->classes[s->class_id])) {
+      /* A module's instance methods run as copies on its includers.
+         Singleton methods run on the module itself, so their super
+         calls still need the guard for the next method. */
+      if (!n && t >= 0 && super_through_guard(c, t) &&
+          (s->is_cmethod || !comp_class_is_module(c, &c->classes[s->class_id]))) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,
@@ -28299,6 +28301,24 @@ const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *n
   const LocalVar *g = comp_gvar(c, cell + 1);
   return g && !cplan_cell_dropped(c, g) ? g : NULL;
 }
+/* Are the arguments of visibility word wn names written as literals (Symbols, Strings, an Array of them), which
+   run nothing as they are read? */
+static int ver_word_names_literal(const NodeTable *nt, int wn) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, wn, &ac);
+  if (ac == 0 || nt_ref(nt, wn, "block") >= 0) return 0;
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_ArrayNode) {
+      int en = 0;
+      const int *ev = nt_arr(nt, av[i], "elements", &en);
+      for (int e = 0; e < en; e++)
+        if (nt_kind(nt, ev[e]) != NK_SymbolNode && nt_kind(nt, ev[e]) != NK_StringNode) return 0;
+    }
+    else if (k != NK_SymbolNode && k != NK_StringNode) return 0;
+  }
+  return 1;
+}
 /* The writes of the visibility cells of versions vs[0..nv) after each visibility word of
    their names, with the word's visibility (elab_version_word): beside the word's statement,
    or, for a word inside an expression, the word's own call (cplan_vis_cell_after), and its
@@ -28323,7 +28343,10 @@ static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
         ver_vis_after_add(c, wn, vs[j].cell, wv, -1, only);
         if (!takes) continue;
       }
-      ver_write_add(w, nw, (VerWrite){ par[st], st, wn, wv, vs[j].cell, an_value_dropped(c, par, st), 0, -1, 0, 1, 1, only >= 0 ? only + 1 : 0 });
+      /* (ahead of a word of literal names that is no last statement: a later name the class has none of raises
+         NameError where the word runs, after the names ahead of it changed, emit_vis_word_absent) */
+      int after = an_value_dropped(c, par, st) && !(st == wn && ver_word_names_literal(nt, wn));
+      ver_write_add(w, nw, (VerWrite){ par[st], st, wn, wv, vs[j].cell, after, 0, -1, 0, 1, 1, only >= 0 ? only + 1 : 0 });
       if (vs[j].cell >= *nh) *nh = vs[j].cell + 1;
     }
 }

@@ -2251,8 +2251,18 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      type-checks for every one of them, and the raise means the NULL is never
      read. Keyed on the token rather than on the placeholder, since it is the
      token that says the expression cannot return. */
+  size_t tl = strlen(txt);
   if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0)
     buf_printf(b, "((void)(%s), (const char *)NULL)", txt);
+  /* (an expression run for its effect whose value is nil, `((void)(x), sp_box_nil())` -- a method
+     on what a stub that only raises answers, `host << stub(...).join(".")` -- is an sp_RbVal: the
+     slot's check takes it -- a strict slot raising for the nil as CRuby does, a nilable one
+     keeping it as NULL (sp_poly_arg_str would answer "") -- where it was passed on raw) */
+  else if (strncmp(txt, "((void)(", 8) == 0 && tl > 15 && strcmp(txt + tl - 15, ", sp_box_nil())") == 0) {
+    int t = ++g_tmp;
+    if (strict) buf_printf(b, "sp_poly_arg_str_chk(%s)", txt);
+    else buf_printf(b, "({ sp_RbVal _t%d = %s; _t%d.tag == SP_TAG_NIL ? (const char *)NULL : sp_poly_arg_str(_t%d); })", t, txt, t, t);
+  }
   else
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
   free(tmp.p);
@@ -16695,6 +16705,21 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
     buf_puts(b, "      return sp_box_poly_array(_a);\n    }\n");
   }
   buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
+  /* ...and an array pattern's: a class's own #deconstruct must answer an
+     Array, CRuby's TypeError for anything else (pm_deconstructed) */
+  buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
+    if (dmi < 0) continue;
+    buf_printf(b, "    case %d: return sp_pm_deconstructed_chk(", i);
+    emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
+    buf_puts(b, ");\n");
+  }
+  buf_puts(b, "    default: return sp_obj_deconstruct(v);\n  }\n}\n");
+}
+/* Does the program emit sp_obj_deconstruct_pm (emit_obj_deconstruct_dispatch)? */
+int comp_obj_deconstruct_pm(Compiler *c) {
+  return obj_deconstruct_any(c);
 }
 
 /* Which cls_ids are Data classes. Data defines no #dig, and the runtime's dig
@@ -24940,7 +24965,28 @@ static int const_in_class_header(const NodeTable *nt, const int *par, int i, int
 }
 
 static unsigned char *scan_dsl_arg_nodes(Compiler *c);
+/* Does a call of a protected method test self's class at run time (protected_self_cond: sp_class_le): a call, or
+   the read and write pair of a compound write, from a method of a proper ancestor of the method's owner? */
+static int program_tests_protected_self(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++)
+    for (int v = 0; v < c->classes[k].nvis && !any; v++) any = c->classes[k].vis_kinds[v] == SP_VIS_PROTECTED;
+  if (!any) return 0;
+  static const NodeKind kinds[] = { NK_CallNode, NK_CallOperatorWriteNode };
+  for (int q = 0; q < 2; q++) NT_FOREACH_KIND(nt, kinds[q], id) {
+    const char *nm = nt_str(nt, id, kinds[q] == NK_CallNode && nt_str(nt, id, "cow_attr") ? "cow_attr" : "name");
+    if (!nm) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      int owner = -1;
+      if (!c->classes[k].nvis || cplan_method_vis(c, id, k, nm, 0, &owner) != SP_VIS_PROTECTED) continue;
+      if (cplan_protected_self_below(c, id, owner, k)) return 1;
+    }
+  }
+  return 0;
+}
 static int program_needs_class_machinery(Compiler *c) {
+  if (program_tests_protected_self(c)) return 1;
   /* A user exception class is matched by rescue through the bank's
      sp_user_exc_parent; any other class needs it only for the
      introspection the scan below looks for (#8401) */

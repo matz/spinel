@@ -1621,6 +1621,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             first = 0;
           }
           free(xr);
+          /* (a top-level def is Object's method too, public where a word makes it so: root_method_vis) */
+          if (call_target(c, -1, -1, qm, CT_TOP, NULL) >= 0) root_seen = 1;
           /* A root class's method (a `class Object` reopening) answers for
              every other value, by the first of Object, Kernel and
              BasicObject that defines it: a private one only to a true
@@ -4215,10 +4217,15 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
      program's classes at each such call (#10325). */
   static int g_poly_new_instance_pass = 0;
   if (!g_poly_new_instance_pass && !poly_new_only_for(id) && recv >= 0 && sp_streq(name, "new") &&
-      repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED &&
-      !subtree_has_side_effect(c, recv)) {
+      repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED) {
     int inst_new = 0;
     for (int k = 0; k < c->nclasses && !inst_new; k++) inst_new = call_target(c, -1, k, "new", CT_OWN, NULL) >= 0;
+    /* (a receiver with effects, `[Foo.new, 1][0].new`, runs once, into a temp the three reads below read) */
+    int hoist = inst_new && subtree_has_side_effect(c, recv), th = hoist ? ++g_tmp : 0, hv = g_n_argov;
+    if (hoist) {
+      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+      view_bind_temp(recv, th);
+    }
     if (inst_new) {
       buf_puts(b, "(("); emit_boxed(c, recv, b); buf_puts(b, ").tag == SP_TAG_CLASS ? ");
       g_poly_new_instance_pass = 2;   /* this emission: the constructor arms */
@@ -4231,6 +4238,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       emit_expr(c, id, b);
       g_poly_new_instance_pass = 0;
       buf_puts(b, ")");
+      if (hoist) { view_unbind(hv); buf_puts(b, "; })"); }
       return 1;
     }
   }

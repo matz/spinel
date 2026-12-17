@@ -1,0 +1,6 @@
+class UssBox
+  @o: Array[Integer]
+  @v: Array[Integer]
+  def o: () -> Array[Integer]
+  def v: () -> Array[Integer]
+end

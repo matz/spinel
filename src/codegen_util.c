@@ -5479,10 +5479,10 @@ const char *c_lit_text(const char *s) {
    read off the escaped text, where a byte from 0x80 up is a `\2xx` or `\3xx`
    escape, so two spellings of the same bytes can never disagree on it.
 
-   A site emits a reference; the definitions are kept here, keyed by the
-   escaped text (emit_c_escaped_n and the interpolation fold escape the same
-   way), and fzl_emit_defs writes the ones the finished unit still names. */
-typedef struct { char *esc; size_t esc_len, raw_len; unsigned hash; uint64_t str_hash; int ascii7; char name[24]; } FzlLit;
+   The pool keys definitions by escaped text. emit_c_escaped_n and the
+   interpolation fold escape the same way. Only retained operands contribute
+   to the definitions and runtime pool. */
+typedef struct { char *esc; size_t esc_len, raw_len; unsigned hash; uint64_t str_hash; int ascii7, refs; char name[24]; } FzlLit;
 static FzlLit *g_fzl;
 static int g_fzl_n, g_fzl_cap;
 static int *g_fzl_slot;            /* open addressing over g_fzl, -1 empty */
@@ -5496,24 +5496,6 @@ static void fzl_name(FzlLit *f, int dup) {
   if (dup) snprintf(f->name, sizeof f->name, "%08x_%d", f->hash, dup);
   else snprintf(f->name, sizeof f->name, "%08x", f->hash);
 }
-/* The literal a `_fzl_<name>` in the text names, or -1. */
-static int fzl_find_name(const char *nm, size_t n) {
-  if (n < 8) return -1;
-  unsigned h = 0;
-  for (size_t i = 0; i < 8; i++) {
-    char ch = nm[i];
-    int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
-    if (d < 0) return -1;
-    h = (h << 4) | (unsigned)d;
-  }
-  if (!g_fzl_slots) return -1;
-  for (int i = (int)(h & (unsigned)(g_fzl_slots - 1)); g_fzl_slot[i] >= 0; i = (i + 1) & (g_fzl_slots - 1)) {
-    FzlLit *f = &g_fzl[g_fzl_slot[i]];
-    if (f->hash == h && strlen(f->name) == n && !memcmp(f->name, nm, n)) return g_fzl_slot[i];
-  }
-  return -1;
-}
-
 static unsigned fzl_hash(const char *s, size_t n) { return sp_strnhash(s, (unsigned)n); }
 static void fzl_rehash(void) {
   int ns = g_fzl_slots ? g_fzl_slots * 2 : 1024;
@@ -5577,14 +5559,36 @@ int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_has
     g_fzl[id].esc[esc_len] = 0;
     g_fzl[id].esc_len = esc_len; g_fzl[id].raw_len = raw_len; g_fzl[id].hash = h;
     g_fzl[id].str_hash = str_hash ? str_hash : 1;
-    g_fzl[id].ascii7 = ascii7;
+    g_fzl[id].ascii7 = ascii7; g_fzl[id].refs = 0;
     fzl_name(&g_fzl[id], dup);
     g_fzl_slot[i] = id;
   }
   return id;
 }
+/* Interning only supplies identity and metadata. Record a use when we
+   emit an operand. A declined trial removes its own uses, including a
+   second reference to a literal that was live before the trial. */
+static int *fzl_uses, fzl_nuses, fzl_cuses;
+int fzl_mark(void) { return fzl_nuses; }
+void fzl_unwind(int mark) {
+  while (fzl_nuses > mark) g_fzl[fzl_uses[--fzl_nuses]].refs--;
+}
+void fzl_publish(int mark) {
+  /* A file-scope body survives even if its enclosing arm is abandoned.
+     Keep its counts and remove its uses from the enclosing undo log. */
+  fzl_nuses = mark;
+}
+static const char *fzl_reference(int id) {
+  SP_VEC_ENSURE(fzl_uses, fzl_cuses, fzl_nuses + 1, 256);
+  fzl_uses[fzl_nuses++] = id;
+  g_fzl[id].refs++;
+  return g_fzl[id].name;
+}
 void emit_frozen_literal_bytes(Buf *b, int id) {
-  buf_printf(b, "((char *)_fzl_%s.d)", g_fzl[id].name);
+  buf_printf(b, "((char *)_fzl_%s.d)", fzl_reference(id));
+}
+void emit_frozen_literal_object(Buf *b, int id) {
+  buf_printf(b, "(&_fzl_%s_o.s)", fzl_reference(id));
 }
 /* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
    bit written in as constants (sp_String_append_lit) */
@@ -5596,10 +5600,6 @@ void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, con
   if (id >= 0) buf_printf(b, "sp_String_append_lit(%s, %s, %zu, %d)", sref, t, g_fzl[id].raw_len, g_fzl[id].ascii7);
   else buf_printf(b, "sp_String_append_bin(%s, %s)", sref, t);
 }
-/* The name a pooled literal goes by after `_fzl_` */
-const char *fzl_id_name(int id) {
-  return id >= 0 && id < g_fzl_n ? g_fzl[id].name : "";
-}
 /* --repr-check, with handles: a frozen literal built into a handle by a
    constructor that copies it. sp_String_new_shared answers the literal's own
    handle (sp_String_of_literal) and sp_String_new_unfrozen is the copy a
@@ -5609,7 +5609,7 @@ const char *fzl_id_name(int id) {
 static int fzl_ctor_is(const char *s, size_t n, const char *name) {
   return strlen(name) == n && strncmp(s, name, n) == 0;
 }
-static void fzl_check_handles(const char *t) {
+void repr_check_frozen_handles(const char *t) {
   static const char lit[] = "((char *)_fzl_";
   for (const char *p = t; p && (p = strstr(p, lit)); p += sizeof lit - 1) {
     if (p == t || p[-1] != '(') continue;
@@ -5624,39 +5624,20 @@ static void fzl_check_handles(const char *t) {
             (int)(ne - nm), nm, (int)n, s);
   }
 }
-/* The definitions of the literals the unit `t` names, in the order they were
-   first met. A literal only a discarded emission named (a speculative arm, an
-   abandoned unit) is left out. Resets the table for the next unit. Each is
-   one String object (sp_StringLiteral, whose layout and GC contract are the
-   runtime's): the handle `_fzl_N_o` is a static whose header links to
-   itself, beside the bytes `_fzl_N`, whose header links to the handle. Two
+/* Emit live literals in first-encounter order and reset the pool.
+   Each is one String object (sp_StringLiteral). The static handle `_fzl_N_o`
+   links to itself. The header of the bytes `_fzl_N` links to the handle. Two
    statics, not one: bytes laid out right after their handle are what a
    handle with its payload inside its own object looks like
    (sp_fd_is_inline), which a literal is not. The bytes are const: what the
    runtime would cache in their header, the hash and the 7-bit bit, is
    written here, and nothing else writes a frozen String's header, so the C
    compiler may read them at compile time (a `putc "|"` is a putchar('|')). */
-void fzl_emit_defs(const char *t, Buf *out) {
-  if (g_repr_check) fzl_check_handles(t);
-  char *used = sp_xcalloc((size_t)g_fzl_n + 1, 1);
-  for (const char *p = t; p && (p = strstr(p, "_fzl_")); ) {
-    p += 5;
-    /* the name, `<hash>` or `<hash>_<n>`, without the handle's `_o` */
-    const char *q = p;
-    while (isxdigit((unsigned char)*q)) q++;
-    if (*q == '_' && isdigit((unsigned char)q[1])) for (q++; isdigit((unsigned char)*q); q++) {}
-    int k = fzl_find_name(p, (size_t)(q - p));
-    if (k >= 0) used[k] = 1;
-    p = q;
-  }
-  /* a program that dedups a String (-@, dedup, Symbol#name) hands its
-     literals to the runtime's fstring table (sp_fzl_intern): `-x` of a
-     literal's content answers the literal. One that does not pays nothing. */
-  int dedups = strstr(t, "sp_str_uminus_val(") || strstr(t, "sp_str_dedup(");
+void fzl_emit_defs(Buf *out) {
   int nlit = 0;
   for (int k = 0; k < g_fzl_n; k++) {
     FzlLit *f = &g_fzl[k];
-    if (!used[k]) continue;
+    if (!f->refs) continue;
     nlit++;
     buf_printf(out, "static sp_StringLiteral _fzl_%s_o;\n"
                     "static const struct { sp_str_hdr h; unsigned char m; char d[%zu]; } _fzl_%s = "
@@ -5666,15 +5647,16 @@ void fzl_emit_defs(const char *t, Buf *out) {
                f->ascii7 ? " | SP_STR_SIZE_ASCII7" : "",
                f->raw_len, (unsigned long long)f->str_hash, f->esc, f->name, f->name, f->name, f->raw_len);
   }
-  if (dedups && nlit) {
+  /* Initialize the runtime's pending pool after the header, so literal
+     presence does not change the precompiled header variant. */
+  if (nlit) {
     buf_puts(out, "static const char *const sp_fzl_all[] = {");
-    for (int k = 0, i = 0; k < g_fzl_n; k++)
-      if (used[k]) buf_printf(out, "%s_fzl_%s.d", i++ ? ", " : " ", g_fzl[k].name);
-    buf_printf(out, " };\nstatic void __attribute__((constructor)) sp_fzl_all_set(void) "
-                    "{ sp_fzl_lits = sp_fzl_all; sp_fzl_nlits = %d; }\n", nlit);
+    for (int k = 0; k < g_fzl_n; k++)
+      if (g_fzl[k].refs) buf_printf(out, " _fzl_%s.d,", g_fzl[k].name);
+    buf_puts(out, " NULL };\nstatic const char *const *sp_fzl_lits = sp_fzl_all;\n");
   }
   for (int k = 0; k < g_fzl_n; k++) free(g_fzl[k].esc);
-  free(used);
+  free(fzl_uses); fzl_uses = NULL; fzl_nuses = fzl_cuses = 0;
   free(g_fzl); g_fzl = NULL; g_fzl_n = g_fzl_cap = 0;
   free(g_fzl_slot); g_fzl_slot = NULL; g_fzl_slots = 0;
 }

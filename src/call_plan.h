@@ -461,6 +461,8 @@ enum { CT_CMETHOD = 1, CT_OWN = 2, CT_TOP = 4, CT_REACH = 8, CT_CAPTURE = 16, CT
    has no method of the name (NtConversion.missing: NTM_KEEP, nil, the value
    kept), not a call's NoMethodError */
 enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER, VF_IMPLIED };
+/* A record index constructor still calls [] after lowering to new. */
+const char *call_node_own_name(const NodeTable *nt, int id);
 /* The names call node id itself calls, into out: a call's or an attribute
    target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
    other node). call_target binds a call of one of them to the method
@@ -1559,6 +1561,14 @@ typedef struct {
   enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
+/* The alias that captures the original [] on this class, or -1. */
+int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
+/* Is this the fallback of a guarded record constructor call whose alias
+   cannot yet be live on cls? */
+int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
+/* No class value answers name at this call, including through a builtin
+   or method_missing. The call raises after evaluating its operands. */
+int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.

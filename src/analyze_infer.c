@@ -3417,7 +3417,7 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
   const char *cn = rt == TY_NIL ? "NilClass" : rt == TY_BOOL ? "TrueClass"
                  : rt == TY_INT || rt == TY_BIGINT ? "Integer" : rt == TY_FLOAT ? "Float"
                  : ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
-                 : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE ? "Range"
+                 : ty_is_range(rt) ? "Range"
                  : rt == TY_REGEX ? "Regexp" : rt == TY_RATIONAL ? "Rational"
                  : rt == TY_PROC ? "Proc" : rt == TY_TIME ? "Time"
                  : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
@@ -8578,7 +8578,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       const PolyCand *ccs = recv_is_var ? comp_cmethod_candidates(c, name, &ncc) : NULL;
       for (int ki = 0; ki < ncc; ki++) {
         int k = ccs[ki].cls;
-        if (!comp_cv_arm_class(c, k)) continue;
+        if (!comp_cv_arm_class(c, k) || cplan_before_record_alias(c, id, k, name)) continue;
         int kmi = cplan_cand_target(c, id, name, &ccs[ki], CT_CMETHOD);   /* (the method its arm calls) */
         /* A candidate that yields, takes a block, or has a rest param has no
            arm the emitter can build, so it kills the whole dispatch. A
@@ -10915,7 +10915,7 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
      Range, or on a boxed value that no class's initialize takes: the
      runtime's (sp_range_initialize_poly), which answers nil */
   if (recv >= 0 && name && sp_streq(name, "initialize") &&
-      (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE ||
+      (ty_is_range(rt) ||
        (rt == TY_POLY && (an_builtin_only || !an_user_defines_method(c, name)))))
     { *out = TY_POLY; return 1; }
   /* Thread.current / Fiber.current through a class held in a poly slot:

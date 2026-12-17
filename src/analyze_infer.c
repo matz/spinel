@@ -2034,7 +2034,17 @@ int an_unpack_lit_may_pad(const NodeTable *nt, int arg) {
    1 = int-returning when indexed/called (int bit, int array get, bound
    method/proc call, or a poly assumed to be such a callable); 2 = neutral
    filler (nil/unknown); 0 = a clearly non-int kind. */
-static int table_elem_int_returning(TyKind vt) {
+static int table_elem_int_returning(Compiler *c, int node) {
+  TyKind vt = comp_ntype(c, node);
+  /* (a `method(:m)` of a method the program has answers what m answers: an Integer, or anything; one not typed yet
+     is taken as the table's, an Integer, until it is) */
+  if (vt == TY_METHOD && is_method_obj_call(c, node)) {
+    int mi = method_obj_target_mi(c, node);
+    if (mi >= 0) {
+      TyKind rt = c->scopes[mi].ret;
+      return rt == TY_INT || rt == TY_UNKNOWN ? 1 : rt == TY_NIL ? 2 : 0;
+    }
+  }
   if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC ||
       vt == TY_POLY)
     return 1;
@@ -2062,7 +2072,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
       if (!s || s->class_id != cid) continue;
       int an; const int *av = nt_call_args(nt, id, &an);
       if (an < 2) continue;
-      int k = table_elem_int_returning(comp_ntype(c, av[1]));
+      int k = table_elem_int_returning(c, av[1]);
       if (k == 0) return 0;
       if (k == 1) saw = 1;
       continue;
@@ -2086,7 +2096,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
       int en = 0;
       const int *els = nt_arr(nt, arr, "elements", &en);
       for (int e = 0; e < en; e++) {
-        int k = table_elem_int_returning(comp_ntype(c, els[e]));
+        int k = table_elem_int_returning(c, els[e]);
         if (k == 0) return 0;
         if (k == 1) saw = 1;
       }
@@ -2608,7 +2618,9 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
     int call = parent[id];
     if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") != id) { saw = 0; break; }
     const char *cn = nt_str(nt, call, "name");
-    if (!cn) { saw = 0; break; }
+    /* A program method can replace a row even through a query. Its
+       receiver must keep its boxed element type as well as its layout. */
+    if (!cn || elab_reopen_answers(c, "Array", cn)) return 0;
     static const char *const answers_other[] = {
       "[]", "at", "fetch", "dig", "first", "last", "size", "length", "count",
       "empty?", "any?", "include?", "index", "map", "collect", "sum", "min", "max",
@@ -3104,6 +3116,12 @@ int range_lit_int_span(Compiler *c, int recv) {
   return nt_range_excl(c->nt, rnode) ? 1 : 0;
 }
 
+static int range_each_array_only(const char *m) {
+  static const char *const names[] = { "join", "last", "at", "flatten", "values_at", "sample", "shuffle",
+    "fetch", "dig", "pack", "rotate", "transpose", "[]", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(m, names[i])) return 1;
+  return 0;
+}
 static int range_each_is_external(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
@@ -3127,7 +3145,10 @@ static int range_each_is_external(Compiler *c, int id) {
                  long to list is pulled only as far as they read) */
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
-              sp_streq(m, "lazy"))) return 1;
+              sp_streq(m, "lazy") ||
+              /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
+                 Enumerator an Array's blockless each answers does) */
+              range_each_array_only(m))) return 1;
     if (nt_int(nt, n, "enum_self_result", -1) == id) return 1;
     /* the drain or window a self-result rewrite interposed: the each stays an
        Enumerator (the call answers it) and the hop reads its elements (#3857) */
@@ -6081,8 +6102,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       }
     }
     /* a program's nil? or is_a? answering anything but a bool: the boxed
-       call can reach it, so its answer is that value, as for == above */
-    if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name)) &&
+       call can reach it, so its answer is that value, as for == above;
+       so does its != (`w.!=(1, 2)` to a `def !=(*a)`), which the dispatch
+       calls with the arguments written */
+    if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name) || sp_streq(name, "!=")) &&
         an_user_ret_disagrees(c, name, TY_BOOL))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||
@@ -7001,16 +7024,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         /* Marshal */
         { CORE_MARSHAL, "dump", 1, 1, 0, TY_STRING }, { CORE_MARSHAL, "dump", 2, 2, 0, TY_IO },
         { CORE_MARSHAL, "load", 1, 1, 0, TY_POLY },
-        /* Math */
-        CM0(CORE_MATH, "sin", TY_FLOAT), CM0(CORE_MATH, "cos", TY_FLOAT), CM0(CORE_MATH, "tan", TY_FLOAT),
-        CM0(CORE_MATH, "asin", TY_FLOAT), CM0(CORE_MATH, "acos", TY_FLOAT), CM0(CORE_MATH, "atan", TY_FLOAT),
-        CM0(CORE_MATH, "atan2", TY_FLOAT), CM0(CORE_MATH, "sinh", TY_FLOAT), CM0(CORE_MATH, "cosh", TY_FLOAT),
-        CM0(CORE_MATH, "tanh", TY_FLOAT), CM0(CORE_MATH, "asinh", TY_FLOAT), CM0(CORE_MATH, "acosh", TY_FLOAT),
-        CM0(CORE_MATH, "atanh", TY_FLOAT), CM0(CORE_MATH, "exp", TY_FLOAT), CM0(CORE_MATH, "log", TY_FLOAT),
-        CM0(CORE_MATH, "log2", TY_FLOAT), CM0(CORE_MATH, "log10", TY_FLOAT), CM0(CORE_MATH, "sqrt", TY_FLOAT),
-        CM0(CORE_MATH, "cbrt", TY_FLOAT), CM0(CORE_MATH, "hypot", TY_FLOAT), CM0(CORE_MATH, "expm1", TY_FLOAT),
-        CM0(CORE_MATH, "log1p", TY_FLOAT), CM0(CORE_MATH, "ldexp", TY_FLOAT), CM0(CORE_MATH, "erf", TY_FLOAT),
-        CM0(CORE_MATH, "erfc", TY_FLOAT), CM0(CORE_MATH, "gamma", TY_FLOAT),
+        /* Math (plain float functions resolved via shared bop_math_lookup catalog below) */
+        CM0(CORE_MATH, "ldexp", TY_FLOAT),
         { CORE_MATH, "lgamma", 1, 1, 0, TY_POLY_ARRAY }, { CORE_MATH, "frexp", 1, 1, 0, TY_POLY_ARRAY },
         /* Dir */
         CM0(CORE_DIR, "exist?", TY_BOOL), CM0(CORE_DIR, "exists?", TY_BOOL),
@@ -7045,6 +7060,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
 #undef CMF
       TyKind cr = an_core_cmethod_lookup(nt, AN_CORE_CMETHODS, bcore, name, argc, argv, has_blk);
       if (cr != TY_UNKNOWN) { *out = cr; return 1; }
+      if (bcore == CORE_MATH && bop_math_lookup(name, -1) != BMATH_NONE) { *out = TY_FLOAT; return 1; }
     }
     /* Encoding.name_list / Encoding.aliases (bare constant only) */
     if (rk == NK_ConstantReadNode &&
@@ -10694,11 +10710,12 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
       int body = nt_ref(nt, blk, "body");
       if (body >= 0) {
         TyKind bt = scan_break_type(c, body, 0);
-        if (bt != TY_UNKNOWN) { *out = bt; return 1; }
+        /* (beside a break's value, the result of a StopIteration, below) */
+        if (bt != TY_UNKNOWN) { *out = an_subtree_calls_enum_next(c, body) ? TY_POLY : bt; return 1; }
       }
       /* A loop ended by StopIteration answers that exception's #result -- the
          exhausted enumerator. Only a body that pulls from one can end that
-         way; every other break-less loop keeps its nil (#3588). */
+         way; every other break-less loop keeps its nil. */
       if (body >= 0 && an_subtree_calls_enum_next(c, body)) { *out = TY_POLY; return 1; }
       { *out = TY_NIL; return 1; }
     }
@@ -11492,6 +11509,28 @@ static int chain_has_aliases(Compiler *c, int ci) {
    a.size`), which leaves the block unused, as codegen calls it
    (reopen_override_block_ok). The reopen's method, or -1. */
 static int ty_array_or_hash(TyKind t) { return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t); }
+/* The program's method of the name a boxed Array's or Hash's lookup finds
+   (the class reopened, or a module prepended or included into it), or -1. */
+int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name) {
+  int aci = comp_core_class(c, core);
+  /* (a call a desugar marked builtin, a lowered super's, is the builtin's) */
+  if (aci < 0 || !name || (id >= 0 && cplan_builtin_call(c, id))) return -1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, aci, name, 0, &ml);
+  if (mi < 0 || ml.def_class < 0 || ml.def_class == comp_core_class(c, CORE_OBJECT) ||
+      ml.def_class == comp_core_class(c, CORE_KERNEL) || cplan_reopen_runs_builtin(c, id, mi))
+    return -1;
+  /* (the call a super of the method lowers to, in the method's own body: the builtin's) */
+  const Scope *es = id >= 0 ? comp_scope_of(c, id) : NULL;
+  if (es && es->name && c->scopes[mi].name && es->class_id == c->scopes[mi].class_id &&
+      sp_streq(es->name, c->scopes[mi].name))
+    return -1;
+  return mi;
+}
+int an_poly_builtin_owner(Compiler *c, int id, const char *name) {
+  int mi = an_builtin_reopen_owner(c, id, CORE_ARRAY, name);
+  return mi >= 0 ? mi : an_builtin_reopen_owner(c, id, CORE_HASH, name);
+}
 static int reopen_owner_of(Compiler *c, int id, int cn, const char *name) {
   /* A block-carrying call of a builtin's name is the reopen's only when it
      does not yield; asked first whether the program reopens the class at
@@ -12647,6 +12686,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (!c->classes[k].ctor_reachable) continue;
       if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
     }
+    /* (an Array or a Hash the program reopens, or prepends a module to, with a method of the name: its
+       instances have no `new` of the program's) */
+    if (an_poly_builtin_owner(c, id, name) >= 0) return TY_POLY;
   }
   /* Same, for a name outside that surface: only a yielding candidate makes
      the call a dispatch there, since a non-yielding one leaves a

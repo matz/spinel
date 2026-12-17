@@ -3,8 +3,9 @@
 # iteration, so the cells it captures do not outlive the call. Counted as
 # outliving, a String parameter it captured lost the by-reference ABI and
 # every append landed in a copy the caller never saw (#5087).
-# Any class defining a yielding `filter` makes every `x.filter { }` block
-# count as a proc for the capture-wrap desugar.
+# A class defining a yielding `filter` makes `x.filter { }` count as a proc
+# for the capture-wrap desugar where x may hold that class (its class facts):
+# the second `show` hands in a Rel.
 class Rel
   def initialize(items) = @items = items
   def filter
@@ -28,6 +29,7 @@ def show(stories, comments)
 end
 
 puts show(["a", "b"], ["a", "a", "b"])
+puts show(["a", "b"], Rel.new(["a", "a", "b"]))
 p Rel.new([1, 2]).filter { |x| x > 1 }
 
 # a proc made inside the wrapped body that does escape still keeps its own

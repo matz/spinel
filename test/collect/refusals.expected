@@ -3136,6 +3136,12 @@ spinel: 1 refusal, nothing written
 == test/reject/singleton_extend_extended_hook.rb [promote] rc=1
 spinel: test/reject/singleton_extend_extended_hook.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/singleton_method_block_repeated_class_body.rb [default] rc=1
+spinel: test/reject/singleton_method_block_repeated_class_body.rb:10: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/singleton_method_block_repeated_class_body.rb [promote] rc=1
+spinel: test/reject/singleton_method_block_repeated_class_body.rb:10: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/singleton_on_untraceable_recv.rb [default] rc=1
 spinel: test/reject/singleton_on_untraceable_recv.rb:11: singleton method that needs a self, on a receiver that is not one user-class instance
 spinel: 1 refusal, nothing written

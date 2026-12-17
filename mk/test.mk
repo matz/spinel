@@ -546,6 +546,11 @@ share-strings-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS
 	   grep -q '^static .*sp_pd_[0-9a-f_]*(.*switch (_t' "$$tmp/stat.c"; then \
 	  echo "share-strings-test: FAIL (Class calls of Stat field names add a dispatch)"; ok=0; \
 	fi; \
+	f=test/share/frozen_literal_retention.rb; \
+	if ! $(SPINEL) "$$f" -c --no-line-map -o "$$tmp/literals.c" >"$$tmp/out" 2>&1 || \
+	   grep -Fq "$$f" "$$tmp/literals.c"; then \
+	  echo "share-strings-test: FAIL (a discarded arm retained its file name)"; ok=0; \
+	fi; \
 	if ! $(SPINEL) test/share/share_strings_literal_queries.rb -c --no-line-map -o "$$tmp/queries.c" >"$$tmp/out" 2>&1 || \
 	   grep -q 'sp_String_new_shared' "$$tmp/queries.c"; then \
 	  echo "share-strings-test: FAIL (a literal query unnecessarily shares its Strings)"; ok=0; \

@@ -481,10 +481,10 @@ int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* A first capture of the record constructor, optionally replacing one
    prior scope. Through last_word the history holds only repeats of the
-   capture and certain visibility words. hidden is the one nonpublic
-   visibility, or SP_VIS_PUBLIC when the alias stays public. */
+   capture and certain visibility words. vis_mask holds one bit
+   (1 << SP_VIS_*) per visibility the alias takes. */
 typedef struct {
-  int prior, hidden;
+  int prior, vis_mask;
   const LrDef *capture, *last_word;
 } ElabRecordAlias;
 int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);

@@ -15334,11 +15334,7 @@ int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecord
       if (v->node != at) return 0;
       out->capture = v;
     }
-    /* One denied arm can report one visibility and check one owner. */
-    if (v->vis != SP_VIS_PUBLIC) {
-      if (out->hidden && out->hidden != v->vis) return 0;
-      out->hidden = v->vis;
-    }
+    out->vis_mask |= 1 << v->vis;
   }
   return out->capture != NULL;
 }

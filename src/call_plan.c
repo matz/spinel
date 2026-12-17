@@ -16711,35 +16711,51 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   return 1;
 }
 
-/* An inherited constructor needs the subclass as self. A fallback
-   on its hook would hide the inherited alias. */
-static int record_alias_inherited(Compiler *c, int ci, const char *name) {
-  for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent)
-    if (cplan_record_index_alias_node(c, k, name) >= 0) return 1;
+/* An inherited constructor needs the subclass as self. Only route
+   its call to a hook when that caller is denied in every interval. */
+static int inherited_record_hook(Compiler *c, int id, int ci, const char *name) {
+  for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent) {
+    int an = cplan_record_index_alias_node(c, k, name);
+    if (an < 0) continue;
+    int mask = nt_int(c->nt, an, "record_alias_vis_mask", 0);
+    if (!mask || (nt_int(c->nt, an, "record_alias_prior", 0) && !elab_def_before_call(c, id, an))) return -1;
+    int denied = cplan_record_alias_denials(c, id, k, name, an);
+    if (denied >= 0 && denied != mask) return -1;
+    if (!cplan_has_method_missing(c, id, ci, 1)) return -1;
+    return 1;
+  }
   return 0;
+}
+
+int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name) {
+  return c->has_cm_builtin_alias && (cplan_record_index_alias_node(c, ci, name) >= 0 ||
+                                     inherited_record_hook(c, id, ci, name) > 0);
 }
 
 /* A class value with a known set can use constant dispatch throughout.
    For an open set split only classes with hooks, retaining a general
    fallback. In either case all hooks must fit or none are split. */
-int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed) {
-  *closed = 0;
+int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *out) {
+  out->closed = out->inherited = 0;
   if (comp_ntype(c, recv) != TY_CLASS) return -1;
   int original = nt_int(c->nt, recv, "send_receiver", 0) - 1;
   const ClsSet *rc = cls_fact_node(c, original >= 0 ? original : recv);
   const char *name = call_node_own_name(c->nt, id);
   int n = 0;
   if (rc && !rc->all && !rc->bc && rc->n <= VER_MAX_ARMS) {
-    int hook = 0;
+    int hook = 0, inherited = 0;
     for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
       int k = m - c->cls_fact_ncls;
-      if (k < 0 || k >= c->nclasses || !c->classes[k].name || c->classes[k].core_slot >= 0 ||
-          record_alias_inherited(c, k, name)) return -1;
-      classes[n++] = k;
+      if (k < 0 || k >= c->nclasses || !c->classes[k].name || c->classes[k].core_slot >= 0) return -1;
+      int h = inherited_record_hook(c, id, k, name);
+      if (h < 0) return -1;
+      inherited |= h;
+      out->classes[n++] = k;
       if (!hook && cplan_has_method_missing(c, id, k, 1)) hook = 1;
     }
     if (n) {
-      *closed = 1;
+      out->closed = 1;
+      out->inherited = inherited;
       return hook ? n : 0;
     }
   }
@@ -16747,7 +16763,7 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *
   if (!n || cplan_object_method_named(c, "method_missing")) return -1;
   n = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (record_alias_inherited(c, k, name)) return -1;
+    if (inherited_record_hook(c, id, k, name) < 0) return -1;
     if (!cplan_has_method_missing(c, id, k, 1)) continue;
     /* Require one hook throughout the call's window. A specialized
        method copy need not itself have a load point. */
@@ -16756,7 +16772,7 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *
         c->classes[k].is_native_class ||
         elab_call_span(c, id, k, "method_missing", 1, ct_after_point(c, id), NULL, hooks, 2) != 1 || !hooks[0])
       return -1;
-    classes[n++] = k;
+    out->classes[n++] = k;
   }
   return n;
 }
@@ -21930,14 +21946,16 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
 
 /* One call may run on either side of a visibility change. The same
    access rule applies throughout, including protected access from a
-   descendant. A literal send reaches the constructor in either state. */
-int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an) {
-  if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
+   descendant. A literal send reaches the constructor in every state. */
+int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an) {
+  if (!cplan_call_enforces_vis(c, id)) return 0;
   int word = an >= 0 ? nt_int(c->nt, an, "record_alias_word", 0) - 1 : -1;
   if (word < 0 || elab_def_before_call(c, id, word))
-    return cplan_cmethod_visible(c, id, ci, name) ? SP_VIS_PUBLIC : -1;
-  int hidden = nt_int(c->nt, an, "record_alias_hidden", 0);
-  return cmethod_visible_as(c, id, ci, ci, hidden) ? SP_VIS_PUBLIC : hidden;
+    return cplan_cmethod_visible(c, id, ci, name) ? 0 : -1;
+  int mask = nt_int(c->nt, an, "record_alias_vis_mask", 0) & ~(1 << SP_VIS_PUBLIC);
+  for (int vis = SP_VIS_PRIVATE; vis <= SP_VIS_PROTECTED; vis++)
+    if ((mask & (1 << vis)) && cmethod_visible_as(c, id, ci, ci, vis)) mask &= ~(1 << vis);
+  return mask;
 }
 
 /* (the face of the entry whose scope is e: VF_NONE for none) */

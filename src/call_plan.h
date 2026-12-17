@@ -1558,9 +1558,9 @@ typedef struct {
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
-/* Once the alias is live, -1 for no access, SP_VIS_PUBLIC for access,
-   or the visibility to enforce in the closed arm of a runtime test. */
-int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an);
+/* Once the alias is live, -1 for a statically denied call, otherwise
+   the visibility bits (1 << SP_VIS_*) that need a runtime denial. */
+int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
@@ -1570,10 +1570,17 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
-/* For a record fallback, put the hook arms in classes (VER_MAX_ARMS
-   slots). *closed means they exhaust the receiver set. Zero when no
-   hook can run, -1 to leave dispatch alone. */
-int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed);
+/* Does this class need the saved constructor rewrite before a call
+   on a class value can be retargeted to method_missing? */
+int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name);
+/* A closed set covers every receiver. Even a set without the owner
+   can contain a subclass that must dispatch to its own hook. */
+typedef struct {
+  int classes[VER_MAX_ARMS], closed, inherited;
+} CplanRecordHooks;
+/* Number of fallback arms, zero if no hook can run, -1 to leave
+   dispatch alone. */
+int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *out);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.

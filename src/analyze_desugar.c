@@ -46174,7 +46174,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       /* A saved constructor may still be waiting for its receiver type.
          Only its fallback can be missing on that class. */
       if (comp_ntype(c, r) != TY_POLY && nt_ref(nt, id, "block") < 0 && !nt_int(nt, id, "record_alias_else", 0) &&
-          cplan_record_index_alias_node(c, k, nm) >= 0) { ok = 0; break; }
+          cplan_record_alias_pending(c, id, k, nm)) { ok = 0; break; }
       MethodLookup ml; memset(&ml, 0, sizeof ml);
       if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) ok = 0;
       else if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) hook = 1;

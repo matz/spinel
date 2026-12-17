@@ -78,3 +78,20 @@ class PrivateLookup
 end
 paint = PrivateLookup.public_instance_method(:color)
 p paint.bind_call(PrivateLookup.new)
+
+p Paint.public_instance_method(:color, &(puts :effect; nil)).bind_call(b, "pink")
+begin
+  Paint.public_instance_method(:hidden, &(puts :before_error; nil))
+rescue NameError => e
+  p [e, 1][0].receiver
+end
+
+module Shared
+  def f = :module_function
+  module_function :f
+end
+begin
+  p Shared.public_instance_method(:f).name
+rescue NameError => e
+  p e.message
+end

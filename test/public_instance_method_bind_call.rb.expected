@@ -19,3 +19,8 @@ FineBrush
 DryBrush
 :public_instance_method
 :yellow
+effect
+[:paint, "pink"]
+before_error
+Paint
+"method 'f' for module 'Shared' is private"

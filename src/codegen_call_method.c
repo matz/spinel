@@ -4413,7 +4413,7 @@ static void emit_capture_absent_raise(Compiler *c, const char *mn, const CallPla
    'm' for class 'K' is private`, a class method's class named by its singleton class (`#<Class:K>`), the name staged
    for NameError#name as emit_guarded_public_capture stages it */
 static void emit_capture_closed_raise(Compiler *c, const char *mn, const CallPlan *plan, Buf *b) {
-  int sg = c->scopes[plan->mi].is_cmethod;
+  int sg = plan->closed_sg;
   /* (and NameError#receiver, the class, CRuby's, a class method's its singleton class) */
   if (plan->closed_cls >= 0 && plan->closed_cls < c->nclasses)
     buf_printf(b, sg ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", plan->closed_cls);
@@ -4613,7 +4613,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
       view_bind_temp(recv, rr);
     }
     emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
-                              plan.mi >= 0 ? c->scopes[plan.mi].is_cmethod : 1,
+                              plan.closed_sg,
                               method_desc_class_name(c, plan.closed_cls), b);
     if (!emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL)) {
       view_unwind(mark);
@@ -4656,7 +4656,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
                               captured_name ? c->scopes[mi].class_id : plan.owner_ci,
                               captured_name ? -1 : boxed_receiver, b);
   if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
-                                     plan.mi >= 0 ? c->scopes[plan.mi].is_cmethod : 1,
+                                     plan.closed_sg,
                                      method_desc_class_name(c, plan.closed_cls), b);
   for (int i = 0; i < n; i++) {
     if (i) buf_puts(b, "else ");
@@ -4849,7 +4849,9 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* the object the Method bound: a reference self carries its own class
            id in its first field, which is how any boxed object names its
            class; a true or a false is the value its kind says it is */
-        buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)", t);
+        buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)"
+                      " : (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
+                      " ? sp_exc_receiver_acc((sp_Exception *)_t%d.v.p)", t, t, t, t, t, t);
         break;
       default:
         break;

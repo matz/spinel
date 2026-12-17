@@ -514,7 +514,7 @@ static void cplan_set(CallPlan *p, int mi, int owner, int via, int dispatch) {
   p->by_name = 0;
   p->chain = 0;
   p->absent = 0;
-  p->closed = 0; p->closed_cls = -1;
+  p->closed = 0; p->closed_cls = -1; p->closed_sg = 0;
   p->rkind = CR_NONE; p->msg = NULL; p->rfrom = CRF_NONE;
   p->bowner = NULL;
   p->bsuper = BSUP_NONE;
@@ -3753,7 +3753,7 @@ static int cplan_capture_absent(Compiler *c, int id, int mi);
 static int entry_end_finds(Compiler *c, int e);
 static int entry_ends_in_layer(Compiler *c, int e);
 static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar);
-static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls);
+static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls);
 static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
 static int cplan_capture_gap(Compiler *c, int id, const CallPlan *mp);
@@ -3793,8 +3793,9 @@ CallPlan cplan_method_call(Compiler *c, int id) {
   /* (and a reader on the capture itself, as for absent: where the capture raises, or tests at the run) */
   int ck = capture ? id : mn >= 0 && mn == recv && is_method_object_maker(nt_str(c->nt, mn, "name")) ? mn : -1;
   int ck_recv = ck >= 0 ? nt_ref(c->nt, ck, "receiver") : -1;
+  p.closed_sg = ck >= 0 && !is_instance_method_name(nt_str(c->nt, ck, "name")) && (mi < 0 || c->scopes[mi].is_cmethod);
   p.closed = ck >= 0 && (mi >= 0 || (nt_int(c->nt, ck, "public_capture", 0) && ck_recv >= 0 && comp_ntype(c, ck_recv) == TY_POLY))
-           ? (unsigned char)cplan_capture_closed(c, ck, mi, &p.closed_cls) : 0;
+           ? (unsigned char)cplan_capture_closed(c, ck, mi, p.closed_sg, &p.closed_cls) : 0;
   /* A Method a capture made that may bind a subclass's method
      (method_obj_self_family) is called through the Method it is, as each
      target takes its own parameters; its readers go by that Method too
@@ -13522,17 +13523,17 @@ static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name)
    is live, whose NameError names the singleton class, cplan_capture_names); CP_CLOSED_UNTOLD where they cannot. *cls,
    the class */
 static int capture_absent_hooked(Compiler *c, int cls, int sg);
-static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls) {
+static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls) {
   const char *sym = nt_int(c->nt, id, "public_capture", 0) ? method_sym_arg(c, id) : NULL;
   if (sym && mi >= 0 && bam_poly_wrapper(c, mi)) {
     const char *bsym = bam_builtin_sym(c, mi, NULL);
     if (bsym) sym = bsym;
   }
-  int recv = nt_ref(c->nt, id, "receiver"), sg = mi >= 0 ? c->scopes[mi].is_cmethod : 0, ci = sym ? cm_capture_class(c, id, NULL) : -1;
+  int recv = nt_ref(c->nt, id, "receiver"), ci = sym ? cm_capture_class(c, id, NULL) : -1;
   int instance = sym && is_instance_method_name(nt_str(c->nt, id, "name"));
   if (instance) ci = cplan_instance_capture_class(c, id);
   /* (a class side's on self or bare in a class method too, as its readers ask it: cells_reader_class) */
-  int rc = sym && sg && capture_cells_shape(c->nt, id) ? cells_reader_class(c, id) : -2;
+  int rc = sym && mi >= 0 && sg && capture_cells_shape(c->nt, id) ? cells_reader_class(c, id) : -2;
   if (ci < 0 && rc >= 0) ci = rc;
   if (rc > -2 && elab_method_body_word(c, sym, 1) && (rc < 0 || elab_method_vis_at(c, rc, sym, 1, elab_point_of(c, id)) < 0)) {
     CplanCells cs;
@@ -13542,15 +13543,15 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls) {
   }
   int may_nil = 0;
   if (sym && ci < 0 && !sg) ci = capture_inst_recv_class(c, id, &may_nil);
-  /* A conditional visibility change on the defining class may leave
+  /* A conditional visibility change on the lookup class may leave
      the final table different from the state at the lookup. Require
      the same run-time evidence as a public_method capture. */
-  int gated = instance && mi >= 0 && ci == c->scopes[mi].class_id && elab_method_vis_gated(c, sym);
+  int gated = instance && mi >= 0 && ci >= 0 && elab_method_vis_gated(c, sym);
   if (sym && !sg && (gated || elab_method_body_word(c, sym, 0))) {
     int nd = 0;
     const int *ds = ci >= 0 ? comp_descendants(c, ci, &nd) : NULL;
     int exact = ci >= 0 && !may_nil;
-    for (int j = 0; j < nd && exact; j++)
+    for (int j = 0; j < nd && exact && !instance; j++)
       exact = recv >= 0 && cls_fact_excludes(c, recv, ds[j]);
     int affected = gated || ci < 0 || elab_class_body_word(c, ci, 0, sym, !exact);
     if (affected) {

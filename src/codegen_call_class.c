@@ -106,8 +106,7 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   int *atmp = sp_xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
   for (int a = 0; a < argc; a++) {
     atmp[a] = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a]);
+    emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
   }
   if (argc) buf_puts(&av, "}");
@@ -2243,9 +2242,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        a Symbol a TypeError, as CRuby's */
     if (!qm && argc == 2 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
       int tn = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tn);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tn, " ", b);
       emit_expr_for_effect(c, argv[1], b);
       buf_printf(b, "; sp_sock_const_defined_val(_t%d); })", tn);
       return 1;
@@ -4049,8 +4046,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
     for (int a = 0; a < argc; a++) {
       atmp[a] = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a]);
+      emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     }
     SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 0, &sid, b);
     const char *rtid = sid.text;
@@ -4241,7 +4237,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     /* (a receiver with effects, `[Foo.new, 1][0].new`, runs once, into a temp the three reads below read) */
     int hoist = inst_new && subtree_has_side_effect(c, recv), th = hoist ? ++g_tmp : 0, hv = g_n_argov;
     if (hoist) {
-      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, th, " ", b);
       view_bind_temp(recv, th);
     }
     if (inst_new) {
@@ -6614,7 +6610,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           (argc == 0 || nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)) {
         if (rci < 0) { buf_puts(b, "sp_errno_constants()"); return 1; }
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_errno_constants(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, "sp_errno_constants()", "");
         emit_class_constants_push_from(c, rci, inherit, ta, 1, b);
         buf_printf(b, " _t%d; })", ta);
         return 1;
@@ -6630,7 +6626,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
       if (rci >= 0 || self_ci >= 0) {
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
         if (self_ci >= 0) {
           Buf rv = expr_buf(c, recv), rp; memset(&rp, 0, sizeof rp);
           buf_printf(&rp, "(%s)", rv.p ? rv.p : "");
@@ -6717,7 +6713,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int scid = (sck == NK_ConstantReadNode) ? const_node_class_index(c, recv) : -1;
       if (scid >= 0) {
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
         for (int k = 0; k < c->nclasses; k++) {
           if (c->classes[k].parent != scid) continue;   /* defined subclasses, even if never .new'd */
           if (is_builtin_reopen(c->classes[k].name)) continue;
@@ -6752,7 +6748,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int rci9 = rcn9 ? const_node_class_index(c, recv) : -1;
       if (rci9 >= 0) {
         int ta = ++g_tmp;
-        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
         for (int k9 = rci9; k9 >= 0; k9 = c->classes[k9].parent)
           for (int q9 = 0; q9 < c->classes[k9].ncvars; q9++) {
             buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);

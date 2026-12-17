@@ -642,7 +642,7 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
      the walk read it as empty, so ("a".."c").any? answered false */
   buf_printf(b, "sp_poly_iter_check(_t%d, \"%s\"); ", ta, name);
   { int tw = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = sp_poly_iter_walk(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tw, ta, tw);
+    emit_root_rbvalf(b, tw, " ", "sp_poly_iter_walk(_t%d)", ta);
     ta = tw; }
   typedef enum { PQ_ANY, PQ_ALL, PQ_NONE, PQ_ONE } PolyQuantOp;
   static const struct { const char *m; PolyQuantOp op; } Q[] = {
@@ -707,8 +707,8 @@ static int emit_int_bit_arms(Compiler *c, int id, const NodeTable *nt, const cha
        unspecified besides. Evaluate left then right into rooted temps. */
     int tbl = ++g_tmp, tbr = ++g_tmp;
     if (bo->is_shift) {
-      buf_printf(b, "({ sp_Bigint *_t%d = ", tbl); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); int64_t _t%d = ", tbl, tbr);
+      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Bigint", recv, tbl, " ", b);
+      buf_printf(b, "int64_t _t%d = ", tbr);
       if (a0r.big) { buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else emit_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_bigint_%s(_t%d, _t%d); })", bo->fn, tbl, tbr);
@@ -1880,8 +1880,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        Rational: Integer#eql? at run time) */
     if (rbig && er.kind != RK_BOXED && ea.kind == RK_BOXED) {
       int tq = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tq); emit_boxed(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_eql(_t%d, ", tq, tq);
+      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tq, " ", b);
+      buf_printf(b, "sp_poly_eql(_t%d, ", tq);
       emit_boxed(c, argv[0], b); buf_puts(b, "); })");
       return 1;
     }
@@ -1936,9 +1936,9 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
   }
   if (mis[0] < 0 && mis[1] < 0) return 0;
   int ta = ++g_tmp, tb = ++g_tmp, tr = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, arg, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d; ", tb, tr);
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, ta, " ", b);
+  emit_root_boxed_node(c, arg, tb, " ", b);
+  buf_printf(b, "sp_RbVal _t%d; ", tr);
   for (int i = 0; i < 2; i++) {
     if (mis[i] < 0) continue;
     Scope *ks = &c->scopes[mis[i]];
@@ -2020,9 +2020,8 @@ static int mutator0_block_droppable(Compiler *c, int id) {
 static void emit_poly_tilde_call(Compiler *c, int id, int recv, Buf *b) {
   int tr = ++g_tmp;
   Buf tb = {0};
-  buf_printf(&tb, "({ sp_RbVal _t%d = ", tr);
-  emit_boxed(c, recv, &tb);
-  buf_printf(&tb, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_tilde(_t%d, ", tr, tr);
+  buf_puts(&tb, "({ "); emit_root_boxed_node(c, recv, tr, " ", &tb);
+  buf_printf(&tb, "sp_poly_tilde(_t%d, ", tr);
   emit_gvar_lastline_boxed(c, &tb);
   buf_puts(&tb, "); })");
   Repr wr = repr_of(c, id);
@@ -2156,9 +2155,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          operand that allocates (a method call) was collected by that call. */
       if (name[0] == '-') {
         int t = ++g_tmp;
-        buf_printf(b, "({ sp_Bigint *_t%d = ", t);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_sub(sp_bigint_new_int(0), _t%d); })", t, t);
+        buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Bigint", recv, t, " ", b);
+        buf_printf(b, "sp_bigint_sub(sp_bigint_new_int(0), _t%d); })", t);
       }
       else emit_expr(c, recv, b);
     }
@@ -2380,10 +2378,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           if (rci->is_struct || rci->is_data || cplan_has_method(c, id, ty_object_class(rt), "==", 0) ||
               cplan_overridden(c, ty_object_class(rt), "==", 0) || repr_of(c, argv[0]).kind == RK_BOXED) {
             int ta = ++g_tmp, tb = ++g_tmp;
-            buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[0], b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_rb_equal(_t%d, _t%d) ? sp_box_int(0) : sp_box_nil(); })",
-                       tb, ta, tb);
+            buf_puts(b, "({ "); emit_root_boxed_node(c, recv, ta, " ", b);
+            emit_root_boxed_node(c, argv[0], tb, " ", b);
+            buf_printf(b, "sp_poly_rb_equal(_t%d, _t%d) ? sp_box_int(0) : sp_box_nil(); })", ta, tb);
           }
           else if (repr_as_ty(c, argv[0]) == rt) {
             int ta = ++g_tmp, tb = ++g_tmp;

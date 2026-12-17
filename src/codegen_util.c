@@ -597,7 +597,7 @@ void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b) {
     /* y.yield(a, b, ...) yields an array of the values */
     int t = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new_pack(); SP_GC_ROOT(_t%d);\n", t, t);
+    emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
     for (int k = 0; k < ac; k++) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", t); emit_boxed(c, av[k], g_pre); buf_puts(g_pre, ");\n");
@@ -3175,7 +3175,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
       g_hash_cap_inner = save;
       if (!ok) { free(in.p); return 0; }
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_%sHash *_t%d = %s; SP_GC_ROOT(_t%d); ", hcn, t, in.p ? in.p : "NULL", t);
+      buf_puts(b, "({ "); emit_root_ptr_kind(b, hcn, "Hash", t, in.p, " ");
       free(in.p);
       emit_hash_new_capacity_check(c, cap, b);
       buf_printf(b, "_t%d; })", t);
@@ -5364,10 +5364,8 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
    raises FrozenError, as CRuby does). */
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b) {
   int tv = ++g_tmp, tp = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-  emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d);"
-                " if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tv, tp, tv, tv, tp, tp);
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+  buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tp, tv, tv, tp, tp);
 }
 /* The runtime conversion of a typed array to the poly array; NULL for a kind
    that has none. */
@@ -5755,7 +5753,7 @@ int emit_round_kw_binds(Compiler *c, const RoundKw *kw, Buf *b) {
   /* a `**` source is read in its place, so a `half:` on either side of it
      wins by being later, as it does in the hash the call really builds */
   int tm = ++g_tmp;
-  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ", tm, tm);
+  emit_root_rbval(b, tm, NULL, " ");
   for (int e = 0; e < kw->nelem; e++) {
     int is_splat, opaque; int v = round_kw_elem(c, kw, e, &is_splat, &opaque);
     int t = kt[e];
@@ -7428,14 +7426,19 @@ void emit_node_or_tmp(Compiler *c, int node, int tmp, Buf *b) {
    a time, so they go through here; a site that names its variable takes the
    `_var` form, and one that emits around the root asks `ty_gc_rootable`
    first. */
-void emit_gc_root_var_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
-  if (!ty_gc_rootable(c, t)) return;
+void emit_gc_root_var_pfx_h(Compiler *c, TyKind t, int handle, const char *pfx,
+                            const char *name, Buf *b) {
+  if (!name || !ty_gc_rootable(c, t)) return;
+  if (!pfx) pfx = "";
   /* a bytes String slot takes the string form: a builder's buffer (marker 0xfd)
      is kept alive by the handle in front of it, which only sp_mark_string
      reaches; a handle slot (sp_String *) is rooted directly as an object ptr. */
-  if (t == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s);", name);
-  else if (t == TY_STRING && !handle) buf_printf(b, "SP_GC_ROOT_STR(%s);", name);
-  else buf_printf(b, "SP_GC_ROOT(%s);", name);
+  if (t == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s%s);", pfx, name);
+  else if (t == TY_STRING && !handle) buf_printf(b, "SP_GC_ROOT_STR(%s%s);", pfx, name);
+  else buf_printf(b, "SP_GC_ROOT(%s%s);", pfx, name);
+}
+void emit_gc_root_var_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
+  emit_gc_root_var_pfx_h(c, t, handle, "", name, b);
 }
 void emit_gc_root_var(Compiler *c, TyKind t, const char *name, Buf *b) {
   emit_gc_root_var_h(c, t, 0, name, b);
@@ -7562,23 +7565,126 @@ int ty_gc_holds_refs(Compiler *c, TyKind t) {
 void emit_srange_marks(Compiler *c, const char *ref, Buf *b) {
   buf_printf(b, "  sp_gc_mark(%s.first);\n  sp_gc_mark(%s.last);\n", ref, ref);
 }
-void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
+static void emit_gc_root_var_refs_pfx_h(Compiler *c, TyKind t, int handle, const char *pfx,
+                                        const char *name, Buf *b) {
+  if (!name) return;
+  if (!pfx) pfx = "";
   if (t == TY_STR_RANGE) {
-    buf_printf(b, "SP_GC_ROOT_SRANGE(%s);", name);
+    buf_printf(b, "SP_GC_ROOT_SRANGE(%s%s);", pfx, name);
     return;
   }
-  if (!comp_ty_value_obj(c, t)) { emit_gc_root_var_h(c, t, handle, name, b); return; }
+  if (!comp_ty_value_obj(c, t)) { emit_gc_root_var_pfx_h(c, t, handle, pfx, name, b); return; }
   ClassInfo *vc = &c->classes[ty_object_class(t)];
   const char *sep = "";
   for (int i = 0; i < vc->nivars; i++)
     if (comp_ivar_on(vc, i, IVS_INST) && (ty_is_string(vc->ivar_types[i]))) {
-      buf_printf(b, "%sSP_GC_ROOT(%s.iv_%s);", sep, name, iv_c(vc->ivars[i] + 1));
+      buf_printf(b, "%sSP_GC_ROOT(%s%s.iv_%s);", sep, pfx, name, iv_c(vc->ivars[i] + 1));
       sep = " ";
     }
 }
-void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
+void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
+  emit_gc_root_var_refs_pfx_h(c, t, handle, "", name, b);
+}
+void emit_gc_root_tmp_refs_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b) {
   char name[32]; snprintf(name, sizeof name, "_t%d", tmp);
-  emit_gc_root_var_refs_h(c, t, 0, name, b);
+  emit_gc_root_var_refs_pfx_h(c, t, handle, "", name, b);
+}
+void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
+  emit_gc_root_tmp_refs_h(c, t, 0, tmp, b);
+}
+
+static void emit_gc_root_lines_impl(Compiler *c, TyKind t, int handle, const char *pfx,
+                                    const char *name, const char *indent_str, int indent_n, Buf *b) {
+  if (!name || !ty_gc_holds_refs(c, t)) return;
+  if (!pfx) pfx = "";
+  if (comp_ty_value_obj(c, t)) {
+    ClassInfo *vc = &c->classes[ty_object_class(t)];
+    for (int i = 0; i < vc->nivars; i++)
+      if (comp_ivar_on(vc, i, IVS_INST) && ty_is_string(vc->ivar_types[i])) {
+        if (indent_str) buf_puts(b, indent_str); else emit_indent(b, indent_n);
+        buf_printf(b, "SP_GC_ROOT(%s%s.iv_%s);\n", pfx, name, iv_c(vc->ivars[i] + 1));
+      }
+    return;
+  }
+  if (indent_str) buf_puts(b, indent_str); else emit_indent(b, indent_n);
+  emit_gc_root_var_refs_pfx_h(c, t, handle, pfx, name, b);
+  buf_puts(b, "\n");
+}
+void emit_gc_root_lv_lines(Compiler *c, TyKind t, int handle, const char *name,
+                           const char *indent, Buf *b) {
+  emit_gc_root_lines_impl(c, t, handle, "lv_", name, indent, 0, b);
+}
+void emit_gc_root_lv_lines_n(Compiler *c, TyKind t, int handle, const char *name,
+                             int indent, Buf *b) {
+  emit_gc_root_lines_impl(c, t, handle, "lv_", name, NULL, indent, b);
+}
+void emit_gc_root_tmp_lines_h(Compiler *c, TyKind t, int handle, int tmp, int indent, Buf *b) {
+  char name[32]; snprintf(name, sizeof name, "_t%d", tmp);
+  emit_gc_root_lines_impl(c, t, handle, "", name, NULL, indent, b);
+}
+
+void emit_root_new(Buf *b, const char *type, int t, const char *term) {
+  buf_printf(b, "%s *_t%d = %s_new(); SP_GC_ROOT(_t%d);%s",
+             type, t, type, t, term ? term : "");
+}
+void emit_root_new_kind(Buf *b, const char *kind, const char *suffix, int t, const char *term) {
+  const char *suf = suffix ? suffix : "";
+  buf_printf(b, "sp_%s%s *_t%d = sp_%s%s_new(); SP_GC_ROOT(_t%d);%s",
+             kind, suf, t, kind, suf, t, term ? term : "");
+}
+void emit_root_ptr(Buf *b, const char *type, int t, const char *init, const char *term) {
+  buf_printf(b, "%s *_t%d = %s; SP_GC_ROOT(_t%d);%s",
+             type, t, init ? init : "NULL", t, term ? term : "");
+}
+void emit_root_ptr_kind(Buf *b, const char *kind, const char *suffix, int t, const char *init, const char *term) {
+  const char *suf = suffix ? suffix : "";
+  buf_printf(b, "sp_%s%s *_t%d = %s; SP_GC_ROOT(_t%d);%s",
+             kind, suf, t, init ? init : "NULL", t, term ? term : "");
+}
+void emit_root_ptrf(Buf *b, const char *type, int t, const char *term, const char *init_fmt, ...) {
+  buf_printf(b, "%s *_t%d = ", type, t);
+  va_list ap; va_start(ap, init_fmt);
+  buf_vappendf(b, init_fmt, ap);
+  va_end(ap);
+  buf_printf(b, "; SP_GC_ROOT(_t%d);%s", t, term ? term : "");
+}
+void emit_root_rbval(Buf *b, int t, const char *init, const char *term) {
+  buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);%s",
+             t, init ? init : "sp_box_nil()", t, term ? term : "");
+}
+void emit_root_rbvalf(Buf *b, int t, const char *term, const char *init_fmt, ...) {
+  buf_printf(b, "sp_RbVal _t%d = ", t);
+  va_list ap; va_start(ap, init_fmt);
+  buf_vappendf(b, init_fmt, ap);
+  va_end(ap);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);%s", t, term ? term : "");
+}
+void emit_root_cstr(Buf *b, int t, const char *init, const char *term) {
+  buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);%s",
+             t, init ? init : "NULL", t, term ? term : "");
+}
+void emit_root_cstrf(Buf *b, int t, const char *term, const char *init_fmt, ...) {
+  buf_printf(b, "const char *_t%d = ", t);
+  va_list ap; va_start(ap, init_fmt);
+  buf_vappendf(b, init_fmt, ap);
+  va_end(ap);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d);%s", t, term ? term : "");
+}
+void emit_root_boxed_node(Compiler *c, int node, int t, const char *term, Buf *b) {
+  buf_printf(b, "sp_RbVal _t%d = ", t);
+  emit_boxed(c, node, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);%s", t, term ? term : "");
+}
+void emit_root_ptr_node(Compiler *c, const char *type, int node, int t, const char *term, Buf *b) {
+  buf_printf(b, "%s *_t%d = ", type, t);
+  emit_expr(c, node, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d);%s", t, term ? term : "");
+}
+void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term, Buf *b) {
+  buf_printf(b, "const char *_t%d = ", t);
+  if (path) emit_path_expr(c, node, b);
+  else emit_str_expr(c, node, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d);%s", t, term ? term : "");
 }
 
 /* The arm has already declared _tN. Initialize it and keep it live
@@ -7631,7 +7737,8 @@ int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
 void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
                           const int *argv, int argc, Buf *b) {
   int tr = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tr, recv, tr);
+  buf_puts(b, "({ ");
+  emit_root_rbval(b, tr, recv, " ");
   int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
   emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
   buf_printf(b, "%s(_t%d, %d, (sp_RbVal[]){", fn, tr, argc);

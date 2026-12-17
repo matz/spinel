@@ -1678,7 +1678,10 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
      ||= v` or `@x &&= v`, which ie_rself_literal spells as that read and
      write first (cbi_lower_op_writes) */
   /* (a `defined?` of an ivar in a nested block asks after the ivar, which the call the rewrite makes is not) */
-  if (k == NK_DefinedNode && nested && (ie_rself_use(c, nt_ref(nt, n, "value"), nested) & 4)) return 2;
+  if (k == NK_DefinedNode && nested) {
+    int ur = ie_rself_use(c, nt_ref(nt, n, "value"), nested);
+    return ur & 4 ? ur | 2 : ur;
+  }
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
     /* (in a nested block: through a local the literal's own body sets to its self, ie_rself_nested_ivars) */
     int own = nested == 2 ? 2 : nested ? 4 : 1;

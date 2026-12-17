@@ -12,6 +12,10 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Block forwarding and emission use the same constructor cycle marks. */
+int proc_form_source(Compiler *c, int s);
+int ctor_site_on_cycle(Compiler *c, int id, int initm);
+
 /* The item projection in the compiler's Enumerable definition. */
 int an_builtin_enum_item_call(const NodeTable *nt, int id);
 

@@ -3547,10 +3547,17 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
   if (f->directed && cf_object_container_class(c, x)) { cf_ptop_set(f, v); }
   ClassInfo *k = &c->classes[x];
   int cn = sp_streq(nm, "new") ? cf_new_cm_cached(f, x) : -1;
+  int forwarded = 0;
   if (cn >= 0) {
     int hit = ut_mi ? cf_user_target_once(f, v, cn, argv, argc, blk, ut_mi, ut_r, nut)
                     : cf_user_target(f, v, cn, argv, argc, blk);
-    if (hit) return;
+    /* The synthetic rest of a self.new(...) forwarding to super loses
+       the classes of nested elements. Also flow the caller's arguments
+       directly to the initializers this construction may reach. */
+    if (hit) {
+      forwarded = nt_int(nt, c->scopes[cn].def_node, "fwd_new_super", 0);
+      if (!forwarded) return;
+    }
   }
   if (sp_streq(nm, "allocate")) return;
   const int *ms = NULL;
@@ -3563,6 +3570,7 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
       if (dup) continue;
       if (*ninit_seen < 256) init_seen[(*ninit_seen)++] = m;
     }
+    if (forwarded == 2) cf_all_params(f, m);
     cf_user_target(f, -1, m, argv, argc, blk);
   }
   if (ni > 0) return;

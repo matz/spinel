@@ -22653,6 +22653,15 @@ CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name) {
    Kernel and BasicObject that defines it answers, true when that method is
    public or include_all is set (a literal `true` 2nd argument); -1 when
    none of them defines it. */
+/* Does class k have an attr reader of name, or a writer of name's base (`aw=`)? */
+static int cplan_attr_names(Compiler *c, int k, const char *name) {
+  if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
+  size_t n = strlen(name);
+  if (n < 2 || name[n - 1] != '=' || n > 255) return 0;
+  char base[256];
+  memcpy(base, name, n - 1); base[n - 1] = 0;
+  return call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL) != 0;
+}
 int cplan_nil_program_responds(Compiler *c, int call, const char *name, int include_all) {
   static const int owners[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
   /* an undef on NilClass or Object (above the first definer) hides the
@@ -22668,6 +22677,11 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
   for (int i = 0; owners[i] >= 0; i++) {
     if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) return 1;
     int k = comp_core_class(c, owners[i]);
+    /* (an attr reader or writer whose call's value is used has no method of the table: its attr row says) */
+    if (k >= 0 && call_target(c, call, k, name, CT_REACH, NULL) < 0 && cplan_attr_names(c, k, name)) {
+      if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
+      return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
+    }
     if (k < 0 || call_target(c, call, k, name, CT_REACH, NULL) < 0) {
       if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0)
         return cplan_top_def_vis(c, call, name) == SP_VIS_PUBLIC ? 1 : ia;

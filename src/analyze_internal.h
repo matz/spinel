@@ -686,6 +686,8 @@ void register_rt_sites(Compiler *c);   /* ClassInfo.rt_site of the run-time clas
 int program_def_names(const NodeTable *nt, ANameHash *defnames);
 int body_only_declares(const NodeTable *nt, int body, const ANameHash *defnames);
 /* `@x op= v` / `@x ||= v` / `@x &&= v` as the plain read and write, in place */
+int cbi_defined_ivar_node(const NodeTable *nt, int node);
+void cbi_ivar_presence_result(NodeTable *nt, int node, int predicate);
 void cbi_lower_op_writes(NodeTable *nt, int node);
 void resolve_inherited_aliases(Compiler *c);
 void settle_object_builtin_aliases(Compiler *c);
@@ -1077,7 +1079,12 @@ int desugar_public_method(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
 int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
+/* First binding of a saved constructor name, including a prior def. */
+int an_record_alias_start(Compiler *c, int an);
 void an_lower_record_index_alias(Compiler *c, int id, int ci);
+/* Record constructor alias reached by a literal send to a constant or
+   fixed class self. Return the alias node and set *owner, or return -1. */
+int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);
 int desugar_builtin_class_var_recv(Compiler *c);
 int desugar_class_body_bare_new(Compiler *c);
 int desugar_bare_spawn(Compiler *c);
@@ -1442,6 +1449,7 @@ int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_body_word_value(Compiler *c);
+int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);

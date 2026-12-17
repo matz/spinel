@@ -4672,6 +4672,10 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   /* an arm answering an Integer or Float that may be nil boxes its oint:
      unwrapped first, its nil raised TypeError where the send answers nil */
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
+  /* (...and so does a method of the program's whose answer is its oint, which the call hands on as it is, where the
+     arm's own facts say no nil: a top-level def's on a builtin receiver) */
+  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT;
+  arm_oint |= arm_ret_o;
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));
   /* an arm on self that only subclasses' defs answer (desugar_dynamic_send's dsend_kernel_guard): the def where
@@ -4688,7 +4692,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
       g_pre = sv_kpre;
     }
     else if (self_ret) emit_strbuf_handle_of(c, arm, &body);
-    else if (arm_oint) emit_oint_expr(c, arm, at, &body);
+    else if (arm_oint && !arm_ret_o) emit_oint_expr(c, arm, at, &body);
     else if (arm_str) emit_boxed(c, arm, &body);
     else emit_expr(c, arm, &body);
     ok = 1;
@@ -12457,11 +12461,8 @@ static int arg_runs_nothing(Compiler *c, int n) {
   }
   return 1;
 }
-/* Defaults that only read a String value need no receiver identity. Keep
-   the byte ABI off routes that can expose or mutate that receiver. One that
-   hands the receiver's String on (returned, in an Array) takes it too: in
-   the default build a later mutation through another name is lost, as on
-   the other String sharing routes until they are shared (#6765). */
+/* Can a reopened method use the receiver binding for defaults that
+   read self? For a yielding method check the defaults on its proc form. */
 int reopen_self_defaults(Compiler *c, int mi) {
   if (mi < 0) return 0;
   int pf = scope_proc_form_of(c, mi);
@@ -12478,39 +12479,6 @@ int reopen_self_defaults(Compiler *c, int mi) {
       TyKind t = repr_as_ty(c, d);
       if (ty_is_string(t)) return 0;
     }
-  return 1;
-  int uses_self = fiber_body_uses_self(c, m->body), bn = 0;
-  int pure = !uses_self && subtree_is_pure_read(c, m->body) && arg_runs_nothing(c, m->body);
-  const int *bv = nt_arr(c->nt, m->body, "body", &bn);
-  int v = bn == 1 ? nt_paren_single(c->nt, bv[0]) : -1;
-  const char *nm = nt_kind(c->nt, v) == NK_CallNode ? nt_str(c->nt, v, "name") : NULL;
-  int r = nm ? nt_ref(c->nt, v, "receiver") : -1;
-  TyKind vt = v >= 0 ? repr_as_ty(c, v) : TY_UNKNOWN;
-  const BuiltinOp *op = nm ? bop_find(TY_STRING, nm, 0, 0) : NULL;
-  int fresh = op && !(op->flags & BOPF_COPY_CLASS) &&
-      (ty_is_numeric(vt) || vt == TY_STRING || vt == TY_BOOL || vt == TY_SYMBOL) && r >= 0 && comp_recv_type(c, r) == TY_STRING &&
-      call_plain_argc(c, v) == 0 && nt_ref(c->nt, v, "block") < 0 &&
-      arg_runs_nothing(c, r) && cplan_user_fresh(c, v).dispatch == CP_NONE &&
-      !is_identity_query(nm) && !bop_name_mutates(nm, 0) && bop_share(TY_STRING, nm) == BSH_PURE;
-  if (!pure && fresh) pure = 1;
-  if (uses_self && !pure) return 0;
-  for (int i = 0; i < m->nparams; i++) {
-    int d = m->pdefault[i];
-    if (d < 0 || !ctor_default_reads_self(c, m, d, 0)) continue;
-    TyKind t = repr_as_ty(c, d);
-    int read = nt_kind(c->nt, nt_paren_single(c->nt, d)) == NK_SelfNode;
-    if (!read && (ty_is_numeric(t) || t == TY_BOOL || t == TY_SYMBOL) &&
-        nt_kind(c->nt, d) == NK_CallNode &&
-        nt_ref(c->nt, d, "receiver") < 0 && call_plain_argc(c, d) == 0 &&
-        nt_ref(c->nt, d, "block") < 0 && cplan_user_fresh(c, d).dispatch == CP_NONE)
-      read = !nt_name_has(c->nt, d, BN_IDENTITY_QUERY) &&
-             bop_share(TY_STRING, nt_str(c->nt, d, "name")) == BSH_PURE;
-    if (!read && !(operand_is_held_read(c, d) &&
-                   cplan_user_fresh(c, d).dispatch == CP_NONE)) return 0;
-    /* a default handing the receiver's String on (returned, in an Array) is
-       a copy in the default build, as on the other String sharing routes
-       (#7721): it is not refused, and it reads the receiver all the same */
-  }
   return 1;
 }
 /* Is that receiver, held in a temp ahead of the arguments, what the call
@@ -21153,7 +21121,14 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
      root of its own, which held it in the frame's slots and cost a store
      and a reload at every call) */
   int root = !(read_unbound_in_stmt(c, recv) || read_of_fixed_param(c, recv));
+  int want = tsd;
   tsd = hold_operand_pre(c, recv, TY_POLY, 1, tsd, root);
+  /* A box this hold rooted itself keeps the object through the arms, so the
+     dispatch's copy of it needs no root of its own: a second store into the
+     frame's slots, and a reload from them, at every call. One that wraps or
+     reuses the head's temp keeps both roots: a head omits its root when no
+     later operand allocates, and the arms' methods can */
+  int rooted_here = root && tsd == want && !head_held_box(c, recv);
   view_bind_temp(recv, tsd);
   if (g_plan_check) {   /* the re-entry, held against the plan before the view */
     int pa_frame = pa_begin(id);
@@ -21162,7 +21137,7 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
   }
   int vw = view_push(c, recv, TY_POLY);
   int svid = g_subdispatch_id, svur = g_subdispatch_unrooted;
-  g_subdispatch_id = id; g_subdispatch_unrooted = !root;
+  g_subdispatch_id = id; g_subdispatch_unrooted = !root || rooted_here;
   emit_call(c, id, b);
   g_subdispatch_id = svid; g_subdispatch_unrooted = svur;
   view_pop(c, vw);
@@ -21649,7 +21624,7 @@ static void emit_missing_each(Compiler *c, int id, const char *name, int argc, c
     buf_puts(b, " } ");
   }
   const char *msg = direct ? NULL : enum_self_arg_error(c->nt, id);
-  if (direct) emit_held_nomethod(c, id, name, 0, ts, b);
+  if (direct) emit_held_receiver_nomethod(c, id, name, 0, ts, b);
   else if (msg) buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
   else {
     emit_enum_miss_args(c, id, name, argc, argv, t0, b);
@@ -21745,19 +21720,23 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
 
 static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   const NodeTable *nt = c->nt;
-  /* the builtin's own answer, boxed: the call's type joined the class methods'
-     or singleton accessors' (an_class_concrete), which its emitters do not
-     answer in */
-  int own_arm = cplan_cls_value_arm(c, id);
-  TyKind bt = own_arm && c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
+  CplanTagFallback fallback = cplan_cls_tag_fallback(c, id);
+  TyKind bt = fallback.result;
   /* what the builtin puts ahead of its answer (the receiver read as a String)
      belongs to this arm: in the statement's prelude it ran ahead of the tag
      test, for the Class value too */
   Buf apre; memset(&apre, 0, sizeof apre);
   Buf *sv_pre = g_pre;
-  if (own_arm) g_pre = &apre;
+  if (fallback.kind != CP_TAG_CALL) g_pre = &apre;
   Buf ab; memset(&ab, 0, sizeof ab);
-  if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != repr_as_ty(c, id)) {
+  /* The Class tag has already been tested. Let the writer use the
+     held operand in its current form and run its own visibility check. */
+  if (fallback.kind == CP_TAG_WRITER) {
+    int va = view_push_arm(g_pd_skip, g_prbd_skip, 1);
+    emit_boxed(c, id, &ab);
+    view_pop(c, va);
+  }
+  else if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != repr_as_ty(c, id)) {
     /* (`&.`: the nil test here, and the call as its value arm emits it,
        g_sn_skip, in the builtin's own type) */
     int sn = nt_safe_nav(nt, id), sv_sn = g_sn_skip;
@@ -21789,10 +21768,9 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
 
 /* Stage a list whose final count depends on a splat or keywords. The
    receiver and arguments must survive a conversion of the block argument. */
-static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
-                                          int argc, const int *argv, Buf *b) {
-  int tr = ++g_tmp, ta = ++g_tmp;
-  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
+static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, int tr,
+                                       int argc, const int *argv, Buf *b) {
+  int ta = ++g_tmp;
   emit_gather_call_args(c, argv, argc, ta, b);
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
@@ -21800,7 +21778,15 @@ static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, i
     emit_block_arg_check_staged(c, id, b);
     cg_pre_leave(sv);
   }
-  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data); })", c_lit_text(nm), tr, ta, ta);
+  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data)", c_lit_text(nm), tr, ta, ta);
+}
+
+static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
+                                          int argc, const int *argv, Buf *b) {
+  int tr = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
+  emit_gathered_missing_args(c, id, nm, tr, argc, argv, b);
+  buf_puts(b, "; })");
 }
 
 /* Runtime class names come from the boxed receiver. Size the result slot
@@ -24748,16 +24734,22 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    sp_blank_slate_rt table so blank-slate instances without that method (and
    without Kernel or method_missing) raise NoMethodError, while every other
    value proceeds unchanged through normal dispatch. */
-/* The NoMethodError of a receiver that lacks `name`, for call id on the
+/* Raise NoMethodError when no method answers call id on the
    receiver held in _t<tr>: the call's arguments run first, in source order
    (emit_raise_operands), and are staged on the exception (#args), behind the
    method's own name where the call was rewritten from a literal send
    (`send_sym`), as CRuby's send passes them -- `public_send(:peak, 9)`
    raises with args [:peak, 9], `public_send("peak", 9)` with ["peak", 9]. */
-void emit_held_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
+void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   int staged = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  if (!staged && !send_sym && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    buf_puts(b, "sp_raise_nomethod(({ ");
+    emit_gathered_missing_args(c, id, name, tr, argc, argv, b);
+    buf_puts(b, "; }));");
+    return;
+  }
   int t0 = g_tmp + 1;
   g_tmp += argc;
   emit_raise_operands(c, id, staged, t0, b);
@@ -24848,7 +24840,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   {
     CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
-    emit_held_nomethod(c, id, name, via_send, tr, &raise_ops);
+    emit_held_receiver_nomethod(c, id, name, via_send, tr, &raise_ops);
     cg_pre_leave(sv_pre);
   }
   {

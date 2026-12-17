@@ -2082,6 +2082,7 @@ const char *sp_poly_inspect(sp_RbVal v);
 /* the no-match raise of a case/in and a rightward `=>` (lib/sp_poly_cold.c) */
 SP_NORETURN SP_COLD void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err);
 const char *sp_pm_eqq_msg(const char *pat, sp_RbVal v);
+int sp_pm_holds_obj(sp_RbVal v);
 const char *sp_pm_inspect_msg(const char *fmt, sp_RbVal v);
 const char *sp_pm_len_msg(sp_RbVal arr, sp_int want, int at_least);
 const char *sp_PolyArray_inspect(sp_PolyArray *a);  /* Array#to_s == inspect (lib/sp_inspect.c) */
@@ -14978,6 +14979,7 @@ void sp_srange_sym_float_step_gen(sp_Fiber *f);
    the begin. */
 void sp_srange_sym_begin_step_gen(sp_Fiber *f);
 sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op) SP_UNUSED;
+sp_float sp_poly_step_to_f(sp_RbVal v) SP_UNUSED;
 sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op);
 /* Range#% on a boxed String Range (sp_poly_mod): the Enumerator of the rows */
 sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b);

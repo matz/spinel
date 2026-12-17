@@ -2973,9 +2973,11 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
   /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
-     read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`) */
+     read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`; or
+     one that ran, reached through a mixin that may not have, `include Lib if c` ahead of `class C < Base`: where the
+     lookup does not reach it, no other write of the name answers, and the read raises NameError) */
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
-      nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node)) {
+      nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && (elab_point_may(c, d->node) || !is_toplevel_const_name(nm))) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
   }
@@ -15237,6 +15239,42 @@ int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
 }
+
+int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return elab_original_cmethod_at(c, cls, name, p) && elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
+}
+
+/* Re-aliasing the very same method leaves the existing entry in place.
+   The first capture takes its source's visibility there. A later change
+   to the source alone cannot change it, even at a repeated alias. */
+int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, name, 0) : NULL;
+  int captured = 0;
+  *prior = -1;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->absent) continue;
+    if (v->unplaced) return 0;
+    if (!captured && *prior < 0 && v->kind == LR_DEF && v->scope > 0) {
+      if (!elab_def_before_call(c, at, v->node)) return 0;
+      *prior = v->scope;
+      continue;
+    }
+    if (v->kind != LR_ALIAS || (!captured && v->node != at) || !v->target || !sp_streq(v->target, source) ||
+        nt_str(c->nt, v->node, "alias_absent") || elab_point_may(c, v->node) || elab_point_partial(c, v->node)) return 0;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (!elab_builtin_cmethod_at(c, cls, source, p)) return 0;
+    if (!captured) {
+      const LrDef *word = NULL;
+      int o = lr_own(c, lr_hist(r, cls, 1, source, 0), NULL, p, 0, 1, &word);
+      if (o != ELAB_NO && !(o == ELAB_YES && word->kind == LR_VIS && word->vis == SP_VIS_PUBLIC)) return 0;
+      captured = 1;
+    }
+  }
+  return captured;
+}
+
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   const LrDef *v = NULL;
   int o = elab_method_at(c, cls, name, 0, p, &v);
@@ -19577,6 +19615,36 @@ static int lr_module_holds_const(Compiler *c, const char *name) {
 /* The constants of cls and its ancestors at p: its own, its mixins' (the
    last first), then its superclass's, and with top Object's after a
    class's. A scoped read (`A::B`) leaves Object's out, as CRuby does. */
+/* Is node a statement of a body that runs whenever the body does, as far as the statements ahead of it tell: only
+   defs, classes, modules and constant writes of a literal before it? */
+static int lr_body_stmt_sure(const NodeTable *nt, int body, int node) {
+  int bn = 0;
+  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (bv[i] == node) return 1;
+    NodeKind bk = nt_kind(nt, bv[i]);
+    if (bk == NK_DefNode || nt_is_class_or_mod_kind(bk)) continue;
+    if (bk == NK_ConstantWriteNode) {
+      int v = nt_ref(nt, bv[i], "value");
+      NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+      if (vk == NK_IntegerNode || vk == NK_FloatNode || vk == NK_StringNode || vk == NK_SymbolNode ||
+          vk == NK_NilNode || vk == NK_TrueNode || vk == NK_FalseNode) continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+/* The one write of constant `name` in module mod where the record cannot tell it ran only because the module's one
+   opening may not run: a statement of that body (lr_body_stmt_sure). A mixin that names mod runs after the opening
+   did, so a read through the mixin finds it. NULL for any other. */
+static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char *name, int key) {
+  LoadRecord *r = c->lrec;
+  const LrClass *k = mod >= 0 ? lr_class(r, mod) : NULL;
+  if (!k || k->nopen != 1 || !name) return NULL;
+  const LrHist *h = lr_hist(r, key, lr_const_owner(mod), name, 0);
+  if (!h || h->n != 1 || h->v[0].node < 0 || nt_kind(c->nt, h->v[0].node) != NK_ConstantWriteNode) return NULL;
+  return lr_body_stmt_sure(c->nt, class_def_body(c->nt, k->open[0].node), h->v[0].node) ? &h->v[0] : NULL;
+}
 static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int *ov_out, int depth, int key, LrModMemo *memo) {
   LoadRecord *r = c->lrec;
   NT_WORK();
@@ -19691,6 +19759,11 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
             memo->slots[si].unsure = (signed char)mov;
             memo->slots[si].def = md;
           }
+        }
+        /* (a module whose one opening may not run, mixed in where it surely is: the opening ran first) */
+        if (mo == ELAB_UNKNOWN && b == ELAB_YES && mc >= 0 && key == LR_KEY_CONST) {
+          const LrDef *sw = lr_const_sole_opening_write(c, mc, name, key);
+          if (sw) { mo = ELAB_YES; md = sw; mov = 0; }
         }
         if (out && md && (mov || !*out)) *out = md;
         if (mov) ov = 1;

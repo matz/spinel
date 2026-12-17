@@ -837,6 +837,7 @@ static int fx_gap_raises;
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
+static int fx_autoload_provided(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby
    names them: gems is on unless --disable-gems (then RbConfig and Gem are
    not defined before the program, and a require of rbconfig or rubygems

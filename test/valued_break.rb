@@ -19,6 +19,23 @@ p arr.count { |x| break 5 if x == 2; true }
 p arr.sort_by { |x| break :s if x == 2; x }
 p arr.min_by { |x| break 0 if x == 2; x }
 
+# a block that always breaks: its value never reaches the predicate's test,
+# also where another call of the same predicate answers a bool
+p arr.any? { |x| x > 1 }
+p arr.any? { |x| break 8 }
+p arr.all? { |x| break false }
+p arr.none? { |x| break 8 }
+p arr.one? { |x| break 8 }
+p arr.find { |x| break "s" }
+p arr.find_index { |x| (break 9) }
+p arr.rindex { |x| break 9 }
+p arr.count { |x| break x * 10 }
+p arr.partition { |x| break 8 }
+p arr.take_while { |x| break 8 }
+p arr.any? { |x| break }
+p (1..2).find_index { |x| break 8 }
+p({ 1 => 2 }.any? { |k, v| break k + v })
+
 # range and integer iterators
 rng = (1..5)
 n = 3

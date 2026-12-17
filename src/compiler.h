@@ -2535,11 +2535,9 @@ int comp_lvw_next(const Compiler *c, int w);
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name);
 int comp_lvw_next_sc(const Compiler *c, int w);
 int comp_lvw_any_sc(Compiler *c, int scope_idx, const char *name);
-int comp_collect_array_lits(Compiler *c, int x, int *out, int cap, int mode, int *inline_lit);
 int comp_scall_first(Compiler *c, int scope_idx);
 int comp_scall_next(const Compiler *c, int u);
 int comp_bcall_first(Compiler *c, int scope_idx);
-int comp_bcall_next(const Compiler *c, int u);
 /* the ReturnNodes of a scope, in node order (one index per node-table
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
@@ -2815,10 +2813,6 @@ int const_visibility_call_is_builtin(Compiler *c, int call, int k);   /* ... whe
 int comp_class_ref_from_core(const Compiler *c, int core);
 int comp_class_ref_core(const Compiler *c, int ref);
 const char *comp_class_ref_name(const Compiler *c, int ref);
-int comp_class_ref_parent(Compiler *c, int ref);
-int comp_class_ref_enclosing(const Compiler *c, int ref);
-int comp_class_ref_is_module(Compiler *c, int ref);
-int comp_class_ref_is_a(Compiler *c, int sub, int anc);
 void comp_node_set_class(Compiler *c, int id, int ref);
 static inline int comp_node_explicit_class(const Compiler *c, int id) {
   if (id < 0) return -1;

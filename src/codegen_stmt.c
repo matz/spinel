@@ -1668,7 +1668,15 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b) {
       Buf *sv_pre = g_pre;
       if (e > 0 && effect) g_pre = &epre;
       Buf ev; memset(&ev, 0, sizeof ev);
-      emit_expr(c, el[e], &ev);
+      /* (a boxed element, `k.new` on a Class value the narrowing saw one class in, is the pointer it holds) */
+      TyKind wel = ty_array_elem(want);
+      if (repr_of(c, el[e]).kind == RK_BOXED && wel != TY_POLY && !ty_is_untyped(wel)) {
+        Buf bx; memset(&bx, 0, sizeof bx);
+        emit_expr(c, el[e], &bx);
+        emit_unbox_text(c, wel, bx.p ? bx.p : "sp_box_nil()", &ev);
+        free(bx.p);
+      }
+      else emit_expr(c, el[e], &ev);
       g_pre = sv_pre;
       if (epre.p && epre.p[0]) buf_printf(b, " %s", epre.p);
       buf_printf(b, " sp_PtrArray_push(_t%d, %s);", t, ev.p ? ev.p : "");
@@ -3507,8 +3515,13 @@ void emit_cond(Compiler *c, int id, Buf *b) {
     TyKind btt = bn > 0 ? repr_of(c, bb[bn - 1]).as_ty : TY_UNKNOWN;
     /* ...and no `next v` can leave the block before that tail with a value
        the test would have to read. */
-    if (bn > 0 && (ty_is_unknown_or_void(btt)) && block_tail_is_unresolved(c, bb[bn - 1]) &&
-        block_next_value_ty(c, bbody) == TY_UNKNOWN) {
+    /* A block that ends in `break v` never hands the test a value either:
+       the break leaves the call with v, so the test after the yield is never
+       read (`[1, 2].any? { |x| break 8 }` was refused as non-bool). */
+    int tail = bn > 0 ? nt_paren_single(c->nt, bb[bn - 1]) : -1;
+    if (bn > 0 && block_next_value_ty(c, bbody) == TY_UNKNOWN &&
+        (nt_kind(c->nt, tail) == NK_BreakNode ||
+         (ty_is_unknown_or_void(btt) && block_tail_is_unresolved(c, bb[bn - 1])))) {
       buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
       return;
     }
@@ -3539,6 +3552,13 @@ void emit_cond(Compiler *c, int id, Buf *b) {
         return;
       }
     }
+  }
+  /* a block body that ends in `break v`, read as the test of a walk that
+     splices it (`a.delete_if { break 8 }`): the break leaves the call, so
+     the test is never read */
+  if (nt_kind(c->nt, nt_paren_single(c->nt, id)) == NK_BreakNode) {
+    buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
+    return;
   }
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
@@ -7756,12 +7776,12 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
     int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
     for (int k = 0; k < wc; k++) {
       if (subtree_allocates(c, conds[k])) return 1;
-      /* a boxed or Method operand is called with the subject, and the call
+      /* A boxed, Method or Proc operand is called with the subject. The call
          can run any code (emit_when_boxed_test); so is an object one that
          takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
          its parameter before it collects */
       if (repr_of(c, conds[k]).kind == RK_BOXED || repr_of(c, conds[k]).as_ty == TY_METHOD ||
-          when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
+          repr_of(c, conds[k]).as_ty == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
           (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0)) return 1;
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
@@ -8223,10 +8243,6 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   const NodeTable *nt = c->nt;
   int call = (int)nt_int(nt, cond, "when_method_call", 0) - 1;
   int arg = nt_call_args(nt, call, NULL)[0];
-  /* an Integer or Float subject that can be nil: a nil one matches no live
-     Method, as before the Method was called (the parameter the call binds
-     has no nil to take) */
-  int so = g_case_scrut_oint == t && oint_kind(pt);
   int tm = ++g_tmp;
   Buf mb; memset(&mb, 0, sizeof mb); emit_expr(c, cond, &mb);
   /* (with no prelude, as in a parameter default, the temp is the
@@ -8241,11 +8257,10 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   buf_puts(b, "(");
   ViewMark mark = view_bind_typed_temp(c, arg, t, pt);
   view_bind_temp(cond, tm);
-  buf_printf(b, so ? "_t%d ? (!_o%d.nil && " : "_t%d ? (", tm, t);
+  buf_printf(b, "_t%d ? (", tm);
   emit_cond(c, call, b);
   buf_puts(b, ") : ");
-  if (so) buf_printf(b, "_o%d.nil", t);
-  else if (pt == TY_POLY) buf_printf(b, "_t%d.tag == SP_TAG_NIL", t);
+  if (pt == TY_POLY) buf_printf(b, "_t%d.tag == SP_TAG_NIL", t);
   else if (pt == TY_NIL) buf_puts(b, "1");
   else if (needs_root(pt) && !comp_ty_value_obj(c, pt)) buf_printf(b, "_t%d == NULL", t);
   else buf_puts(b, "0");
@@ -8554,15 +8569,18 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
 static void emit_when_proc_test(Compiler *c, int cond, int typed_t, TyKind typed_pt, Buf *b) {
   g_needs_proc_poly_argslot = 1;
   char subj[32]; snprintf(subj, sizeof subj, "_t%d", typed_t);
-  buf_puts(b, "({ _sp_proc_poly_args[0] = ");
+  /* Evaluating the matcher can call another Proc, which uses the same
+     argument slot. Keep it alive while its body runs. */
+  int fn = ++g_tmp;
+  buf_printf(b, "({ sp_Proc *_t%d = ", fn);
+  emit_expr(c, cond, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); _sp_proc_poly_args[0] = ", fn);
   if (typed_pt == TY_POLY) buf_puts(b, subj);
   else emit_boxed_text(c, typed_pt, subj, b);
-  buf_puts(b, "; sp_poly_truthy(((void)sp_proc_call(");
-  emit_expr(c, cond, b);
-  buf_puts(b, ", 1, (sp_int[16]){");
-  if (typed_pt == TY_POLY) buf_printf(b, "sp_poly_to_i(%s)", subj);
-  else if (proc_slot_is_ptr(typed_pt)) buf_printf(b, "(sp_int)(uintptr_t)%s", subj);
-  else if (typed_pt == TY_FLOAT) buf_puts(b, "0");
+  buf_printf(b, "; sp_poly_truthy(((void)sp_proc_call(_t%d, 1, (sp_int[16]){", fn);
+  if (typed_pt == TY_POLY) buf_printf(b, "sp_poly_slot_arg(%s)", subj);
+  else if (typed_pt == TY_FLOAT || proc_slot_via_poly(c, typed_pt)) buf_puts(b, "0");
+  else if (typed_pt == TY_PROC || proc_slot_is_ptr(typed_pt)) buf_printf(b, "(sp_int)(uintptr_t)%s", subj);
   else buf_puts(b, subj);
   buf_puts(b, "}), _sp_proc_poly_ret)); })");
 }
@@ -8842,8 +8860,8 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           /* a Proc read out of a container arrives boxed: dispatch on the tag
              so it is CALLED and not compared (#3683) */
           else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt, pred >= 0 && repr_of(c, pred).may_nil)) emit_when_boxed_test(c, conds[j], t, pt, b);
-          else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
-          else if (repr_of(c, conds[j]).as_ty == TY_PROC) emit_when_proc_test(c, conds[j], typed_t, typed_pt, b);
+          else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], t, pt, b);
+          else if (repr_of(c, conds[j]).as_ty == TY_PROC) emit_when_proc_test(c, conds[j], t, pt, b);
           /* `when *arr`: membership -- any element of the splatted array
              matching the scrutinee selects this branch (value equality;
              a Class/Regexp element inside a splat is not #===-dispatched). */
@@ -9335,13 +9353,13 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         /* a Proc read out of a container arrives boxed: dispatch on the tag so
            it is CALLED and not compared (#3683) */
         else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt, pred >= 0 && repr_of(c, pred).may_nil)) emit_when_boxed_test(c, conds[j], t, pt, b);
-        else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
+        else if (repr_of(c, conds[j]).as_ty == TY_METHOD) emit_when_method_test(c, conds[j], t, pt, b);
         else if (repr_of(c, conds[j]).as_ty == TY_PROC) {
           /* `when <proc>`: Proc#=== calls the proc with the subject. The
              subject is published both in the sp_int slot (typed callee
              param) and boxed on the side-channel (poly callee param), like
              the force_poly proc-call path. */
-          emit_when_proc_test(c, conds[j], typed_t, typed_pt, b);
+          emit_when_proc_test(c, conds[j], t, pt, b);
         }
         else if (pt == TY_STRING) {
           /* an arm of another type can never be `===` a String (see the sibling
@@ -22529,6 +22547,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ty_k == NK_BreakNode) {
+    if (g_cg.loop.ljump_block >= 0 && vp_jump_leaves(nt, g_cg.loop.ljump_block, id)) {
+      emit_indent(b, indent);
+      buf_puts(b, "sp_brk_throw(-1, ");
+      emit_break_value(c, id, b);
+      buf_puts(b, ");\n");
+      return;
+    }
     /* A break in the receiver or the arguments of a call a break wrapper
        is emitting leaves the call (vp_jump_leaves): it is the loop or
        block's around the call, so it is emitted under the state there. */
@@ -22662,7 +22687,15 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (emit_next_leaving_body(c, id, b, indent)) return;
     if (g_ie_next_var) {
       int nvc; const int *nv = nt_call_args(nt, id, &nvc);
-      if (nvc > 0) {
+      /* A bare next answers nil, even when an ensure is replacing
+         a value already stored by a pending next. */
+      if (!nvc) {
+        const char *nil = g_ie_res_poly ? "sp_box_nil()" :
+                          g_ie_next_handle ? "NULL" :
+                          g_ie_next_ty != TY_UNKNOWN ? res_zero(c, g_ie_next_ty, g_ie_next_oint) : NULL;
+        if (nil) { emit_indent(b, indent); buf_printf(b, "%s = %s;\n", g_ie_next_var, nil); }
+      }
+      else {
         /* An empty `[]` / `{}` carries no kind of its own, and the destination
            is the block's own value slot: build the literal at THAT kind, or the
            default one lands in it as the wrong struct (#3978). A view, for
@@ -22882,44 +22915,6 @@ static int str_append_chain_base(Compiler *c, int id) {
     if (cac != 1) return cur;
     cur = crecv;
   }
-}
-
-/* The same walk for an aliasing write (`t = s << x`, `t = s.to_s`): it also
-   steps through a String call whose value is its receiver (str_self_call), as
-   the analysis's an_strbuf_alias_source does, so the local the write shares
-   with is the one the chain ran on. */
-static int str_alias_chain_walk(Compiler *c, int id) {
-  int cur = id;
-  for (;;) {
-    cur = str_append_chain_base(c, cur);
-    /* Under the sharing rule, prepend's zero- and multi-argument forms
-       answer the same receiver as its one-argument form, and so do concat's
-       and bytesplice and append_as_bytes. Read the row's arity and answer
-       rather than changing the default alias walk. */
-    if (nt_kind(c->nt, cur) == NK_CallNode) {
-      const char *nm = nt_str(c->nt, cur, "name");
-      int r = nt_ref(c->nt, cur, "receiver");
-      TyKind rt = r >= 0 ? repr_of(c, r).as_ty : TY_UNKNOWN;
-      if (nm && (ty_is_string(rt)) && bop_share_named(TY_STRING, nm) == BSH_RECV &&
-          nt_ref(c->nt, cur, "block") < 0) {
-        int ac, targets[CPT_MAX];
-        call_args(c->nt, cur, &ac);
-        if (bop_answers_self(rt, nm, ac, 0) == BOPF_SELF && cplan_targets(c, cur, targets, CPT_MAX) == 0) {
-          cur = r;
-          continue;
-        }
-      }
-    }
-    if (!str_self_call(c->nt, cur)) return cur;
-    cur = nt_ref(c->nt, cur, "receiver");
-  }
-}
-int str_alias_chain_base(Compiler *c, int id) {
-  int base = str_alias_chain_walk(c, id);
-  /* (a link that reaches a method of the program's own,
-     `class String; def concat`, answers what that method answers, so the
-     chain names no variable's String) */
-  return base != id && strbuf_chain_user_target(c, id, base, 0) ? id : base;
 }
 
 /* A String iterator is inferred as String while a method answers its handle.

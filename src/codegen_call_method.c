@@ -1236,7 +1236,32 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
    the method behind the layer. */
 static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to);
 static void emit_held_method_nil_test(int tr, const char *reader, Buf *b);
+/* Direct readers can skip building a Method, including a copy or a
+   super_method. A failed public lookup must still raise before the
+   reader's arguments. Stop at a variable: its capture has already run. */
+static int emit_closed_instance_lookup(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode) {
+    const char *name = nt_str(nt, recv, "name");
+    if (is_instance_method_name(name) && nt_int(nt, recv, "public_capture", 0)) {
+      int closed = cplan_method_call(c, recv).closed;
+      if (!closed || closed == CP_CLOSED_RUN) return 0;
+      buf_puts(b, "({ (void)(");
+      emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); ");
+      emit_unread_value(c, id, b);
+      buf_puts(b, "; })");
+      return 1;
+    }
+    if (!is_super_method_name(name) && !nt_name_is(nt, recv, SYM_DUP) && !nt_name_is(nt, recv, SYM_CLONE) &&
+        !is_bind_name(name) && !is_unbind_name(name)) break;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  return 0;
+}
+
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   int recv = x->recv;
   int mnp = method_recv_node(c, recv);
   int imip = mnp >= 0 ? method_obj_target_mi(c, mnp) : -1;
@@ -1761,6 +1786,7 @@ static void emit_held_method_open(Compiler *c, int recv, int tr, const char *rea
 /* Binding preserves the captured fn. The entry's target list supplies
    each definition's descriptor and ABI; its live cells are not read again. */
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   CallPlan plan = cplan_method_call(c, x->id);
   int mi = plan.mi;
   if (plan.dispatch != CP_SWITCH && (mi < 0 || !bam_poly_wrapper(c, mi)))
@@ -2310,6 +2336,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
    keyword block (a required keyword, which counts as one fixed argument) all
    contribute to that required count. */
 int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   const NodeTable *nt = c->nt;
   int recv = x->recv;
   CallPlan plan = cplan_method_call(c, x->id);
@@ -3863,6 +3890,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       mop == MOBJ_OP_BIND_CALL) {
     CallPlan plan = cplan_method_call(c, id);
     int t2 = plan.mi;
+    if (emit_closed_instance_lookup(c, id, recv, b)) return 1;
     if (plan.dispatch != CP_SWITCH && emit_bind_call_target(c, id, recv, t2, argv, argc, b)) return 1;
     /* ...and where no direct call fits (a boxed receiver's wrapper, whose
        obj rides a holder; an obj the record cannot prove an instance of the
@@ -4506,13 +4534,14 @@ static void emit_capture_absent_raise(Compiler *c, const char *mn, const CallPla
    'm' for class 'K' is private`, a class method's class named by its singleton class (`#<Class:K>`), the name staged
    for NameError#name as emit_guarded_public_capture stages it */
 static void emit_capture_closed_raise(Compiler *c, const char *mn, const CallPlan *plan, Buf *b) {
-  int sg = c->scopes[plan->mi].is_cmethod;
+  int sg = plan->closed_sg;
   /* (and NameError#receiver, the class, CRuby's, a class method's its singleton class) */
   if (plan->closed_cls >= 0 && plan->closed_cls < c->nclasses)
     buf_printf(b, sg ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", plan->closed_cls);
   buf_puts(b, "sp_exc_stage_name(");
   emit_str_literal(b, mn ? mn : "");
-  buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '%s%%s%s' is %s\", \"", sg ? "#<Class:" : "",
+  int mod = !sg && plan->closed_cls >= 0 && comp_class_is_module(c, &c->classes[plan->closed_cls]);
+  buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for %s '%s%%s%s' is %s\", \"", mod ? "module" : "class", sg ? "#<Class:" : "",
              sg ? ">" : "", plan->closed == SP_VIS_PRIVATE ? "private" : "protected");
   emit_c_escaped(b, mn ? mn : "");
   buf_puts(b, "\", \"");
@@ -4705,7 +4734,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
       view_bind_temp(recv, rr);
     }
     emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
-                              plan.mi >= 0 ? c->scopes[plan.mi].is_cmethod : 1,
+                              plan.closed_sg,
                               method_desc_class_name(c, plan.closed_cls), b);
     if (!emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL)) {
       view_unwind(mark);
@@ -4748,7 +4777,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
                               captured_name ? c->scopes[mi].class_id : plan.owner_ci,
                               captured_name ? -1 : boxed_receiver, b);
   if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
-                                     plan.mi >= 0 ? c->scopes[plan.mi].is_cmethod : 1,
+                                     plan.closed_sg,
                                      method_desc_class_name(c, plan.closed_cls), b);
   for (int i = 0; i < n; i++) {
     if (i) buf_puts(b, "else ");
@@ -4822,15 +4851,14 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
    the temps aptmp and published (pubs). The direct casts a Method takes
    without a block cannot hand one over. */
 static void emit_poly_callable_blk_call(Compiler *c, int t, int argc, const int *argv, const int *aptmp,
-                                        const char *pubs, int kwpos, int tblk, Buf *b) {
+                                        const TyKind *aptys, const char *pubs, int kwpos, int tblk, Buf *b) {
   if (pubs) { buf_puts(b, "("); buf_puts(b, pubs); }
   buf_printf(b, "sp_poly_callable_call_blk(_t%d, %d, (sp_int[%d]){", t, argc, argc > 16 ? argc : 16);
   for (int k = 0; k < argc; k++) {
-    Repr ar = repr_of(c, argv[k]);
-    TyKind at = ar.as_ty;
+    TyKind at = aptys ? aptys[k] : repr_as_ty(c, argv[k]);
     if (k) buf_puts(b, ", ");
     if (!aptmp) emit_expr(c, argv[k], b);
-    else if (ar.kind == RK_BOXED) buf_printf(b, "sp_poly_slot_arg(_t%d)", aptmp[k]);
+    else if (at == TY_POLY) buf_printf(b, "sp_poly_slot_arg(_t%d)", aptmp[k]);
     else if (proc_slot_is_ptr(at) || at == TY_PROC) buf_printf(b, "(sp_int)(uintptr_t)_t%d", aptmp[k]);
     else if (at == TY_FLOAT || proc_slot_via_poly(c, at)) buf_puts(b, "0");
     else buf_printf(b, "_t%d", aptmp[k]);
@@ -4943,7 +4971,9 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* the object the Method bound: a reference self carries its own class
            id in its first field, which is how any boxed object names its
            class; a true or a false is the value its kind says it is */
-        buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)", t);
+        buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)"
+                      " : (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
+                      " ? sp_exc_receiver_acc((sp_Exception *)_t%d.v.p)", t, t, t, t, t, t);
         break;
       default:
         break;
@@ -5120,8 +5150,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_needs_proc_poly_argslot = 1;
         if (argc > SP_PROC_ARG_SLOTS) buf_printf(&pubs, "sp_proc_wide_open(%d), ", argc);
         for (int k = 0; k < argc; k++) {
-          Repr ar = repr_of(c, argv[k]);
-          TyKind at = ar.as_ty;
+          TyKind at = repr_as_ty(c, argv[k]);
+          /* Reading a nullable number into a plain numeric temporary
+             would coerce nil before the Proc or Method sees it. */
+          int boxed_num = repr_nil_scalar(c, argv[k], at);
+          if (boxed_num) at = TY_POLY;
           /* (an untyped empty `[]` is built as an Integer Array,
              emit_array_hash_literal_expr) */
           if (!ty_is_object(at) && !c_type_name(at) && nt_kind(nt, argv[k]) == NK_ArrayNode) at = TY_INT_ARRAY;
@@ -5132,17 +5165,18 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
              first so it lands ahead of the temp declaration, not mid-line. */
           Buf inner = {0}, valb = {0};
           Buf *saved_pre = g_pre; g_pre = &inner;
-          emit_expr(c, argv[k], &valb);
+          if (boxed_num) emit_boxed(c, argv[k], &valb);
+          else emit_expr(c, argv[k], &valb);
           g_pre = saved_pre;
           if (inner.p) buf_puts(g_pre, inner.p);
           /* one the nil arm's head ran is its temp already, rooted ahead of the call */
-          int held = storable ? head_held_read(c, argv[k], valb.p) : -1;
+          int held = storable && !boxed_num ? head_held_read(c, argv[k], valb.p) : -1;
           if (held >= 0) aptmp[k] = held;
           else {
             emit_indent(g_pre, g_indent);
             if (storable) emit_ctype(c, at, g_pre); else buf_puts(g_pre, "sp_int");
             buf_printf(g_pre, " _t%d = %s;\n", aptmp[k], valb.p ? valb.p : "0");
-            if (ar.kind == RK_BOXED) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
+            if (at == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
             else if (proc_slot_is_ptr(at) || at == TY_PROC) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", aptmp[k]); }
           }
           int hold = proc_arg_box_hold(c, at, g_pre, g_indent);
@@ -5215,7 +5249,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          arg -- which would shift every real argument by one (#3231). */
       int tblk = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
       if (tblk >= 0) {
-        emit_poly_callable_blk_call(c, t, argc, argv, aptmp, pubs.p, argc == 0 ? 0 :
+        emit_poly_callable_blk_call(c, t, argc, argv, aptmp, aptys, pubs.p, argc == 0 ? 0 :
                                     nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? 2 : 1, tblk, b);
         buf_puts(b, yelse);
         free(pubs.p); free(aptmp); free(aptys); free(yb.p);

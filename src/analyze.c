@@ -27593,8 +27593,7 @@ static int array_call_store_values(Compiler *c, int w, StoreVals *sv) {
   sv->n = 0;
   if (!wcn) return 0;
   int add = array_unseen_add_kind(wcn);
-  /* prepend and insert, whose rule demands what they
-     store (the default build refuses a named String they add: sa_refuse) */
+  /* All prepend arguments are elements. The first insert argument is the index. */
   if (is_push_unshift(wcn) || ((add == ARRAY_ADD_PREPEND || (add == ARRAY_ADD_INSERT && an >= 2))))
     for (int e = add == ARRAY_ADD_INSERT ? 1 : 0; e < an; e++) store_vals_add(sv, av[e]);
   else if (is_index_assign(wcn) && an >= 2) store_vals_add(sv, av[an - 1]);
@@ -27951,8 +27950,8 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
      every call on all of them through its receiver's classes. The names
      found are walked in turn (`all` grows under the walk), each through the
      aliases of that old name: reading every class's aliases per step, for
-     every method the pass walked back from, was 4% of a Rails program's
-     share pass. */
+     every method the pass walked back from, cost 4% of the former
+     String sharing pass on a Rails program. */
   for (int i = 0; i < nnames; i++)
     for (int e = an_alias_by_old_first(c, all[i]); e >= 0; e = ao_next[e]) {
       const char *an = ao_new[e];
@@ -38084,7 +38083,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (between?'s arms compare the receiver with the elements' boxes as
      integers, which the C build rejects: it keeps its splat call) */
   if (sp_streq(name, "between?")) return 0;
-  if (!builtin_name_arity_span(name, 0, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
+     `m.call { }` of a Method of reduce taking none) */
+  if (!builtin_name_arity_span(name, splat_bam_block(nt, nt_ref(nt, id, "block")), &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
@@ -41826,6 +41827,26 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
+    /* A call that cannot reach this def passes it nothing: one on a
+       receiver of a known class reaches that class's method only, and one
+       on self (a receiverless call, such as the `initialize(...)` a `super`
+       of another class's initialize makes) an instance method of its own
+       class chain only. A splat such a call passes (DateTime.new's
+       `instance.__send__(:initialize, *args)`) made every initialize
+       parameter of the program a Symbol made at run time. */
+    {
+      int crv = nt_ref(nt, call, "receiver");
+      int self_recv = crv < 0 || nt_kind(nt, crv) == NK_SelfNode;
+      if (!self_recv && sc->class_id >= 0) {
+        TyKind rt = infer_type(c, crv);
+        if (ty_is_object(rt) && !cr_class_is_ancestor(c, sc->class_id, ty_object_class(rt))) continue;
+      }
+      int csi = c->nscope[call];
+      int ccls = csi >= 0 && csi < c->nscopes && !c->scopes[csi].is_cmethod ? c->scopes[csi].class_id : -1;
+      if (self_recv && ccls >= 0 && sc->class_id >= 0 && !sc->is_cmethod &&
+          !comp_class_is_module(c, &c->classes[ccls]) && !comp_class_is_module(c, &c->classes[sc->class_id]) &&
+          !cr_class_is_ancestor(c, sc->class_id, ccls) && !cr_class_is_ancestor(c, ccls, sc->class_id)) continue;
+    }
     int plain = 1;
     for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
     if (!plain) { if (!s->spec) s->dyn = 1; continue; }

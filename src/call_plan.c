@@ -15622,7 +15622,7 @@ static int bare_family_reader(Compiler *c, int ci, const char *name) {
 BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || builtin_object_method_known(name) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
+  if (!name || (builtin_object_method_known(name) && !cplan_bare_raises(c, id)) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
   int argc;
   nt_call_args(nt, id, &argc);
   if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
@@ -15649,16 +15649,43 @@ const char *cplan_bare_fixed_self_text(Compiler *c, int id, char *buf, size_t ca
   *cls = !t ? -1 : cs >= 0 ? cs : BARE_SELF_MAIN;
   return t;
 }
+/* Every self bare call id may run on explicitly undefs the Kernel function and
+   raises NoMethodError / NameError (so even core Kernel names like `puts` or
+   `rand` must raise instead of falling through to the builtin). Only shapes
+   emit_unresolved_self lowers (no evaluated block argument or raw forwarding) return 1 so
+   inference, call_plan, and codegen stay symmetric. */
+static int bare_all_undef_raise(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || (!kernel_private_method(nm) && !kernel_fn_alias_name(nm))) return 0;
+  if (!cplan_bare_site(c, id)) return 0;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && !nt_int(nt, id, "fwd_forwarded", 0)) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) {
+    if (sel[i] < 0) return 0;
+    if (!cplan_undefined(c, sel[i], 0, nm)) return 0;
+    BareArm a = cplan_bare_arm(c, id, sel[i]);
+    if (a.kind != BA_RAISE || a.priv) return 0;
+  }
+  return 1;
+}
 /* See call_plan.h. */
 int cplan_bare_raises(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  return nm && !core_method_name_any(nm) && !is_compiler_call_name(nm) && cplan_bare_misses(c, id);
+  if (!nm || is_compiler_call_name(nm)) return 0;
+  if (bare_all_undef_raise(c, id)) return 1;
+  return !core_method_name_any(nm) && cplan_bare_misses(c, id);
 }
 /* See call_plan.h. */
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
-  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 && cplan_bare_raises(c, id);
+  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
 }
@@ -15792,9 +15819,21 @@ int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int em
   return cplan_kernel_owned(c, id, iec, emc) || (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0);
 }
 /* See call_plan.h. */
+int cplan_kernel_undef_at(Compiler *c, int id, int iec, int emc) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || nt_ref(nt, id, "receiver") >= 0 || cplan_builtin_call(c, id)) return 0;
+  if (bare_all_undef_raise(c, id)) return 1;
+  int self = cplan_bare_self_at(c, id, iec, emc);
+  if (self < 0 || !cplan_undefined(c, self, 0, nm)) return 0;
+  BareArm a = cplan_bare_arm(c, id, self);
+  return a.kind == BA_MM && !a.priv;
+}
+/* See call_plan.h. */
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc) {
   if (cplan_send_kernel_fn(c, id)) return KF_ALL;
   if (cplan_kernel_owned(c, id, iec, emc)) return KF_NONE;
+  if (cplan_kernel_undef_at(c, id, iec, emc)) return KF_MISS;
   /* (cplan_kernel_shadowed's other half: the owner was asked above) */
   if (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return KF_TOP;
   return kernel_reach(c, id, 1);
@@ -16146,8 +16185,8 @@ static void ct_index_build(Compiler *c) {
 }
 
 /* Exception#message invokes #to_s when the class has no message override.
-   Use the existing class candidates for both names so the share walk binds
-   that implicit edge just as it binds an explicit call. */
+   Use the same class candidates for both names so callers see the
+   implicit edge as they would an explicit call. */
 static int ct_exception_text(Compiler *c, int id, int *out) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name || cplan_builtin_call(c, id) ||
@@ -16719,7 +16758,7 @@ int cplan_target_reachable(Compiler *c, int call, int mi) {
 /* cplan_target_armed with the call's fresh plan `p` in hand: the walk over
    every target of a call asks this of each, and resolved the plan again for
    each (cplan_user_fresh keeps nothing), which on a Rails program was 7% of
-   a sampled window of the share pass. */
+   a sampled window of the former String sharing pass. */
 static int cplan_target_armed_plan(Compiler *c, const CallPlan *p, int call, int mi) {
   if (p->via != UC_POLY || p->send_fallback == mi || mi < 0 || mi >= c->nscopes || c->scopes[mi].is_cmethod) return 1;
   int recv = nt_ref(c->nt, call, "receiver");
@@ -20370,6 +20409,45 @@ static int cpoly_arm_classes(Compiler *c, int id, const char *name, int *ks) {
   const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &npc);
   for (int i = 0; i < npc; i++) ks[n++] = pcs[i].cls;
   return n;
+}
+
+/* The dispatch switch has an arm for each reopening with the method
+   anywhere in the program, so these are siteless asks. Integer and Float
+   keep their own builtins (e.g. round) and their own reopened methods. */
+static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls, const char *name) {
+  if (name && builtin_method_known(cls, name)) return own;
+  if (own >= 0 && (!name || call_target(c, -1, own, name, CT_METHODS, NULL) >= 0)) return own;
+  return numeric;
+}
+
+/* Rational and Complex have their own builtin identities. Only redirect
+   a named call that would reach this very Numeric method. In particular
+   Complex undefines positive?. */
+static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls, const char *name) {
+  if (builtin_method_known(cls, name) || core_method_undefined(cls, name)) return -1;
+  int k = comp_builtin_class_named(c, cls);
+  if (k >= 0 && k != numeric && call_target(c, -1, k, name, CT_METHODS, NULL) != mi) return -1;
+  return numeric;
+}
+
+CplanNumericKeys cplan_numeric_keys(Compiler *c, const char *name) {
+  CplanNumericKeys keys = { comp_core_class(c, CORE_INTEGER), comp_core_class(c, CORE_FLOAT), -1, -1, -1 };
+  int numeric = comp_builtin_class_named(c, "Numeric");
+  if (numeric < 0 || !class_is_prim_reopen(c, numeric)) return keys;
+  if (name) {
+    int mi = call_target(c, -1, numeric, name, CT_METHODS, NULL);
+    /* The prelude supplies defaults for user subclasses of Numeric.
+       It must not replace e.g. Float#infinite? on a boxed Float. */
+    if (mi < 0 || comp_scope_is_prelude(c, mi)) return keys;
+    keys.rational = numeric_object_key(c, numeric, mi, "Rational", name);
+    keys.complex_key = numeric_object_key(c, numeric, mi, "Complex", name);
+  }
+  keys.integer = numeric_scalar_key(c, keys.integer, numeric, "Integer", name);
+  keys.floating = numeric_scalar_key(c, keys.floating, numeric, "Float", name);
+  /* Only Numeric's arm takes self boxed. Integer's own Bignum arm
+     precedes the switch. */
+  if (keys.integer == numeric) keys.bigint = numeric;
+  return keys;
 }
 
 /* Does a class whose Class object may be a value (comp_class_may_be_value:

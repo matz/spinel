@@ -907,13 +907,10 @@ int bop_share_kinds(const char *name, int *out, int max);
 /* ---- What a builtin iterator yields to its block, and answers (#6765) ----
    One row per receiver family, name and run of argument counts: where each
    value a step hands the block comes from, and what the call answers.
-   Three readers take their facts from these rows: the share analysis
-   (bop_share's BSH_ITER_* answers), the block-shape desugar
+   The readers are bop_share (the BSH_ITER_* contracts), the block-shape desugar
    (iter_shape_count) and ty_block_yield, which the forwarded-&callable
    desugar and the boxed-element widening (analyze_pass.c
-   widen_boxed_elem_sources) ask.
-   The families are TY_STRING, BOP_ANY_ARRAY, BOP_ANY_HASH, TY_RANGE,
-   TY_FLOAT_RANGE, TY_INT, TY_FLOAT, BOP_KERNEL and BOP_ANY_RECV. */
+   widen_boxed_elem_sources) ask. See iter_rows for the receiver families. */
 typedef enum {
   YS_NONE,
   YS_ELEM,      /* an element of the receiver */
@@ -945,7 +942,7 @@ typedef enum {
 /* Legacy coverage, to be cleared: today's readers do not all read every row
    (builtin_ops.c lists the gaps at the table). A PR that closes a gap clears
    its bit, with a test for the C it changes. */
-#define IRF_GAP_SHARE     1   /* the share analysis does not read the row */
+#define IRF_GAP_SHARE     1   /* bop_share skips this iterator row */
 #define IRF_GAP_SHAPE     2   /* the block-shape desugar does not read it */
 #define IRF_GAP_FWD       4   /* ty_block_yield does not: the forwarded-
                                  &callable desugar, and the boxed-element
@@ -1015,9 +1012,9 @@ TyKind iter_yield_kind(const IterRow *r, int k, TyKind rt);
    [key, value] pair. */
 int iter_shape_count(TyKind rt, const char *nm, int argc, TyKind *elem, int *hash_pair);
 /* --plan-check: the rows are well formed, no two rows of a family and name
-   take the same argument count, and every hand share row with an
-   iterator's answer overrides a row the share analysis reads with another
-   answer. Prints a "plan-check: iter-row-error" line per fault. */
+   take the same argument count, and an explicit iterator contract
+   overrides an eligible row with a different answer. Prints a
+   "plan-check: iter-row-error" line per fault. */
 void iter_rows_check(void);
 
 #endif

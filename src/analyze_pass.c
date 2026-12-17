@@ -14791,7 +14791,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
 static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth) {
   if (depth == 0) {
     if (!wbas_shared) wbas_touch();
-    /* a change the sharing pass reported since its last step ends the
+    /* a change infer_param_types reported since its last step ends the
        generation before this walk reads what the earlier ones left */
     else if (wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
   }

@@ -3705,14 +3705,13 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       g_n_argov + 1 <= MAX_ARG_OVERRIDE) {
     int ts = ++g_tmp, tf = ++g_tmp;
     Buf ab = {0}, fb = {0};
-    int slot = view_bind_temp(recv, ts);
     /* the arm's own call declines where it is the gap (the String or IO
        emission has no route for it), not where a call in the block it
        splices is (ArmCtx.gap_watch) */
     int str_gap = 0, io_gap = 0;
     if (str_iter) {
-      int gw = view_push_gap_watch(id, &str_gap);
-      int v = view_push(c, recv, TY_STRING);
+      ViewMark vm = view_bind_typed_temp(c, recv, ts, TY_STRING);
+      view_push_gap_watch(id, &str_gap);
       /* analysis renames a String's each_grapheme_cluster to each_char (the
          two agree over the text spinel carries); this receiver was not a
          String then, so the arm takes the same spelling for its emission */
@@ -3723,19 +3722,14 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_stmt(c, id, &ab, indent + 2);
       g_grapheme_call = sv_graph;
       if (graph) nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-      view_pop(c, v);
-      view_pop(c, gw);
+      view_unwind(vm);
     }
     if (io_iter) {
-      view_unbind(slot);
-      view_bind_temp(recv, tf);
-      int gw = view_push_gap_watch(id, &io_gap);
-      int v = view_push(c, recv, TY_IO);
+      ViewMark vm = view_bind_typed_temp(c, recv, tf, TY_IO);
+      view_push_gap_watch(id, &io_gap);
       emit_stmt(c, id, &fb, indent + 2);
-      view_pop(c, v);
-      view_pop(c, gw);
+      view_unwind(vm);
     }
-    view_unbind(g_n_argov - 1);
     int str_arm = ab.p && !strstr(ab.p, "sp_raise_nomethod(") && !str_gap;
     int io_arm = fb.p && !strstr(fb.p, "sp_raise_nomethod(") && !io_gap;
     if (str_arm || io_arm) {
@@ -8204,14 +8198,11 @@ static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, con
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_boxed(c, recv, &rb);
   Buf ab; memset(&ab, 0, sizeof ab);
-  int slot = view_bind_temp(recv, ts);
   int gap = 0;
-  int gw = view_push_gap_watch(id, &gap);
-  int v = view_push(c, recv, TY_STRING);
+  ViewMark vm = view_bind_typed_temp(c, recv, ts, TY_STRING);
+  view_push_gap_watch(id, &gap);
   emit_stmt(c, id, &ab, indent + 2);
-  view_pop(c, v);
-  view_pop(c, gw);
-  view_unbind(slot);
+  view_unwind(vm);
   if (!ab.p || gap || strstr(ab.p, "sp_raise_nomethod(")) { free(rb.p); free(ab.p); return -1; }
   if (node_is_grapheme(c->nt, id) && nt_str(c->nt, id, "written_name")) name = nt_str(c->nt, id, "written_name");
   emit_indent(b, indent); buf_puts(b, "{\n");

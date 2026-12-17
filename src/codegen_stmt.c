@@ -16967,20 +16967,18 @@ static int masgn_store_slice(Compiler *c, int id, const MasgnTmps *mt, int tgt, 
   }
   masgn_recv_guard(c, recv, recv_tmp, "[]=", indent, b);
   /* (a String held as its handle temp is bound with that fact: the splice boxes it as a handle) */
+  ViewMark vm = view_mark();
   int base = !boxed && val_t > 0 ? view_bind_temp(tgt, val_t)
                                  : view_bind(tgt, "%s", boxed ? (vb.p ? vb.p : "sp_box_nil()") : val);
   if (!boxed && val_t > 0 && vt_h && ty_is_string(vt)) view_hold_handle(base);
-  int vv = view_push(c, tgt, boxed ? TY_POLY : vt), kv = -1, k2v = -1;
+  view_push(c, tgt, boxed ? TY_POLY : vt);
   if (recv_tmp >= 0) view_bind_temp(recv, recv_tmp);
-  if (key_tmp >= 0) { view_bind_temp(argv[0], key_tmp); kv = view_push(c, argv[0], TY_INT); }
-  if (key2_tmp >= 0) { view_bind_temp(argv[1], key2_tmp); k2v = view_push(c, argv[1], TY_INT); }
+  if (key_tmp >= 0) view_bind_typed_temp(c, argv[0], key_tmp, TY_INT);
+  if (key2_tmp >= 0) view_bind_typed_temp(c, argv[1], key2_tmp, TY_INT);
   emit_indent(b, indent);
   emit_array_splice(c, id, recv, rt, argv[0], argv[1], -1, tgt, b);
   buf_puts(b, ";\n");
-  if (k2v >= 0) view_pop(c, k2v);
-  if (kv >= 0) view_pop(c, kv);
-  view_pop(c, vv);
-  view_unbind(base);
+  view_unwind(vm);
   free(vb.p);
   return 1;
 }

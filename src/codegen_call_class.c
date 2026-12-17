@@ -7018,13 +7018,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (any_pf9) {
             int tsd = ++g_tmp;
             tsd = hold_operand_pre(c, recv, TY_POLY, 1, tsd, 1);
-            view_bind_temp(recv, tsd);
-            int vw = view_push(c, recv, TY_POLY);
+            ViewMark vm = view_bind_typed_temp(c, recv, tsd, TY_POLY);
             int svcv = g_cls_value_recv; g_cls_value_recv = recv;
             int done9 = emit_unresolved_call(c, id, b);
             g_cls_value_recv = svcv;
-            view_pop(c, vw);
-            view_unbind(g_n_argov - 1);
+            view_unwind(vm);
             if (done9) { free(arm_k9); free(arm_mi9); return 1; }
           }
         }

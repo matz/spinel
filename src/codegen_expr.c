@@ -7146,11 +7146,9 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
    that read what the right side changes, go first, as Ruby evaluates them
    before the values: all the targets', in Ruby's order (the splat's, the
    rights' and those nested in a `(a, b)` too). Each is held in a rooted temp
-   that its node reads through the override table; answers how many were
-   bound. */
-static int masgn_hold_target_parts(Compiler *c, int id) {
+   that its node reads through the override table. */
+static void masgn_hold_target_parts(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int held = 0;
   int nf = masgn_flat_targets(nt, id, NULL, 0);
   int *flat = nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL;
   masgn_flat_targets(nt, id, flat, 0);
@@ -7178,10 +7176,8 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
       buf_puts(g_pre, "\n");
       free(vb.p);
       view_bind_temp(v, t);
-      held++;
     }
   }
-  return held;
 }
 /* A forwarded block call has the node's representation, including its nil
    bit. The proc ABI returns a box; the optional conversion preserves nil
@@ -7230,11 +7226,11 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   const int *els = nt_kind(nt, value) == NK_ArrayNode && !nt_array_has_splat(nt, value)
       ? nt_arr(nt, value, "elements", &en) : NULL;
   int one = els ? -1 : value;
-  int held = 0, nlift = 0, nback = 0;
-  int *lift_views = en > 0 ? alloca(sizeof(int) * (size_t)en * 2) : NULL;
+  int nback = 0;
   int *back = en > 0 ? alloca(sizeof(int) * (size_t)en) : NULL;
   for (int i = 0; i < en; i++) back[i] = 0;
-  held += masgn_hold_target_parts(c, id);
+  ViewMark mark = view_mark();
+  masgn_hold_target_parts(c, id);
   for (int i = els ? 0 : -1; i < en; i++) {
     int v = i < 0 ? one : els[i];
     if (v < 0 || g_n_argov >= MAX_ARG_OVERRIDE) continue;
@@ -7255,7 +7251,6 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       emit_root_ptr(g_pre, "sp_String", th, hw.p, "\n");
       free(hw.p);
       ran_first_bind_read(v, th);
-      held++;
       continue;
     }
     /* a new Array its target holds as the general Array is held as one,
@@ -7264,7 +7259,7 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
     Buf vb; memset(&vb, 0, sizeof vb);
     if (lift != TY_UNKNOWN) emit_array_lifted(c, v, lift, &vb);
     else emit_expr_face(c, v, vt, &vb);   /* (one representation: in the temp's face) */
-    if (lift != TY_UNKNOWN) { vt = TY_POLY_ARRAY; lift_views[nlift++] = view_push(c, v, TY_POLY_ARRAY); }
+    if (lift != TY_UNKNOWN) vt = TY_POLY_ARRAY;
     emit_indent(g_pre, g_indent);
     if (ty_is_nil_or_void(vt)) {
       buf_printf(g_pre, "(void)(%s);\n", vb.p ? vb.p : "0");
@@ -7276,7 +7271,8 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, " _t%d = %s; ", t, vb.p ? vb.p : "");
       emit_gc_root_tmp(c, vt, t, g_pre);
       buf_puts(g_pre, "\n");
-      view_bind_temp(v, t);
+      if (lift != TY_UNKNOWN) view_bind_typed_temp(c, v, t, TY_POLY_ARRAY);
+      else view_bind_temp(v, t);
       /* (an element some arms of its store's dispatch lift: held boxed
          too, set by the arm to what it stored, and answered from there,
          masgn_el_back_kind) */
@@ -7292,21 +7288,16 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       }
     }
     free(vb.p);
-    held++;
   }
   MasgnBack mb = { id, en, back };
   int bv = nback ? view_push_masgn_back(&mb) : -1;
   emit_stmt(c, id, g_pre, g_indent);
   if (bv >= 0) view_pop(c, bv);
   for (int i = 0; i < en && nback; i++)
-    if (back[i] && g_n_argov < MAX_ARG_OVERRIDE) {
-      lift_views[nlift++] = view_push(c, els[i], TY_POLY);
-      view_bind_temp(els[i], back[i]);
-      held++;
-    }
+    if (back[i] && g_n_argov < MAX_ARG_OVERRIDE)
+      view_bind_typed_temp(c, els[i], back[i], TY_POLY);
   emit_expr(c, value, b);
-  while (nlift > 0) view_pop(c, lift_views[--nlift]);
-  view_unbind(g_n_argov - (held));
+  view_unwind(mark);
 }
 
 /* A class-level variable write, where the program freezes a class: the

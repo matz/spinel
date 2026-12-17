@@ -4625,7 +4625,7 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
     return iv;  /* ivar order == member order */
   }
   if (kk == NK_IntegerNode) {
-    int idx = (int)nt_int(nt, keynode, "value", INT_MIN);
+    long long idx = nt_int(nt, keynode, "value", INT_MIN);
     if (idx < 0) idx += sc->nmembers;   /* negative counts from the last member */
     if (idx >= 0 && idx < sc->nmembers) return idx;
   }
@@ -4639,9 +4639,9 @@ int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count
     if (path) path[i] = m;
     if (i + 1 == count) { *owner = cur; return m; }
     TyKind t = cur->ivar_types[m];
-    if (!ty_is_object(t)) return -1;
+    if (!ty_is_object(t) || nil_fact_ivar(c, (int)(cur - c->classes), cur->ivars[m])) return -1;
     cur = &c->classes[ty_object_class(t)];
-    if (!cur->is_struct) return -1;
+    if (!cur->is_struct || cur->is_data || cplan_has_method(c, -1, ty_object_class(t), "dig", 0)) return -1;
   }
   return -1;
 }

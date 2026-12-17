@@ -3000,42 +3000,16 @@ int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
 int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
-  switch (nt_kind(nt, id)) {
-    case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-    case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode:
-      if (kind == VW_LOCAL) {
-        const char *wn = nt_str(nt, id, "name");
-        if (wn && sp_streq(wn, nm)) return 1;
-      }
-      break;
-    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
-    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-      if (kind == VW_CONST) {
-        const char *wn = nt_str(nt, id, "name");
-        if (wn && sp_streq(wn, nm)) return 1;
-      }
-      break;
-    case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-    case NK_ConstantPathOperatorWriteNode:
-      if (kind == VW_CONST) {
-        int t = nt_ref(nt, id, "target");
-        const char *wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
-        if (wn && sp_streq(wn, nm)) return 1;
-      }
-      break;
-    default:
-      break;
+  uint32_t want = kind == VW_LOCAL ? NTK_LOCAL : NTK_CONST_SLOT;
+  uint32_t t = nt_kind_traits(nt_kind(nt, id));
+  if ((t & want) && (t & NTK_ANY_WRITE)) {
+    int src = ((t & NTK_CPATH) && !(t & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+    const char *wn = src >= 0 ? nt_str(nt, src, "name") : NULL;
+    if (wn && sp_streq(wn, nm)) return 1;
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_writes_var(c, nt_ref_at(nt, id, i), nm, kind)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_writes_var(c, ids[j], nm, kind)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_writes_var(c, ch, nm, kind)) return 1;
   return 0;
 }
 
@@ -10433,32 +10407,14 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r);
 static int hc_arg_inert(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
-  switch (nt_kind(nt, n)) {
-    case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-    case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode:
-    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-    case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
-    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-    case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableTargetNode:
-    case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-    case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
-    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
-    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathWriteNode:
-    case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
-    case NK_ConstantPathTargetNode:
-    case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: case NK_IndexOperatorWriteNode: case NK_IndexTargetNode:
-    case NK_CallOrWriteNode: case NK_CallAndWriteNode: case NK_CallOperatorWriteNode: case NK_CallTargetNode:
-    case NK_MultiWriteNode: case NK_MultiTargetNode: case NK_MatchWriteNode:
-    case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-    case NK_BlockNode: case NK_LambdaNode: case NK_DefNode:
-      return 0;
-    case NK_CallNode:
-      if (!hc_builtin_call_ok(c, n, 0, NULL)) return 0;
-      break;
-    default:
-      break;
-  }
-  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!hc_arg_inert(c, ch)) return 0; }
+  NodeKind k = nt_kind(nt, n);
+  uint32_t t = nt_kind_traits(k);
+  if ((t & (NTK_ANY_WRITE | NTK_BLOCK | NTK_SUPER)) || k == NK_YieldNode || k == NK_DefNode)
+    return 0;
+  if (k == NK_CallNode && !hc_builtin_call_ok(c, n, 0, NULL)) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (!hc_arg_inert(c, ch)) return 0;
   return 1;
 }
 /* Is the receiver at n a plain read, whose text read again after the push

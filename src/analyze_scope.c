@@ -4441,17 +4441,9 @@ enum { SG_LOCAL, SG_CONST, SG_IVAR, SG_CVAR, SG_GVAR };
 /* Every kind of write to a binding of kind `bk`, for the variables whose
    writes all count; the plain write is the one that can define it. */
 static int sg_var_write_kind(int bk, NodeKind k) {
-  if (bk == SG_IVAR)
-    return k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-           k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
-           k == NK_InstanceVariableTargetNode;
-  if (bk == SG_CVAR)
-    return k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode ||
-           k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode ||
-           k == NK_ClassVariableTargetNode;
-  return k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode ||
-         k == NK_GlobalVariableAndWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
-         k == NK_GlobalVariableTargetNode;
+  uint32_t t = nt_kind_traits(k);
+  uint32_t slot = bk == SG_IVAR ? NTK_IVAR : bk == SG_CVAR ? NTK_CVAR : NTK_GVAR;
+  return (t & slot) != 0 && (t & NTK_ANY_WRITE) != 0;
 }
 
 static int sg_contains_in(const NodeTable *nt, int root, int id, int depth, int skip_defs);

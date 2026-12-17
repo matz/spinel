@@ -1542,14 +1542,10 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      an if over the write, whose value is void, and the block answers the
      variable */
   { NodeKind wk = nt_kind(nt, id);
-    if (wk == NK_LocalVariableOrWriteNode || wk == NK_LocalVariableAndWriteNode || wk == NK_MultiWriteNode ||
-        wk == NK_InstanceVariableOrWriteNode || wk == NK_InstanceVariableAndWriteNode ||
-        wk == NK_InstanceVariableOperatorWriteNode ||
-        wk == NK_GlobalVariableOrWriteNode || wk == NK_GlobalVariableAndWriteNode ||
-        wk == NK_GlobalVariableOperatorWriteNode ||
-        wk == NK_ClassVariableOrWriteNode || wk == NK_ClassVariableAndWriteNode ||
-        wk == NK_ClassVariableOperatorWriteNode ||
-        wk == NK_ConstantOrWriteNode || wk == NK_ConstantAndWriteNode || wk == NK_ConstantOperatorWriteNode)
+    uint32_t wt = nt_kind_traits(wk);
+    if (wk == NK_MultiWriteNode ||
+        ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
+        ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
       return 1; }
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");

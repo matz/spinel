@@ -350,21 +350,10 @@ int emit_ivar_nil_guarded(Compiler *c, int id, Buf *b, int indent,
    argument from a `const char *` slot, where the typed String arms take a
    fresh String of their own. */
 static int nil_target_bindable(NodeKind k, int boxed) {
-  switch (k) {
-  case NK_InterpolatedStringNode: case NK_OrNode: case NK_AndNode: case NK_BeginNode:
-    return boxed;
-  case NK_CallNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode:
-  case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
-  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
-  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode:
-  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-    return 1;
-  default:
-    return 0;
-  }
+  uint32_t t = nt_kind_traits(k);
+  if (k == NK_InterpolatedStringNode || (t & NTK_LOGICAL) || k == NK_BeginNode) return boxed;
+  if ((t & (NTK_CALL | NTK_COND)) || k == NK_ParenthesesNode) return 1;
+  return (t & (NTK_LOCAL | NTK_IVAR | NTK_GVAR)) != 0 && (t & NTK_ASSIGN_W) != 0;
 }
 
 /* Does an argument of the call (its `arguments` node a) reassign the

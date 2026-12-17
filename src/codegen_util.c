@@ -9382,25 +9382,16 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   for (int i = 0; i < nc; i++) write_node[i] = -1;
   for (int id = 0; id < nn; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
-      int ci = cp_write_const_index(c, id);
-      if (ci >= 0) { write_count[ci]++; write_node[ci] = id; }
-      else {
-        int kn = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : id;
-        cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
-      }
-    }
-    else if (k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-             k == NK_ConstantOperatorWriteNode || k == NK_ConstantPathOrWriteNode ||
-             k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode ||
-             k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
-      int ci = cp_write_const_index(c, id);
-      if (ci >= 0) { write_count[ci]++; non_plain[ci] = 1; }
-      else {
-        int kn = (k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
-                  k == NK_ConstantPathOperatorWriteNode) ? nt_ref(nt, id, "target") : id;
-        cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
-      }
+    uint32_t t = nt_kind_traits(k);
+    if (!(t & NTK_CONST_SLOT) || !(t & NTK_ANY_WRITE)) continue;
+    int ci = cp_write_const_index(c, id);
+    if (ci >= 0) {
+      write_count[ci]++;
+      if (t & NTK_PLAIN_W) write_node[ci] = id;
+      else non_plain[ci] = 1;
+    } else {
+      int kn = ((t & NTK_CPATH) && !(t & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+      cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
     }
   }
   unsigned char *pruned = sp_xcalloc((size_t)nc, 1);

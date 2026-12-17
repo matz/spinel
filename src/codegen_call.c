@@ -10856,13 +10856,11 @@ int poly_inert(Compiler *c, int node) {
   node = nt_paren_single(c->nt, node);
   if (node < 0 || view_ran_first(node)) return 1;
   int n = 0; const int *els;
-  switch (nt_kind(nt, node)) {
-  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-  case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
-  case NK_SelfNode:
-  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode:
-  case NK_FloatNode: case NK_SymbolNode: case NK_StringNode:
+  NodeKind k = nt_kind(nt, node);
+  uint32_t tk = nt_kind_traits(k);
+  if (((tk & NTK_READ) && !(tk & NTK_CONST_SLOT)) || (tk & NTK_SIMPLE_LIT) || k == NK_SelfNode)
     return 1;
+  switch (k) {
   /* (a constant read that runs an autoload or a presence check is code) */
   case NK_ConstantReadNode:
     return an_const_effect_runs_nothing(an_const_read_effect(c, node));
@@ -10920,16 +10918,7 @@ static int poly_arg_held(Compiler *c, int node, TyKind held, int held_h) {
   int handle = held_h && repr_of(c, node).strbuf_src == RS_HANDLE;
   if (handle && (read_unbound_in_stmt(c, node) || read_of_fixed_param(c, node))) return 2;
   if (!handle && operand_may_allocate(c, node)) return 0;
-  switch (nt_kind(c->nt, node)) {
-  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-  case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
-  case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_SelfNode:
-  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode:
-  case NK_FloatNode: case NK_SymbolNode: case NK_StringNode:
-    return 1;
-  default:
-    return 0;
-  }
+  return nt_is_read_or_lit_kind(nt_kind(c->nt, node));
 }
 
 static LocalVar *poly_anon_kwrest(Compiler *c, int node);
@@ -23409,12 +23398,8 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
    its value and answers it. Left unbound, `s[n += 1, n += 1]` declined the
    rewrite, and gcc ran the length's write first) */
 static int nk_is_var_op_write(NodeKind k) {
-  return k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
-         k == NK_LocalVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
-         k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
-         k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableOrWriteNode ||
-         k == NK_GlobalVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode ||
-         k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode;
+  uint32_t t = nt_kind_traits(k);
+  return (t & NTK_VAR_SLOT) != 0 && (t & NTK_COMPOUND_W) != 0;
 }
 
 /* Is v a Range literal (`a..b`, `a...b`) with both ends written, at least one
@@ -23439,10 +23424,7 @@ static int range_lit_ends_ordered(Compiler *c, int v, int last) {
 static int push_arg_is_plain(Compiler *c, int n) {
   NodeKind k = nt_kind(c->nt, n);
   if (k == NK_ConstantReadNode) return subtree_code_is_pure_read(c, n);
-  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode ||
-         k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode ||
-         nt_is_lvar_or_ivar_read_kind(k) ||
-         k == NK_GlobalVariableReadNode;
+  return nt_is_read_or_lit_kind(k) && k != NK_ClassVariableReadNode && k != NK_ConstantPathNode;
 }
 /* Is call id a push or an append of several arguments, or an insert of
    several values, which its arms write as one push or insert per value,

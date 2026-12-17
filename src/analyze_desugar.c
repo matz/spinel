@@ -6230,12 +6230,9 @@ int desugar_user_not_match(Compiler *c) {
    a condition. Only operands whose reads have no effect swap, so the order
    they run in is not seen. */
 static int match_operand_pure(const NodeTable *nt, int n) {
-  switch (nt_kind(nt, n)) {
-    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_ConstantReadNode:
-    case NK_SelfNode: case NK_StringNode: case NK_RegularExpressionNode: case NK_SymbolNode: case NK_NilNode:
-      return 1;
-    default: return 0;
-  }
+  NodeKind k = nt_kind(nt, n);
+  return nt_is_lvar_or_ivar_read_kind(k) || k == NK_ConstantReadNode || k == NK_SelfNode ||
+         k == NK_StringNode || k == NK_RegularExpressionNode || k == NK_SymbolNode || k == NK_NilNode;
 }
 int desugar_user_match_operand(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -13076,21 +13073,13 @@ static int dsend_recv_local_ok_leaf(const VpLeaf *lf, void *ud) {
   if (lf->kind != VPK_EXPR) { w->ok = 0; return 1; }
   if (lf->cond_depth > 0 || lf->node != w->root) *w->runs = 1;
   int n = lf->node;
-  switch (nt_kind(w->nt, n)) {
-  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
-  case NK_ClassVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_SelfNode:
-  case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode: case NK_NilNode:
-  case NK_TrueNode: case NK_FalseNode:
-    return 0;
+  NodeKind k = nt_kind(w->nt, n);
+  uint32_t tk = nt_kind_traits(k);
+  if (nt_is_read_or_lit_kind(k)) return 0;
   /* (`(w ||= s)`: the variable's old value, a read of it; the value
      written is a leaf of its own, as a plain write's is) */
-  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-    *w->runs = 1;
-    return 0;
-  case NK_CallNode: {
+  if ((tk & NTK_VAR_SLOT) && (tk & NTK_LOGICAL_W)) { *w->runs = 1; return 0; }
+  if (k == NK_CallNode) {
     const char *nm = nt_str(w->nt, n, "name");
     *w->runs = 1;
     /* (`klass.new` on a class value only the run time knows has no
@@ -13100,10 +13089,6 @@ static int dsend_recv_local_ok_leaf(const VpLeaf *lf, void *ud) {
        container's miss puts a nil in the local, whose arms answer for nil,
        as test/dsend_class_value_new_recv.rb checks) */
     if (nm && (call_target(w->c, n, -1, nm, CT_TOP, NULL) >= 0 || sp_streq(nm, "new"))) return 0;
-    break;
-  }
-  default:
-    break;
   }
   w->ok = 0;
   return 1;
@@ -21282,8 +21267,7 @@ static void errno_scan(Compiler *c) {
           od[on++] = opp >= 0 ? opp : ob;
         }
       }
-      if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
-          k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode) {
+      if ((nt_kind_traits(k) & NTK_CPATH) && (nt_kind_traits(k) & NTK_ANY_WRITE)) {
         int w = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target"), wp = w >= 0 ? nt_ref(nt, w, "parent") : -1;
         /* (`::Errno::X = v` anywhere, and `Errno::X = v` that no class or module
            body encloses; a rooted `::Errno` reads as a ConstantReadNode marked
@@ -21295,8 +21279,7 @@ static void errno_scan(Compiler *c) {
             nm = nt_str(nt, w, "name");
         }
       }
-      else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-               k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) {
+      else if ((nt_kind_traits(k) & NTK_CONST) && (nt_kind_traits(k) & NTK_ANY_WRITE)) {
         /* (the nearest class or module around the write is `module Errno`, and none is around that) */
         int p = par[id], g = 0;
         while (p >= 0 && g++ < 4096 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
@@ -30407,8 +30390,7 @@ static int value_block_pass_pure(const NodeTable *nt, int n) {
 }
 static int value_arg_pure(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
-  return k == NK_SelfNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_SymbolNode ||
-         k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode;
+  return (nt_is_simple_literal_kind(k) && k != NK_StringNode) || k == NK_SelfNode || nt_is_const_ref_kind(k);
 }
 int desugar_index_value_block_pass(Compiler *c) {
   static const char *const names[] = { "index", "rindex", "find_index", "count", "any?", "all?", "none?", "one?", NULL };
@@ -39621,15 +39603,13 @@ static int cn_reads_class(const NodeTable *nt, const CnRerun *r, int s) {
    asks the class what it has. */
 static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r) {
   if (s < 0) return 1;
-  switch (nt_kind(nt, s)) {
-  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode:
-  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableTargetNode:
-  case NK_YieldNode: case NK_RetryNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_DefNode: case NK_ClassNode: case NK_ModuleNode:
-  case NK_SingletonClassNode: case NK_AliasMethodNode: case NK_UndefNode:
-  case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantPathOperatorWriteNode:
-  case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  NodeKind k = nt_kind(nt, s);
+  uint32_t t = nt_kind_traits(k);
+  if ((t & (NTK_CVAR | NTK_SUPER | NTK_DEF_SCOPE)) ||
+      ((t & NTK_CONST_SLOT) && (t & NTK_ASSIGN_W)) ||
+      k == NK_YieldNode || k == NK_RetryNode || k == NK_AliasMethodNode || k == NK_UndefNode)
     return 0;
+  switch (k) {
   case NK_SelfNode: case NK_LocalVariableReadNode:
     return !r->early || !cn_reads_class(nt, r, s);
   case NK_CallNode: {
@@ -41247,16 +41227,14 @@ static void inh_inner_names(ANameHash *h, const NodeTable *nt, const int *parent
       inner = (path >= 0 && nt_kind(nt, path) == NK_ConstantPathNode && nt_ref(nt, path, "parent") >= 0) ||
               inh_scope_of(nt, parent, id) >= 0;
     }
-    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-             k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) {
+    else if ((nt_kind_traits(k) & NTK_CONST) && (nt_kind_traits(k) & NTK_ANY_WRITE)) {
       nm = nt_str(nt, id, "name");
       inner = inh_scope_of(nt, parent, id) >= 0;
     }
     else if (k == NK_ConstantPathTargetNode || k == NK_ConstantPathNode) {
       /* a path written to: `A::X = ...`, `A::X ||= ...`, `A::X, b = ...` */
-      int pk = parent[id] >= 0 ? (int)nt_kind(nt, parent[id]) : -1;
-      if (k == NK_ConstantPathTargetNode || pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode ||
-          pk == NK_ConstantPathAndWriteNode || pk == NK_ConstantPathOperatorWriteNode) {
+      uint32_t pt = parent[id] >= 0 ? nt_kind_traits(nt_kind(nt, parent[id])) : 0u;
+      if (k == NK_ConstantPathTargetNode || ((pt & NTK_CPATH) && (pt & NTK_ASSIGN_W))) {
         nm = nt_str(nt, id, "name");
         inner = 1;
       }
@@ -53000,31 +52978,16 @@ typedef struct { const NodeTable *nt; const ANameHash *defined; int arg_cb; } Pu
 static int pum_body_speaks(const PumBody *pb, int n) {
   const NodeTable *nt = pb->nt;
   if (n < 0) return 0;
-  switch (nt_kind(nt, n)) {
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
-  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
-  case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode:
-  case NK_ClassVariableAndWriteNode: case NK_ClassVariableTargetNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode:
-  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableTargetNode:
-  case NK_ConstantWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantOrWriteNode:
-  case NK_ConstantAndWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathWriteNode:
-  case NK_ConstantPathOperatorWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathTargetNode:
-  /* (a slot's read too: the passes lay a class's ivars out by the reads
-     of its methods as well as its writes) */
-  case NK_InstanceVariableReadNode: case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
-  case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode:
-  case NK_AliasMethodNode: case NK_AliasGlobalVariableNode: case NK_UndefNode:
-  case NK_SuperNode: case NK_ForwardingSuperNode: case NK_ForwardingArgumentsNode:
-  case NK_CallOperatorWriteNode: case NK_CallOrWriteNode: case NK_CallAndWriteNode: case NK_CallTargetNode:
-  case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: case NK_IndexTargetNode:
-  case NK_ForNode: case NK_PreExecutionNode: case NK_PostExecutionNode:
-  case NK_XStringNode: case NK_InterpolatedXStringNode:
-  /* (a require: it adds its file to the program) */
-  case NK_LoadNode:
+  NodeKind k = nt_kind(nt, n);
+  uint32_t t = nt_kind_traits(k);
+  if ((t & (NTK_IVAR | NTK_CVAR | NTK_GVAR | NTK_DEF_SCOPE | NTK_MOD_STMT |
+            NTK_SUPER | NTK_CALL_W | NTK_INDEX_W)) ||
+      ((t & NTK_CONST_SLOT) && (t & NTK_ANY_WRITE)) ||
+      k == NK_ForwardingArgumentsNode || k == NK_ForNode ||
+      k == NK_PreExecutionNode || k == NK_PostExecutionNode ||
+      k == NK_XStringNode || k == NK_InterpolatedXStringNode || k == NK_LoadNode)
     return 1;
-  case NK_CallNode: {
+  if (k == NK_CallNode) {
     const char *m = nt_str(nt, n, "name");
     if (!m || pum_effect_call(m) || pum_dynamic_call(m) || pum_listing_call(m) || anh_has(pb->defined, m)) return 1;
     /* (`x.y = v` is y='s: the program's attr_writer or Struct member y) */
@@ -53035,9 +52998,6 @@ static int pum_body_speaks(const PumBody *pb, int n) {
     }
     /* a builtin that may call one of the program's back with an argument */
     if (pb->arg_cb) return 1;
-    break;
-  }
-  default: break;
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (pum_body_speaks(pb, _ch)) return 1; }
   return 0;

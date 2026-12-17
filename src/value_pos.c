@@ -181,39 +181,16 @@ static VpStep vp_logical_write(VpWalk *w, VpItem *cur) {
 
 /* The writes the iterator reads under VP_WRITES, by what they answer: a plain
    write is its value; an or-write or and-write is the target's old value or
-   its value; any other kind is no write here. One list, for both directions. */
+   its value; any other kind is no write here. Driven by nt_nk_traits in
+   src/node_table.c (verified against tools/value_edges.yml by
+   tools/gen_value_edges.rb --check). */
 typedef enum { VPW_NONE, VPW_PLAIN, VPW_LOGICAL } VpWriteKind;
 
 static VpWriteKind vp_write_kind(NodeKind k) {
-  switch (k) {
-  case NK_LocalVariableWriteNode:
-  case NK_InstanceVariableWriteNode:
-  case NK_GlobalVariableWriteNode:
-  case NK_ClassVariableWriteNode:
-  case NK_ConstantWriteNode:
-  case NK_ConstantPathWriteNode:
-  case NK_MultiWriteNode:
-    return VPW_PLAIN;
-  case NK_LocalVariableOrWriteNode:
-  case NK_InstanceVariableOrWriteNode:
-  case NK_GlobalVariableOrWriteNode:
-  case NK_ClassVariableOrWriteNode:
-  case NK_ConstantOrWriteNode:
-  case NK_ConstantPathOrWriteNode:
-  case NK_LocalVariableAndWriteNode:
-  case NK_InstanceVariableAndWriteNode:
-  case NK_GlobalVariableAndWriteNode:
-  case NK_ClassVariableAndWriteNode:
-  case NK_ConstantAndWriteNode:
-  case NK_ConstantPathAndWriteNode:
-  case NK_CallOrWriteNode:
-  case NK_CallAndWriteNode:
-  case NK_IndexOrWriteNode:
-  case NK_IndexAndWriteNode:
-    return VPW_LOGICAL;
-  default:
-    return VPW_NONE;
-  }
+  uint32_t t = nt_kind_traits(k);
+  if ((t & NTK_PLAIN_W) || k == NK_MultiWriteNode) return VPW_PLAIN;
+  if (t & NTK_LOGICAL_W) return VPW_LOGICAL;
+  return VPW_NONE;
 }
 
 /* Does a ParenthesesNode hold other than exactly one statement (`()`,

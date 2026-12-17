@@ -6969,7 +6969,7 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
     if (an == 1 && nt_kind(nt, av0[0]) != NK_SplatNode) {
       int base = nt->count;
       int mnode = av0[0];
-      char pname[64];
+      char pname[64], mname[64], rname[64];
       snprintf(pname, sizeof pname, "__tk_k_%s", comp_node_tag(c, id));
       int kp = nt_new_node(nt, "RequiredParameterNode");
       nt_node_set_str(nt, kp, "name", pname);
@@ -7015,7 +7015,27 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
         int orn = nt_new_node(nt, "OrNode");
         nt_node_set_ref(nt, orn, "left", conv);
         nt_node_set_ref(nt, orn, "right", rz);
-        mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
+        /* ...once, as the call starts, after the receiver: an empty
+           receiver, whose block never runs, raises it too. The receiver
+           is read ahead of it into a local of its own unless it reads the
+           same whenever it is read. (A late call, an arm of a rest's
+           splat, converts it per key as before.) */
+        if (late) mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
+        else {
+          snprintf(mname, sizeof mname, "__tk_m_%s", comp_node_tag(c, id));
+          NodeKind rk = nt_kind(nt, recv);
+          int mw = ast_lvar_write(nt, mname, ast_paren(nt, ast_stmts(nt, &orn, 1)));
+          if (nt_is_lvar_or_ivar_read_kind(rk) || rk == NK_SelfNode) {
+            int st[2] = { mw, recv };
+            nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, st, 2)));
+          }
+          else {
+            snprintf(rname, sizeof rname, "__tk_r_%s", comp_node_tag(c, id));
+            int st[3] = { ast_lvar_write(nt, rname, recv), mw, ast_lvar_read(nt, rname) };
+            nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, st, 3)));
+          }
+          mnode = ast_lvar_read(nt, mname);
+        }
       }
       int fetch = ast_call(nt, mnode, "fetch", fargs);
       int vblk = late != 1 && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(c, nt, id, origblk) : -1;

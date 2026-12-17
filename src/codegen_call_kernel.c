@@ -905,7 +905,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0 &&
         !(nt_type(nt, recv) &&
           nt_is_const_ref_kind(nt_kind(nt, recv)) &&
-          is_kernel_module_name(nt_str(nt, recv, "name"))))
+          nt_name_is(nt, recv, SYM_KERNEL)))
       return 0;
     /* a bare sleep, and sleep(nil), sleep until Thread#wakeup */
     if (argc == 0) { buf_puts(b, "(sp_sleep_forever(), (sp_int)0)"); return 1; }

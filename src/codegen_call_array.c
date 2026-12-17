@@ -1796,14 +1796,20 @@ int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* Array#fetch_values with no keys on a typed array (a poly one is answered
-   ahead of the lookup, where a program defining fetch_values can take it) */
+/* Array#fetch_values with no keys. */
 int emit_op_array_fetch_values0(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   call_args(nt, id, &argc);
   TyKind rt = x->rt;
-  if (rt == TY_POLY_ARRAY || argc != 0) return 0;
+  if (argc != 0) return 0;
+  if (rt == TY_POLY_ARRAY) {
+    if (an_zero_arg_builtin_shadowed(c, x->name, argc)) return 0;
+    int tr = ++g_tmp;
+    buf_printf(b, "({ sp_PolyArray *_t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; if (!_t%d) sp_nil_recv(\"fetch_values\"); sp_PolyArray_new(); })", tr);
+    return 1;
+  }
   const char *k = array_kind(rt);
   int block = nt_ref(nt, id, "block");
   /* fetch_values with no keys reads nothing: an empty Array; with a block
@@ -2276,7 +2282,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
      it is then (sp_poly_cycle, sp_Enumerator_cycle_gen) */
   const NodeTable *nt = c->nt;
   int r = x->recv, rr = r >= 0 && nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
-  if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
+  if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && nt_name_is2(nt, r, SYM_TO_A, SYM_ENTRIES) &&
                    repr_as_ty(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) ||
                   /* ...and so is any Enumerator's, through the hop the analysis routes it
                      by: a generator runs only as far as the cycle is read */
@@ -3608,7 +3614,7 @@ static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
   /* Range#initialize called by name (`r.send(:initialize, 1, 2)`), which
      the class does not define: the ends it is given, checked as CRuby
      checks them */
-  if (is_initialize_name(nt_str(c->nt, id, "name"))) {
+  if (nt_name_is(c->nt, id, SYM_INITIALIZE)) {
     for (int i = 0; i < an; i++)
       if (nt_kind(c->nt, av[i]) == NK_SplatNode || nt_kind(c->nt, av[i]) == NK_KeywordHashNode || nt_kind(c->nt, av[i]) == NK_BlockArgumentNode) return 0;
     int t = ++g_tmp, x[3];

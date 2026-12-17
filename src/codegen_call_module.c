@@ -265,7 +265,7 @@ static int kwh_enc_value(const NodeTable *nt, int v) {
     int par = nt_ref(nt, v, "parent");
     const char *cn = nt_str(nt, v, "name");
     if (!cn || par < 0 || nt_kind(nt, par) != NK_ConstantReadNode ||
-        !sp_streq(nt_str(nt, par, "name"), "Encoding")) return KWH_ENC_NONE;
+        !nt_name_is(nt, par, SYM_ENCODING_CLS)) return KWH_ENC_NONE;
     static const struct { const char *c; int enc; } enc_consts[] = {
       {"UTF_8", KWH_ENC_UTF8},
       {"BINARY", KWH_ENC_BINARY},
@@ -1601,7 +1601,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
   }
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 0 &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Encoding")) {
+      nt_name_is(nt, recv, SYM_ENCODING_CLS)) {
     static const ModArm k_encoding_const_arms[] = {
       {"name_list", MOD_LIT0, 0, 0, "sp_encoding_name_list()", 0}, {"aliases", MOD_LIT0, 0, 0, "sp_encoding_aliases()", 0},
     };

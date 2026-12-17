@@ -5062,15 +5062,22 @@ static void cf_call(CF *f, int v) {
     if (r >= 0) cf_load(f, r, f->dynarg);
     for (int i = 0; i < argc; i++) if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode && nt_kind(nt, argv[i]) != NK_SymbolNode) cf_flow(f, argv[i], f->dynarg);
   }
-  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm))) {
-    int first = is_send_family(nm);
+  /* bind_call passes its first argument as self. Its other arguments
+     flow to captured methods just as for Method#call. */
+  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm) || is_bind_call(nm))) {
+    int first = is_send_family(nm) || is_bind_call(nm);
     for (int i = first; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
       if (ak == NK_BlockArgumentNode) continue;
       /* (a forwarded `...` hands on values its node does not carry: catch reads fwd_el for them) */
       if (ak == NK_ForwardingArgumentsNode && f->fwd_el >= 0) cf_all(f, f->fwd_el);
       if (ak == NK_SplatNode) cf_load(f, nt_ref(nt, argv[i], "expression"), f->dynarg);
-      else cf_flow(f, argv[i], f->dynarg);
+      else {
+        cf_flow(f, argv[i], f->dynarg);
+        /* A keyword hash can supply either a positional Hash or its
+           individual values, depending on the captured signature. */
+        if (ak == NK_KeywordHashNode) cf_load(f, argv[i], f->dynarg);
+      }
     }
   }
   if (cf_opaque_name(nm) && CF_CLOSED(f) && f->rtc >= 0 && f->dynarg >= 0) {

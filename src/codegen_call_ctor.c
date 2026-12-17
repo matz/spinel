@@ -5400,34 +5400,152 @@ static int native_exc_msg_given(Compiler *c, const char *cn, int argc, const int
   }
   return pos >= 1;
 }
-/* the call whose native construction the reopening wraps (its arms are asked again inside) */
-static int g_native_reinit_id = -1;
+/* Keep the common fixed positional form off the heap. The same initializer
+   as for a splat handles non-String and explicitly empty messages, the name,
+   #args and #private_call?. Each value stays rooted through the allocation. */
+static void emit_named_exception_new(Compiler *c, const char *cn, int argc, const int *argv, Buf *b) {
+  int args[4], te = ++g_tmp;
+  buf_puts(b, "({ ");
+  for (int i = 0; i < argc; i++)
+    args[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  buf_printf(b, "sp_Exception *_t%d = sp_exc_new(\"%s\", (&(\"\\xff\")[1])); SP_GC_ROOT(_t%d); ", te, cn, te);
+  buf_printf(b, "_t%d->has_recv = 0; sp_exc_attrs_super(_t%d, %d, (sp_RbVal[]){", te, te, argc);
+  for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", args[i]);
+  buf_printf(b, "}, sp_box_nil()); _t%d; })", te);
+}
 
-/* `Cls.new(...)` on the builtin exception cn: a reopening's own initialize runs on the runtime's exception
-   (not for the error a dispatcher's no-method arm builds, builtin_new); else a native arm builds it and a
-   reopening above runs on its message (native_exc_reinit_initialize). 1 = the call is emitted into b. */
-static int emit_builtin_exc_new_reopened(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name,
-                                         int recv, const char *cn, int argc, const int *argv, int *out) {
-  if (nt_int(nt, id, "builtin_new", 0)) return 0;
-  int rim = exc_builtin_reopen_initialize(c, id, cn, argc, argv);
-  if (rim >= 0) { emit_exc_reopen_construct_as(c, cn, rim, nt_ref(nt, id, "arguments"), -1, id, b); *out = 1; return 1; }
-  if (g_native_reinit_id == id) return 0;
-  int sri = native_exc_reinit_initialize(c, id, cn);
-  if (sri < 0) return 0;
-  /* the native arms run again for this call, into a buffer of their own: their text is wrapped only if
-     one of them took the call */
-  Buf in; memset(&in, 0, sizeof in);
-  g_native_reinit_id = id;
-  int r = emit_new_call_arms(c, id, &in, nt, name, recv, argc, argv, out);
-  g_native_reinit_id = -1;
-  if (r && in.p) {
-    int t = 0;
-    syserr_reinit_open(&t, b);
-    buf_puts(b, in.p);
-    reinit_close(c, sri, t, native_exc_msg_given(c, cn, argc, argv), id, b);
+static void emit_message_exception_new(Compiler *c, const char *cn, int argc, const int *argv, Buf *b) {
+  /* builtin exception class .new(msg): any object can be the message,
+     a non-String coerces via to_s (#2741). Built this way it recorded
+     neither a key nor a receiver, and the accessors for those raise
+     rather than answering nil (#3030). */
+  int pm_key = sp_streq(cn, "NoMatchingPatternKeyError");
+  int clr_recv = is_exc_receiver_kw_class(cn) || pm_key;
+  int clr_key = sp_streq(cn, "KeyError") || pm_key;
+  int tex = clr_recv || clr_key ? ++g_tmp : 0;
+  /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
+  int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
+  if (bm) {
+    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
   }
-  free(in.p);
-  return r;
+  if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
+  Buf mh; memset(&mh, 0, sizeof mh);
+  int mk, hm = argc >= 1 && repr_as_ty(c, argv[0]) == TY_STRING && exc_msg_hold(c, argv[0], b, &mh, &mk);
+  if (hm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg(");
+  if (bm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg_poly(");
+  buf_printf(b, "sp_exc_new(\"%s\", ", cn);
+  if (argc >= 1) {
+    /* an explicitly given message stays, even empty; only a message-less
+       .new falls back to the class name (#3713) */
+    if (repr_as_ty(c, argv[0]) == TY_STRING) {
+      buf_puts(b, "sp_exc_msg_given("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    }
+    else {
+      /* nil is not a message: it falls back to the class name like the
+         no-argument form, while an empty string stays empty (#3812) */
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
+                    " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
+    }
+  }
+  else buf_puts(b, "(&(\"\\xff\")[1])");
+  buf_puts(b, ")");
+  if (bm) buf_printf(b, ", _t%d))", bm);
+  if (hm) buf_printf(b, ", %s))", mh.p);
+  if (hm) exc_msg_release(b, mk);
+  free(mh.p);
+  if (tex) {
+    buf_puts(b, ";");
+    if (clr_recv) buf_printf(b, " _t%d->has_recv = 0;", tex);
+    if (clr_key) buf_printf(b, " _t%d->has_key = 0;", tex);
+    buf_printf(b, " _t%d; })", tex);
+  }
+  if (bm) buf_puts(b, "; })");
+}
+
+static void emit_signal_exception_new(Compiler *c, int argc, const int *argv, Buf *b) {
+  if (argc == 0) {
+    buf_puts(b, "((sp_Exception *)(sp_raise_cls(\"ArgumentError\","
+                " \"wrong number of arguments (given 0, expected 1..2)\"), NULL))");
+    return;
+  }
+  if (argc >= 2) {
+    /* SignalException.new(signo, msg): the message overrides SIG<name>
+       (Integer signal form only, checked at runtime) (#3073) */
+    buf_puts(b, "sp_signal_exc_new_m(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, ", ");
+    emit_exc_msg_arg(c, argv[1], b);
+    buf_puts(b, ")");
+    return;
+  }
+  buf_puts(b, "sp_signal_exc_new(");
+  emit_boxed(c, argv[0], b);
+  buf_puts(b, ")");
+}
+
+static void emit_native_exception_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* SystemCallError#initialize builds the message from the errno:
+     Errno::ENOENT.new("x") is "No such file or directory - x", and
+     SystemCallError.new("x", 2) an Errno::ENOENT */
+  if (emit_syserr_family_new_reopened(c, id, cn, argc, argv, b)) return;
+  /* `.new(*a)`: how many arguments the splat gives is the run time's,
+     which reads them as initialize does. The classes whose initialize
+     takes arguments of its own keep their arms below. */
+  if (exc_new_args_at_run_time(nt, cn, argc, argv)) {
+    emit_exc_new_runtime_args(c, id, -1, cn, argc, argv, b);
+    return;
+  }
+  if (sp_streq(cn, "SignalException")) {
+    emit_signal_exception_new(c, argc, argv, b);
+    return;
+  }
+  if (sp_streq(cn, "Interrupt")) {
+    buf_puts(b, "sp_interrupt_new(");
+    emit_exc_msg_arg(c, argc >= 1 ? argv[0] : -1, b);
+    buf_puts(b, ")");
+    return;
+  }
+  /* UncaughtThrowError.new(tag, value) requires both arguments; fewer
+     raises ArgumentError like CRuby (#3088) */
+  if (sp_streq(cn, "UncaughtThrowError") && argc < 2) {
+    buf_printf(b, "((sp_Exception *)(sp_raise_cls(\"ArgumentError\","
+                  " \"wrong number of arguments (given %d, expected 2)\"), NULL))", argc);
+    return;
+  }
+  /* SystemExit.new(status = true, msg = "exit"): a leading Integer or
+     boolean is the status; a String is the message (#2761) */
+  if (sp_streq(cn, "SystemExit")) {
+    emit_sysexit_new(c, id, -1, argc, argv, b);
+    return;
+  }
+  if (argc >= 2 && is_name_error_class(cn) && !nt_int(nt, argv[0], "disp_recv_desc", 0)) {
+    if (argc <= 4 && nt_argv_kwh(nt, argv, argc) < 0)
+      emit_named_exception_new(c, cn, argc, argv, b);
+    else
+      emit_exc_new_runtime_args(c, id, -1, cn, argc, argv, b);
+    return;
+  }
+  if (!emit_exc_new_kw(c, cn, argc, argv, b))
+    emit_message_exception_new(c, cn, argc, argv, b);
+}
+
+/* Resolve the reopening once. A dispatcher's no-method error bypasses
+   program initializers. An ancestor reopening wraps only the native value. */
+static void emit_builtin_exception_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b) {
+  int sri = -1, t = 0;
+  if (!nt_int(c->nt, id, "builtin_new", 0)) {
+    int rim = exc_builtin_reopen_initialize(c, id, cn, argc, argv);
+    if (rim >= 0) {
+      emit_exc_reopen_construct_as(c, cn, rim, nt_ref(c->nt, id, "arguments"), -1, id, b);
+      return;
+    }
+    sri = native_exc_reinit_initialize(c, id, cn);
+  }
+  if (sri >= 0) syserr_reinit_open(&t, b);
+  emit_native_exception_new(c, id, cn, argc, argv, b);
+  if (sri >= 0) reinit_close(c, sri, t, native_exc_msg_given(c, cn, argc, argv), id, b);
 }
 
 /* The argument list of a constructor call `sp_<ci>_new(...)` for the call
@@ -5814,143 +5932,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   if (!cn) cn = builtin ? builtin : nt_str(nt, recv, "name");
   if (cn) {
     if (cn && is_exc_name(cn)) {
-      /* a reopening's own initialize runs on the runtime's exception, but
-         not for the error a dispatcher's no-method arm builds (builtin_new) */
-      if (emit_builtin_exc_new_reopened(c, id, b, nt, name, recv, cn, argc, argv, out)) return 1;
-      /* SystemCallError#initialize builds the message from the errno:
-         Errno::ENOENT.new("x") is "No such file or directory - x", and
-         SystemCallError.new("x", 2) an Errno::ENOENT */
-      if (emit_syserr_family_new_reopened(c, id, cn, argc, argv, b)) { *out = 1; return 1; }
-      /* `.new(*a)`: how many arguments the splat gives is the run time's,
-         which reads them as initialize does. The classes whose initialize
-         takes arguments of its own keep their arms below. */
-      if (exc_new_args_at_run_time(nt, cn, argc, argv)) {
-        emit_exc_new_runtime_args(c, id, -1, cn, argc, argv, b);
-        { *out = 1; return 1; }
-      }
-      /* SignalException.new(sig) / Interrupt.new(msg?): the message is the
-         SIG-name and #signo is carried (#2762) */
-      if (sp_streq(cn, "SignalException")) {
-        if (argc == 0) {
-          buf_puts(b, "((sp_Exception *)(sp_raise_cls(\"ArgumentError\","
-                      " \"wrong number of arguments (given 0, expected 1..2)\"), NULL))");
-          { *out = 1; return 1; }
-        }
-        if (argc >= 2) {
-          /* SignalException.new(signo, msg): the message overrides SIG<name>
-             (Integer signal form only, checked at runtime) (#3073) */
-          buf_puts(b, "sp_signal_exc_new_m(");
-          emit_boxed(c, argv[0], b);
-          buf_puts(b, ", ");
-          emit_exc_msg_arg(c, argv[1], b);
-          buf_puts(b, ")");
-          { *out = 1; return 1; }
-        }
-        buf_puts(b, "sp_signal_exc_new(");
-        emit_boxed(c, argv[0], b);
-        buf_puts(b, ")");
-        { *out = 1; return 1; }
-      }
-      if (sp_streq(cn, "Interrupt")) {
-        buf_puts(b, "sp_interrupt_new(");
-        emit_exc_msg_arg(c, argc >= 1 ? argv[0] : -1, b);
-        buf_puts(b, ")");
-        { *out = 1; return 1; }
-      }
-      /* UncaughtThrowError.new(tag, value) requires both arguments; fewer
-         raises ArgumentError like CRuby (#3088) */
-      if (sp_streq(cn, "UncaughtThrowError") && argc < 2) {
-        buf_printf(b, "((sp_Exception *)(sp_raise_cls(\"ArgumentError\","
-                      " \"wrong number of arguments (given %d, expected 2)\"), NULL))", argc);
-        { *out = 1; return 1; }
-      }
-      /* SystemExit.new(status = true, msg = "exit"): a leading Integer or
-         boolean is the status; a String is the message (#2761) */
-      if (sp_streq(cn, "SystemExit")) {
-        emit_sysexit_new(c, id, -1, argc, argv, b);
-        { *out = 1; return 1; }
-      }
-      if (emit_exc_new_kw(c, cn, argc, argv, b)) { *out = 1; return 1; }
-      /* NameError.new(msg, name) / NoMethodError.new(msg, name): carry the
-         missing name for the #name accessor (rooted across the alloc). */
-      if (argc >= 2 && is_name_error_class(cn)) {
-        /* NoMethodError.new(msg, name, args): the third argument is the
-           failed call's argument list, read back by #args (#3042). */
-        int tn2 = ++g_tmp, te2 = ++g_tmp, ta2 = -1;
-        int has_args = argc >= 3 && is_no_method_error_class(cn);
-        buf_printf(b, "({ sp_RbVal _t%d = ", tn2);
-        emit_boxed(c, argv[1], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tn2);
-        if (has_args) {
-          ta2 = ++g_tmp;
-          buf_printf(b, " sp_RbVal _t%d = ", ta2);
-          emit_boxed(c, argv[2], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ta2);
-        }
-        buf_printf(b, " sp_Exception *_t%d = sp_exc_new(\"%s\", ", te2, cn);
-        emit_expr(c, argv[0], b);
-        buf_printf(b, "); _t%d->xname = _t%d;", te2, tn2);
-        /* NameError.new(msg, name) records no receiver, and #receiver
-           raises rather than answering nil for it (#3036) */
-        buf_printf(b, " _t%d->has_recv = 0;", te2);
-        if (has_args) buf_printf(b, " _t%d->xkey = _t%d;", te2, ta2);
-        /* NoMethodError.new(msg, name, args, private): the fourth argument
-           drives #private_call? (#3042) */
-        if (argc >= 4 && is_no_method_error_class(cn)) {
-          buf_printf(b, " _t%d->priv_call = ", te2);
-          emit_cond(c, argv[3], b);
-          buf_puts(b, ";");
-        }
-        buf_printf(b, " _t%d; })", te2);
-        { *out = 1; return 1; }
-      }
-      /* builtin exception class .new(msg): any object can be the message,
-         a non-String coerces via to_s (#2741). Built this way it recorded
-         neither a key nor a receiver, and the accessors for those raise
-         rather than answering nil (#3030). */
-      int pm_key = sp_streq(cn, "NoMatchingPatternKeyError");
-      int clr_recv = is_exc_receiver_kw_class(cn) || pm_key;
-      int clr_key = sp_streq(cn, "KeyError") || pm_key;
-      int tex = clr_recv || clr_key ? ++g_tmp : 0;
-      /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
-      int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
-      if (bm) {
-        buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
-      }
-      if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
-      Buf mh; memset(&mh, 0, sizeof mh);
-      int mk, hm = argc >= 1 && repr_as_ty(c, argv[0]) == TY_STRING && exc_msg_hold(c, argv[0], b, &mh, &mk);
-      if (hm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg(");
-      if (bm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg_poly(");
-      buf_printf(b, "sp_exc_new(\"%s\", ", cn);
-      if (argc >= 1) {
-        /* an explicitly given message stays, even empty; only a message-less
-           .new falls back to the class name (#3713) */
-        if (repr_as_ty(c, argv[0]) == TY_STRING) {
-          buf_puts(b, "sp_exc_msg_given("); emit_expr(c, argv[0], b); buf_puts(b, ")");
-        }
-        else {
-          /* nil is not a message: it falls back to the class name like the
-             no-argument form, while an empty string stays empty (#3812) */
-          buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                        " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
-        }
-      }
-      else buf_puts(b, "(&(\"\\xff\")[1])");
-      buf_puts(b, ")");
-      if (bm) buf_printf(b, ", _t%d))", bm);
-      if (hm) buf_printf(b, ", %s))", mh.p);
-      if (hm) exc_msg_release(b, mk);
-      free(mh.p);
-      if (tex) {
-        buf_puts(b, ";");
-        if (clr_recv) buf_printf(b, " _t%d->has_recv = 0;", tex);
-        if (clr_key) buf_printf(b, " _t%d->has_key = 0;", tex);
-        buf_printf(b, " _t%d; })", tex);
-      }
-      if (bm) buf_puts(b, "; })");
-      { *out = 1; return 1; }
+      emit_builtin_exception_new(c, id, cn, argc, argv, b);
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "String")) {
       emit_string_new(c, argc, argv, b);

@@ -74,8 +74,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
   if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "name") &&
-       sp_streq(nt_str(c->nt, id, "name"), "block_given?") &&
+      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
        (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
@@ -521,7 +520,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   }
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;
+      nt_name_is(nt, recv, SYM_FIBER)) return 1;
   /* ...and Thread.handle_interrupt(mask) { }'s, which
      sp_Thread_handle_interrupt_proc calls */
   if (sp_streq(name, "handle_interrupt") && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
@@ -998,7 +997,7 @@ int an_each_collector_arm(Compiler *c, int id) {
   if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0)
     recv = nt_ref(nt, recv, "receiver");
   if (nt_kind(nt, recv) == NK_SelfNode) return 0;
-  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), "__self")) return 0;
+  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF)) return 0;
   return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
 }
 
@@ -1483,7 +1482,7 @@ void mark_proc_captures(Compiler *c) {
       const char *cnm2 = nt_str(nt, id, "name");
       int crecv2 = nt_ref(nt, id, "receiver");
       if (cnm2 && crecv2 >= 0 && nt_kind(nt, crecv2) == NK_ConstantReadNode &&
-          nt_str(nt, crecv2, "name") && sp_streq(nt_str(nt, crecv2, "name"), "ENV")) {
+          nt_name_is(nt, crecv2, SYM_ENV)) {
         int ern = 0; const int *ereqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &ern) : NULL;
         Scope *epbs = comp_scope_of(c, id);
         for (int ek = 0; ek < ern && ek < 2 && epbs; ek++) {
@@ -1501,7 +1500,7 @@ void mark_proc_captures(Compiler *c) {
       const char *fbn = nt_str(nt, id, "name");
       int fbr = nt_ref(nt, id, "receiver");
       if (fbn && sp_streq(fbn, "blocking") && fbr >= 0 && nt_kind(nt, fbr) == NK_ConstantReadNode &&
-          nt_str(nt, fbr, "name") && sp_streq(nt_str(nt, fbr, "name"), "Fiber")) {
+          nt_name_is(nt, fbr, SYM_FIBER)) {
         int frn = 0; const int *freqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &frn) : NULL;
         Scope *fbs = frn > 0 ? comp_scope_of(c, id) : NULL;
         const char *fpn = fbs ? nt_str(nt, freqs[0], "name") : NULL;

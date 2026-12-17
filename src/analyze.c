@@ -1881,7 +1881,7 @@ static int cr_class_side_scope(Compiler *c, int t) {
    A **spread can supply either capacity: (#to_int) or encoding: (#to_str). */
 static void new_call_conversions(Compiler *c, int id, int *capacity, int *encoding) {
   const NodeTable *nt = c->nt;
-  if (!is_new_name(nt_str(nt, id, "name"))) return;
+  if (!nt_name_is(nt, id, SYM_NEW)) return;
   if (nt_ref(nt, id, "hash_capacity") >= 0) *capacity = 1;
   int n = 0, en = 0;
   const int *av = nt_call_args(nt, id, &n);
@@ -3684,7 +3684,7 @@ int desugar_const_set_write_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   int a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-  if (!is_const_set_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0 || ac != 2) return 0;
+  if (!nt_name_is(nt, id, SYM_CONST_SET) || nt_ref(nt, id, "block") >= 0 || ac != 2) return 0;
   const char *n = vis_arg_name(nt, av[0]);
   NodeKind vk = nt_kind(nt, av[1]);
   if (!n || n[0] < 'A' || n[0] > 'Z' || !is_c_ident(n) || vk == NK_SplatNode || vk == NK_KeywordHashNode) return 0;
@@ -4860,7 +4860,7 @@ int desugar_enumerator_produce_left(Compiler *c, LowerCtx *lc, int id) {
   if (!nm || !sp_streq(nm, "produce")) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
-  if (!nt_str(nt, recv, "name") || !sp_streq(nt_str(nt, recv, "name"), "Enumerator")) return 0;
+  if (!nt_name_is(nt, recv, SYM_ENUMERATOR)) return 0;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
@@ -7380,7 +7380,7 @@ static int desugar_str_stop_call(Compiler *c, int id) {
   int wi = sp_streq(r->recv_name, "with_index");
   int src = wi ? nt_ref(nt, recv, "receiver") : recv;
   if (src < 0 || nt_kind(nt, src) != NK_CallNode || nt_safe_nav(nt, src) || nt_safe_nav(nt, recv) ||
-      !nt_str(nt, src, "name") || !sp_streq(nt_str(nt, src, "name"), "each_char") ||
+      !nt_name_is(nt, src, SYM_EACH_CHAR) ||
       nt_ref(nt, src, "block") >= 0 || nt_ref(nt, src, "arguments") >= 0)
     return 0;
   int str = nt_ref(nt, src, "receiver");
@@ -7424,7 +7424,7 @@ static int desugar_str_chain_call(Compiler *c, LowerCtx *lc, int id) {
   const char *nm = nt_str(nt, id, "name");
   int src = nt_ref(nt, id, "receiver");
   if (!nm || src < 0 || nt_kind(nt, src) != NK_CallNode || nt_safe_nav(nt, src) || nt_safe_nav(nt, id) ||
-      !nt_str(nt, src, "name") || !sp_streq(nt_str(nt, src, "name"), "each_char") ||
+      !nt_name_is(nt, src, SYM_EACH_CHAR) ||
       nt_ref(nt, src, "block") >= 0 || nt_ref(nt, src, "arguments") >= 0 || nt_ref(nt, src, "receiver") < 0 ||
       nt_ref(nt, id, "block") >= 0)
     return 0;
@@ -7507,7 +7507,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
      Enumerator, and a following .first(m), materialize (#3171). */
   if ((is_each_window(nm)) && recv >= 0 &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "lazy") &&
+      nt_name_is(nt, recv, SYM_LAZY) &&
       nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0) {
     int lz_recv = nt_ref(nt, recv, "receiver");
     /* `p (2..10).lazy...` parses the source as a ParenthesesNode; look through
@@ -13977,7 +13977,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       int prv = rty->recv;
       int ppar = prv >= 0 && nt_kind(nt, prv) == NK_ConstantPathNode ? nt_ref(nt, prv, "parent") : -1;
       if (ppar >= 0 && nt_kind(nt, ppar) == NK_ConstantReadNode &&
-          nt_str(nt, ppar, "name") && sp_streq(nt_str(nt, ppar, "name"), "Enumerator")) {
+          nt_name_is(nt, ppar, SYM_ENUMERATOR)) {
         const char *kname = key_name(c, prv);
         if (kname && sp_streq(kname, "Product")) {
           nt_node_set_ref(nt, id, "receiver", ppar);
@@ -14018,7 +14018,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     if (sp_streq(nm, "product") && nt_ref(nt, id, "block") >= 0) {
       int prv = rty->recv;
       if (prv >= 0 && nt_kind(nt, prv) == NK_ConstantReadNode &&
-          nt_str(nt, prv, "name") && sp_streq(nt_str(nt, prv, "name"), "Enumerator")) {
+          nt_name_is(nt, prv, SYM_ENUMERATOR)) {
         int pargs = nt_ref(nt, id, "arguments");
         int inner = nt_new_node(nt, "CallNode");
         if (inner >= 0) {
@@ -16556,7 +16556,7 @@ static int desugar_for_enumerable(Compiler *c) {
     if (coll < 0) continue;
     NodeKind ck = nt_kind(nt, coll);
     if (ck == NK_CallNode && nt_str(nt, coll, "name") &&
-        (sp_streq(nt_str(nt, coll, "name"), "__enum_to_a") ||
+        (nt_name_is(nt, coll, SYM_U_ENUM_TO_A) ||
          sp_streq(nt_str(nt, coll, "name"), "__enum_to_a_raw"))) continue;  /* idempotent */
     TyKind rt = infer_type(c, coll);
     if (!ty_is_object(rt)) continue;
@@ -16882,12 +16882,11 @@ static int te_pure_block_guard_return(const NodeTable *nt, int body, int call) {
     if (!hit) continue;
     int bg = nt_ref(nt, b[k], "predicate");
     if (gk == NK_IfNode) {
-      if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || !nt_str(nt, bg, "name") ||
-          !sp_streq(nt_str(nt, bg, "name"), "!")) return 0;
+      if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || !nt_name_is(nt, bg, SYM_NOT_OP)) return 0;
       bg = nt_ref(nt, bg, "receiver");
     }
     return bg >= 0 && nt_kind(nt, bg) == NK_CallNode && nt_ref(nt, bg, "receiver") < 0 &&
-           nt_str(nt, bg, "name") && sp_streq(nt_str(nt, bg, "name"), "block_given?");
+           nt_name_is(nt, bg, SYM_BLOCK_GIVEN_P);
   }
   return 0;
 }
@@ -17059,7 +17058,7 @@ static int desugar_to_enum(Compiler *c) {
        is the __self parameter: the helper is the Integer reopening's, when
        the reopening defines one (`to_enum(:times)` calls the builtin) */
     if (reopen_ci < 0 && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-        sp_streq(nt_str(nt, recv, "name"), "__self") && es && es->class_id < 0 && es->name &&
+        nt_name_is(nt, recv, SYM_U_SELF) && es && es->class_id < 0 && es->name &&
         strncmp(es->name, "__int_", 6) == 0) {
       int ic = comp_core_class(c, CORE_INTEGER);
       char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
@@ -19177,7 +19176,7 @@ static int bw_local_elem_safe(BwReads *r, int w, int fresh_only, int depth) {
       int val = vk == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, v, "value")) : -1;
       NodeKind fk = val >= 0 ? nt_kind(nt, val) : NK_NilNode;
       ok = fk == NK_ArrayNode || fk == NK_HashNode ||
-           (fk == NK_CallNode && is_new_name(nt_str(nt, val, "name")) && bw_builtin_call(c, val));
+           (fk == NK_CallNode && nt_name_is(nt, val, SYM_NEW) && bw_builtin_call(c, val));
     }
   }
   r->nlseen--;
@@ -22829,7 +22828,7 @@ static int oa_untyped_walk_tail(Compiler *c, int s) {
   const NodeTable *nt = c->nt;
   TyKind r = c->scopes[s].ret;
   int t = r == TY_NIL || r == TY_UNKNOWN ? scope_body_last(c, s) : -1;
-  if (t < 0 || nt_kind(nt, t) != NK_CallNode || !is_each_walk_or_with_index(nt_str(nt, t, "name"))) return 0;
+  if (t < 0 || nt_kind(nt, t) != NK_CallNode || !nt_name_has(nt, t, BN_EACH_WALK_OR_WITH_INDEX)) return 0;
   int b = nt_ref(nt, t, "block");
   return b >= 0 && nt_kind(nt, b) == NK_BlockNode;
 }
@@ -22894,7 +22893,7 @@ static void oa_call_value_uses(Compiler *c, OaCtx *ctx, const unsigned char *dea
       if (id < 0 || id >= nc || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") != recv) continue;
       if (dead && dead[id]) continue;
       int rr = nt_ref(nt, recv, "receiver");
-      if ((rr < 0 || nt_kind(nt, rr) == NK_SelfNode) && is_array_push_family(nt_str(nt, id, "name"))) continue;
+      if ((rr < 0 || nt_kind(nt, rr) == NK_SelfNode) && nt_name_has(nt, id, BN_ARRAY_PUSH_FAMILY)) continue;
       oa_recv_use(c, ctx, ctx->call_ret[recv], id, recv);
     }
   }
@@ -22907,7 +22906,7 @@ static void oa_call_value_uses(Compiler *c, OaCtx *ctx, const unsigned char *dea
         int recv = nt_ref(nt, id, "receiver");
         if (recv < 0 || recv >= nc || ctx->call_ret[recv] < 0 || ctx->claimed[recv] || ctx->read_slot[recv] >= 0) continue;
         int rr = nt_ref(nt, recv, "receiver");
-        if ((rr < 0 || nt_kind(nt, rr) == NK_SelfNode) && is_array_push_family(nt_str(nt, id, "name"))) continue;
+        if ((rr < 0 || nt_kind(nt, rr) == NK_SelfNode) && nt_name_has(nt, id, BN_ARRAY_PUSH_FAMILY)) continue;
         seen[id] = 1;
         oa_recv_use(c, ctx, ctx->call_ret[recv], id, recv);
         more = 1;
@@ -29407,7 +29406,7 @@ static char *pf_init_versions(Compiler *c, int n0) {
       if (ms[i] >= 0 && ms[i] < n0) mark[ms[i]] = 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (!is_new_name(nt_str(nt, id, "name"))) continue;
+    if (!nt_name_is(nt, id, SYM_NEW)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int ks[VER_MAX_ARMS], nk = new_recv_classes(c, nt_ref(nt, id, "receiver"), ks, VER_MAX_ARMS);
@@ -34398,7 +34397,7 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       int e = nt_ref(nt, blk, "expression");
       if (e >= 0 && nt_kind(nt, e) == NK_LambdaNode) bb = nt_ref(nt, e, "body");
       else if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 &&
-               nt_str(nt, e, "name") && (sp_streq(nt_str(nt, e, "name"), "proc") || sp_streq(nt_str(nt, e, "name"), "lambda"))) {
+               nt_name_is2(nt, e, SYM_PROC_M, SYM_LAMBDA)) {
         int pb = nt_ref(nt, e, "block");
         if (pb >= 0 && nt_kind(nt, pb) == NK_BlockNode) bb = nt_ref(nt, pb, "body");
       }
@@ -36751,7 +36750,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
      (`S.new(1)` of two members; a Data raises instead). */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
-    int boxed_aref = recv >= 0 && c->has_record && is_aref_name(nt_str(nt, id, "name")) &&
+    int boxed_aref = recv >= 0 && c->has_record && nt_name_is(nt, id, SYM_AREF) &&
                      infer_type(c, recv) == TY_POLY;
     /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new;
        a boxed value's `[]` builds any Struct/Data class via cplan_aref_builds) */
@@ -37808,7 +37807,7 @@ static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
 static int splat_builtin_ctor_other_cnew(Compiler *c, const Scope *s, int id) {
   const NodeTable *nt = c->nt;
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
-  if (!s->is_cmethod || !kn || is_object_root(kn) || !is_new_name(nt_str(nt, id, "name"))) return 0;
+  if (!s->is_cmethod || !kn || is_object_root(kn) || !nt_name_is(nt, id, SYM_NEW)) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
   const char *cn = nt_str(nt, r, "name");
@@ -41092,7 +41091,7 @@ static void desugar_block_arg_order(Compiler *c) {
           ak != NK_ForwardingArgumentsNode)
         rebound |= bo_read_rebound(nt, av0[k], be) || bo_local_rebound_by_code(c, av0[k], be);
       if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
-      else if (ak == NK_SplatNode) ahead |= bo_may_act(c, nt_ref(nt, av0[k], "expression"));
+      else if (ak == NK_SplatNode) ahead |= nt_ref(nt, av0[k], "expression") >= 0;
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el = nt_arr(nt, av0[k], "elements", &en);
         for (int e = 0; e < en; e++) {
@@ -41134,7 +41133,16 @@ static void desugar_block_arg_order(Compiler *c) {
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode) {
-        bo_hold_ref(&h, av[k], "expression");
+        /* Expansion is part of evaluating the argument. Holding only the
+           source lets &expr mutate the elements or run before to_a.
+           Reuse [*source] lowering, leaving anonymous forwarding alone. */
+        if (nt_ref(nt, av[k], "expression") >= 0) {
+          int list = nt_new_node(nt, "ArrayNode");
+          nt_node_set_arr(nt, list, "elements", &av[k], 1);
+          int held = bo_hoist(&h, list, 1);
+          av[k] = nt_new_node(nt, "SplatNode");
+          nt_node_set_ref(nt, av[k], "expression", held);
+        }
       }
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el0 = nt_arr(nt, av[k], "elements", &en);
@@ -41389,8 +41397,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
        that answer their receiver */
     int base = nt_ref(nt, id, "receiver"), top = base;
     while (base >= 0 && nt_kind(nt, base) == NK_CallNode && nt_ref(nt, base, "receiver") >= 0 &&
-           nt_str(nt, base, "name") &&
-           is_append_concat(nt_str(nt, base, "name"))) {
+           nt_name_is2(nt, base, SYM_LSHIFT, SYM_CONCAT)) {
       MrrLink *l = mrr_link(lk, lgen, n0, base);
       if (l && l->base) { base = l->base - 1; break; }
       base = nt_ref(nt, base, "receiver");
@@ -44697,7 +44704,7 @@ static void rewrite_array_subclass_calls(Compiler *c) {
              : k == NK_ForNode ? nt_ref(nt, id, "collection") : -1;
     /* ... and the source of a lazy pipeline, which is read off the chain's
        outermost call rather than dispatched */
-    if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "lazy") &&
+    if (k == NK_CallNode && nt_name_is(nt, id, SYM_LAZY) &&
         nt_ref(nt, id, "block") < 0)
       opnd = nt_ref(nt, id, "receiver");
     if (opnd >= 0 && nt_kind(nt, opnd) != NK_ArrayNode)
@@ -45416,9 +45423,9 @@ int desugar_noarg_display_wrappers_at(Compiler *c, LowerCtx *lc, int id) {
 int desugar_bind_attr_helpers_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   for (int bc = 0; bc < lc->n0; bc++) {
-    if (nt_kind(nt, bc) != NK_CallNode || !nt_str(nt, bc, "name") || !sp_streq(nt_str(nt, bc, "name"), "bind_call")) continue;
+    if (nt_kind(nt, bc) != NK_CallNode || !nt_name_is(nt, bc, SYM_BIND_CALL)) continue;
     int id = nt_ref(nt, bc, "receiver");
-    if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "instance_method")) continue;
+    if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_INSTANCE_METHOD)) continue;
     if (!method_sym_arg(c, id)) continue;
     if ((lc->nids & (lc->nids + 1)) == 0 || !lc->ids) {
       lc->ids = sp_xrealloc(lc->ids, sizeof(int) * (size_t)(2 * lc->nids + 2));
@@ -45627,7 +45634,7 @@ static int reinit_body_bound(const NodeTable *nt, int n, int depth) {
   if (n < 0 || depth > 400) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode) return 1;
-  if (k == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
+  if (k == NK_CallNode && nt_name_is(nt, n, SYM_BLOCK_GIVEN_P)) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (reinit_body_bound(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
@@ -46759,7 +46766,7 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
    class itself */
 static const char *struct_new_write_class(const NodeTable *ntc, int id) {
   int v = nt_ref(ntc, id, "value");
-  if (v < 0 || class_def_builder(ntc, id) >= 0 || nt_kind(ntc, v) != NK_CallNode || !is_new_name(nt_str(ntc, v, "name"))) return NULL;
+  if (v < 0 || class_def_builder(ntc, id) >= 0 || nt_kind(ntc, v) != NK_CallNode || !nt_name_is(ntc, v, SYM_NEW)) return NULL;
   int rv = nt_ref(ntc, v, "receiver");
   if (rv < 0 || (!nt_is_const_ref_kind(nt_kind(ntc, rv)))) return NULL;
   return struct_subclass_maker(ntc, nt_str(ntc, rv, "name"), 0) ? nt_str(ntc, rv, "name") : NULL;
@@ -47407,7 +47414,7 @@ static void an_phase_class_structure(Compiler *c) {
         int call = uk == NK_BlockArgumentNode ? par[up] : -1;
         int fwd = uk == NK_BlockArgumentNode && nt_ref(nt, up, "expression") == r && call >= 0 &&
                   nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == up &&
-                  is_instance_eval_family(nt_str(nt, call, "name"));
+                  nt_name_is2(nt, call, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC);
         /* (and a forward whose value is dropped, a statement other than its
            body's last: `r = instance_exec(x, &b) if b` keeps the value,
            which the inlined block then hands on) */
@@ -54275,7 +54282,7 @@ void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
   if (!user_env && !hv) {
     NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
       if (id >= n0) continue;
-      if (nt_ref(nt, id, "parent") < 0 && is_env_const(nt_str(nt, id, "name"))) {
+      if (nt_ref(nt, id, "parent") < 0 && nt_name_is(nt, id, SYM_ENV)) {
         hv = 1;
         break;
       }
@@ -54384,7 +54391,7 @@ static void an_env_value_flows(Compiler *c) {
   const int *par = comp_parent_map(c);
   c->env_value_flows = 0;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
-    if (!is_env_const(nt_str(nt, id, "name")) || infer_type(c, id) != TY_ENV) continue;
+    if (!nt_name_is(nt, id, SYM_ENV) || infer_type(c, id) != TY_ENV) continue;
     int p = par ? par[id] : -1;
     /* (a read a rewrite left behind, ENV's receiver a desugar replaced, has no parent) */
     if (p < 0 || (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id)) continue;
@@ -54414,7 +54421,7 @@ static void refuse_end_beside_own_at_exit(Compiler *c) {
   if (end_at < 0) return;
   int own = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (!own && sp_streq(nt_str(nt, d, "name"), "at_exit") && !nt_int(nt, d, "node_bi", 0)) own = 1;
+    if (!own && nt_name_is(nt, d, SYM_AT_EXIT) && !nt_int(nt, d, "node_bi", 0)) own = 1;
   NT_FOREACH_KIND(nt, NK_SymbolNode, y)
     if (!own && sp_streq(nt_str(nt, y, "value"), "at_exit") && !nt_int(nt, y, "node_bi", 0)) own = 1;
   if (own) unsupported_feature(c, end_at, "END beside a program-defined at_exit method, for now");
@@ -55091,8 +55098,7 @@ int refl_im_params_call(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "parameters")) return 0;
   if (nt_ref(nt, id, "arguments") >= 0) return 0;
   int im = nt_ref(nt, id, "receiver");
-  if (im < 0 || nt_kind(nt, im) != NK_CallNode || !nt_str(nt, im, "name") ||
-      !sp_streq(nt_str(nt, im, "name"), "instance_method")) return 0;
+  if (im < 0 || nt_kind(nt, im) != NK_CallNode || !nt_name_is(nt, im, SYM_INSTANCE_METHOD)) return 0;
   int an; const int *av = nt_call_args(nt, im, &an);
   if (an != 1 || !av) return 0;
   NodeKind ak = nt_kind(nt, av[0]);

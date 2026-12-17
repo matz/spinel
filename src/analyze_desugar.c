@@ -27479,7 +27479,7 @@ void analyze_cond_def_groups(Compiler *c) {
   cdef_note_conv_hooks(c, nt, v, n);
   cdef_form_groups(c, nt, v, n);
 }
-/* The includes of module mod (a body's `include M`, M the module's name or a path ending in it)
+/* The includes of module mod (`include M`, M the module's name or a path ending in it; `K.include(M)` raises)
    whose `def self.append_features(base)` is under a run-time condition, none of its defs calling super: where
    one ran (the global mark its def writes) the include runs the hook and then
    `included`, and mixes nothing in, as CRuby's include does with a program's append_features that calls no super;
@@ -27493,12 +27493,41 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 ||
         !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "include") || nt_int(nt, id, "cond_feat_done", 0)) continue;
     int rv = nt_ref(nt, id, "receiver");
-    /* (`K.include(M)` is the record's at the top level only, never under the condition this makes) */
-    if (rv >= 0) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
     /* (a path's last name: another module of that name is included by the same two sends) */
     if (ac != 1 || !nt_is_const_ref_kind(nt_kind(nt, av[0])) || !nt_str(nt, av[0], "name") ||
         !sp_streq(nt_str(nt, av[0], "name"), mn)) continue;
+    /* `K.include(M)` is the record's at the top level only, never under the condition this makes: where the hook's
+       def ran, the include raises NotImplementedError ahead of the mixin it would make without the hook */
+    if (rv >= 0) {
+      nt_node_set_int(nt, id, "cond_feat_done", 1);
+      char msg[256];
+      snprintf(msg, sizeof msg, "%s.append_features under a condition (def self.append_features ... if c) ran and an include "
+               "with a receiver (K.include(%s)) does not call it; include %s in the class body", mn, mn, mn);
+      int rz = fwd_cmp_raise(nt, "NotImplementedError", msg, NULL, NULL, NULL, NULL);
+      int pr = nt_new_node(nt, "GlobalVariableReadNode");
+      nt_node_set_str(nt, pr, "name", mark);
+      int st = nt_new_node(nt, "StatementsNode"), ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_arr(nt, st, "body", &rz, 1);
+      nt_node_set_ref(nt, ifn, "predicate", pr);
+      nt_node_set_ref(nt, ifn, "statements", st);
+      nt_node_set_ref(nt, ifn, "subsequent", -1);
+      for (int q = 0; q < n0; q++) {
+        if (nt_kind(nt, q) != NK_StatementsNode) continue;
+        int bn = 0; const int *b = nt_arr(nt, q, "body", &bn);
+        int at = -1;
+        for (int i = 0; i < bn && at < 0; i++) if (b[i] == id) at = i;
+        if (at < 0) continue;
+        int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+        memcpy(nb, b, sizeof(int) * (size_t)at);
+        nb[at] = ifn;
+        memcpy(nb + at + 1, b + at, sizeof(int) * (size_t)(bn - at));
+        nt_node_set_arr(nt, q, "body", nb, bn + 1);
+        free(nb);
+        break;
+      }
+      continue;
+    }
     int inc = nt_clone_subtree(nt, id);
     nt_node_set_int(nt, inc, "cond_feat_done", 1);
     int pr = nt_new_node(nt, "GlobalVariableReadNode");

@@ -238,17 +238,10 @@ const char *io_readpartial_entry(const char *name);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
 int sb_block_hoists(Compiler *c, int id);
-int scan_block_hoists(Compiler *c, int id);
-/* Is call id one an in-place String row of stage 7 owns (String#[]=,
-   insert, clear, slice!), which takes its receiver's handle itself? */
-int str_in_place_row(Compiler *c, int id);
 /* Is call id being emitted on trial by the operand-order rewrite, its
    operands bound to temps the rewrite keeps only if the call reads them
    (codegen_call.c)? */
 int operand_order_trial(int id);
-/* The base an append chain (`s << x << y`, links answering their receiver)
-   answers, id itself for no chain (codegen_stmt.c) */
-int str_alias_chain_base(Compiler *c, int id);
 int strbuf_seq_nil_tail(Compiler *c, int v);
 int strbuf_narrowed_box_mutator(Compiler *c, int id);
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b);
@@ -2520,7 +2513,6 @@ int fzl_intern_raw(const char *content, size_t len);
 void emit_frozen_literal_bytes(Buf *b, int id);
 int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
-int fzl_text_id(const char *t);
 void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t);
 const char *fzl_id_name(int id);
 void fzl_emit_defs(const char *t, Buf *out);

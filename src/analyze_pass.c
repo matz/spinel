@@ -21766,29 +21766,6 @@ int block_opt_default(Compiler *c, int block, int idx) {
   return -1;
 }
 
-/* The parameter position idx of a yield of n plain arguments binds (n < 0:
-   a count not known here): a required one; an optional after them when no
-   post follows, whatever the count (`|a = 1, b|` hands its post b the last
-   argument first); or a post the count lands there (block_fill hands the
-   posts the last values); else NULL. A parameter the block appends to is
-   found at such a position, an optional or a post as a required one
-   (#6179). */
-const char *block_param_at(Compiler *c, int block, int idx, int n) {
-  const char *bp = block_param_name(c, block, idx);
-  if (bp) return bp;
-  int bpn = nt_ref(c->nt, block, "parameters");
-  int pn = bpn >= 0 && nt_kind(c->nt, bpn) == NK_BlockParametersNode ? nt_ref(c->nt, bpn, "parameters") : -1;
-  if (pn < 0) return NULL;
-  int rn = 0, on = 0, sn = 0;
-  nt_arr(c->nt, pn, "requireds", &rn);
-  nt_arr(c->nt, pn, "optionals", &on);
-  nt_arr(c->nt, pn, "posts", &sn);
-  if (sn == 0) return idx >= rn ? block_opt_name(c, block, idx - rn) : NULL;
-  if (n < 0 || idx >= n) return NULL;
-  int ot, ps;
-  block_fill(rn, on, sn, block_rest_marker(c, block), n, &ot, &ps);
-  return idx >= ps && idx < ps + sn ? block_post_name(c, block, idx - ps) : NULL;
-}
 /* The count of a call's or a yield's plain positional arguments, or -1 when
    one is a splat, a keyword hash or a block argument (the count is then
    the run time's). */

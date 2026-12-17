@@ -1526,10 +1526,6 @@ Repr repr_of(const Compiler *c, int node) {
   return repr_of_ctx(c, node, repr_ctx_codegen(c));
 }
 
-Repr repr_of_static(const Compiler *c, int node) {
-  return repr_of_plain_cached(c, node);
-}
-
 int repr_elem_nil_reach(const Compiler *c, int node) {
   if (!comp_node_in(c, node)) return 0;
   TyKind t = comp_ntype(c, node);

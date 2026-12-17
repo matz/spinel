@@ -8419,14 +8419,6 @@ static int word_targets_of(Compiler *c, int id, int *tgts, int cap) {
   if (cls >= 0 && cap > 0) { tgts[0] = cls; return 1; }
   return 0;
 }
-int cplan_word_tests_cells(Compiler *c, int id) {
-  if (!presence_word(c->nt, id)) return 0;
-  int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-  int ntgt = word_targets_of(c, id, tgts, c->nclasses + 1), hit = 0;
-  for (int t = 0; t < ntgt && !hit; t++) hit = elab_word_has_cell(c, id, tgts[t]);
-  free(tgts);
-  return hit;
-}
 static int capture_inst_recv_class(Compiler *c, int id, int *may_nil_out) {
   int r = nt_ref(c->nt, id, "receiver");
   if (may_nil_out) *may_nil_out = 0;

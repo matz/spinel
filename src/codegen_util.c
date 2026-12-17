@@ -5569,16 +5569,6 @@ int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_has
 void emit_frozen_literal_bytes(Buf *b, int id) {
   buf_printf(b, "((char *)_fzl_%s.d)", g_fzl[id].name);
 }
-/* The id of the literal a text emit_frozen_literal_bytes wrote names; -1 for any other text */
-int fzl_text_id(const char *t) {
-  static const char lit[] = "((char *)_fzl_";
-  if (!t || strncmp(t, lit, sizeof lit - 1) != 0) return -1;
-  const char *p = t + sizeof lit - 1;
-  const char *q = p;
-  while (isxdigit((unsigned char)*q) || *q == '_') q++;
-  if (strcmp(q, ".d)") != 0) return -1;
-  return fzl_find_name(p, (size_t)(q - p));
-}
 /* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
    bit written in as constants (sp_String_append_lit) */
 void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t) {

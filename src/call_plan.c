@@ -23066,7 +23066,11 @@ int cplan_nil(Compiler *c, int id) {
      call converts an argument or reads an ivar the plan tests (conv and
      ivar_tested, as above) */
   int why = nil_fact_why(c, r);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested) return CN_NONE;
+  /* (an attr reader's answer is its ivar's: an Array one that no class's
+     initialize sets first is tested as the ivar's read is,
+     cplan_nil_ivar_tested) */
+  int reader_tested = rk == NK_CallNode && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;

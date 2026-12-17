@@ -3965,13 +3965,23 @@ int call_node_names(Compiler *c, int id, const char *out[2]) {
   }
   return n;
 }
-/* Kernel.String's scalar conversion calls use the version machinery as a
+/* Symbol conversion callbacks use the version machinery as a
    normal call at the conversion site. The builtin callback table owns the
    names and marks those called on the argument. */
-static int kernel_string_implied_calls(Compiler *c, int id, const BopCallback **out) {
+static int symbol_conversion_calls(Compiler *c, int id, const BopCallback **out) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || comp_core_class(c, CORE_SYMBOL) < 0) return 0;
   const char *name = nt_str(nt, id, "name");
+  if (name && sp_streq(name, "chr") && nt_ref(nt, id, "receiver") >= 0) {
+    if (call_plain_argc(c, id) != 1) return 0;
+    /* chr converts its encoding name strictly. Unlike Kernel.String
+       it never falls back to to_s. */
+    const BopCallback *cb;
+    int n = bop_class_callbacks("Integer", "chr", &cb);
+    for (int i = 0; i < n; i++)
+      if ((cb[i].roles & BCR_ARG) && sp_streq(cb[i].name, "to_str")) { *out = cb + i; return 1; }
+    return 0;
+  }
   if (!is_string_class_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver"), argc;
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !nt_str(nt, id, "send_blind")) return 0;
@@ -3983,10 +3993,10 @@ static int kernel_string_implied_calls(Compiler *c, int id, const BopCallback **
   return count > 0 ? count : 0;
 }
 
-static int kernel_string_implies(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+static int symbol_conversion_implies(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   if (!(flags & CT_IMPLIED) || (flags & (CT_CMETHOD | CT_TOP)) || cls != comp_core_class(c, CORE_SYMBOL)) return 0;
   const BopCallback *callbacks;
-  int n = kernel_string_implied_calls(c, id, &callbacks);
+  int n = symbol_conversion_calls(c, id, &callbacks);
   for (int i = 0; i < n; i++)
     if ((callbacks[i].roles & BCR_ARG) && sp_streq(callbacks[i].name, name)) return 1;
   return 0;
@@ -4744,9 +4754,9 @@ static int ver_ctor_count(Compiler *c, int id) {
    the ask has none, cplan_cmethod_later's): the versions an entry arms
    (ver_entry_make); with no scope among them, the call's own count */
 static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *name, int mi) {
-  /* Kernel.String's argument belongs to the outer call. Both conversion
+  /* The argument belongs to the outer call. Its conversion
      callbacks receive zero arguments, even if their versions take others. */
-  if (!sg && kernel_string_implies(c, id, rcls, name, CT_IMPLIED)) return 0;
+  if (!sg && symbol_conversion_implies(c, id, rcls, name, CT_IMPLIED)) return 0;
   if (ct_versioned_string_reader(c, rcls, sg, name)) {
     int ar = ver_call_n(c, id, name);
     if (ar >= 0) return ar;
@@ -7496,8 +7506,8 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
      one that cannot state that error (cplan_capture_names) keeps the
      table's method, as a capture reader keeps a name off the late bit */
   int nc = ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl);
-  int kernel_callback = kernel_string_implies(c, id, rcls, name, flags);
-  int late = (cl == 2 || body || kernel_callback) && !ct_capture_keeps_table(c, id, rcls, sg, name, flags, 1);
+  int symbol_callback = symbol_conversion_implies(c, id, rcls, name, flags);
+  int late = (cl == 2 || body || symbol_callback) && !ct_capture_keeps_table(c, id, rcls, sg, name, flags, 1);
   /* A boxed class may have just one singleton def and still inherit a
      root method when captured. Only the forwarding wrapper (bam_sym)
      has a root arm to fall through to. */
@@ -7574,7 +7584,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     ml->why = MLW_RECORD;
     return -1;
   }
-  if (kernel_callback) {
+  if (symbol_callback) {
     const LrDef *only = at == ELAB_NO ? d : at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 ? ds[0] : NULL;
     if (at == ELAB_NO || (only && only->kind == LR_UNDEF)) {
       ml->kind = ML_NONE;
@@ -7647,8 +7657,8 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     int many = n >= 2 || n == ELAB_SPAN_ANY;
     int settled = at == ELAB_NO || elab_chain_settled(c, rcls, sg, name, w.from);
     const Scope *in = comp_scope_of(c, id);
-    /* (an entry only where the call takes it, in a body that may run; an
-       Kernel.String's Symbol callback can also look up a late history. A body
+    /* (an entry only where the call takes it, in a body that may run; a
+       Symbol conversion callback can also look up a late history. A body
        the fixpoint has not reached yet may be reached later: its answer is
        not kept, MethodLookup.unsure) */
     ml->unsure = in && c->ver_built && !comp_scope_may_run(c, (int)(in - c->scopes));
@@ -7661,7 +7671,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ver_face_raise(face) && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
     if (none && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey &&
         (nix < 0 || !c->ver_entries[nix].absent) &&
-        (!(flags & CT_IMPLIED) || kernel_callback || (nface == VF_IMPLIED && met)))
+        (!(flags & CT_IMPLIED) || symbol_callback || (nface == VF_IMPLIED && met)))
       ver_absent_note(c, rcls, sg, name, mi, ar, ver_mm_at(c, rcls, sg, p, at, &w), 0, nface);
     /* a call the build did not ask (one in a method made after it, a
        dynamic send's arm) whose window spans versions asks the entry the
@@ -10671,7 +10681,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     }
   }
   else {
-    int asked = ct_versioned(c, mi, name) || (flags & CT_CAPTURE) || kernel_string_implies(c, id, cls, name, flags) || pos_front(c, mi);
+    int asked = ct_versioned(c, mi, name) || (flags & CT_CAPTURE) || symbol_conversion_implies(c, id, cls, name, flags) || pos_front(c, mi);
     if (asked) mi = ct_version(c, id, cls, name, flags, mi, ml);
     /* An alias's record already selected its captured definition. */
     if (mi >= 0 && c->scopes[mi].mixin_guarded && sp_streq(name, c->scopes[mi].name)) r = ct_guard(c, id, mi, flags, ml);
@@ -12053,11 +12063,11 @@ void ct_implied_classes(Compiler *c, int id, int (*versioned)(Compiler *, const 
                                              calls[i].operand, calls[i].target ? builtin_core_class_slot(calls[i].target) : -1 },
                          calls[i].name, ct_implied_ask, &a);
   if (calls != buf) free(calls);
-  /* The receiver of the native Kernel.String callback arm is a Symbol,
+  /* The receiver of a native conversion callback arm is a Symbol,
      even at a call site whose operand can hold other values. The ordinary
      holder survey only knows histories with two or more definitions. */
   const BopCallback *callbacks;
-  int nc = kernel_string_implied_calls(c, id, &callbacks);
+  int nc = symbol_conversion_calls(c, id, &callbacks);
   int symbol = comp_core_class(c, CORE_SYMBOL);
   for (int i = 0; i < nc; i++)
     if ((callbacks[i].roles & BCR_ARG) && versioned(c, callbacks[i].name))
@@ -23331,7 +23341,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   else if (late && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
   else if (late && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
-     Model the absence even if the call sites only name Kernel.String. */
+     Model the absence even if the call sites only name the converting builtin. */
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
   /* (an implied conversion's call that finds no method makes none: CRuby asks for the method before it calls it,
@@ -26351,7 +26361,7 @@ static void ver_need(Compiler *c, int id, const char *nm, int k, unsigned flags,
   /* (an implied call takes no entry where an undef of the name is on the
      chain: cplan_implied_target; the plan's own read, in its bracket) */
   if ((flags & CT_IMPLIED) && k >= 0 && comp_is_undeffed_in_chain(c, k, nm) &&
-      !kernel_string_implies(c, id, k, nm, flags)) {
+      !symbol_conversion_implies(c, id, k, nm, flags)) {
     mtab_leave(c);
     return;
   }
@@ -28416,14 +28426,15 @@ int ver_entries_demand(Compiler *c) {
     }
   for (int id = an_calls_named_first(c, SINGLETON_METHODS_NAME); id >= 0; id = an_calls_named_next(id))
     list_asks(c, id, list_ver_target, NULL);   /* (a class-side list asks the cells of each name it may list, as respond_to? does) */
-  /* A Kernel.String on a Symbol can also meet the builtin before the
+  /* A conversion on a Symbol can also meet the builtin before the
      first override. Such calls ask for the same history and cells even
      when no explicit call has asked for the override's entry. */
   int symbol = comp_core_class(c, CORE_SYMBOL);
-  if (symbol >= 0)
-    for (int id = an_calls_named_first(c, "String"); id >= 0; id = an_calls_named_next(id)) {
+  static const char *const conversions[] = { "String", "chr", NULL };
+  for (int k = 0; symbol >= 0 && conversions[k]; k++)
+    for (int id = an_calls_named_first(c, conversions[k]); id >= 0; id = an_calls_named_next(id)) {
       const BopCallback *callbacks;
-      int n = kernel_string_implied_calls(c, id, &callbacks);
+      int n = symbol_conversion_calls(c, id, &callbacks);
       for (int i = 0; i < n; i++)
         if (callbacks[i].roles & BCR_ARG) call_target(c, id, symbol, callbacks[i].name, CT_IMPLIED, NULL);
     }

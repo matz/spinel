@@ -21382,10 +21382,25 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     if (kind != CHR_ENC_UNSUP && kind != CHR_ENC_RUNTIME) {
       /* Read the constant at its lexical site. A nested Encoding
          module can bind the same name to a different encoding. */
-      /* A real Encoding, including an alias, is boxed and needs no
-         conversion. Only a known non-Encoding implies a to_str here. */
-      if (!ty_is_untyped(comp_ntype(c, argv[0]))) refuse_conv_hook_at(c, argv[0], argv[0], "to_str");
-      emit_poly_call2_ordered(c, "sp_poly_chr_enc", "", recv, argv[0], b);
+      int sym = comp_core_class(c, CORE_SYMBOL);
+      int mi = sym < 0 ? -1 : cplan_method_target(c, id, sym, "to_str", CT_IMPLIED, NULL);
+      if (mi < 0) emit_poly_call2_ordered(c, "sp_poly_chr_enc", "", recv, argv[0], b);
+      else {
+        /* A Symbol is immediate and does not go through the object bridge.
+           Ask the same live conversion entry as Kernel.String, after the
+           receiver and codepoint checks, with the original error argument. */
+        int v = ++g_tmp, e = ++g_tmp, n = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", v); emit_boxed(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", v, e); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_poly_chr_code(_t%d, _t%d); ", e, n, v, e);
+        Buf live = {0};
+        emit_implied_entry_test(c, mi, 0, &live);
+        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM%s%s) { _t%d = ", e, live.p ? " && " : "", live.p ? live.p : "", e);
+        free(live.p);
+        char self[48]; snprintf(self, sizeof self, "(sp_int)_t%d.v.i", e);
+        emit_zero_arg_boxed_call(c, mi, self, b);
+        buf_printf(b, "; (void)sp_obj_to_str_answer(_t%d, \"Symbol\"); } sp_box_str_fresh(sp_int_chr_encode(_t%d, _t%d)); })", e, n, e);
+      }
       return 1;
     }
   }

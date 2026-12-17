@@ -7727,11 +7727,17 @@ const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
    or a name, resolved as Encoding.find does: an unknown name is its
    ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another
    encoding has no String to answer. */
-const char*sp_int_chr_enc(sp_int n,sp_RbVal enc){
+sp_int sp_int_chr_code(sp_int n) {
   /* Ruby validates the integer before calling the name's to_str. */
   if (sp_int_bit_length(n) > 62) sp_raise_cls("RangeError", "bignum out of char range");
   if (n < 0 || (int64_t)n > 0xFFFFFFFFLL)
     sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
+  return n;
+}
+const char *sp_int_chr_enc(sp_int n, sp_RbVal enc) {
+  return sp_int_chr_encode(sp_int_chr_code(n), enc);
+}
+const char *sp_int_chr_encode(sp_int n, sp_RbVal enc) {
   if (enc.tag != SP_TAG_ENCODING && !sp_rbval_is_string(enc)) {
     SP_GC_ROOT_RBVAL(enc);
     const char *name = sp_poly_arg_str_chk_slow(enc);

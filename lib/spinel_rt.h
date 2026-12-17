@@ -8195,6 +8195,7 @@ SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m);
    returns its parity, and another value raises NoMethodError, as CRuby's
    Float, Array and String do (sp_poly_recv_i converted them to an Integer). */
 sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd);
+sp_int sp_poly_chr_code(sp_RbVal v, sp_RbVal enc);
 sp_RbVal sp_poly_chr_enc(sp_RbVal v, sp_RbVal enc);
 sp_int sp_poly_int_recv(sp_RbVal v, const char *m);
 /* upto's receiver where the limit is a number of class lim_cls: a String

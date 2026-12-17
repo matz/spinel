@@ -7291,6 +7291,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
     else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;
+    /* An element read such as items[0] can be the receiver of a
+       merge. Widen the Hash it returned, just as for a held local. */
+    if (is_merge && rk == NK_CallNode && kt != TY_UNKNOWN && vt != TY_UNKNOWN &&
+        !g_infer_optimistic && infer_type(c, recv) == TY_POLY)
+      changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
     if (elem_splat_index && rk != NK_LocalVariableReadNode) continue;
     /* an element read out of an Array whose Strings are
        shared is boxed, the Array being the general one that holds their
@@ -7384,6 +7389,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           vt != TY_UNKNOWN && !g_infer_optimistic) {
         changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
       }
+      /* A Proc parameter can already have its argument's typed Hash.
+         A merge result that does not fit must widen the argument too. */
+      if (is_merge && lv && lv->is_block_param && ty_is_hash(lv->type) &&
+          kt != TY_UNKNOWN && vt != TY_UNKNOWN && !g_infer_optimistic)
+        changed |= widen_block_param_hash_args(c, lsc, rnm, (TyKind)kt, (TyKind)vt, 0);
       if (!lv || lv->is_block_param) continue;
       /* A parameter is typed from its call sites, not from its uses -- except
          that a push through it MUTATES the caller's own array, so an element

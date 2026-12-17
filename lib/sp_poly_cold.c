@@ -16060,16 +16060,19 @@ sp_RbVal sp_poly_pop(sp_RbVal v) { v = sp_arr_res(v);
     switch (v.cls_id) {
       case SP_BUILTIN_INT_ARRAY: {
         sp_IntArray *a = (sp_IntArray *)v.v.p;
+        if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);   /* (the modify check runs ahead of the empty one) */
         if (a->len <= 0) return sp_box_nil();
         return sp_box_oint(sp_IntArray_pop_o(a));
       }
       case SP_BUILTIN_FLT_ARRAY: {
         sp_FloatArray *a = (sp_FloatArray *)v.v.p;
+        if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);   /* (the modify check runs ahead of the empty one) */
         if (a->len <= 0) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_pop_o(a));
       }
       case SP_BUILTIN_STR_ARRAY: {
         sp_StrArray *a = (sp_StrArray *)v.v.p;
+        if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);   /* (the modify check runs ahead of the empty one) */
         if (a->len <= 0) return sp_box_nil();
         return SP_SEBOX(sp_StrArray_pop_e(a));
       }
@@ -16093,16 +16096,19 @@ sp_RbVal sp_poly_shift(sp_RbVal v) { v = sp_arr_res(v);
     switch (v.cls_id) {
       case SP_BUILTIN_INT_ARRAY: {
         sp_IntArray *a = (sp_IntArray *)v.v.p;
+        if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);   /* (the modify check runs ahead of the empty one) */
         if (a->len <= 0) return sp_box_nil();
         return sp_box_oint(sp_IntArray_shift_o(a));
       }
       case SP_BUILTIN_FLT_ARRAY: {
         sp_FloatArray *a = (sp_FloatArray *)v.v.p;
+        if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);   /* (the modify check runs ahead of the empty one) */
         if (a->len <= 0) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_shift_o(a));
       }
       case SP_BUILTIN_STR_ARRAY: {
         sp_StrArray *a = (sp_StrArray *)v.v.p;
+        if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);   /* (the modify check runs ahead of the empty one) */
         if (a->len <= 0) return sp_box_nil();
         return SP_SEBOX(sp_StrArray_shift_e(a));
       }

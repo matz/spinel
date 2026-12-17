@@ -6030,23 +6030,6 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
   return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
 int builtin_cmethod_name_any(const char *name);
-static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
-  int n = 0;
-  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
-      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
-      builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
-  comp_cmethod_candidates(c, name, &n);
-  if (n > 0 || cplan_object_method_named(c, name)) return 0;
-  comp_cmethod_candidates(c, "method_missing", &n);
-  if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
-  int argc = 0; nt_call_args(c->nt, id, &argc);
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, k, name, 0)) return 0;
-    if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
-  }
-  return 1;
-}
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
   const char *wn = name && nt_int(nt, id, "mm_split", 0) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
   return wn ? wn : name;
@@ -6990,7 +6973,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       /* (the inference's guard: where Class's own method answers the
          classes without one, the call keeps the dispatch below) */
       if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
-      if (ncand9 == 0 && nwrong9 == 0 && cls_value_call_unanswered(c, id, name)) {
+      if (ncand9 == 0 && nwrong9 == 0 && cplan_cls_value_unanswered(c, id, name)) {
         /* no class value answers it: CRuby's NoMethodError for the value,
            once the receiver and the arguments are evaluated */
         emit_cls_value_nomethod(c, id, recv, NULL, name, argc, argv, b);

@@ -1,0 +1,7 @@
+{1 => nil, 2 => 2, 3 => 4}
+true
+nil
+[nil, 2, 4]
+{"a" => nil, "b" => 8}
+nil
+true

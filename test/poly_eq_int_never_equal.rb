@@ -25,9 +25,7 @@ labels.each_with_index do |label, i|
             when 1 then "when 1"
             else "else"
             end
-  # (an Integer on the left of a subclass's own == is a separate gap: left out)
-  reverse = v.is_a?(MyList) || v.is_a?(MyMap) ? "-" : "#{1 == v} #{1 === v}"
-  puts "#{label}: #{v == 1} #{reverse} #{matched}"
+  puts "#{label}: #{v == 1} #{1 == v} #{1 === v} #{matched}"
 end
 
 ops = [1, 2, [1, [2, 1]], 3, [3], 1]
@@ -44,3 +42,8 @@ walk = lambda do |list|
 end
 walk.call(ops)
 p count
+
+# eql? never asks the other side's ==, which == does
+[pick(12), pick(13), pick(11)].each do |v|
+  p [[1, nil] == [v, nil], [1, nil].eql?([v, nil]), [1.0, nil].eql?([v, nil]), { a: 1, b: nil }.eql?({ a: v, b: nil })]
+end

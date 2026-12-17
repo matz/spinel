@@ -1786,17 +1786,9 @@ static int ie_rself_new_self(Compiler *c, int like) {
   if (c->node_cbody && like < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[like];
   return sn;
 }
-static void ie_rself_ivars(Compiler *c, int n) {
+static void ie_rself_ivar_call(Compiler *c, int n, int presence) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return;
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) ie_rself_ivars(c, nt_ref_at(nt, n, i));
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) { ie_rself_ivars(c, ids[j]); ids = nt_arr_at(nt, n, i, &m); }
-  }
-  if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode) return;
   const char *iv = nt_str(nt, n, "name");
   if (!iv) return;
   char *name = sp_xstrdup(iv);
@@ -1815,7 +1807,7 @@ static void ie_rself_ivars(Compiler *c, int n) {
      boxed set the runtime's ivar map backs: emit_class_ivar_arm) */
   if (value >= 0) c->bivar_table = 1;
   nt_node_set_type(nt, n, "CallNode");
-  nt_node_set_str(nt, n, "name", value >= 0 ? "instance_variable_set" : "instance_variable_get");
+  nt_node_set_str(nt, n, "name", presence ? "instance_variable_defined?" : value >= 0 ? "instance_variable_set" : "instance_variable_get");
   nt_node_set_ref(nt, n, "receiver", sn);
   nt_node_set_ref(nt, n, "arguments", args);
   nt_node_set_ref(nt, n, "block", -1);
@@ -1823,6 +1815,30 @@ static void ie_rself_ivars(Compiler *c, int n) {
   /* (the ivar itself, as `@x` is: a class's own instance_variable_get or _set is not what it reaches) */
   nt_mark_builtin_call(nt, n);
   free(name);
+}
+
+static void ie_rself_ivars(Compiler *c, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return;
+  /* Test the ivar on the captured self before rewriting its operand
+     as a read: defined? of that call would answer "method". */
+  int v = k == NK_DefinedNode ? cbi_defined_ivar_node(nt, n) : -1;
+  if (v >= 0) {
+    ie_rself_ivar_call(c, v, 1);
+    int base = nt->count;
+    cbi_ivar_presence_result(nt, n, v);
+    comp_stamp_nodes_from(c, base, n);
+    return;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) ie_rself_ivars(c, nt_ref_at(nt, n, i));
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { ie_rself_ivars(c, ids[j]); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode) return;
+  ie_rself_ivar_call(c, n, 0);
 }
 
 /* In a block nested in such a literal, `@x` and `@x = v` are the literal's

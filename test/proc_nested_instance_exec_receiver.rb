@@ -84,3 +84,16 @@ p saved.call
 p ProcReceiver.new(3).instance_exec(&saved)
 p outer.call.call
 p saved.call
+
+# Presence is distinct from reading a nil value or dispatching a method.
+class Presence
+  def initialize = (@x = nil)
+  def instance_variable_defined?(name) = false
+  def check = -> { -> { defined?(@x) } }
+end
+outer = Presence.new.check
+saved = Presence.new.instance_exec(&outer)
+p saved.call
+p b.instance_exec(&saved)
+p saved.call
+p b.instance_exec(&outer).call

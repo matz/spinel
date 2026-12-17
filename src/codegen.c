@@ -19913,6 +19913,344 @@ static int emit_super_const_missing(Compiler *c, int id, Scope *s, Buf *b) {
   return 1;
 }
 
+/* Once the receiver (if any) is in place, every call to a method of
+   the program binds its arguments and its trailing block slot alike.
+   The receiver alone may need a comma before a block-only signature. */
+static void emit_super_call_tail(Compiler *c, int id, Scope *s, int mi, int has_recv, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  /* A class method may take its class ahead of the parameters. Its
+     argument list still has no instance receiver (elems_want_hold). */
+  if (m->is_cmethod && has_recv && m->nparams) buf_puts(b, ", ");
+  const char *lead = has_recv && !m->is_cmethod ? ", " : "";
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
+  else emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+  emit_super_block_arg(c, id, s, m, has_recv || m->nparams > 0, b);
+  buf_puts(b, ")");
+}
+
+/* Prepend keeps the next method under a shadow name in the same class. */
+static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, const char *shadow, Buf *b) {
+  /* The plan's target for the generated shadow in this class: it, or the
+     entry over a layer of versions under its name (the call plan's
+     super_layer_entry), whose arms run it */
+  int smi = super_plan_mi(c, id);
+  if (smi >= 0 && !(c->scopes[smi].class_id == st->class_id &&
+                    (c->scopes[smi].entry == ENTRY_DISPATCH ||
+                     (c->scopes[smi].name && sp_streq(c->scopes[smi].name, shadow)))))
+    smi = -1;
+  if (g_plan_check && smi >= 0) cplan_served("super");
+  cplan_check_missing(c, id, smi, st->class_id, shadow, 0, "super");
+  if (g_plan_check && smi >= 0) ucall_observe(c, id, smi, st->class_id, 0);
+  /* A replaced shadow has its own versioned C name, as the entry's arms do. */
+  if (smi >= 0) buf_puts(b, mc_method(c, &c->scopes[smi]));
+  else buf_printf(b, "sp_%s_%s", c->classes[st->class_id].c_name, mc(shadow));
+  /* the shadow is a method of this same class, so it takes self as this
+     method holds it: a program class's struct pointer, a reopened
+     builtin's own value (an Integer, an Object's boxed value), or the
+     String handle where either side holds one */
+  buf_puts(b, "(");
+  /* (the shadow is a method of an ancestor of the receiver's class when the
+     super is a copy of an alias's) */
+  /* (or of the class an entry's arm inlined this body for, which is the receiver's: a subclass's entry holds self as its own) */
+  if (smi >= 0 && (st->class_id != s->class_id || (g_emitting_class_id >= 0 && g_emitting_class_id != st->class_id)) && !repr_self_handle(c, smi))
+    buf_printf(b, "(sp_%s *)", c->classes[st->class_id].c_name);
+  emit_reopen_self_arg(c, id, smi, b);
+  if (smi >= 0) {
+    emit_super_call_tail(c, id, s, smi, 1, b);
+    return;
+  }
+  /* A shadow without a scope has no parameter layout to read. */
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) {
+    for (int i = 0; i < s->nparams; i++) { buf_puts(b, ", "); emit_scope_local_ref(c, s, s->pnames[i], b); }
+  }
+  else emit_args_filled(c, smi, nt_ref(c->nt, id, "arguments"), ", ", b);
+  buf_puts(b, ")");
+}
+
+static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
+  int takes_cls = cmethod_takes_self_cls(c, &c->scopes[mi]);
+  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
+  if (takes_cls) {
+    /* A method that takes no class can only run on its own (#5995). */
+    if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+    else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
+  }
+  emit_super_call_tail(c, id, s, mi, takes_cls, b);
+}
+
+static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
+  int defcls = c->scopes[mi].class_id;
+  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
+  /* A top-level def takes no self. */
+  if (defcls < 0) {
+    emit_super_call_tail(c, id, s, mi, 0, b);
+    return;
+  }
+  if (repr_self_boxed(c, mi)) {
+    /* Object's methods take self boxed: any value can be the receiver. So
+       do an Array, Hash or Numeric reopening's (emit_method_signature),
+       which a program class deriving from it reaches by super --
+       activesupport's HashWithIndifferentAccess#reverse_merge -- and which
+       have no struct to cast self to. */
+    emit_reopen_self_boxed(c, s, b);
+  }
+  else if (class_is_exc_reopen(c, defcls))
+    buf_printf(b, "(sp_Exception *)%s", g_self);
+  else if (repr_self_handle(c, mi) || repr_self_handle(c, (int)(s - c->scopes)))
+    emit_reopen_self_arg(c, id, mi, b);
+  else buf_printf(b, "(sp_%s *)%s", c->classes[defcls].c_name, g_self);
+  emit_super_call_tail(c, id, s, mi, 1, b);
+}
+
+/* `def inspect = super` / `def to_s = super` reaching Kernel's: the default
+   rendering of self's class, which no override of the program's takes
+   (sp_obj_kernel_inspect; #<Name:0x...> for to_s) */
+static void emit_super_object_text(Compiler *c, int id, Scope *s, Buf *b) {
+  int cid = s->class_id;
+  /* (a block argument runs for its effect, as below) */
+  Buf eb; memset(&eb, 0, sizeof eb);
+  emit_super_blockarg_effect(c, id, &eb);
+  if (eb.p) buf_printf(b, "({ %s", eb.p);
+  if (is_builtin_reopen(c->classes[cid].name)) {
+    /* (a reopened Array, Hash or String: the builtin's value, named by its class. Object's reopening runs
+       for an object of a program class too, whose inspect lists its instance variables) */
+    if (g_emit_obj_dispatch && is_inspect_name(comp_scope_def_name(c, s)) &&
+        builtin_core_class_slot(c->classes[cid].name) == CORE_OBJECT) {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+      emit_reopen_self_boxed(c, s, b);
+      buf_printf(b, "; sp_poly_is_user_obj(_t%d) ? sp_obj_kernel_inspect(_t%d.cls_id, _t%d.v.p) : sp_obj_to_s_fallback(_t%d); })",
+                 tv, tv, tv, tv);
+    }
+    else {
+      buf_puts(b, "sp_obj_to_s_fallback(");
+      emit_reopen_self_boxed(c, s, b);
+      buf_puts(b, ")");
+    }
+    if (eb.p) buf_puts(b, "; })");
+    free(eb.p);
+    return;
+  }
+  int vt = comp_ty_value_obj(c, ty_object(cid));
+  char obj[96];
+  snprintf(obj, sizeof obj, "%s%s", vt ? "&" : "", g_self);
+  emit_obj_kernel_text(c, cid, is_inspect_name(comp_scope_def_name(c, s)), obj, b);
+  if (eb.p) buf_puts(b, "; })");
+  free(eb.p);
+}
+
+/* the same super in a Struct or Data class's own inspect or to_s: the
+   default #<struct ...> text */
+static void emit_super_struct_text(Compiler *c, int id, Scope *s, Buf *b) {
+  int cid = s->class_id;
+  /* (a block argument runs for its effect: the default text takes none) */
+  Buf eb; memset(&eb, 0, sizeof eb);
+  emit_super_blockarg_effect(c, id, &eb);
+  int want_h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
+  buf_printf(b, "%s%s%ssp_%s_%s(%s%s)%s%s", eb.p ? "({ " : "", eb.p ? eb.p : "",
+             want_h ? "" : "sp_strbuf_read(", c->classes[cid].c_name,
+             struct_default_text_fn(c, cid), comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self,
+             want_h ? "" : ")", eb.p ? "; })" : "");
+  free(eb.p);
+}
+
+/* a to_json's super that reaches json's Object#to_json: the JSON string of the object's to_s (its own, by its
+   class, which must be a String), under the State or the options the one argument is. json's order: the
+   arguments, the block argument, to_s, then the count */
+static void emit_super_json_text(Compiler *c, int id, Scope *s, Buf *b) {
+  int cid = s->class_id;
+  int ct = -1, at = 0;   /* (the arguments gathered, where the run counts them; else the one argument) */
+  buf_puts(b, "({ ");
+  if (nt_kind(c->nt, id) == NK_SuperNode) {
+    int n, splat = 0; const int *av = nt_call_args(c->nt, id, &n);
+    for (int i = 0; i < n; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) splat = 1;
+    if (splat) {
+      ct = ++g_tmp;
+      buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ct, ct);
+      for (int i = 0; i < n; i++) {
+        int op = nt_kind(c->nt, av[i]) == NK_SplatNode ? nt_ref(c->nt, av[i], "expression") : -1;
+        buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
+        if (op >= 0) emit_splat_operand_array(c, op, b);
+        else emit_boxed(c, av[i], b);
+        buf_puts(b, "); ");
+      }
+    }
+    else if (n == 1) {
+      at = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", at); emit_boxed(c, av[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
+    }
+  }
+  else if (s->rest_idx >= 0 && s->pnames[s->rest_idx]) ct = zsuper_gather(c, s, 0, b);
+  else if (s->nparams >= 1 && s->pnames[0] && s->kwrest_idx != 0 && !callee_param_is_declared_kwarg(c, s, s->pnames[0])) {
+    /* (a bare super's one parameter, boxed by its type) */
+    LocalVar *lv = scope_local(s, s->pnames[0]);
+    Buf txt; memset(&txt, 0, sizeof txt); emit_scope_local_ref(c, s, s->pnames[0], &txt);
+    at = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", at);
+    emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, txt.p ? txt.p : "sp_box_nil()", b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
+    free(txt.p);
+  }
+  emit_super_blockarg_effect(c, id, b);
+  int ts = ++g_tmp;
+  buf_printf(b, " extern const char *sp_json_object_text(sp_RbVal); const char *_t%d = sp_json_object_text(", ts);
+  if (is_builtin_reopen(c->classes[cid].name)) emit_reopen_self_boxed(c, s, b);
+  else emit_boxed_text(c, ty_object(cid), g_self, b);
+  buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", ts);
+  if (ct >= 0) {
+    char gv[48];
+    snprintf(gv, sizeof gv, "_t%d->len", ct);
+    emit_arity_check(b, gv, 0, 1, NULL);
+    at = ++g_tmp;
+    buf_printf(b, "; sp_RbVal _t%d = _t%d->len ? _t%d->data[0] : sp_box_nil(); ", at, ct, ct);
+  }
+  if (!at) buf_printf(b, "sp_json_val(sp_box_str_new(_t%d)); })", ts);
+  else {
+    /* (the ascii_only and script_safe of a JSON::State or of a subclass of it, read from its slots; anything else as generate's options for a String) */
+    int sc = obj_to_json_state_cls(c);
+    g_conv_emitted++;
+    /* (the State class and each class below it, by its own slots) */
+    for (int k = 0; sc >= 0 && k < c->nclasses; k++) {
+      int up = k;
+      while (up >= 0 && up != sc) up = c->classes[up].parent;
+      if (up != sc) continue;
+      ClassInfo *sci = &c->classes[k];
+      static const char *const bits[] = { "@ascii_only", "@script_safe" };
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? sp_json_generate_with(sp_box_str_new(_t%d), 0", at, at, k, ts);
+      for (int q = 0; q < 2; q++) {
+        HolderRef ih;
+        holder_ivar_named(c, k, bits[q], IVS_INST | IVS_CLASS, &ih);
+        TyKind it = ih.r.as_ty;
+        if (it == TY_BOOL) buf_printf(b, " | (((sp_%s *)_t%d.v.p)->iv_%s ? %d : 0)", sci->c_name, at, bits[q] + 1, q + 1);
+        else if (it == TY_POLY)
+          buf_printf(b, " | (sp_poly_truthy(((sp_%s *)_t%d.v.p)->iv_%s) ? %d : 0)", sci->c_name, at, bits[q] + 1, q + 1);
+      }
+      buf_puts(b, ", 0, 0, 0, 0) : ");
+    }
+    buf_printf(b, "sp_json_generate_options(sp_box_str_new(_t%d), _t%d, 6); })", ts, at);
+  }
+}
+
+/* Module's and Class's own hooks are no-ops answering nil: `super` from a
+   program's method_added (Thor's), inherited, included, ... reaches them
+   when no ancestor of the program defines one */
+static void emit_super_core_hook(Compiler *c, int id, Buf *b) {
+  Repr hr = repr_of(c, id);
+  TyKind ht = hr.as_ty;
+  /* an explicit `super(...)` evaluates its arguments, in order, before
+     the hook runs, and every core hook takes one argument: another count
+     is CRuby's ArgumentError once they are evaluated. A splat's count is
+     not known here and raises nothing. A zsuper passes the method's own
+     parameters, which read nothing. */
+  int sargs = nt_kind(c->nt, id) == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1;
+  int san = 0, splat = 0;
+  const int *sav = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &san) : NULL;
+  int explicit = nt_kind(c->nt, id) == NK_SuperNode;
+  if (explicit) buf_puts(b, "({ ");
+  for (int i = 0; i < san; i++) {
+    int a = sav[i];
+    if (nt_kind(c->nt, a) == NK_SplatNode) { splat = 1; a = nt_ref(c->nt, a, "expression"); }
+    if (a < 0) continue;
+    buf_puts(b, "(void)("); emit_boxed(c, a, b); buf_puts(b, "); ");
+  }
+  if (explicit && !splat && san != 1) buf_printf(b, "sp_raise_arity(%d, 1, 1, NULL); ", san);
+  if (hr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
+  else buf_printf(b, "(%s)", raise_tail_value_c(c, ht));
+  if (explicit) buf_puts(b, "; })");
+}
+
+/* Class#subclasses, Class#superclass and Module#ancestors all inspect the
+   receiving class after evaluating the arguments and checking the count. */
+static void emit_super_class_relation(Compiler *c, int id, Scope *s, BsuperArm arm, Buf *b) {
+  int ta = arm == BSUP_SUBCLASSES ? ++g_tmp : -1;
+  int tc = ++g_tmp;
+  buf_puts(b, "({ ");
+  if (emit_super_gathered_args(c, id, s, 0, b) == -1) emit_super_blockarg_effect(c, id, b);
+  buf_printf(b, "sp_Class _t%d = ", tc);
+  if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_cls_token(c, s));
+  else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
+  Repr sr = repr_of(c, id);
+  if (arm == BSUP_SUBCLASSES) {
+    buf_printf(b, "; sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+    for (int k = 0; k < c->nclasses; k++) {
+      int par = c->classes[k].parent;
+      if (par < 0 || (par != s->class_id && !is_descendant(c, par, s->class_id))) continue;
+      if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
+      /* listed as Class#subclasses lists it, where the receiving class is its parent */
+      char arr[24], when[48];
+      snprintf(arr, sizeof arr, "_t%d", ta);
+      snprintf(when, sizeof when, "_t%d.cls_id == %d", tc, par);
+      emit_subclass_push(c, k, arr, when, b);
+    }
+    if (sr.kind == RK_BOXED) buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
+    else buf_printf(b, " _t%d; })", ta);
+  }
+  else if (arm == BSUP_ANCESTORS)
+    buf_printf(b, "; %s(sp_class_ancestors(_t%d)); })", sr.kind == RK_BOXED ? "sp_box_poly_array" : "", tc);
+  else {
+    buf_printf(b, "; %s(", sr.kind == RK_BOXED ? "sp_box_class" : "");
+    emit_cv_canon(c, b, "_t%d.cls_id>=0?sp_class_superclass(_t%d):sp_builtin_superclass(_t%d)", tc, tc, tc);
+    buf_puts(b, "); })");
+  }
+}
+
+static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *st,
+                                    int p, const char *uname, BsuperArm barm, Buf *b) {
+  if (barm == BSUP_CLASS_NEW) { emit_super_class_new(c, id, b); return; }
+  /* Class#allocate: an empty object of the class this copy runs for */
+  if (barm == BSUP_ALLOCATE) { emit_own_class_alloc(c, id, s->class_id, b); return; }
+  /* a later extend's copy: super reaches the earlier module's copy, kept in
+     this class under its shadow name */
+  const char *cshadow = comp_super_shadow(c, st);
+  int cmi = super_plan_mi(c, id);
+  if (cmi >= 0 && !c->scopes[cmi].is_cmethod) cmi = -1;
+  if (g_plan_check && cmi >= 0) cplan_served("super");
+  cplan_check_missing(c, id, cmi, cshadow ? st->class_id : p, cshadow ? cshadow : uname, 1, "super");
+  if (cshadow) uname = cshadow;
+  if (cmi >= 0) {
+    if (g_plan_check) ucall_observe(c, id, cmi, cshadow ? st->class_id : c->scopes[cmi].class_id, 0);
+    emit_super_class_target(c, id, s, cmi, b);
+    return;
+  }
+  if (barm == BSUP_CORE_HOOK) { emit_super_core_hook(c, id, b); return; }
+  if (barm == BSUP_SUBCLASSES || barm == BSUP_SUPERCLASS || barm == BSUP_ANCESTORS) {
+    emit_super_class_relation(c, id, s, barm, b);
+    return;
+  }
+  /* Module#include? and Object#instance_variable_* at the end of the chain */
+  if (emit_super_class_builtin(c, id, s, barm, b)) return;
+  /* `super` in a class-level ` override is Kernel#` too */
+  if (barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
+  /* a class's own respond_to_missing? at the end of the chain: Kernel#respond_to_missing?, which a class object
+     reaches as an Object, answers false (its arguments run) */
+  if (sp_streq(uname, RESPOND_TO_MISSING_NAME)) {
+    buf_puts(b, "({ ");
+    if (emit_super_gathered_args(c, id, s, 0, b) == -1) emit_super_blockarg_effect(c, id, b);
+    buf_printf(b, " %s; })", repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0)" : "0");
+    return;
+  }
+  /* a class's own const_missing at the end of the chain: Module#const_missing, CRuby's NameError for
+     the name, with the class as its receiver ("uninitialized constant K::NAME", NAME alone for Object) */
+  if (sp_streq(uname, "const_missing") && emit_super_const_missing(c, id, s, b)) return;
+  /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
+     (a subclass's call; a spliced body's call site holds it), its message built when it is read
+     (sp_super_nomethod_text). A method_missing's super is BasicObject#method_missing, whose message names the
+     call (the instance side's mms_rewrite): master's text until that rewrite takes a class method
+     (cplan_super_names_class; the text is written for those in a method written out, super_names_class_emitted). */
+  const char *tail = raise_tail_value_node(c, id);
+  if (super_names_class_emitted(c, id)) {
+    char own[48];
+    snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
+    buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : own,
+               uname, tail);
+    return;
+  }
+  const char *scn2 = class_ruby_name(c, s->class_id);
+  if (!scn2) scn2 = c->classes[s->class_id].name;
+  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for %s\"), %s)", uname, scn2, tail);
+}
+
 static void emit_super_value(Compiler *c, int id, Buf *b) {
   refuse_from_plan(c, id, CRF_LIMIT, "super-refusal");
   if (g_plan_check) ucall_emitted(id);
@@ -19920,9 +20258,6 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   if (s->class_id < 0 || !s->name) { unsupported(c, id, "super (not in a method)"); return; }
   /* where no method of the program's answers, the builtin's arm the call plan chose (CallPlan.bsuper) */
   BsuperArm barm = (BsuperArm)cplan_user(c, id).bsuper;
-  /* `def inspect = super` / `def to_s = super` reaching Kernel's: the default
-     rendering of self's class, which no override of the program's takes
-     (sp_obj_kernel_inspect; #<Name:0x...> for to_s) */
   /* a count the builtin's own method cannot take: its arguments run, then
      the block argument, then CRuby's ArgumentError */
   if (barm == BSUP_ARITY) {
@@ -19934,133 +20269,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     free(eb.p);
     return;
   }
-  if (barm == BSUP_OBJ_TEXT) {
-    int cid = s->class_id;
-    /* (a block argument runs for its effect, as below) */
-    Buf eb; memset(&eb, 0, sizeof eb);
-    emit_super_blockarg_effect(c, id, &eb);
-    if (eb.p) buf_printf(b, "({ %s", eb.p);
-    if (is_builtin_reopen(c->classes[cid].name)) {
-      /* (a reopened Array, Hash or String: the builtin's value, named by its class. Object's reopening runs
-         for an object of a program class too, whose inspect lists its instance variables) */
-      if (g_emit_obj_dispatch && is_inspect_name(comp_scope_def_name(c, s)) &&
-          builtin_core_class_slot(c->classes[cid].name) == CORE_OBJECT) {
-        int tv = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-        emit_reopen_self_boxed(c, s, b);
-        buf_printf(b, "; sp_poly_is_user_obj(_t%d) ? sp_obj_kernel_inspect(_t%d.cls_id, _t%d.v.p) : sp_obj_to_s_fallback(_t%d); })",
-                   tv, tv, tv, tv);
-      }
-      else {
-        buf_puts(b, "sp_obj_to_s_fallback(");
-        emit_reopen_self_boxed(c, s, b);
-        buf_puts(b, ")");
-      }
-      if (eb.p) buf_puts(b, "; })");
-      free(eb.p);
-      return;
-    }
-    int vt = comp_ty_value_obj(c, ty_object(cid));
-    char obj[96];
-    snprintf(obj, sizeof obj, "%s%s", vt ? "&" : "", g_self);
-    emit_obj_kernel_text(c, cid, is_inspect_name(comp_scope_def_name(c, s)), obj, b);
-    if (eb.p) buf_puts(b, "; })");
-    free(eb.p);
-    return;
-  }
-  /* the same super in a Struct or Data class's own inspect or to_s: the
-     default #<struct ...> text */
-  if (barm == BSUP_STRUCT_TEXT) {
-    int cid = s->class_id;
-    /* (a block argument runs for its effect: the default text takes none) */
-    Buf eb; memset(&eb, 0, sizeof eb);
-    emit_super_blockarg_effect(c, id, &eb);
-    int want_h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
-    buf_printf(b, "%s%s%ssp_%s_%s(%s%s)%s%s", eb.p ? "({ " : "", eb.p ? eb.p : "",
-               want_h ? "" : "sp_strbuf_read(", c->classes[cid].c_name,
-               struct_default_text_fn(c, cid), comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self,
-               want_h ? "" : ")", eb.p ? "; })" : "");
-    free(eb.p);
-    return;
-  }
-  /* a to_json's super that reaches json's Object#to_json: the JSON string of the object's to_s (its own, by its
-     class, which must be a String), under the State or the options the one argument is. json's order: the
-     arguments, the block argument, to_s, then the count */
-  if (barm == BSUP_JSON_TEXT) {
-    int cid = s->class_id;
-    int ct = -1, at = 0;   /* (the arguments gathered, where the run counts them; else the one argument) */
-    buf_puts(b, "({ ");
-    if (nt_kind(c->nt, id) == NK_SuperNode) {
-      int n, splat = 0; const int *av = nt_call_args(c->nt, id, &n);
-      for (int i = 0; i < n; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) splat = 1;
-      if (splat) {
-        ct = ++g_tmp;
-        buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ct, ct);
-        for (int i = 0; i < n; i++) {
-          int op = nt_kind(c->nt, av[i]) == NK_SplatNode ? nt_ref(c->nt, av[i], "expression") : -1;
-          buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
-          if (op >= 0) emit_splat_operand_array(c, op, b);
-          else emit_boxed(c, av[i], b);
-          buf_puts(b, "); ");
-        }
-      }
-      else if (n == 1) {
-        at = ++g_tmp;
-        buf_printf(b, "sp_RbVal _t%d = ", at); emit_boxed(c, av[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
-      }
-    }
-    else if (s->rest_idx >= 0 && s->pnames[s->rest_idx]) ct = zsuper_gather(c, s, 0, b);
-    else if (s->nparams >= 1 && s->pnames[0] && s->kwrest_idx != 0 && !callee_param_is_declared_kwarg(c, s, s->pnames[0])) {
-      /* (a bare super's one parameter, boxed by its type) */
-      LocalVar *lv = scope_local(s, s->pnames[0]);
-      Buf txt; memset(&txt, 0, sizeof txt); emit_scope_local_ref(c, s, s->pnames[0], &txt);
-      at = ++g_tmp;
-      buf_printf(b, "sp_RbVal _t%d = ", at);
-      emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, txt.p ? txt.p : "sp_box_nil()", b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
-      free(txt.p);
-    }
-    emit_super_blockarg_effect(c, id, b);
-    int ts = ++g_tmp;
-    buf_printf(b, " extern const char *sp_json_object_text(sp_RbVal); const char *_t%d = sp_json_object_text(", ts);
-    if (is_builtin_reopen(c->classes[cid].name)) emit_reopen_self_boxed(c, s, b);
-    else emit_boxed_text(c, ty_object(cid), g_self, b);
-    buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", ts);
-    if (ct >= 0) {
-      char gv[48];
-      snprintf(gv, sizeof gv, "_t%d->len", ct);
-      emit_arity_check(b, gv, 0, 1, NULL);
-      at = ++g_tmp;
-      buf_printf(b, "; sp_RbVal _t%d = _t%d->len ? _t%d->data[0] : sp_box_nil(); ", at, ct, ct);
-    }
-    if (!at) buf_printf(b, "sp_json_val(sp_box_str_new(_t%d)); })", ts);
-    else {
-      /* (the ascii_only and script_safe of a JSON::State or of a subclass of it, read from its slots; anything else as generate's options for a String) */
-      int sc = obj_to_json_state_cls(c);
-      g_conv_emitted++;
-      /* (the State class and each class below it, by its own slots) */
-      for (int k = 0; sc >= 0 && k < c->nclasses; k++) {
-        int up = k;
-        while (up >= 0 && up != sc) up = c->classes[up].parent;
-        if (up != sc) continue;
-        ClassInfo *sci = &c->classes[k];
-        static const char *const bits[] = { "@ascii_only", "@script_safe" };
-        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? sp_json_generate_with(sp_box_str_new(_t%d), 0", at, at, k, ts);
-        for (int q = 0; q < 2; q++) {
-          HolderRef ih;
-          holder_ivar_named(c, k, bits[q], IVS_INST | IVS_CLASS, &ih);
-          TyKind it = ih.r.as_ty;
-          if (it == TY_BOOL) buf_printf(b, " | (((sp_%s *)_t%d.v.p)->iv_%s ? %d : 0)", sci->c_name, at, bits[q] + 1, q + 1);
-          else if (it == TY_POLY)
-            buf_printf(b, " | (sp_poly_truthy(((sp_%s *)_t%d.v.p)->iv_%s) ? %d : 0)", sci->c_name, at, bits[q] + 1, q + 1);
-        }
-        buf_puts(b, ", 0, 0, 0, 0) : ");
-      }
-      buf_printf(b, "sp_json_generate_options(sp_box_str_new(_t%d), _t%d, 6); })", ts, at);
-    }
-    return;
-  }
+  if (barm == BSUP_OBJ_TEXT) { emit_super_object_text(c, id, s, b); return; }
+  if (barm == BSUP_STRUCT_TEXT) { emit_super_struct_text(c, id, s, b); return; }
+  if (barm == BSUP_JSON_TEXT) { emit_super_json_text(c, id, s, b); return; }
   /* the same super in a Struct or Data class's own to_h, to_a, values,
      deconstruct or members: the builtin's conversion of the members */
   if (barm == BSUP_STRUCT_CONV) {
@@ -20076,197 +20287,14 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   const Scope *st = comp_super_site(c, s);
   const char *shadow = s->is_cmethod ? NULL : comp_super_shadow(c, st);
   if (shadow) {
-    /* The plan's target for the generated shadow in this class: it, or the
-       entry over a layer of versions under its name (the call plan's
-       super_layer_entry), whose arms run it */
-    int smi = super_plan_mi(c, id);
-    if (smi >= 0 && !(c->scopes[smi].class_id == st->class_id &&
-                      (c->scopes[smi].entry == ENTRY_DISPATCH ||
-                       (c->scopes[smi].name && sp_streq(c->scopes[smi].name, shadow)))))
-      smi = -1;
-    int served = smi >= 0;
-    if (g_plan_check && served) cplan_served("super");
-    cplan_check_missing(c, id, smi, st->class_id, shadow, 0, "super");
-    if (g_plan_check && smi >= 0) ucall_observe(c, id, smi, st->class_id, 0);
-    /* A replaced shadow has its own versioned C name, as the entry's arms do. */
-    if (smi >= 0) buf_puts(b, mc_method(c, &c->scopes[smi]));
-    else buf_printf(b, "sp_%s_%s", c->classes[st->class_id].c_name, mc(shadow));
-    /* the shadow is a method of this same class, so it takes self as this
-       method holds it: a program class's struct pointer, a reopened
-       builtin's own value (an Integer, an Object's boxed value), or the
-       String handle where either side holds one */
-    buf_puts(b, "(");
-    /* (the shadow is a method of an ancestor of the receiver's class when the
-       super is a copy of an alias's) */
-    /* (or of the class an entry's arm inlined this body for, which is the receiver's: a subclass's entry holds self as its own) */
-    if (smi >= 0 && (st->class_id != s->class_id || (g_emitting_class_id >= 0 && g_emitting_class_id != st->class_id)) && !repr_self_handle(c, smi))
-      buf_printf(b, "(sp_%s *)", c->classes[st->class_id].c_name);
-    emit_reopen_self_arg(c, id, smi, b);
-    if (ty_k == NK_ForwardingSuperNode && smi >= 0) {
-      /* laid out over the shadow's parameters as any bare super is: passed
-         slot by slot, a `**` went into the shadow's first keyword */
-      emit_zsuper_args(c, s, &c->scopes[smi], ", ", b);
-    }
-    else if (ty_k == NK_ForwardingSuperNode) {
-      for (int i = 0; i < s->nparams; i++) { buf_puts(b, ", "); emit_scope_local_ref(c, s, s->pnames[i], b); }
-    }
-    else emit_args_filled(c, smi, nt_ref(c->nt, id, "arguments"), ", ", b);
-    /* the shadow's `&b` is a C parameter like any parent's: left off, a module
-       method taking a block did not link */
-    if (smi >= 0) emit_super_block_arg(c, id, s, &c->scopes[smi], 1, b);
-    buf_puts(b, ")");
+    emit_super_shadow(c, id, s, st, shadow, b);
     return;
   }
   /* Strip __prep N prefix to get the user method name for parent chain lookup. */
   int p = cplan_super_start(c, st);
   const char *uname = comp_super_name(c, p, st);
-  /* super inside a class method: resolve through the parent's CLASS-method
-     chain and call the sp_<Cls>_s_ form (class methods take no instance
-     self). The instance path below would miss `def self.x` entirely. */
   if (s->is_cmethod) {
-    if (barm == BSUP_CLASS_NEW) { emit_super_class_new(c, id, b); return; }
-    /* Class#allocate: an empty object of the class this copy runs for */
-    if (barm == BSUP_ALLOCATE) { emit_own_class_alloc(c, id, s->class_id, b); return; }
-    int cdef = -1;
-    int cmi = -1;
-    /* a later extend's copy: super reaches the earlier module's copy, kept in
-       this class under its shadow name */
-    const char *cshadow = comp_super_shadow(c, st);
-    /* the plan's class method (its target, whichever class it starts from) */
-    cmi = super_plan_mi(c, id);
-    if (cmi >= 0 && !c->scopes[cmi].is_cmethod) cmi = -1;
-    int served = cmi >= 0;
-    if (served) cdef = cshadow ? st->class_id : c->scopes[cmi].class_id;
-    if (g_plan_check && served) cplan_served("super");
-    cplan_check_missing(c, id, cmi, cshadow ? st->class_id : p, cshadow ? cshadow : uname, 1, "super");
-    if (cshadow) uname = cshadow;
-    /* Module's and Class's own hooks are no-ops answering nil: `super` from a
-       program's method_added (Thor's), inherited, included, ... reaches them
-       when no ancestor of the program defines one */
-    if (cmi < 0 && barm == BSUP_CORE_HOOK) {
-      Repr hr = repr_of(c, id);
-      TyKind ht = hr.as_ty;
-      /* an explicit `super(...)` evaluates its arguments, in order, before
-         the hook runs, and every core hook takes one argument: another count
-         is CRuby's ArgumentError once they are evaluated. A splat's count is
-         not known here and raises nothing. A zsuper passes the method's own
-         parameters, which read nothing. */
-      int sargs = nt_kind(c->nt, id) == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1;
-      int san = 0, splat = 0;
-      const int *sav = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &san) : NULL;
-      int explicit = nt_kind(c->nt, id) == NK_SuperNode;
-      if (explicit) buf_puts(b, "({ ");
-      for (int i = 0; i < san; i++) {
-        int a = sav[i];
-        if (nt_kind(c->nt, a) == NK_SplatNode) { splat = 1; a = nt_ref(c->nt, a, "expression"); }
-        if (a < 0) continue;
-        buf_puts(b, "(void)("); emit_boxed(c, a, b); buf_puts(b, "); ");
-      }
-      if (explicit && !splat && san != 1) buf_printf(b, "sp_raise_arity(%d, 1, 1, NULL); ", san);
-      if (hr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
-      else buf_printf(b, "(%s)", raise_tail_value_c(c, ht));
-      if (explicit) buf_puts(b, "; })");
-      return;
-    }
-    /* Class#subclasses at the end of the chain: the receiving class's
-       direct subclasses, of the classes the program defines below this
-       one (activesupport's ReloadedClassesFiltering, prepended into Class,
-       filters `super` that way) */
-    if (cmi < 0 && barm == BSUP_SUBCLASSES) {
-      int ta = ++g_tmp, tc = ++g_tmp;
-      /* (a list whose count the run gives is gathered and checked first) */
-      buf_puts(b, "({ ");
-      if (emit_super_gathered_args(c, id, s, 0, b) == -1) emit_super_blockarg_effect(c, id, b);
-      buf_printf(b, "sp_Class _t%d = ", tc);
-      if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_cls_token(c, s));
-      else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
-      buf_printf(b, "; sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
-      for (int k = 0; k < c->nclasses; k++) {
-        int par = c->classes[k].parent;
-        if (par < 0 || (par != s->class_id && !is_descendant(c, par, s->class_id))) continue;
-        if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
-        /* listed as Class#subclasses lists it, where the receiving class is its parent */
-        char arr[24], when[48];
-        snprintf(arr, sizeof arr, "_t%d", ta);
-        snprintf(when, sizeof when, "_t%d.cls_id == %d", tc, par);
-        emit_subclass_push(c, k, arr, when, b);
-      }
-      Repr sr = repr_of(c, id);
-      if (sr.kind == RK_BOXED) buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
-      else buf_printf(b, " _t%d; })", ta);
-      return;
-    }
-    /* Class#superclass and Module#ancestors at the end of the chain: the
-       receiving class's (analysis's twin: rel_super) */
-    if (cmi < 0 && (barm == BSUP_ANCESTORS || barm == BSUP_SUPERCLASS)) {
-      int tc = ++g_tmp;
-      buf_puts(b, "({ ");
-      if (emit_super_gathered_args(c, id, s, 0, b) == -1) emit_super_blockarg_effect(c, id, b);
-      buf_printf(b, "sp_Class _t%d = ", tc);
-      if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_cls_token(c, s));
-      else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
-      Repr sr = repr_of(c, id);
-      if (barm == BSUP_ANCESTORS)
-        buf_printf(b, "; %s(sp_class_ancestors(_t%d)); })", sr.kind == RK_BOXED ? "sp_box_poly_array" : "", tc);
-      else {
-        buf_printf(b, "; %s(", sr.kind == RK_BOXED ? "sp_box_class" : "");
-        emit_cv_canon(c, b, "_t%d.cls_id>=0?sp_class_superclass(_t%d):sp_builtin_superclass(_t%d)", tc, tc, tc);
-        buf_puts(b, "); })");
-      }
-      return;
-    }
-    /* Module#include? and Object#instance_variable_* at the end of the chain */
-    if (cmi < 0 && emit_super_class_builtin(c, id, s, barm, b)) return;
-    /* `super` in a class-level ` override is Kernel#` too */
-    if (cmi < 0 && barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
-    /* a class's own respond_to_missing? at the end of the chain: Kernel#respond_to_missing?, which a class object
-       reaches as an Object, answers false (its arguments run) */
-    if (cmi < 0 && sp_streq(uname, RESPOND_TO_MISSING_NAME)) {
-      buf_puts(b, "({ ");
-      if (emit_super_gathered_args(c, id, s, 0, b) == -1) emit_super_blockarg_effect(c, id, b);
-      buf_printf(b, " %s; })", repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0)" : "0");
-      return;
-    }
-    /* a class's own const_missing at the end of the chain: Module#const_missing, CRuby's NameError for
-       the name, with the class as its receiver ("uninitialized constant K::NAME", NAME alone for Object) */
-    if (cmi < 0 && sp_streq(uname, "const_missing") && emit_super_const_missing(c, id, s, b)) return;
-    if (cmi < 0) {
-      /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
-         (a subclass's call; a spliced body's call site holds it), its message built when it is read
-         (sp_super_nomethod_text). A method_missing's super is BasicObject#method_missing, whose message names the
-         call (the instance side's mms_rewrite): master's text until that rewrite takes a class method
-         (cplan_super_names_class; the text is written for those in a method written out, super_names_class_emitted). */
-      const char *tail = raise_tail_value_node(c, id);
-      if (super_names_class_emitted(c, id)) {
-        char own[48];
-        snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
-        buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : own,
-                   uname, tail);
-        return;
-      }
-      const char *scn2 = class_ruby_name(c, s->class_id);
-      if (!scn2) scn2 = c->classes[s->class_id].name;
-      buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for %s\"), %s)", uname, scn2, tail);
-      return;
-    }
-    if (g_plan_check) ucall_observe(c, id, cmi, cdef, 0);
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[cmi]));
-    /* `super` in a class method keeps the receiving class: forward ours. */
-    if (cmethod_takes_self_cls(c, &c->scopes[cmi]))
-    {
-      /* a body that does not take its receiving class is only ever run on
-         its own class: pass that, not "none", or the parent's body builds
-         and names the parent (#5995) */
-      char own[48];
-      snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
-      buf_printf(b, "%s%s", cmethod_takes_self_cls(c, s) ? "_sp_cls" : own,
-                 c->scopes[cmi].nparams > 0 ? ", " : "");
-    }
-    if (ty_k == NK_ForwardingSuperNode) emit_zsuper_args(c, s, &c->scopes[cmi], "", b);
-    else emit_args_filled(c, cmi, nt_ref(c->nt, id, "arguments"), "", b);
-    emit_super_block_arg(c, id, s, &c->scopes[cmi],
-                         c->scopes[cmi].nparams > 0 || cmethod_takes_self_cls(c, &c->scopes[cmi]), b);
-    buf_puts(b, ")");
+    emit_super_class_method(c, id, s, st, p, uname, barm, b);
     return;
   }
   int defcls = -1;
@@ -20304,11 +20332,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         int upf = c->scopes[upi].yields ? scope_proc_form_of(c, upi) : -1;
         if (upf >= 0) upi = upf;
         buf_printf(b, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[upi]), g_self);
-        if (ty_k == NK_ForwardingSuperNode) emit_zsuper_args(c, s, &c->scopes[upi], ", ", b);
-        else emit_args_filled(c, upi, args_id, ", ", b);
-        /* the reopening's initialize may keep a block parameter: a separate C parameter */
-        emit_super_block_arg(c, id, s, &c->scopes[upi], 1, b);
-        buf_puts(b, ")");
+        emit_super_call_tail(c, id, s, upi, 1, b);
         return;
       }
       int spread = ty_k != NK_ForwardingSuperNode && argv2 && nt_argv_has_splat(c->nt, argv2, argc2) &&
@@ -20654,40 +20678,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
                uname, scn, raise_tail_value_node(c, id));
     return;
   }
-  /* a top-level def (Object's private method) is a function with no self to pass */
-  int toplevel = defcls < 0;
-  if (toplevel)
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-  else if (repr_self_boxed(c, mi)) {
-    /* Object's methods take self boxed: any value can be the receiver. So
-       do an Array, Hash or Numeric reopening's (emit_method_signature),
-       which a program class deriving from it reaches by super --
-       activesupport's HashWithIndifferentAccess#reverse_merge -- and which
-       have no struct to cast self to. */
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    emit_reopen_self_boxed(c, s, b);
-  }
-  /* a user exception subclass's super reaching its builtin parent's
-     reopening: that method takes the runtime's sp_Exception */
-  else if (class_is_exc_reopen(c, defcls))
-    buf_printf(b, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[mi]), g_self);
-  else if (repr_self_handle(c, mi) || repr_self_handle(c, (int)(s - c->scopes))) {
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    emit_reopen_self_arg(c, id, mi, b);
-  }
-  else
-    buf_printf(b, "%s((sp_%s *)%s", mc_method(c, &c->scopes[mi]), c->classes[defcls].c_name, g_self);
-  if (ty_k == NK_ForwardingSuperNode) {
-    /* The parent may declare more than this method does -- an optional,
-       `*rest`, a keyword, `**` -- which a bare super leaves to their defaults
-       and empties, as CRuby does (#4852). */
-    emit_zsuper_args(c, s, &c->scopes[mi], toplevel ? "" : ", ", b);
-  }
-  else {
-    emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), toplevel ? "" : ", ", b);
-  }
-  emit_super_block_arg(c, id, s, &c->scopes[mi], !toplevel || c->scopes[mi].nparams > 0, b);
-  buf_puts(b, ")");
+  emit_super_instance_target(c, id, s, mi, b);
 }
 
 /* The class at the root of the program's superclass chain. */

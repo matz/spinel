@@ -3935,7 +3935,7 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip) {
     return NULL;
   return w;
 }
-static const char *call_node_own_name(const NodeTable *nt, int id) {
+const char *call_node_own_name(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
 }
 int call_node_names(Compiler *c, int id, const char *out[2]) {
@@ -10534,7 +10534,7 @@ static int ct_builtin_own(Compiler *c, int id, const char *name, unsigned flags)
   /* (no call marked, no read: call_target is asked at every site in every round) */
   if (!nt_any_builtin_call(c->nt) || id < 0 || !name || (flags & (CT_REACH | CT_CAPTURE | CT_IMPLIED)) || !cplan_builtin_call(c, id) ||
       cplan_main_text_call(c, id) || nt_int(c->nt, id, "concat_builtin_version", 0)) return 0;
-  const char *own = nt_str(c->nt, id, "name"), *orig = nt_str(c->nt, id, "orig_name");
+  const char *own = call_node_own_name(c->nt, id), *orig = nt_str(c->nt, id, "orig_name");
   return ((own && sp_streq(own, name)) || (orig && sp_streq(orig, name))) && !ct_native_twin_call(c, id);
 }
 /* Has a remove_method of `name` on cls's chain (ClassInfo.removes) run where instance call id runs, leaving no

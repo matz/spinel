@@ -461,6 +461,8 @@ enum { CT_CMETHOD = 1, CT_OWN = 2, CT_TOP = 4, CT_REACH = 8, CT_CAPTURE = 16, CT
    has no method of the name (NtConversion.missing: NTM_KEEP, nil, the value
    kept), not a call's NoMethodError */
 enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER, VF_IMPLIED };
+/* A record index constructor still calls [] after lowering to new. */
+const char *call_node_own_name(const NodeTable *nt, int id);
 /* The names call node id itself calls, into out: a call's or an attribute
    target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
    other node). call_target binds a call of one of them to the method

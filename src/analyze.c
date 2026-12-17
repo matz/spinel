@@ -43020,12 +43020,12 @@ static void cm_alias_flag_name(Compiler *c, int ci, const char *nm, char *out, s
   for (const char *p = nm; *p && n + 4 < cap; p++)
     n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
 }
-static struct { int ci; const char *nm; } *g_cm_alias_flagged;
+static struct { int ci, node; const char *nm; } *g_cm_alias_flagged;
 static int g_ncm_alias_flagged;
-static int cm_alias_flagged(int ci, const char *nm) {
+static int cm_alias_flag_node(int ci, const char *nm) {
   for (int i = 0; i < g_ncm_alias_flagged; i++)
-    if (g_cm_alias_flagged[i].ci == ci && sp_streq(g_cm_alias_flagged[i].nm, nm)) return 1;
-  return 0;
+    if (g_cm_alias_flagged[i].ci == ci && sp_streq(g_cm_alias_flagged[i].nm, nm)) return g_cm_alias_flagged[i].node;
+  return -1;
 }
 static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch);
 void rewrite_builtin_cm_alias_call(Compiler *c, int id) { rewrite_builtin_cm_alias_call_in(c, id, 0); }
@@ -43073,7 +43073,7 @@ static void cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm) {
 static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if (!c->has_cm_builtin_alias) return;
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   int recv = nt_ref(nt, id, "receiver"), ci = -1;
   if (!nm || cplan_builtin_call(c, id) || nt_int(nt, id, "cm_alias_early", 0)) return;
   if (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv))))
@@ -43083,20 +43083,26 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
     ci = si >= 0 && c->scopes[si].is_cmethod ? c->scopes[si].class_id : -1;
   }
   if (ci < 0 || !c->classes[ci].name || c->classes[ci].naliases == 0) return;
+  int an = batch ? cm_alias_flag_node(ci, nm) : -1;
+  int index = an >= 0 && c->classes[ci].is_struct;
   int bi = 0;
-  const char *rn = comp_resolve_cm_alias_ex(c, ci, nm, &bi);
-  if (bi != 2 || !rn || sp_streq(rn, nm)) return;
+  const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
+  if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
+  if (index && nt_ref(nt, id, "block") >= 0) return;
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci)) return;
-  /* a call that may run before the alias statement does, a def's body or
-     one whose order nothing proves, asks at run time whether it has */
-  if (batch && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_flagged(ci, nm)) {
-    int si = c->nscope[id];
-    if (nt_int(nt, id, "cm_alias_unsure", 0) || (si >= 0 && c->scopes[si].def_node >= 0)) {
+  int unsure = nt_int(nt, id, "cm_alias_unsure", 0);
+  if (an >= 0 && !nt_int(nt, id, "cm_alias_checked", 0)) {
+    Scope *sc = comp_scope_of(c, id);
+    int def = sc ? sc->def_node : -1;
+    /* A call in a later definition cannot run before that definition. */
+    if (index && elab_cmp(elab_point_of(c, an), elab_point_of(c, def >= 0 ? def : id)) == PROG_BEFORE)
+      unsure = 0;
+    else if (unsure || def >= 0) {
       cm_alias_wrap_checked(c, id, ci, nm);
       return;
     }
   }
-  if (nt_int(nt, id, "cm_alias_unsure", 0)) {
+  if (unsure) {
     char msg[300];
     snprintf(msg, sizeof msg, "%s.%s: a call that may run before the singleton alias of a builtin's class method is made "
              "(written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not "
@@ -43116,6 +43122,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
     nt_node_set_str(nt, recv, "name", c->classes[ci].name);
     comp_node_set_class(c, recv, ci);
   }
+  if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
   nt_node_set_str(nt, id, "name", target);
   nt_mark_builtin_call(nt, id);
   free(target);
@@ -43159,7 +43166,7 @@ static int cm_alias_order_unproven(Compiler *c, const int *par, int id, int an) 
    for a name one builtin class aliases. */
 static int cm_alias_value_call(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   int recv = nt_ref(nt, id, "receiver"), ci = -1, si = c->nscope[id];
   if (!nm || recv < 0 || si < 0 || nt_safe_nav(nt, id) || nt_int(nt, id, "cm_alias_early", 0) || nt_int(nt, id, "cm_alias_checked", 0)) return 0;
   NodeKind rk = nt_kind(nt, recv);
@@ -43168,6 +43175,7 @@ static int cm_alias_value_call(Compiler *c, int id) {
       rk != NK_CallNode && rk != NK_ParenthesesNode) return 0;
   for (int i = 0; i < g_ncm_alias_flagged; i++) {
     if (!sp_streq(g_cm_alias_flagged[i].nm, nm)) continue;
+    if (c->classes[g_cm_alias_flagged[i].ci].is_struct) continue;
     if (ci >= 0) return 0;
     ci = g_cm_alias_flagged[i].ci;
   }
@@ -43233,7 +43241,7 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
   const int *par = comp_parent_map(c);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
+    const char *nm = call_node_own_name(nt, id);
     for (int a = 0; nm && a < nal && !unsure[id]; a++)
       unsure[id] = sp_streq(als[a].name, nm) && cm_alias_order_unproven(c, par, id, als[a].node);
   }
@@ -43254,10 +43262,10 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
       int at = a++, bi = 0;
       const char *nw = c->classes[k].alias_new[i];
       const char *rn = comp_resolve_cm_alias_ex(c, k, nw, &bi);
-      if (bi != 2 || !rn || stmt_of[at] < 0 || !c->classes[k].name) continue;
-      /* (a builtin class's: the call left as written raises at run time. A class of the program's that
-         aliases `new` keeps the alias for the whole program, as its other aliases do) */
-      if (!is_builtin_reopen(c->classes[k].name)) continue;
+      if (!rn || stmt_of[at] < 0 || !c->classes[k].name) continue;
+      if (is_builtin_reopen(c->classes[k].name)) {
+        if (bi != 2) continue;
+      } else if (!is_aref_name(rn) || !an_record_index_alias(c, k, i)) continue;
       char flag[400];
       cm_alias_flag_name(c, k, nw, flag, sizeof flag);
       int base = nt->count, st = stmt_of[at], an = c->classes[k].alias_node[i];
@@ -43270,6 +43278,7 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         comp_stamp_scope_from(c, base, an);
         comp_gvar_intern(c, flag + 1);   /* (the globals are registered by now) */
         g_cm_alias_flagged[g_ncm_alias_flagged].ci = k;
+        g_cm_alias_flagged[g_ncm_alias_flagged].node = an;
         g_cm_alias_flagged[g_ncm_alias_flagged++].nm = nw;
       }
       free(nb);

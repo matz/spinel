@@ -6028,6 +6028,28 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
   return 0;
 }
 
+/* Only lower a direct call when [] still meant the constructor at the
+   alias. Leave the class method table intact for dynamic receivers. */
+int an_record_index_alias(Compiler *c, int ci, int i) {
+  ClassInfo *cl = &c->classes[ci];
+  if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
+  int at = cl->alias_node[i];
+  const char *name = cl->alias_new[i];
+  /* A singleton prepend can answer either name ahead of the class.
+     Visibility on [] itself also carries over to the alias. */
+  int n;
+  const LrMixin *mx = elab_class_mixins(c, ci, &n);
+  for (int j = 0; j < n; j++)
+    if (mx[j].kind == LR_SG_PREPEND) return 0;
+  ElabVersion only;
+  return elab_history_versions(c, ci, 1, name, &only, 1) == 1 &&
+         only.v->kind == LR_ALIAS && only.v->node == at &&
+         !elab_history_vis_word(c, ci, 1, name) && !elab_history_vis_word(c, ci, 1, "[]") &&
+         !elab_history_unplaced(c, ci, 1, name, 1) &&
+         !elab_point_may(c, at) && !elab_point_partial(c, at) &&
+         !alias_target_defined_before(c, cl, ci, "[]", at, 1);
+}
+
 /* The class or module body node `n` stands in, innermost first, or -1 at the
    top level: its nearest class or module ancestor. (A class body was the id
    range under its node, which held only while node ids ran through one
@@ -6171,6 +6193,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
   }
   comp_add_alias_from(cls, nw, od, s);
   alias_mark_sg(cls, s, singleton);
+  if (singleton && cls->is_struct && is_aref_name(od)) c->has_cm_builtin_alias = 1;
   /* In a reopened primitive, an alias of a name the program has not defined
      there yet names the builtin method: it keeps naming it when the class
      later defines or re-aliases that name (`alias_method :plus_without, :+`

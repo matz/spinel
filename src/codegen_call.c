@@ -21146,7 +21146,14 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
      root of its own, which held it in the frame's slots and cost a store
      and a reload at every call) */
   int root = !(read_unbound_in_stmt(c, recv) || read_of_fixed_param(c, recv));
+  int want = tsd;
   tsd = hold_operand_pre(c, recv, TY_POLY, 1, tsd, root);
+  /* A box this hold rooted itself keeps the object through the arms, so the
+     dispatch's copy of it needs no root of its own: a second store into the
+     frame's slots, and a reload from them, at every call. One that wraps or
+     reuses the head's temp keeps both roots: a head omits its root when no
+     later operand allocates, and the arms' methods can */
+  int rooted_here = root && tsd == want && !head_held_box(c, recv);
   view_bind_temp(recv, tsd);
   if (g_plan_check) {   /* the re-entry, held against the plan before the view */
     int pa_frame = pa_begin(id);
@@ -21155,7 +21162,7 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
   }
   int vw = view_push(c, recv, TY_POLY);
   int svid = g_subdispatch_id, svur = g_subdispatch_unrooted;
-  g_subdispatch_id = id; g_subdispatch_unrooted = !root;
+  g_subdispatch_id = id; g_subdispatch_unrooted = !root || rooted_here;
   emit_call(c, id, b);
   g_subdispatch_id = svid; g_subdispatch_unrooted = svur;
   view_pop(c, vw);

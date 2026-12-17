@@ -42,3 +42,8 @@ walk = lambda do |list|
 end
 walk.call(ops)
 p count
+
+# eql? never asks the other side's ==, which == does
+[pick(12), pick(13), pick(11)].each do |v|
+  p [[1, nil] == [v, nil], [1, nil].eql?([v, nil]), [1.0, nil].eql?([v, nil]), { a: 1, b: nil }.eql?({ a: v, b: nil })]
+end

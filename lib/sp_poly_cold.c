@@ -5703,6 +5703,8 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(
   /* a scalar is eql? to no object of a program's class: unlike Integer#== and String#==, eql? does not ask
      the operand's == (`1.eql?(x)` is false where x's == returns true for anything) */
   if (a.tag != SP_TAG_OBJ && b.tag == SP_TAG_OBJ && b.cls_id >= 0) return FALSE;
+  /* (nor is a number to one of a subclass of Array, Hash or String, which == below would ask) */
+  if ((a_int || a.tag == SP_TAG_FLT) && sp_poly_is_user_obj(sp_poly_bsub_obj(b))) return FALSE;
   /* eql? is == within one class: Rational(1, 1) is not eql? to 1, nor a
      Complex to a real (a small and a big Rational are both Rationals) */
   {

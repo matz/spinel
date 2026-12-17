@@ -14,3 +14,6 @@ mylist: true true true when 1
 mymap: true true true when 1
 two: false false false else
 {one: 4, two: 2, three: 2}
+[true, false, false, false]
+[true, false, false, false]
+[true, false, false, false]

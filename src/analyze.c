@@ -40785,7 +40785,7 @@ static int bo_builtin_value(const NodeTable *nt, int e) {
   }
 }
 /* Can evaluating `e` do anything observable? A read of a local, an ivar or a
-   constant, a literal, self, `&:sym`, and a lambda or `proc { }` literal
+   known constant, a literal, self, `&:sym`, and a lambda or `proc { }` literal
    cannot, nor a literal container of such values; anything else (a call,
    above all) may. A `proc`, `lambda` or `method` call is the builtin's only
    while the program defines no method of that name, and a Hash pair's key or
@@ -40796,10 +40796,12 @@ int bo_may_act(Compiler *c, int e) {
   if (e < 0) return 0;
   switch (nt_kind(nt, e)) {
   case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-  case NK_ConstantReadNode: case NK_SelfNode: case NK_NilNode: case NK_TrueNode:
+  case NK_SelfNode: case NK_NilNode: case NK_TrueNode:
   case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
   case NK_StringNode: case NK_LambdaNode:
     return 0;
+  case NK_ConstantReadNode:
+    return an_const_read_may_raise(c, e);
   /* a literal container of such values, and parentheses around one */
   case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: {
     int en = 0; const int *el = nt_arr(nt, e, "elements", &en);
@@ -46947,7 +46949,6 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_struct_index_ctor(c);
   register_module_functions(c);
   register_locals(c);
-  AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
   register_attr_versions(c);
   register_attrs(c);
   elab_absent_aliases(c);   /* the aliases of a method nothing answers: no method, and a NameError where they run */
@@ -46964,6 +46965,10 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("register_ffi_decls", register_ffi_decls(c));
   AN_STEP_V("register_cext_layouts", register_cext_layouts(c));
   an_const_presence(c);
+  /* Ordering asks an_const_read_may_raise. Even a resolved class can
+     raise NameError until its header runs, so presence must be known
+     before moving a block expression across its receiver or arguments. */
+  AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
   an_work_step(c, "build_node_class_map", comp_build_node_class_map);
 }
 

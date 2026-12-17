@@ -3539,6 +3539,7 @@ int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b);

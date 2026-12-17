@@ -627,6 +627,15 @@ tree-walk-stack-test: $(SPINEL)
 
 test-run: tree-walk-stack-test
 
+# The type inference and the scope walk keep little stack per link of a call
+# chain: a 7000-link << chain compiles under an 8 MiB stack. One of
+# test-run's legs.
+.PHONY: call-chain-stack-test
+call-chain-stack-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/call_chain_stack_test.sh
+
+test-run: call-chain-stack-test
+
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

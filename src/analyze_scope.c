@@ -2532,15 +2532,22 @@ static int hook_base_eval_block(Compiler *c, int b) {
   return pn && rn && sp_streq(pn, rn) && hook_always_copied(c, d, pn);
 }
 
-static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
-  if (id < 0 || id >= c->nt->count) return;
+/* What the scope walk does at node id before its children: 1 with the context
+   they are walked in (*kids), where the load phase stands after it (wp->pos)
+   and a builder's block (*bblk, -1 for none), or 0 where it walked them
+   itself. A function of its own, done before walk_scope_in goes down, so that
+   its large frame is not kept at each level of a deep tree: a chain of 4600
+   calls overflowed an 8 MiB stack on Linux. */
+__attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
+  WalkCtx w = *wp;
+  if (id < 0 || id >= c->nt->count) return 0;
   int scope_idx = w.scope, class_id = w.cls, proc = w.proc, dead = w.dead;
   /* (the hook's own `base.class_eval` block: its copies in the mixing
      classes' bodies are the methods; this one, filed under a scope nothing
      calls, defines none of the module's) */
   if (hook_base_eval_block(c, id)) {
     file_detached(c, id, detached_scope(c), 0);
-    return;
+    return 0;
   }
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
@@ -2623,21 +2630,21 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         c->nscope[id] = scope_idx;
         c->nscope[sbody] = scope_idx;
       }
-      return;
+      return 0;
     }
     /* Unsupported receiver: fall through to the generic walk below. */
   }
 
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
     walk_scope_in(c, id, w);   /* the raise the header became */
-    return;
+    return 0;
   }
   if (nt_is_class_or_mod_kind(ty_k)) {
     int cp = nt_ref(c->nt, id, "constant_path");
     int alias = elab_header_entity(c, id, &w.pos);
     if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
       walk_scope_in(c, id, w);   /* the raise the header became */
-      return;
+      return 0;
     }
     const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
     int cls_toplevel = class_id < 0 && cp >= 0 &&
@@ -2748,8 +2755,8 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        walked next, or at its file's end (handle_attr_form) */
     {
       int first = handle_attr_form(c, id, w.slot ? w.pos.list : -1, w.slot - 1, w.slot && !dead, w.pos.file >= 0 ? w.pos.file : 0);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
-      if (first == -2) return;
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
+      if (first == -2) return 0;
     }
     /* Top-level explicit-receiver mixin on a builtin class/module
        (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
@@ -2771,10 +2778,10 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        place, walked from the first statement on */
     if (w.slot && class_id >= 0 && !dead) {
       int first = ct_macro_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
       /* and a table loop that makes no class (#10791) */
       first = ct_table_loop_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return; }
+      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
     }
     /* a block the call hands to a method that drops it never runs
        (elab_block_never_runs): what it holds defines nothing, as the dead
@@ -2799,7 +2806,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
        method per element. Handled wholesale; skip the generic recursion so
        the inner define_method isn't also processed as a normal call. */
-    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
+    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return 0; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
        init/dump/set methods (the metaprogramming is native, not define_method).
        Only direct class/module body statements placed in the load record
@@ -2808,7 +2815,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
         !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
-      return;
+      return 0;
     }
     /* define_method(:literal_name) { ... }: register as a method scope.
        At class scope it becomes an instance method; at top level a free
@@ -2982,13 +2989,13 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
            (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
            !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
     int first = elab_fold_md_guard(c, id, w.pos.list, w.slot - 1, w.direct);
-    if (first >= 0) { walk_scope_in(c, first, w); return; }
+    if (first >= 0) { walk_scope_in(c, first, w); return 0; }
   }
 
   WalkCtx cw = { .scope = child, .cls = child_class, .proc = proc, .dead = dead,
                  .cbody = w.cbody, .direct = w.direct, .hdr = w.hdr,
                  .bclass1 = builder_class + 1 };
-  int bblk = ty_k == NK_CallNode && w.bclass1 ? nt_ref(c->nt, id, "block") : -1;   /* the builder's block */
+  *bblk = ty_k == NK_CallNode && w.bclass1 ? nt_ref(c->nt, id, "block") : -1;
   int hc = nt_is_class_or_mod_kind(ty_k) ? elab_header_class(c, id, NULL, NULL) : -1;
   if (hc >= 0) cw.hdr = hc;
   if (child_class >= 0) cw.cbody = child_class;
@@ -3000,7 +3007,16 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
      so clear it. ClassNode/ModuleNode leave child == scope_idx. */
   if (child != scope_idx) cw.direct = -1;
   else if (child_class >= 0) cw.direct = child_class;
+  wp->pos = w.pos;
+  *kids = cw;
+  return 1;
+}
 
+static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
+  WalkCtx cw;
+  int bblk;
+  if (!walk_scope_enter(c, id, &w, &cw, &bblk)) return;
+  int dead = w.dead;
   int pred = -1, then_body = -1, else_body = -1;
   NodeKind kind = nt_kind(c->nt, id);
   if (nt_is_cond_kind(kind)) {

@@ -8136,13 +8136,17 @@ static int cfj_fact_plain(const Compiler *c, const ClsSet *s) {
 }
 /* ...does every class of fact s? For a node typed as join j whose fact is
    not such a set (the facts cannot follow an Array's elements), every class
-   at or below j */
+   at or below j that can have an object: one no code builds (j itself, when
+   only its subclasses are made) is no receiver, and the call's dispatch
+   leaves its arm out too */
 static int cfj_fact_answers(Compiler *c, int call, const ClsSet *s, const char *name, int j) {
   if (elab_method_vis_varies(c, name)) return 0;
   if (!cfj_fact_plain(c, s) && j >= 0) {
-    /* (asked with no call: the call's own receiver fact would leave a class out) */
+    /* (asked with no call: the call's own receiver fact would leave a class
+       out. Before the census every class counts) */
+    int census = comp_instantiated_gen != 0;
     for (int k = 0; k < c->nclasses; k++)
-      if (cfj_below(c, k, j) && !cfj_class_answers(c, -1, k, name)) return 0;
+      if (cfj_below(c, k, j) && (!census || an_class_live(c, k)) && !cfj_class_answers(c, -1, k, name)) return 0;
     return 1;
   }
   if (!cfj_fact_plain(c, s)) return 0;

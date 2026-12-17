@@ -11212,13 +11212,23 @@ static int rrs_hold_operator(Compiler *c, int id) {
   scope_local_intern(sc, val);
   scope_local_intern(sc, sym);
   int seq[] = { ast_lvar_write(nt, val, value), ast_lvar_write(nt, sym, check), ast_lvar_read(nt, val) };
-  /* With a seed, safe navigation already guards argument evaluation.
-     A seedless fold stages on the receiver, a truthy Array or nil. */
-  if (!ac && nt_safe_nav(nt, id)) {
-    int guard = nt_new_node(nt, "AndNode");
-    nt_node_set_ref(nt, guard, "left", ast_lvar_read(nt, val));
-    nt_node_set_ref(nt, guard, "right", seq[1]);
-    seq[1] = guard;
+  /* A seed is evaluated after the receiver. Hold that receiver across
+     the seed so a failing send never attempts operator conversion. */
+  int safe = nt_safe_nav(nt, id);
+  if (!ac || !safe) {
+    char obj[64];
+    snprintf(obj, sizeof obj, "__rrs_recv_%s", comp_node_tag(c, id));
+    if (ac) {
+      scope_local_intern(sc, obj);
+      int hold[] = { ast_lvar_write(nt, obj, recv), ast_lvar_read(nt, obj) };
+      nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, hold, 2)));
+    }
+    int miss = nt_new_node(nt, "NilNode");
+    if (!safe) {
+      int raw[2] = { ac ? ast_lvar_read(nt, val) : -1, nt_clone_subtree(nt, op) };
+      miss = disp_raise_nil_call(c, nt_str(nt, id, "name"), raw + !ac, ac + 1);
+    }
+    seq[1] = disp_choose(nt, ast_lvar_read(nt, ac ? obj : val), seq[1], miss);
   }
   int staged = ast_paren(nt, ast_stmts(nt, seq, 3));
   if (ac) nt_node_set_ref(nt, id, "arguments", ast_args(nt, &staged, 1));

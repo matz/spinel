@@ -7480,6 +7480,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* a descendant of self's class overrides the def (cplan_self_root_override) */
     if (!shadowed && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls) &&
         cplan_root_switch(c, id, ecls)) shadowed = 1;
+    if (!shadowed && cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)) shadowed = 1;
     if (!shadowed) { emit_method_call(c, id, b); return 1; }
   }
   /* bare call to a sibling class method (inside def self.foo, calling bar()) */

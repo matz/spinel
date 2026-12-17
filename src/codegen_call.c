@@ -20675,9 +20675,13 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    if (kind == CM_NAMEERROR || vis) {
+    int undef_self = kind == CM_NOMETHOD_SELF && (kernel_private_method(name) || kernel_fn_alias_name(name)) &&
+                     (!nt_str(nt, m, "vis_enforce") || cplan_bare_raises(c, m));
+    if (kind == CM_NAMEERROR || vis || undef_self) {
       int td = ++g_tmp;
-      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for" : missing_vis_text(kind);
+      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
+                       : undef_self           ? "undefined method '%s' for"
+                       : missing_vis_text(kind);
       int cls = vr && vr->cls ? vr->cls : kind;
       /* (the name is the format's argument, not its text: a `%` in it, `private def %`, is no conversion) */
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
@@ -30042,7 +30046,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       int ecls0 = g_ie_class_id >= 0 ? g_ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
       /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
          class a copy is made for, or of the scope's; a class or module body's own class method) */
-      int shad0 = cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id);
+      int shad0 = cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) ||
+                  cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id);
       /* a descendant of self's class overrides the def: the dispatch on
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls0) &&

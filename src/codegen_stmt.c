@@ -1127,8 +1127,10 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
      --defer-refusals its refusal stands at the call all the same) */
   refuse_prepass_at_emit(c, id);
   /* a user method shadows the builtin: the enclosing class's own chain first
-     (it sits above Kernel), then the top-level table (Object) */
+     (it sits above Kernel), then an explicit undef on that chain, then the
+     top-level table (Object) */
   if (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
+  if (cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* (a module main extends, or Object includes or prepends, answers it at the call: the main-chain fact) */
   if (!cplan_builtin_call(c, id)) {

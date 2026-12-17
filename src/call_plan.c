@@ -16076,8 +16076,8 @@ static void ct_index_build(Compiler *c) {
 }
 
 /* Exception#message invokes #to_s when the class has no message override.
-   Use the existing class candidates for both names so the share walk binds
-   that implicit edge just as it binds an explicit call. */
+   Use the same class candidates for both names so callers see the
+   implicit edge as they would an explicit call. */
 static int ct_exception_text(Compiler *c, int id, int *out) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name || cplan_builtin_call(c, id) ||
@@ -16542,7 +16542,7 @@ int cplan_target_reachable(Compiler *c, int call, int mi) {
 /* cplan_target_armed with the call's fresh plan `p` in hand: the walk over
    every target of a call asks this of each, and resolved the plan again for
    each (cplan_user_fresh keeps nothing), which on a Rails program was 7% of
-   a sampled window of the share pass. */
+   a sampled window of the former String sharing pass. */
 static int cplan_target_armed_plan(Compiler *c, const CallPlan *p, int call, int mi) {
   if (p->via != UC_POLY || p->send_fallback == mi || mi < 0 || mi >= c->nscopes || c->scopes[mi].is_cmethod) return 1;
   int recv = nt_ref(c->nt, call, "receiver");

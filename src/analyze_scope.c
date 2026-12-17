@@ -1085,6 +1085,69 @@ static const char *local_holds_class_ci(Compiler *c, int v, int *out_ci) {
   return held;
 }
 
+/* The expression a value answers where it is a call that answers one of its own operands or a constant: an element
+   of an Array literal at a literal index (`[Class.new { }][0]`), or a receiverless call of the program's one def of
+   the name, with no default, rest, keyword or block parameter, whose body is one expression answering a constant
+   (`def mk = Class.new { }`, a constant once the anonymous class is named) or one of its parameters (`def id(v) = v`),
+   the call's argument there; -1 otherwise */
+/* (a header's question, which the class a builder's call makes at each evaluation answers: the header reopens the
+   site class, and a read of the constant still holds the class the run made) */
+static int g_alias_header;
+static int alias_value_through(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return -1;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver"), ac = 0;
+  const int *av = nt_call_args(nt, v, &ac);
+  if (!nm) return -1;
+  if (r >= 0 && nt_kind(nt, r) == NK_ArrayNode && sp_streq(nm, "[]") && ac == 1 && nt_kind(nt, av[0]) == NK_IntegerNode) {
+    int en = 0; const int *ev = nt_arr(nt, r, "elements", &en);
+    long long i = nt_int(nt, av[0], "value", -1);
+    for (int k = 0; k < en; k++) if (nt_kind(nt, ev[k]) == NK_SplatNode) return -1;
+    return i >= 0 && i < en ? ev[i] : -1;
+  }
+  if (r >= 0) return -1;
+  for (int k = 0; k < ac; k++)
+    if (nt_kind(nt, av[k]) == NK_SplatNode || nt_kind(nt, av[k]) == NK_KeywordHashNode || nt_kind(nt, av[k]) == NK_BlockArgumentNode)
+      return -1;
+  int d = -1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *dn = nt_str(nt, id, "name");
+    if (!dn || !sp_streq(dn, nm)) continue;
+    if (d >= 0) return -1;
+    d = id;
+  }
+  if (d < 0 || nt_ref(nt, d, "receiver") >= 0) return -1;
+  int ps = nt_ref(nt, d, "parameters"), nreq = 0;
+  const int *req = NULL;
+  if (ps >= 0) {
+    static const char *const other[] = { "optionals", "posts", "keywords" };
+    for (int k = 0; k < 3; k++) { int n = 0; nt_arr(nt, ps, other[k], &n); if (n) return -1; }
+    if (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0) return -1;
+    req = nt_arr(nt, ps, "requireds", &nreq);
+  }
+  if (nreq != ac) return -1;
+  int body = nt_ref(nt, d, "body"), bn = 0;
+  const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn != 1) return -1;
+  NodeKind bk = nt_kind(nt, bs[0]);
+  if (nt_is_const_ref_kind(bk)) return bs[0];
+  /* (a builder each call of the def evaluates, whose class is the site's: the one class, where this call is the
+     program's only mention of the name) */
+  if (bk == NK_CallNode && elab_builder_kind(c, bs[0]) == EB_RT_SITE) {
+    NT_FOREACH_KIND(nt, NK_CallNode, id)
+      if (id != v && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return -1;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, id)
+      if (nt_str(nt, id, "value") && sp_streq(nt_str(nt, id, "value"), nm)) return -1;
+    return bs[0];
+  }
+  if (bk != NK_LocalVariableReadNode || nt_int(nt, bs[0], "depth", 0) != 0) return -1;
+  const char *ln = nt_str(nt, bs[0], "name");
+  for (int k = 0; ln && k < nreq; k++)
+    if (nt_kind(nt, req[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, req[k], "name"), ln)) return av[k];
+  return -1;
+}
+
 /* The class name a constant write's value v holds, when it is a class
    (`CONST = SomeClass`, `CONST = <expr>.class`, `CONST = q` where the
    local q only ever holds one class): a constant reference's class, as
@@ -1143,6 +1206,15 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
     return NULL;
   }
   if (vk == NK_LocalVariableReadNode) return local_holds_class_ci(c, v, out_ci);
+  int through = alias_value_through(c, v);
+  if (through >= 0 && nt_kind(nt, through) == NK_CallNode) {
+    if (!g_alias_header) return NULL;
+    int site = elab_builder_site(c, through), ci = site >= 0 ? comp_class_of_def(c, site) : -1;
+    if (ci < 0) return NULL;
+    if (out_ci) *out_ci = ci;
+    return c->classes[ci].name;
+  }
+  if (through >= 0) return resolve_alias_value_ci(c, through, out_ci);
   const char *nm = vk == NK_CallNode ? nt_str(nt, v, "name") : NULL;
   int r = nm && is_class_query(nm) ? nt_ref(nt, v, "receiver") : -1;
   const char *bn = r >= 0 ? builtin_class_of_type(infer_type(c, r)) : NULL;
@@ -2692,7 +2764,9 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
        its owner, before it (elab_header_entity). Rewrite the AST name so
        every later pass (registration, includes) agrees. */
     if (cname && alias >= 0) {
+      g_alias_header = 1;
       const char *real = resolve_alias_value(c, nt_ref(c->nt, alias, "value"));
+      g_alias_header = 0;
       if (real && nt_kind(c->nt, id) == NK_ClassNode && cls_toplevel && is_builtin_module_const_name(real)) {
         int ln = (int)nt_int(c->nt, id, "node_line", 0);
         const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
@@ -5342,7 +5416,7 @@ void register_singleton_defs(Compiler *c) {
      subclass; a non-traceable receiver keeps today's behavior. */
   for (int id = 0; id < nt->count; id++) {
     NodeKind idk = nt_kind(nt, id);
-    int recv, is_extend = 0, is_dsm = 0, is_scls = 0;
+    int recv, is_extend = 0, is_dsm = 0, is_scls = 0, dsm_stays = 0;
     if (idk == NK_DefNode) {
       recv = nt_ref(nt, id, "receiver");
       /* `def (obj).m` is `def obj.m`: a variable, or a constant that may
@@ -5366,8 +5440,9 @@ void register_singleton_defs(Compiler *c) {
       if (cn && sp_streq(cn, "define_singleton_method")) {
         recv = nt_ref(nt, id, "receiver"); is_dsm = 1;
         /* only a real dsm with a block is a singleton def, and only one
-           whose block can stand as a method of the object's class */
-        if (nt_ref(nt, id, "block") < 0 || !sg_dsm_transplantable(nt, id)) continue;
+           whose block can stand as a method of the object's class joins it */
+        if (nt_ref(nt, id, "block") < 0) continue;
+        dsm_stays = !sg_dsm_transplantable(nt, id);
       }
       else if (cn && sp_streq(cn, "extend")) { recv = nt_ref(nt, id, "receiver"); is_extend = 1; }
       else continue;
@@ -5416,6 +5491,14 @@ void register_singleton_defs(Compiler *c) {
     }
     int parent_ci = -1;
     int wnode = sg_single_new_write(c, rn, bk, owner, id, &parent_ci);
+    /* the call on one object is refused where it runs, and the method the walk
+       made of its block is no method of the top level or of the class around it */
+    if (dsm_stays) {
+      if (!(bk == SG_CONST ? sg_const_holds_class(c, rn) : is_reopen_self_name(rn)) &&
+          (parent_ci < 0 || comp_method_in_chain(c, parent_ci, "define_singleton_method", NULL) < 0))
+        sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
+      continue;
+    }
     if (wnode < 0 && bk == SG_LOCAL && parent_ci != -2 && parent_ci != -3)
       wnode = sg_block_param_new(c, id, rn, &parent_ci);
     if (parent_ci == -2 || parent_ci == -3) {
@@ -6640,7 +6723,11 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   }
   if (!d || (d->kind != LR_DEF && d->kind != LR_DEFINE_METHOD)) return -1;
   int q = c->node_cbody[d->node], si = elab_def_scope_of(c, d->node);
-  if (q < 0 || si <= 0 || (q == e->cls && !scope_is_initialize(&c->scopes[si])) ||
+  /* (the class's own def is bound by name, but for initialize, and for an alias that takes the original's visibility
+     as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its
+     own cell's) */
+  if (q < 0 || si <= 0 || (q == e->cls && !scope_is_initialize(&c->scopes[si]) &&
+                           (e->sg || !elab_alias_vis_runtime(c, e->cls, e->name, e->node))) ||
       c->scopes[si].class_id != q || c->scopes[si].def_node != d->node) return -1;
   /* the side the alias names: a class method of the ancestor's own, or on the class side an instance method of a
      module the ancestry extends (the class's singleton holds a copy of it, as an extend makes) */
@@ -7376,6 +7463,39 @@ static char *ffi_fold_str(Compiler *c, int nid) {
     }
   }
   return NULL;
+}
+
+/* The absolute path a whole-file read in a required library names, built
+   only from an absolute literal or File.expand_path("...", __dir__)
+   (malloc'd), or NULL. In particular a relative path resolved against the
+   working directory must still use the working directory of the running
+   program. */
+char *an_library_read_path(Compiler *c, int nid) {
+  const NodeTable *nt = c->nt;
+  /* File zero is the entry program. A require_relative child has no
+     library tier, but still has its own root in the load graph. */
+  if (nid < 0) return NULL;
+  /* A source marker changes the displayed file, not where the read runs. */
+  long long fid = nt_int(nt, nid, "node_src_file", -1);
+  if (fid < 0) fid = nt_int(nt, nid, "node_file", -1);
+  if (fid <= 0 || fid >= nt->nfile_roots) return NULL;
+  if (nt_kind(nt, nid) == NK_StringNode) {
+    const char *lit = nt_str(nt, nid, "content");
+    if (!lit || lit[0] != '/' || strlen(lit) != nt_str_len(nt, nid, "content")) return NULL;
+    return sp_xstrdup(lit);
+  }
+  if (nt_kind(nt, nid) != NK_CallNode || !nt_str_is(nt, nid, "name", "expand_path")) return NULL;
+  int n, recv = nt_ref(nt, nid, "receiver");
+  const int *args = nt_call_args(nt, nid, &n);
+  if (n != 2 || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nt_name_is(nt, recv, SYM_FILE) ||
+      nt_kind(nt, args[0]) != NK_StringNode || nt_kind(nt, args[1]) != NK_CallNode ||
+      nt_ref(nt, args[1], "receiver") >= 0 || !nt_str_is(nt, args[1], "name", "__dir__")) return NULL;
+  const char *rel = nt_str(nt, args[0], "content");
+  if (!rel || strlen(rel) != nt_str_len(nt, args[0], "content") || rel[0] == '~') return NULL;
+  char dir[1024];
+  an_node_dir(nt, args[1], dir, sizeof dir);
+  if (strlen(dir) + strlen(rel) + 2 > sizeof dir) return NULL;
+  return ffi_fold_str(c, nid);
 }
 
 /* Append `add` to a semicolon-joined per-module list, allocating the string or
@@ -12473,6 +12593,21 @@ typedef struct {
    class << K / K.extend / method-body extends / bsm_mixin) of class ci, in
    exact load execution order (elab_sort_key), deduplicated against ci's own
    bodies and expanded with module_prepend_list. */
+/* Is statement stmt reached from the class body list `body` only through the arms of conditions (if, unless, a
+   ternary, `&&`, `||`, parentheses): no loop, block, rescue or other construct between? */
+static int ext_under_branches(Compiler *c, int stmt, int body) {
+  const int *par = comp_parent_map(c);
+  if (!par || body < 0) return 0;
+  for (int n = par[stmt], d = 0; n >= 0 && d < 64; n = par[n], d++) {
+    if (n == body) return 1;
+    switch (nt_kind(c->nt, n)) {
+      case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode:
+      case NK_AndNode: case NK_OrNode: break;
+      default: return 0;
+    }
+  }
+  return 0;
+}
 static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb, int *n) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -12491,7 +12626,9 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
               : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
     int list = fbody;
     if (!mx[i].applied) {
-      if (!(mx[i].kind == LR_EXTEND && mx[i].body > 0)) continue;
+      /* (a method-body extend, or a class-body one under a condition, `extend M if c`: not one in a loop or a block,
+         which may run several times or none, ext_under_branches) */
+      if (mx[i].kind != LR_EXTEND || (mx[i].body <= 0 && !ext_under_branches(c, mx[i].node, fbody))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }
@@ -12582,7 +12719,10 @@ void register_extends(Compiler *c) {
       if (mod_id < 0 && !is_body && !mx[j].conditional && mx[j].ref >= 0 &&
           nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref)) && is_comparable_module_name(key_name(c, mx[j].ref)))
         c->classes[ci].cmp_extended = 1;
-      int list = is_body ? mx[j].list : body;
+      /* (a class-body extend under a condition the run decides: its copies are guarded by a cell set in the list it
+         runs in, as a method-body extend's are) */
+      int cond_stmt = !is_body && mx[j].conditional;
+      int list = is_body || cond_stmt ? mx[j].list : body;
       int set_list = list;
       if (!is_body && !list_has_stmt(c->nt, set_list, s)) {
         int actual = elab_stmt_list(c, s, NULL);
@@ -12647,11 +12787,12 @@ void register_extends(Compiler *c) {
         int sclass_open = mx[j].open >= 0 && nt_kind(c->nt, mx[j].open) == NK_SingletonClassNode;
         /* (a record-taken extend, `K.extend(M)` at the top level, is the
            record's where it runs: its copies need no guard, foreign_late_stmt) */
-        if (!is_body && stmt_late == -2)
+        if (cond_stmt && stmt_late == -2) stmt_late = jlate = mixin_body_late_stmt(c, ci, body);
+        else if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
                               ? prepend_late_stmt(c, ci, body, -1, 1, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
         int guard = jlate >= 0;
-        int cond_ext = is_body || (guard && reopening_may_not_run(c, jlate));
+        int cond_ext = is_body || cond_stmt || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;
         int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));

@@ -1292,6 +1292,10 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, "sp_re_src_linear_time(sp_re_source((void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, ")))");
     }
+    /* ...and so is one a boxed slot holds, a Regexp or a String source, any other raising */
+    else if (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped) {
+      buf_puts(b, "sp_poly_re_linear_time("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    }
     else { buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), TRUE)"); }
     return 1;
   case RCA_COMPILE:

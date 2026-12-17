@@ -1127,8 +1127,10 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
      --defer-refusals its refusal stands at the call all the same) */
   refuse_prepass_at_emit(c, id);
   /* a user method shadows the builtin: the enclosing class's own chain first
-     (it sits above Kernel), then the top-level table (Object) */
+     (it sits above Kernel), then an explicit undef on that chain, then the
+     top-level table (Object) */
   if (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
+  if (cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* (a module main extends, or Object includes or prepends, answers it at the call: the main-chain fact) */
   if (!cplan_builtin_call(c, id)) {
@@ -5289,9 +5291,13 @@ static int pm_value_const(Compiler *c, int pat, const char *cn) {
 /* A constant in `when` that holds a value, not a class or module: one
    pm_value_const answers, or one holding a class value that may be a class
    made at run time (cplan_class_value_may_be_rt), whose own === answers
-   through the class-value arm, as a local holding it does. */
+   through the class-value arm, as a local holding it does. The constant is
+   asked by its slot's key: two classes' `RE` have no slot named RE. cn, the
+   class name the arm would test, stands in for a constant with no key. */
 static int when_value_const(Compiler *c, int cond, const char *cn) {
-  return pm_value_const(c, cond, cn) || cplan_class_value_may_be_rt(c, cond);
+  char kb[192];
+  const char *key = isa_match_key(c, cond, kb, sizeof kb);
+  return pm_value_const(c, cond, key ? key : cn) || cplan_class_value_may_be_rt(c, cond);
 }
 /* the kinds whose === is ==, so the arm is the equality test of `in ^x` */
 static int pm_eq_scalar(TyKind k) {
@@ -8904,7 +8910,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           /* isa_match_name: a qualified path naming a builtin exception
              matches by its FULL name ("Errno::ENOENT", the name the raised
              exception carries), the leaf otherwise */
-          char cq2[192], vk2[192];
+          char cq2[192];
           const char *cn2 = (nt_is_const_ref_kind(cty2_k))
                            ? isa_match_class_name(c, conds[j], cq2, sizeof cq2) : NULL;
           /* a VALUE constant (`STATE_TITLE = :title`; registered in
@@ -8916,10 +8922,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
              to a constant false and the branch was never taken. So is a
              builtin's value constant (`Socket::AF_INET`, `File::SEPARATOR`):
              typed a number or a String, not a class (pm_value_const). */
-          if (cn2) {
-            const char *vk = isa_match_key(c, conds[j], vk2, sizeof vk2);
-            if (when_value_const(c, conds[j], vk ? vk : cn2)) cn2 = NULL;
-          }
+          if (cn2 && when_value_const(c, conds[j], cn2)) cn2 = NULL;
         /* a class whose own class method `===` (or an ancestor's) answers
            `when Klass`: that method with the subject, as CRuby calls it */
         if (cn2 && emit_when_class_cmethod_eq(c, conds[j], t, pt, b)) { }
@@ -9472,9 +9475,8 @@ static int subtree_changes_local_syn(Compiler *c, int root, const char *name) {
       if (mn && recv >= 0 &&
           nt_kind(nt, recv) == NK_LocalVariableReadNode &&
           nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
-        /* any String mutator, by the table the share analysis reads
-           (bop_name_mutates), and the ones that rebind
-           (is_string_rebind_mutator); freezing changes no bytes */
+        /* Check both builtin mutations and operations that rebind the
+           receiver. Freezing alone leaves the bytes unchanged. */
         if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
       }
     }

@@ -16707,7 +16707,7 @@ static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
                    at == TY_NIL ? "nil" :
                    (ty_is_array(at) || ty_is_obj_array(at)) ? "Array" :
                    ty_is_hash(at) ? "Hash" :
-                   (at == TY_RANGE || at == TY_FLOAT_RANGE || at == TY_STR_RANGE || at == TY_TIME_RANGE || at == TY_OBJ_RANGE) ? "Range" : NULL;
+                   ty_is_range(at) ? "Range" : NULL;
   /* The conversion form names a Symbol by its CLASS (a boolean still by its
      inspect); the coercion form names both by inspect. */
   if (conv && at == TY_SYMBOL) cn = "Symbol";
@@ -16776,7 +16776,7 @@ static int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
   else if (at == TY_TIME) { cls = "ArgumentError"; msg = "comparison of Time with 0 failed"; }
   else if (ty_is_array(at) || ty_is_obj_array(at)) msg = "0 can't be coerced into Array";
   else if (ty_is_hash(at)) msg = "no implicit conversion of Integer into Hash";
-  else if (at == TY_RANGE || at == TY_FLOAT_RANGE || at == TY_STR_RANGE || at == TY_TIME_RANGE || at == TY_OBJ_RANGE)
+  else if (ty_is_range(at))
     msg = "0 can't be coerced into Range";
   else if (at != TY_BOOL) return 0;
   TyKind rty = repr_as_ty(c, id);
@@ -17276,7 +17276,7 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
     const char *bcn = ty_is_string(rt) ? "String"
                     : rt == TY_INT ? "Integer" : rt == TY_FLOAT ? "Float"
                     : rt == TY_SYMBOL ? "Symbol"
-                    : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE ? "Range"
+                    : ty_is_range(rt) ? "Range"
                     : rt == TY_TIME ? "Time"
                     : rt == TY_NIL ? "NilClass"
                     : rt == TY_BOOL ? "TrueClass"  /* FalseClass: same surface */
@@ -20860,6 +20860,178 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   if (!boxed) emit_raise_placeholder(c, id, b);
   return 1;
 }
+/* Range#initialize called by name on a Range, or on a boxed value that
+   no class's initialize takes (the inference's rule): the runtime's */
+static int emit_range_initialize(Compiler *c, int id, int recv, TyKind rt, int argc, const int *argv, Buf *b) {
+  if (!ty_is_range(rt) && !(rt == TY_POLY && ((g_arm.builtin_arm && g_arm.pd_skip == id) ||
+                                             !an_user_defines_method(c, "initialize")))) return 0;
+  if (nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  int t = ++g_tmp, x[3];
+  buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
+  for (int i = 0; i < 3; i++) {
+    x[i] = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", x[i]);
+    if (i < argc) emit_boxed(c, argv[i], b);
+    else buf_puts(b, i == 2 ? "sp_box_bool(0)" : "sp_box_nil()");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", x[i]);
+  }
+  for (int i = 3; i < argc; i++) { buf_puts(b, "(void)("); emit_boxed(c, argv[i], b); buf_puts(b, "); "); }
+  buf_printf(b, "sp_range_initialize_poly(_t%d, %d, _t%d, _t%d, _t%d); })", t, argc, x[0], x[1], x[2]);
+  return 1;
+}
+
+static int emit_boxed_hash_call(Compiler *c, int id, int recv, const char *name, int argc, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (argc == 0 && nt_ref(nt, id, "block") < 0 && nt_name_is(nt, id, SYM_TO_HASH)) {
+    int th = ++g_tmp;
+    Repr tretr = repr_of(c, id);
+    TyKind tret = tretr.as_ty;
+    buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b);
+    buf_printf(b, "; if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
+                  " sp_raise_nomethod(sp_nomethod_msg(\"to_hash\", _t%d)); ", th, th, th);
+    if (tretr.kind != RK_BOXED && ty_is_hash(tret)) buf_printf(b, "(%s)_t%d.v.p; })", c_type_name(tret), th);
+    else buf_printf(b, "_t%d; })", th);
+    return 1;
+  }
+  if (!name || !sp_streq(name, "compare_by_identity?")) return 0;
+  buf_puts(b, "sp_poly_cbi_p(");
+  emit_boxed(c, recv, b);
+  buf_puts(b, ")");
+  return 1;
+}
+
+/* A typed view changes what the nested call sees. It cannot guard
+   against recursion because inference may recover the original type.
+   Guard the call node itself until the view has been popped. */
+static int emit_handle_face(Compiler *c, int id, int recv, const char *knm, int argc, Buf *b) {
+  if (g_handle_face_node == id || g_n_argov >= MAX_ARG_OVERRIDE) return 0;
+  TyKind kt = ty_poly_handle_face_args(knm, argc);
+  if (kt == TY_UNKNOWN) return 0;
+  if (!(g_arm.builtin_arm && g_arm.pd_skip == id) &&
+      (user_defines_or_reads(c, knm) || native_class_defines(c, knm))) return 0;
+  /* the slot the call answers into, before the face retypes the
+     receiver: a poly dispatch's builtin arm keeps the node poly */
+  Repr wr = repr_of(c, id);
+  TyKind want = wr.as_ty;
+  /* the form the call answers in outside the face (its oint where the
+     enclosing slot holds one: a boxed reader switch's default arm) */
+  int outer_o = oint_kind(want) && repr_opt_producer(c, id);
+  int tkv = ++g_tmp;
+  Buf krb; memset(&krb, 0, sizeof krb); emit_boxed(c, recv, &krb);
+  emit_indent(g_pre, g_indent);
+  emit_ctype(c, kt, g_pre);
+  buf_printf(g_pre, " _t%d = (", tkv);
+  emit_ctype(c, kt, g_pre);
+  buf_printf(g_pre, ")sp_poly_as_handle(%s, %s, \"%s\");\n",
+             krb.p ? krb.p : "sp_box_nil()", ty_nullable_builtin_id(kt), knm);
+  free(krb.p);
+  view_bind_temp(recv, tkv);
+  int fv = view_push_typed_face(c, recv, kt, 0);
+  int svkn = g_handle_face_node; g_handle_face_node = id;
+  /* the handle's own emitter answers its own type (MatchData#string a
+     `const char *`); a poly slot gets it boxed, or the arm assigned the
+     raw pointer into an sp_RbVal. Ask purely so c->ntype[id] stays untouched
+     (mutating it corrupted later safe-nav / repr-check reads). */
+  TyKind got = cg_natural_type(c, id);
+  if (wr.kind == RK_BOXED && got != TY_POLY && got != TY_UNKNOWN && got != TY_VOID) {
+    Buf fb; memset(&fb, 0, sizeof fb);
+    int vg = view_push(c, id, got);
+    emit_call(c, id, &fb);
+    /* under the face the call answers its oint where it can be nil */
+    if (oint_kind(got) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_box(got), fb.p ? fb.p : oint_nil(got));
+    else emit_boxed_text(c, got, fb.p ? fb.p : "0", b);
+    view_pop(c, vg);
+    free(fb.p);
+  }
+  else if (oint_kind(want) && outer_o != repr_opt_producer(c, id)) {
+    /* the handle answers in the face's form: converted to the form the
+       call answers outside it (lifted, or unwrapped) */
+    Buf fb; memset(&fb, 0, sizeof fb);
+    emit_call(c, id, &fb);
+    buf_printf(b, "%s(%s)", outer_o ? oint_of(want) : oint_arg(want), fb.p ? fb.p : "0");
+    free(fb.p);
+  }
+  else emit_call(c, id, b);
+  g_handle_face_node = svkn;
+  view_pop(c, fv);
+  view_unbind(g_n_argov - 1);
+  return 1;
+}
+
+/* The conversion belongs inside a safe navigation guard and inside
+   the fallback for a non-Class value. Keep the nested prelude there
+   too, since a block walk can read the converted receiver. */
+static void emit_hash_face(Compiler *c, int id, int recv, const char *name, Buf *b) {
+  int temp = ++g_tmp;
+  Buf value = {0};
+  emit_boxed(c, recv, &value);
+  int local = g_sn_skip >= 0 || g_cls_tag_skip == id;
+  Buf *out = local ? b : g_pre;
+  if (local) buf_puts(out, "({ ");
+  else emit_indent(out, g_indent);
+  buf_printf(out, "sp_PolyPolyHash *_t%d = sp_poly_as_pp_hash(%s, \"%s\"); SP_GC_ROOT(_t%d);%s",
+             temp, value.p ? value.p : "sp_box_nil()", name, temp, local ? " " : "\n");
+  free(value.p);
+
+  view_hold(view_bind_temp(recv, temp));
+  int face = view_push_typed_face(c, recv, TY_POLY_POLY_HASH, 0);
+  int saved = g_pp_hash_node, saved_boxes = g_pp_hash_boxes;
+  g_pp_hash_node = id;
+  TyKind got = repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_POLY;
+  int box = got != TY_POLY && got != TY_UNKNOWN && got != TY_VOID;
+  g_pp_hash_boxes = box;
+  Buf call = {0}, pre = {0};
+  CgPre prev = {0};
+  if (local) prev = cg_pre_enter(&pre, g_indent);
+  emit_call(c, id, &call);
+  if (local) cg_pre_leave(prev);
+  g_pp_hash_boxes = saved_boxes;
+  buf_drain_to(&pre, b);
+  if (box) emit_boxed_text(c, got, call.p ? call.p : "", b);
+  else if (call.p) buf_puts(b, call.p);
+  free(call.p);
+  if (local) buf_puts(b, "; })");
+  g_pp_hash_node = saved;
+  view_pop(c, face);
+  view_unbind(g_n_argov - 1);
+}
+
+/* Both Struct and Data answer deconstruct_keys. Arrays also answer
+   entries. Try these before assuming an untyped receiver is a Hash. */
+static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, Buf *b) {
+  if (argc == 1 && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
+      sp_streq(name, "deconstruct_keys") && !user_defines_or_reads(c, name)) {
+    Buf db = {0};
+    /* The outer order plan already holds both operands. Reordering
+       them again can invalidate the guarded receiver across GC. */
+    buf_puts(&db, "sp_poly_deconstruct_keys(");
+    emit_boxed(c, recv, &db);
+    buf_puts(&db, ", ");
+    emit_boxed(c, argv[0], &db);
+    buf_puts(&db, ")");
+    /* the value arm of `&.` holds a boxed answer */
+    if (g_sn_skip == id) emit_boxed_text(c, TY_POLY_POLY_HASH, db.p, b);
+    else buf_puts(b, db.p);
+    free(db.p);
+    return 1;
+  }
+  if (g_pp_hash_node == id) return 0;
+  if (argc == 0 && sp_streq(name, "entries") && !cls_value_owns_name(c, id, name)) {
+    Buf eb; memset(&eb, 0, sizeof eb);
+    buf_puts(&eb, "sp_poly_entries("); emit_boxed(c, recv, &eb); buf_puts(&eb, ")");
+    /* (the PolyArray itself where the call is typed one, else boxed) */
+    Repr er = repr_of(c, id);
+    if (er.kind != RK_BOXED && er.as_ty == TY_POLY_ARRAY) buf_puts(b, eb.p ? eb.p : "");
+    else emit_boxed_text(c, TY_POLY_ARRAY, eb.p ? eb.p : "", b);
+    free(eb.p);
+    return 1;
+  }
+  if (!ty_poly_hash_face_name(name) || g_n_argov >= MAX_ARG_OVERRIDE || cls_value_owns_name(c, id, name)) return 0;
+  emit_hash_face(c, id, recv, name, b);
+  return 1;
+}
+
 /* Keep a forwarded block in the call expression. An inlined body can
    resolve it to a literal, a real proc parameter or no block at all. */
 static int emit_enum_proc_temp(Compiler *c, int block, Buf *b) {
@@ -21318,61 +21490,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if (recv >= 0) {
     Repr grtr = repr_of(c, recv);
     TyKind grt = grtr.as_ty;
-    /* Range#initialize called by name on a Range, or on a boxed value that
-       no class's initialize takes (the inference's rule): the runtime's */
-    {
-      const char *inm = nt_str(nt, id, "name");
-      int plain = 1;
-      for (int i = 0; i < argc; i++) {
-        NodeKind ak = nt_kind(nt, argv[i]);
-        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) plain = 0;
-      }
-      if (inm && sp_streq(inm, "initialize") && plain &&
-          (grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE || grt == TY_TIME_RANGE || grt == TY_OBJ_RANGE ||
-           (grt == TY_POLY && ((g_arm.builtin_arm && g_arm.pd_skip == id) || !an_user_defines_method(c, inm))))) {
-        int t = ++g_tmp, x[3];
-        buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
-        for (int i = 0; i < 3; i++) {
-          x[i] = ++g_tmp;
-          buf_printf(b, "sp_RbVal _t%d = ", x[i]);
-          if (i < argc) emit_boxed(c, argv[i], b);
-          else buf_puts(b, i == 2 ? "sp_box_bool(0)" : "sp_box_nil()");
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", x[i]);
-        }
-        for (int i = 3; i < argc; i++) { buf_puts(b, "(void)("); emit_boxed(c, argv[i], b); buf_puts(b, "); "); }
-        buf_printf(b, "sp_range_initialize_poly(_t%d, %d, _t%d, _t%d, _t%d); })", t, argc, x[0], x[1], x[2]);
-        return 1;
-      }
-    }
-    /* compare_by_identity? on a poly-carried value resolves here, not at the
-       gate: every spinel hash is value-keyed (the mutating variant is a
-       compile error), so a hash answers false and anything else raises
-       CRuby's NoMethodError -- accurate in both gate modes. */
-    /* merge!/update(other) { } on a boxed value: the block (a proc argument
-       too) resolves the keys both have, at run time */
-    if (ty_is_untyped(grt) && nt_kind(nt, recv) != NK_SelfNode && emit_merge_bang_blk_boxed(c, id, recv, b)) return 1;
-    /* to_hash on a boxed value: a Hash answers itself, anything else has
-       no such method */
-    if ((ty_is_untyped(grt)) && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-        nt_name_is(nt, id, SYM_TO_HASH)) {
-      int th = ++g_tmp;
-      Repr tretr = repr_of(c, id);
-      TyKind tret = tretr.as_ty;
-      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b);
-      buf_printf(b, "; if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
-                    " sp_raise_nomethod(sp_nomethod_msg(\"to_hash\", _t%d)); ", th, th, th);
-      if (tretr.kind == RK_BOXED || tret == TY_UNKNOWN) buf_printf(b, "_t%d; })", th);
-      else if (ty_is_hash(tret)) buf_printf(b, "(%s)_t%d.v.p; })", c_type_name(tret), th);
-      else buf_printf(b, "_t%d; })", th);
-      return 1;
-    }
-    if ((ty_is_untyped(grt)) &&
-        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "compare_by_identity?")) {
-      buf_puts(b, "sp_poly_cbi_p(");
-      emit_boxed(c, recv, b);
-      buf_puts(b, ")");
-      return 1;
+    if (name && sp_streq(name, "initialize") && emit_range_initialize(c, id, recv, grt, argc, argv, b)) return 1;
+    if (ty_is_untyped(grt)) {
+      if (nt_kind(nt, recv) != NK_SelfNode && emit_merge_bang_blk_boxed(c, id, recv, b)) return 1;
+      if (emit_boxed_hash_call(c, id, recv, name, argc, b)) return 1;
     }
     /* A BUILTIN class constant has a closed method table, so an unresolved
        class method on it is a real NoMethodError, not a typo worth failing the
@@ -21381,176 +21502,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        gap in the program's own code. */
     int grt_builtin_cls = call_on_builtin_class_missing(c, id);
     if (emit_enum_proc_call(c, id, recv, grt, name, argc, argv, 0, b)) return 1;
-    /* A Hash that arrives boxed -- a Fiber#resume value, a seedless
-       Array#reduce, a container read -- keeps its whole read-only
-       Hash/Enumerable face. Nothing above claimed the name, so normalize the
-       receiver to the general boxed-key/value hash and re-dispatch against the
-       typed emitter; inference typed the call by the same pretence, so the
-       result slot already fits. A receiver that is not a hash at runtime raises
-       exactly the NoMethodError this site would have raised (#3449). */
-    /* The re-entry below used to be guarded only by retyping the receiver node,
-       and a type cache is not a recursion guard: anything under emit_call that
-       asks the inference re-establishes the node's own type, the arm fires
-       again on its own substituted receiver, and it converts the conversion --
-       `v&.entries` on a nilable hash emitted sp_poly_as_pp_hash 63 times, each
-       applied to the last. Guard on the node id, like the safe-navigation
-       re-entry does. */
-    /* A boxed HANDLE answering one of its own exclusive names: unbox it back
-       to its own type and re-dispatch, so the handle's typed emitter compiles
-       against the real pointer. sp_poly_as_handle checks the runtime cls_id
-       first, so a value of any other kind raises the NoMethodError the gate
-       below would have raised. Guarded on the node id like the hash face: the
-       re-entry asks the inference again, and a type cache is not a recursion
-       guard (#4158 follow-up). */
-    if (grtr.kind == RK_BOXED && g_handle_face_node != id &&
-        ty_poly_handle_face_args(nt_str(nt, id, "name"), argc) != TY_UNKNOWN &&
-        ((g_arm.builtin_arm && g_arm.pd_skip == id) ||
-         (!user_defines_or_reads(c, nt_str(nt, id, "name")) && !native_class_defines(c, nt_str(nt, id, "name")))) &&
-        g_n_argov < MAX_ARG_OVERRIDE) {
-      const char *knm = nt_str(nt, id, "name");
-      TyKind kt = ty_poly_handle_face_args(knm, argc);
-      /* the slot the call answers into, before the face retypes the
-         receiver: a poly dispatch's builtin arm keeps the node poly */
-      Repr wr = repr_of(c, id);
-      TyKind want = wr.as_ty;
-      /* the form the call answers in outside the face (its oint where the
-         enclosing slot holds one: a boxed reader switch's default arm) */
-      int outer_o = oint_kind(want) && repr_opt_producer(c, id);
-      int tkv = ++g_tmp;
-      Buf krb; memset(&krb, 0, sizeof krb); emit_boxed(c, recv, &krb);
-      emit_indent(g_pre, g_indent);
-      emit_ctype(c, kt, g_pre);
-      buf_printf(g_pre, " _t%d = (", tkv);
-      emit_ctype(c, kt, g_pre);
-      buf_printf(g_pre, ")sp_poly_as_handle(%s, %s, \"%s\");\n",
-                 krb.p ? krb.p : "sp_box_nil()", ty_nullable_builtin_id(kt), knm);
-      free(krb.p);
-      view_bind_temp(recv, tkv);
-      int fv = view_push_typed_face(c, recv, kt, 0);
-      int svkn = g_handle_face_node; g_handle_face_node = id;
-      /* the handle's own emitter answers its own type (MatchData#string a
-         `const char *`); a poly slot gets it boxed, or the arm assigned the
-         raw pointer into an sp_RbVal. Ask purely so c->ntype[id] stays untouched
-         (mutating it corrupted later safe-nav / repr-check reads). */
-      TyKind got = cg_natural_type(c, id);
-      if (wr.kind == RK_BOXED && got != TY_POLY && got != TY_UNKNOWN && got != TY_VOID) {
-        Buf fb; memset(&fb, 0, sizeof fb);
-        int vg = view_push(c, id, got);
-        emit_call(c, id, &fb);
-        /* under the face the call answers its oint where it can be nil */
-        if (oint_kind(got) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_box(got), fb.p ? fb.p : oint_nil(got));
-        else emit_boxed_text(c, got, fb.p ? fb.p : "0", b);
-        view_pop(c, vg);
-        free(fb.p);
-      }
-      else if (oint_kind(want) && outer_o != repr_opt_producer(c, id)) {
-        /* the handle answers in the face's form: converted to the form the
-           call answers outside it (lifted, or unwrapped) */
-        Buf fb; memset(&fb, 0, sizeof fb);
-        emit_call(c, id, &fb);
-        buf_printf(b, "%s(%s)", outer_o ? oint_of(want) : oint_arg(want), fb.p ? fb.p : "0");
-        free(fb.p);
-      }
-      else emit_call(c, id, b);
-      g_handle_face_node = svkn;
-      view_pop(c, fv);
-      view_unbind(g_n_argov - 1);
-      return 1;
-    }
-    /* deconstruct_keys on a boxed receiver: a Struct or Data answers its
-       members by key at run time, where the Hash face below raised
-       NoMethodError for anything but a Hash */
-    if (grt == TY_POLY && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-        sp_streq(nt_str(nt, id, "name"), "deconstruct_keys") &&
-        !user_defines_or_reads(c, "deconstruct_keys")) {
-      Buf db; memset(&db, 0, sizeof db);
-      buf_puts(&db, "sp_poly_deconstruct_keys(");
-      emit_boxed(c, recv, &db);
-      buf_puts(&db, ", ");
-      emit_boxed(c, argv[0], &db);
-      buf_puts(&db, ")");
-      /* the value arm of `&.` holds a boxed answer */
-      if (g_sn_skip == id) emit_boxed_text(c, TY_POLY_POLY_HASH, db.p, b);
-      else buf_puts(b, db.p);
-      free(db.p);
-      return 1;
-    }
-    /* entries is Enumerable's, an Array's as much as a Hash's: through the
-       Hash face below, an Array raised NoMethodError (a forwarded `&b`,
-       `def f(o, &b) = o.entries(&b)`, passes over the arm that answers it
-       without one). sp_poly_entries answers every builtin that has it and
-       raises NoMethodError for the rest, as the face did; it runs no block. */
-    if (grt == TY_POLY && g_pp_hash_node != id && argc == 0 && sp_streq(nt_str(nt, id, "name"), "entries") &&
-        !cls_value_owns_name(c, id, "entries")) {
-      Buf eb; memset(&eb, 0, sizeof eb);
-      buf_puts(&eb, "sp_poly_entries("); emit_boxed(c, recv, &eb); buf_puts(&eb, ")");
-      /* (the PolyArray itself where the call is typed one, else boxed) */
-      Repr er = repr_of(c, id);
-      if (er.kind != RK_BOXED && er.as_ty == TY_POLY_ARRAY) buf_puts(b, eb.p ? eb.p : "");
-      else emit_boxed_text(c, TY_POLY_ARRAY, eb.p ? eb.p : "", b);
-      free(eb.p);
-      return 1;
-    }
-    if (grt == TY_POLY && g_pp_hash_node != id &&
-        ty_poly_hash_face_name(nt_str(nt, id, "name")) &&
-        g_n_argov < MAX_ARG_OVERRIDE && !cls_value_owns_name(c, id, nt_str(nt, id, "name"))) {
-      const char *hnm = nt_str(nt, id, "name");
-      int thv = ++g_tmp;
-      Buf hrb; memset(&hrb, 0, sizeof hrb); emit_boxed(c, recv, &hrb);
-      /* Inside a safe-navigation value arm the conversion must NOT go to the
-         statement prelude: that lands in front of the nil guard, and
-         sp_poly_as_pp_hash raises on the nil the guard exists to catch. Keep it
-         inline there, in a statement expression around the re-emitted call.
-         The same in the arm a class-method dispatch takes for a value that
-         is not a Class (g_cls_tag_skip): in the prelude it ran ahead of the
-         tag test and raised for the Class value the dispatch serves. */
-      int hinl = (g_sn_skip >= 0) || g_cls_tag_skip == id;
-      Buf hib; memset(&hib, 0, sizeof hib);
-      if (hinl)
-        buf_printf(&hib, "({ sp_PolyPolyHash *_t%d = sp_poly_as_pp_hash(%s, \"%s\"); SP_GC_ROOT(_t%d); ",
-                   thv, hrb.p ? hrb.p : "sp_box_nil()", hnm, thv);
-      else {
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_PolyPolyHash *_t%d = sp_poly_as_pp_hash(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
-                   thv, hrb.p ? hrb.p : "sp_box_nil()", hnm, thv);
-      }
-      free(hrb.p);
-      view_hold(view_bind_temp(recv, thv));
-      int fv = view_push_typed_face(c, recv, TY_POLY_POLY_HASH, 0);
-      int sv_pp = g_pp_hash_node; g_pp_hash_node = id;
-      /* The Hash's answer, where the call is typed boxed (the default arm of
-         a dispatch a program class's own method opened, `l&.slice` beside a
-         user `slice`): the Hash emitters answer their own type, boxed here */
-      TyKind hft = repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_POLY;
-      int hbox = hft != TY_POLY && hft != TY_UNKNOWN && hft != TY_VOID;
-      int sv_ppb = g_pp_hash_boxes; g_pp_hash_boxes = hbox;
-      Buf hcb; memset(&hcb, 0, sizeof hcb);
-      /* (inline, the walk a block call writes to the prelude reads the conversion above: kept inside) */
-      Buf hpre; memset(&hpre, 0, sizeof hpre);
-      CgPre sv_hpre = { NULL, 0 };
-      if (hinl) sv_hpre = cg_pre_enter(&hpre, g_indent);
-      emit_call(c, id, &hcb);
-      if (hinl) cg_pre_leave(sv_hpre);
-      g_pp_hash_boxes = sv_ppb;
-      Buf hval; memset(&hval, 0, sizeof hval);
-      if (hbox) emit_boxed_text(c, hft, hcb.p ? hcb.p : "", &hval);
-      else buf_puts(&hval, hcb.p ? hcb.p : "");
-      free(hcb.p);
-      if (hinl) {
-        buf_puts(&hib, hpre.p ? hpre.p : "");
-        buf_puts(&hib, hval.p ? hval.p : "");
-        buf_puts(&hib, "; })");
-        buf_puts(b, hib.p ? hib.p : "");
-      }
-      else buf_puts(b, hval.p ? hval.p : "");
-      free(hval.p);
-      free(hib.p);
-      free(hpre.p);
-      g_pp_hash_node = sv_pp;
-      view_pop(c, fv);
-      view_unbind(g_n_argov - 1);
-      return 1;
-    }
+    if (grtr.kind == RK_BOXED && emit_handle_face(c, id, recv, name, argc, b)) return 1;
+    if (grt == TY_POLY && name && emit_boxed_hash_face(c, id, recv, name, argc, argv, b)) return 1;
     if (emit_enum_proc_call(c, id, recv, grt, name, argc, argv, 1, b)) return 1;
     /* Every builtin container and scalar has a closed method table, so an
        unresolved call on one is a real NoMethodError rather than a typo worth

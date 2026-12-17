@@ -6812,6 +6812,9 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
     }
     else if (i != bad && ty_is_object(at) && (obj_container_conv(c, argv[i], at, "to_hash", &def) != TY_UNKNOWN || merge_arg_dyn_to_hash(c, argv[i], at)))
       buf_printf(b, "_t%d = sp_kw_splat_conv(_t%d, 0); ", t0 + i, t0 + i);
+    /* (a boxed one may hold a program object, which converts through its #to_hash found at run time) */
+    else if (i != bad && !ty_is_object(at) && c->uses_kw_to_hash)
+      buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) _t%d = sp_kw_splat_conv(_t%d, 0); ", t0 + i, t0 + i, t0 + i);
     buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
                   " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Hash\", sp_convert_src_name(_t%d))); ",
                t0 + i, t0 + i, t0 + i);
@@ -7745,10 +7748,8 @@ else {
           if (hash_lit_empty(nt, argv[ai])) continue;
           int to = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
           buf_puts(b, " "); emit_root_boxed_node(c, argv[ai], to, "", b);
-          if (repr_of(c, argv[ai]).kind == RK_BOXED)
-            buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
-                          " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Hash\", sp_convert_src_name(_t%d)));",
-                       to, to, to);
+          /* (a boxed argument converts as merge's does: a program object through its #to_hash) */
+          if (repr_of(c, argv[ai]).kind == RK_BOXED) emit_merge_arg_hash_check(c, to, b);
           if (tb >= 0) {
             int tk = ++g_tmp, tv = ++g_tmp;
             buf_printf(b, " sp_int _t%d = sp_poly_arr_len_ex(_t%d);"

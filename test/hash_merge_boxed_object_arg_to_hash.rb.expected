@@ -1,0 +1,13 @@
+{a: 1, e: 1}
+{z: 2, e: 1}
+{z: 2, e: 1}
+{z: 2, e: 1}
+"can't convert Bad to Hash (Bad#to_hash gives Integer)"
+"no implicit conversion of Integer into Hash"
+"no implicit conversion of nil into Hash"
+{q: 1, r: 2, e: 1}
+{1 => 2, "s" => 3, e: 1}
+{1 => 2, "s" => 3, e: 2}
+{1 => 2, "s" => 3, e: 1, x: 1}
+{a: 1, e: 1}
+{a: 1, e: [1, 1]}

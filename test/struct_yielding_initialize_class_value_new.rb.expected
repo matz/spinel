@@ -1,0 +1,7 @@
+#<struct Point x=101, y=2>
+#<struct Vec x=101, z=2, w=nil>
+10
+10
+#<struct Point x=101, y=2>
+#<struct Point x=3, y=4>
+#<struct Point x=7, y=8>

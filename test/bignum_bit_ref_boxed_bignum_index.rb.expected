@@ -1,0 +1,13 @@
+0
+1
+0
+1
+0
+0
+0
+1
+1
+1
+0
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion from nil to integer>

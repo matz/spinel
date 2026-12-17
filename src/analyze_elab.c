@@ -8723,18 +8723,7 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
          owner == cls && lr_record_capture(c, cls, v);
 }
 
-/* Follow a forwarding override as ordinary send dispatch does. */
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
-  for (int d = 0; cls >= 0 && d < c->nclasses; d++) {
-    const LrDef *v = NULL;
-    int owner = -1;
-    if (lr_sg_chain_find(c, cls, name, p, &v, &owner) != ELAB_YES) return 0;
-    if (!v || v->kind != LR_DEF || v->scope <= 0 || !send_def_just_supers(c, v->scope)) return 1;
-    if (owner < 0) break;
-    cls = lr_super(c, owner);
-  }
-  return 0;
-}
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p);
 
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
@@ -14040,11 +14029,14 @@ static int lr_sg_mix_shared(Compiler *c, int cls) {
 /* The record can end at a reopened core class (File), even when
    its builtin singleton method is inherited (IO.open). Visit the
    reopening of each superclass before its own builtin entry. */
-static int lr_cmethod_next(Compiler *c, int cls, const char *name, LoadPoint p) {
+static int lr_core_singleton_here(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return lr_core_reopening(c, cls) && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | BSG_OWN).owner &&
+         elab_original_cmethod_at(c, cls, name, p);
+}
+
+static int lr_cmethod_next(Compiler *c, int cls, const char *name) {
   if (!lr_core_reopening(c, cls)) return lr_super(c, cls);
   int slot = c->classes[cls].core_slot;
-  if (builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | BSG_OWN).owner &&
-      elab_original_cmethod_at(c, cls, name, p)) return LR_UNKNOWN_CLASS;
   for (int k = builtin_core_parent(slot); k >= 0; k = builtin_core_parent(k)) {
     int ci = comp_core_class(c, k);
     if (ci >= 0) return ci;
@@ -14067,9 +14059,13 @@ int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
       if (shared) break;
     }
     const LrDef *v = NULL;
-    int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
+    /* A builtin singleton entry comes before extends but after prepends. */
+    int own = lr_core_singleton_here(c, cls, name, p);
+    unsigned how = LR_MIXIN_STOPS | (own ? LR_SHADOW : 0);
+    int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, how, &memo);
+    if (own && o == ELAB_NO) break;
     if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }
-    cls = lr_cmethod_next(c, cls, name, p);
+    cls = lr_cmethod_next(c, cls, name);
   }
   lr_memo_free(&memo);
   return res;
@@ -14267,6 +14263,24 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
   int rc = lr_walk_m(c, w, ud, cls, sg, depth, &seen);
   lr_memo_free(&seen);
   return rc;
+}
+
+/* A forwarding definition resumes lookup at the next chain entry,
+   which can be an extended module on the very same singleton. */
+typedef struct { Compiler *c; const char *name; LoadPoint point; } LrWordWalk;
+static int lr_word_own(void *ud, int cls, int sg) {
+  LrWordWalk *w = ud;
+  const LrDef *v = NULL;
+  int unsure = 0;
+  int o = lr_search_own(w->c, cls, sg, w->name, w->point, 0, 0, &v, &unsure, 0);
+  if (unsure || (o != ELAB_YES && o != ELAB_NO)) return LR_W_END;
+  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && send_def_just_supers(w->c, v->scope))) return 0;
+  return LR_W_STOP;
+}
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
+  LrWordWalk x = { c, name, p };
+  LrWalker w = { .own = lr_word_own, .name = name };
+  return lr_walk(c, &w, &x, cls, 1, 0) == LR_W_STOP;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
 typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; } LrVers_;

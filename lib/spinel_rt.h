@@ -3704,6 +3704,15 @@ static const char *sp_re_escape_operand(sp_RbVal v) {
    source and flags as they are, and anything else is quoted as
    Regexp.escape takes it (rb_reg_s_union hands a lone operand to
    rb_reg_s_quote, so a Symbol is its name). */
+/* The last match's group k names, with k boxed: a String or a Symbol names a
+   group of the pattern (Regexp.last_match(name), $~[name]), anything else is
+   the index an Integer conversion gives, 0 for the whole match */
+static inline const char *sp_re_last_group_v(sp_RbVal k) {
+  if (sp_rbval_is_string(k)) return sp_re_named_capture(sp_re_last_pat, sp_rbval_string_bytes(k) ? sp_rbval_string_bytes(k) : sp_str_empty);
+  if (k.tag == SP_TAG_SYM) return sp_re_named_capture(sp_re_last_pat, sp_sym_to_s((sp_sym)k.v.i));
+  sp_int i = sp_re_group_nth(sp_poly_arg_int_chk(k));
+  return i == 0 ? sp_re_match_str : (i >= 1 && i <= 9 ? sp_re_captures[i] : NULL);
+}
 static mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);

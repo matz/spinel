@@ -13278,6 +13278,7 @@ static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
 }
 /* (the method's own part of the answer: what its body and the methods it
    reaches say, without the siblings' say) */
+static const char *cls_call_name(Compiler *c, int id);
 static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
   const NodeTable *nt = c->nt;
   int need = 0;
@@ -13288,6 +13289,13 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
+    /* An inherited alias of Struct.[] constructs the calling class,
+       just as a bare new does. Keep self on the specialized copy. */
+    if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
+        cplan_record_index_alias_node(c, def_cls, cls_call_name(c, id)) >= 0) {
+      if (has_new) *has_new = 1;
+      need = 1;
+    }
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

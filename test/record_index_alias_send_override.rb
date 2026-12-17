@@ -20,9 +20,11 @@ Base = Struct.new(:x)
 class << Base
   alias saved []
   def wrap = send(:saved, 3)
-  def [](n) = Child.new(n)
+  def [](n) = Child.new(n + 1)
 end
 Parent = Base
 class Child < Parent
 end
 p Child.wrap.class
+p Child.wrap.x
+p Base.wrap.class, Base.wrap.x

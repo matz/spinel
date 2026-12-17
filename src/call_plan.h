@@ -1554,6 +1554,7 @@ typedef struct {
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
+int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */

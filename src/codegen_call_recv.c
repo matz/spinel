@@ -2236,7 +2236,11 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
          tail as written is a test only for a typed one (a boxed value is a
          struct) */
       Buf cb;
-      if (bp && find_param_is_boxed(c, block, block_param_name(c, block, 0), et)) {
+      /* (so is a block value of another kind than true or false: a boxed
+         one, the value of a forwarded block, is no C condition) */
+      TyKind tlt = repr_as_ty(c, bb[bn - 1]);
+      if ((bp && find_param_is_boxed(c, block, block_param_name(c, block, 0), et)) ||
+          (tlt != TY_BOOL && tlt != TY_UNKNOWN)) {
         memset(&cb, 0, sizeof cb); emit_cond(c, bb[bn - 1], &cb);
       }
       else cb = expr_buf(c, bb[bn - 1]);

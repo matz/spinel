@@ -7253,12 +7253,178 @@ static const char *gc_temp_arr_or_nil_ivar(Compiler *c, Scope *s, const char *fn
   return 0;
 }
 
-/* A pointer local's root line in the function text, for gc_roots_take_back's
-   last-first walk. */
-typedef struct { size_t off; int local; } GcRootAt;
+/* A root's line in the function text, for gc_roots_take_back's last-first
+   walk and unused_roots_take_back's erasures (len: the line's bytes). */
+typedef struct { size_t off, len; int local; } GcRootAt;
 static int gc_root_at_cmp_desc(const void *x, const void *y) {
   size_t a = ((const GcRootAt *)x)->off, b = ((const GcRootAt *)y)->off;
   return a < b ? 1 : a > b ? -1 : 0;
+}
+
+/* Is [p, e) one of the C names local rn is reached by (its slot or its
+   cell's)? */
+static int local_c_ident(const char *p, size_t n, const char *rn) {
+  static const char *const PFX[] = { "lv_", "_cell_", "_cellv_", "_cellh_", NULL };
+  size_t rl = strlen(rn);
+  for (int i = 0; PFX[i]; i++) {
+    size_t pl = strlen(PFX[i]);
+    if (n == pl + rl && !strncmp(p, PFX[i], pl) && !strncmp(p + pl, rn, rl)) return 1;
+  }
+  return 0;
+}
+/* Does line [p, e) name one of rn's C names? */
+static int line_names_local(const char *p, const char *e, const char *rn) {
+  for (const char *q = p; q < e; ) {
+    if (!(isalpha((unsigned char)*q) || *q == '_')) { q++; continue; }
+    const char *s = q;
+    while (q < e && (isalnum((unsigned char)*q) || *q == '_')) q++;
+    if (local_c_ident(s, (size_t)(q - s), rn)) return 1;
+  }
+  return 0;
+}
+/* Does the code line before p (past `#line` lines and blank ones, back to
+   start) end a statement or a block: `;`, `{` or `}`? */
+static int line_after_complete_stmt(const char *start, const char *p) {
+  const char *e = p;
+  while (e > start) {
+    const char *le = e - 1;                      /* the `\n` ending the line above */
+    const char *ls = le;
+    while (ls > start && ls[-1] != '\n') ls--;
+    const char *t = le;
+    while (t > ls && (t[-1] == ' ' || t[-1] == '\t' || t[-1] == '\r')) t--;
+    const char *h = ls;
+    while (h < t && (*h == ' ' || *h == '\t')) h++;
+    if (h == t || !strncmp(h, "#line ", 6)) { e = ls; continue; }
+    return t[-1] == ';' || t[-1] == '{' || t[-1] == '}';
+  }
+  return 0;
+}
+/* Is line [p, e) only a declaration or root of one of rn's C names: `T x =
+   <nothing to run>;` (a nil, a zero, the address of rn's own slot), a store
+   of such a value, or `SP_GC_ROOT[_RBVAL](x);`? (start: the function's text) */
+static int line_only_declares_local(const char *start, const char *p, const char *e, const char *rn) {
+  while (p < e && (*p == ' ' || *p == '\t')) p++;
+  while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+  /* a trailing comment (`/+ made at capture +/`) */
+  if (e - p >= 4 && e[-1] == '/' && e[-2] == '*') {
+    const char *o = e - 2;
+    while (o > p && !(o[0] == '/' && o[1] == '*')) o--;
+    if (o > p) { e = o; while (e > p && e[-1] == ' ') e--; }
+  }
+  if (e <= p || e[-1] != ';') return 0;
+  e--;
+  static const char *const ROOT[] = { "SP_GC_ROOT(", "SP_GC_ROOT_RBVAL(", NULL };
+  for (int i = 0; ROOT[i]; i++) {
+    size_t rl = strlen(ROOT[i]);
+    if ((size_t)(e - p) > rl + 1 && !strncmp(p, ROOT[i], rl) && e[-1] == ')')
+      return local_c_ident(p + rl, (size_t)(e - 1 - (p + rl)), rn);
+  }
+  const char *eq = NULL;
+  for (const char *q = p; q + 2 < e; q++) if (q[0] == ' ' && q[1] == '=' && q[2] == ' ') { eq = q; break; }
+  if (!eq) return 0;
+  const char *ne = eq, *ns = eq;
+  while (ns > p && (isalnum((unsigned char)ns[-1]) || ns[-1] == '_')) ns--;
+  if (ns == ne || !local_c_ident(ns, (size_t)(ne - ns), rn)) return 0;
+  /* before the name only a C type (`T *`, `volatile`): a label, a brace or
+     an expression there is code the line runs */
+  static const char *const STMT_KW[] = { "return", "else", "do", "case", "default", "goto", "if", "while",
+                                          "for", "switch", "break", "continue", "sizeof", NULL };
+  int typed = 0;
+  for (const char *q = p; q < ns; ) {
+    if (*q == ' ' || *q == '*') { q++; continue; }
+    if (!(isalpha((unsigned char)*q) || *q == '_')) return 0;
+    const char *w = q;
+    while (q < ns && (isalnum((unsigned char)*q) || *q == '_')) q++;
+    for (int i = 0; STMT_KW[i]; i++)
+      if ((size_t)(q - w) == strlen(STMT_KW[i]) && !strncmp(w, STMT_KW[i], (size_t)(q - w))) return 0;
+    typed = 1;
+  }
+  /* a bare store (`lv_x = NULL;`, `*_cell_x = NULL;`) is a statement: one
+     that is the body of a braceless `if` / `else` / loop on the line above
+     takes that header with it, so it goes only after a complete one */
+  if (!typed && !line_after_complete_stmt(start, p)) return 0;
+  const char *v = eq + 3;
+  size_t vn = (size_t)(e - v);
+  /* the first values a local is declared with (local_init_value, oint_nil) */
+  static const char *const INIT[] = { "NULL", "0", "0LL", "0.0", "{0}", "(sp_Range){0}", "sp_box_nil()",
+                                      "sp_oint_nil()", "sp_ofloat_nil()", "sp_oint_of(0)", "sp_ofloat_of(0.0)", NULL };
+  for (int i = 0; INIT[i]; i++) if (vn == strlen(INIT[i]) && !strncmp(v, INIT[i], vn)) return 1;
+  if (vn > 1 && v[0] == '&') return local_c_ident(v + 1, vn - 1, rn);
+  return 0;
+}
+/* The local a root line `SP_GC_ROOT[_RBVAL](x);` at [p, e) roots, as the
+   name its slot and cell names are made from (`lv_y`, `_cellv_y` -> `y`),
+   into rn; 0 for any other line. */
+static int root_line_local(const char *p, const char *e, char *rn, size_t rnsz) {
+  while (p < e && (*p == ' ' || *p == '\t')) p++;
+  static const char *const ROOT[] = { "SP_GC_ROOT(", "SP_GC_ROOT_RBVAL(", NULL };
+  static const char *const PFX[] = { "lv_", "_cellv_", "_cellh_", "_cell_", NULL };
+  for (int i = 0; ROOT[i]; i++) {
+    size_t rl = strlen(ROOT[i]);
+    if ((size_t)(e - p) <= rl + 2 || strncmp(p, ROOT[i], rl)) continue;
+    const char *x = p + rl, *xe = x;
+    while (xe < e && (isalnum((unsigned char)*xe) || *xe == '_')) xe++;
+    if (xe + 2 != e || xe[0] != ')' || xe[1] != ';') return 0;
+    for (int k = 0; PFX[k]; k++) {
+      size_t pl = strlen(PFX[k]);
+      if ((size_t)(xe - x) > pl && !strncmp(x, PFX[k], pl) && (size_t)(xe - x - pl) < rnsz) {
+        memcpy(rn, x + pl, (size_t)(xe - x - pl)); rn[xe - x - pl] = '\0';
+        return 1;
+      }
+    }
+    return 0;
+  }
+  return 0;
+}
+/* A local is declared, and rooted, for the whole body that owns it, but the
+   emission may leave out every statement that uses it: a splice emits only
+   the arms it takes, and the block form of `each_with_index` folds `if
+   block_given?` and leaves out the Enumerator arm, whose captured `recv`
+   cell and boxed `y` were still declared and rooted at every call (the
+   method's locals are one table for its whole body). A rooted slot the
+   function's text names nowhere but in its own declaration and root lines
+   holds its first value, a nil or a NULL, throughout: its root guards
+   nothing, and the lines are taken back with it, before the roots become
+   frame slots. A parameter, declared in the signature, that the body never
+   reads keeps nothing alive for the body either: its root goes too. */
+static void unused_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
+  if (fn_off >= b->len) return;
+  GcRootAt *at = NULL; int nat = 0, cap = 0;
+  char rn[300];
+  for (size_t o = fn_off; o < b->len; ) {
+    const char *lp = b->p + o, *lnl = memchr(lp, '\n', b->len - o);
+    const char *le = lnl ? lnl : b->p + b->len;
+    size_t next = (size_t)(le - b->p) + 1;
+    if (!root_line_local(lp, le, rn, sizeof rn) ||
+        (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), rn))) { o = next; continue; }
+    /* every line that names the slot or its cell: each hit of the name */
+    int n0 = nat, used = 0;
+    size_t last_line = (size_t)-1;
+    size_t rl = strlen(rn);
+    for (const char *h = strstr(b->p + fn_off, rn); h && !used; h = strstr(h + 1, rn)) {
+      /* (each of its C names ends `_<rn>`) */
+      if (h[-1] != '_' || isalnum((unsigned char)h[rl]) || h[rl] == '_') continue;
+      const char *p = h, *e = h;
+      while (p > b->p + fn_off && p[-1] != '\n') p--;
+      while (*e && *e != '\n') e++;
+      size_t off = (size_t)(p - b->p);
+      if (off == last_line) continue;
+      last_line = off;
+      if (!line_names_local(p, e, rn)) continue;
+      if (!line_only_declares_local(b->p + fn_off, p, e, rn)) { used = 1; break; }
+      SP_VEC_ENSURE(at, cap, nat + 1, 16);
+      at[nat].off = off; at[nat].len = (size_t)(e - p) + (*e == '\n' ? 1 : 0); nat++;
+    }
+    if (used) nat = n0;
+    o = next;
+  }
+  /* each line once, the last first: an erasure moves only the text after it */
+  if (nat > 1) qsort(at, (size_t)nat, sizeof *at, gc_root_at_cmp_desc);
+  for (int i = 0; i < nat; i++) {
+    if (i > 0 && at[i].off == at[i - 1].off) continue;
+    buf_erase(b, at[i].off, at[i].len);
+  }
+  free(at);
 }
 
 static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
@@ -9744,6 +9910,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   cdefer_clear();
   g_cdefer_v = sv_cdv; g_cdefer_n = sv_cdn; g_cdefer_cap = sv_cdcap; g_cdefer_scope = sv_cdscope;
   g_cdefer_owner = sv_cdowner;
+  if (!g_no_root_elision) unused_roots_take_back(c, s, b, gc_save_off);
   if (!g_no_root_elision) gc_roots_take_back(c, s, b, gc_save_off);
   const char *site = decide_method_site(c, s);
   int context = loop_callee && !rh_wrap && !s->is_ext_entry && !poll_pure_wrapped(c, s->idx) && !method_inline_force(c, s) &&

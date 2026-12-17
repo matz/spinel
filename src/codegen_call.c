@@ -15959,17 +15959,11 @@ void emit_guarded_presence(Compiler *c, const CplanCells *cs, Buf *b) {
    (`c == v ? ans : (`: the def's 1, the undef's 0, or `vis == public`), so a live version ahead of one is not
    swallowed by its test; the cells after it are ored. tail is the value of that last operand: the versions at the
    end that answer as it does need no test. How many parentheses the caller closes after its last operand. */
-static int emit_guarded_cells_test(Compiler *c, const CplanCells *cs, const int *gate, int tail, Buf *b) {
+int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b) {
   int open = 0, last = -1, n = cs->n;
   while (n > 0 && !cs->vis[n - 1][0] && cs->ans[n - 1] == tail) n--;
   for (int i = 0; i < n; i++) if (!cs->ans[i] || cs->vis[i][0]) last = i;
   for (int i = 0; i < n; i++) {
-    if (gate && gate[i] == ENUM_GATE_ONLY) continue;
-    if (gate && gate[i]) {
-      int j = gate[i] - 1;
-      emit_cell_match(c, cs->cell[j], cs->val[j], b);
-      buf_puts(b, " && ");
-    }
     emit_cell_match(c, cs->cell[i], cs->val[i], b);
     if (i > last) buf_puts(b, " || ");
     else if (cs->vis[i][0]) {
@@ -15984,9 +15978,6 @@ static int emit_guarded_cells_test(Compiler *c, const CplanCells *cs, const int 
     }
   }
   return open;
-}
-int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b) {
-  return emit_guarded_cells_test(c, cs, NULL, tail, b);
 }
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
   const char *selector = undefined ? NULL : cplan_conditional_entry_selector(c, mi);
@@ -16010,20 +16001,17 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
 }
 
 /* See codegen_call_arms.h. */
-static int emit_guarded_cells_answer(Compiler *c, const CplanCells *cs, const int *gate, Buf *b) {
+int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b) {
   int fixed = cplan_cells_fixed(cs);
   if (!fixed && !cplan_cells_testable(c, cs)) return 0;
   if (!b) return 1;
   /* (every version answers as none live: no cell to read) */
   if (fixed) { buf_printf(b, "%d", cs->els); return 1; }
   buf_puts(b, "(");
-  int open = emit_guarded_cells_test(c, cs, gate, cs->els, b);
+  int open = emit_cells_test(c, cs, cs->els, b);
   buf_printf(b, "%d", cs->els);
   while (open-- >= 0) buf_puts(b, ")");
   return 1;
-}
-int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b) {
-  return emit_guarded_cells_answer(c, cs, NULL, b);
 }
 /* See codegen_call_arms.h. Each cell holds an Integer as the entries' arms
    read it (emit_cells_test) */
@@ -21217,14 +21205,26 @@ static void emit_enum_undef_test(Compiler *c, int id, int ci, const char *name, 
     CplanEnumUndef lookup;
     int plan = cplan_enum_undef_cells(c, k, name, &lookup);
     if (!plan) continue;
-    int live = plan > 0 && cplan_cells_testable(c, &lookup.cells);
-    if (!live && !(i < 0 ? cplan_enum_undefined(c, id, ci, name) : cplan_undefined(c, k, 0, name))) continue;
+    int live = plan > 0 && cplan_enum_testable(c, &lookup);
+    if (!live && !cplan_enum_undefined(c, id, k, name)) { free(lookup.steps); continue; }
     if (test->len) buf_puts(test, " || ");
     buf_printf(test, "(_t%d.cls_id == %d", ts, k);
     if (live) {
-      buf_puts(test, " && ");
-      emit_guarded_cells_answer(c, &lookup.cells, lookup.gate, test);
+      /* A flat sequence also avoids the C parser's nesting limit. */
+      buf_puts(test, " && ({ int _hidden = 0; ");
+      for (int j = 0; j < lookup.n; j++) {
+        const CplanEnumStep *step = &lookup.steps[j];
+        buf_puts(test, j ? "else if (" : "if (");
+        if (step->gate[0]) {
+          emit_cell_match(c, step->gate, 1, test);
+          buf_puts(test, " && ");
+        }
+        emit_cell_match(c, step->cell, step->val, test);
+        buf_printf(test, ") _hidden = %d; ", step->hidden);
+      }
+      buf_puts(test, "_hidden; })");
     }
+    free(lookup.steps);
     buf_puts(test, ")");
   }
 }

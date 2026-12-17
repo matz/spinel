@@ -9344,11 +9344,14 @@ int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out
 }
 /* Do the cells hold values the run-time test compares (an Integer global: an sp_int, or an sp_RbVal under
    --int-overflow=promote, compared as the entry's arms compare it)? */
+static int version_cell_testable(Compiler *c, const char *cell) {
+  LocalVar *g = comp_gvar(c, cell + 1);
+  ReprKind k = g ? repr_slot_kind(c, g) : RK_NONE;
+  return k == RK_SCALAR || k == RK_BOXED;
+}
 int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
   for (int i = 0; i < cs->n; i++) {
-    LocalVar *g = comp_gvar(c, cs->cell[i] + 1);
-    ReprKind k = g ? repr_slot_kind(c, g) : RK_NONE;
-    if (k != RK_SCALAR && k != RK_BOXED) return 0;
+    if (!version_cell_testable(c, cs->cell[i])) return 0;
     LocalVar *v = cs->vis[i][0] ? comp_gvar(c, cs->vis[i] + 1) : NULL;
     if (cs->vis[i][0] && (!v || (repr_slot_kind(c, v) != RK_SCALAR && repr_slot_kind(c, v) != RK_BOXED) || cplan_cell_dropped(c, v))) return 0;
   }
@@ -26743,86 +26746,92 @@ static int undef_versions(Compiler *c, int cls, const char *name, ElabVersion *o
   return n;
 }
 
-/* Add the tests for a class or wrapper that can only hide a method. */
-static int enum_undef_history(Compiler *c, int k, const char *name, CplanCells *out) {
+/* The number of ancestors is independent of the per-method version
+   limit. Keep the lookup in dispatch order, without flattening the
+   entire chain into one bounded method history. */
+static CplanEnumStep *enum_step(CplanEnumUndef *plan) {
+  if (plan->n == plan->cap) {
+    plan->cap = plan->cap ? plan->cap * 2 : 8;
+    plan->steps = sp_xrealloc(plan->steps, sizeof *plan->steps * (size_t)plan->cap);
+  }
+  CplanEnumStep *step = &plan->steps[plan->n++];
+  *step = (CplanEnumStep){0};
+  return step;
+}
+
+static int enum_undef_history(Compiler *c, int k, const char *name, CplanEnumUndef *plan, int gate) {
   ElabVersion own[VER_MAX_ARMS];
   int n = undef_versions(c, k, name, own);
-  if (n <= 0 || out->n + n > VER_MAX_ARMS) return 0;
+  if (n <= 0) return 0;
   for (int i = 0; i < n; i++) {
-    int j = out->n++;
-    ver_cell_name(own[i].cell, out->cell[j]);
-    out->vis[j][0] = 0;
-    out->val[j] = own[i].n;
-    out->ans[j] = 1;
+    CplanEnumStep *step = enum_step(plan);
+    ver_cell_name(own[i].cell, step->cell);
+    if (gate) ver_prepend_cell_name(gate, step->gate);
+    step->val = own[i].n;
+    step->hidden = 1;
   }
   return 1;
 }
 
-/* A prepended module can carry Enumerable ahead of an undef. Ask at
-   the prepend itself: including Enumerable in the module later does
-   not duplicate a copy already in the class's ancestors. A wrapper
-   can itself lose the name after the prepend. Test that change ahead
-   of the shared Enumerable copy. */
+/* Test wrapper undefs before the Enumerable copy the prepends share.
+   Including Enumerable after the prepend does not move that copy. */
 static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanEnumUndef *plan) {
-  CplanCells *out = &plan->cells;
-  int start = out->n;
-  int nm, front[VER_MAX_ARMS], nf = 0;
-  int installed[VER_MAX_ARMS];
+  int nm, nf = 0, *front = NULL;
   const LrMixin *mx = elab_class_mixins(c, k, &nm);
   for (int i = nm - 1; i >= 0; i--) {
     const LrMixin *m = &mx[i];
     if (m->kind != LR_PREPEND) continue;
-    int first = out->n, carries = 1;
+    int cell = (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0);
     if (!(m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref)))) {
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || !comp_enum_reaches(c, mod)) continue;
-      const LrDef *d;
-      LoadPoint p = elab_point_of(c, m->node);
+      const LrDef *d = NULL;
       if (elab_method_at(c, mod, name, 0, (LoadPoint){ -1, -1, -1 }, &d) == ELAB_NO &&
-          d && d->kind == LR_UNDEF) {
-        /* Either operation can run first. The module hides the name
-           only while both the prepend and its undef are live. */
-        if (!enum_undef_history(c, mod, name, out)) return 0;
-      }
-      /* A later undef needs the prepend as a guard even if the module
-         did not bring an Enumerable copy to the front of the chain. */
-      carries = elab_method_at(c, mod, name, 0, p, NULL) != ELAB_NO;
-      if (out->n == first && !carries) continue;
+          d && d->kind == LR_UNDEF && (!cell || !enum_undef_history(c, mod, name, plan, cell))) goto mixed;
+      if (elab_method_at(c, mod, name, 0, elab_point_of(c, m->node), NULL) == ELAB_NO) continue;
     }
-    int cell = (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0);
-    if (!cell || nf == VER_MAX_ARMS) return 0;
-    installed[nf] = carries;
+    if (!cell) goto mixed;
+    if (!front) front = sp_xmalloc((size_t)nm * sizeof *front);
     front[nf++] = cell;
-    for (int u = first; u < out->n; u++) plan->gate[u] = nf;
   }
-  /* The wrappers share one Enumerable copy behind their own methods.
-     Turn the local prepend numbers into indices in the shared test list. */
-  if (out->n + nf > VER_MAX_ARMS) return 0;
-  for (int u = start; u < out->n; u++) plan->gate[u] += out->n;
   for (int i = 0; i < nf; i++) {
-    int j = out->n++;
-    ver_prepend_cell_name(front[i], out->cell[j]);
-    if (!installed[i]) plan->gate[j] = ENUM_GATE_ONLY;
-    out->vis[j][0] = 0;
-    out->val[j] = 1;
-    out->ans[j] = 0;
+    CplanEnumStep *step = enum_step(plan);
+    ver_prepend_cell_name(front[i], step->cell);
+    step->val = 1;
   }
+  free(front);
   return 1;
+mixed:
+  free(front);
+  return 0;
 }
 
-/* See call_plan.h. An unreopened builtin stops elab_chain_versions.
-   Walk down to it, reading each class's own history in lookup order. */
 int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan) {
-  CplanCells *out = &plan->cells;
-  out->n = out->els = 0;
-  memset(plan->gate, 0, sizeof plan->gate);
+  *plan = (CplanEnumUndef){0};
   for (int k = cls; k >= 0; k = c->classes[k].parent) {
     const ClassInfo *ci = &c->classes[k];
-    /* Conditional prepends live in the load record even when absent from the static chain. */
-    if (!enum_prepend_cells(c, k, name, plan)) return -1;
-    if (name_list_has(ci->undefs, ci->nundefs, name) && !enum_undef_history(c, k, name, out)) return -1;
+    if (!enum_prepend_cells(c, k, name, plan) ||
+        (name_list_has(ci->undefs, ci->nundefs, name) && !enum_undef_history(c, k, name, plan, 0))) {
+      free(plan->steps);
+      *plan = (CplanEnumUndef){0};
+      return -1;
+    }
   }
-  return !cplan_cells_fixed(out);
+  /* A trailing success answers the same as the builtin fallback. */
+  while (plan->n && !plan->steps[plan->n - 1].hidden) plan->n--;
+  if (plan->n) return 1;
+  free(plan->steps);
+  *plan = (CplanEnumUndef){0};
+  return 0;
+}
+
+int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan) {
+  for (int i = 0; i < plan->n; i++) {
+    const CplanEnumStep *step = &plan->steps[i];
+    if (!version_cell_testable(c, step->cell) ||
+        (step->gate[0] && !version_cell_testable(c, step->gate))) return 0;
+  }
+  return 1;
 }
 
 /* See call_plan.h. An undef in this class's own history stops lookup

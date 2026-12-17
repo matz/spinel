@@ -599,12 +599,19 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     paragraph mode leaves the newlines at the start of the file out. A
     `read` with a length answers a binary String, and so does `foreach`
     with a binary `mode:`. A read of the disk gives the same answers.
-  - `File.open` and `File.new` open a file of the table for a read (mode
-    `r` or `rb`, with an encoding or not). The File reads a copy of the
-    bytes in a file of the temporary directory, which has no name after
-    the open. Any other mode asks the disk, which has no such path.
-  - The table has no listing. `File.stat` and `Dir.glob` ask the disk,
+  - `File.open` and `File.new` open a file of the table for a read. The
+    mode is a String that only reads (`r`, `rb`, `rt`, with an encoding
+    or not) or an Integer of flags that only reads (`File::RDONLY`). The
+    File reads a copy of the bytes in a file of the temporary directory,
+    which has no name after the open. The copy goes in `TMPDIR`, or in
+    `/tmp` when `TMPDIR` takes no file. Any other mode asks the disk,
     which has no such path.
+  - `Dir.glob` and `Dir[]` list the table when the pattern or `base:`
+    is a path of the table. A match is a path that `File.fnmatch` takes
+    with `FNM_PATHNAME` and the braces. `Dir.exist?`, `Dir.children`,
+    `Dir.entries`, `Dir.each_child` and `Dir.foreach` answer for a
+    directory of the table. `File.stat` and a Dir handle (`Dir.new`) ask
+    the disk, which has no such path.
   - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
     other file that a program names are files of the disk in each mode.
     A binary of `xpin compile --with-irb` is the exception: its table

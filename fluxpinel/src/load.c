@@ -84,6 +84,26 @@ static int fx_embed_dir(const char *path) {
   return 0;
 }
 
+/* The rows of the table, for a listing (Dir.glob and Dir.children,
+   file.c): their count, and the path of one. The rows are in the order
+   of strcmp, so the rows below a directory are next to each other. */
+static int fx_embed_rows(void) {
+#ifdef FX_EMBED
+  return fx_embed_count;
+#else
+  return 0;
+#endif
+}
+
+static const char *fx_embed_row(int i) {
+#ifdef FX_EMBED
+  return fx_embed_files[i].path;
+#else
+  (void)i;
+  return "";
+#endif
+}
+
 /* The bytes of a file of the table, for a method of File that reads a
    path (file.c): NULL when the table has no such file. The bytes are
    those of the table, and they stay. */

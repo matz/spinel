@@ -12,5 +12,11 @@ module Datagem
     File.open(path, "r") { |f| f.read.split == flags ? flags : [] }
   end
 
-  def self.report = [Alpha::NAME, Beta::NAME, Plaingem.twice(21), words]
+  # the files of the gem, by a listing of its own directory
+  def self.files
+    found = Dir[File.join(DIR, "*.rb")].map { |f| File.basename(f) }
+    Dir.exist?(DIR) && Dir.children(DIR).sort == found ? found : []
+  end
+
+  def self.report = [Alpha::NAME, Beta::NAME, Plaingem.twice(21), words, files]
 end

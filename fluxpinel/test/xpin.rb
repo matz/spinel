@@ -666,7 +666,7 @@ def section_compile_gems(checks, root, _prefix, _sources)
   FileUtils.rm_rf(dir)
   out, err, st = run(File.join(away, "report"), dir: away)
   checks << ["gems: the binary reads each file of the gems from its table, with the output of CRuby",
-             st.success? && out == want && want == "[\"alpha\", \"beta\", 42, [\"one\", \"two\", \"three\"]]\n" && err.empty?,
+             st.success? && out == want && want == "[\"alpha\", \"beta\", 42, [\"one\", \"two\", \"three\"], [\"alpha.rb\", \"beta.rb\"]]\n" && err.empty?,
              out + err]
   out, err, st = run(File.join(away, "plain"), "21", dir: away)
   checks << ["gems: the binary of spinel alone has the gem, with the output of CRuby",

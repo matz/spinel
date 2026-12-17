@@ -2970,9 +2970,11 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
   /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
-     read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`) */
+     read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`; or
+     one that ran, reached through a mixin that may not have, `include Lib if c` ahead of `class C < Base`: where the
+     lookup does not reach it, no other write of the name answers, and the read raises NameError) */
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
-      nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node)) {
+      nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && (elab_point_may(c, d->node) || !is_toplevel_const_name(nm))) {
     int one = lr_one_header_class(c, nm, d->node);
     if (one >= 0) return one;
   }

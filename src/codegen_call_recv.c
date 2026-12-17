@@ -1025,6 +1025,15 @@ static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
   return tk;
 }
 
+int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  buf_puts(b, "({ (void)("); emit_expr(c, x->recv, b); buf_puts(b, "); ");
+  int keys = emit_splat_keys(c, argc, argv, b);
+  buf_printf(b, "sp_env_values_at(_t%d); })", keys);
+  return 1;
+}
+
 static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
   Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
   if (argc == 1) {
@@ -7360,7 +7369,8 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
 static void emit_hash_fetch_values_miss(Compiler *c, int id, int blk, int tp, int th, int key, Buf *b) {
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) {
     Buf bind = {0};
-    emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
+    if (!emit_single_yield_binds(c, blk, key, &bind))
+      emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
     emit_fallback_block_value(c, blk, bind.p, 1, TY_POLY, b);
     free(bind.p);
     return;
@@ -7462,10 +7472,6 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
                 "sp_PolyArray *_t%d = sp_PolyArray_new_cap(_t%d); SP_GC_ROOT(_t%d); "
                 "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) { sp_RbVal _t%d = _t%d[_t%d]; ",
              th, x->name, tr, n, tr, i, i, n, i, key, keys, i);
-  /* ENV is lowered to a Hash snapshot. Validate each name only after
-     all argument expressions (including splats) have run. */
-  if (argc && nt_int(c->nt, argv[0], "env_key", 0))
-    buf_printf(b, "if (sp_rbval_is_string(_t%d)) (void)sp_env_chk(sp_rbval_string_bytes(_t%d), 0); ", key, key);
   if (fetch) {
     buf_printf(b, "sp_bool _found; sp_RbVal _t%d = sp_poly_hash_probe(_t%d, _t%d, &_found);"
                   " if (!_found) _t%d = ", val, th, key, val);

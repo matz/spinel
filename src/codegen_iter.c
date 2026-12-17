@@ -2172,17 +2172,9 @@ static void emit_lone_yield_to_ary(Compiler *c, int blk, int splat_tmp, Buf *b, 
   else buf_erase(b, at, b->len - at);
 }
 
-/* Bind block `blk`'s parameters from one step of a walk over a boxed
-   receiver. How many values a step yields is the run time's: one for an
-   Array element or a Hash entry's pair, two for the pair Hash#select
-   yields, as many as the step yielded for an Enumerator. `vals` is a C
-   expression answering them as a fresh sp_PolyArray *; they bind by the
-   proc distribution, a lone Array auto-splatted where the block's shape
-   asks for it, as the yield of each value would bind them. Answers 0,
-   binding nothing, for a plain block (block_binds_gathered), which the
-   walks bind by their own reads. */
-int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr) {
-  if (!block_binds_gathered(c, blk)) return 0;
+/* Bind the values of one yield, including the implicit destructuring
+   of a lone Array when the parameter list calls for it. */
+static void emit_boxed_yield_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr) {
   int P = 0; while (block_param_name(c, blk, P)) P++;
   int O = 0; while (block_opt_name(c, blk, O)) O++;
   int Q = 0; while (block_post_name(c, blk, Q)) Q++;
@@ -2198,6 +2190,30 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
                t, t, t, as_expr ? " " : "\n");
   }
   emit_block_binds_gathered(c, blk, t, TY_POLY_ARRAY, 0, -1, blk, b, indent, as_expr, NULL);
+}
+
+/* A single boxed value can bind directly to a lone required parameter.
+   Other shapes need the usual yield distribution, even a trailing comma. */
+int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b) {
+  if (!block_binds_gathered(c, blk) && !block_param_name(c, blk, 1) && !block_rest_marker(c, blk)) return 0;
+  char vals[64];
+  snprintf(vals, sizeof vals, "sp_yielded_args(0, _t%d)", value);
+  emit_boxed_yield_binds(c, blk, vals, b, 0, 1);
+  return 1;
+}
+
+/* Bind block `blk`'s parameters from one step of a walk over a boxed
+   receiver. How many values a step yields is the run time's: one for an
+   Array element or a Hash entry's pair, two for the pair Hash#select
+   yields, as many as the step yielded for an Enumerator. `vals` is a C
+   expression answering them as a fresh sp_PolyArray *; they bind by the
+   proc distribution, a lone Array auto-splatted where the block's shape
+   asks for it, as the yield of each value would bind them. Answers 0,
+   binding nothing, for a plain block (block_binds_gathered), which the
+   walks bind by their own reads. */
+int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr) {
+  if (!block_binds_gathered(c, blk)) return 0;
+  emit_boxed_yield_binds(c, blk, vals, b, indent, as_expr);
   return 1;
 }
 

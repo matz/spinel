@@ -4788,6 +4788,7 @@ static int sg_binding(Compiler *c, int id, int recv, int *bk, const char **rn, S
   return recv;
 }
 
+static void ensure_module_attr_defs(Compiler *c, int mod_id);
 static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nincluded_mods; m++)
@@ -9983,6 +9984,9 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1, self = 0;
     const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
     int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
+    /* (BasicObject#initialize, which the facts do not list, takes no arguments: `new` with the module's is the
+       ArgumentError it raises, and `new` with none runs it) */
+    if (bp == -2 && bo && sp_streq(bo, "BasicObject") && sp_streq(name, "initialize")) bp = -1;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
     /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
     def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
@@ -11108,6 +11112,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
       continue;
     }
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
+    /* (a conditional include's copies are the module's method scopes, guarded by the include's cell: its attributes
+       are no member of the class's table, register_include_attrs, but methods of the module to copy, as an extend's) */
+    if (mx[j].conditional) ensure_module_attr_defs(c, mod_id);
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);

@@ -1314,18 +1314,22 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             Buf eb; memset(&eb, 0, sizeof eb);
             Repr plvr = plv ? repr_of_slot(c, plv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
             int str_an = an >= 0 && pdecl && !ppoly && ty_is_string(plvr.as_ty) && repr_of(c, an).kind != RK_BOXED;
+            /* (a slot that holds its nil, one the block may set to nil, takes the value in its oint form) */
+            int oint_p = pdecl && !ppoly && oint_kind(plv->type) && slot_is_oint(plv);
             if (an >= 0) {
               int ve = !pdecl ? effect_view_open(c, an) : -1;
               if (ppoly) emit_boxed(c, an, &eb);
+              else if (oint_p) emit_oint_expr(c, an, plv->type, &eb);
               else if (str_an) { if (plvr.handle) emit_strbuf_handle_of(c, an, &eb); else emit_str_expr(c, an, &eb); }
               else emit_expr(c, an, &eb);
               effect_view_close(c, ve);
             }
             /* a parameter the trampoline passes nothing for is nil in its
                slot's own form: the `0` assigned an int to a boxed one */
+            else if (oint_p) buf_puts(&eb, oint_nil(plv->type));
             else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
             else buf_puts(&eb, "0");
-            if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
+            if (an >= 0 && pscalar && !oint_p && repr_of(c, an).kind == RK_BOXED)
               emit_unbox_repr(c, plvr, eb.p ? eb.p : "", g_pre);
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);

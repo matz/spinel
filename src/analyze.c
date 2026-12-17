@@ -41789,6 +41789,20 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   return 0;
 }
 
+/* The Symbols instance variable vn of class cls can hold: what the class's methods write to it (`@h = h` of an
+   initialize, whose parameter is what `new` passes), and any Symbol where something else writes it */
+static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
+  psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    int ws = c->nscope[w];
+    if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
+      psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+  }
+}
+
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return;
@@ -41838,6 +41852,12 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
     }
     s->spec -= on_guess;
+    /* an attribute reader (`attr_accessor :h`), which has no def: the instance variable it reads */
+    if (ntg == 0 && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0 && ty_is_object(infer_type(c, rv))) {
+      int k = ty_object_class(infer_type(c, rv));
+      int ix = k >= 0 && k < c->nclasses ? comp_attr_ivar_index(&c->classes[k], nm) : -1;
+      if (ix >= 0) psb_collect_ivar(c, c->classes[k].ivars[ix], k, elems, s, depth);
+    }
     return;
   }
   case NK_LocalVariableReadNode: {
@@ -41864,14 +41884,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     const char *vn = nt_str(nt, node, "name");
     int si = c->nscope[node], cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
     if (!vn || cls < 0) return;
-    if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
-    psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
-    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
-      const char *wn = nt_str(nt, w, "name");
-      int ws = c->nscope[w];
-      if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
-        psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
-    }
+    psb_collect_ivar(c, vn, cls, elems, s, depth);
     return;
   }
   case NK_ConstantReadNode: {
@@ -50237,8 +50250,15 @@ static void an_phase_post_fixpoint(Compiler *c) {
   /* A box the backstops above made (an ivar holding an empty `{}` nothing
      typed) reaches a container seed only now, after the fixpoint judged
      the seeds: judge it on these types, as there, so the parameter takes
-     the caller's object and not a copy of it. */
-  while (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) an_phase_infer_fixpoint(c);
+     the caller's object and not a copy of it. The fixpoint run again
+     types the slots from their writes once more, and a slot only a
+     backstop above typed (an ivar holding an empty `{}`, one only an
+     attr_writer names) is left untyped by it: the backstops run again on
+     its types, as after the first. */
+  if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) {
+    an_phase_infer_fixpoint(c);
+    an_phase_post_fixpoint(c);
+  }
 }
 
 /* The lowering of yielding methods into functions taking their block as a
@@ -52802,6 +52822,19 @@ static void an_presence_observe(Compiler *c, int id) {
     an_presence_node(c, id, av[0], OBS_DUMP);
 }
 
+/* A boxed value of a class the facts know (`k.new` on a Class value that holds one class) is
+   collected into an Array of that class's pointers (narrow_object_arrays, an Array.new block's
+   tail): those classes keep the pointer layout */
+static void vt_drop_boxed_fact_classes(Compiler *c, int node) {
+  /* (a construction only: a boxed value of any other kind holds an instance some typed node made, which keeps its
+     own layout) */
+  if (nt_kind(c->nt, node) != NK_CallNode || !is_new_name(nt_str(c->nt, node, "name"))) return;
+  const ClsSet *fs = cls_fact_node(c, node);
+  if (!fs || fs->all) return;
+  for (int q = cls_set_next(fs, -1); q >= 0 && q < c->nclasses; q = cls_set_next(fs, q))
+    c->classes[q].is_value_type = 0;
+}
+
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and
      slot may hold nil, from the settled types, ahead of the layout choice
@@ -53061,6 +53094,9 @@ static void an_phase_value_types(Compiler *c) {
       for (int k = 0; k < n; k++) {
         TyKind et = comp_ntype(c, els[k]);
         if (ty_is_object(et)) { int q = ty_object_class(et); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
+        /* (a boxed one of a class the facts know, `k.new` on a Class value: an Array of
+           that class's pointers holds it, narrow_object_arrays) */
+        else if (et == TY_POLY && ty_k == NK_ArrayNode) vt_drop_boxed_fact_classes(c, els[k]);
       }
     }
     if (ty_k == NK_CallNode) {
@@ -53166,6 +53202,7 @@ static void an_phase_value_types(Compiler *c) {
     if (n <= 0) continue;
     TyKind lt = comp_ntype(c, st[n - 1]);
     if (ty_is_object(lt)) { int q = ty_object_class(lt); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
+    else if (lt == TY_POLY) vt_drop_boxed_fact_classes(c, st[n - 1]);
   }
   /* a class whose ivars' listing order is observed and not proven keeps the
      rank of each first assignment (ivar_order), which a by-value struct

@@ -1668,7 +1668,15 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b) {
       Buf *sv_pre = g_pre;
       if (e > 0 && effect) g_pre = &epre;
       Buf ev; memset(&ev, 0, sizeof ev);
-      emit_expr(c, el[e], &ev);
+      /* (a boxed element, `k.new` on a Class value the narrowing saw one class in, is the pointer it holds) */
+      TyKind wel = ty_array_elem(want);
+      if (repr_of(c, el[e]).kind == RK_BOXED && wel != TY_POLY && !ty_is_untyped(wel)) {
+        Buf bx; memset(&bx, 0, sizeof bx);
+        emit_expr(c, el[e], &bx);
+        emit_unbox_text(c, wel, bx.p ? bx.p : "sp_box_nil()", &ev);
+        free(bx.p);
+      }
+      else emit_expr(c, el[e], &ev);
       g_pre = sv_pre;
       if (epre.p && epre.p[0]) buf_printf(b, " %s", epre.p);
       buf_printf(b, " sp_PtrArray_push(_t%d, %s);", t, ev.p ? ev.p : "");

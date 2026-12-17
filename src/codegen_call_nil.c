@@ -166,7 +166,7 @@ static int ivar_call_just_tested(Compiler *c, int id, const char *ivn) {
   int l = nt_paren_single(nt, nt_ref(nt, p, "left"));
   if (pk == NK_AndNode)
     return nt_kind(nt, l) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, l, "name"), ivn);
-  if (nt_kind(nt, l) != NK_CallNode || !sp_streq(nt_str(nt, l, "name"), "nil?")) return 0;
+  if (nt_kind(nt, l) != NK_CallNode || !nt_name_is(nt, l, SYM_NIL_P)) return 0;
   int lr = nt_ref(nt, l, "receiver");
   return lr >= 0 && nt_kind(nt, lr) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, lr, "name"), ivn);
 }
@@ -350,21 +350,10 @@ int emit_ivar_nil_guarded(Compiler *c, int id, Buf *b, int indent,
    argument from a `const char *` slot, where the typed String arms take a
    fresh String of their own. */
 static int nil_target_bindable(NodeKind k, int boxed) {
-  switch (k) {
-  case NK_InterpolatedStringNode: case NK_OrNode: case NK_AndNode: case NK_BeginNode:
-    return boxed;
-  case NK_CallNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode:
-  case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
-  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
-  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode:
-  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-    return 1;
-  default:
-    return 0;
-  }
+  uint32_t t = nt_kind_traits(k);
+  if (k == NK_InterpolatedStringNode || (t & NTK_LOGICAL) || k == NK_BeginNode) return boxed;
+  if ((t & (NTK_CALL | NTK_COND)) || k == NK_ParenthesesNode) return 1;
+  return (t & (NTK_LOCAL | NTK_IVAR | NTK_GVAR)) != 0 && (t & NTK_ASSIGN_W) != 0;
 }
 
 /* Does an argument of the call (its `arguments` node a) reassign the
@@ -919,7 +908,7 @@ static int nil_target_runs_in_call(Compiler *c, int id) {
    none), the views popped innermost first. */
 static void nil_target_release(Compiler *c, int mark, int held) {
   if (held >= 0)
-    for (int tok = (view_mark() >> 16) - 1; tok >= held; tok--) view_pop(c, tok);
+    for (int tok = view_mark().depth - 1; tok >= held; tok--) view_pop(c, tok);
   view_unbind(mark);
 }
 

@@ -1114,6 +1114,30 @@ sp_PolyArray *sp_process_waitpid2(sp_int pid) {
   return process_wait_pair(r, status);
 }
 
+/* Process.waitall: waits for every child, answering [[pid, status], ...]
+   in the order they are reaped ([] with none); $? is the last one's. */
+sp_PolyArray *sp_process_waitall(void) {
+  extern int sp_sched_wait_child_flags(int pid, int *status, int flags);
+  extern void sp_sig_after_wait(void);
+  sp_PolyArray *all = sp_PolyArray_new(); SP_GC_ROOT(all);
+  /* $? is nil until a child is reaped, so a call that finds none leaves it
+     nil, as CRuby's does */
+  sp_last_pid = 0; sp_last_status = 0;
+  for (;;) {
+    int status = 0;
+    pid_t r = (pid_t)sp_sched_wait_child_flags(-1, &status, 0);
+    if (r < 0) {
+      if (errno == ECHILD) break;
+      sp_raise_cls("SystemCallError", sp_errf_errno("waitpid failed", errno));
+    }
+    sp_last_status = status;
+    sp_last_pid = (int)r;
+    sp_sig_after_wait();
+    sp_PolyArray_push(all, sp_box_poly_array(process_wait_pair(r, status)));
+  }
+  return all;
+}
+
 /* Process.daemon(nochdir, noclose): the process carries on as a child of
    itself in a session of its own, detached from the terminal, as CRuby's
    daemon(3) does. The parent leaves at once with status 0 and runs none of

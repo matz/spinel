@@ -30,4 +30,3 @@ for e in k; p e; end
 p [k, k2].map { |x| case 2; when x then :h; else :m; end }
 p(case [k]; in [{a: n}] then n; end)
 p [(case 2; when k then 1; else 0; end) + (case 2; when k2 then 1; else 0; end)]
-

@@ -120,6 +120,11 @@ typedef struct {
 
 int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
                            sp_net_addr_row *rows, int cap);
+/* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
+int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
+                             int flags, sp_net_addr_row *rows, int cap);
+/* the port a service name or a String of digits stands for, or -1 */
+int sp_net_service_port(const char *service, int socktype);
 
 /* ---- socket options ----
  * The integer-valued options, which is what Ruby programs reach for

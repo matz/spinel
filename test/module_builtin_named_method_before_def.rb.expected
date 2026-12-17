@@ -1,0 +1,12 @@
+[:a]
+false
+[:a]
+false
+false
+false
+:nm
+:nm
+[:a, :b, :size]
+true
+3
+4

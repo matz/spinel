@@ -78,6 +78,7 @@ enum {
   PF_TRANGE = 1 << 10, /* TY_TIME_RANGE: a Range of Times (step with a block) */
   PF_ORANGE = 1 << 11, /* TY_OBJ_RANGE: a Range of the program's objects (step with a block) */
   PF_OWNERS = 0xfff,
+  PF_ARRAY_LIVE = 1 << 23, /* read a boxed Array across yields without copying its elements */
   PF_MUT      = 1 << 12,  /* mutates the receiver: the result is written back through the box */
   PF_STR_BANG = 1 << 13, /* String value-form bang: re-enter the plain name, nil when unchanged */
   PF_STR_SELF = 1 << 14, /* ... but a bang that answers self (succ!/next!): never nil */

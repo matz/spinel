@@ -1,0 +1,15 @@
+1.5
+:float
+[0, [], "hi"]
+:post
+1..3
+:range
+2
+nil
+:nullable
+nil
+:converted
+true
+true
+[7, 1.75]
+:nested

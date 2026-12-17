@@ -4776,7 +4776,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
   if (bop_share_named(BOP_ANY_ARRAY, name) == BSH_PACK) {
     for (int e = 0; e < kw->kwn; e++) {
       int v = nt_ref(nt, kw->kwels[e], "value");
-      if (v >= 0) view_bind_temp(v, kw->kwtmp[e]);
+      if (v >= 0) bind_poly_arg_temp(c, v, kw->kwty[e], kw->kwtmp[e]);
     }
   }
   /* Same fallthrough rule as the zero-arg dispatch, but only when the
@@ -5049,7 +5049,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     if (kw->kwtmp && bop_share_named(BOP_ANY_ARRAY, name) != BSH_PACK) {
       for (int e = 0; e < kw->kwn; e++) {
         int v = nt_ref(nt, kw->kwels[e], "value");
-        if (v >= 0) view_bind_temp(v, kw->kwtmp[e]);
+        if (v >= 0) bind_poly_arg_temp(c, v, kw->kwty[e], kw->kwtmp[e]);
       }
     }
     if (!obj_arity && !sum_done && !root_whole && (!dl_open ||

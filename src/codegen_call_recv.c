@@ -393,24 +393,6 @@ static void emit_typed_arr_scan(Compiler *c, int id, TyKind rt, int ta, int tv, 
    it stays on the comparing path when it does. Also the value slots that
    compare the same way: Hash#value?, Range#include? and #eql?. */
 
-/* Bind a String iterator's block parameter to the native String element.
-   The parameter is the block's own String, unless the
-   scope holds it boxed -- the same block is another receiver's arm too (an
-   object whose each_line yields it), so the body reads the box: then the
-   line is stored into that boxed local rather than shadowing it. */
-static void emit_str_elem_param(Compiler *c, int blk, const char *bp, const char *bpn,
-                                const char *element, Buf *b) {
-  Scope *bs = bp ? comp_scope_of(c, blk) : NULL;
-  LocalVar *blv = bs ? scope_local(bs, bp) : NULL;
-  if (bp && file_block_param_poly(c, blk, bp))
-    buf_printf(b, " lv_%s = SP_SEBOX(%s);", bpn, element);
-  /* a parameter the scope holds as the shared handle takes the element
-     itself (as the typed each_char binds it), any other its bytes */
-  else if (elem_param_is_handle(c, blv, TY_STRING))
-    buf_printf(b, " lv_%s = %s;", bpn, element);
-  else
-    buf_printf(b, " const char *lv_%s = sp_strbuf_read(%s);", bpn, element);
-}
 static int value_kind_misses(Compiler *c, int node, TyKind ek) {
   TyKind t = repr_as_ty(c, node);
   if (t == ek || ty_is_untyped(t)) return 0;

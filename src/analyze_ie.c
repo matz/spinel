@@ -851,7 +851,7 @@ static const char *ie_table_key(Compiler *c, int t, int *owner) {
   const Scope *ts = comp_scope_of(c, t);
   if (ts && ts->class_id >= 0 && ts->def_node >= 0) {
     NodeKind trk = tr >= 0 ? nt_kind(nt, tr) : NK_NONE;
-    int self_class = trk == NK_CallNode && sp_streq(nt_str(nt, tr, "name"), "class") && nt_ref(nt, tr, "arguments") < 0 &&
+    int self_class = trk == NK_CallNode && nt_name_is(nt, tr, SYM_CLASS) && nt_ref(nt, tr, "arguments") < 0 &&
                      (nt_ref(nt, tr, "receiver") < 0 || nt_kind(nt, nt_ref(nt, tr, "receiver")) == NK_SelfNode);
     if (!ts->is_cmethod && self_class) ctx = ts->class_id * 2 + 1;
     else if (tr < 0 || trk == NK_SelfNode) ctx = ts->class_id * 2 + (ts->is_cmethod ? 1 : 0);
@@ -1046,7 +1046,7 @@ static int ie_trace_index_store(Compiler *c, int x, int *out, int cap) {
   const char *ikey = NULL;
   int tx = x, xr = nt_ref(nt, x, "receiver");
   if (an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && xr >= 0 && nt_kind(nt, xr) == NK_CallNode &&
-      sp_streq(nt_str(nt, xr, "name"), "[]")) {
+      nt_name_is(nt, xr, SYM_AREF)) {
     int ra = nt_ref(nt, xr, "arguments"), rn = 0;
     if (ra >= 0) nt_arr(nt, ra, "arguments", &rn);
     int rown = -1;
@@ -1224,8 +1224,8 @@ int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth) {
       /* (nor does the method_missing arm of a split: it runs only on an
          instance of a class whose method_missing the program defines, and
          answers no literal block) */
-      if (nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), "method_missing") && nt_ignore_visibility(nt, x)) return 0;
-      if (nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), "[]")) return ie_trace_index_store(c, x, out, cap);
+      if (nt_name_is(nt, x, SYM_METHOD_MISSING) && nt_ignore_visibility(nt, x)) return 0;
+      if (nt_name_is(nt, x, SYM_AREF)) return ie_trace_index_store(c, x, out, cap);
       /* a literal block handed to a method that answers its own &block
          (`def keep(&block) = block`, `body = keep { id }`): that block */
       if (ie_block_identity_call(c, x)) {
@@ -1912,7 +1912,7 @@ static void ie_rself_mark_literals(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm) continue;
     int take = r < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc"));
-    take |= r >= 0 && sp_streq(nm, "new") && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Proc");
+    take |= r >= 0 && sp_streq(nm, "new") && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_PROC);
     int known = !take && r >= 0 && is_new_name(nm) ? ie_new_takes_block(c, id, r) : -1;
     if (!take && known < 0 && r >= 0 && is_instance_eval_family(nm)) {
       int sci = class_recv_static_ci(c, r);

@@ -384,6 +384,9 @@ void *sp_proc_bound_method(sp_Proc *p) { return p && p->fn == (void *)sp_method_
    the collector should follow, and of which kind. */
 void sp_BoundMethod_scan(void *p) {
   sp_BoundMethod *m = (sp_BoundMethod *)p;
+  /* A boxed receiver can supply the class name at run time. The
+     description survives unbind, even when there is no self to mark. */
+  sp_mark_string(m->desc);
   if (!m->self) return;
   if (m->self_kind == SP_BM_SELF_OBJ || m->self_kind == SP_BM_SELF_RBVAL) sp_gc_mark(m->self);
   else if (m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_CLASS) sp_mark_string((const char *)m->self);

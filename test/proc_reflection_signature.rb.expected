@@ -1,0 +1,11 @@
+[[:req, :x], [:keyreq, :b], [:keyreq, :d], [:key, :a], [:key, :c], [:keyrest, :rest], [:block, :blk]]
+[[:req, :x], [:keyreq, :b], [:keyreq, :d], [:key, :a], [:key, :c], [:keyrest, :rest], [:block, :blk]]
+2
+[[:opt, :x], [:keyreq, :b], [:keyreq, :d], [:key, :a], [:key, :c], [:keyrest, :rest], [:block, :blk]]
+2
+[[:req, :x], [:keyreq, :b], [:keyreq, :d], [:key, :a], [:key, :c], [:keyrest, :rest], [:block, :blk]]
+[[:req, :a], [:nokey]]
+[[:opt, :a], [:nokey], [:block, :b]]
+65
+[:opt, :a65]
+65

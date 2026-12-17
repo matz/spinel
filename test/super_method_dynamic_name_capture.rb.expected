@@ -1,0 +1,11 @@
+[:hi, K, :hi]
+[:add, K, :add]
+[:greet, K, :greet]
+[:only_k, nil, nil]
+7
+"K!M!"
+"M?"
+nil
+:kmake
+nil
+1

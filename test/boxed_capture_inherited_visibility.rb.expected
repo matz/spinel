@@ -1,0 +1,15 @@
+:root
+method 'hidden_mark' for class 'Float' is protected
+:hidden_mark
+Float
+method 'hidden_mark' for class 'String' is private
+:hidden_mark
+String
+:root
+:root
+method 'hidden_mark' for class 'Closed' is protected
+:hidden_mark
+Closed
+method 'hidden_mark' for class 'Other' is private
+:hidden_mark
+Other

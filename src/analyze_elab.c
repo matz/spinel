@@ -3674,14 +3674,14 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
                  (class_is_exc_subclass(x->c, cls) || class_is_exc_reopen(x->c, cls));
   if (body && !core_new && !exc_init && lr_chain_open(x->c, cls)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
-  lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
+  lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .owner = cls, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
                                                        .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi });
   if (x->nbody && kind <= LR_REMOVE) lr_nbody_note(x->r, x->nbody - 1, cls, sg, name);
   lr_event(x, cls, sg, name, kind, node, vis);
   if (!sg && bvis == BVIS_MODULE_FUNCTION && lr_mf_copies(kind, target)) {
     /* (a body's copy is a version of the singleton's as the word's is of the instance side's: its scope the def
        live at the word, lr_body_copy_scope) */
-    lr_version(x->r, cls, 1, name, (LrDef){ node, LR_COPY, SP_VIS_PUBLIC, (unsigned char)may, 0, name, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body });
+    lr_version(x->r, cls, 1, name, (LrDef){ node, LR_COPY, SP_VIS_PUBLIC, (unsigned char)may, 0, name, .owner = cls, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body });
     if (x->nbody) lr_nbody_note(x->r, x->nbody - 1, cls, 1, name);
     lr_event(x, cls, 1, name, LR_COPY, node, SP_VIS_PUBLIC);
   }
@@ -10840,7 +10840,7 @@ static void lr_record_again(ElabRec *x) {
    record is made, since what is live at a point depends on the entries after
    it; a copy of a method with no scope (an attribute, a method a mixin
    brought) keeps none. */
-static const LrDef *lr_alias_origin(Compiler *c, int cls, int sg, const LrDef *v);
+static const LrDef *lr_alias_origin(Compiler *c, int sg, const LrDef *v);
 static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v);
 static int lr_ext_around(const LoadRecord *r, const NodeTable *nt, const int *par, int n, int node);
 static void lr_run_points(Compiler *c);
@@ -10858,7 +10858,7 @@ static void lr_copy_scopes(Compiler *c) {
         v->scope = lr_body_copy_scope(c, r->hist[i].a, v);
         continue;
       }
-      const LrDef *d = lr_alias_origin(c, r->hist[i].a, 0, v);
+      const LrDef *d = lr_alias_origin(c, 0, v);
       if (d) v->scope = d->scope;
     }
   }
@@ -10936,20 +10936,16 @@ static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v) {
     nd = lr_span(c, cls, v->target, 0, &w, d, 2, NULL, 1);
   return nd == 1 && d[0] && d[0]->kind == LR_DEF ? d[0]->scope : 0;
 }
-/* The def or define_method the original name of copy or alias v of class cls's names where v
-   runs, followed through the aliases it reaches, each asked at its own point; NULL for none (an attribute, a method a
-   mixin brought, a name with no version there) */
-static const LrDef *lr_alias_origin(Compiler *c, int cls, int sg, const LrDef *v) {
-  const char *nm = v->target;
-  LoadPoint p = elab_point_of(c, v->node);
-  for (;;) {
+/* Each alias or copy captures its target on the chain of the class that
+   defined it, at that point, even when a subclass inherits the alias. */
+static const LrDef *lr_alias_origin(Compiler *c, int sg, const LrDef *v) {
+  do {
+    LoadPoint p = elab_point_of(c, v->node);
     const LrDef *d = NULL;
-    if (!nm || elab_method_at(c, cls, nm, sg, p, &d) != ELAB_YES || !d) return NULL;
-    if (d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD) return d;
-    if (d->kind != LR_ALIAS) return NULL;
-    nm = d->target;
-    p = elab_point_of(c, d->node);
-  }
+    if (!v->target || elab_method_at(c, v->owner, v->target, sg, p, &d) != ELAB_YES || !d) return NULL;
+    v = d;
+  } while (v->kind == LR_ALIAS);
+  return v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD ? v : NULL;
 }
 
 /* The references recorded before the header that makes their class
@@ -18258,20 +18254,27 @@ static int elab_spelling_inert(Compiler *c, int node, int runs) {
   if (!qn) return 0;
   return is_method_presence_name_query(qn) || (runs == 2 && (is_attr_name(qn) || visibility_of_name(qn)));
 }
-int elab_name_spelled(Compiler *c, const char *name, int except, int runs) {
+static int lr_spelling(Compiler *c, const char *name, int except, int runs, int sole) {
   const NodeTable *nt = c->nt;
-  int hit = 0, n = 0;
-  const int *v = nt_nodes_of_kind(nt, NK_SymbolNode, &n);
-  for (int i = 0; !hit && i < n; i++) {
-    const char *sv = nt_str(nt, v[i], "value");
-    hit = v[i] != except && sv && sp_streq(sv, name) && !(runs && elab_spelling_inert(c, v[i], runs));
-  }
-  v = nt_nodes_of_kind(nt, NK_StringNode, &n);
-  for (int i = 0; !hit && i < n; i++) {
-    const char *s = nt_str(nt, v[i], "content");   /* a StringNode's text */
-    hit = v[i] != except && s && sp_streq(s, name) && !(runs && elab_spelling_inert(c, v[i], runs));
+  int hit = -1;
+  for (int str = 0; str < 2; str++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, str ? NK_StringNode : NK_SymbolNode, &n);
+    for (int i = 0; i < n; i++) {
+      const char *s = nt_str(nt, v[i], str ? "content" : "value");
+      if (v[i] == except || !s || !sp_streq(s, name) || (runs && elab_spelling_inert(c, v[i], runs))) continue;
+      if (!sole) return v[i];
+      if (hit >= 0) return -2;
+      hit = v[i];
+    }
   }
   return hit;
+}
+int elab_name_spelled(Compiler *c, const char *name, int except, int runs) {
+  return lr_spelling(c, name, except, runs, 0) >= 0;
+}
+int elab_sole_spelling(Compiler *c, const char *name, int except) {
+  return lr_spelling(c, name, except, 0, 1);
 }
 
 /* Did a pass make node, a copy included (nt_origin), or does it come from
@@ -23397,8 +23400,8 @@ static int lr_undef_absent(Compiler *c, int cls, int sg, const char *name, LoadP
 
 /* The body of a class method as it was captured, including a hook
    installed with alias_method or define_singleton_method. */
-static int lr_class_method_body(Compiler *c, int cls, const LrDef *d) {
-  if (d && d->kind == LR_ALIAS) d = lr_alias_origin(c, cls, 1, d);
+static int lr_class_method_body(Compiler *c, const LrDef *d) {
+  if (d && d->kind == LR_ALIAS) d = lr_alias_origin(c, 1, d);
   if (!d) return -1;
   int owner = d->kind == LR_DEFINE_METHOD ? nt_ref(c->nt, d->node, "block") : d->node;
   return nt_ref(c->nt, owner, "body");
@@ -23437,7 +23440,7 @@ static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *
     }
     const LrDef *hook = NULL;
     if (i && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), p, &hook)) {
-      int body = lr_class_method_body(c, cls, hook);
+      int body = lr_class_method_body(c, hook);
       if (!sg && body >= 0 && lr_hook_restores(c, body, name)) continue;
       if (!hook || lr_between_redefines_as(c, name, &body, 0, 1, sg, 1)) i = -1;
     }
@@ -23468,7 +23471,7 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
   if (!sg && (!kw || original >= 0) && elab_method_at(c, cls, "undef_method", 1, before, &d) == ELAB_YES) {
     /* An override can pass different arguments to super. The written
        operands no longer say what the builtin sees. */
-    if (!d || lr_node_has_super(nt, lr_class_method_body(c, cls, d))) return -1;
+    if (!d || lr_node_has_super(nt, lr_class_method_body(c, d))) return -1;
     if (original >= 0) {
       nt_node_reset_keep_loc(nt, node, "CallNode");
       nt_node_set_str(nt, node, "name", "undef_method");
@@ -26644,7 +26647,7 @@ static int lr_below_own(void *ud, int cls, int sg) {
   if (o == ELAB_NO) return 0;   /* (a removal: the lookup goes on) */
   if (o == LR_STOP) b->o = ELAB_STOP;
   else if (o == ELAB_YES) {
-    d = v && v->kind == LR_ALIAS ? lr_alias_origin(b->c, cls, 0, v) : v;
+    d = v && v->kind == LR_ALIAS ? lr_alias_origin(b->c, 0, v) : v;
     b->o = d && (d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD) && lr_below_has(b, d->node) ? ELAB_YES : ELAB_UNKNOWN;
   }
   else {

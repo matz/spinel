@@ -19067,6 +19067,29 @@ static int cplan_builtin_initialize_gap(Compiler *c, int id) {
 static int cplan_value_read(Compiler *c, const int *par, int n) {
   return !an_value_dropped(c, par, n) && an_def_value_used(c->nt, par, n);
 }
+/* An alias spelling the method's name does not read its result.
+   Follow a unique chain to a hook only when every call discards
+   the result. A second spelling, a cycle or reflection loses proof. */
+static int cplan_definer_result_read(Compiler *c, const int *par, const char *name, int except) {
+  const NodeTable *nt = c->nt;
+  for (int depth = 0; depth < 32; depth++) {
+    for (int k = an_calls_named_first(c, name); k >= 0; k = an_calls_named_next(k))
+      if (cplan_value_read(c, par, k)) return 1;
+    int use = elab_sole_spelling(c, name, except);
+    if (use == -1) return depth && !is_module_hook_name(name);
+    if (use < 0 || par[use] < 0) return 1;
+    int a = par[use];
+    if (nt_kind(nt, a) == NK_AliasMethodNode && nt_ref(nt, a, "old_name") == use)
+      except = nt_ref(nt, a, "new_name");
+    else if (nt_kind(nt, a) == NK_ArgumentsNode && par[a] >= 0 && nt_kind(nt, par[a]) == NK_CallNode &&
+             is_alias_method_name(nt_str(nt, par[a], "name")) && call_arg(nt, par[a], 1) == use)
+      except = call_arg(nt, par[a], 0);
+    else return 1;
+    name = vis_arg_name(nt, except);
+    if (!name) return 1;
+  }
+  return 1;
+}
 /* Is the value of definer call id read (its name's Symbol, or an attr's Array of them): where it stands, or, where
    it is the answer of the method its body is, through the class bodies it ends (a def's, or a define_method's or
    define_singleton_method's block), by
@@ -19108,10 +19131,7 @@ static int cplan_definer_value_used(Compiler *c, int id) {
   const int *av = dc >= 0 && (is_define_method_name(nt_str(nt, dc, "name")) || nt_name_is(nt, dc, SYM_DEFINE_SINGLETON_METHOD)) &&
                   (an = nt_ref(nt, dc, "arguments")) >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   const char *hn = d >= 0 ? nt_str(nt, d, "name") : ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
-  if (!hn || elab_name_spelled(c, hn, ac > 0 ? av[0] : -1, 0)) return 1;
-  for (int k = an_calls_named_first(c, hn); k >= 0; k = an_calls_named_next(k))
-    if (cplan_value_read(c, par, k)) return 1;
-  return 0;
+  return !hn || cplan_definer_result_read(c, par, hn, ac > 0 ? av[0] : -1);
 }
 static int ver_dm_keywords(const NodeTable *nt, int dm);
 static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader);

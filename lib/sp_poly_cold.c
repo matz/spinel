@@ -20294,14 +20294,29 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons) {
   sp_RbVal a = sp_box_poly_array(sp_Enumerator_to_a(e));
   return sp_enum_inherit_size(cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n), e);
 }
+/* A bounded String Range's members, laid out at each walk's start from its
+   ends as they are then: CRuby's Enumerator calls #each again at each walk,
+   so `e = s.upto("e")` walked after `s << "a"` counts from "aa" */
+typedef struct { sp_RbVal box; } sp_srange_each_cap;
+static void sp_srange_each_cap_scan(void *p) { sp_mark_rbval(((sp_srange_each_cap *)p)->box); }
+static void sp_srange_each_gen(sp_Fiber *f) {
+  sp_srange_each_cap *cap = (sp_srange_each_cap *)f->user_data;
+  sp_PolyArray *items = sp_srange_items_poly(sp_srange_value(cap->box.v.p));
+  SP_GC_ROOT(items);
+  for (sp_int i = 0; i < items->len; i++) sp_Fiber_yield(items->data[i]);
+  f->yielded_value = cap->box;   /* the walk answers the Range */
+}
 sp_Enumerator *sp_srange_each(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   if (!r.last) return sp_enum_size_nil(sp_Enumerator_new_from(box));
-  sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_from(sp_box_str_array(a)));
+  if (!r.first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  sp_srange_each_cap *cap = (sp_srange_each_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_srange_each_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->box = box;
+  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_gen(sp_srange_each_gen, cap, sp_box_nil()));
   /* (its #inspect names the Range, as CRuby's does) */
-  e->source = box; sp_gc_wb((void *)e);
+  e->source = box; e->has_src = TRUE; sp_gc_wb((void *)e);
   return e;
 }
 /* A String Range's blockless call that answers an Enumerator (map,

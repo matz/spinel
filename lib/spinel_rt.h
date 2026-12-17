@@ -16063,8 +16063,11 @@ static void sp_at_exit_begin(void) {
    Each hook reads `$!` as the exception ending the program, or as the last
    hook's that raised or exited, and nil when there is none: it starts with
    that one as the only exception being handled, so a raise in it takes that
-   one as its cause too, as in CRuby. */
-static int sp_at_exit_run(int status) {
+   one as its cause too, as in CRuby.
+
+   SP_COLD: it runs once, at exit, and every program compiles it -- ~2,300 RTL
+   lines at -O2, a quarter of `puts 1`'s; cold, cc optimizes it for size. */
+SP_COLD static int sp_at_exit_run(int status) {
   /* The hooks run at top level. A raise that reached here unhandled, or an exit
      from inside a walk, abandoned whatever walk it was inside; drop the frames
      it left, or the first hook to inspect or compare that same object is told

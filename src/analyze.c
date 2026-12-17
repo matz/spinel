@@ -43179,12 +43179,13 @@ static int cm_alias_call_precedes(Compiler *c, int ci, int id, const char *nm) {
    the alias statement sets it (cm_alias_flag_statements), and a call that
    may run ahead of the statement reads it. */
 static void cm_alias_flag_name(Compiler *c, int ci, const char *nm, char *out, size_t cap) {
-  size_t n = (size_t)snprintf(out, cap, "$__spinel_cma_");
-  for (const char *p = c->classes[ci].name; p && *p && n + 4 < cap; p++)
-    n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
-  if (n + 2 < cap) out[n++] = '_', out[n] = 0;
-  for (const char *p = nm; *p && n + 4 < cap; p++)
-    n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
+  /* The owner and spelling must both survive arbitrary identifier
+     lengths. Use their node-table identities across scope rebuilds. */
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *owner = c->classes[ci].name;
+  SpSymId cls = nt_sym_intern(nt, owner, strlen(owner));
+  SpSymId method = nt_sym_intern(nt, nm, strlen(nm));
+  snprintf(out, cap, "$__spinel_cma_%u_%u", (unsigned)cls, (unsigned)method);
 }
 static struct { int ci, node; const char *nm; } *g_cm_alias_flagged;
 static int g_ncm_alias_flagged;

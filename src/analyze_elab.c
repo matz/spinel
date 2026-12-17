@@ -13966,26 +13966,36 @@ static int lr_mod_seen(Compiler *c, int mod, int *seen, int *ns, int depth) {
     if ((k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) && lr_mod_seen(c, k->mix[i].mod, seen, ns, depth + 1)) return 1;
   return 0;
 }
+/* An original singleton entry sits behind prepends and ahead of
+   extensions. A record subclass still has to visit the record itself. */
+static int lr_cmethod_builtin_here(Compiler *c, int cls, const char *name, LoadPoint p) {
+  int owns = lr_core_reopening(c, cls)
+             ? builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | BSG_OWN).owner != NULL
+             : elab_record_class_of(c, cls) == cls && elab_record_cmethod(c, cls, name);
+  return owns && elab_original_cmethod_at(c, cls, name, p);
+}
 /* May a module stand twice among the modules on cls's class side: its extends and singleton prepends, theirs, and
    its superclasses'? (1 also where one is not the record's to tell) */
-static int lr_sg_mix_shared(Compiler *c, int cls) {
+static int lr_sg_mix_shared(Compiler *c, int cls, const char *name, LoadPoint p) {
   int seen[64], ns = 0;
   for (int d = 0; cls >= 0 && d <= lr_chain_bound(c); d++, cls = lr_super(c, cls)) {
     const LrClass *k = lr_class(c->lrec, cls);
     if (!k) return 1;
+    /* Only count paths the singleton lookup can actually reach. */
+    int builtin = lr_cmethod_builtin_here(c, cls, name, p);
     for (int i = 0; i < k->nmix; i++)
-      if ((k->mix[i].kind == LR_EXTEND || k->mix[i].kind == LR_SG_PREPEND) && lr_mod_seen(c, k->mix[i].mod, seen, &ns, 0)) return 1;
+      if ((k->mix[i].kind == LR_SG_PREPEND || (!builtin && k->mix[i].kind == LR_EXTEND)) &&
+          lr_mod_seen(c, k->mix[i].mod, seen, &ns, 0)) return 1;
+    if (builtin) break;
   }
   return 0;
 }
 /* The record can end at a reopened core class (File), even when
    its builtin singleton method is inherited (IO.open). Visit the
    reopening of each superclass before its own builtin entry. */
-static int lr_cmethod_next(Compiler *c, int cls, const char *name, LoadPoint p) {
+static int lr_cmethod_next(Compiler *c, int cls, const char *name) {
   if (!lr_core_reopening(c, cls)) return lr_super(c, cls);
   int slot = c->classes[cls].core_slot;
-  if (builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | BSG_OWN).owner &&
-      elab_original_cmethod_at(c, cls, name, p)) return LR_UNKNOWN_CLASS;
   for (int k = builtin_core_parent(slot); k >= 0; k = builtin_core_parent(k)) {
     int ci = comp_core_class(c, k);
     if (ci >= 0) return ci;
@@ -14004,13 +14014,16 @@ int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
        extends share in each one's place, so an undef in it would stop the walk ahead of a sibling's method, which
        CRuby's single placement of the module meets first: that walk answers only where no module is shared) */
     if (!lr_chain_at(c, cls, 1, p, 0)) {
-      if (shared < 0) shared = lr_sg_mix_shared(c, cls);
+      if (shared < 0) shared = lr_sg_mix_shared(c, cls, name, p);
       if (shared) break;
     }
     const LrDef *v = NULL;
-    int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
+    int builtin = lr_cmethod_builtin_here(c, cls, name, p);
+    unsigned how = LR_MIXIN_STOPS | (builtin ? LR_SHADOW : 0);
+    int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, how, &memo);
     if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }
-    cls = lr_cmethod_next(c, cls, name, p);
+    if (builtin) break;
+    cls = lr_cmethod_next(c, cls, name);
   }
   lr_memo_free(&memo);
   return res;
@@ -25206,7 +25219,9 @@ void elab_absent_aliases(Compiler *c) {
       if (v->kind != LR_ALIAS || !v->target || v->unplaced || v->body || v->absent) continue;
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
-      int stopped = h->b && h->a >= 0 && elab_cmethod_stops_at(c, h->a, v->target, elab_point_of(c, v->node));
+      LoadPoint p;
+      int stopped = h->b && h->a >= 0 && lr_call_point(c, v->node, h->a, &p) &&
+                    !elab_runs_later(c, v->node) && elab_cmethod_stops_at(c, h->a, v->target, p);
       if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
       /* (a `class Class` reopening is registered as the module Class__reopen) */

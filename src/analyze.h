@@ -358,6 +358,8 @@ typedef struct {
                            reach: the word changes the names from that one on only where the names ahead of it are present, so it writes the
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
+  int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
+                           Earlier hooks run before this name's version is written. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;

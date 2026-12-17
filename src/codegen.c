@@ -16126,14 +16126,14 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
 }
 
 /* The C text of class cid's #each as a fiber-backed Enumerator, boxed: the
-   __to_enum_each synthesized for a class whose #each yields
+   __to_enum#each synthesized for a class whose #each yields
    (synth_to_enum_generators), taking no argument. V is the boxed receiver.
    0 when the class has none to call. */
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
   ClassInfo *ci = &c->classes[cid];
   if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
   if (!comp_enum_reaches(c, cid)) return 0;
-  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum_each");
+  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
   if (h.mi < 0) return 0;
   int mi = h.mi, defc = h.def_class;
   TyKind mret = (TyKind)c->scopes[mi].ret;
@@ -23254,7 +23254,7 @@ static int rbs_name_writable(const char *name) {
 }
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
-   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), one whose name or a
+   `__noarg to_s`, `__to_enum#each`, `kind#__cond1`), one whose name or a
    keyword's is not UTF-8, which an RBS file cannot hold, one whose name RBS
    cannot write, and a Struct's iterator (scope_is_struct_synth), which the
    class inherits from Struct. */

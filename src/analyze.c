@@ -6159,7 +6159,7 @@ static int to_enum_builtin_method(const char *m) {
 /* Synthesize, on each user class whose yielding instance method `m` is the
    target of a `to_enum(:m)`/`enum_for(:m)` call, a lazy generator helper
 
-       def __to_enum_m
+       def __to_enum#m
          Enumerator.new do |__ey|
            m do |*__ev|
              Fiber.yield(__ev.length <= 1 ? __ev[0] : __ev)
@@ -6167,7 +6167,7 @@ static int to_enum_builtin_method(const char *m) {
          end
        end
 
-   so `recv.to_enum(:m)` (rewritten to `recv.__to_enum_m` by desugar_to_enum)
+   so `recv.to_enum(:m)` (rewritten to `recv.__to_enum#m` by desugar_to_enum)
    yields a real fiber-backed Enumerator. `m`'s yields flow through the rest
    param `__ev`; the `length<=1 ? [0] : self` collapse is CRuby's ary2sv
    (`[][0]` is nil), and `y << v` is emitted as a direct `Fiber.yield` so the
@@ -6183,7 +6183,7 @@ static void synth_to_enum_generators(Compiler *c) {
   int n0 = nt->count;
   /* A short-circuiting Enumerable call is served by the same generator: the
      redirect below routes `obj.first`/`take`/`find`/`take_while`/`include?`/
-     `lazy` through `__to_enum_each` so a class whose #each never ends still
+     `lazy` through `__to_enum#each` so a class whose #each never ends still
      answers (#3756). Seed "each" whenever such a call is in the program; an
      unused helper prunes by reachability like every other. */
   for (int id = 0; id < n0 && nnames == 0; id++) {
@@ -6245,7 +6245,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
         (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id)))) continue;
-    char hname[160]; snprintf(hname, sizeof hname, "__to_enum_%s", m->name);
+    char hname[160]; snprintf(hname, sizeof hname, "__to_enum#%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;
     for (int k = 0; k < ntr; k++)
@@ -6258,10 +6258,10 @@ static void synth_to_enum_generators(Compiler *c) {
     int k = kk / 3, sized = kk % 3 == 1, range_map = kk % 3 == 2;
     int ci = tc[k];
     const char *m = tm[k];   /* stable strdup: survives nt_new_node reallocs */
-    /* the second helper, `__to_sized_enum_m(..., __sz)`, for a call with a
+    /* the second helper, `__to_sized_enum#m(..., __sz)`, for a call with a
        size block: Enumerator.new(__sz), whose size calls the block
        (desugar_to_enum hands it on as a lambda). A prefix of its own: under
-       `__to_enum_sz_`, `to_enum(:sz_walk)` and a sized `to_enum(:walk)`
+       `__to_enum#sz_`, `to_enum(:sz_walk)` and a sized `to_enum(:walk)`
        named the same helper. */
     if (sized) {
       int want = 0;
@@ -6272,7 +6272,7 @@ static void synth_to_enum_generators(Compiler *c) {
        to_enum(:each) on the same Range has no size callback. */
     if (range_map && (ci != comp_core_class(c, CORE_RANGE) || !sp_streq(m, "each"))) continue;
     char hname[160]; snprintf(hname, sizeof hname, range_map ? "__to_range_map#%s" :
-                              sized ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+                              sized ? "__to_sized_enum#%s" : "__to_enum#%s", m);
     if ((sized || range_map) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
 
     int fyield = te_yield_step(nt);
@@ -14427,7 +14427,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             else if (is_enumerator_maker(ern) && nt_ref(nt, er, "arguments") < 0) ern = "each";
             /* ...and a program receiver's `to_enum(:m)` helper is m itself, whose
                block form returns what Enumerator#each returns */
-            else if (strncmp(ern, "__to_enum_", 10) == 0) ern += 10;
+            else if (strncmp(ern, "__to_enum#", 10) == 0) ern += 10;
             /* ...but a program's own method that takes no block (`def en =
                [1, 2].each`) answers an Enumerator of something else: given
                the block it would ignore it, so the Enumerator's each runs */
@@ -15071,8 +15071,8 @@ static const char *enum_source_helper(Compiler *c, int id, int cid, const char *
        (is_find_or_take_while(nm) && nt_ref(nt, id, "block") >= 0) ||
        (is_membership_alias(nm) && nt_ref(nt, id, "block") < 0) ||
        (is_each_window(nm) && cid == comp_core_class(c, CORE_RANGE)) || enum_gen_reads_only(nt, id, nm)) &&
-      call_target(c, id, cid, "__to_enum_each", CT_METHODS, NULL) >= 0)
-    return "__to_enum_each";
+      call_target(c, id, cid, "__to_enum#each", CT_METHODS, NULL) >= 0)
+    return "__to_enum#each";
   return "__enum_to_a";
 }
 
@@ -17102,7 +17102,7 @@ static int te_value_leaf(const TeCtx *x, int n) {
       if (strncmp(cn, "each", 4) == 0 || sp_streq(cn, "times") || sp_streq(cn, "upto") ||
           sp_streq(cn, "downto") || sp_streq(cn, "step") || sp_streq(cn, "loop")) return 0;
       /* nor is the guard's own Enumerator a value of the block form */
-      if (sp_streq(cn, "to_enum") || sp_streq(cn, "enum_for") || strncmp(cn, "__to_enum_", 10) == 0)
+      if (sp_streq(cn, "to_enum") || sp_streq(cn, "enum_for") || strncmp(cn, "__to_enum#", 10) == 0)
         return 0;
       /* `return self.dup`, `return clone`: the receiver's class is the each-like idiom's self */
       if (x->cls >= 0 && infer_type(x->c, n) == ty_object(x->cls)) return 0;
@@ -17254,7 +17254,7 @@ static int te_block_return_value(const TeCtx *x, int si) {
 /* Rewrite `recv.to_enum(:m, *a)` / `enum_for(:m, *a)` into a real Enumerator,
    dispatched on the receiver kind (needs the receiver type, so it runs in the
    fixpoint). A user-class receiver whose class defines a yielding `m` becomes
-   `recv.__to_enum_m` (the synthesized generator helper); a builtin receiver
+   `recv.__to_enum#m` (the synthesized generator helper); a builtin receiver
    becomes the plain blockless `recv.m(*a)`, which already lowers to a
    materialized Enumerator. Un-resolved or unsupported receivers are left
    untouched -- a leftover to_enum/enum_for is loudly rejected downstream (no
@@ -17306,8 +17306,8 @@ static int desugar_to_enum(Compiler *c) {
     if (rt == TY_POLY && recv >= 0 && !self_recv && extra == 0 && sp_streq(m, "each")) {
       int any_helper = 0;
       for (int k = 0; k < c->nclasses && !any_helper; k++)
-        if (call_target(c, id, k, "__to_enum_each", CT_OWN, NULL) >= 0) any_helper = 1;
-      nt_node_set_str(nt, id, "name", any_helper ? "__to_enum_each" : "__poly_enum_for");
+        if (call_target(c, id, k, "__to_enum#each", CT_OWN, NULL) >= 0) any_helper = 1;
+      nt_node_set_str(nt, id, "name", any_helper ? "__to_enum#each" : "__poly_enum_for");
       int empty = ast_args(nt, NULL, 0);
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
@@ -17330,7 +17330,7 @@ static int desugar_to_enum(Compiler *c) {
         nt_name_is(nt, recv, SYM_U_SELF) && es && es->class_id < 0 && es->name &&
         strncmp(es->name, "__int_", 6) == 0) {
       int ic = comp_core_class(c, CORE_INTEGER);
-      char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+      char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum#%s" : "__to_enum#%s", m);
       if (ic >= 0 && call_target(c, id, ic, ihname, CT_METHODS, NULL) >= 0) reopen_ci = ic;
     }
     /* an explicit builtin receiver whose class the program reopens with a
@@ -17339,12 +17339,12 @@ static int desugar_to_enum(Compiler *c) {
     if (reopen_ci < 0 && recv >= 0 && !self_recv && !ty_is_object(rt) && rt != TY_POLY) {
       int ck = core_of_type(rt);
       int ic = ck >= 0 ? comp_core_class(c, ck) : -1;
-      char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+      char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum#%s" : "__to_enum#%s", m);
       if (ic >= 0 && is_builtin_reopen(c->classes[ic].name) && call_target(c, id, ic, ihname, CT_METHODS, NULL) >= 0)
         reopen_ci = ic;
     }
     if (ty_is_object(rt) || toplevel || reopen_ci >= 0) {
-      char hname[160]; snprintf(hname, sizeof hname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+      char hname[160]; snprintf(hname, sizeof hname, szb >= 0 ? "__to_sized_enum#%s" : "__to_enum#%s", m);
       int helper = toplevel ? call_target(c, id, -1, hname, CT_TOP, NULL)
                  : call_target(c, id, reopen_ci >= 0 ? reopen_ci : ty_object_class(rt), hname, CT_METHODS, NULL);
       if (helper < 0) continue;  /* no yielding m: leave */

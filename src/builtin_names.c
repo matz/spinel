@@ -3697,7 +3697,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__noarg to_s",    noarg_to_s,    (int)(sizeof noarg_to_s / sizeof noarg_to_s[0]) },
     { "__noarg inspect", noarg_inspect, (int)(sizeof noarg_inspect / sizeof noarg_inspect[0]) },
     { "__enum_to_a",     enum_to_a,     (int)(sizeof enum_to_a / sizeof enum_to_a[0]) },
-    { "__to_enum_each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
+    { "__to_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
   };
   if (!name || i < 0) return 0;
   for (size_t k = 0; k < sizeof tbl / sizeof tbl[0]; k++) {

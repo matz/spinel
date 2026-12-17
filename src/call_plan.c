@@ -12316,6 +12316,32 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
   return op;
 }
 
+ArrayPushKind cplan_array_push(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!ty_is_array(rt) || !name || !is_push_alias(name)) return CP_PUSH_NONE;
+  int argc;
+  const int *av = call_args(nt, id, &argc);
+  if (!argc || cplan_user(c, id).dispatch != CP_NONE) return CP_PUSH_NONE;
+  int recv = nt_ref(nt, id, "receiver");
+  if (ty_is_prim_array(rt) && recv >= 0 && nt_kind(nt, recv) == NK_ArrayNode) {
+    for (int i = 0; i < argc; i++) {
+      Repr v = repr_of(c, av[i]);
+      if (!v.untyped && v.as_ty != ty_array_elem(rt)) return CP_PUSH_LIFT_LITERAL;
+    }
+  }
+  if (argc != 1 || nt_ref(nt, id, "block") >= 0 ||
+      (!ty_is_prim_array(rt) && rt != TY_POLY_ARRAY)) return CP_PUSH_SPECIAL;
+  NodeKind arg = nt_kind(nt, av[0]);
+  if (nt_is_nonpos_arg_kind(arg) || arg == NK_ForwardingArgumentsNode) return CP_PUSH_SPECIAL;
+  /* A fresh, widened result needs a different receiver. Never re-enter
+     inference from this query to decide how that receiver is rebuilt. */
+  if (rt != TY_POLY_ARRAY && repr_as_ty(c, id) == TY_POLY_ARRAY) return CP_PUSH_SPECIAL;
+  const BuiltinOp *row = cplan_builtin_op_row(c, id, rt, name, 0, NULL);
+  return row && row->recv == BOP_ANY_ARRAY && row->argc_min == 1 && row->argc_max == 1 &&
+         (row->flags & BOPF_SELF) ? CP_PUSH_ONE : CP_PUSH_SPECIAL;
+}
+
 const BuiltinOp *cplan_boxed_fallback_row(Compiler *c, int id, const char *name, TyKind slot, int *argc) {
   if (slot != TY_POLY && slot != TY_STRING) return NULL;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 1, argc);

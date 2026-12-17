@@ -2851,6 +2851,29 @@ sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
 const char*sp_PolyPolyHash_inspect(sp_PolyPolyHash*h)
 {return h?sp_inspect_container(sp_box_obj(h,SP_BUILTIN_POLY_POLY_HASH)):SPL("nil");}
 
+/* A default assigned as a Proc takes the actual table and boxed key.
+   Keep the arguments alive if the block clears or replaces the Proc. */
+static sp_RbVal sp_call_hash_default(sp_RbVal table, sp_RbVal key, void *self) {
+  SP_GC_ROOT_RBVAL(table);
+  SP_GC_ROOT_RBVAL(key);
+  SP_GC_ROOT(self);
+  return sp_penum_call2((sp_Proc *)self, table, key);
+}
+
+sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self) {
+  return sp_call_hash_default(sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH), key, self);
+}
+
+sp_RbVal sp_dyn_sym_hash_dproc(sp_SymPolyHash *h, sp_sym key, void *self) {
+  return sp_call_hash_default(sp_box_obj(h, SP_BUILTIN_SYM_POLY_HASH), sp_box_sym(key), self);
+}
+
+sp_RbVal sp_dyn_str_hash_dproc(sp_StrPolyHash *h, const char *key, void *self) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT(self);
+  return sp_call_hash_default(sp_box_obj(h, SP_BUILTIN_STR_POLY_HASH), sp_box_str_new(key), self);
+}
+
 /* Detached default_proc bridge for copied typed hashes (e.g. Hash#compact):
    captures fn + env at copy time so clearing or replacing source.default_proc
    later cannot null-deref or alter the copy's default_proc. */
@@ -2911,7 +2934,7 @@ static void sp_copy_typed_hash_default(sp_PolyPolyHash *h, sp_RbVal v) {
     default: break;
   }
   if (str_fn || sym_fn) {
-    if (sp_hash_default_is_proc(dp_env)) {
+    if (str_fn == sp_dyn_str_hash_dproc || sym_fn == sp_dyn_sym_hash_dproc) {
       /* Detach Ruby Proc directly so mutating source.default_proc cannot
          affect the copy and foreign keys (e.g. copy[123]) invoke the proc. */
       h->dproc = sp_dyn_hash_dproc;
@@ -3080,20 +3103,13 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       default: return;
     }
   }
-  /* The default too, when the mutator may have set one (`with_default`: a
-     boxed `h.default = v` set it on the copy; a `replace` keeps the
-     receiver's own, as the typed emitter does). An Integer- or
-     String-valued variant holds one of its own kind (or nil); the Symbol-
-     and String-keyed poly variants hold any value. A default PROC set
-     through the box (a PolyPolyHash body) has no slot of its signature in
-     a typed variant: refused, like a key of the wrong kind, rather than
-     dropped. The copy may still have the original's typed callback or
-     Ruby Proc, in which case there is nothing to write back. */
+  /* Validate the default before changing any entries. A Ruby Proc can
+     move between the three layouts with a default callback. A compiled
+     callback needs the table layout it was compiled against. */
   if (with_default) {
-    void *env = orig.cls_id == SP_BUILTIN_SYM_POLY_HASH ? ((sp_SymPolyHash *)orig.v.p)->dproc_self
-              : orig.cls_id == SP_BUILTIN_STR_POLY_HASH ? ((sp_StrPolyHash *)orig.v.p)->dproc_self : NULL;
-    if (work->dproc && work->dproc != sp_poly_hash_detached_dproc_bridge &&
-        !(env && work->dproc == sp_dyn_hash_dproc && work->dproc_self == env))
+    int typed_proc = orig.cls_id == SP_BUILTIN_SYM_POLY_HASH || orig.cls_id == SP_BUILTIN_STR_POLY_HASH;
+    if (work->dproc && !(typed_proc && (work->dproc == sp_dyn_hash_dproc ||
+                                        work->dproc == sp_poly_hash_detached_dproc_bridge)))
       sp_raise_cls("TypeError", sp_sprintf("can't store a default proc in a %s through a boxed receiver",
                                            sp_poly_class_name(orig)));
     switch (orig.cls_id) {
@@ -3147,9 +3163,12 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       sp_StrPolyHash *h = (sp_StrPolyHash *)orig.v.p;
       sp_StrPolyHash_clear(h);
       if (with_default) {
-        /* (the setter took the proc off the copy: a bridge is the original's own, left as it is) */
-        if (!work->dproc) { h->dproc = NULL; h->dproc_self = NULL; }
-        sp_gc_wb((void *)h); h->default_v = work->default_v;
+        sp_gc_wb(h);
+        h->default_v = work->default_v;
+        if (work->dproc != sp_poly_hash_detached_dproc_bridge) {
+          h->dproc = work->dproc ? sp_dyn_str_hash_dproc : NULL;
+          h->dproc_self = work->dproc_self;
+        }
       }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
@@ -3161,9 +3180,12 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       sp_SymPolyHash *h = (sp_SymPolyHash *)orig.v.p;
       sp_SymPolyHash_clear(h);
       if (with_default) {
-        /* (the setter took the proc off the copy: a bridge is the original's own, left as it is) */
-        if (!work->dproc) { h->dproc = NULL; h->dproc_self = NULL; }
-        sp_gc_wb((void *)h); h->default_v = work->default_v;
+        sp_gc_wb(h);
+        h->default_v = work->default_v;
+        if (work->dproc != sp_poly_hash_detached_dproc_bridge) {
+          h->dproc = work->dproc ? sp_dyn_sym_hash_dproc : NULL;
+          h->dproc_self = work->dproc_self;
+        }
       }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
@@ -10634,14 +10656,14 @@ sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key) {
     case SP_BUILTIN_SYM_POLY_HASH: {
       sp_SymPolyHash *h = (sp_SymPolyHash *)recv.v.p;
       if (!h->dproc) return h->default_v;
-      if (sp_hash_default_is_proc(h->dproc_self)) return sp_penum_call2(h->dproc_self, recv, key);
+      if (h->dproc == sp_dyn_sym_hash_dproc) return sp_call_hash_default(recv, key, h->dproc_self);
       sp_sym k = key.tag == SP_TAG_INT ? (sp_sym)key.v.i : (sp_sym)0;
       return h->dproc(h, k, h->dproc_self);
     }
     case SP_BUILTIN_STR_POLY_HASH: {
       sp_StrPolyHash *h = (sp_StrPolyHash *)recv.v.p;
       if (!h->dproc) return h->default_v;
-      if (sp_hash_default_is_proc(h->dproc_self)) return sp_penum_call2(h->dproc_self, recv, key);
+      if (h->dproc == sp_dyn_str_hash_dproc) return sp_call_hash_default(recv, key, h->dproc_self);
       const char *nm = (key.tag == SP_TAG_SYM || key.tag == SP_TAG_INT) && sp_sym_name_fn
                          ? sp_sym_name_fn((sp_sym)key.v.i) : "";
       return h->dproc(h, nm ? nm : "", h->dproc_self);
@@ -12448,14 +12470,6 @@ sp_RbVal sp_fiber_storage_copy_hash(sp_RbVal v) {
     return sp_box_obj(dst, SP_BUILTIN_SYM_POLY_HASH);
   }
   if (v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return sp_poly_dup(v, 0);
-  /* Validation leaves a String-keyed source empty. Its Ruby Proc accepts
-     Symbol keys too, and must receive the new store rather than its source. */
-  if (v.cls_id == SP_BUILTIN_STR_POLY_HASH) {
-    sp_StrPolyHash *src = v.v.p;
-    if (src->dproc && sp_hash_default_is_proc(src->dproc_self))
-      return sp_box_obj(sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, src->dproc_self),
-                        SP_BUILTIN_POLY_POLY_HASH);
-  }
   /* An empty String/Integer-keyed Hash must accept future Symbol writes. */
   return sp_box_obj(sp_poly_hash_merge(v, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);
 }

@@ -3478,7 +3478,7 @@ int an_program_builds_methods(Compiler *c) {
   memo_nt = c->nt; memo = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
     const char *n = nt_str(c->nt, id, "name");
-    if (n && (sp_streq(n, "method") || sp_streq(n, "instance_method") ||
+    if (n && (sp_streq(n, "method") || is_instance_method_name(n) ||
               sp_streq(n, "unbind"))) { memo = 1; break; }
   }
   return memo;

@@ -6555,12 +6555,32 @@ static int public_method_own_def(Compiler *c, int id) {
 int desugar_public_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  static const char *const pmn[] = { "public_method", NULL };
-  int *calls, ncalls = an_calls_named_any(c, pmn, nt->count, &calls);
+  int *calls, ncalls = an_calls_named_if(c, is_public_method_lookup, nt->count, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    if (is_instance_method_name(nm)) {
+      /* Only lower a known program capture. Leave missing names, builtins
+         and the class's own lookup methods to their usual call paths. */
+      int recv = nt_ref(nt, id, "receiver"), argc;
+      nt_call_args(nt, id, &argc);
+      if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+      const char *sym = method_sym_arg(c, id);
+      if (!sym) continue;
+      int ci = class_recv_static_ci(c, recv);
+      if (ci < 0 || call_target(c, id, ci, nm, CT_CMETHOD, NULL) >= 0 ||
+          cplan_cmethod_undef_at(c, id, ci, nm) || cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC ||
+          call_target(c, id, ci, sym, CT_CAPTURE, NULL) < 0) continue;
+      nt_node_set_str(nt, id, "name", "instance_method");
+      /* The original lookup was public. The visibility of the separate
+         instance_method entry does not affect it. */
+      nt_set_ignore_visibility(nt, id, 1);
+      nt_mark_builtin_call(nt, id);
+      nt_node_set_int(nt, id, "public_capture", 1);
+      changed = 1;
+      continue;
+    }
     if (!nm || !sp_streq(nm, "public_method")) continue;
     /* (a name the run decides becomes the dynamic `method`'s arms, which
        desugar_dynamic_method_inner builds from the receiver's names) */

@@ -1236,7 +1236,32 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
    the method behind the layer. */
 static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to);
 static void emit_held_method_nil_test(int tr, const char *reader, Buf *b);
+/* Direct readers can skip building a Method, including a copy or a
+   super_method. A failed public lookup must still raise before the
+   reader's arguments. Stop at a variable: its capture has already run. */
+static int emit_closed_instance_lookup(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode) {
+    const char *name = nt_str(nt, recv, "name");
+    if (is_instance_method_name(name) && nt_int(nt, recv, "public_capture", 0)) {
+      int closed = cplan_method_call(c, recv).closed;
+      if (!closed || closed == CP_CLOSED_RUN) return 0;
+      buf_puts(b, "({ (void)(");
+      emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); ");
+      emit_unread_value(c, id, b);
+      buf_puts(b, "; })");
+      return 1;
+    }
+    if (!is_super_method_name(name) && !nt_name_is(nt, recv, SYM_DUP) && !nt_name_is(nt, recv, SYM_CLONE) &&
+        !is_bind_name(name) && !is_unbind_name(name)) break;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  return 0;
+}
+
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   int recv = x->recv;
   int mnp = method_recv_node(c, recv);
   int imip = mnp >= 0 ? method_obj_target_mi(c, mnp) : -1;
@@ -1640,6 +1665,7 @@ static void emit_held_method_open(Compiler *c, int recv, int tr, const char *rea
 /* Binding preserves the captured fn. The entry's target list supplies
    each definition's descriptor and ABI; its live cells are not read again. */
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   CallPlan plan = cplan_method_call(c, x->id);
   int mi = plan.mi;
   if (plan.dispatch != CP_SWITCH && (mi < 0 || !bam_poly_wrapper(c, mi)))
@@ -2189,6 +2215,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
    keyword block (a required keyword, which counts as one fixed argument) all
    contribute to that required count. */
 int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   const NodeTable *nt = c->nt;
   int recv = x->recv;
   CallPlan plan = cplan_method_call(c, x->id);
@@ -3742,6 +3769,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       mop == MOBJ_OP_BIND_CALL) {
     CallPlan plan = cplan_method_call(c, id);
     int t2 = plan.mi;
+    if (emit_closed_instance_lookup(c, id, recv, b)) return 1;
     if (plan.dispatch != CP_SWITCH && emit_bind_call_target(c, id, recv, t2, argv, argc, b)) return 1;
     /* ...and where no direct call fits (a boxed receiver's wrapper, whose
        obj rides a holder; an obj the record cannot prove an instance of the
@@ -4391,7 +4419,8 @@ static void emit_capture_closed_raise(Compiler *c, const char *mn, const CallPla
     buf_printf(b, sg ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", plan->closed_cls);
   buf_puts(b, "sp_exc_stage_name(");
   emit_str_literal(b, mn ? mn : "");
-  buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for class '%s%%s%s' is %s\", \"", sg ? "#<Class:" : "",
+  int mod = !sg && plan->closed_cls >= 0 && comp_class_is_module(c, &c->classes[plan->closed_cls]);
+  buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"method '%%s' for %s '%s%%s%s' is %s\", \"", mod ? "module" : "class", sg ? "#<Class:" : "",
              sg ? ">" : "", plan->closed == SP_VIS_PRIVATE ? "private" : "protected");
   emit_c_escaped(b, mn ? mn : "");
   buf_puts(b, "\", \"");

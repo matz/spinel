@@ -13529,6 +13529,8 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls) {
     if (bsym) sym = bsym;
   }
   int recv = nt_ref(c->nt, id, "receiver"), sg = mi >= 0 ? c->scopes[mi].is_cmethod : 0, ci = sym ? cm_capture_class(c, id, NULL) : -1;
+  int instance = sym && is_instance_method_name(nt_str(c->nt, id, "name"));
+  if (instance) ci = cplan_instance_capture_class(c, id);
   /* (a class side's on self or bare in a class method too, as its readers ask it: cells_reader_class) */
   int rc = sym && sg && capture_cells_shape(c->nt, id) ? cells_reader_class(c, id) : -2;
   if (ci < 0 && rc >= 0) ci = rc;
@@ -13540,13 +13542,17 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls) {
   }
   int may_nil = 0;
   if (sym && ci < 0 && !sg) ci = capture_inst_recv_class(c, id, &may_nil);
-  if (sym && !sg && elab_method_body_word(c, sym, 0)) {
+  /* A conditional visibility change on the defining class may leave
+     the final table different from the state at the lookup. Require
+     the same run-time evidence as a public_method capture. */
+  int gated = instance && mi >= 0 && ci == c->scopes[mi].class_id && elab_method_vis_gated(c, sym);
+  if (sym && !sg && (gated || elab_method_body_word(c, sym, 0))) {
     int nd = 0;
     const int *ds = ci >= 0 ? comp_descendants(c, ci, &nd) : NULL;
     int exact = ci >= 0 && !may_nil;
     for (int j = 0; j < nd && exact; j++)
       exact = recv >= 0 && cls_fact_excludes(c, recv, ds[j]);
-    int affected = ci < 0 || elab_class_body_word(c, ci, 0, sym, !exact);
+    int affected = gated || ci < 0 || elab_class_body_word(c, ci, 0, sym, !exact);
     if (affected) {
       LoadPoint p = elab_point_of(c, id);
       int bvis = ci >= 0 && !may_nil ? elab_method_vis_at(c, ci, sym, 0, p) : -1;
@@ -13571,6 +13577,12 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls) {
   if (may_nil) ci = -1;
   if (mi < 0) return 0;
   int v = ci >= 0 ? cplan_method_vis(c, id, ci, sym, sg ? CPV_CMETHOD : 0, NULL) : SP_VIS_PUBLIC;
+  /* A constant names the exact lookup class, even inside a rescue
+     region. Its declared visibility includes inherited visibility words. */
+  if (instance && ci >= 0 && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) {
+    *cls = (short)ci;
+    return v;
+  }
   if (v == SP_VIS_PUBLIC || elab_method_vis_unplaced(c, sym) ||
       (elab_method_vis_varies(c, sym) && !(!sg && ci >= 0 && elab_method_vis_tied(c, ci, sym, c->scopes[mi].class_id, elab_point_of(c, id))) && elab_method_vis_at(c, ci, sym, sg, elab_point_of(c, id)) != v))
     return 0;   /* (a word that takes a name the run's cells decide counts as run, the table's visibility: the capture's NameError is the word's, as it was; no cell tells a capture's) */

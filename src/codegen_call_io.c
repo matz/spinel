@@ -2124,13 +2124,15 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     }
     /* (the format a splat's first element: as the boxed receiver's printf takes it, below) */
     if (is_printf_name(name) && argc >= 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
-      int tpa = ++g_tmp, tfv = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
+      int tpa = ++g_tmp, tfv = ++g_tmp, tio = ++g_tmp;
+      /* (the receiver held ahead of the arguments, which may rebind it) */
+      buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", tio, r, tio);
+      buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
       emit_push_format_arg_list(c, argv, argc, tpa, b);
       buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); ", tpa);
       buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tfv, tpa, tfv);
-      buf_printf(b, "sp_File_write_bin(%s, sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d)); sp_box_nil(); })",
-                 r, tfv, tpa);
+      buf_printf(b, "sp_File_write_bin(_t%d, sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d)); sp_box_nil(); })",
+                 tio, tfv, tpa);
       free(rb.p); return 1;
     }
     if (is_printf_name(name) && argc >= 1) {

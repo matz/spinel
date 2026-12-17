@@ -60,3 +60,10 @@ a = ["a\0b"]
 printf(*a.reverse)
 puts
 STDOUT.freeze
+
+# the IO printf writes to the receiver as it was before its arguments ran
+io = $stdout
+a3 = ["%s
+", "x"]
+io.printf(*a3, (io = $stderr))
+p io == $stderr

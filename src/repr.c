@@ -1211,7 +1211,8 @@ int repr_boxed_to_s_operand(Compiler *c, int v) {
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
   const char *nm = nt_str(nt, v, "name");
   int recv = nt_ref(nt, v, "receiver");
-  if (!is_to_s_name(nm) || recv < 0 || call_plain_argc(c, v) != 0 || cplan_main_text_call(c, v) ||
+  if (!(is_to_s_name(nm) || (nm && !strcmp(nm, "to_str"))) || recv < 0 || call_plain_argc(c, v) != 0 ||
+      cplan_main_text_call(c, v) ||
       nt_ref(nt, v, "block") >= 0 || repr_of(c, recv).kind != RK_BOXED ||
       comp_ntype_settled(c, v) != TY_STRING) return -1;
   int targets[CPT_MAX], n = cplan_targets(c, v, targets, CPT_MAX);

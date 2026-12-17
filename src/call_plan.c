@@ -1364,7 +1364,8 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   free(t);
   /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it;
      a top-level def has no Object class method, so it still takes the root default) */
-  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0) return -1;
+  /* (a writer, `o.name = v`, has no builtin trial to land on: the root default takes it) */
+  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0 && !name_is_plain_setter(name)) return -1;
   return p.mi;
 }
 
@@ -9327,6 +9328,12 @@ static int hook_versions(Compiler *c, int cls, const char *name, ElabVersion *vs
 /* See call_plan.h. */
 int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out) {
   if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
+  /* (only a hook whose cells ver_cells_settle keeps, one ver_need_hooks gave a chain guard: the record is taken again
+     on the table codegen reads, and its span there can lack a version the one ver_need_hooks read had) */
+  int guarded = 0;
+  for (int k = 0; k < c->nver_guards && !guarded; k++)
+    guarded = c->ver_guards[k].chain && c->ver_guards[k].cls == ci && !c->ver_guards[k].sg && sp_streq(c->ver_guards[k].name, name);
+  if (!guarded || (!c->classes[ci].instantiated && !(c->classes[ci].name && is_builtin_reopen(c->classes[ci].name)))) return 0;
   int is_coerce = sp_streq(name, "coerce");
   int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
   if (!is_coerce && ix >= 0 && c->ver_entries[ix].scope >= 0 && c->ver_entries[ix].absent == 2) return 0;
@@ -20818,7 +20825,8 @@ static int cpoly_obj_default_n(Compiler *c, int id, const char *name, int kwh, i
    class answers ahead, and it is the whole default. */
 static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_val, PolyPlan *p, int *cap) {
   const char *ahead[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
+  (void)is_setter_val;
+  int nahead = 0, mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Scope *ms = &c->scopes[mi];
   TyKind rs = repr_method_ret_ty(ms);
@@ -27362,7 +27370,9 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      if (!n && t >= 0 && super_through_guard(c, t)) {
+      /* (not a module's own method's super: the module's methods run as its includers' copies, whose supers ask
+         their own entries) */
+      if (!n && t >= 0 && super_through_guard(c, t) && !comp_class_is_module(c, &c->classes[s->class_id])) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,
@@ -30163,13 +30173,23 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   return (CplanClassHook){ tmi, comp_class_is_module(c, &c->classes[def]) ? i : def };
 }
 
+/* Can a conversion hook's switch call method mi by its function: one written out, or a yielding one's proc-form
+   clone, which is written out where its source is reached (proc_form_live) though the reachability pass, which ran
+   before the hooks name it, left the clone's own flag unset */
+static int conv_hook_callable(Compiler *c, int mi) {
+  if (scope_has_callable_symbol(c, mi)) return 1;
+  const Scope *s = &c->scopes[mi];
+  return s->is_proc_form && proc_form_live(c, mi) && !scope_is_shadowed(c, mi) && !comp_scope_copied_away(c, mi);
+}
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap) {
   if (err_msg && err_cap) err_msg[0] = '\0';
   CplanClassHook none = { -1, -1 };
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml);
   if (mi < 0 || cplan_undefined(c, cid, 0, "to_ary")) return none;
-  if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && scope_has_callable_symbol(c, mi))
+  /* (a yielding one, or the alias of one, by its clone that takes the block as a proc: none here) */
+  { int pfi = scope_proc_form_of(c, mi); if (pfi >= 0) mi = pfi; }
+  if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
     return (CplanClassHook){ mi, ml.def_class };
   if (err_msg && err_cap && !c->scopes[mi].is_cmethod)
     call_static_arity_error(c, &c->scopes[mi], 0, NULL, err_msg, err_cap);
@@ -30201,7 +30221,7 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
   }
   int mi = raw_mi;
   { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
-  if (mi >= 0 && ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && scope_has_callable_symbol(c, mi))
+  if (mi >= 0 && ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
     return (CplanClassHook){ mi, ml.def_class };
   if (!c->classes[cid].is_data) {
     int ar_mi = raw_mi;

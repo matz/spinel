@@ -3541,6 +3541,12 @@ int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned fl
 const char *cplan_self_text(Compiler *c, int id, int ci, char *buf, size_t cap);
 
 int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
+/* The program's method of the name a boxed Array's or Hash's lookup finds at
+   call id (the class reopened, or a module it prepends or includes), or -1
+   (analyze_infer.c). */
+int an_poly_builtin_owner(Compiler *c, int id, const char *name);
+/* The same for one builtin class (CORE_ARRAY, CORE_HASH). */
+int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */

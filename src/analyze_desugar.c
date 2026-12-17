@@ -15532,6 +15532,20 @@ static int call_block_shared(const NodeTable *nt, int id, int blk) {
   }
   return 0;
 }
+/* An Integer the run knows: an Integer-typed value, or under --int-overflow=promote (where `n - 1` may widen to a
+   Bignum and so is boxed) the +, - or * of such values */
+static int ene_int_count(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 8) return 0;
+  if (nt_kind(nt, id) == NK_IntegerNode) return 1;
+  TyKind t = infer_type(c, id);
+  if (t == TY_INT || t == TY_BIGINT) return 1;
+  if (t != TY_POLY || !g_promote_mode || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *op = nt_str(nt, id, "name");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (!op || ac != 1 || (!sp_streq(op, "+") && !sp_streq(op, "-") && !sp_streq(op, "*"))) return 0;
+  return ene_int_count(c, nt_ref(nt, id, "receiver"), depth + 1) && ene_int_count(c, av[0], depth + 1);
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -15547,8 +15561,15 @@ int desugar_enum_no_each_call(Compiler *c) {
     const char *emsg = NULL;
     int form = enum_call_no_each_form(nt, id, &emsg);
     /* (a count's ArgumentError is followed by what a good count answers: the paren keeps its type) */
+    /* (each_slice(n) and each_cons(n) with an Integer count that only the run knows: the count is
+       read and checked as the call runs, and the Enumerator answered) */
+    int dyn_count = 0;
+    if (form == ENE_NONE && nt_ref(nt, id, "block") < 0 && (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons"))) {
+      int dac = 0; const int *dav = nt_call_args(nt, id, &dac);
+      dyn_count = dac == 1 && nt_kind(nt, dav[0]) != NK_IntegerNode && ene_int_count(c, dav[0], 0);
+    }
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY || (form == ENE_ARGERR && nt_ref(nt, id, "block") < 0) ||
-                    (form == ENE_NONE && enum_call_blockless_enumerator(nt, id));
+                    (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
     if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -15604,7 +15625,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; i < ac; i++) {
       int a = i < 8 ? cargs[i] : av[i];
       if (!subtree_has_side_effect(c, a)) continue;
-      if (!in_recv) { abody[na++] = a; continue; }
+      if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -15626,6 +15647,19 @@ int desugar_enum_no_each_call(Compiler *c) {
         /* (each_slice(0): the count's ArgumentError before each runs) */
         int ra[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, emsg) };
         abody[na++] = ast_call_args(nt, -1, "raise", ra, 2);
+      }
+      else if (dyn_count) {
+        /* (...and a count the run knows: `raise ArgumentError, ... if n <= 0`) */
+        int ra[2] = { ast_const_read(nt, "ArgumentError"),
+                      ast_str(nt, sp_streq(nm, "each_slice") ? "invalid slice size" : "invalid size") };
+        int rz = ast_call_args(nt, -1, "raise", ra, 2);
+        int z = nt_new_node(nt, "IntegerNode");
+        nt_node_set_int(nt, z, "value", 0);
+        int le = ast_call_args(nt, nt_clone_subtree(nt, cargs[0]), "<=", &z, 1);
+        int ifn = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, ifn, "predicate", le);
+        nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &rz, 1));
+        abody[na++] = ifn;
       }
       each = ast_call_args(nt, r, "each", NULL, 0);
     }

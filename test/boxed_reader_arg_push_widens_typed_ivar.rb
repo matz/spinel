@@ -60,3 +60,53 @@ pick = ARGV.size > 5 ? kb : IntBox.new
 fill(pick.items)
 p pick.items
 p kb.items
+
+# A Struct a helper builds from a declared Array[String] parameter is left
+# typed: its constructor's argument is not a new Array, so the member cannot
+# widen without a copy of the caller's (the push only ever reaches IntBoxH).
+class IntBoxH
+  attr_reader :items
+  def initialize = @items = [1]
+end
+SH = Struct.new(:items)
+def mk_h(a) = SH.new(a)
+# @rbs (Array[String]) -> SH
+def outer_h(s) = mk_h(s)
+def fill_h(a) = a << 5
+kh = outer_h(["k"])
+pick_h = ARGV.size > 5 ? kh : IntBoxH.new
+fill_h(pick_h.items)
+p pick_h.items, kh.items
+
+# A class whose ivar keeps a constructor argument a caller passes from a
+# local widens with that local: the push lands in the caller's Array.
+class OwnA
+  attr_reader :items
+  def initialize(x) = @items = x
+end
+class OwnB
+  attr_reader :items
+  def initialize = @items = ["b"]
+end
+def fill_o(x) = x << 5
+ints = [1, 2]
+owns = [OwnA.new(ints), OwnB.new]
+owns.each { |o| fill_o(o.items) }
+p ints, ints.sum
+p owns.map(&:items), owns[0].items.equal?(ints)
+
+# A Struct built by `k[a]` on a class value from a declared Array[String]
+# parameter is a construction too, and its member is left typed.
+class IntBoxK
+  attr_reader :items
+  def initialize = @items = [1]
+end
+SKK = Struct.new(:items)
+# @rbs (Array[String]) -> untyped
+def outer_k(s) = build_k(SKK, s)
+def build_k(k, a) = k[a]
+k1 = outer_k(["k"])
+def fill_k(a) = a << 5
+pick_k = ARGV.size > 5 ? k1 : IntBoxK.new
+fill_k(pick_k.items)
+p pick_k.items, k1.items

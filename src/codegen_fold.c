@@ -12185,19 +12185,36 @@ void arg_layout_free(ArgLayout *L) {
   L->from = NULL; L->arg = NULL;
 }
 
+static int positional_layout_is_identity(Compiler *c, Scope *m) {
+  scope_param_shape(c, m);
+  return m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m);
+}
+
 /* The argument parameter i takes among `pos_argc` plain positional ones, by
    the layout (arg_layout), or -1 when none reaches it: what inference reads
    to type a parameter from a bare `super`'s forwarded positionals. */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i) {
   if (!m || i < 0 || i >= m->nparams) return -1;
-  scope_param_shape(c, m);
-  if (m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m))
-    return i < pos_argc ? i : -1;
+  if (positional_layout_is_identity(c, m)) return i < pos_argc ? i : -1;
   ArgLayout L;
   arg_layout(c, m, NULL, pos_argc, -1, 0, &L);
   int a = i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
   arg_layout_free(&L);
   return a;
+}
+
+/* The inverse query for a call with one positional operand. A post
+   parameter may follow many defaults. Build that layout only once. */
+int arm_arg_param(Compiler *c, Scope *m) {
+  if (!m || m->nparams == 0) return -1;
+  if (positional_layout_is_identity(c, m)) return 0;
+  ArgLayout L;
+  arg_layout(c, m, NULL, 1, -1, 0, &L);
+  int pi = -1;
+  for (int i = 0; i < L.n; i++)
+    if (L.from[i] == ARG_NODE && L.arg[i] == 0) { pi = i; break; }
+  arg_layout_free(&L);
+  return pi;
 }
 
 /* Does parameter i of m take the argument written at index i, ahead of the
@@ -13672,13 +13689,6 @@ static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *sel
   emit_disp_arm_assign(c, s, call.p, slot, rtmp, b);
   buf_puts(b, "break; }");
   free(apre.p); free(call.p);
-}
-
-/* See codegen_internal.h. */
-int arm_arg_param(Compiler *c, Scope *m) {
-  for (int i = 0; i < m->nparams; i++)
-    if (arg_layout_plain_arg(c, m, 1, i) == 0) return i;
-  return -1;
 }
 
 /* See codegen_internal.h. */

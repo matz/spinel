@@ -6555,12 +6555,32 @@ static int public_method_own_def(Compiler *c, int id) {
 int desugar_public_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  static const char *const pmn[] = { "public_method", NULL };
-  int *calls, ncalls = an_calls_named_any(c, pmn, nt->count, &calls);
+  int *calls, ncalls = an_calls_named_if(c, is_public_method_lookup, nt->count, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    if (is_instance_method_name(nm)) {
+      /* Only lower a known program capture. Leave missing names, builtins
+         and the class's own lookup methods to their usual call paths. */
+      int recv = nt_ref(nt, id, "receiver"), argc;
+      nt_call_args(nt, id, &argc);
+      if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+      const char *sym = method_sym_arg(c, id);
+      if (!sym) continue;
+      int ci = class_recv_static_ci(c, recv);
+      if (ci < 0 || call_target(c, id, ci, nm, CT_CMETHOD, NULL) >= 0 ||
+          cplan_cmethod_undef_at(c, id, ci, nm) || cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC ||
+          call_target(c, id, ci, sym, CT_CAPTURE, NULL) < 0) continue;
+      nt_node_set_str(nt, id, "name", "instance_method");
+      /* The original lookup was public. The visibility of the separate
+         instance_method entry does not affect it. */
+      nt_set_ignore_visibility(nt, id, 1);
+      nt_mark_builtin_call(nt, id);
+      nt_node_set_int(nt, id, "public_capture", 1);
+      changed = 1;
+      continue;
+    }
     if (!nm || !sp_streq(nm, "public_method")) continue;
     /* (a name the run decides becomes the dynamic `method`'s arms, which
        desugar_dynamic_method_inner builds from the receiver's names) */
@@ -17769,7 +17789,7 @@ static int fwd_poly_recv_one_param_iter(const char *name) {
     "filter_map", "select", "filter", "reject", "find", "detect", "find_index",
     "any?", "all?", "none?", "one?", "sort_by", "min_by", "max_by", "group_by",
     "partition", "count", "sum", "take_while", "drop_while", "each_char", "each_line", "each_byte",
-    "bsearch", "bsearch_index", "each_slice", "each_cons", "times", NULL };
+    "bsearch", "bsearch_index", "each_slice", "each_cons", "times", "upto", "downto", NULL };
   return str_in(name, names);
 }
 
@@ -17777,6 +17797,13 @@ static int fwd_poly_recv_one_param_iter(const char *name) {
 static int fwd_one_plain_arg(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
+}
+/* Do call id's arguments let a boxed receiver's `&b` take the branch on its block, the blockless call where the
+   method was given none: no argument (each_slice(n)'s two arms have no common type yet), or upto's and downto's
+   one limit, whose blockless forms answer an Enumerator on each receiver that has them */
+static int fwd_blockless_args_ok(const NodeTable *nt, int id, const char *name) {
+  if (nt_ref(nt, id, "arguments") < 0) return 1;
+  return (is_upto_name(name) || sp_streq(name, "downto")) && fwd_one_plain_arg(nt, id);
 }
 
 /* An Enumerable method written in Ruby in the builtins (each_with_index,
@@ -20548,7 +20575,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
     }
     else if (rt == TY_POLY && fwd_poly_recv_one_param_iter(name) &&
-             (anon || (blockless_form && nt_ref(nt, id, "arguments") < 0 && fwd_own_named_block(c, id, ex) &&
+             (anon || (blockless_form && fwd_blockless_args_ok(nt, id, name) && fwd_own_named_block(c, id, ex) &&
               !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) || sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
               sp_streq(name, "each_byte"))) {
       /* A poly receiver (`@mutex.synchronize { @items.dup }.each(&)`, a
@@ -25685,6 +25712,14 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
   case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode:
     if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_CallNode) cdef_q(q, CDEF_WALK, nt_ref(nt, id, "value"), x);
     break;
+  case NK_ParenthesesNode: {
+    /* (a branch's `(protected def m = 1)`, a ternary's arm: the visibility word's def, as the branch's own
+       `protected def` is; a bare def there is the load record's, as before) */
+    int pb = nt_ref(nt, id, "body"), pn = 0;
+    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    if (x.here && x.st >= 0 && pn == 1 && cdef_vis_def(nt, ps[0]) >= 0) cdef_q(q, CDEF_WALK, ps[0], x);
+    break;
+  }
   case NK_CallNode: {
     /* a block that becomes a class body only later (desugar_class_new_blocks):
        its defs are a class of their own, which cls -2 marks */
@@ -25741,9 +25776,19 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, Cd
   }
   free(q.s); free(st);
 }
+static void cdef_free_vec(CondDef *v, int n);
 static void cdef_collect(const Compiler *c, NodeTable *nt, int mark_reopen, CondDef **v, int *n) {
   CdefOpens opens = { 0 };
   int cap = 0;
+  /* (the classes some top-level body opens under no condition, wherever it stands: a class first opened under a
+     condition and again after it, `if c; class Foo; def m; end; end; end; class Foo; end`, is there either way
+     once the later body ran, and a call ahead of that body finds no class at all where the first did not run) */
+  CondDef *pv = NULL;
+  int pn = 0, pcap = 0;
+  for (int r = 0; r < nt_nroots(nt); r++)
+    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 },
+              &opens, 0, &pv, &pn, &pcap);
+  cdef_free_vec(pv, pn);
   *v = NULL;
   *n = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
@@ -25884,13 +25929,13 @@ static int cdef_call_names(const NodeTable *nt, int id, const char *nm) {
 /* Could a call of `nm` reach a method other than def `own`: another def of
    the name, an accessor, Struct member, define_method or alias of it, or a
    builtin one every object or class has? */
-static int cdef_name_inherited(const NodeTable *nt, const char *nm, int own) {
+static int cdef_name_inherited_at(const NodeTable *nt, const char *nm, int own, int defs) {
   static const char *const makers[] = { "attr", "attr_reader", "attr_writer", "attr_accessor",
     "define_method", "alias_method", NULL };
   if (builtin_every_object_answers(nm, 1)) return 1;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_DefNode && id != own && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+    if (defs && k == NK_DefNode && id != own && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       if (nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), nm)) return 1;
@@ -25902,6 +25947,10 @@ static int cdef_name_inherited(const NodeTable *nt, const char *nm, int own) {
     if (member && cdef_call_names(nt, id, nm)) return 1;
   }
   return 0;
+}
+/* ...the forms other than a def: an accessor, Struct member, define_method or alias of the name, or a builtin */
+static int cdef_name_inherited_forms(const NodeTable *nt, const char *nm) {
+  return cdef_name_inherited_at(nt, nm, -1, 0);
 }
 
 /* `raise NoMethodError.new(msg, :name, [<args>], receiver: self)`, a
@@ -26995,8 +27044,46 @@ static CdefGroup cdef_take_group(const NodeTable *nt, CondDef *v, int n, int i, 
    or module body only; where the class has no Kernel, NoMethodError does, which the record tells once it holds
    the class's chain (ver_named_kind). An instance method of the builtin class the body reopens,
    `class Array; if c; def size`, has Array's own size for its else */
+/* ...is def d, another def of the lone class method g0's name, one no call of the name on g0's class reaches:
+   a `def self.<name>` in the body of another program class, which only that class and its subclasses answer,
+   where g0's class has no superclass but Object (every opening of it names none, and no constant write makes it)?
+   (Object's and BasicObject's own, Module's and Class's are on every class's lookup, and stay answered.) */
+static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, const CondDef *g0, int d) {
+  if (!g0->cm || g0->cls < 0 || nt_kind(nt, g0->cls) != NK_ClassNode) return 0;
+  int dr = nt_ref(nt, d, "receiver");
+  if (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  int x = par[d];
+  while (x >= 0 && (nt_kind(nt, x) == NK_StatementsNode || nt_is_cond_kind(nt_kind(nt, x)) || nt_kind(nt, x) == NK_ElseNode ||
+                    nt_kind(nt, x) == NK_BeginNode))
+    x = par[x];
+  if (x < 0 || nt_kind(nt, x) != NK_ClassNode) return 0;
+  const char *xk = class_def_key(c, x), *ok = class_def_key(c, g0->cls);
+  if (!xk || !ok || sp_streq(xk, ok) || is_object_base_name(xk) || sp_streq(xk, "Module") || sp_streq(xk, "Class")) return 0;
+  const char *last = strrchr(ok, ':');
+  last = last ? last + 1 : ok;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode) {
+      const char *ik = class_def_key(c, id);
+      if (ik && sp_streq(ik, ok) && nt_ref(nt, id, "superclass") >= 0) return 0;
+    }
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_ConstantOrWriteNode) {
+      const char *wn = k == NK_ConstantPathWriteNode ? NULL : nt_str(nt, id, "name");
+      if (!wn || sp_streq(wn, last)) return 0;
+    }
+  }
+  return 1;
+}
 static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g0, const char *base, int d0) {
-  return cdef_name_inherited(nt, base, d0) ||
+  /* (cdef_name_inherited's defs, but those another class side holds that no call on g0's class reaches) */
+  int other = 0;
+  for (int id = 0; id < nt->count && !other; id++)
+    if (nt_kind(nt, id) == NK_DefNode && id != d0 && sp_streq(nt_str(nt, id, "name"), base) &&
+        !cdef_other_class_side_unreached(c, nt, g0, id))
+      other = 1;
+  return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));
 }

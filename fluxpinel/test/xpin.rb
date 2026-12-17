@@ -631,6 +631,48 @@ def section_compile_irb(checks, root, _prefix, _sources)
              out + err]
 end
 
+# xpin compile of a program with a gem of RubyGems (gems.rb): the command
+# finds the gem as the interpreter does, and spinel takes its directory. A
+# gem with an autoload of a path of the run time makes a binary in which
+# the interpreter runs all of the program, with each file of the gems in
+# the table. GEM_HOME names the gems of test/xpin/gems/rubygems.
+def section_compile_gems(checks, root, _prefix, _sources)
+  dir = project(root, "gems")
+  home = File.join(dir, "rubygems")
+  libs = %w[datagem-1.2.0 plaingem-2.0.0].flat_map { |g| ["-I", File.join(home, "gems", g, "lib")] }
+  env = ENV_OF_RUN.merge("GEM_HOME" => home, "GEM_PATH" => nil)
+  away = File.join(root, "compiled-gems")
+  FileUtils.mkdir_p(away)
+  want, = Open3.capture2("ruby", *libs, "bin/report.rb", chdir: dir)
+  all = "xpin: the interpreter runs all of the program\n"
+  gems = File.join(File.realpath(home), "gems")
+  told = "xpin: #{gems}/datagem-1.2.0/lib/datagem.rb:6: the gem reads its own place on the disk (__dir__)\n#{all}"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/report.rb", chdir: dir)
+  checks << ["gems: --dry-run names the line of a gem that needs the files of the gem",
+             st.success? && out == told && err.empty? && !File.exist?(File.join(dir, "report")), out + err]
+  # a gem that spinel compiles, with a read of a data file by __dir__
+  words = "xpin: #{gems}/wordgem-0.1.0/lib/wordgem.rb:4: the gem reads its own place on the disk (__dir__)\n#{all}"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
+  checks << ["gems: a read of a data file by __dir__ is such a line", st.success? && out == words && err.empty?, out + err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/report.rb", "-o", "report", chdir: dir)
+  built = st.success? && err.start_with?(told) && err.lines.last.start_with?("xpin: built report with the interpreter in ")
+  checks << ["gems: a gem that needs its files makes the binary with the interpreter", built, err]
+  FileUtils.mv(File.join(dir, "report"), away) if File.file?(File.join(dir, "report"))
+  plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
+  checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]
+  FileUtils.mv(File.join(dir, "plain"), away) if File.file?(File.join(dir, "plain"))
+  # the binaries run with no file of the gems on the machine
+  FileUtils.rm_rf(dir)
+  out, err, st = run(File.join(away, "report"), dir: away)
+  checks << ["gems: the binary reads each file of the gems from its table, with the output of CRuby",
+             st.success? && out == want && want == "[\"alpha\", \"beta\", 42, [\"one\", \"two\", \"three\"], [\"alpha.rb\", \"beta.rb\"]]\n" && err.empty?,
+             out + err]
+  out, err, st = run(File.join(away, "plain"), "21", dir: away)
+  checks << ["gems: the binary of spinel alone has the gem, with the output of CRuby",
+             st.success? && out == plain && plain == "42\n" && err.empty?, out + err]
+end
+
 # xpin compile --select: the interpreter runs the places that spinel
 # refuses, and spinel compiles the rest. The program is the same under
 # CRuby, as the binary, and as the files that spinel compiled under CRuby
@@ -933,7 +975,7 @@ end
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
               section_executables section_commands section_compile section_compile_reads section_compile_places
-              section_compile_irb section_select].freeze
+              section_compile_irb section_compile_gems section_select].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

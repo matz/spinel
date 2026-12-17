@@ -20740,6 +20740,80 @@ static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
   return changed;
 }
 
+/* Bind overrides from the defining class, including the siblings of
+   an inheriting receiver. A pinned call has just its selected target. */
+static void bind_param_overrides(Compiler *c, int id, int cls, const char *name,
+                                 int flags, int delegated, int *changed) {
+  int n = 0;
+  const int *ds = comp_descendants(c, cls, &n);
+  for (int i = 0; i < n; i++) {
+    int mi = call_target(c, id, ds[i], name, CT_OWN | flags, NULL);
+    if (mi >= 0) *changed |= delegated ? bind_delegated_params(c, id, mi)
+                                      : bind_call_params(c, id, mi);
+  }
+}
+
+static void bind_bare_call(Compiler *c, int id, const char *name, int *changed) {
+  Scope *self = comp_scope_of(c, id);
+  if (name && is_new_name(name)) {
+    if (self && self->is_cmethod && self->class_id >= 0)
+      *changed |= c->classes[self->class_id].is_struct ? struct_new_types_members(c, id, self->class_id)
+                                                       : bare_new_bind_params(c, id, self);
+    return;
+  }
+  /* instance_eval can supply a different self at this site. */
+  int mi = -1, cls = -1;
+  int iec = ie_class_of(c, id);
+  MethodLookup ml = { .def_class = -1 };
+  if (iec >= 0) {
+    mi = call_target(c, id, iec, name, 0, &ml);
+    if (mi >= 0) cls = ml.def_class >= 0 ? ml.def_class : iec;
+  }
+  int pk[64], n = ie_poly_classes_at(c, id, pk, 64);
+  for (int i = 0; i < n; i++) *changed |= bind_call_params(c, id, call_target(c, id, pk[i], name, 0, NULL));
+
+  /* A class method first looks on the class side. Otherwise look on
+     instances, then in top-level and included methods. */
+  int flags = self && self->is_cmethod ? CT_CMETHOD : 0;
+  if (mi < 0 && self && self->class_id >= 0) {
+    cls = self->class_id;
+    ml.def_class = -1;
+    if (flags) mi = call_target(c, id, cls, name, flags, &ml);
+    if (mi < 0) {
+      ml.def_class = -1;
+      mi = call_target(c, id, cls, name, 0, &ml);
+    }
+    if (mi >= 0 && ml.def_class >= 0) cls = ml.def_class;
+  }
+  else if (mi < 0) mi = comp_cbody_call_mi(c, id, name);
+  if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
+  if (mi < 0) mi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
+  *changed |= bind_call_params(c, id, mi);
+  if (cls >= 0 && !cplan_pinned(c, id)) bind_param_overrides(c, id, cls, name, flags, 0, changed);
+}
+
+static void bind_object_receiver(Compiler *c, int id, int cls, const char *name, int *changed) {
+  int mi = call_target(c, id, cls, name, 0, NULL);
+  /* Comparable and equality protocols can delegate to another method. */
+  const char *target = name;
+  if (mi < 0 && (is_cmp_op(name) || is_eq_op(name))) {
+    const CallPlan p = cplan_user_fresh(c, id);
+    if (p.delegate) { mi = p.mi; target = p.delegate; }
+  }
+  if (mi < 0) {
+    int obj = comp_core_class(c, CORE_OBJECT);
+    if (obj >= 0 && obj != cls) mi = call_target(c, id, obj, name, CT_OWN, NULL);
+  }
+  if (mi < 0) mi = plan_top_def_target(c, id);
+  *changed |= target != name && is_eq_op(name) ? bind_delegated_params(c, id, mi)
+                                               : bind_call_params(c, id, mi);
+  bind_param_overrides(c, id, cls, target, 0, target != name, changed);
+  /* A subclass may provide == even when its parent provides neither
+     equality method. Its != then delegates to that ==. */
+  if (target == name && sp_streq(name, "!=") && call_target(c, id, cls, "==", 0, NULL) < 0)
+    bind_param_overrides(c, id, cls, "==", 0, 1, changed);
+}
+
 /* A bare super in self.new forwards the contents of *args and **kw.
    Their lengths are dynamic. Keep initialize's own rest containers intact. */
 static int bind_forwarded_initializer(Compiler *c, int id, Scope *s, Scope *im) {
@@ -20952,6 +21026,83 @@ static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, int nargs, 
     return struct_new_types_members_at(c, id, k, 1);
   return 0;
 }
+/* For klass.new(*args) any element can reach each positional slot
+   from the first splat on. Each reachable initialize gets the call.
+   A record without one gets the elements as its members. */
+static int bind_splat_constructor(Compiler *c, int id, int recv, int aref, int *changed) {
+  const NodeTable *nt = c->nt;
+  int nargs; const int *av = nt_call_args(nt, id, &nargs);
+  int first_splat = 0;
+  while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
+  if (first_splat == nargs) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_CLASS && rt != TY_POLY) return 0;
+  const ClsSet *fwd_rec = aref ? NULL : forwarded_record_new_classes(c, recv, av, nargs, NULL);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) continue;
+    int imi = cplan_new_arm_initialize(c, id, k);
+    if (imi >= 0) {
+      *changed |= bind_call_params(c, id, imi);
+      /* which element lands in which parameter differs per class and
+         per call, so each one the splat can reach holds any of them */
+      Scope *im = &c->scopes[imi];
+      for (int pk = first_splat; pk < im->nparams; pk++) {
+        if (pk == im->rest_idx || pk == im->kwrest_idx || !im->pnames[pk] ||
+            callee_has_kwarg(c, im, im->pnames[pk])) continue;
+        LocalVar *p = scope_local(im, im->pnames[pk]);
+        if (p && !p->rbs_seeded) *changed |= slot_take(c, p, TY_POLY, av[first_splat]);
+      }
+      continue;
+    }
+    /* a Struct's members, which a sole splat or forwarded call sets */
+    *changed |= type_dynamic_splat_new_struct(c, id, k, nargs, fwd_rec);
+  }
+  return 1;
+}
+
+static void bind_boxed_record_aref(Compiler *c, int id, int *changed) {
+  int npos = 0, kwh = 0;
+  dynamic_new_arg_counts(c, id, &npos, &kwh);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k)) continue;
+    int imi = cplan_new_arm_initialize(c, id, k);
+    if (imi >= 0) {
+      if (dynamic_new_kw_class(c, id, k, imi) >= 0 || dynamic_new_fits_initialize(c, imi, npos, kwh))
+        *changed |= bind_call_params(c, id, imi);
+    }
+    else *changed |= struct_new_types_members_at(c, id, k, 1);
+  }
+}
+
+/* A class value can reach class-side methods on several classes. An
+   instance's [] can still be an ordinary call after binding record arms. */
+static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *name, int *changed) {
+  CplanAccessorArms a = cplan_accessor_arms(c, id);
+  for (int k = 0; k < a.n; k++) *changed |= bind_call_params(c, id, a.arm[k].mi);
+  free(a.arm);
+  if (a.n) return 1;
+
+  if (nt_is_const_ref_kind(nt_kind(c->nt, recv)) || class_var_static_ci(c, recv) >= 0) return 0;
+  int aref = c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
+  int splat = (is_new_name(name) || aref) && bind_splat_constructor(c, id, recv, aref, changed);
+  if (!splat && cplan_as_new(c, id, -1)) {
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_CLASS || rt == TY_POLY) *changed |= bind_dynamic_new_initializers(c, id);
+  }
+  if (aref && !splat) bind_boxed_record_aref(c, id, changed);
+  if (infer_type(c, recv) == TY_CLASS) {
+    int bound_any = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      /* (a class the call cannot reach binds nothing) */
+      int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
+              : cplan_cmethod_target(c, id, k, name, CT_OWN);
+      if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
+    }
+    if (bound_any) return 1;
+  }
+  return splat && !aref;
+}
+
 /* The slot reached by the single case subject. A builtin wrapper
    already has a receiver in slot zero. */
 static LocalVar *case_subject_param(Compiler *c, Scope *m, int shift) {
@@ -21104,166 +21255,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     changed |= bind_proc_block_arg(c, id);
 
     if (recv < 0) {
-      /* bare `new(args)` inside a class method constructs the enclosing
-         (possibly specialized) class -> bind args to that class's
-         initialize, so the subclass constructor's params get typed. */
-      if (name && sp_streq(name, "new")) {
-        Scope *s = comp_scope_of(c, id);
-        if (s && s->is_cmethod && s->class_id >= 0) {
-          if (c->classes[s->class_id].is_struct)
-            changed |= struct_new_types_members(c, id, s->class_id);
-          else
-            changed |= bare_new_bind_params(c, id, s);
-        }
-        continue;
-      }
-      int mi = -1;
-      int caller_cid = -1;
-      /* bare call inside an instance_eval/exec block: dispatch on the
-         receiver's class so its params get the call-site arg types. */
-      int iec = ie_class_of(c, id);
-      if (iec >= 0) {
-        MethodLookup ml = { .def_class = -1 };
-        mi = call_target(c, id, iec, name, 0, &ml);
-        if (mi >= 0) caller_cid = ml.def_class >= 0 ? ml.def_class : iec;
-      }
-      { int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
-        for (int i = 0; i < npk; i++) changed |= bind_call_params(c, id, call_target(c, id, pk[i], name, 0, NULL)); }
-      /* Otherwise the call is on the enclosing definition's self: a class
-         method resolves against the singleton chain, an instance method
-         against the instance chain. Both come before a top-level def, which
-         is a private method on Object and so sits at the bottom of every
-         ancestry. Asking for the free functions first bound this call's
-         argument types to a same-named top-level method and left the real
-         callee's parameters to be typed by its own body instead (#4106). */
-      if (mi < 0) {
-        Scope *self = comp_scope_of(c, id);
-        if (self->class_id >= 0) {
-          caller_cid = self->class_id;
-          MethodLookup ml = { .def_class = -1 };
-          if (self->is_cmethod) {
-            mi = call_target(c, id, self->class_id, name, CT_CMETHOD, &ml);
-            if (mi >= 0 && ml.def_class >= 0) caller_cid = ml.def_class;
-          }
-          if (mi < 0) {
-            ml.def_class = -1;
-            mi = call_target(c, id, self->class_id, name, 0, &ml);
-            if (mi >= 0 && ml.def_class >= 0) caller_cid = ml.def_class;
-          }
-        }
-        else mi = comp_cbody_call_mi(c, id, name);
-      }
-      if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
-      if (mi < 0) mi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
-      changed |= bind_call_params(c, id, mi);
-      /* Propagate to descendant classes that directly override the same method.
-         When Base#foo calls bar(arg), and Sub overrides bar, Sub#bar must also
-         receive the same arg types so the cls_id-switch dispatch is type-safe.
-         Also handles the case where only descendants define the method (mi < 0
-         from base chain, e.g. Base.find calls adapter_find defined only in
-         Article and Comment descendants). A call the plan pins to one method
-         (cplan_pinned) runs that one on every self: no override takes it. */
-      if (caller_cid >= 0 && !cplan_pinned(c, id)) {
-        Scope *caller_sc = comp_scope_of(c, id);
-        int is_cm = caller_sc ? caller_sc->is_cmethod : 0;
-        int nd = 0; const int *ds = comp_descendants(c, caller_cid, &nd);
-        for (int di = 0; di < nd; di++) {
-          int k = ds[di];
-          int dmi = is_cm ? call_target(c, id, k, name, CT_OWN | CT_CMETHOD, NULL) :
-                            call_target(c, id, k, name, CT_OWN, NULL);
-          if (dmi >= 0) changed |= bind_call_params(c, id, dmi);
-        }
-      }
+      bind_bare_call(c, id, name, &changed);
       continue;
     }
-    /* Every class the singleton reader can hold receives these arguments. */
-    {
-      CplanAccessorArms a = cplan_accessor_arms(c, id);
-      for (int k = 0; k < a.n; k++) changed |= bind_call_params(c, id, a.arm[k].mi);
-      free(a.arm);
-      if (a.n) continue;
-    }
-    /* `target.seen(x)` where `target` is a Class VALUE the analysis cannot pin
-       to one class -- a parameter, an element, an untyped slot. At run time the
-       dispatch reaches every class method of that name, so every one of them
-       has this call as a caller. Binding none of them let the OTHER callers
-       settle the parameter alone, and this call was then read at that type:
-       an object arrived as a String (answering with its bytes) and an Integer
-       segfaulted, with nothing said at compile time (#4066). */
-    {
-      NodeKind rty0_k = nt_kind(nt, recv);
-      int static_cls = (nt_is_const_ref_kind(rty0_k));
-      if (!static_cls && class_var_static_ci(c, recv) >= 0) static_cls = 1;
-      int splat_new = 0;
-      /* `klass.new(*args)` on such a value: every initialize the dispatch
-         can land on takes the array's elements, which no other site may
-         pass it -- an optional typed from its default alone was handed an
-         element of any class. */
-      int boxed_rec_aref = !static_cls && c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
-      if ((!static_cls && sp_streq(name, "new")) || boxed_rec_aref) {
-        int nargs = 0;
-        int an = nt_ref(nt, id, "arguments");
-        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &nargs) : NULL;
-        int splat = nt_argv_has_splat(nt, av, nargs);
-        TyKind rt0 = splat ? infer_type(c, recv) : TY_UNKNOWN;
-        if (rt0 == TY_CLASS || rt0 == TY_POLY) {
-          int first_splat = 0;
-          while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
-          const ClsSet *fwd_rec = boxed_rec_aref ? NULL : forwarded_record_new_classes(c, recv, av, nargs, NULL);
-          for (int k = 0; k < c->nclasses; k++) {
-            if (boxed_rec_aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) continue;
-            int imi = cplan_new_arm_initialize(c, id, k);
-            if (imi >= 0) {
-              changed |= bind_call_params(c, id, imi);
-              /* which element lands in which parameter differs per class and
-                 per call, so each one the splat can reach holds any of them */
-              Scope *im = &c->scopes[imi];
-              for (int pk = first_splat; pk < im->nparams; pk++) {
-                if (pk == im->rest_idx || pk == im->kwrest_idx || !im->pnames[pk] ||
-                    callee_has_kwarg(c, im, im->pnames[pk])) continue;
-                LocalVar *p = scope_local(im, im->pnames[pk]);
-                if (p && !p->rbs_seeded) changed |= slot_take(c, p, TY_POLY, av[first_splat]);
-              }
-              continue;
-            }
-            /* a Struct's members, which a sole splat or forwarded call sets */
-            changed |= type_dynamic_splat_new_struct(c, id, k, nargs, fwd_rec);
-          }
-          splat_new = 1;
-        }
-      }
-      /* the same without a splat: an argument that reaches an initialize only
-         through this call left its parameter typed by the static
-         constructions alone, and the arm then read it as their type */
-      if (!static_cls && !splat_new && cplan_as_new(c, id, -1)) {
-        TyKind rt1 = infer_type(c, recv);
-        if (rt1 == TY_CLASS || rt1 == TY_POLY) changed |= bind_dynamic_new_initializers(c, id);
-      }
-      if (boxed_rec_aref && !splat_new) {
-        int npos = 0, kwh = 0;
-        dynamic_new_arg_counts(c, id, &npos, &kwh);
-        for (int k = 0; k < c->nclasses; k++) {
-          if (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k)) continue;
-          int imi = cplan_new_arm_initialize(c, id, k);
-          if (imi >= 0) {
-            if (dynamic_new_kw_class(c, id, k, imi) >= 0 || dynamic_new_fits_initialize(c, imi, npos, kwh))
-              changed |= bind_call_params(c, id, imi);
-          }
-          else changed |= struct_new_types_members_at(c, id, k, 1);
-        }
-      }
-      if (!static_cls && infer_type(c, recv) == TY_CLASS) {
-        int bound_any = 0;
-        for (int k = 0; k < c->nclasses; k++) {
-          /* (a class the call cannot reach binds nothing) */
-          int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
-                  : cplan_cmethod_target(c, id, k, name, CT_OWN);
-          if (cmi >= 0) { changed |= bind_call_params(c, id, cmi); bound_any = 1; }
-        }
-        if (bound_any) continue;
-      }
-      if (splat_new && !boxed_rec_aref) continue;
-    }
+    if (bind_dynamic_class_call(c, id, recv, name, &changed)) continue;
     if (bind_class_receiver(c, id, recv, name, &changed)) continue;
     /* obj.method -> instance method params */
     TyKind rt = infer_type(c, recv);
@@ -21305,45 +21300,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= widen_comparison_operand(c, mi5, TY_STRING);
       }
     }
-    if (ty_is_object(rt)) {
-      int cid3 = ty_object_class(rt);
-      int mi3 = call_target(c, id, cid3, name, 0, NULL);
-      /* Comparable: `a < b` etc. on an object with `<=>` but no direct `<`
-         bind the argument to `<=>` param instead. */
-      /* Equality protocols bind the same delegated target from the plan. */
-      const char *bound_name = name;
-      if (mi3 < 0 && (is_cmp_op(name) || is_eq_op(name))) {
-        const CallPlan p = cplan_user_fresh(c, id);
-        if (p.delegate) { mi3 = p.mi; bound_name = p.delegate; }
-      }
-      /* a method the program adds to Object, which the class's chain stops
-         short of: the call reaches it (codegen's Object fallback), so its
-         arguments type it (#5779) */
-      if (mi3 < 0) {
-        int oci3 = comp_core_class(c, CORE_OBJECT);
-        if (oci3 >= 0 && oci3 != cid3) mi3 = call_target(c, id, oci3, name, CT_OWN, NULL);
-      }
-      /* ...or a top-level def the plan binds to the call (`C.new.m` for a public `def m`) */
-      if (mi3 < 0) mi3 = plan_top_def_target(c, id);
-      changed |= bound_name != name && is_eq_op(name) ? bind_delegated_params(c, id, mi3)
-                                                     : bind_call_params(c, id, mi3);
-      /* Also propagate to descendant overrides: codegen will emit a cls_id
-         switch that calls each override, so each must have the right param
-         types. */
-      int nd3 = 0; const int *ds3 = comp_descendants(c, cid3, &nd3);
-      for (int di = 0; di < nd3; di++) {
-        int dmi3 = call_target(c, id, ds3[di], bound_name, CT_OWN, NULL);
-        if (dmi3 >= 0) changed |= bound_name != name ? bind_delegated_params(c, id, dmi3)
-                                                   : bind_call_params(c, id, dmi3);
-      }
-      /* (a `!=` whose receiver's class has no ==: a class under it that defines == answers for its
-         instances, codegen's boxed arm, and its parameter takes the argument) */
-      if (bound_name == name && sp_streq(name, "!=") && call_target(c, id, cid3, "==", 0, NULL) < 0)
-        for (int di = 0; di < nd3; di++) {
-          int dmi3 = call_target(c, id, ds3[di], "==", CT_OWN, NULL);
-          if (dmi3 >= 0) changed |= bind_delegated_params(c, id, dmi3);
-        }
-    }
+    if (ty_is_object(rt)) bind_object_receiver(c, id, ty_object_class(rt), name, &changed);
     else if (rt == TY_POLY) bind_boxed_receiver(c, id, recv, name, &targets, &changed);
     /* A builtin receiver's own reopening takes this call's arguments too,
        including non-Symbol keys that widen its keyword-rest hash. */
@@ -21670,29 +21627,6 @@ int block_opt_default(Compiler *c, int block, int idx) {
   return -1;
 }
 
-/* The parameter position idx of a yield of n plain arguments binds (n < 0:
-   a count not known here): a required one; an optional after them when no
-   post follows, whatever the count (`|a = 1, b|` hands its post b the last
-   argument first); or a post the count lands there (block_fill hands the
-   posts the last values); else NULL. A parameter the block appends to is
-   found at such a position, an optional or a post as a required one
-   (#6179). */
-const char *block_param_at(Compiler *c, int block, int idx, int n) {
-  const char *bp = block_param_name(c, block, idx);
-  if (bp) return bp;
-  int bpn = nt_ref(c->nt, block, "parameters");
-  int pn = bpn >= 0 && nt_kind(c->nt, bpn) == NK_BlockParametersNode ? nt_ref(c->nt, bpn, "parameters") : -1;
-  if (pn < 0) return NULL;
-  int rn = 0, on = 0, sn = 0;
-  nt_arr(c->nt, pn, "requireds", &rn);
-  nt_arr(c->nt, pn, "optionals", &on);
-  nt_arr(c->nt, pn, "posts", &sn);
-  if (sn == 0) return idx >= rn ? block_opt_name(c, block, idx - rn) : NULL;
-  if (n < 0 || idx >= n) return NULL;
-  int ot, ps;
-  block_fill(rn, on, sn, block_rest_marker(c, block), n, &ot, &ps);
-  return idx >= ps && idx < ps + sn ? block_post_name(c, block, idx - ps) : NULL;
-}
 /* The count of a call's or a yield's plain positional arguments, or -1 when
    one is a splat, a keyword hash or a block argument (the count is then
    the run time's). */
@@ -28084,6 +28018,17 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     }
   }
 
+  /* e.with_index { |x, i| } on an Enumerator held in a variable or answered by a method of the program's: the walk
+     reads the Enumerator's values boxed (its to_a), whatever it yields. Left to the body, the value's `<<` typed it
+     a String Array, and the String read as one crashed. */
+  if (sp_streq(name, "with_index") && p0 && rt == TY_ENUMERATOR && recv >= 0) {
+    NodeKind rk = nt_kind(nt, recv);
+    int held = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+               rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode ||
+               (rk == NK_CallNode && an_user_defines_method(c, nt_str(nt, recv, "name")));
+    if (held && bp_widen(comp_scope_of(c, block), p0, TY_POLY)) changed = 1;
+  }
+
   /* array.combination(k)/permutation(k) { |c| } binds the k-element sub-array;
      `{ |x, y| }` spreads it, each parameter an element (the block an
      Enumerator's `each { |x, y| }` hands over before its parameters are
@@ -28922,6 +28867,24 @@ int infer_block_params(Compiler *c) {
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
     }
   }
+
+  /* find / detect / take_while with a literal block on an Enumerator: the walk pulls each value boxed
+     (emit_enum_find_expr), whatever the source yields, so the parameters hold that box. Left to the late
+     widening, a write of another class in an inner block (`ARGV.each { i = Foo.new }`) typed the parameter
+     the written class alone, and the pulled Integer raised TypeError when it was unboxed into it. */
+  static const char *const pull_names[] = { "find", "detect", "take_while", NULL };
+  for (int pi = 0; pull_names[pi]; pi++)
+    for (int id = an_calls_named_first(c, pull_names[pi]); id >= 0; id = an_calls_named_next(id)) {
+      int block = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1, recv = nt_ref(nt, id, "receiver");
+      if (block < 0 || nt_kind(nt, block) != NK_BlockNode || recv < 0 || infer_type(c, recv) != TY_ENUMERATOR) continue;
+      Scope *bs = comp_scope_of(c, block);
+      if (!bs) continue;
+      for (int k = 0; k < 2; k++) {
+        const char *pn = block_param_name(c, block, k);
+        if (!pn) break;
+        if (bp_widen(bs, pn, TY_POLY)) changed = 1;
+      }
+    }
 
   /* Hash.new { |hash, key| } : hash is the StrPolyHash, key the string key. */
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {

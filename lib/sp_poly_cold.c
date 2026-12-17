@@ -59,6 +59,14 @@ sp_PolyArray *sp_get_ARGV_poly(void) {
 sp_int sp_poly_arg_int(sp_RbVal v) { return sp_poly_arg_int_chk(v); }
 sp_String *sp_poly_arg_string(sp_RbVal v) { return sp_poly_arg_str_handle(v); }
 
+/* Does a keyword key's name `kn` (sp_kw_key_name's, with its byte length)
+   name the member `name`, byte for byte? A C-string compare would take
+   "x\0y" for the member x, which CRuby does not. */
+static int sp_kw_key_names(const char *kn, const char *name) {
+  size_t n = strlen(name);
+  return kn && sp_str_byte_len(kn) == n && memcmp(kn, name, n) == 0;
+}
+
 /* CRuby's str_modifiable for a method changing the String it is called on:
    NoMethodError on nil, then a locked String, then FrozenError naming the
    receiver's class. */
@@ -21813,6 +21821,261 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
 #undef SP_PENUM_AT
   return sp_box_nil();
 }
+
+/* Out-of-line cold runtime helpers moved from lib/spinel_rt.h. */
+sp_float sp_range_sum_f(sp_Range r) {
+#ifdef SP_RSUM_W
+  return (sp_float)sp_range_sum_w(r, 0);
+#else
+  if (r.nobeg) sp_range_nil_begin_raise();
+  if (r.noend) sp_raise_cls("RangeError", "cannot convert endless range to an array");
+  sp_int n = sp_range_count(r);
+  if (n <= 0) return 0.0;
+  if (n & 1) {
+    sp_int mid = (sp_int)((uintptr_t)r.first + (uintptr_t)((n - 1) / 2) * (uintptr_t)sp_range_step(r));
+    return (sp_float)n * (sp_float)mid;
+  }
+  return (sp_float)(n / 2) * ((sp_float)r.first + (sp_float)sp_range_last_elem(r));
+#endif
+}
+
+sp_RbVal sp_float_round_digits_v(int op, double x, sp_int nd, int md) {
+  sp_poly_flo_domain_ck(x);
+  double t = op == 'f' ? floor(x) : op == 'c' ? ceil(x) : op == 't' || nd < 0 ? trunc(x)
+           : md == 0 ? sp_round_half_even(x) : md == 2 ? sp_round_half_down(x) : round(x);
+  if (t < -(sp_float)INTPTR_MIN && t >= (sp_float)INTPTR_MIN) {
+    sp_int v = (sp_int)t, p = -nd;
+    /* a tie (v ends in 5 followed by p - 1 zeros) goes toward zero for
+       half: :down, and for half: :even when the digit above it is even */
+    if (op == 'r' && (md == 0 || md == 2) && p >= 1 && p <= (sp_int)(sizeof(sp_int) >= 8 ? 19 : 10)) {
+      sp_int g = sp_ipow10(p - 1), d = v / g;
+      if (v % g == 0 && (d % 10 == 5 || d % 10 == -5) && (md == 2 || (d / 10) % 2 == 0)) op = 't';
+    }
+    return sp_int_round_digits_v(op, v, nd);
+  }
+  /* past the word the Float is already integral: round its Bignum (1 floor,
+     2 ceil, 0 half away from zero; truncate is the one toward zero) */
+  int bm = op == 'f' ? 1 : op == 'c' ? 2 : op == 't' ? (x < 0 ? 2 : 1) : 0;
+  if (op == 'r' && (md == 0 || md == 2) && nd >= -22) {
+    /* a tie is t = k * 10**(p - 1) with k = 5 (mod 10): t has exactly p - 1
+       factors of 2, and k is the mantissa's odd part over 5**(p - 1) */
+    int e, p = (int)-nd, z = 0;
+    uint64_t m = (uint64_t)ldexp(fabs(frexp(t, &e)), 53), f5 = 1;
+    for (; !(m & 1); m >>= 1) z++;
+    for (int i = 1; i < p; i++) f5 *= 5;
+    if (z + e - 53 == p - 1 && m % (f5 * 5) == 0 && (md == 2 || ((m / f5 - 5) / 10) % 2 == 0))
+      bm = x < 0 ? 2 : 1;
+  }
+  return sp_box_bigint(sp_bigint_round_prec(sp_bigint_new_double(t), nd, bm));
+}
+
+int sp_poly_kernel_op_recv(sp_RbVal v, const char *op) {
+  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_NIL) return 1;
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0) return 0;
+  int spaceship = op[0] == '<' && op[1] == '=' && op[2] == '>';
+  switch (v.cls_id) {
+    case SP_BUILTIN_PROC: case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE:
+    case SP_BUILTIN_STR_RANGE: case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
+    case SP_BUILTIN_OBJECT: case SP_BUILTIN_METHOD:
+    case SP_BUILTIN_REGEX: case SP_BUILTIN_MATCHDATA: case SP_BUILTIN_EXCEPTION:
+      return 1;
+    default: break;
+  }
+  if (sp_poly_is_array_kind(v.cls_id)) return !spaceship;
+  if (sp_poly_is_hash_kind(v.cls_id)) return spaceship;
+  return 0;
+}
+
+sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
+  sp_bool ok = FALSE; sp_int r = sp_poly_cmp(a, b, &ok);
+  if (!ok) {
+    /* a number beside an object answering #coerce compares through it, as
+       Comparable's <=> on a Numeric does (between?, clamp) */
+    sp_RbVal u;
+    if (sp_poly_coerce_binop("<=>", a, b, &u)) {
+      if (u.tag == SP_TAG_INT) return u.v.i;
+      /* a Bignum or Float answer of the coerced pair counts by its sign */
+      if (u.tag == SP_TAG_BIGINT && u.v.p) { int s = sp_bigint_sign((sp_Bigint *)u.v.p); return (s > 0) - (s < 0); }
+      if (u.tag == SP_TAG_FLT) return (u.v.f > 0) - (u.v.f < 0);
+    }
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(a), sp_cmperr_desc(b)));
+  }
+  return r;
+}
+
+sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
+  { sp_RbVal _u; if (sp_poly_coerce_binop("fdiv", a, b, &_u)) return sp_poly_to_f(_u); }
+  /* (two Integers: the exact quotient, as the typed Integer#fdiv) */
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return sp_int_fdiv(a.v.i, b.v.i);
+  if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT) &&
+      !(b.tag == SP_TAG_INT && b.v.i == 0))
+    return sp_bigint_fdiv(a.tag == SP_TAG_INT ? sp_bigint_new_int(a.v.i) : (sp_Bigint *)a.v.p,
+                          b.tag == SP_TAG_INT ? sp_bigint_new_int(b.v.i) : (sp_Bigint *)b.v.p);
+  /* sp_poly_numeric_p is int/float/bigint only, so a Rational receiver was
+     turned away from a method it has -- by the guard of a function whose
+     very next line knows how to divide one (sp_poly_to_f_with_rational). */
+  if (!sp_poly_numeric_p(a) && !sp_poly_is_rat_kind(a)) sp_raise_poly_nomethod("fdiv", a);
+  /* Rational#fdiv divides by 0.0 for a zero divisor of either sign */
+  sp_bool rat = sp_poly_is_rat_kind(a);
+  sp_poly_div_operand(&a, &b, NULL);
+  sp_float n = sp_poly_to_f_with_rational(a), d = sp_poly_to_f_with_rational(b);
+  return n / (rat && d == 0 ? 0.0 : d);
+}
+
+sp_RbVal sp_poly_clamp_val(sp_RbVal v, sp_RbVal range) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(range);
+  sp_poly_recv_ck(v, "clamp");
+  if (!(range.tag == SP_TAG_OBJ && range.v.p && sp_poly_is_range_kind(range.cls_id))) {
+    const char *got = range.tag == SP_TAG_NIL ? "nil"
+                    : range.tag == SP_TAG_BOOL ? (range.v.b ? "true" : "false")
+                    : sp_poly_class_name(range);
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", got));
+  }
+  sp_RbVal lo = sp_poly_range_begin_v(range); SP_GC_ROOT_RBVAL(lo);
+  sp_RbVal hi = sp_poly_range_end_v(range); SP_GC_ROOT_RBVAL(hi);
+  if (sp_poly_range_exclude_end_p(range) && hi.tag != SP_TAG_NIL)
+    sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
+  return sp_poly_clamp(v, lo, hi);
+}
+
+sp_RbVal sp_obj_clamp_val_gone(sp_RbVal v, sp_RbVal range, const char *m) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(range);
+  sp_poly_recv_ck(v, "clamp");
+  if (!(range.tag == SP_TAG_OBJ && range.v.p && sp_poly_is_range_kind(range.cls_id))) {
+    const char *got = range.tag == SP_TAG_NIL ? "nil"
+                    : range.tag == SP_TAG_BOOL ? (range.v.b ? "true" : "false")
+                    : sp_poly_class_name(range);
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", got));
+  }
+  sp_RbVal lo = sp_poly_range_begin_v(range); SP_GC_ROOT_RBVAL(lo);
+  sp_RbVal hi = sp_poly_range_end_v(range); SP_GC_ROOT_RBVAL(hi);
+  if (sp_poly_range_exclude_end_p(range) && hi.tag != SP_TAG_NIL)
+    sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
+  return sp_obj_clamp_gone(v, lo, hi, m);
+}
+
+sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *a, sp_int i) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete_at");
+  if (i < 0) i += a->len;
+  if (i < 0 || i >= a->len) return sp_box_nil();
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
+  sp_RbVal v = a->data[i];
+  if (i == 0 && a->len > 1 && SP_LIKELY(a->head < INT32_MAX)) {
+    a->data++; a->cap--; a->head++; a->len--;
+    return v;
+  }
+  sp_int tail = a->len - i - 1;
+  if (tail > 0) memmove(a->data + i, a->data + i + 1, (size_t)tail * sizeof(sp_RbVal));
+  a->len--;
+  return v;
+}
+
+void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("insert");
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return; }
+  sp_int orig = i;
+  if (i < 0) i += a->len + 1;
+  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)(-(a->len + 1))));
+  sp_gc_wb((void *)a);
+  if (i == 0 && a->head > 0) {
+    a->data--; a->cap++; a->head--; a->len++;
+    a->data[0] = v;
+    return;
+  }
+  if (i >= a->len) {
+    if (i > SP_ARY_MAX_SIZE - 1) sp_ary_size_too_big();
+    sp_int newlen = i + 1;
+    sp_PolyArray_ensure_cap(a, newlen);
+    sp_RbVal nilv = sp_box_nil();
+    for (sp_int k = a->len; k < i; k++) a->data[k] = nilv;
+    a->data[i] = v;
+    a->len = newlen;
+    return;
+  }
+  if (a->len >= SP_ARY_MAX_SIZE) sp_ary_size_too_big();
+  sp_PolyArray_ensure_cap(a, a->len + 1);
+  memmove(a->data + i + 1, a->data + i, (size_t)(a->len - i) * sizeof(sp_RbVal));
+  a->data[i] = v;
+  a->len++;
+}
+
+sp_bool sp_fmt_hash_lookup(sp_RbVal h, sp_sym name, sp_RbVal *value) {
+  if (h.tag != SP_TAG_OBJ || !h.v.p || !sp_poly_is_hash_kind(h.cls_id)) return FALSE;
+  SP_GC_ROOT_RBVAL(h);
+  if (h.cls_id == SP_BUILTIN_SYM_POLY_HASH) {
+    sp_SymPolyHash *sh = (sp_SymPolyHash *)h.v.p;
+    sp_int idx = sp_SymPolyHash_find_slot(sh, name);
+    if (idx >= 0) { *value = sh->vals[idx]; return TRUE; }
+    *value = sp_SymPolyHash_miss(sh, name);
+    return value->tag != SP_TAG_NIL;
+  }
+  if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
+    sp_PolyPolyHash *ph = (sp_PolyPolyHash *)h.v.p;
+    sp_RbVal sk = sp_box_sym(name);
+    sp_int idx = sp_PolyPolyHash_find_slot(ph, sk);
+    if (idx >= 0) { *value = ph->vals[idx]; return TRUE; }
+    *value = sp_PolyPolyHash_miss(ph, sk);
+    return value->tag != SP_TAG_NIL;
+  }
+  *value = sp_poly_hash_foreign_miss(h, sp_box_sym(name));
+  return value->tag != SP_TAG_NIL;
+}
+
+void sp_bivar_names_into(sp_PolyArray *a, const void *obj) {
+  sp_SymPolyHash *t = obj ? (sp_SymPolyHash *)sp_ivtbl_get(obj) : NULL;
+  if (!t) return;
+  SP_GC_ROOT(a); SP_GC_ROOT(t);
+  /* the declared ones already in a, then each name after as many of them as were set when it was (its cut) */
+  sp_int n = sp_PolyArray_length(a);
+  sp_PolyArray *st = sp_PolyArray_new(); SP_GC_ROOT(st);
+  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(st, sp_PolyArray_get(a, i));
+  sp_PolyArray *pr = sp_bivar_tbl_pairs(t); SP_GC_ROOT(pr);
+  a->len = 0;
+  for (sp_int p = 0; p <= n; p++) {
+    for (sp_int i = 0; i + 2 < sp_PolyArray_length(pr); i += 3) {
+      sp_int cut = sp_PolyArray_get(pr, i + 2).v.i;
+      if (p == n ? (cut < 0 || cut >= n) : cut == p) sp_PolyArray_push(a, sp_PolyArray_get(pr, i));
+    }
+    if (p < n) sp_PolyArray_push(a, sp_PolyArray_get(st, p));
+  }
+}
+
+sp_RbVal sp_poly_with_member(sp_RbVal h, const char *name, sp_bool *found) {
+  SP_GC_ROOT_RBVAL(h);
+  sp_RbVal r = sp_box_nil();
+  int str = 0;
+  *found = FALSE;
+  sp_int nk = sp_poly_length(h);
+  for (sp_int j = 0; j < nk; j++) {
+    sp_RbVal k, v;
+    sp_poly_hash_pair(h, j, &k, &v);
+    if (!sp_kw_key_names(sp_kw_key_name(k), name)) continue;
+    if (str && k.tag == SP_TAG_SYM) continue;
+    str = k.tag != SP_TAG_SYM;
+    r = v; *found = TRUE;
+  }
+  return r;
+}
+
+sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk) {
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(arg); SP_GC_ROOT(blk);
+  sp_RbVal mapping = sp_poly_class_try_convert(sp_box_class_name(SPL("Hash")), arg);
+  SP_GC_ROOT_RBVAL(mapping);
+  if (mapping.tag == SP_TAG_NIL)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash",
+                 arg.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(arg)));
+  sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
+  for (sp_int i = 0; i < sp_poly_length(recv); i++) {
+    sp_RbVal k, v;
+    sp_poly_hash_pair(recv, i, &k, &v);
+    SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+    if (sp_poly_has_key(mapping, k)) k = sp_poly_index_poly(mapping, k);
+    else if (blk) k = sp_penum_call1(blk, k);
+    sp_PolyPolyHash_set(out, k, v);
+  }
+  return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility pop
 #endif

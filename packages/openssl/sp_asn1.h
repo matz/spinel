@@ -80,6 +80,10 @@ const char *sp_openssl_asn1_der(sp_int tag, const char *data, sp_int unused) {
   BIGNUM *bn = NULL;
   int length = -1;
   ERR_clear_error();
+  /* For a constructed context-specific value Ruby supplies the low-tag
+     identifier octet. libcrypto writes the length as for a SEQUENCE. */
+  int context = tag >= 0xa0 && tag < 0xbf;
+  int number = context ? (int)tag & 31 : (int)tag;
   if (tag == V_ASN1_OBJECT) {
     object = sp_asn1_object(data, 1);
     length = i2d_ASN1_OBJECT(object, NULL);
@@ -92,7 +96,8 @@ const char *sp_openssl_asn1_der(sp_int tag, const char *data, sp_int unused) {
     bits = ASN1_BIT_STRING_new();
     if (bits && sp_asn1_bits_set(bits, data, size, (int)unused))
       length = i2d_ASN1_BIT_STRING(bits, NULL);
-  } else if (tag == V_ASN1_SEQUENCE) length = ASN1_object_size(1, (int)size, V_ASN1_SEQUENCE);
+  } else if (tag == V_ASN1_SEQUENCE || context || tag == V_ASN1_OCTET_STRING)
+    length = ASN1_object_size(tag != V_ASN1_OCTET_STRING, (int)size, number);
   int ok = length > 0 && sp_x509_room(&sp_asn1_out, (size_t)length);
   if (ok) {
     unsigned char *out = (unsigned char *)sp_asn1_out.p;
@@ -100,7 +105,8 @@ const char *sp_openssl_asn1_der(sp_int tag, const char *data, sp_int unused) {
     else if (integer) ok = i2d_ASN1_INTEGER(integer, &out) == length;
     else if (bits) ok = i2d_ASN1_BIT_STRING(bits, &out) == length;
     else {
-      ASN1_put_object(&out, 1, (int)size, V_ASN1_SEQUENCE, V_ASN1_UNIVERSAL);
+      ASN1_put_object(&out, tag != V_ASN1_OCTET_STRING, (int)size, number,
+                      context ? V_ASN1_CONTEXT_SPECIFIC : V_ASN1_UNIVERSAL);
       memcpy(out, data, size);
     }
   }

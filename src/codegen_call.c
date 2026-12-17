@@ -3506,6 +3506,18 @@ int recv_user_defines(Compiler *c, const char *name) {
   return 0;
 }
 
+/* recv_user_defines on the instance side alone: a class of the program whose chain answers the name for its objects
+   (a class method of the name is a Class value's, which the receiver may not hold: cplan_boxed_cmethod) */
+int recv_user_defines_instance(Compiler *c, const char *name) {
+  if (comp_name_is_shadow_copy(c, name, SHADOW_PREP) || g_poly_builtin_arm) return 0;
+  int ni;
+  comp_name_responders(c, name, 0, &ni);
+  if (ni >= 0) return ni > 0;
+  for (int uk = 0; uk < c->nclasses; uk++)
+    if (comp_name_responder(c, uk, name, 0) >= 0) return 1;
+  return 0;
+}
+
 /* Like diag_user_defines, but also counts an attr_reader / Struct / Data member
    -- a real method living in a class's readers list rather than the method
    chain. Used where a builtin poly-method shortcut must decline to the general

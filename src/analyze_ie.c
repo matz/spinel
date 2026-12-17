@@ -1541,9 +1541,8 @@ static int ie_rself_name_selfish(Compiler *c, const char *nm) {
 
 /* A name no method of the program answers but one of a builtin class does
    (`size`, `reverse`): a receiverless call to it is self's too, a String's
-   or an Array's an instance_eval binds. Asked of a call of the literal's
-   own level only: one in a block nested there stays as written, and does
-   not make the literal one no binding reaches. */
+   or an Array's an instance_eval binds. Nested lambdas inherit this
+   receiver. Other nested blocks keep their own lookup. */
 static int ie_rself_name_builtin(Compiler *c, const char *nm) {
   return !ie_kernel_global(nm) && !is_kernel_module_function(nm) && !ie_rself_name_selfish(c, nm) &&
          builtin_some_class_answers_ahead_of(nm, "Object");
@@ -1719,9 +1718,12 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   int selfish = (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
                  !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
                 ie_rself_cmethod_call(c, n);
-  int r0 = selfish ? (nested ? 2 : 1) :
-           !nested && k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-           !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
+  /* A bare builtin in a lambda needs the same capture as explicit self,
+     even when it is the only use and has a lexical fallback. */
+  int builtin = (nested == IE_DIRECT || nested == IE_IN_LAMBDA) && k == NK_CallNode &&
+                nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+                !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
+  int r0 = selfish ? (nested ? 2 : 1) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin;
   int in = nested, r = r0;
   if (k == NK_LambdaNode)
     in = nested == IE_DIRECT || nested == IE_IN_LAMBDA ? IE_IN_LAMBDA : IE_IN_BLOCK;

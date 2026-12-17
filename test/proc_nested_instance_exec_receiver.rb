@@ -97,3 +97,12 @@ p saved.call
 p b.instance_exec(&saved)
 p saved.call
 p b.instance_exec(&outer).call
+
+# No explicit self read: the bare call alone requires a capture.
+makers = [-> { -> { size } }]
+saved = "abc".instance_exec(&makers.first)
+GC.start
+p saved.call
+p "z".instance_exec(&saved)
+p saved.call
+p makers.first.call.call

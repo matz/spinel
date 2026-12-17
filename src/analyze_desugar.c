@@ -8046,27 +8046,17 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
       if (class_ruby_name(c, k) && send_own_in_chain(c, id, k, nm, 1)) cowners[ncown++] = k;
     } }
   if (nown == 0 && ncown == 0) { free(owners); free(cowners); return 0; }
-  char mbuf[256], tname[64];
-  snprintf(mbuf, sizeof mbuf, "%s", mname);
+  char tname[64];
+  SpSymId target = nt_sym_intern(nt, mname, strlen(mname));
   snprintf(tname, sizeof tname, "__sus_%s", comp_node_tag(c, id));
   int base = nt->count;
   int rest[64], nrest = argc - 1;
   for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
-  /* the owner's arm: the send as written, on the local */
-  int keep = nt_clone_subtree(nt, id);
-  /* When the test identifies one exact class, let the ordinary class
-     call enforce its override's visibility and method_missing. */
-  int fixed = rt == TY_CLASS && !nown && ncown == 1 && !class_has_subclass(c, cowners[0]);
-  int tr1 = fixed ? sus_class_const(c, cowners[0]) : ast_lvar_read(nt, tname);
-  if (tr1 < 0) { free(owners); free(cowners); return 0; }
-  if (!fixed) nt_node_set_int(nt, tr1, "depth", 0);
-  nt_node_set_ref(nt, keep, "receiver", tr1);
-  nt_node_set_int(nt, keep, "user_send_split", 1);
   /* everyone else's: the named method */
   int tr2 = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr2, "depth", 0);
   /* The temporary is new. Its source carries the original class facts. */
   if (rt == TY_CLASS) nt_node_set_int(nt, tr2, "send_receiver", recv + 1);
-  int direct = fwd_new_call(nt, tr2, mbuf, -1);
+  int direct = fwd_new_call(nt, tr2, nt_sym_cstr(nt, target), -1);
   if (nrest > 0) {
     int na = nt_new_node(nt, "ArgumentsNode");
     int cl[64];
@@ -8086,6 +8076,10 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
   }
   /* `r&.send(:m)` answers nil for a nil receiver on either arm */
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, direct, 1);
+  /* A singleton test that proves an exact receiver can use the normal
+     class call, including visibility and method_missing. Keep each such
+     test separate, ahead of any wider superclass or instance test. */
+  int exact = -1, last = -1;
   int cond = -1;
   for (int i = 0; i < nown + ncown; i++) {
     int tr = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr, "depth", 0);
@@ -8115,19 +8109,39 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
       nt_node_set_ref(nt, an, "left", isc); nt_node_set_ref(nt, an, "right", same);
       test = an;
     }
+    if (rt == TY_CLASS && i >= nown && !class_has_subclass(c, cls)) {
+      int owner = sus_class_const(c, cls);
+      if (owner < 0) { free(owners); free(cowners); return 0; }
+      int call = nt_clone_subtree(nt, id);
+      nt_node_set_ref(nt, call, "receiver", owner);
+      nt_node_set_int(nt, call, "user_send_split", 1);
+      comp_grow_node_arrays(c);
+      comp_node_set_class(c, owner, cls);
+      int arm = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, arm, "predicate", test);
+      nt_node_set_ref(nt, arm, "statements", ast_stmts(nt, &call, 1));
+      if (last < 0) exact = arm;
+      else nt_node_set_ref(nt, last, "subsequent", arm);
+      last = arm;
+      continue;
+    }
     if (cond < 0) cond = test;
     else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
   }
-  if (fixed) { comp_grow_node_arrays(c); comp_node_set_class(c, tr1, cowners[0]); }
   free(cowners);
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &keep, 1);
-  nt_node_set_arr(nt, ns, "body", &direct, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", cond);
-  nt_node_set_ref(nt, ifn, "statements", ys);
-  nt_node_set_ref(nt, ifn, "subsequent", el);
+  int ifn = direct;
+  if (cond >= 0) {
+    int keep = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, tname));
+    nt_node_set_int(nt, keep, "user_send_split", 1);
+    ifn = disp_choose(nt, cond, keep, direct);
+  }
+  if (last >= 0) {
+    int el = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &ifn, 1));
+    nt_node_set_ref(nt, last, "subsequent", el);
+    ifn = exact;
+  }
   int tw = nt_new_node(nt, "LocalVariableWriteNode");
   nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
   nt_node_set_ref(nt, tw, "value", recv);
@@ -8893,6 +8907,8 @@ int desugar_public_send_recv(Compiler *c) {
        dynamic send's arm does; a written one has its site's already */
     enum_send_copy_take(nt, id);
     if (is_pub && !m_is_send) {
+      /* send(:public_send, :m) grants access to public_send alone. */
+      if (nt_str(nt, id, "send_blind")) nt_node_restore_str(nt, id, "send_blind", NULL);
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
     }
@@ -26729,11 +26745,11 @@ static int cdef_builtin_reopen_answers(Compiler *c, int cls, const char *name) {
   return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) &&
          !is_object_base_name(cn) && builtin_method_arity(cn, name, &a);
 }
-/* The builtin module a receiverless `include` or `extend` names among its
+/* The builtin module a receiverless `include`, `prepend` or `extend` names among its
    arguments (`Comparable`, `::Kernel`), or NULL. */
 static const char *cdef_core_mixin_name(const NodeTable *nt, int id) {
   const char *cn = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
-  if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "extend"))) return NULL;
+  if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "extend") && !sp_streq(cn, "prepend"))) return NULL;
   int an; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
@@ -26778,10 +26794,15 @@ static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int
    under a run-time condition: through the superclass's chain for an
    include, the singleton side's for an extend? Then the mixin changes
    nothing whether it runs or not. */
+static int ccm_held_k(Compiler *c, int k, const char *mod, int ext);
 static int ccm_held(Compiler *c, int cls, const char *mod, int ext) {
   int k = comp_class_of_def(c, cls);
   if (k < 0) k = comp_class_at_ruby_path(c, class_def_key(c, cls));
-  if (k < 0 || k >= c->nclasses) return 0;
+  return ccm_held_k(c, k, mod, ext);
+}
+/* ...of class k (ext 2: a prepend, which puts the module ahead of the class's own methods, so never held) */
+static int ccm_held_k(Compiler *c, int k, const char *mod, int ext) {
+  if (k < 0 || k >= c->nclasses || ext == 2) return 0;
   int p = c->classes[k].parent;
   if (ext) {
     /* (a class or module object is an Object: Kernel is on its singleton side) */
@@ -26807,11 +26828,54 @@ void refuse_cond_core_mixins(Compiler *c) {
   for (int i = 0; i < ccm_n; i++) {
     int id = ccm_v[i][0];
     const char *mn = cdef_core_mixin_name(nt, id), *w = nt_str(nt, id, "name");
-    if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend"))) continue;
+    if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
     snprintf(msg, sizeof msg, "%s of the builtin module %s under a condition only the run time decides is not "
              "supported where the ancestry does not hold it already: the ancestry and %s's methods would answer "
              "as if it had not run; %s it unconditionally (see docs/limitations.md)", w, mn, mn, w);
     unsupported_feature_collect(c, id, msg);
+  }
+  /* ...and one in code of the body that may not run otherwise: in a loop, an iterator's block or a `begin` with
+     `rescue` clauses (the positions an include of a module of the program reads a cell at, mixin_ancestry_cells) */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].name || sp_streq(c->classes[k].name, CLASS_REOPEN_NAME)) continue;
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      const LrMixin *m = &mx[i];
+      if (m->node < 0 || nt_kind(nt, m->node) != NK_CallNode) continue;
+      /* (one under an if/unless is told above) */
+      int told = 0;
+      for (int j = 0; j < ccm_n && !told; j++) told = ccm_v[j][0] == m->node;
+      if (told) continue;
+      if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND && m->kind != LR_EXTEND) continue;
+      if (!m->cond && !m->may && elab_conditional_mixin_list(c, m) < 0) continue;
+      /* (an include whose statement sets a cell the ancestry and the routes read, Kernel's under BasicObject:
+         mixin_ancestry_cells) */
+      if (nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      /* (Kernel's, which the routes of a class under BasicObject follow where it ran: mixin_cell_kernel_routes_left) */
+      { const char *kmn = cdef_core_mixin_name(nt, m->node); if (kmn && sp_streq(kmn, "Kernel")) continue; }
+      /* (a statement of a body with `rescue` clauses runs whenever the body does where nothing before it raises:
+         only defs, classes and modules, the compiler's too, before it) */
+      { int fr = -1, sl = elab_stmt_list(c, m->node, &fr);
+        int sn = 0; const int *sb = sl >= 0 ? nt_arr(nt, sl, "body", &sn) : NULL;
+        int pk = sl >= 0 ? comp_parent_map(c)[sl] : -1;
+        NodeKind pkk = pk >= 0 ? nt_kind(nt, pk) : NK_NilNode;
+        int at = -1;
+        for (int q = 0; q < sn && at < 0; q++) if (sb[q] == m->node) at = q;
+        int quiet = at >= 0 && (pkk == NK_BeginNode || nt_is_class_or_mod_kind(pkk));
+        for (int q = 0; q < at && quiet; q++) {
+          NodeKind qk = nt_kind(nt, sb[q]);
+          quiet = qk == NK_DefNode || nt_is_class_or_mod_kind(qk);
+        }
+        if (quiet) continue; }
+      const char *mn = cdef_core_mixin_name(nt, m->node), *w = nt_str(nt, m->node, "name");
+      if (!mn || ccm_held_k(c, k, mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
+      snprintf(msg, sizeof msg, "%s of the builtin module %s in code of a class or module body that may not run "
+               "(a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not "
+               "hold it already: the ancestry and %s's methods would answer as if it had run; %s it "
+               "unconditionally (see docs/limitations.md)", w, mn, mn, w);
+      unsupported_feature_collect(c, m->node, msg);
+    }
   }
   free(ccm_v);
   ccm_v = NULL; ccm_n = ccm_cap = 0;
@@ -32094,8 +32158,14 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (own_arm && call_target(c, id, -1, nt_str(nt, own_copy, "name"), CT_TOP, NULL) < 0) own_arm = 0;
       /* a name builtins/ has no definition of that a builtin receiver
          answers itself (map, uniq, entries) has no copy for the classes
-         that own it: the call keeps its typed dispatch */
-      if ((own_copy < 0 || own_copy >= nt->count) && bi_enum_receivers_answer(oq)) continue;
+         that own it: the call keeps its typed dispatch. One whose method
+         calls super there (a bounded Range's to_set) is no class's own:
+         the reopening's copy answers every receiver */
+      int own_any = 0;
+      for (int k = 0; enum_owner_classes[k]; k++)
+        if (enum_class_owns(enum_owner_classes[k], oq, nt_ref(nt, id, "block") >= 0)) own_any = 1;
+      if ((own_copy < 0 || own_copy >= nt->count) && bi_enum_receivers_answer(oq) &&
+          (own_any || !an_enum_prog_method(c, oq))) continue;
     }
     const char *gn = nt_str(nt, copy, "name");
     if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) continue;

@@ -1,0 +1,3 @@
+#<struct Row value=1>
+[:send, [:saved, 1]]
+:public_body

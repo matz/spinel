@@ -1974,6 +1974,23 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
   return 1;
 }
 
+/* Does a reopened builtin class other than Integer and Float (which
+   emit_poly_reopened_binop answers) define operator name itself (`class
+   Time; def +(o)`, `class String; alias_method :+, :plus`)? A boxed
+   receiver then takes the method dispatch, whose arms run the program's
+   method for a value of that class, not the runtime's builtin operator. */
+static int poly_binop_reopened_elsewhere(Compiler *c, int id, const char *name) {
+  int ki = comp_core_class(c, CORE_INTEGER), kf = comp_core_class(c, CORE_FLOAT);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == ki || k == kf || !class_is_builtin_reopen(c, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = cplan_method_target(c, id, k, name, 0, &ml);
+    int defc = ml.def_class >= 0 ? ml.def_class : (mi >= 0 ? c->scopes[mi].class_id : -1);
+    if (mi >= 0 && defc == k) return 1;
+  }
+  return 0;
+}
+
 /* A nullable Bigint holds nil or an Integer. Only their overrides matter. */
 static int bigint_not_overridden(Compiler *c, int id) {
   static const int roots[] = { CORE_NILCLASS, CORE_INTEGER, CORE_NUMERIC, CORE_COMPARABLE,
@@ -2428,6 +2445,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          has no array case and answered "no implicit conversion of Array into
          Array" on two real Arrays (#3475) */
       !((ty_is_array(rt) || rt == TY_POLY_ARRAY) && is_minus_op(name))) {
+    if (rt == TY_POLY && poly_binop_reopened_elsewhere(c, id, name) && emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     const PolyBinOp *po = find_poly_binop(name);
     const char *pfn = NULL;

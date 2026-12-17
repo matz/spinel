@@ -692,6 +692,29 @@ int unassigned_param_read(Compiler *c, Scope *sc, int n) {
   int k = unassigned_param_or_kwarg_read(c, sc, n);
   return k >= 0 && callee_param_is_declared_kwarg(c, sc, sc->pnames[k]) ? -1 : k;
 }
+/* Is n a read of a local whose every write is a read of such a parameter
+   (`list = items; list << :x`)? It holds what the caller passes, as the
+   parameter does. */
+static int local_param_alias(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  n = nt_paren_single(nt, n);
+  if (n < 0 || nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param) return 0;
+  int si = (int)(sc - c->scopes), any = 0;
+  for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (c->nscope[w] != si) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    if (v < 0 || unassigned_param_read(c, sc, v) < 0) return 0;
+    any = 1;
+  }
+  return any;
+}
 
 /* Sets bit `k` of `*mask`; 1 when it was clear. */
 static int mask_add(unsigned long long *mask, int k) {
@@ -6683,7 +6706,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          class's) */
       if (sp_streq(name, "<<") && recv >= 0 &&
           (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
-          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 &&
+          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 && !local_param_alias(c, recv) &&
           !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
           !shl_recv_answers_array(c, recv)) return 0;
       is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
@@ -11013,6 +11036,14 @@ static int array_new_fill_call(Compiler *c, int v, ContainerLiterals *out) {
   out->typed = 1;
   return cplan_const_user(c, v, r, 1).mi < 0 && ty_is_array(infer_type(c, v));
 }
+/* The builder answers its Array, or with a block that may break, the
+   break's value beside it (`Array.new(2) { break nil if c; [0, 0] }`,
+   boxed): the rows its block builds are the Array's either way. */
+static int builder_answers_array(Compiler *c, int call) {
+  TyKind t = infer_type(c, call);
+  int blk = nt_ref(c->nt, call, "block");
+  return ty_is_array(t) || (t == TY_POLY && blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode);
+}
 /* A builtin that supplies its elements from a block tail or a fill
    argument. Only its value sources belong to an element write. Where the
    answer reads the types and the plan, out is typed. */
@@ -11029,11 +11060,11 @@ static int container_row_builder(Compiler *c, int call, const char *name, int re
     }
     if (nt_kind(nt, recv) != NK_ConstantReadNode || !is_array_new(nt_str(nt, recv, "name"), name)) return 0;
     out->typed = 1;
-    return ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
+    return builder_answers_array(c, call) && cplan_const_user(c, call, recv, 1).mi < 0;
   }
   if (!is_map_alias(name)) return 0;
   out->typed = 1;
-  return ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
+  return builder_answers_array(c, call) && cplan_user_fresh(c, call).mi < 0;
 }
 
 static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int depth) {
@@ -15333,6 +15364,22 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
             ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
             : widen_boxed_array_sources(c, r, elem, depth + 1);
     if (bcall || ty_is_array(crt)) return ch;
+  }
+  /* A method defined again (under a condition the run decides, `def g = 1
+     if c`) or that a subclass overrides answers any of its bodies' values:
+     each body's arrays widen, as array_src_walk follows them
+     (src_method_values_body) */
+  if (mi >= 0 && !direct_arr && method_has_other_body(c, mi)) {
+    const Scope *m = &c->scopes[mi];
+    for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
+      const Scope *o = &c->scopes[t];
+      if (t != mi && !(o->is_cmethod == m->is_cmethod &&
+                       (o->class_id == m->class_id ||
+                        (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
+        continue;
+      ch |= widen_method_value_sources(c, v, t, elem, depth, 1);
+    }
+    return ch;
   }
   if (mi >= 0) return ch | widen_method_value_sources(c, v, mi, elem, depth, direct_arr);
   /* a call no one method is resolved for, on a receiver whose class only the

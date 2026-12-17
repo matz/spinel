@@ -12593,6 +12593,21 @@ typedef struct {
    class << K / K.extend / method-body extends / bsm_mixin) of class ci, in
    exact load execution order (elab_sort_key), deduplicated against ci's own
    bodies and expanded with module_prepend_list. */
+/* Is statement stmt reached from the class body list `body` only through the arms of conditions (if, unless, a
+   ternary, `&&`, `||`, parentheses): no loop, block, rescue or other construct between? */
+static int ext_under_branches(Compiler *c, int stmt, int body) {
+  const int *par = comp_parent_map(c);
+  if (!par || body < 0) return 0;
+  for (int n = par[stmt], d = 0; n >= 0 && d < 64; n = par[n], d++) {
+    if (n == body) return 1;
+    switch (nt_kind(c->nt, n)) {
+      case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode:
+      case NK_AndNode: case NK_OrNode: break;
+      default: return 0;
+    }
+  }
+  return 0;
+}
 static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb, int *n) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -12611,7 +12626,9 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
               : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
     int list = fbody;
     if (!mx[i].applied) {
-      if (!(mx[i].kind == LR_EXTEND && mx[i].body > 0)) continue;
+      /* (a method-body extend, or a class-body one under a condition, `extend M if c`: not one in a loop or a block,
+         which may run several times or none, ext_under_branches) */
+      if (mx[i].kind != LR_EXTEND || (mx[i].body <= 0 && !ext_under_branches(c, mx[i].node, fbody))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }
@@ -12702,7 +12719,10 @@ void register_extends(Compiler *c) {
       if (mod_id < 0 && !is_body && !mx[j].conditional && mx[j].ref >= 0 &&
           nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref)) && is_comparable_module_name(key_name(c, mx[j].ref)))
         c->classes[ci].cmp_extended = 1;
-      int list = is_body ? mx[j].list : body;
+      /* (a class-body extend under a condition the run decides: its copies are guarded by a cell set in the list it
+         runs in, as a method-body extend's are) */
+      int cond_stmt = !is_body && mx[j].conditional;
+      int list = is_body || cond_stmt ? mx[j].list : body;
       int set_list = list;
       if (!is_body && !list_has_stmt(c->nt, set_list, s)) {
         int actual = elab_stmt_list(c, s, NULL);
@@ -12767,11 +12787,12 @@ void register_extends(Compiler *c) {
         int sclass_open = mx[j].open >= 0 && nt_kind(c->nt, mx[j].open) == NK_SingletonClassNode;
         /* (a record-taken extend, `K.extend(M)` at the top level, is the
            record's where it runs: its copies need no guard, foreign_late_stmt) */
-        if (!is_body && stmt_late == -2)
+        if (cond_stmt && stmt_late == -2) stmt_late = jlate = mixin_body_late_stmt(c, ci, body);
+        else if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
                               ? prepend_late_stmt(c, ci, body, -1, 1, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
         int guard = jlate >= 0;
-        int cond_ext = is_body || (guard && reopening_may_not_run(c, jlate));
+        int cond_ext = is_body || cond_stmt || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;
         int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));

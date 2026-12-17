@@ -2399,13 +2399,9 @@ spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime
 == test/reject/macro_const_added_hook.rb [promote] rc=1
 spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_extend_in_branch.rb [default] rc=1
-spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty49
-spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
+spinel: test/reject/macro_extend_in_branch.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_extend_in_branch.rb [promote] rc=1
-spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty49
-spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
+spinel: test/reject/macro_extend_in_branch.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_call.rb [default] rc=1
 spinel: test/reject/macro_generated_call.rb:13: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_call.rb [promote] rc=1

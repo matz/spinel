@@ -677,7 +677,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
   if (nt_kind(c->nt, av[0]) == NK_SplatNode) {
     int tpa = ++g_tmp, tfv = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
-    emit_push_arg_list(c, av, ac, tpa, b);
+    emit_push_format_arg_list(c, av, ac, tpa, b);
     buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); ", tpa);
     buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tfv, tpa, tfv);
     buf_printf(b, "sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d); })", tfv, tpa);

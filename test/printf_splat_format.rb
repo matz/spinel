@@ -39,3 +39,24 @@ p((format(*none) rescue $!.message))
 p((format(*none) rescue $!.message))
 p((sprintf(*none) rescue $!.message))
 p((format(*[5]) rescue $!.message))
+
+# a format whose to_str changes the expanded array, an empty keyword splat, and
+# a NUL the format writes
+class Fmt
+  def initialize(a) = (@a = a)
+  def to_str
+    @a[1] = "new"
+    "%s"
+  end
+end
+args = [nil, "old"]
+args[0] = Fmt.new(args)
+p format(*args)
+args2 = ["%s"]
+kw = { a: 1 }
+kw.clear
+p((format(*args2, **kw) rescue $!.message))
+a = ["a\0b"]
+printf(*a.reverse)
+puts
+STDOUT.freeze

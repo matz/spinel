@@ -510,6 +510,7 @@ void emit_io_line_read(Compiler *c, const char *name, const char *r, const int *
 void emit_io_wait(Compiler *c, const char *name, int argc, const int *argv, const char *r, Buf *b);
 void emit_io_socket_send_call(Compiler *c, const char *r, int argc, const int *argv, Buf *b);
 void emit_push_arg_list(Compiler *c, const int *argv, int argc, int tpa, Buf *b);
+void emit_push_format_arg_list(Compiler *c, const int *argv, int argc, int tpa, Buf *b);
 void emit_stat_handle_nomethod(int th, int tv, const char *name, Buf *b);
 void emit_stat_handle_only(int th, const char *name, Buf *b);
 void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b);

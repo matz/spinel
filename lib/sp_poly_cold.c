@@ -19293,10 +19293,11 @@ const char *sp_str_format_splat(sp_RbVal a) {
   sp_int n = sp_poly_arr_len(a);
   /* CRuby's format takes its format by to_str, and none at all is too few */
   if (n <= 0) sp_raise_cls("ArgumentError", "too few arguments");
-  const char *fmt = sp_poly_arg_str_chk(sp_poly_arr_get(a, 0));
-  SP_GC_ROOT_STR(fmt);
+  /* (the rest copied ahead of the format's to_str, which may change the array the splat expanded) */
   sp_PolyArray *rest = sp_PolyArray_new(); SP_GC_ROOT(rest);
   for (sp_int i = 1; i < n; i++) sp_PolyArray_push(rest, sp_poly_arr_get(a, i));
+  const char *fmt = sp_poly_arg_str_chk(sp_poly_arr_get(a, 0));
+  SP_GC_ROOT_STR(fmt);
   return sp_str_format_polyarr(fmt ? fmt : sp_str_empty, rest);
 }
 sp_PolyArray *sp_pair_to_poly(sp_RbVal el) {

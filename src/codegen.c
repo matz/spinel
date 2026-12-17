@@ -8234,6 +8234,18 @@ static int main_local_to_static(const char *p, size_t beg, size_t end, const cha
   return 1;
 }
 
+/* Is return node `r` inside a method definition? Such a return leaves its
+   method, never the top level. Scope 0 can still list it: a node no scope
+   claims keeps scope 0, as in a method that is never defined, like one in a
+   file required in a branch that analysis drops (`if defined?(X)`). */
+static int main_return_in_def(Compiler *c, int r) {
+  const int *par = codegen_node_parents(c, r);
+  if (!par) return 0;
+  for (int n = par[r], hops = 0; n >= 0 && hops < c->nt->count; n = par[n], hops++)
+    if (nt_kind(c->nt, n) == NK_DefNode) return 1;
+  return 0;
+}
+
 /* Split the top level (see above). `open` is where `void _sp_main_body` starts,
    `*frame_ins` the body's frame point, the declarations of the scope's first
    nl locals run from `dbeg` to decl_ends[nl-1], and the statements from
@@ -8256,7 +8268,7 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
      epilogue (emit_retf_return) passing such a return on, dead without one. */
   { int nids = 0; const int *ids = cg_scope_nodes(c, 0, &nids);
     for (int k = 0; k < nids; k++)
-      if (nt_kind(c->nt, ids[k]) == NK_ReturnNode) return 0; }
+      if (nt_kind(c->nt, ids[k]) == NK_ReturnNode && !main_return_in_def(c, ids[k])) return 0; }
 
   /* the parts: statements [first, last] each, closed once past the size */
   int *pend = (int *)sp_xmalloc(sizeof(int) * (size_t)ncuts), np = 0;

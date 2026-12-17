@@ -636,6 +636,15 @@ call-chain-stack-test: $(SPINEL)
 
 test-run: call-chain-stack-test
 
+# main_body_split cuts a large top level even when a file required in a
+# dropped branch has a method with a `return`, and keeps it whole for a real
+# top-level return. One of test-run's legs.
+.PHONY: main-split-required-return-test
+main-split-required-return-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/main_split_required_return_test.sh
+
+test-run: main-split-required-return-test
+
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

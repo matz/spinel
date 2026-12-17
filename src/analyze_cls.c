@@ -4156,9 +4156,12 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
       }
       /* Receiver types select the guarded constructor arm after this
          walk. Include its result and member flow in the class facts now. */
-      if (c->has_cm_builtin_alias && blk < 0 && cplan_record_index_alias_node(c, kc, nm) >= 0) {
+      int alias_node = blk < 0 ? cplan_record_index_alias_node(c, kc, nm) : -1;
+      if (alias_node >= 0) {
         cf_construct_ut(f, v, kc, argv, argc, blk, "[]", ut_mi, ut_r, &nut, init_seen, &ninit_seen);
-        continue;
+        /* Before the alias runs, the original method may still answer.
+           Keep that result through the ordinary class-side flow below. */
+        if (elab_def_before_call(c, v, alias_node)) continue;
       }
       /* a Class value's `exception`, too, as the call is desugared later */
       if (is_exception_ctor_name(nm) && exc_ctor_class(c, v, kc)) {

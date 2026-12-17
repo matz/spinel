@@ -6030,7 +6030,7 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
 
 /* Only lower a direct call when [] still meant the constructor at the
    alias. Leave the class method table intact for dynamic receivers. */
-int an_record_index_alias(Compiler *c, int ci, int i) {
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
   ClassInfo *cl = &c->classes[ci];
   if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
   int at = cl->alias_node[i];
@@ -6042,9 +6042,14 @@ int an_record_index_alias(Compiler *c, int ci, int i) {
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
   if (nt_str(c->nt, at, "alias_absent")) return 0;
-  ElabVersion only;
-  return elab_history_versions(c, ci, 1, name, &only, 1) == 1 &&
-         only.v->kind == LR_ALIAS && only.v->node == at &&
+  ElabVersion vs[2];
+  int nv = elab_history_versions(c, ci, 1, name, vs, 2);
+  *prior = -1;
+  if (nv == 2) {
+    if (vs[0].v->kind != LR_DEF || vs[0].v->scope <= 0 || !elab_def_before_call(c, at, vs[0].v->node)) return 0;
+    *prior = vs[0].v->scope;
+  }
+  return nv > 0 && vs[nv - 1].v->kind == LR_ALIAS && vs[nv - 1].v->node == at &&
          !elab_history_vis_word(c, ci, 1, name) && !elab_history_vis_word(c, ci, 1, "[]") &&
          !elab_history_unplaced(c, ci, 1, name, 1) &&
          !elab_point_may(c, at) && !elab_point_partial(c, at) &&

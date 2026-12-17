@@ -40440,7 +40440,26 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       if (super_node >= 0 && nt_name_has(nt, super_node, BN_EMBEDDING_BUILTIN)) continue;
       /* (one evaluated more than once that makes no class of its own each
          time is the call plan's to refuse: one static class would not do) */
-      if (!rt && cn_site_repeats(nt, parent, id)) continue;
+      /* (a constant's write is the class's as the written `{}` is, which
+         takes this path wherever it stands: left as it was, the constant
+         was defined nowhere) */
+      int cw = parent[id] >= 0 && (nt_kind(nt, parent[id]) == NK_ConstantWriteNode ||
+                                   nt_kind(nt, parent[id]) == NK_ConstantPathWriteNode) &&
+               nt_ref(nt, parent[id], "value") == id;
+      /* (not where a `class X` header of the name opens it too: the header's class is the one the run makes there,
+         and the write left to the run time stays the header's) */
+      if (cw) {
+        const char *wn = nt_kind(nt, parent[id]) == NK_ConstantWriteNode ? nt_str(nt, parent[id], "name")
+                       : nt_str(nt, nt_ref(nt, parent[id], "target"), "name");
+        static const NodeKind hk[] = { NK_ClassNode, NK_ModuleNode };
+        for (int q = 0; q < 2 && cw && wn; q++)
+          NT_FOREACH_KIND(nt, hk[q], hn) {
+            int cp = nt_ref(nt, hn, "constant_path");
+            const char *hnm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+            if (hnm && sp_streq(hnm, wn)) { cw = 0; break; }
+          }
+      }
+      if (!rt && !cw && cn_site_repeats(nt, parent, id)) continue;
       blk = fwd_new_node_like(nt, id, "BlockNode");
       if (blk < 0) continue;
       nt_node_set_ref(nt, id, "block", blk);

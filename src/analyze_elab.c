@@ -41,6 +41,7 @@
    statement order (elab_sort_key). */
 
 #include "analyze_internal.h"
+#include "ast_build.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "sp_strtab.h"
@@ -9156,7 +9157,19 @@ static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int 
   if (nt_kind(nt, node) == NK_AliasMethodNode)
     lr_method(x, cls, sg, nn >= 0 ? vis_arg_name(nt, nn) : NULL, node, LR_ALIAS, bvis, may, on >= 0 ? vis_arg_name(nt, on) : NULL);
   const int *v = nt_kind(nt, node) == NK_UndefNode ? nt_arr(nt, node, "names", &n) : NULL;
-  for (int i = 0; i < n; i++) lr_method(x, cls, sg, vis_arg_name(nt, v[i]), node, LR_UNDEF, bvis, may, NULL);
+  for (int i = 0; i < n; i++) {
+    const char *name = vis_arg_name(nt, v[i]);
+    /* A repeated literal raises before the rest of the statement. Only
+       the prefix contributes versions, including when rebuilding the record. */
+    if (name && cls >= 0 && !sg && !x->body && class_ruby_name(x->c, cls)) {
+      for (int j = 0; j < i; j++) if (sp_streq(name, vis_arg_name(nt, v[j]))) {
+        nt_node_set_str((NodeTable *)nt, node, "undef_repeat", name);
+        nt_node_set_int((NodeTable *)nt, node, "undef_owner", cls + 1);
+        return;
+      }
+    }
+    lr_method(x, cls, sg, name, node, LR_UNDEF, bvis, may, NULL);
+  }
 }
 
 
@@ -23447,15 +23460,17 @@ int elab_fire_after(Compiler *c, int list, int j) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
   int bn = 0;
-  if (!h || (!lr_event_hooks(c) && !lr_mix_hooks(c))) return 0;
+  if (!h) return 0;
   const int *st = nt_arr(nt, list, "body", &bn);
   int node = st && j < bn ? st[j] : -1, frame = -1;
+  if (!lr_event_hooks(c) && !lr_mix_hooks(c) && nt_kind(nt, node) != NK_UndefNode) return 0;
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
   /* (a statement of the record's: one of a class body in a value is none, and is not recorded ahead of the
      statement it stands in, whose parts the walk has not all passed: lr_nested_body reads their headers) */
   if (e < 0 || r->st[e].node != node) return 0;
   lr_record_upto(r, r->nst);   /* the statement is recorded: the hooks are asked after its versions */
-  if (!r->nev || elab_stmt_list(c, node, &frame) != list) return 0;
+  const char *repeat = nt_str(nt, node, "undef_repeat");
+  if ((!r->nev && !repeat) || elab_stmt_list(c, node, &frame) != list) return 0;
   /* in a class or module body, or a class builder's block: a class_eval
      block run in a frame of its own (a top-level one) has the caller's self */
   int body = frame >= 0 && (class_def_opens_frame(nt, frame) || nt_kind(nt, frame) == NK_SingletonClassNode ||
@@ -23538,6 +23553,21 @@ int elab_fire_after(Compiler *c, int list, int j) {
       }
       nt_pass_flag_set(nt, calls[n++], NT_PF_EVENT_HOOK);
     }
+  }
+  /* The failure follows the hooks of the completed prefix, so a hook
+     raising first still interrupts the operation in the right place. */
+  if (repeat && body) {
+    int cls = nt_int(nt, node, "undef_owner", 0) - 1;
+    const char *owner = class_ruby_name(c, cls);
+    size_t len = strlen(owner) + strlen(repeat) + 48;
+    char *msg = sp_xmalloc(len);
+    snprintf(msg, len, "undefined method '%s' for %s '%s'", repeat,
+             comp_class_is_module(c, &c->classes[cls]) ? "module" : "class", owner);
+    int av[2] = { ast_str(nt, msg), ast_str(nt, repeat) };
+    free(msg);
+    int err = ast_call_args(nt, ast_const_read(nt, "NameError"), "new", av, 2);
+    calls[n] = ast_call_args(nt, -1, "raise", &err, 1);
+    nt_mark_builtin_call(nt, calls[n++]);
   }
   for (int i = first; i < r->nev; i++) free(r->ev[i].name);
   r->nev = first;

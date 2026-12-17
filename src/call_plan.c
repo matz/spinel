@@ -9285,6 +9285,12 @@ static int hook_versions(Compiler *c, int cls, const char *name, ElabVersion *vs
 /* See call_plan.h. */
 int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out) {
   if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
+  /* (only a hook whose cells ver_cells_settle keeps, one ver_need_hooks gave a chain guard: the record is taken again
+     on the table codegen reads, and its span there can lack a version the one ver_need_hooks read had) */
+  int guarded = 0;
+  for (int k = 0; k < c->nver_guards && !guarded; k++)
+    guarded = c->ver_guards[k].chain && c->ver_guards[k].cls == ci && !c->ver_guards[k].sg && sp_streq(c->ver_guards[k].name, name);
+  if (!guarded || (!c->classes[ci].instantiated && !(c->classes[ci].name && is_builtin_reopen(c->classes[ci].name)))) return 0;
   int is_coerce = sp_streq(name, "coerce");
   int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
   if (!is_coerce && ix >= 0 && c->ver_entries[ix].scope >= 0 && c->ver_entries[ix].absent == 2) return 0;

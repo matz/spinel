@@ -10972,12 +10972,14 @@ static void lr_mixin_dups_settle(Compiler *c);
    and check mode have finished rebuilding the record. The statement
    alone does not distinguish the names of a multi-name undef. */
 static void lr_link_undef_hooks(LoadRecord *r) {
-  for (int i = 0; i < r->nundef_hooks; i++) {
+  /* Only later callbacks have an anchor. Match from the end on both
+     sides so a repeated name leaves the first write at the statement. */
+  for (int i = r->nundef_hooks - 1; i >= 0; i--) {
     const struct LrUndefHook *u = &r->undef_hooks[i];
     LrHist *h = lr_hist(r, u->cls, u->sg, u->name, 0);
     for (int j = h ? h->n - 1 : -1; j >= 0; j--) {
       LrDef *v = &h->v[j];
-      if (v->node == u->node && v->kind == LR_UNDEF) {
+      if (v->node == u->node && v->kind == LR_UNDEF && !v->undef_hook) {
         v->undef_hook = u->call;
         break;
       }
@@ -23427,6 +23429,12 @@ static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *
     const char *name = vis_arg_name(c->nt, av[i]);
     int repeat = !sp_strset_add_ref(&seen, name, 8);
     if (!lr_undef_absent(c, cls, sg, name, p, repeat)) continue;
+    /* The walk has not installed method-body versions yet. Only fold
+       an absence that the pending body effects cannot change. */
+    if (!repeat && md_has_pending_body_mutator(c, name, sg ? name : NULL, p, class_ruby_name(c, cls))) {
+      i = -1;
+      break;
+    }
     const LrDef *hook = NULL;
     if (i && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), p, &hook)) {
       int body = lr_class_method_body(c, cls, hook);

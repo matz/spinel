@@ -71,7 +71,7 @@ end
 class Restored
   def item = 8
   def self.method_undefined(name)
-    p name
+    p name, new.respond_to?(:item)
     define_method(:item) { 9 }
   end
   undef_method :item, :item

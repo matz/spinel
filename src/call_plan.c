@@ -27644,15 +27644,18 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   /* (each cell once: an entry without a face may have written the
      version's; an undef has no visibility to write) */
   int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, node, -2 - v->cell);
-  int cw = ver_cell_once(cells, node, v->cell);
+  /* A hook may restore the method between two occurrences of the same
+     name. Deduplicate at the publication site, not the enclosing undef. */
+  int hook = v->v->undef_hook;
+  int anchored = hook && par[hook] == par[st];
+  int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
   if (!cw && !vw) return;
   if (pass) {
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
     int only = elab_version_by_class(c, v);
     VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
     /* Publish a later undef immediately before its own callback. */
-    int hook = v->v->undef_hook;
-    if (hook && par[hook] == x.list) x.stmt = hook, x.after = 0;
+    if (anchored) x.stmt = hook, x.after = 0;
     if (cw) ver_write_add(wp, nwp, x);
     if (vw) x.n = v->v->vis, x.vis = 1, ver_write_add(wp, nwp, x);
     if (v->cell >= *nh) *nh = v->cell + 1;

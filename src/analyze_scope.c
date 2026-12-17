@@ -17744,6 +17744,7 @@ typedef struct {
   const NodeTable *nt;
   BcSet defs;            /* every constant's full name ("A::X", top level "X") */
   BcSet nested;          /* leaf names defined inside a namespace */
+  BcSet sg_held;         /* ... those defined in a singleton class's body */
   BcSet unknown_set;     /* names const_set on a receiver the model cannot name */
   BcSet unknown_inc;     /* modules included into a receiver the model cannot name */
   BcSet builtin_held;    /* leaf names the program defines in a builtin class */
@@ -17991,7 +17992,7 @@ static void bc_define(Bc *b, const char *full) {
   bc_add(&b->defs, full);
   const char *leaf = strrchr(full, ':');
   if (!leaf) return;
-  bc_add(&b->nested, leaf + 1);
+  bc_add(full[0] == '#' ? &b->sg_held : &b->nested, leaf + 1);
   const char *first = strchr(full, ':');
   if (first == leaf - 1) {
     char head[256];
@@ -18293,7 +18294,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
   const char *n = nt_str(nt, id, "name");
   if (n && !in_defined && bc_missing_call(b, id, n)) return;
-  if (!n || !bc_has(&b->nested, n) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
+  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
   free(hit);
@@ -18740,11 +18741,11 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
   bc_follow_aliases(b);
   bc_mark_aliased(b);
-  if ((b->nested.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
+  if ((b->nested.n > 0 || b->sg_held.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
     for (int r = 0; r < nr && !b->give_up; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 2); }
   }
-  bc_set_free(&b->defs); bc_set_free(&b->nested);
+  bc_set_free(&b->defs); bc_set_free(&b->nested); bc_set_free(&b->sg_held);
   bc_set_free(&b->unknown_set); bc_set_free(&b->unknown_inc); bc_set_free(&b->builtin_held);
   bc_set_free(&b->written); bc_set_free(&b->written_leaf); bc_set_free(&b->written_again);
   for (int i = 0; i < b->nal; i++) { free(b->al[i].from); free(b->al[i].to); }

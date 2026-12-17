@@ -34,3 +34,26 @@ class Pump
   end
 end
 p Pump.flow
+
+# a const_missing of the class answers that miss, also for a constant set by
+# const_set there
+class Gauge
+  def self.const_missing(name) = "missing #{name}"
+  class << self
+    UNIT = "bar"
+    const_set(:RANGE, 10)
+    def unit = UNIT
+    def range = RANGE
+  end
+  def self.outside = UNIT
+  def self.outside_range = RANGE
+  def inst = UNIT
+end
+class SubGauge < Gauge
+  class << self
+    def sub_unit = UNIT
+  end
+  def self.sub_outside = UNIT
+end
+p Gauge.unit, Gauge.range, Gauge.outside, Gauge.outside_range, Gauge.new.inst
+p SubGauge.sub_unit, SubGauge.sub_outside

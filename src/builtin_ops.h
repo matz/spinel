@@ -202,6 +202,8 @@ typedef enum {
   BOPE_ARRAY_ASSOC,       /* Array#assoc / #rassoc (poly) */
   BOPE_ARRAY_COMBINATION, /* Array#combination / #permutation and the repeated forms, blockless */
   BOPE_ARRAY_PRODUCT,     /* Array#product without a block */
+  BOPE_ARRAY_VALUES_AT, /* Array#values_at with indices */
+  BOPE_ARRAY_FETCH_VALUES, /* Array#fetch_values with indices */
   BOPE_ARRAY_FETCH_VALUES0, /* Array#fetch_values with no keys (typed) */
   BOPE_ARRAY_PRED0,       /* Array#all? / any? / none? / one? with no pattern or block */
   BOPE_ARRAY_DIG_N,       /* Array#dig with two or more keys (typed) */

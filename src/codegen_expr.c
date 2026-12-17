@@ -5241,7 +5241,9 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
           Buf el; memset(&el, 0, sizeof el); emit_expr(c, inner, &el);
           const char *ep = el.p ? el.p : "NULL";
           emit_indent(g_pre, g_indent);
-          if (ir.range == TY_INT || ir.range == TY_STRING) {
+          if (ir.range == TY_FLOAT)
+            buf_printf(g_pre, "sp_frange_iter_raise(%s, 1);\n", ep);
+          else if (ir.range == TY_INT || ir.range == TY_STRING) {
             /* check if it's a string range (bounds are TY_STRING) */
             int rn = nt_kind(nt, inner) == NK_RangeNode ? inner : -1;
             int rlo = rn >= 0 ? nt_ref(nt, rn, "left") : -1;
@@ -5359,7 +5361,9 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
         Buf el; memset(&el, 0, sizeof el); emit_expr(c, inner, &el);
         const char *ep = el.p ? el.p : "NULL";
         emit_indent(g_pre, g_indent);
-        if (ir.range == TY_INT || ir.range == TY_STRING) {
+        if (ir.range == TY_FLOAT)
+          buf_printf(g_pre, "sp_frange_iter_raise(%s, 1);\n", ep);
+        else if (ir.range == TY_INT || ir.range == TY_STRING) {
           int rn2 = nt_kind(nt, inner) == NK_RangeNode ? inner : -1;
           int rlo2 = rn2 >= 0 ? nt_ref(nt, rn2, "left") : -1;
           /* the argument is Prism's bit, as above */

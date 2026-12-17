@@ -1796,14 +1796,20 @@ int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* Array#fetch_values with no keys on a typed array (a poly one is answered
-   ahead of the lookup, where a program defining fetch_values can take it) */
+/* Array#fetch_values with no keys. */
 int emit_op_array_fetch_values0(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   call_args(nt, id, &argc);
   TyKind rt = x->rt;
-  if (rt == TY_POLY_ARRAY || argc != 0) return 0;
+  if (argc != 0) return 0;
+  if (rt == TY_POLY_ARRAY) {
+    if (an_zero_arg_builtin_shadowed(c, x->name, argc)) return 0;
+    int tr = ++g_tmp;
+    buf_printf(b, "({ sp_PolyArray *_t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; if (!_t%d) sp_nil_recv(\"fetch_values\"); sp_PolyArray_new(); })", tr);
+    return 1;
+  }
   const char *k = array_kind(rt);
   int block = nt_ref(nt, id, "block");
   /* fetch_values with no keys reads nothing: an empty Array; with a block

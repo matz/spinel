@@ -41092,7 +41092,7 @@ static void desugar_block_arg_order(Compiler *c) {
           ak != NK_ForwardingArgumentsNode)
         rebound |= bo_read_rebound(nt, av0[k], be) || bo_local_rebound_by_code(c, av0[k], be);
       if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
-      else if (ak == NK_SplatNode) ahead |= bo_may_act(c, nt_ref(nt, av0[k], "expression"));
+      else if (ak == NK_SplatNode) ahead |= nt_ref(nt, av0[k], "expression") >= 0;
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el = nt_arr(nt, av0[k], "elements", &en);
         for (int e = 0; e < en; e++) {
@@ -41134,7 +41134,16 @@ static void desugar_block_arg_order(Compiler *c) {
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode) {
-        bo_hold_ref(&h, av[k], "expression");
+        /* Expansion is part of evaluating the argument. Holding only the
+           source lets &expr mutate the elements or run before to_a.
+           Reuse [*source] lowering, leaving anonymous forwarding alone. */
+        if (nt_ref(nt, av[k], "expression") >= 0) {
+          int list = nt_new_node(nt, "ArrayNode");
+          nt_node_set_arr(nt, list, "elements", &av[k], 1);
+          int held = bo_hoist(&h, list, 1);
+          av[k] = nt_new_node(nt, "SplatNode");
+          nt_node_set_ref(nt, av[k], "expression", held);
+        }
       }
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el0 = nt_arr(nt, av[k], "elements", &en);

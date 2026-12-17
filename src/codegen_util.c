@@ -3966,11 +3966,13 @@ static int const_class_slot_held(Compiler *c, int id, int r) {
    class wherever it is set (`CX = Leaf if cond`)? A call on it is planned
    on that class and names it without reading the constant, so the read's
    presence test runs ahead of the call (const_recv_hold); a constant of
-   more than one class is read by its call, which tests it there. */
+   more than one class is read by its call, which tests it there. So does
+   one that names one builtin class (`0.times { RF = Array }`), whose call
+   the builtin's arms take. */
 static int const_unset_alias_recv(Compiler *c, int r) {
   HolderRef ch;
-  if (!holder_const_slot(c, r, const_key_at(c, r), &ch) || !const_has_flag(ch.lv) || const_node_class_index(c, r) < 0)
-    return 0;
+  if (!holder_const_slot(c, r, const_key_at(c, r), &ch) || !const_has_flag(ch.lv)) return 0;
+  if (const_node_class_index(c, r) < 0) return const_node_builtin_name(c, r) != NULL;
   int core = -1;
   return elab_class_ref_at(c, r, &core) >= 0 || elab_class_ref_one(c, r) >= 0;
 }

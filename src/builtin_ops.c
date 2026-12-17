@@ -5612,3 +5612,54 @@ int builtin_ops_share_check(void) {
 }
 
 #endif
+
+typedef struct {
+  const char *name;
+  unsigned char argc;
+  BopMathOp op;
+  const char *c_fn;
+} BopMathEntry;
+
+static const BopMathEntry k_bop_math[] = {
+  { "sqrt",   1, BMATH_SQRT,     "sp_math_sqrt" },
+  { "sin",    1, BMATH_SIN,      "sin" },
+  { "cos",    1, BMATH_COS,      "cos" },
+  { "tan",    1, BMATH_TAN,      "tan" },
+  { "asin",   1, BMATH_ASIN,     "sp_math_asin" },
+  { "acos",   1, BMATH_ACOS,     "sp_math_acos" },
+  { "atan",   1, BMATH_ATAN,     "atan" },
+  { "sinh",   1, BMATH_SINH,     "sinh" },
+  { "cosh",   1, BMATH_COSH,     "cosh" },
+  { "tanh",   1, BMATH_TANH,     "tanh" },
+  { "asinh",  1, BMATH_ASINH,    "asinh" },
+  { "acosh",  1, BMATH_ACOSH,    "sp_math_acosh" },
+  { "atanh",  1, BMATH_ATANH,    "sp_math_atanh" },
+  { "exp",    1, BMATH_EXP,      "exp" },
+  { "cbrt",   1, BMATH_CBRT,     "sp_math_cbrt" },
+  { "expm1",  1, BMATH_EXPM1,    "expm1" },
+  { "log1p",  1, BMATH_LOG1P,    "sp_math_log1p" },
+  { "erf",    1, BMATH_ERF,      "erf" },
+  { "erfc",   1, BMATH_ERFC,     "erfc" },
+  { "gamma",  1, BMATH_GAMMA,    "sp_math_gamma" },
+  { "log",    1, BMATH_LOG,      "sp_math_log" },
+  { "log2",   1, BMATH_LOG2,     "sp_math_log2" },
+  { "log10",  1, BMATH_LOG10,    "sp_math_log10" },
+  { "atan2",  2, BMATH_ATAN2,    "atan2" },
+  { "hypot",  2, BMATH_HYPOT,    "hypot" },
+  { "log",    2, BMATH_LOG_BASE, "sp_math_log_base" },
+};
+
+BopMathOp bop_math_lookup(const char *name, int argc) {
+  if (!name) return BMATH_NONE;
+  for (size_t i = 0; i < sizeof(k_bop_math) / sizeof(k_bop_math[0]); i++) {
+    if ((argc < 0 || (int)k_bop_math[i].argc == argc) && sp_streq(name, k_bop_math[i].name))
+      return k_bop_math[i].op;
+  }
+  return BMATH_NONE;
+}
+
+const char *bop_math_c_fn(BopMathOp op) {
+  for (size_t i = 0; i < sizeof(k_bop_math) / sizeof(k_bop_math[0]); i++)
+    if (k_bop_math[i].op == op) return k_bop_math[i].c_fn;
+  return NULL;
+}

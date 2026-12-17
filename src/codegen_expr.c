@@ -3922,9 +3922,13 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     LocalVar *cv = raw_cv;
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
     /* a constant holding the shared handle (#6765) */
-    if (cv && !slot && ch.r.handle && !cv->init_guarded) {
+    if (cv && !slot && ch.r.handle) {
       Buf ref = {0};
-      buf_printf(&ref, "cst_%s", nm);
+      /* (a read during the const's own Class.new init raises, as below) */
+      if (cv->init_guarded)
+        buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), cst_%s) : cst_%s)",
+                   nm, nm, nm, nm);
+      else buf_printf(&ref, "cst_%s", nm);
       emit_const_read_open(c, id, cv, b);
       emit_strbuf_slot_read(0, ref.p, b);
       emit_const_read_close(c, id, cv, b);

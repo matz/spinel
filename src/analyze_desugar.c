@@ -27523,7 +27523,15 @@ int desugar_conditional_defs(Compiler *c) {
     /* a class's or module's hook (included, inherited, method_added and
        the like) left undefined is the core's, a no-op: super reaches it */
     int els;
-    if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
+    /* a reopened builtin class's method of a name the builtin answers (`class Array; def first`): where no arm ran,
+       the builtin's method answers, as it does ahead of an unconditional def */
+    /* (one that takes a block keeps the raise: the builtin's answer beside the arms' typed their yields by it) */
+    int bclass = !g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && builtin_method_known(cn, base);
+    if (bclass && !blk) {
+      els = disp_self_call(nt, base, ar, blk);
+      nt_mark_builtin_call(nt, els);
+    }
+    else if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
     /* (an instance method of a module runs on an object of a class that has it: the message names that object) */
     else if (!g[0].cm && (!cn || is_object_root(cn) || class_def_is_module(nt, g[0].cls))) {
       snprintf(msg, sizeof msg, "undefined method '%s' for ", base);
@@ -27558,7 +27566,7 @@ int desugar_conditional_defs(Compiler *c) {
     nt_node_set_int(nt, def, "cond_lone_disp", 1);
     /* (its else arm raises NoMethodError; a variable-like call's twin raises
        NameError: ver_vcall_twins) */
-    if (!(g[0].cm && is_module_hook_name(base))) nt_node_set_int(nt, def, "cond_raise_els", 1);
+    if (!(g[0].cm && is_module_hook_name(base)) && !(bclass && !blk)) nt_node_set_int(nt, def, "cond_raise_els", 1);
     /* the arms in order: the dispatcher links the first, each arm the next
        (the readers of the record walk them, no scan of every def) */
     nt_node_set_int(nt, def, "cond_first_arm", g[0].def);
@@ -27576,7 +27584,10 @@ int desugar_conditional_defs(Compiler *c) {
        receiver chain names neither, so such a def still refuses every list */
     if (ng == 1 && (!cn || class_def_is_module(nt, g[0].cls) || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject")))
       c->ncond_lone_disp++;
-    cdef_insert_after(nt, g[ng - 1].tst, g[ng - 1].top, *g[0].vis ? fwd_new_call(nt, -1, g[0].vis, def) : def);
+    /* (the builtin's: where the first arm stands, so a call between the arms finds the dispatcher, not the builtin
+       the record keeps ahead of a def it has not met) */
+    int at = bclass ? 0 : ng - 1;
+    cdef_insert_after(nt, g[at].tst, g[at].top, *g[0].vis ? fwd_new_call(nt, -1, g[0].vis, def) : def);
     serial += ng;
   }
   cdef_free_groups(cg);

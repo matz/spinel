@@ -3552,7 +3552,7 @@ int an_program_names_name_error(Compiler *c) {
     if (!binds && !nt_is_const_ref_kind(k)) continue;
     int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
     const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-    if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
+    if (sc && sc->def_node >= 0 && sc->name && !scope_written(c, sc)) continue;
     if (binds) { memo = 1; break; }
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;

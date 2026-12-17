@@ -37961,7 +37961,13 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   int ar = 0;
-  if (!builtin_method_arity(cls, od, &ar) || ar > 8) return 0;
+  if (!builtin_method_arity(cls, od, &ar)) {
+    /* (or Object's, which the class inherits where its own table has none, Array's dup: its count where that is fixed) */
+    const SpAritySpec *orow = builtin_arity_spec_find("Object", od, 0, 0);
+    if (!orow || orow->min < 0 || orow->min != orow->max) return 0;
+    ar = orow->min;
+  }
+  if (ar > 8) return 0;
   /* (a def of the old name after the alias, `alias orig_abs abs; def abs`, leaves the alias the builtin's, as
      alias_rewrite_stmt's forwarder does: its call is the builtin's alone. One before it is the alias's own.) */
   if (alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;

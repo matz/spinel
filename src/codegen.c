@@ -10594,6 +10594,37 @@ static void emit_fiber_param_or_default(Compiler *c, Scope *encl, const char *nm
   buf_printf(pb, "      %s = %s;\n    }\n", tgt, dv.p ? dv.p : "sp_box_nil()");
   free(dv.p);
 }
+/* Fibers and first-class blocks check the entire keyword list before
+   any positional or keyword default runs. A nil hash means no keywords. */
+static void emit_block_keyword_check(Compiler *c, const int *keys, int n, int rest, const char *hash, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int req = 0;
+  for (int i = 0; i < n; i++) req += nt_kind(nt, keys[i]) == NK_RequiredKeywordParameterNode;
+  if (!req && rest) return;
+  buf_puts(b, "    { static const char *const _kw[] = {");
+  for (int i = 0; i < n; i++) buf_printf(b, "\"%s\", ", nt_wname(nt, keys[i]));
+  buf_puts(b, "0}, *const _kr[] = {");
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, keys[i]) == NK_RequiredKeywordParameterNode)
+      buf_printf(b, "\"%s\", ", nt_wname(nt, keys[i]));
+  buf_puts(b, "0}, *const _kl[] = {0};\n      ");
+  /* With a rest no key is unknown. A successful call only needs the
+     required key lookups, leaving the full diagnostic to the error path. */
+  if (rest) {
+    buf_puts(b, "if (");
+    int first = 1;
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, keys[i]) != NK_RequiredKeywordParameterNode) continue;
+      buf_printf(b, "%s!sp_poly_has_key(%s, sp_box_sym((sp_sym)%d))", first ? "" : " || ",
+                 hash, comp_sym_intern(c, nt_wname(nt, keys[i])));
+      first = 0;
+    }
+    buf_puts(b, ") ");
+  }
+  else if (!req) buf_printf(b, "if (%s.tag != SP_TAG_NIL) ", hash);
+  buf_printf(b, "sp_kwargs_verify(%s, _kw, _kr, _kl, %d); }\n", hash, !rest);
+}
+
 /* The full binding (fiber_full_params), as a proc call binds: the values a
    first resume hands over, one Array spread over the parameters where there
    is more than one slot; the requireds by position; each optional from what
@@ -10623,14 +10654,7 @@ static void emit_fiber_full_bind(Compiler *c, FiberParams *f, Scope *encl, NameS
   buf_printf(pb, "    sp_int _fr = %d + _fo, _fq = _fn - %d > _fr ? _fn - %d : _fr;\n", P, Q, Q);
   if (takes_kw) {
     buf_puts(pb, "    sp_RbVal _fkh = _fb->pass_kw ? sp_PolyArray_get(_fa, _fn) : sp_box_nil();\n");
-    int chk = ++g_tmp;
-    buf_printf(pb, "    static const char *const _kw%d[] = {", chk);
-    for (int k = 0; k < K; k++) buf_printf(pb, "\"%s\", ", nt_wname(nt, kws[k]));
-    buf_printf(pb, "0}, *const _kr%d[] = {", chk);
-    for (int k = 0; k < K; k++)
-      if (nt_kind(nt, kws[k]) == NK_RequiredKeywordParameterNode) buf_printf(pb, "\"%s\", ", nt_wname(nt, kws[k]));
-    buf_printf(pb, "0}, *const _kl%d[] = {0};\n", chk);
-    buf_printf(pb, "    sp_kwargs_verify(_fkh, _kw%d, _kr%d, _kl%d, %d);\n", chk, chk, chk, krs < 0);
+    emit_block_keyword_check(c, kws, K, krs >= 0, "_fkh", pb);
   }
   char ex[96];
   for (int i = 0; i < P; i++) {
@@ -12173,19 +12197,10 @@ static void emit_proc_poly_post(Compiler *c, int create, LocalVar *lv,
   emit_boxed_param_root(c, lv, name, pb);
 }
 
-/* Bind a proc parameter slot: `cond` true reads the argument `arg`, else the
-   default node `dv` (or `fallback` when dv < 0) is evaluated. A default can
-   need helper statements (an array or hash literal allocates into a temp), so
-   they run in the else branch, and the slot is rooted: an allocated default
-   has no other reference. A `nilable` Integer slot takes a nil, passed or
-   defaulted, as its own nil (emit_unbox_nilable_text). */
+/* Required keywords were verified together. Other slots evaluate their
+   defaults (including any prelude) only on the missing path. */
 static void emit_proc_param_slot(Compiler *c, int create, LocalVar *lv, Buf *pb, const char *name, const char *cond,
-                                 const char *arg, int dv, const char *fallback, TyKind lt,
-                                 int nilable) {
-  Buf dpre = {0}, dval = {0};
-  CgPre sv_pre = cg_pre_enter(&dpre, 3);
-  if (dv >= 0) emit_boxed(c, dv, &dval); else buf_puts(&dval, fallback);
-  cg_pre_leave(sv_pre);
+                                 const char *arg, int dv, TyKind lt, int nilable) {
   /* A block lifted into a proc keeps the static type the enclosing scope gave
      its parameter, so the boxed slot is unboxed into that type. */
   int lt_h = lv && repr_of_slot(c, lv).handle;
@@ -12193,15 +12208,23 @@ static void emit_proc_param_slot(Compiler *c, int create, LocalVar *lv, Buf *pb,
               lt == TY_STRING || lt == TY_POLY_POLY_HASH || lt == TY_SYM_POLY_HASH ||
               lt == TY_STR_POLY_HASH;
   const char *slot = typed ? "_pv_" : "lv_";
-  buf_printf(pb, "    sp_RbVal %s%s;\n", slot, name);
-  buf_printf(pb, "    if (%s) %s%s = %s;\n", cond, slot, name, arg);
-  buf_puts(pb, "    else {\n");
-  if (dpre.p) buf_puts(pb, dpre.p);
-  buf_printf(pb, "      %s%s = %s;\n    }\n", slot, name, dval.p ? dval.p : "sp_box_nil()");
+  if (!cond) buf_printf(pb, "    sp_RbVal %s%s = %s;\n", slot, name, arg);
+  else {
+    Buf dpre = {0}, dval = {0};
+    CgPre sv_pre = cg_pre_enter(&dpre, 3);
+    if (dv >= 0) emit_boxed(c, dv, &dval);
+    cg_pre_leave(sv_pre);
+    buf_printf(pb, "    sp_RbVal %s%s;\n", slot, name);
+    buf_printf(pb, "    if (%s) %s%s = %s;\n    else {\n", cond, slot, name, arg);
+    buf_drain_to(&dpre, pb);
+    buf_printf(pb, "      %s%s = %s;\n    }\n", slot, name, dval.p ? dval.p : "sp_box_nil()");
+    free(dval.p);
+  }
   buf_printf(pb, "    SP_GC_ROOT_RBVAL(%s%s); (void)%s%s;\n", slot, name, slot, name);
   if (typed) {
-    char src[160];
-    snprintf(src, sizeof src, "_pv_%s", name);
+    Buf slot_name = {0};
+    buf_printf(&slot_name, "_pv_%s", name);
+    const char *src = slot_name.p;
     Buf ub = {0};
     int oint = nilable && oint_kind(lt);
     if (nilable) emit_unbox_nilable_repr(c, repr_rendered(c, lt, lt_h), src, &ub);
@@ -12215,9 +12238,63 @@ static void emit_proc_param_slot(Compiler *c, int create, LocalVar *lv, Buf *pb,
     if (ptr_root) buf_printf(pb, " SP_GC_ROOT(lv_%s);", name);
     buf_printf(pb, " (void)lv_%s;\n", name);
     emit_proc_param_reassigned_root(c, create, lv, name, ptr_root, pb);
+    free(slot_name.p); free(ub.p);
+  }
+}
+
+static void emit_proc_keywords(Compiler *c, Scope *bs, int create, const int *kwn, int nkw, int kwr, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  for (int j = 0; j < nkw; j++) {
+    const char *kn = nt_str(nt, kwn[j], "name");
+    if (!kn) continue;
+    /* an underscore name may stand twice (`_:, _: 2`): one key, read
+       and bound by its first keyword */
+    { int dup = 0;
+      for (int i = 0; i < j && !dup; i++) { const char *pn = nt_str(nt, kwn[i], "name"); dup = pn && sp_streq(pn, kn); }
+      if (dup) continue; }
+    NodeKind kpk = nt_kind(nt, kwn[j]);
+    int dv = (kpk == NK_OptionalKeywordParameterNode)
+               ? nt_ref(nt, kwn[j], "value") : -1;
+    int sym_id = comp_sym_intern(c, nt_wname(nt, kwn[j]));
+    char cond[128], arg[128];
+    snprintf(cond, sizeof cond, "_sp_haskw && sp_poly_has_key(_sp_kwh, sp_box_sym((sp_sym)%d))", sym_id);
+    snprintf(arg, sizeof arg, "sp_poly_index_poly(_sp_kwh, sp_box_sym((sp_sym)%d))", sym_id);
+    LocalVar *klv = scope_local(bs, kn);
+    emit_proc_param_slot(c, create, klv, pb, kn, dv >= 0 ? cond : NULL, arg, dv, klv ? klv->type : TY_POLY, 0);
+    emit_proc_param_cell(c, bs, kn, pb);
+  }
+  /* `**kw`: the whole trailing kwargs hash, or an empty hash when the caller
+     passed none (#2648). Alongside named keywords it is a copy without them.
+     A block lifted into a proc can have its kwrest typed as a concrete hash
+     by the enclosing scope, so the boxed hash is unboxed into that type. */
+  const char *krn = nt_kind(nt, kwr) == NK_KeywordRestParameterNode ? nt_str(nt, kwr, "name") : NULL;
+  if (!krn) return;
+  if (nkw > 0) {
+    buf_printf(pb, "    sp_RbVal _kwr_%s = sp_box_obj(sp_poly_hash_merge(sp_box_nil(), _sp_kwh),"
+                   " SP_BUILTIN_POLY_POLY_HASH); SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);
+    for (int j = 0; j < nkw; j++) {
+      const char *kn = nt_str(nt, kwn[j], "name");
+      if (kn) buf_printf(pb, "    sp_PolyPolyHash_delete((sp_PolyPolyHash *)_kwr_%s.v.p, sp_box_sym((sp_sym)%d));%c",
+                         krn, comp_sym_intern(c, nt_wname(nt, kwn[j])), 10);
+    }
+  }
+  else
+    buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh"
+                   " : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);"
+                   " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);   /* the empty hash is held by nothing else */
+  LocalVar *klv = scope_local(bs, krn);
+  TyKind kty = klv ? klv->type : TY_POLY;
+  if (kty == TY_POLY_POLY_HASH || kty == TY_SYM_POLY_HASH || kty == TY_STR_POLY_HASH) {
+    char src[160];
+    snprintf(src, sizeof src, "_kwr_%s", krn);
+    Buf ub = {0};
+    emit_unbox_text(c, kty, src, &ub);
+    buf_printf(pb, "    %s lv_%s = %s; SP_GC_ROOT(lv_%s); (void)lv_%s;%c",
+               c_type_name(kty), krn, ub.p, krn, krn, 10);
     free(ub.p);
   }
-  free(dpre.p); free(dval.p);
+  else { buf_puts(pb, "    "); emit_local_ctype(c, TY_POLY, proc_local_needs_volatile(c, create, klv), pb); buf_printf(pb, " lv_%s = _kwr_%s; (void)lv_%s;%c", krn, krn, krn, 10); }
+  emit_proc_param_cell(c, bs, krn, pb);
 }
 
 /* The C name of `self` inside a proc written in class method `bs`: the
@@ -12884,11 +12961,10 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   g_rself_default_boxed = 0;
   /* Lambda: strict arity -- requireds + trailing posts mandatory, optionals
      widen the max, a splat rest lifts it entirely. */
-  int has_kwrest = 0, no_kw = 0;
-  { int pnk = proc_params_node(c, create);
-    int kwr = pnk >= 0 ? nt_ref(nt, pnk, "keyword_rest") : -1;
-    if (kwr >= 0) has_kwrest = 1;
-    if (kwr >= 0 && nt_kind(nt, kwr) == NK_NoKeywordsParameterNode) no_kw = 1; }
+  int pnk = proc_params_node(c, create);
+  int kwr = pnk >= 0 ? nt_ref(nt, pnk, "keyword_rest") : -1;
+  int has_kwrest = kwr >= 0, no_kw = nt_kind(nt, kwr) == NK_NoKeywordsParameterNode;
+  const int *kwn = nkw ? nt_arr(nt, pnk, "keywords", &nkw) : NULL;
   /* The trailing argument is keywords when it is a Hash the call site passed
      as keywords (_sp_proc_kwpos, read before anything below can call another
      proc, and cleared whatever this proc's shape is). A caller that does not
@@ -12975,6 +13051,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(pb, "      args = _sp_as_s; argc = _sp_as_n;\n");
     buf_puts(pb, "    }\n");
   }
+  if (nkw) emit_block_keyword_check(c, kwn, nkw, has_kwrest, "_sp_kwh", pb);
   for (int k = 0; k < arity; k++) {
     const char *p = proc_param_name(c, create, k);
     LocalVar *lv = scope_local(bs, p);
@@ -13110,7 +13187,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (arity + j < SP_PROC_ARG_SLOTS) snprintf(arg, sizeof arg, "_sp_proc_poly_args[%d + %d]", arity, j);
       else proc_arg_ref(arity + j, arg, sizeof arg);
       { LocalVar *olv = scope_local(bs, on);
-        emit_proc_param_slot(c, create, olv, pb, on, cond, arg, proc_opt_value(c, create, j), "sp_box_nil()",
+        emit_proc_param_slot(c, create, olv, pb, on, cond, arg, proc_opt_value(c, create, j),
                              olv ? olv->type : TY_POLY, olv && olv->nullable_int); }
       emit_proc_param_cell(c, bs, on, pb);
     }
@@ -13154,130 +13231,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       emit_proc_param_cell(c, bs, pp, pb);
     }
   }
-  /* Keyword params (`proc { |a:, b: 5| }`): the caller's kwargs arrive as a
-     boxed hash in the trailing arg slot. Extract each keyword by symbol name;
-     an optional keyword absent from the hash falls back to its default. */
-  if (nkw > 0) {
-    g_needs_proc_poly_argslot = 1;
-    int pnk = proc_params_node(c, create);
-    int nkw2 = 0;
-    const int *kwn = pnk >= 0 ? nt_arr(nt, pnk, "keywords", &nkw2) : NULL;
-    /* CRuby judges the keywords before any binds or any default runs: every
-       required one the hash lacks is `missing` in one message, and then,
-       with no **kwrest to take them, every key naming no keyword is
-       `unknown`, for a proc as for a lambda. Bound one by one, only the
-       first missing keyword was named. */
-    int kwr0 = pnk >= 0 ? nt_ref(nt, pnk, "keyword_rest") : -1;
-    { int nreqkw = 0;
-      for (int j = 0; j < nkw2; j++)
-        if (nt_kind(nt, kwn[j]) == NK_RequiredKeywordParameterNode) nreqkw++;
-      if (kwr0 < 0 || nreqkw) {
-        buf_puts(pb, "    { static const char *const _pkw[] = {");
-        for (int j = 0; j < nkw2; j++) {
-          const char *kn = nt_str(nt, kwn[j], "name");
-          if (kn) buf_printf(pb, "\"%s\", ", nt_wname(nt, kwn[j]));
-        }
-        buf_puts(pb, "0}, *const _pkr[] = {");
-        for (int j = 0; j < nkw2; j++) {
-          const char *kn = nt_str(nt, kwn[j], "name");
-          if (kn && nt_kind(nt, kwn[j]) == NK_RequiredKeywordParameterNode)
-            buf_printf(pb, "\"%s\", ", nt_wname(nt, kwn[j]));
-        }
-        buf_printf(pb, "0}, *const _pkn[] = {0};%c", 10);
-        /* judged without building anything on the path that binds: the
-           unknown-key check walks the hash as it did, and a keyword rest
-           only looks when a required key is absent */
-        buf_puts(pb, "      if (_sp_haskw) { if (1");
-        if (kwr0 >= 0) {
-          buf_puts(pb, " && (0");
-          for (int j = 0; j < nkw2; j++) {
-            const char *kn = nt_str(nt, kwn[j], "name");
-            if (kn && nt_kind(nt, kwn[j]) == NK_RequiredKeywordParameterNode)
-              buf_printf(pb, " || !sp_poly_has_key(_sp_kwh, sp_box_sym((sp_sym)%d))",
-                         comp_sym_intern(c, nt_wname(nt, kwn[j])));
-          }
-          buf_puts(pb, ")");
-        }
-        buf_printf(pb, ") sp_kwargs_verify(_sp_kwh, _pkw, _pkr, _pkn, %d); }%c", kwr0 < 0, 10);
-        if (nreqkw) {
-          char miss[512] = "", km[600]; int nm = 0;
-          for (int j = 0; j < nkw2; j++) {
-            const char *kn = nt_str(nt, kwn[j], "name");
-            if (!kn || nt_kind(nt, kwn[j]) != NK_RequiredKeywordParameterNode) continue;
-            char iv[300]; snprintf(iv, sizeof iv, ":%s", nt_wname(nt, kwn[j]));
-            kw_names_add(miss, sizeof miss, &nm, iv);
-          }
-          kw_error_message(km, sizeof km, "missing", nm, miss);
-          buf_printf(pb, "      else sp_raise_cls(\"ArgumentError\", \"%s\");%c", km, 10);
-        }
-        buf_printf(pb, "    }%c", 10);
-      } }
-    for (int j = 0; j < nkw2; j++) {
-      const char *kn = nt_str(nt, kwn[j], "name");
-      if (!kn) continue;
-      /* an underscore name may stand twice (`_:, _: 2`): one key, read
-         and bound by its first keyword */
-      { int dup = 0;
-        for (int i = 0; i < j && !dup; i++) { const char *pn = nt_str(nt, kwn[i], "name"); dup = pn && sp_streq(pn, kn); }
-        if (dup) continue; }
-      NodeKind kpk = nt_kind(nt, kwn[j]);
-      int dv = (kpk == NK_OptionalKeywordParameterNode)
-                 ? nt_ref(nt, kwn[j], "value") : -1;
-      char key[128];
-      snprintf(key, sizeof key, "%s", nt_wname(nt, kwn[j]));
-      int sym_id = comp_sym_intern(c, key);
-      char cond[160], arg[128], missing[160];
-      snprintf(cond, sizeof cond, "_sp_haskw && sp_poly_has_key(_sp_kwh, sp_box_sym((sp_sym)%d))", sym_id);
-      snprintf(arg, sizeof arg, "sp_poly_index_poly(_sp_kwh, sp_box_sym((sp_sym)%d))", sym_id);
-      /* A required keyword absent from the call raises ArgumentError (mirrors the
-         method-keyword arm); an optional one falls back to its default. */
-      snprintf(missing, sizeof missing, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", key);
-      LocalVar *klv = scope_local(bs, kn);
-      emit_proc_param_slot(c, create, klv, pb, kn, cond, arg, dv, missing, klv ? klv->type : TY_POLY, 0);
-      emit_proc_param_cell(c, bs, kn, pb);
-    }
-  }
-  /* `**kw`: the whole trailing kwargs hash, or an empty hash when the caller
-     passed none (#2648). Alongside named keywords it is a copy without them.
-     A block lifted into a proc can have its kwrest typed as a concrete hash
-     by the enclosing scope, so the boxed hash is unboxed into that type. */
-  {
-    int pnr = proc_params_node(c, create);
-    int kwr = pnr >= 0 ? nt_ref(nt, pnr, "keyword_rest") : -1;
-    NodeKind kwrk = nt_kind(nt, kwr);
-    const char *krn = kwrk == NK_KeywordRestParameterNode ? nt_str(nt, kwr, "name") : NULL;
-    if (krn) {
-      g_needs_proc_poly_argslot = 1;
-      if (nkw > 0) {
-        buf_printf(pb, "    sp_RbVal _kwr_%s = sp_box_obj(sp_poly_hash_merge(sp_box_nil(), _sp_kwh),"
-                       " SP_BUILTIN_POLY_POLY_HASH); SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);
-        int nkw3 = 0;
-        const int *kwn3 = nt_arr(nt, pnr, "keywords", &nkw3);
-        for (int j = 0; j < nkw3; j++) {
-          const char *kn = nt_str(nt, kwn3[j], "name");
-          if (kn) buf_printf(pb, "    sp_PolyPolyHash_delete((sp_PolyPolyHash *)_kwr_%s.v.p, sp_box_sym((sp_sym)%d));%c",
-                             krn, comp_sym_intern(c, nt_wname(nt, kwn3[j])), 10);
-        }
-      }
-      else
-        buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh"
-                       " : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);"
-                       " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);   /* the empty hash is held by nothing else */
-      LocalVar *klv = scope_local(bs, krn);
-      TyKind kty = klv ? klv->type : TY_POLY;
-      if (kty == TY_POLY_POLY_HASH || kty == TY_SYM_POLY_HASH || kty == TY_STR_POLY_HASH) {
-        char src[160];
-        snprintf(src, sizeof src, "_kwr_%s", krn);
-        Buf ub = {0};
-        emit_unbox_text(c, kty, src, &ub);
-        buf_printf(pb, "    %s lv_%s = %s; SP_GC_ROOT(lv_%s); (void)lv_%s;%c",
-                   c_type_name(kty), krn, ub.p, krn, krn, 10);
-        free(ub.p);
-      }
-      else { buf_puts(pb, "    "); emit_local_ctype(c, TY_POLY, proc_local_needs_volatile(c, create, klv), pb); buf_printf(pb, " lv_%s = _kwr_%s; (void)lv_%s;%c", krn, krn, krn, 10); }
-      emit_proc_param_cell(c, bs, krn, pb);
-    }
-  }
+  if (has_kwp) emit_proc_keywords(c, bs, create, kwn, nkw, kwr, pb);
   /* The boxed-argument and result channels are GC roots, and nothing cleared
      them: the last call's arguments and the last call's result stayed
      reachable for the rest of the program -- half a million objects in a

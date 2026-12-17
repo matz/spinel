@@ -2686,12 +2686,29 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
   return sp_raise_nomethod(sp_nomethod_msg("to_h", v));  /* "for true", "for an instance of String", as CRuby words it */
 }
 
+/* Build diagnostics only on the error path. Keyword names are unbounded,
+   including when the caller supplied no keywords at all. */
+static void sp_kw_error_append(sp_String **list, int *cnt, const char *item) {
+  if (!*list) *list = sp_String_new_len("", 0);
+  else sp_String_append(*list, ", ");
+  sp_String_append(*list, item);
+  (*cnt)++;
+}
+
+/* Only the inspected and formatted strings are GC strings. The literal
+   names in unk are plain C strings with no header to mark. */
+static void sp_kw_error_add(sp_String **list, int *cnt, const char *item) {
+  SP_GC_ROOT_STR(item);
+  sp_kw_error_append(list, cnt, item);
+}
+
 void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *const *required, const char *const *lit, const char *const *unk, int nbefore, int check_unknown)
 {
   SP_GC_ROOT_RBVAL(h);
   int is_hash = (h.tag == SP_TAG_OBJ && h.v.p && sp_poly_is_hash_kind(h.cls_id));
-  char list[256]; int n = 0, cnt = 0;
-  list[0] = 0;
+  sp_String *list = NULL;
+  SP_GC_ROOT(list);
+  int cnt = 0;
   for (const char *const *r = required; *r; r++) {
     int found = sp_kwargs_name_in(*r, lit);
     for (sp_int i = 0; i < (is_hash ? sp_poly_length(h) : 0) && !found; i++) {
@@ -2699,16 +2716,16 @@ void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *con
       sp_poly_hash_pair(h, i, &key, &val);
       if (key.tag == SP_TAG_SYM && !strcmp(sp_sym_to_s((sp_sym)key.v.i), *r)) found = 1;
     }
-    if (!found) sp_kwargs_list_add(list, &n, &cnt, sp_sprintf(":%s", *r));
+    if (!found) sp_kw_error_add(&list, &cnt, sp_sprintf(":%s", *r));
   }
-  if (cnt) sp_raise_kw_error("missing", cnt, list);
+  if (cnt) sp_raise_kw_error("missing", cnt, sp_String_cstr(list));
   if (!check_unknown) return;
   int nunk = 0;
   for (const char *const *u = unk; u && *u; u++) nunk++;
   int nb = nbefore < 0 || nbefore > nunk ? nunk : nbefore;
-  for (int u = 0; u < nb; u++) sp_kwargs_list_add(list, &n, &cnt, unk[u]);
+  for (int u = 0; u < nb; u++) sp_kw_error_append(&list, &cnt, unk[u]);
   for (const char *const *l = lit; !unk && *l; l++)
-    if (!sp_kwargs_name_in(*l, allowed)) sp_kwargs_list_add(list, &n, &cnt, sp_sprintf(":%s", *l));
+    if (!sp_kwargs_name_in(*l, allowed)) sp_kw_error_add(&list, &cnt, sp_sprintf(":%s", *l));
   for (sp_int i = 0; i < (is_hash ? sp_poly_length(h) : 0); i++) {
     sp_RbVal key, val;
     sp_poly_hash_pair(h, i, &key, &val);
@@ -2725,7 +2742,7 @@ void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *con
     int ahead = 0;   /* a literal key's ahead of the `**`, named already */
     for (int u = 0; u < nb && !ahead; u++) ahead = !strcmp(iv, unk[u]);
     if (ahead) continue;
-    sp_kwargs_list_add(list, &n, &cnt, iv);
+    sp_kw_error_add(&list, &cnt, iv);
   }
   for (int u = nb; u < nunk; u++) {
     int in_hash = 0;
@@ -2734,9 +2751,9 @@ void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *con
       sp_poly_hash_pair(h, i, &key, &val);
       in_hash = !strcmp(sp_poly_inspect(key), unk[u]);
     }
-    if (!in_hash) sp_kwargs_list_add(list, &n, &cnt, unk[u]);
+    if (!in_hash) sp_kw_error_append(&list, &cnt, unk[u]);
   }
-  if (cnt) sp_raise_kw_error("unknown", cnt, list);
+  if (cnt) sp_raise_kw_error("unknown", cnt, sp_String_cstr(list));
 }
 
 void sp_kwrest_merge_poly(sp_SymPolyHash *dst, sp_RbVal h)

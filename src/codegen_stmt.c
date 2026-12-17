@@ -1347,6 +1347,12 @@ else {
                     " isnan(_t%d) ? \"NaN\" : \"Infinity\"); }\n", tf, tf);
       return 1;
     }
+    /* a boxed bound is checked where it is read: a NaN or Infinity Float, a
+       String, a negative number raise as the call with a used value does */
+    if (repr_of(c, argv[0]).kind == RK_BOXED) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr(c, id, b); buf_puts(b, ");\n");
+      return 1;
+    }
     emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");\n");
     return 1;
   }

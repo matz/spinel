@@ -827,7 +827,17 @@ sp_String *sp_String_binary_copy(const char *s) {
   if (a7) sp_fd_mark_ascii7(copy);
   return copy;
 }
-const char*sp_str_dup(const char*s){SP_GC_ROOT_STR(s);if(!s)return NULL;size_t l=sp_str_byte_len(s);char*r=sp_str_alloc(l);memcpy(r,s,l);if(sp_str_is_binary(s))sp_str_mark_binary(r);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return r;}
+const char *sp_str_dup(const char *s) {
+  SP_GC_ROOT_STR(s);
+  if (!s) return NULL;
+  size_t len = sp_str_byte_len(s);
+  char *r = sp_str_alloc(len);
+  memcpy(r, s, len);
+  if (sp_str_is_binary(s)) sp_str_mark_binary(r);
+  if (!len || sp_str_is_ascii7(s)) sp_str_mark_ascii7(r);
+  if (sp_str_ascii_name(s)) sp_str_born_owner(r)->ascii_name = 1;
+  return r;
+}
 
 /* ===================== utf8-dependent transforms ===================== */
 sp_int sp_str_count_chars(const char *s, size_t bl) {

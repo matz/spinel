@@ -8105,6 +8105,7 @@ static int cfj_lca(const Compiler *c, int a, int b) {
 static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; int valid, ndeny;
                 int opw_unfollowed;   /* cfj_opw_reads_unfollowed, asked by type in cls_fact_join_verify */
                 struct CfjSlot *sl; int nsl;   /* the slots the scan's walk noted, whose plain writes are asked there too */
+                int held;   /* a write cls_fact_join_verify asked on a type the re-narrow may settle (cls_fact_join_settle) */
                 unsigned char *deny, *seen; } cfj_us;
 /* the join of every class of fact s, or -1: two or more classes, all of the
    program's, none a Class object, no builtin value beside them */
@@ -8547,6 +8548,43 @@ static int cfj_scalar_typed(Compiler *c, int v) {
   TyKind t = infer_type(c, v);
   return t != TY_UNKNOWN && t != TY_POLY && !ty_is_object(t);
 }
+/* is class k a class (not a module) neither at or below class j nor above
+   it? */
+static int cfj_class_apart(Compiler *c, int k, int j) {
+  return k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]) &&
+         !cfj_below(c, k, j) && !cfj_below(c, j, k);
+}
+/* the class of the objects an element store's receiver r holds, when its
+   settled type is an object Array, or -1 */
+static int cfj_obj_array_cls(Compiler *c, int r) {
+  if (r < 0) return -1;
+  TyKind t = infer_type(c, r);
+  return ty_is_obj_array(t) ? ty_obj_array_class(t) : -1;
+}
+/* is node v's type one the fixpoint may hold for a while, which the
+   re-narrow after it resets and derives again: a box, a boxed Array, none
+   yet? */
+static int cfj_type_open(Compiler *c, int v) {
+  if (v < 0) return 1;
+  TyKind t = infer_type(c, v);
+  return t == TY_UNKNOWN || t == TY_POLY || t == TY_POLY_ARRAY;
+}
+/* is node r, an element store's receiver, typed as a boxed Array on the
+   settled types (by_type 2)? Its elements are boxes, read back as boxes:
+   no read of one is typed as a join, whatever is stored. (Not a value's
+   own box: an object Array that takes a box keeps its type) */
+static int cfj_box_container(Compiler *c, int r, int by_type) {
+  return by_type == 2 && r >= 0 && infer_type(c, r) == TY_POLY_ARRAY;
+}
+/* is node r's settled type an Array or a Hash whose elements (values) are
+   of a type no object has: an Integer, Float or String Array, a Hash of
+   such values? */
+static int cfj_elems_scalar(Compiler *c, int r) {
+  if (r < 0) return 0;
+  TyKind t = infer_type(c, r);
+  TyKind e = ty_is_hash(t) ? ty_hash_val(t) : ty_array_elem(t);
+  return e != TY_UNKNOWN && e != TY_POLY && !ty_is_object(e);
+}
 /* A read-modify-write of a slot a joined value is written into reads the
    slot before it writes: the facts do not follow its answer, so the slot's
    other reads are no node the walk sees. Each such write denies. (By name,
@@ -8557,8 +8595,21 @@ static int cfj_scalar_typed(Compiler *c, int v) {
    cls_fact_join_verify): a value typed as the slot's join or a class below
    it is one the verify walk sees, as are the slot's reads, and a value of a
    type no object has (cfj_scalar_typed) leaves no read typed as a join, so
-   neither denies. Every element store is one slot ('x'), so a scalar pushed
-   into any container would otherwise deny. */
+   neither denies; nor does a value typed as a class apart from the join
+   (cfj_class_apart) stored into an object Array of a class apart from it
+   (no read of that Array is typed as the join), nor any value stored into
+   a container typed as a
+   boxed Array on the settled types (cfj_box_container). Every element store
+   is one slot ('x'), so a scalar, another class's object or a box pushed
+   into any container would otherwise deny;
+   for the same reason an element's
+   read-modify-write (`h[k] += 1`) is asked by its container's settled type,
+   with by_type: a container of elements no object has (cfj_elems_scalar)
+   reads no joined value. by_type 1 is asked at the end of the fixpoint,
+   where a value or a container may still be typed as a box the re-narrow
+   then narrows (a parameter read before its callers settled): such a write
+   is held (cfj_us.held) and asked again, by_type 2, on the types the
+   re-narrow settles (cls_fact_join_settle). */
 static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type) {
   const NodeTable *nt = c->nt;
   for (int v = 0; v < nt->count && nsl > 0; v++) {
@@ -8574,13 +8625,19 @@ static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type
       memcpy(wn, nm, l); wn[l] = '='; wn[l + 1] = 0;
       nm = wn;
     }
-    int vcls = -1;
+    int vcls = -1, open = 0, rcls = -1;
+    if (sk == 'x' && rmw) {
+      int r = nt_ref(nt, v, "receiver");
+      if (!by_type || cfj_elems_scalar(c, r)) { free(wn); continue; }
+      open = cfj_type_open(c, r);
+    }
     if (sk && !rmw) {
       int val = nt_ref(nt, v, "value");
       if (val >= 0 && cfj_value_followed(c, val)) { free(wn); continue; }
       if (!by_type) { free(wn); continue; }
       if (cfj_scalar_typed(c, val)) { free(wn); continue; }
       vcls = cfj_typed_cls(c, val);
+      open = cfj_type_open(c, val);
     }
     else if (!sk && vk == NK_CallNode && nm) {
       /* (a writer's or a store's argument) */
@@ -8589,15 +8646,27 @@ static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type
       if (an < 1 || cfj_value_followed(c, av[an - 1])) continue;
       if (!by_type || cfj_scalar_typed(c, av[an - 1])) continue;
       vcls = cfj_typed_cls(c, av[an - 1]);
+      open = cfj_type_open(c, av[an - 1]);
       if (is_push_unshift(nm) || is_store_alias(nm)) sk = 'x';
       else if (name_is_plain_setter(nm)) sk = 'a';
       else continue;
+      if (sk == 'x' && cfj_box_container(c, nt_ref(nt, v, "receiver"), by_type)) continue;
+      /* (not the value's own type: an Array may keep its element type
+         where a parenthesized object of another class is pushed) */
+      if (sk == 'x') {
+        rcls = cfj_obj_array_cls(c, nt_ref(nt, v, "receiver"));
+        /* (a container still typed as a box there is held too) */
+        open |= cfj_type_open(c, nt_ref(nt, v, "receiver"));
+      }
     }
     else if (!sk) continue;
     for (int i = 0; i < nsl; i++)
       if (cfj_slot_is(&sl[i], sk, nm) && sl[i].join < cfj_us.ndeny && !cfj_us.deny[sl[i].join] &&
-          !(vcls >= 0 && is_descendant(c, vcls, sl[i].join)))
-        cfj_deny(sl[i].join);
+          !(vcls >= 0 && (is_descendant(c, vcls, sl[i].join) ||
+                          (cfj_class_apart(c, vcls, sl[i].join) && cfj_class_apart(c, rcls, sl[i].join))))) {
+        if (by_type == 1 && open) cfj_us.held = 1;
+        else cfj_deny(sl[i].join);
+      }
     free(wn);
   }
 }
@@ -8697,8 +8766,9 @@ static void cfj_use_scan(Compiler *c) {
   cfj_us.sl = sl; cfj_us.nsl = nsl;
   free(pj);
 }
-/* See compiler.h. */
-int cls_fact_join_verify(Compiler *c) {
+/* cls_fact_join_verify's check; by_type 2 asks the writes it held on the
+   settled types */
+static int cfj_verify(Compiler *c, int by_type) {
   const NodeTable *nt = c->nt;
   if (!c->cls_fact || !cfj_us.valid || cfj_us.c != c || c->repr_sealed) return 0;
   int before = 0;
@@ -8730,15 +8800,23 @@ int cls_fact_join_verify(Compiler *c) {
     }
     cfj_use_one(c, par, v, j, &sl, &nsl, &csl);
   }
-  cfj_slot_writes(c, sl, nsl, 1);
+  cfj_slot_writes(c, sl, nsl, by_type);
   free(sl);
   /* (and the slots the scan's walk noted: their writes of a value the facts
      do not follow are asked here, by the value's type) */
-  cfj_slot_writes(c, cfj_us.sl, cfj_us.nsl, 1);
+  cfj_slot_writes(c, cfj_us.sl, cfj_us.nsl, by_type);
   if (cfj_us.opw_unfollowed) cfj_opw_slot_types(c);
   int after = 0;
   for (int j = 0; j < cfj_us.ndeny; j++) after += cfj_us.deny[j];
   return after > before;
+}
+/* See compiler.h. */
+int cls_fact_join_verify(Compiler *c) { return cfj_verify(c, 1); }
+/* See compiler.h. */
+int cls_fact_join_settle(Compiler *c) {
+  if (!cfj_us.held || cfj_us.c != c) return 0;
+  cfj_us.held = 0;
+  return cfj_verify(c, 2);
 }
 int cls_fact_join(Compiler *c, int a, int b) {
   if (!c || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return -1;
@@ -8779,6 +8857,18 @@ int cls_fact_excludes(Compiler *c, int recv, int k) {
      number is a Class object's member there: cls_fact_ncls) */
   if (k >= c->cls_fact_ncls || cls_set_has(s, k)) return 0;
   return 1;
+}
+/* See compiler.h. */
+int cls_fact_excludes_instance(Compiler *c, int recv, int k) {
+  if (cls_fact_excludes(c, recv, k)) return 1;
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || k < 0 || k >= c->nclasses || k >= c->cls_fact_ncls) return 0;
+  const ClassInfo *ci = &c->classes[k];
+  if (!ci->is_native_class || comp_class_is_module(c, ci)) return 0;
+  /* (a receiver no value reaches excludes none, as in cls_fact_excludes) */
+  if (s->n == 0 && !s->bv && !s->os && !cls_bk_any(s)) return 0;
+  if (s->all || s->os || cls_bk_has(s, CLS_BK_OTHER)) return 0;
+  return !cls_set_has(s, k);
 }
 /* See compiler.h. */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k) {

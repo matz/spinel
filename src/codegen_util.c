@@ -2214,7 +2214,7 @@ void bigl_int_text(Compiler *c, int lit, char out[32]) {
 }
 int bigl_shift_text(Compiler *c, int call, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !sp_streq(nt_str(nt, call, "name"), "<<")) return 0;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_LSHIFT)) return 0;
   int recv = nt_ref(nt, call, "receiver"), argc = 0;
   const int *argv = call_args(nt, call, &argc);
   if (recv < 0 || argc != 1 || nt_kind(nt, recv) != NK_IntegerNode || nt_kind(nt, argv[0]) != NK_IntegerNode) return 0;
@@ -2340,6 +2340,19 @@ void emit_hash_entry(Buf *b, TyKind hrt, const char *op) { emit_elem_entry(b, 1,
 void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text) {
   emit_array_entry(b, k, "push"); buf_printf(b, "(_t%d, ", t);
   emit_typed_elem_hold(c, -1, array_kind_ty(k), text, b);
+  buf_puts(b, ")");
+}
+/* Render only the physical store. Callers supply stable operands in Ruby
+   order, including a String handle or a box for a checked store. */
+void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value) {
+  const char *k = p.array == TY_POLY_ARRAY ? "Poly" : array_kind(p.array);
+  int opt = p.input == AP_OPTIONAL ||
+            ((p.input == AP_CHECK || p.input == AP_UNRESOLVED) && ty_is_int_or_float(p.element));
+  emit_elem_entry(b, 0, p.array, k, "push", opt ? "_nilable" : "");
+  buf_printf(b, "(%s, ", recv);
+  if (p.input == AP_CHECK)
+    buf_printf(b, "sp_poly_elem_%c(%s)", p.element == TY_INT ? 'i' : p.element == TY_FLOAT ? 'f' : 'e', value);
+  else buf_puts(b, value);
   buf_puts(b, ")");
 }
 /* The element store's suffix for rt, "" where its entries take none */
@@ -5953,6 +5966,22 @@ int hash_bigint_key(Compiler *c, int key, TyKind kt) {
    (a Range, a Time, a Complex, a Rational...) are asked of their traits
    row: none is a String, a Symbol or an Integer, and Complex(1, 0).eql?(1)
    is false. */
+/* a builtin value kept by its own handle (an exception, a Proc, a Time, a
+   Thread...): never a key of a String, Symbol or Integer table */
+static int hash_key_foreign_builtin(TyKind t) {
+  switch (t) {
+  case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+  case TY_TIME: case TY_COMPLEX: case TY_RATIONAL: case TY_MATCHDATA: case TY_EXCEPTION:
+  case TY_PROC: case TY_CURRY: case TY_FIBER: case TY_THREAD: case TY_QUEUE: case TY_MUTEX:
+  case TY_CONDVAR: case TY_RANDOM: case TY_DIR: case TY_ADDRINFO: case TY_SOCKOPT: case TY_TMS:
+  case TY_PROCESS_STATUS: case TY_OPENSTRUCT: case TY_METHOD: case TY_IO: case TY_ARGF:
+  case TY_ENUMERATOR: case TY_CLASS:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 int hash_key_misses(Compiler *c, int key, TyKind kt) {
   TyKind actual = repr_as_ty(c, key);
   if (actual == TY_UNKNOWN) actual = store_value_kind(c, key);
@@ -5964,7 +5993,7 @@ int hash_key_misses(Compiler *c, int key, TyKind kt) {
          actual == TY_BIGINT || actual == TY_FLOAT || actual == TY_SYMBOL ||
          actual == TY_STRING || actual == TY_REGEX ||
          ty_is_struct_valued(actual) || ty_is_array(actual) || ty_is_hash(actual) ||
-         ty_is_object(actual);
+         ty_is_object(actual) || hash_key_foreign_builtin(actual);
 }
 
 /* a key the table's own key kind cannot carry to a block's parameter */
@@ -9366,25 +9395,16 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   for (int i = 0; i < nc; i++) write_node[i] = -1;
   for (int id = 0; id < nn; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
-      int ci = cp_write_const_index(c, id);
-      if (ci >= 0) { write_count[ci]++; write_node[ci] = id; }
-      else {
-        int kn = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : id;
-        cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
-      }
-    }
-    else if (k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-             k == NK_ConstantOperatorWriteNode || k == NK_ConstantPathOrWriteNode ||
-             k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode ||
-             k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
-      int ci = cp_write_const_index(c, id);
-      if (ci >= 0) { write_count[ci]++; non_plain[ci] = 1; }
-      else {
-        int kn = (k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
-                  k == NK_ConstantPathOperatorWriteNode) ? nt_ref(nt, id, "target") : id;
-        cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
-      }
+    uint32_t t = nt_kind_traits(k);
+    if (!(t & NTK_CONST_SLOT) || !(t & NTK_ANY_WRITE)) continue;
+    int ci = cp_write_const_index(c, id);
+    if (ci >= 0) {
+      write_count[ci]++;
+      if (t & NTK_PLAIN_W) write_node[ci] = id;
+      else non_plain[ci] = 1;
+    } else {
+      int kn = ((t & NTK_CPATH) && !(t & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+      cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
     }
   }
   unsigned char *pruned = sp_xcalloc((size_t)nc, 1);

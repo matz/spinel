@@ -153,6 +153,23 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv);
 /* An Array operand's stored representation. A subclass keeps its node's
    Array projection rather than its object's local-slot representation. */
 Repr repr_array_operand(Compiler *c, int node);
+
+/* One physical append after dispatch. The operation may grow the Array
+   and raise on a frozen receiver. Keep receiver and payload alive through
+   the store. A Ruby send returns that same receiver. */
+typedef enum {
+  AP_BOX,        /* heterogeneous Array: store an sp_RbVal */
+  AP_HOLD,       /* scalar or String handle */
+  AP_OPTIONAL,   /* numeric payload with a nil bit */
+  AP_CHECK,      /* check a box against the element kind, preserving nil */
+  AP_UNRESOLVED  /* legacy raise/void token */
+} ArrayPushInput;
+typedef struct {
+  TyKind array;
+  TyKind element;
+  ArrayPushInput input;
+} ArrayPushPlan;
+ArrayPushPlan repr_array_push(TyKind array, Repr value);
 /* Native storage without a specific holder, e.g. a synthesized field. */
 static inline Repr repr_storage(const Compiler *c, TyKind type) {
   return repr_rendered(c, type, repr_storage_is_handle(type));
@@ -207,15 +224,31 @@ typedef enum {
   SA_SELF_PTR        /* `sp_<cn> *self` (ordinary user class pointer) */
 } ScopeSelfKind;
 
+/* Pure AST/scope parameter-shape summary (safe to query during analysis
+   as well as codegen; never touches codegen-only memos). */
+typedef struct {
+  int nreq;                  /* required leading positional parameters */
+  int nopt;                  /* optional (defaulted) positional parameters */
+  int npost;                 /* required trailing (post-rest) positional parameters */
+  int nkw;                   /* declared keyword parameters */
+  unsigned has_rest:1;       /* signature declares `*rest` (or anonymous `*`) */
+  unsigned has_kwrest:1;     /* signature declares `**kwrest` (or `**nil` / `...`) */
+  unsigned plain_positional:1; /* plain required positional params only */
+} ScopeParams;
+
 typedef struct {
   ScopeSelfKind self_kind;
   const char *self_deref;    /* "." for SA_SELF_VOBJ, "->" for other instance methods, NULL when !takes_self */
   Repr ret;                  /* Ruby result and settled C return representation */
+  ScopeParams params;        /* settled parameter-shape summary */
   unsigned takes_self:1;     /* instance method taking `self` parameter */
   unsigned takes_self_cls:1; /* class method taking `sp_Class _sp_cls` */
   unsigned has_blk_param:1;  /* escaping `&blk` passed as `sp_Proc *const` */
   unsigned ret_void:1;       /* C function returns `void` */
 } ScopeAbi;
+
+/* Pure parameter-shape summary for method scope `si` (analysis- and codegen-safe). */
+ScopeParams repr_scope_params(const Compiler *c, int si);
 
 /* Classify the C representation of `self` for instance method `mi` (or -1)
    when invoked on receiver class `cls_id`. */

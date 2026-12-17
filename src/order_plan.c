@@ -21,7 +21,8 @@ static int order_typed_index(Compiler *c, int id) {
   int a = nt_ref(nt, id, "arguments"); int ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   return nm && is_aref_name(nm) && recv >= 0 && ac == 1 && nt_ref(nt, id, "block") < 0 &&
-         ty_is_array(repr_as_ty(c, recv)) && repr_as_ty(c, av[0]) == TY_INT;
+         ty_is_array(repr_as_ty(c, recv)) && repr_as_ty(c, av[0]) == TY_INT &&
+         !cplan_builtin_overridden(c, "Array", nm);
 }
 /* ...or its count (`size`, `length`, `empty?`), or a typed Hash's: the
    builtin reads a field, so where the program gives Array or Hash no method
@@ -70,12 +71,10 @@ static int walk_value_only(Compiler *c, int id, const OrderWalk *w) {
 static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
   const NodeTable *nt = c->nt;
   if (w->code && walk_value_only(c, id, w)) return 1;
-  switch (nt_kind(nt, id)) {
-    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-    case NK_SelfNode: case NK_IntegerNode:
-    case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-    case NK_SymbolNode:
-      return 1;
+  NodeKind nk = nt_kind(nt, id);
+  if ((nt_is_simple_literal_kind(nk) && nk != NK_StringNode) || nk == NK_SelfNode || nt_is_lvar_or_ivar_read_kind(nk))
+    return 1;
+  switch (nk) {
     /* a class variable reads its slot, as an ivar does; one no write
        declares raises NameError there, as an unset constant does below
        (cvar_read_raises) */

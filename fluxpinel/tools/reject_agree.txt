@@ -1,5 +1,5 @@
 # The programs of test/reject of spinel that Fluxpinel answers as CRuby does, for
-# make regress. make agree writes this file. spinel: e2895269d6fb
+# make regress. make agree writes this file. spinel: 1ed4269bafb6
 alias_of_extended_super_behind_redef_two_modules
 alias_rebinds_after_class_body_call
 alias_runtime_name_hook
@@ -86,6 +86,7 @@ class_macro_after_a_method_redefines_its_helper
 class_macro_after_a_program_require_that_defines
 class_macro_after_a_require_of_a_symbol_on_kernel
 class_macro_after_a_stored_define_singleton_method
+class_macro_after_a_stored_private_def_beside_an_attr_each
 class_macro_after_a_stored_proc_redefines_it
 class_macro_after_alias_name_a_builtin_runs_a_stored_block
 class_macro_after_alias_of_a_builtin_call

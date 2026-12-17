@@ -1460,19 +1460,18 @@ static int nf_expr_leaf(const VpLeaf *lf, void *ud) {
 static int nf_expr_uncached(NF *f, int v) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
-  switch (nt_kind(nt, v)) {
-  case NK_NilNode: return NFW_NIL;
-  case NK_SelfNode: case NK_IntegerNode: case NK_FloatNode: case NK_StringNode:
-  case NK_SymbolNode: case NK_TrueNode: case NK_FalseNode: case NK_ArrayNode: case NK_HashNode:
-  case NK_InterpolatedStringNode: case NK_InterpolatedSymbolNode: case NK_RegularExpressionNode:
-  case NK_InterpolatedRegularExpressionNode: case NK_RangeNode: case NK_LambdaNode:
-  case NK_RationalNode: case NK_ImaginaryNode: case NK_DefNode: case NK_XStringNode:
-  case NK_InterpolatedXStringNode: case NK_SourceFileNode: case NK_SourceLineNode:
-  case NK_SourceEncodingNode:
+  NodeKind vk = nt_kind(nt, v);
+  uint32_t vt = nt_kind_traits(vk);
+  if (vk == NK_NilNode) return NFW_NIL;
+  if ((vt & (NTK_LITERAL | NTK_JUMP)) ||
+      vk == NK_SelfNode || vk == NK_ArrayNode || vk == NK_HashNode ||
+      vk == NK_InterpolatedStringNode || vk == NK_InterpolatedSymbolNode ||
+      vk == NK_InterpolatedRegularExpressionNode || vk == NK_InterpolatedXStringNode ||
+      vk == NK_RangeNode || vk == NK_LambdaNode || vk == NK_DefNode || vk == NK_XStringNode)
     return NFW_NONE;
-  /* no value reaches the slot from a jump */
-  case NK_ReturnNode: case NK_NextNode: case NK_BreakNode: case NK_RedoNode: case NK_RetryNode:
-    return NFW_NONE;
+  if ((vt & NTK_PLAIN_W) || ((vt & (NTK_VAR_SLOT | NTK_CONST)) && (vt & NTK_OR_W)))
+    return nf_expr(f, nt_ref(nt, v, "value"));
+  switch (vk) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_BeginNode:
   case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
   case NK_AndNode: case NK_OrNode: case NK_RescueModifierNode: {
@@ -1480,11 +1479,6 @@ static int nf_expr_uncached(NF *f, int v) {
     for_each_value_position(nt, v, VPS_ALL | VP_AND_LEFT, nf_expr_leaf, &w);
     return w.r;
   }
-  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
-  case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_ClassVariableWriteNode:
-  case NK_LocalVariableOrWriteNode: case NK_InstanceVariableOrWriteNode:
-  case NK_GlobalVariableOrWriteNode: case NK_ConstantOrWriteNode: case NK_ClassVariableOrWriteNode:
-    return nf_expr(f, nt_ref(nt, v, "value"));
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, v, "name");
     Scope *s = nm ? comp_scope_of(c, v) : NULL;

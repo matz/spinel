@@ -1,0 +1,9 @@
+nil
+:nil_foo
+[:nil, 2]
+NoMethodError
+NoMethodError
+6
+:nil_foo
+3
+NoMethodError

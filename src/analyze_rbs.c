@@ -925,7 +925,7 @@ static int sd_call(Compiler *c, int id) {
   /* a class made by Class.new(Super) has no constant to name it */
   if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name") ? nt_str(nt, recv, "name") : "", "new")) {
     int rr = nt_ref(nt, recv, "receiver");
-    if (rr >= 0 && nt_is_const_ref_kind(nt_kind(nt, rr)) && sp_streq(nt_str(nt, rr, "name"), "Class")) mask |= g_sd.allk;
+    if (rr >= 0 && nt_is_const_ref_kind(nt_kind(nt, rr)) && nt_name_is(nt, rr, SYM_CLASS_CLS)) mask |= g_sd.allk;
   }
   /* a method defined or renamed by name */
   if (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) {

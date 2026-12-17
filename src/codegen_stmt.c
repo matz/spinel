@@ -1668,7 +1668,15 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b) {
       Buf *sv_pre = g_pre;
       if (e > 0 && effect) g_pre = &epre;
       Buf ev; memset(&ev, 0, sizeof ev);
-      emit_expr(c, el[e], &ev);
+      /* (a boxed element, `k.new` on a Class value the narrowing saw one class in, is the pointer it holds) */
+      TyKind wel = ty_array_elem(want);
+      if (repr_of(c, el[e]).kind == RK_BOXED && wel != TY_POLY && !ty_is_untyped(wel)) {
+        Buf bx; memset(&bx, 0, sizeof bx);
+        emit_expr(c, el[e], &bx);
+        emit_unbox_text(c, wel, bx.p ? bx.p : "sp_box_nil()", &ev);
+        free(bx.p);
+      }
+      else emit_expr(c, el[e], &ev);
       g_pre = sv_pre;
       if (epre.p && epre.p[0]) buf_printf(b, " %s", epre.p);
       buf_printf(b, " sp_PtrArray_push(_t%d, %s);", t, ev.p ? ev.p : "");
@@ -22540,6 +22548,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ty_k == NK_BreakNode) {
+    if (g_cg.loop.ljump_block >= 0 && vp_jump_leaves(nt, g_cg.loop.ljump_block, id)) {
+      emit_indent(b, indent);
+      buf_puts(b, "sp_brk_throw(-1, ");
+      emit_break_value(c, id, b);
+      buf_puts(b, ");\n");
+      return;
+    }
     /* A break in the receiver or the arguments of a call a break wrapper
        is emitting leaves the call (vp_jump_leaves): it is the loop or
        block's around the call, so it is emitted under the state there. */
@@ -22673,7 +22688,15 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (emit_next_leaving_body(c, id, b, indent)) return;
     if (g_ie_next_var) {
       int nvc; const int *nv = nt_call_args(nt, id, &nvc);
-      if (nvc > 0) {
+      /* A bare next answers nil, even when an ensure is replacing
+         a value already stored by a pending next. */
+      if (!nvc) {
+        const char *nil = g_ie_res_poly ? "sp_box_nil()" :
+                          g_ie_next_handle ? "NULL" :
+                          g_ie_next_ty != TY_UNKNOWN ? res_zero(c, g_ie_next_ty, g_ie_next_oint) : NULL;
+        if (nil) { emit_indent(b, indent); buf_printf(b, "%s = %s;\n", g_ie_next_var, nil); }
+      }
+      else {
         /* An empty `[]` / `{}` carries no kind of its own, and the destination
            is the block's own value slot: build the literal at THAT kind, or the
            default one lands in it as the wrong struct (#3978). A view, for
@@ -22893,44 +22916,6 @@ static int str_append_chain_base(Compiler *c, int id) {
     if (cac != 1) return cur;
     cur = crecv;
   }
-}
-
-/* The same walk for an aliasing write (`t = s << x`, `t = s.to_s`): it also
-   steps through a String call whose value is its receiver (str_self_call), as
-   the analysis's an_strbuf_alias_source does, so the local the write shares
-   with is the one the chain ran on. */
-static int str_alias_chain_walk(Compiler *c, int id) {
-  int cur = id;
-  for (;;) {
-    cur = str_append_chain_base(c, cur);
-    /* Under the sharing rule, prepend's zero- and multi-argument forms
-       answer the same receiver as its one-argument form, and so do concat's
-       and bytesplice and append_as_bytes. Read the row's arity and answer
-       rather than changing the default alias walk. */
-    if (nt_kind(c->nt, cur) == NK_CallNode) {
-      const char *nm = nt_str(c->nt, cur, "name");
-      int r = nt_ref(c->nt, cur, "receiver");
-      TyKind rt = r >= 0 ? repr_of(c, r).as_ty : TY_UNKNOWN;
-      if (nm && (ty_is_string(rt)) && bop_share_named(TY_STRING, nm) == BSH_RECV &&
-          nt_ref(c->nt, cur, "block") < 0) {
-        int ac, targets[CPT_MAX];
-        call_args(c->nt, cur, &ac);
-        if (bop_answers_self(rt, nm, ac, 0) == BOPF_SELF && cplan_targets(c, cur, targets, CPT_MAX) == 0) {
-          cur = r;
-          continue;
-        }
-      }
-    }
-    if (!str_self_call(c->nt, cur)) return cur;
-    cur = nt_ref(c->nt, cur, "receiver");
-  }
-}
-int str_alias_chain_base(Compiler *c, int id) {
-  int base = str_alias_chain_walk(c, id);
-  /* (a link that reaches a method of the program's own,
-     `class String; def concat`, answers what that method answers, so the
-     chain names no variable's String) */
-  return base != id && strbuf_chain_user_target(c, id, base, 0) ? id : base;
 }
 
 /* A String iterator is inferred as String while a method answers its handle.

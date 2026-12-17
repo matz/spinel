@@ -901,10 +901,6 @@ int bop_share_named(TyKind fam, const char *name);
    written to out[0..max), their count answered, 0 when no row names it. */
 int bop_share_kinds(const char *name, int *out, int max);
 /* Hand and iterator contracts only: generated observations cover typed receivers. */
-/* A String method whose value is its receiver, or nil: a bang method that
-   answers it, or nil when it changed nothing (`strip!`, `gsub!`), and,
-   given a block, an iterator that answers it (`each_char`, `scan`, `tap`). */
-int bop_share_self_answer(const char *name, int has_block);
 
 /* ---- What a builtin iterator yields to its block, and answers (#6765) ----
    One row per receiver family, name and run of argument counts: where each

@@ -1,0 +1,13 @@
+Enumerator
+[3, 4, 5]
+4
+Enumerator
+[3, 2, 1]
+3
+[30, 20, 10]
+TypeError
+5
+1
+["a", "b", "c"]
+["a", "b", "c"]
+["a", "b", "c"]

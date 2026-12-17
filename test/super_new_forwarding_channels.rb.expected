@@ -1,0 +1,18 @@
+["hi", 3.5, 2]
+[0, [], "hi", 2]
+[1, [2], 3, 4]
+Wrap
+"wrong number of arguments (given 1, expected 0)"
+Empty
+"wrong number of arguments (given 1, expected 0)"
+5
+WithBlock
+:argument
+:block
+"wrong number of arguments (given 1, expected 0)"
+:hi
+[:label, 4]
+:argument
+:block
+:default
+[2, :label, 0]

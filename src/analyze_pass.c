@@ -20034,6 +20034,43 @@ static int opw_bind_operator(Compiler *c, int id, int k, const char *op, int val
   if (!pp || pp->rbs_seeded) return 0;
   return slot_take(c, pp, infer_type(c, val), val);
 }
+/* UnboundMethod#bind_call takes its receiver first. User methods keep
+   self implicitly, whereas a bound builtin wrapper accepts that slot. */
+static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *name,
+                                   int **captures, int *ncaptures, int *changed) {
+  TyKind rt = infer_type(c, recv);
+  int n; const int *args = nt_call_args(c->nt, id, &n);
+  if (rt == TY_METHOD) {
+    int mn = method_recv_node(c, recv);
+    int mi = mn >= 0 ? method_obj_target_mi(c, mn) : -1;
+    if (mi >= 0) {
+      int skip = method_call_param_shift(c, mn, mi) ? 0 : 1;
+      if (n) *changed |= bind_args_params(c, id, mi, args + skip, n - skip);
+      return 1;
+    }
+  }
+  if (rt == TY_POLY && an_program_builds_methods(c) && !an_user_defines_method(c, name)) {
+    if (!n) return 1;
+    /* Share the ordered list of capture sites. Resolve targets against
+       the current method table at each call, as for named receivers. */
+    if (*ncaptures < 0)
+      *ncaptures = an_calls_named_if(c, is_instance_method_name, c->nt->count, captures);
+    for (int j = 0; j < *ncaptures; j++) {
+      int mi = method_obj_target_mi(c, (*captures)[j]);
+      if (mi >= 0 && c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
+        *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
+    }
+    return 1;
+  }
+  const char *sym = class_value_instance_method_sym(c, recv);
+  if (!sym) return 0;
+  for (int k = 0; n && k < c->nclasses; k++) {
+    int mi = class_value_bind_call_target(c, recv, k, sym, NULL);
+    if (mi >= 0) *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
+  }
+  return 1;
+}
+
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before);
 
 /* A dynamic call of a Method the receiver does not name (one read out of a
@@ -20873,6 +20910,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   if (settle) ipt_work_begin(c, &w);
   ParamTargets targets = {0};
   int *caps = NULL, *ctmi = NULL, ncaps = -1;   /* (bind_boxed_args_to_captures) */
+  int *unbound = NULL, nunbound = -1;
   /* A class method `===` of the program's own is called by `when` and `in`
      arms, grep and a class held as a value, with any kind of value: its
      parameter takes a boxed value. */
@@ -20923,51 +20961,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (recv >= 0 && name && is_proc_invoke(name) &&
         bind_method_invocation(c, id, recv, name, &caps, &ctmi, &ncaps, &changed)) continue;
 
-    /* <unbound>.bind_call(obj, args...): the args after the receiver bind to
-       the target's params, same as <method>.call -- without this the target's
-       params (and so its return) stay untyped and the method emits void,
-       breaking the value use (#3246). */
-    if (recv >= 0 && name && sp_streq(name, "bind_call") &&
-        infer_type(c, recv) == TY_METHOD) {
-      int mn = method_recv_node(c, recv);
-      int tmi = mn >= 0 ? method_obj_target_mi(c, mn) : -1;
-      if (tmi >= 0) {
-        int bargs = nt_ref(nt, id, "arguments");
-        int ban = 0; const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &ban) : NULL;
-        /* (a builtin's wrapper takes the receiver as its first parameter,
-           method_call_param_shift: obj binds to it too) */
-        int sh = method_call_param_shift(c, mn, tmi) ? 1 : 0;
-        if (ban > 0) changed |= bind_args_params(c, id, tmi, bav + 1 - sh, ban - 1 + sh);
-        continue;
-      }
-    }
-    /* ...and on a boxed UnboundMethod (emit_bind_call_held): every instance method an `instance_method` capture
-       takes may be the one bound, so each takes the arguments after obj */
-    if (recv >= 0 && name && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_POLY &&
-        an_program_builds_methods(c) && !an_user_defines_method(c, name)) {
-      int bargs = nt_ref(nt, id, "arguments");
-      int ban = 0; const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &ban) : NULL;
-      NT_FOREACH_KIND(nt, NK_CallNode, mn) {
-        const char *mnm = ban > 0 ? nt_str(nt, mn, "name") : NULL;
-        if (!mnm || (!sp_streq(mnm, "instance_method") && !sp_streq(mnm, "public_instance_method"))) continue;
-        int tmi = method_obj_target_mi(c, mn);
-        if (tmi >= 0 && c->scopes[tmi].class_id >= 0 && !c->scopes[tmi].is_cmethod)
-          changed |= bind_args_params(c, id, tmi, bav + 1, ban - 1);
-      }
-      continue;
-    }
-    /* The same on a Class value known only at run time: every class's own
-       target may be the one bound, so each takes the arguments. */
-    if (recv >= 0 && name && sp_streq(name, "bind_call")) {
-      const char *cvsym = class_value_instance_method_sym(c, recv);
-      int bargs = cvsym ? nt_ref(nt, id, "arguments") : -1;
-      int ban = 0; const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &ban) : NULL;
-      for (int k = 0; ban > 0 && k < c->nclasses; k++) {
-        int tmi = class_value_bind_call_target(c, recv, k, cvsym, NULL);
-        if (tmi >= 0) changed |= bind_args_params(c, id, tmi, bav + 1, ban - 1);
-      }
-      if (cvsym) continue;
-    }
+    if (recv >= 0 && is_bind_call(name) &&
+        bind_unbound_invocation(c, id, recv, name, &unbound, &nunbound, &changed)) continue;
 
     /* proc >> proc / proc << proc: widen both operands' params to POLY so the
        dynamic intermediate value flows through the boxed side-channel. #2650 */
@@ -21402,6 +21397,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   if (settle) ipt_work_end(&w);
   free(targets.seen);
   free(caps); free(ctmi);
+  free(unbound);
   wbas_share_end();
   return changed | any;
 }

@@ -27820,8 +27820,8 @@ static int cst_first_sc(Compiler *c, Scope *scope, const char *name) {
   return g_cst_sc_head[cst_sc_bucket((int)(scope - c->scopes), name)];
 }
 static int cst_next_sc(Scope *scope, int w) { return scope ? g_cst_sc_next[w] : g_cst_next[w]; }
-/* The same indexed stores used by String sharing, for containers that cross
- * the C extension boundary. The caller owns the returned producer list. */
+/* Collect the values stored in a named container that crosses the C
+   extension boundary. The caller owns the returned producer list. */
 int *cext_container_stores(Compiler *c, const char *name, Scope *scope, int *count) {
   StoreVals all = {0}, values = {0};
   for (int w = cst_first_sc(c, scope, name); w >= 0; w = cst_next_sc(scope, w)) {
@@ -37958,9 +37958,9 @@ static int splat_user_method_rejects(Compiler *c, const char *name, int n) {
   }
   return 0;
 }
-/* A default constructor consumes the expanded value, not the Array
-   enclosing it. Its share row identifies that argument flow in both builds,
-   independently of String sharing; its positional range is zero to one. */
+/* Positional bounds for a splat passed to a builtin constructor.
+   The constructor row distinguishes an optional default from a size
+   and optional fill. */
 static int splat_constructor_arity(const Compiler *c, const NodeTable *nt, int id, const char *name, int *lo) {
   if (lo) *lo = 0;
   if (!is_new_name(name)) return -1;

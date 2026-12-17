@@ -12457,11 +12457,8 @@ static int arg_runs_nothing(Compiler *c, int n) {
   }
   return 1;
 }
-/* Defaults that only read a String value need no receiver identity. Keep
-   the byte ABI off routes that can expose or mutate that receiver. One that
-   hands the receiver's String on (returned, in an Array) takes it too: in
-   the default build a later mutation through another name is lost, as on
-   the other String sharing routes until they are shared (#6765). */
+/* Can a reopened method use the receiver binding for defaults that
+   read self? For a yielding method check the defaults on its proc form. */
 int reopen_self_defaults(Compiler *c, int mi) {
   if (mi < 0) return 0;
   int pf = scope_proc_form_of(c, mi);
@@ -12478,39 +12475,6 @@ int reopen_self_defaults(Compiler *c, int mi) {
       TyKind t = repr_as_ty(c, d);
       if (ty_is_string(t)) return 0;
     }
-  return 1;
-  int uses_self = fiber_body_uses_self(c, m->body), bn = 0;
-  int pure = !uses_self && subtree_is_pure_read(c, m->body) && arg_runs_nothing(c, m->body);
-  const int *bv = nt_arr(c->nt, m->body, "body", &bn);
-  int v = bn == 1 ? nt_paren_single(c->nt, bv[0]) : -1;
-  const char *nm = nt_kind(c->nt, v) == NK_CallNode ? nt_str(c->nt, v, "name") : NULL;
-  int r = nm ? nt_ref(c->nt, v, "receiver") : -1;
-  TyKind vt = v >= 0 ? repr_as_ty(c, v) : TY_UNKNOWN;
-  const BuiltinOp *op = nm ? bop_find(TY_STRING, nm, 0, 0) : NULL;
-  int fresh = op && !(op->flags & BOPF_COPY_CLASS) &&
-      (ty_is_numeric(vt) || vt == TY_STRING || vt == TY_BOOL || vt == TY_SYMBOL) && r >= 0 && comp_recv_type(c, r) == TY_STRING &&
-      call_plain_argc(c, v) == 0 && nt_ref(c->nt, v, "block") < 0 &&
-      arg_runs_nothing(c, r) && cplan_user_fresh(c, v).dispatch == CP_NONE &&
-      !is_identity_query(nm) && !bop_name_mutates(nm, 0) && bop_share(TY_STRING, nm) == BSH_PURE;
-  if (!pure && fresh) pure = 1;
-  if (uses_self && !pure) return 0;
-  for (int i = 0; i < m->nparams; i++) {
-    int d = m->pdefault[i];
-    if (d < 0 || !ctor_default_reads_self(c, m, d, 0)) continue;
-    TyKind t = repr_as_ty(c, d);
-    int read = nt_kind(c->nt, nt_paren_single(c->nt, d)) == NK_SelfNode;
-    if (!read && (ty_is_numeric(t) || t == TY_BOOL || t == TY_SYMBOL) &&
-        nt_kind(c->nt, d) == NK_CallNode &&
-        nt_ref(c->nt, d, "receiver") < 0 && call_plain_argc(c, d) == 0 &&
-        nt_ref(c->nt, d, "block") < 0 && cplan_user_fresh(c, d).dispatch == CP_NONE)
-      read = !nt_name_has(c->nt, d, BN_IDENTITY_QUERY) &&
-             bop_share(TY_STRING, nt_str(c->nt, d, "name")) == BSH_PURE;
-    if (!read && !(operand_is_held_read(c, d) &&
-                   cplan_user_fresh(c, d).dispatch == CP_NONE)) return 0;
-    /* a default handing the receiver's String on (returned, in an Array) is
-       a copy in the default build, as on the other String sharing routes
-       (#7721): it is not refused, and it reads the receiver all the same */
-  }
   return 1;
 }
 /* Is that receiver, held in a temp ahead of the arguments, what the call

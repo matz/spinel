@@ -134,6 +134,15 @@ endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
 # system answers -- and they are not run there.
+# A test whose answer depends on how long something took (`# spinel: timing`
+# in its header: a timeout, or a wait measured against a clock) can fail on
+# a loaded machine with nothing wrong. TIMING_TESTS=0 leaves such tests out;
+# the batch gate passes it, so they do not hold a batch, and the runs after a
+# push (CI and the whole gate on ryzen9) keep them.
+TIMING_TESTS ?= 1
+ifeq ($(TIMING_TESTS),0)
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: timing',test),$(TESTS))
+endif
 ifneq ($(TEST_SKIP),)
 TESTS := $(filter-out $(TEST_SKIP),$(TESTS))
 endif
@@ -212,6 +221,9 @@ PKG_TESTS := $(filter-out $(INT64_SKIPPED),$(PKG_TESTS))
 endif
 ifneq ($(shell uname -s),Linux)   # and `# spinel: linux`, as for test/*.rb
 PKG_TESTS := $(filter-out $(LINUX_SKIPPED),$(PKG_TESTS))
+endif
+ifeq ($(TIMING_TESTS),0)   # and `# spinel: timing`, as for test/*.rb
+PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: timing',packages/*/test),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)

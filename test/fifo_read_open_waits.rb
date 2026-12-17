@@ -8,9 +8,9 @@ fifo = File.join(Dir.tmpdir, "sp_fifo_read_open_#{Process.pid}")
 system("mkfifo", fifo)
 def round(fifo)
   writer = spawn("sh", "-c", "sleep 0.5; echo data > #{fifo}")
-  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  # no clock: an open that returned before the writer came would give cat
+  # the end of the file, and "data" would not be printed
   File.open(fifo, "r") do |f|
-    p (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) > 0.4
     system("cat", in: f)
   end
   Process.wait(writer)

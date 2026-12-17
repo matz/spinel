@@ -9597,10 +9597,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
       int ex = nt_ref(nt, argv[a], "expression");
-      if (ex >= 0) {
-        view_bind_temp(ex, atmp[a]);
-        view_push(c, ex, spread ? TY_POLY_ARRAY : atmp_ty[a]);
-      }
+      if (ex >= 0) view_bind_typed_temp(c, ex, atmp[a], spread ? TY_POLY_ARRAY : atmp_ty[a]);
       continue;
     }
     /* an argument ahead of such a splat is the value the dispatch read

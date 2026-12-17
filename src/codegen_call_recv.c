@@ -5914,18 +5914,15 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, g_indent);
       emit_root_rbvalf(g_pre, tb, "\n", "sp_box_ptr_array_k((void *)(%s), %s)", rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt));
       free(rb.p);
-      if (blk) view_bind_temp(recv, tb);
-      else {
+      if (!blk) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
         emit_indent(g_pre, g_indent);
         emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p)", tb);
-        view_bind_temp(recv, ta);
       }
-      int v = view_push(c, recv, blk ? TY_POLY : TY_POLY_ARRAY);
+      ViewMark vm = view_bind_typed_temp(c, recv, blk ? tb : ta, blk ? TY_POLY : TY_POLY_ARRAY);
       emit_expr(c, id, b);
-      view_pop(c, v);
-      view_unbind(g_n_argov - 1);
+      view_unwind(vm);
       return 1;
     }
     return 0;  /* unsupported obj-array op: pass should have prevented this. */

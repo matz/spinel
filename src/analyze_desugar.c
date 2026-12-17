@@ -26057,7 +26057,9 @@ int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name) {
   snprintf(msg, n, "undefined method '%s' for %s '%s'", name, kind, cn);
   int em = ast_str(nt, msg);
   free(msg);
-  return disp_raise_parts_named(c, NULL, ast_str(nt, name), em, recv, -1, 0, 1);
+  int spelling = ast_str(nt, name);
+  nt_str_freeze(nt, spelling);
+  return disp_raise_parts_named(c, NULL, spelling, em, recv, -1, 0, 1);
 }
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;

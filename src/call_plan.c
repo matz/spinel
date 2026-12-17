@@ -27456,7 +27456,13 @@ static int ver_is_body_remove_node(Compiler *c, int id, int *cls, int *sg, int *
   } else if (k != NK_UndefNode) {
     return 0;
   }
-  if (elab_body_call_version(c, id, cls, sg) < 0) return 0;
+  /* A class-body undef with an uncertain operand needs the same
+     ordered checks and writes as a method-body edit, on a fixed owner. */
+  int owner = nt_int(nt, id, "undef_dynamic", 0);
+  if (owner) {
+    *cls = owner - 1;
+    *sg = nt_int(nt, id, "undef_sg", 0);
+  } else if (elab_body_call_version(c, id, cls, sg) < 0) return 0;
   if (is_remove) *is_remove = rm;
   return 1;
 }
@@ -27484,6 +27490,10 @@ static int ver_collect_body_removes(Compiler *c, int **out) {
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
   int cls = -1, sg = 0;
   if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) return 0;
+  if (nt_int(c->nt, id, "undef_dynamic", 0)) {
+    if (cap > 0) tgts[0] = cls;
+    return 1;
+  }
   return elab_body_call_targets(c, id, tgts, cap, &sg);
 }
 static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, const char *nm, CplanBodyRemove *out) {
@@ -27776,7 +27786,8 @@ static int ver_io_class_remove(Compiler *c, const int *par, const ElabVersion *v
 static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCellsAt *cells, const ElabVersion *v, int rt, int pass, VerWrite **wp, int *nwp, int *nh) {
   /* (a body remove_method / undef_method / undef checks presence and writes
      its cell in order at emission time, emit_body_remove_undef) */
-  if ((v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) || ver_io_class_remove(c, par, v)) {
+  if ((v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) ||
+      nt_int(nt, v->v->node, "undef_dynamic", 0) || ver_io_class_remove(c, par, v)) {
     if (v->cell >= *nh) *nh = v->cell + 1;
     return;
   }

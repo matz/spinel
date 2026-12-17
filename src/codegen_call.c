@@ -16214,19 +16214,22 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
   if (!expr) emit_indent(b, indent);
   buf_puts(b, "if (!(");
   emit_cells_answer(c, &step->present, b);
-  buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
   if (step->is_remove) {
+    buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
     buf_puts(b, "method '");
     emit_c_escaped(b, step->name);
     buf_puts(b, step->sg ? "' not defined in #<Class:" : "' not defined in ");
     emit_c_escaped(b, cn);
     buf_puts(b, step->sg ? ">\");" : "\");");
   } else {
-    buf_puts(b, "undefined method '");
-    emit_c_escaped(b, step->name);
-    buf_puts(b, step->sg ? "' for class '#<Class:" : "' for class '");
+    buf_printf(b, step->sg ? ")) sp_raise_undef_absent(sp_box_class((sp_Class){sp_sclass_id(%d)}), "
+                           : ")) sp_raise_undef_absent(sp_box_class((sp_Class){%d}), ", step->cls);
+    emit_str_literal(b, step->name);
+    buf_puts(b, !step->sg && step->cls >= 0 && comp_class_is_module(c, &c->classes[step->cls])
+                 ? ", \"module\", \"" : ", \"class\", \"");
+    if (step->sg) buf_puts(b, "#<Class:");
     emit_c_escaped(b, cn);
-    buf_puts(b, step->sg ? ">'\");" : "'\");");
+    buf_puts(b, step->sg ? ">\");" : "\");");
   }
   buf_puts(b, expr ? " " : "\n");
   for (int i = 0; i < 2; i++) {

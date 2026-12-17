@@ -23377,25 +23377,26 @@ static int lr_event_repeats(const LoadRecord *r, int first, int i, int e) {
   return 0;
 }
 
-/* Does the lookup definitely fail? Unlike a normal call through a
+/* Is the name present before this removal? Unlike a normal call through a
    copied method table, undef stops at a mixin's undef. A previous name
    in this list has cut off the owner's own table and everything behind
    it, but a prepended module can still answer. */
-static int lr_undef_absent(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int repeat) {
+static int lr_undef_presence(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int repeat) {
   int unsure = 0;
   if (repeat) {
     int o = lr_search_one(c, cls, sg, name, -1, p, 0, 0, NULL, 0, &unsure, LR_PREPENDS_ONLY | LR_MIXIN_STOPS);
-    return !unsure && (o == ELAB_NO || o == LR_STOP);
+    return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
   }
   const LrDef *d = NULL;
   int o = lr_search_found(c, cls, sg, name, -1, p, 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
-  if (unsure || o != ELAB_NO) return 0;
-  if (d && d->kind == LR_UNDEF) return 1;
+  if (unsure || o == ELAB_UNKNOWN) return ELAB_UNKNOWN;
+  if (o == ELAB_YES) return lr_may_not_have_run(c, d, p) ? ELAB_UNKNOWN : ELAB_YES;
+  if (d && d->kind == LR_UNDEF) return ELAB_NO;
   /* A module's instance table does not inherit Object's methods. */
   if (!sg && comp_class_is_module(c, &c->classes[cls]))
-    return !builtin_owns_instance_method(class_ruby_name(c, cls), name);
-  if (!sg && !lr_object_chain(c, cls)) return !builtin_owns_instance_method("BasicObject", name);
-  return !cplan_other_answers(c, cls, sg, name, 0);
+    return builtin_owns_instance_method(class_ruby_name(c, cls), name);
+  if (!sg && !lr_object_chain(c, cls)) return builtin_owns_instance_method("BasicObject", name);
+  return cplan_other_answers(c, cls, sg, name, 0);
 }
 
 /* The body of a class method as it was captured, including a hook
@@ -23422,6 +23423,7 @@ static int lr_hook_restores(Compiler *c, int body, const char *name) {
          !subtree_has_return(nt, body, last);
 }
 
+enum { LR_UNDEF_RUNTIME = -2 };
 /* Check each name against the history before the statement. A prior
    hook can restore a name. Leave uncertain edits to the usual hook
    handling rather than committing a failure ahead of that call. */
@@ -23431,7 +23433,9 @@ static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *
   for (i = 0; i < n; i++) {
     const char *name = vis_arg_name(c->nt, av[i]);
     int repeat = !sp_strset_add_ref(&seen, name, 8);
-    if (!lr_undef_absent(c, cls, sg, name, p, repeat)) continue;
+    int presence = lr_undef_presence(c, cls, sg, name, p, repeat);
+    if (presence == ELAB_UNKNOWN) { i = LR_UNDEF_RUNTIME; break; }
+    if (presence == ELAB_YES) continue;
     /* The walk has not installed method-body versions yet. Only fold
        an absence that the pending body effects cannot change. */
     if (!repeat && md_has_pending_body_mutator(c, name, sg ? name : NULL, p, class_ruby_name(c, cls))) {
@@ -23471,7 +23475,7 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
   if (lr_body_call_form(nt, node) != LR_UNDEF) return -1;
   int kw = nt_kind(nt, node) == NK_UndefNode, n;
   const int *av = kw ? nt_arr(nt, node, "names", &n) : nt_call_args(nt, node, &n);
-  if (n < 2) return -1;
+  if (n < 2 && !nt_int(nt, node, "undef_tail", 0)) return -1;
   lr_record_upto(r, e);
   int f = r->st[e].frame, sg, cls = lr_definee(r->rec->fc[f], r->rec->fs[f], &sg);
   if (cls < 0 || comp_class_anonymous(c, cls)) return -1;
@@ -23495,6 +23499,23 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
     return -1;
   }
   int count = lr_undef_count(c, cls, sg, before, av, n);
+  if (count == LR_UNDEF_RUNTIME) {
+    /* The versioned removal plan checks each name before writing
+       its cell. A hook must run between checks, so give the walk
+       the remaining operands as the next statement in that case. */
+    if (!kw && !desugar_literal_undef_method_at(c, NULL, node)) return -1;
+    nt_node_set_int(nt, node, "undef_dynamic", cls + 1);
+    nt_node_set_int(nt, node, "undef_sg", sg);
+    *checked = 1;
+    if (n > 1 && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), before, NULL)) {
+      int rest = lr_made(nt, node, "UndefNode");
+      av = nt_arr(nt, node, "names", &n);
+      nt_node_set_arr(nt, rest, "names", av + 1, n - 1);
+      nt_node_set_int(nt, rest, "undef_tail", 1);
+      nt_node_set_arr(nt, node, "names", av, 1);
+      return rest;
+    }
+  }
   if (count < 0) return -1;
   *checked = 1;
   if (count == n) return -1;

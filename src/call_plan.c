@@ -2295,6 +2295,12 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
    the module Class__reopen, whose copies run on every class). An instance method's super of initialize that no
    builtin answers reaches BasicObject's where the class's chain holds no builtin class (cplan_init_reaches_basic). */
 static int cplan_init_reaches_basic(Compiler *c, int cid);
+int cplan_super_comparison_missing(Compiler *c, int id, int cls) {
+  int u = cplan_undef_at(c, id, cls, "<=>");
+  if (u > 0 || (u < 0 && cplan_undef_stops(c, id, cls, "<=>"))) return 1;
+  return cplan_class_kernel(c, cls) == KERN_LACKS && call_target(c, id, cls, "<=>", 0, NULL) < 0;
+}
+
 static int cplan_super_reaches_comparable(Compiler *c, int id, const Scope *s, const char *uname) {
   int cid = s->class_id;
   if (cid < 0 || cid >= c->nclasses) return 0;

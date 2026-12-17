@@ -13749,6 +13749,13 @@ SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle(const char *cls, sp_Stri
   sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, msg));
   SP_UNREACHABLE();
 }
+/* `C.new(m)` with a boxed m, e the exception built with its text: a String is the message itself, held as its
+   handle, as a typed one is (sp_exc_attach_msg), so `e.message.equal?(m)` and a later `m << x` show it; anything
+   else keeps the text e was built with */
+SP_UNUSED static void *sp_exc_attach_msg_poly(void *e, sp_RbVal m) {
+  if (e && sp_rbval_is_string(m) && m.v.p) sp_exc_attach_msg(e, m.v.p);
+  return e;
+}
 /* Exception#exception(m) with a boxed m that is not the receiver: nil is
    no message; a String is the message itself, held as its handle (as
    `C.new(s)` holds it), so a later `s << x` shows in the copy's message;
@@ -15176,6 +15183,8 @@ sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim);
    #peek step one value at a time and #rewind restarts from `first` (#3229). */
 typedef struct { sp_int first; sp_int step; } sp_endless_range_cap;
 void sp_endless_range_gen(sp_Fiber *f);
+/* ...and the walk of a beginless one, which raises as it starts */
+void sp_range_nobeg_gen(sp_Fiber *f);
 /* ...and a Range too long to list (sp_range_long_enum): from `from` to `to`,
    up or down by one, stopping at `to` without stepping past it */
 typedef struct { sp_int from; sp_int to; int down; } sp_long_range_cap;

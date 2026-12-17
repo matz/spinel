@@ -147,6 +147,8 @@ int cplan_super_wrong_count(Compiler *c, int id, const char **exp);
    counts are lo..hi: its builtin arm gathers it and checks the count (emit_super_gathered_args), or its call on
    self switches on it (lower_builtin_supers)? */
 int cplan_super_gathered(Compiler *c, int id, int *lo, int *hi);
+/* Does Comparable's clamp or between? reached by super lack <=> on this receiver? */
+int cplan_super_comparison_missing(Compiler *c, int id, int cls);
 
 typedef struct {
   int mi;                  /* the method scope, or -1; bcls the builtin class of a value of no program class (a method moved from a guard class is only its) */

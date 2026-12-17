@@ -236,7 +236,12 @@ static int a_hash_lifts_conflict(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   TyKind rt = infer_type(c, recv);
-  return rt == TY_POLY || (many && ty_is_hash(rt));
+  if (rt == TY_POLY) return 1;
+  if (!ty_is_hash(rt)) return 0;
+  if (many || (rt == TY_POLY_POLY_HASH && nt_call_has_block_arg(nt, id))) return 1;
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  return argc == 1 && hash_update_layout(rt, infer_type(c, argv[0])) == HASH_UPDATE_RUNTIME;
 }
 
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block

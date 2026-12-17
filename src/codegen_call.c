@@ -15431,6 +15431,11 @@ int brk_wrapper_light(Compiler *c, int id) {
   if (an_hash_merge_source_list(nt, id)) return 0;
   if (is_enum_stream_walk(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
+  if (ty_is_hash(rt) && is_hash_merge_bang(nt_str(nt, id, "name"))) {
+    int argc;
+    const int *argv = nt_call_args(nt, id, &argc);
+    if (argc == 1 && hash_update_layout(rt, repr_as_ty(c, argv[0])) == HASH_UPDATE_RUNTIME) return 0;
+  }
   return ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
          rt == TY_RANGE || rt == TY_INT || rt == TY_STRING;
 }

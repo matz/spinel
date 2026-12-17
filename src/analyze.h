@@ -1943,6 +1943,18 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
 int an_hash_merge_source_list(const NodeTable *nt, int id);
+/* A conflict block must be captured when the update uses the runtime
+   loop. A typed source can widen inline if the destination can store
+   both its keys and its boxed values. A to_hash conversion is separate. */
+typedef enum { HASH_UPDATE_DIRECT, HASH_UPDATE_WIDEN, HASH_UPDATE_RUNTIME } HashUpdateLayout;
+static inline HashUpdateLayout hash_update_layout(TyKind dst, TyKind src) {
+  if (src == dst) return HASH_UPDATE_DIRECT;
+  if (src == TY_POLY) return HASH_UPDATE_RUNTIME;
+  if (!ty_is_hash(src)) return HASH_UPDATE_DIRECT;
+  if (src != TY_POLY_POLY_HASH && ty_hash_val(dst) == TY_POLY &&
+      (dst == TY_POLY_POLY_HASH || ty_hash_key(dst) == ty_hash_key(src))) return HASH_UPDATE_WIDEN;
+  return HASH_UPDATE_RUNTIME;
+}
 
 /* Element type an `each_with_object([])` accumulator is filled with, inferred
    from how the memo param is pushed to (following a forwarded callable's body).

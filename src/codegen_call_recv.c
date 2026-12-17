@@ -7144,20 +7144,18 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
 static int emit_hash_update_one(Compiler *c, int id, int recv, TyKind rt, const char *name,
                                 int arg, int blk, Buf *b) {
   Repr ar = repr_of(c, arg);
-  TyKind at = ar.as_ty, kt = ty_hash_key(rt), vt = ty_hash_val(rt);
-  int widen = ar.key != TY_UNKNOWN && !repr_hash_is(ar, kt, vt) && !repr_hash_is(ar, TY_POLY, TY_POLY) &&
-              vt == TY_POLY && (kt == TY_POLY || kt == ar.key);
-  if (!widen && blk < 0 && at != rt && (ty_is_hash(at) || at == TY_POLY))
-    return emit_hash_merge_sources(c, id, recv, rt, b);
+  TyKind at = ar.as_ty;
+  HashUpdateLayout layout = hash_update_layout(rt, at);
+  if (layout == HASH_UPDATE_RUNTIME) return emit_hash_merge_sources(c, id, recv, rt, b);
   int mdef = -1;
-  if (!widen && at != rt && (!ty_is_object(at) || obj_container_conv(c, arg, at, "to_hash", &mdef) != rt))
-    return 0;
+  if (layout == HASH_UPDATE_DIRECT && at != rt &&
+      (!ty_is_object(at) || obj_container_conv(c, arg, at, "to_hash", &mdef) != rt)) return 0;
   buf_puts(b, "({ ");
   int tr = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
   int byv = ar.kind == RK_VOBJ;
   int to = hold_operand(c, arg, at, 0, ++g_tmp, !byv, " ", b);
   emit_hash_update_check(rt, name, tr, b);
-  if (widen) emit_hash_update_widen(c, rt, at, blk, tr, to, b);
+  if (layout == HASH_UPDATE_WIDEN) emit_hash_update_widen(c, rt, at, blk, tr, to, b);
   else {
     if (at != rt) {
       to = emit_merge_conversion(c, arg, at, rt, mdef, byv, to, b);

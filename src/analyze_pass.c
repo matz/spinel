@@ -6942,7 +6942,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind mai = infer_type(c, argv[ai]);
         /* A splat, boxed source or #to_hash can supply any layout.
            The next conflict reads the value the previous one stored. */
-        if (conflict_list && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
+        if ((conflict_list && !ty_is_hash(mai)) ||
+            (mai == TY_POLY && nt_ref(nt, id, "block") >= 0)) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }

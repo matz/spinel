@@ -70,13 +70,10 @@ static int emit_exc_bound_send(Compiler *c, int id, int recv, Buf *b) {
   Buf call = {0}, pre = {0};
   Buf *saved = g_pre;
   g_pre = &pre;
-  int mark = view_bind_temp(recv, tv);
-  int rv = view_push(c, recv, TY_POLY);
-  int result = view_push(c, id, TY_POLY);
+  ViewMark mark = view_bind_typed_temp(c, recv, tv, TY_POLY);
+  view_push(c, id, TY_POLY);
   int ok = emit_poly_method_dispatch(c, id, &call);
-  view_pop(c, result);
-  view_pop(c, rv);
-  view_unbind(mark);
+  view_unwind(mark);
   g_pre = saved;
   if (ok) {
     buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
@@ -599,8 +596,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
     emit_expr(c, recv, b);
     buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
-    int slot = view_bind_temp(recv, tv);
-    int vw = view_push(c, recv, TY_POLY);
+    ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
     int sv_skip = exc_um_skip; exc_um_skip = id;
     /* `e.cause&.m`: the nil test is taken here, and the re-entry is past
        it, as the safe-navigation guard's own second pass is; that guard
@@ -622,8 +618,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     if (sn) nt_set_safe_nav((NodeTable *)c->nt, id, 1);
     g_cg.arm.sn_skip = sv_sn;
     exc_um_skip = sv_skip;
-    view_pop(c, vw);
-    view_unbind(slot);
+    view_unwind(vm);
     buf_puts(b, "; })");
     return 1;
   }

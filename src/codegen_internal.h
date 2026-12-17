@@ -1332,7 +1332,7 @@ int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an 
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
-void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
+void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
 const char *scope_def_file(Compiler *c, Scope *s);
 int display_method_scope(Compiler *c, int site, int cid, int want_inspect, int *defcls);
@@ -1479,6 +1479,11 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
    rewrites them, and a nil value, skipped as if it were a raise, ran after
    the keywords, or never when their check raised. */
 void emit_args_run(Compiler *c, const int *argv, int argc);
+/* A positional list ending in a KeywordHashNode before &expr. The
+   initializer can read the operands or the literal itself. */
+void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+void emit_held_keyword_hash(Compiler *c, int id, int block);
+void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
 /* The bare temp an argument that ran first is held in, -1 when it is not one. */
 int ran_first_temp_of(int node);
 /* The temp an argument that ran first reads (arg_ran_first) from the
@@ -2155,7 +2160,6 @@ const char *nil_store_sfx(Compiler *c, const char *k, int node);
 int enum_builtin_node(Compiler *c, int node);
 const char *nomethod_head(const char *name);
 int kernel_private_method(const char *name);
-const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
 void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int t, int indent, Buf *b);
 int typed_array_lit_flag_free(Compiler *c, int node);
 const char *raise_tail_value(TyKind t);
@@ -3615,6 +3619,7 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
 int emit_inline_expr(Compiler *c, int id, Buf *b);
+void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local, const char *element, Buf *b);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
@@ -3963,6 +3968,7 @@ void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *
 void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
                           const char *left, const char *right, Buf *b);
 /* the head of a Range walk that stops at the ends of sp_int (see codegen_util.c) */
+void emit_for_int_range(Compiler *c, int coll, Buf *b);
 void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const char *first,
                           const char *step, const char *last, const char *nonempty);
 int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,

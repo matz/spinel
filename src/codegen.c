@@ -3050,16 +3050,10 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
      box an empty PolyPolyHash carrying the default (it used to fall to the
      constant path and raise "uninitialized constant Hash"). */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode &&
-      nt_name_is(c->nt, node, SYM_NEW) &&
-      nt_ref(c->nt, node, "block") < 0) {
-    int hrecv = nt_ref(c->nt, node, "receiver");
-    NodeKind hk = nt_kind(c->nt, hrecv);
-    const char *hcn = hrecv >= 0 ? nt_str(c->nt, hrecv, "name") : NULL;
-    int han = 0; int haN = nt_ref(c->nt, node, "arguments");
-    const int *hav = haN >= 0 ? nt_arr(c->nt, haN, "arguments", &han) : NULL;
-    if ((nt_is_const_ref_kind(hk)) &&
-        hcn && sp_streq(hcn, "Hash") && han <= 1) {
+  if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
+    int han;
+    const int *hav = nt_call_args(c->nt, node, &han);
+    if (han <= 1) {
       /* a `new` the plan refuses (an initialize the builtin construction does not run) is refused here as where
          the call is emitted for its effect */
       refuse_from_plan(c, node, CRF_LIMIT, "refuse-limit");

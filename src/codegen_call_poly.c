@@ -24,7 +24,8 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
   int hold = array_only || (count_node >= 0 &&
                           (repr_has_opt(c, count_node) || repr_of(c, count_node).kind == RK_BOXED));
   int held = hold ? ++g_tmp : -1;
-  int count_binding = -1, count_view = -1;
+  int has_count_view = 0;
+  ViewMark count_mark = {0};
   Buf call = {0};
   Buf recv = {0};
   emit_expr(c, receiver, &recv);
@@ -50,8 +51,8 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
       }
       else temp = hold_operand(c, operand, TY_POLY, 1, temp, 1, " ", &call);
       g_pre = saved_pre;
-      count_binding = view_bind_temp(operand, temp);
-      count_view = view_push(c, operand, TY_POLY);
+      count_mark = view_bind_typed_temp(c, operand, temp, TY_POLY);
+      has_count_view = 1;
     }
     buf_printf(&call, "if (!sp_poly_face_array_ok(_t%d)) sp_raise_poly_nomethod(\"%s\", _t%d); %s(_t%d",
                held, name, held, fn, held);
@@ -74,10 +75,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
     free(count.p);
   }
   else if (default_count) buf_puts(&call, ", 1");
-  if (count_binding >= 0) {
-    view_pop(c, count_view);
-    view_unbind(count_binding);
-  }
+  if (has_count_view) view_unwind(count_mark);
   buf_puts(&call, hold ? "); })" : ")");
   emit_unbox_text(c, repr_as_ty(c, id), call.p, b);
   free(call.p);

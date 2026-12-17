@@ -175,7 +175,10 @@ module OpenSSL
       def initialize(curve, private_key_bytes = nil, public_key_bytes = "", point_conversion_form = 4, encoding_flags = 0)
         if private_key_bytes.nil?
           key = OpenSSL::PKey.read(curve)
-          raise ECError, "not an EC key" unless key.is_a?(EC)
+          unless key.is_a?(EC)
+            type = key.is_a?(RSA) ? "rsaEncryption" : "ED25519"
+            raise ECError, "incorrect pkey type: #{type}"
+          end
           @curve = key.curve
           @point_conversion_form = key.instance_variable_get(:@point_conversion_form)
           @encoding_flags = key.instance_variable_get(:@encoding_flags)

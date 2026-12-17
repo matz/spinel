@@ -2,3 +2,7 @@
 [true, true, true]
 [false, true, true]
 OpenSSL::PKey::PKeyError
+OpenSSL::PKey::RSA
+[OpenSSL::PKey::PKeyError, "incorrect pkey type: rsaEncryption"]
+OpenSSL::PKey::PKey
+[OpenSSL::PKey::PKeyError, "incorrect pkey type: ED25519"]

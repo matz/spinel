@@ -18940,7 +18940,17 @@ static int raise_own_exception_ok(Compiler *c, int id, int ci) {
   int mi = ci >= 0 ? call_target(c, -1, ci, "exception", CT_CMETHOD, &ml) : -1, dc = ml.def_class;
   /* the method must be there wherever the raise runs: a raise that may
      run before a later `def self.exception` keeps the raise of K */
-  if (mi < 0 || elab_method_at(c, ci, "exception", 1, elab_point_of(c, id), NULL) != ELAB_YES) return 0;
+  if (mi < 0) return 0;
+  /* (or a statement of the body that makes the class, `if c then class C < A; def self.exception ...; end end`: where
+     the raise names the class it has run, as the class is there only once it has) */
+  if (elab_method_at(c, ci, "exception", 1, elab_point_of(c, id), NULL) != ELAB_YES) {
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    int dn = c->scopes[mi].def_node, st = dn >= 0 ? par[dn] : -1, hd = st >= 0 ? par[st] : -1;
+    if (dc != ci || hd < 0 || hd != c->classes[ci].def_node || nt_kind(nt, st) != NK_StatementsNode ||
+        nt_kind(nt, hd) != NK_ClassNode)
+      return 0;
+  }
   /* a `super` past the program's methods reaches Exception.exception.
      desugar_exception_super_new spells most of them `self.new`; one it
      left (beside a `new` of the program's, or with a splat) Spinel's
@@ -19023,7 +19033,11 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
     nt_node_set_arr(nt, st, "body", &arm, 1);
     /* the builtin identity: a program's own `equal?` (on Object, Module,
        Class or the class itself) does not answer the test */
-    int eq = fwd_new_call(nt, test, "equal?", nt_clone_subtree(nt, k));
+    /* (a class test: a value of a class not yet defined, under a condition that has not run, is none of it, and
+       the test asks no presence of it) */
+    int kc = nt_clone_subtree(nt, k);
+    nt_node_set_int(nt, kc, "class_test", 1);
+    int eq = fwd_new_call(nt, test, "equal?", kc);
     nt_mark_builtin_call(nt, eq);
     nt_node_set_ref(nt, iff, "predicate", eq);
     nt_node_set_ref(nt, iff, "statements", st);

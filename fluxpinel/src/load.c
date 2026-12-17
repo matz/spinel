@@ -1050,6 +1050,24 @@ static sp_RbVal fx_require_lib(const char *name) {
   sp_raise_load_error(name);
 }
 
+/* Whether the file that an autoload names has run: its source is loaded.
+   A path that is absolute or begins with ./ or ../ names the file; any
+   other name is found as require finds it, in $LOAD_PATH. */
+static int fx_autoload_provided(const char *path) {
+  char *real;
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+    size_t n = strlen(path);
+    real = fx_real_path(n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path));
+  }
+  else real = fx_load_path_find(path);
+  if (!real) return 0;
+  int found = 0;
+  for (int i = 0; i < L.nsources && !found; i++)
+    found = L.sources[i]->loaded && !strcmp(L.sources[i]->real, real);
+  free(real);
+  return found;
+}
+
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
    builtins describes a compiled program, which has no Ruby of its own: its
    RbConfig.ruby is "ruby", and the directories of CONFIG are a conventional

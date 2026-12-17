@@ -938,4 +938,23 @@ p C.new.send(:copied)
 EOF
 refused body_alias_refusals 'target must resolve to a single fixed method'
 
+# A require of an absolute path loads the file it names, with its ".rb" or
+# without, once however it is spelled; one that names no file is a LoadError.
+d=$tmp/absolute; mkdir -p "$d"
+echo 'puts "lib loaded"; X = 1' > "$d/lib.rb"
+cat > "$d/main.rb" <<EOF
+p require("$d/lib")
+p require("$d/lib.rb")
+p require("$d/../absolute/lib")
+p require_relative("lib")
+p X
+begin
+  require "$d/nope"
+rescue LoadError => e
+  puts e.message.sub("$d", "DIR")
+end
+EOF
+printf '%s\n' 'lib loaded' true false false false 1 'cannot load such file -- DIR/nope' > "$d/want"
+"$SPINEL" "$d/main.rb" -o "$d/bin" > "$d/err" 2>&1 && "$d/bin" > "$d/got" 2>&1 && cmp -s "$d/want" "$d/got" || { fail "a require of an absolute path"; cat "$d/err" "$d/got"; }
+
 [ $ok -eq 1 ] && echo "load-graph-test: pass" || exit 1

@@ -23450,6 +23450,16 @@ static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *
   return i;
 }
 
+/* The record stores both forms on the class side. A def self.m
+   inside class << C answers a call on C's singleton class, whereas
+   def m there (or def self.m in C) answers a call on C. */
+static int lr_undef_override_side(Compiler *c, const LrDef *d) {
+  const LoadRecord *r = c->lrec;
+  const LrStmt *site = d ? lr_stmt_of(r, d->node) : NULL;
+  return site && site->frame >= 0 && nt_kind(c->nt, r->st[site->frame].node) == NK_SingletonClassNode &&
+         nt_kind(c->nt, nt_ref(c->nt, d->node, "receiver")) == NK_SelfNode;
+}
+
 /* A literal undef runs from left to right. Only the successful prefix
    enters the histories, even on a later rebuild. The caller puts the
    NameError after its hooks, so an earlier hook can still raise first. */
@@ -23468,7 +23478,10 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
   LoadPoint before = { r->st[e].region, e, -1 };
   int original = (int)nt_int(nt, node, "undef_args", 0) - 1;
   const LrDef *d = NULL;
-  if (!sg && (!kw || original >= 0) && elab_method_at(c, cls, "undef_method", 1, before, &d) == ELAB_YES) {
+  if ((!kw || original >= 0) && elab_method_at(c, cls, "undef_method", 1, before, &d) == ELAB_YES &&
+      lr_undef_override_side(c, d) == sg) {
+    int recv = sg ? lr_hook_recv(c, frame) : -1;
+    if (recv == -2) return -1;
     /* An override can pass different arguments to super. The written
        operands no longer say what the builtin sees. */
     if (!d || lr_node_has_super(nt, lr_class_method_body(c, d))) return -1;
@@ -23478,6 +23491,7 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
       nt_node_set_ref(nt, node, "arguments", original);
     }
     nt_node_set_int(nt, node, "undef_override", 1);
+    if (sg) nt_node_set_ref(nt, node, "receiver", recv);
     return -1;
   }
   int count = lr_undef_count(c, cls, sg, before, av, n);

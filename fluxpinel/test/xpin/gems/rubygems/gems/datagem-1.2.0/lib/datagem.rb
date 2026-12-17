@@ -7,7 +7,9 @@ module Datagem
   %w[Alpha Beta].each { |name| autoload name, File.join(DIR, name.downcase) }
 
   def self.words
-    File.open(File.expand_path("../data/words.txt", __dir__), "r") { |f| f.read.split }
+    path = File.expand_path("../data/words.txt", __dir__)
+    flags = File.open(path, File::RDONLY) { |f| f.read.split }
+    File.open(path, "r") { |f| f.read.split == flags ? flags : [] }
   end
 
   def self.report = [Alpha::NAME, Beta::NAME, Plaingem.twice(21), words]

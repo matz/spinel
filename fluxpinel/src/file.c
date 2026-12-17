@@ -440,19 +440,22 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
     if (sp_PolyPolyHash_has_key(h, kp)) perm = sp_PolyPolyHash_get(h, kp);
   }
   sp_oint p = sp_poly_arg_perm(perm);
-  sp_File *f;
+  /* the File has a root to the end: what follows the open allocates */
+  sp_File *f = NULL;
+  SP_GC_ROOT(f);
   /* A file in the binary (the table of FX_EMBED), for a read: a gem opens
      a data file of its own by a path from __dir__. The File reads a copy
      of the bytes in a file of the temporary directory, which has no name
      after the open. The runtime opens the copy, so the mode, its
      encoding and the flags of the descriptor are those of an open of
-     the disk. Any other mode, and a mode that the runtime refuses, go
-     to the runtime with the path of the table: it raises ArgumentError
-     for the mode, or Errno::ENOENT for the path. */
+     the disk. The mode is a String or an Integer of flags
+     (File::RDONLY). Any other mode, and a mode that the runtime
+     refuses, go to the runtime with the path of the table: it raises
+     ArgumentError for the mode, or Errno::ENOENT for the path. */
   size_t elen;
   const char *bytes = fx_path_embedded(path) ? fx_embed_bytes(path, &elen) : NULL;
   const char *m = mode.tag == SP_TAG_NIL ? "r" : sp_rbval_is_string(mode) ? sp_poly_arg_str_chk(mode) : NULL;
-  int fl = bytes && m ? sp_io_mode_open_flags(m) : -1;
+  int fl = !bytes ? -1 : mode.tag == SP_TAG_INT ? (int)sp_poly_to_i(mode) : m ? sp_io_mode_open_flags(m) : -1;
   if (fl >= 0 && (fl & O_ACCMODE) == O_RDONLY && !(fl & (O_CREAT | O_TRUNC | O_APPEND))) {
     const char *dir = getenv("TMPDIR");
     char tmp[PATH_MAX];

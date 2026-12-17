@@ -24217,16 +24217,22 @@ int widen_block_key_cmp_params(Compiler *c) {
 /* A block that may be materialized as a real proc rather than spliced: its
    call name is one an instantiated user class owns as a yielding or
    &blk-taking method, so a poly receiver there dispatches and the block is
-   lifted. Decided from the name alone because this runs before the types
-   settle; over-answering only costs a wrapper the emitter would otherwise not
-   need. */
+   lifted. This runs before the types settle, so it asks the class facts,
+   solved once ahead of the fixpoint: a class the receiver cannot hold
+   (cls_fact_excludes_instance) is no target. A wrapper around a block that
+   is spliced after all turns the enclosing block into a Proc the emitter
+   calls with boxed values, so over-answering is not free (`preds.each {
+   f.puts }` in File.open's block, with a yielding `each` of the program's
+   own or of IO::Buffer's). */
 static int block_may_lift_by_name(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   if (nt_ref(nt, id, "block") < 0) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !poly_enum_op_for(nm)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
   for (int k = 0; k < c->nclasses; k++) {
+    if (recv >= 0 && cls_fact_excludes_instance(c, recv, k)) continue;
     int mi = call_target(c, id, k, nm, 0, NULL);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];

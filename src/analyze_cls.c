@@ -8845,6 +8845,18 @@ int cls_fact_excludes(Compiler *c, int recv, int k) {
   return 1;
 }
 /* See compiler.h. */
+int cls_fact_excludes_instance(Compiler *c, int recv, int k) {
+  if (cls_fact_excludes(c, recv, k)) return 1;
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || k < 0 || k >= c->nclasses || k >= c->cls_fact_ncls) return 0;
+  const ClassInfo *ci = &c->classes[k];
+  if (!ci->is_native_class || comp_class_is_module(c, ci)) return 0;
+  /* (a receiver no value reaches excludes none, as in cls_fact_excludes) */
+  if (s->n == 0 && !s->bv && !s->os && !cls_bk_any(s)) return 0;
+  if (s->all || s->os || cls_bk_has(s, CLS_BK_OTHER)) return 0;
+  return !cls_set_has(s, k);
+}
+/* See compiler.h. */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k) {
   const ClsSet *s = cls_fact_node(c, recv);
   if (!s || k < 0 || k >= c->nclasses) return 0;

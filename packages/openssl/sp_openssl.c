@@ -22,6 +22,7 @@
 # define _GNU_SOURCE /* dirfd, struct stat st_mtim/st_ctim under strict -std=c11 */
 #endif
 #include "spinel/runtime.h"
+#include "sp_sched.h"
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
@@ -312,9 +313,40 @@ const char *sp_openssl_pbkdf2(const char *pass, const char *salt, sp_int iterati
     sp_raise_cls("OpenSSL::KDF::KDFError", "iterations must be positive");
   }
   char *out = sp_str_alloc((size_t)length);
+  unsigned char *key = (unsigned char *)out;
+#ifdef SP_THREADS
+  /* A collection on another worker need not wait for the derivation.
+     While outside the world libcrypto must touch only native storage. */
+  SP_GC_ROOT_STR(out);
+  size_t n = pn + sn + (size_t)length;
+  if (n < pn + sn || n == SIZE_MAX) {
+    if (owned) SP_MD_FREE(md);
+    sp_raise_cls("RangeError", "PBKDF2 buffer too large");
+  }
+  unsigned char *buf = OPENSSL_malloc(n + 1);
+  if (!buf) {
+    if (owned) SP_MD_FREE(md);
+    sp_raise_cls("NoMemoryError", "PBKDF2 buffer allocation failed");
+  }
+  memcpy(buf, pass, pn);
+  memcpy(buf + pn, salt, sn);
+  key = buf + pn + sn;
+  const char *password = (const char *)buf;
+  const unsigned char *salt_bytes = buf + pn;
+#else
+  const char *password = pass;
+  const unsigned char *salt_bytes = (const unsigned char *)salt;
+#endif
   ERR_clear_error();
-  int ok = PKCS5_PBKDF2_HMAC(pass, (int)pn, (const unsigned char *)salt, (int)sn,
-                             (int)iterations, md, (int)length, (unsigned char *)out);
+  sp_native_enter();
+  int ok = PKCS5_PBKDF2_HMAC(password, (int)pn, salt_bytes, (int)sn,
+                             (int)iterations, md, (int)length, key);
+  sp_native_leave();
+#ifdef SP_THREADS
+  if (ok == 1) memcpy(out, key, (size_t)length);
+  OPENSSL_cleanse(buf, n);
+  OPENSSL_free(buf);
+#endif
   if (owned) SP_MD_FREE(md);
   if (ok != 1) {
     ERR_clear_error();

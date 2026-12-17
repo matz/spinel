@@ -1,0 +1,5 @@
+{a: 1, b: 2, c: 3}
+true
+{"k" => 1, "j" => 2}
+{z: 0}
+FrozenError

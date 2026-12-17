@@ -4564,12 +4564,23 @@ void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre) {
   memcpy(p->jb, g_unsup_recover, sizeof p->jb);
   p->moves = comp_scope_move_depth(); p->views = view_mark();
   p->state = emit_state_snapshot(c);
+  p->swaps = c->nt->str_swap_overflow ? -1 : c->nt->nstr_swaps;
   g_pre = pre; g_unsup_probe = 1;
 }
 void arm_probe_dropped(ArmProbe *p) {
   comp_scope_move_unwind(p->moves); view_unwind(p->views);
 }
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok) {
+  /* a call rename (nt_node_swap_str) the refusal jumped past is put back:
+     left in place, the node answered to the other name from then on, and
+     the plan read for it (cplan_poly_face) was the other name's */
+  if (!ok && p->swaps >= 0) {
+    NodeTable *nt = (NodeTable *)c->nt;
+    while (nt->nstr_swaps > p->swaps && !nt->str_swap_overflow) {
+      NtStrSwap s = nt->str_swaps[nt->nstr_swaps - 1];
+      nt_node_restore_str(nt, s.id, s.key, (char *)s.old_val);
+    }
+  }
   emit_state_release(c, p->state, !ok);
   memcpy(g_unsup_recover, p->jb, sizeof p->jb);
   g_open_defaults = p->open_defaults;
@@ -7309,6 +7320,15 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
    their class straight from the call's argument node. Returns 1 on success.
    Consumed as the switch's default arm so builtin scalars and un-overridden
    objects answer these alongside the per-class user arms. */
+/* The name a boxed value's class answers for builtin class cn, for an
+   exact instance_of? test: Mutex, Queue, SizedQueue and ConditionVariable
+   name Thread's own, whose values' class is Thread::Mutex and so on. */
+static const char *iof_builtin_class_name(const char *cn, char *buf, size_t n) {
+  static const char *const thread_own[] = { "Mutex", "Queue", "SizedQueue", "ConditionVariable", NULL };
+  for (int i = 0; cn && thread_own[i]; i++)
+    if (sp_streq(cn, thread_own[i])) { snprintf(buf, n, "Thread::%s", cn); return buf; }
+  return cn;
+}
 int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
                                 const char *argref, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -7335,7 +7355,9 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
     const char *cn = isa_match_class(c, arg, qbuf, sizeof qbuf, &target);
     if (cn) {
       if (is_iof) {   /* exact class match by name (builtin or user class) */
-        buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", tvref, cn);
+        char tb[208];
+        buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", tvref,
+                   target < 0 ? iof_builtin_class_name(cn, tb, sizeof tb) : cn);
         return 1;
       }
       /* a program module may be mixed into a builtin by reopening it, so a
@@ -8980,7 +9002,7 @@ static int poly_arg_held_oint(Compiler *c, int v, TyKind held) {
 /* Bind argument v of a re-entered builtin arm to the dispatch's temp _t<tn>
    (held as `held`): the temp as it is, or one held boxed for its nil as the
    oint it holds. */
-static int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn) {
+int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn) {
   if (poly_arg_held_oint(c, v, held))
     return view_bind_o(v, "%s(_t%d)", oint_unbox(repr_as_ty(c, v)), tn);
   return view_bind_temp(v, tn);
@@ -12050,7 +12072,12 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           int kwrooted = 0;
           kwtmp[e] = ++g_tmp;
           TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
-          if (ty_is_nil_void_or_unknown(at)) {
+          /* boxed as a positional's temp is (poly_arg_temp_ty): an Integer
+             or a Float that can be nil (`max_age: max_age` forwarding a nil
+             default) has no plain C value, and its plain temp unwrapped it
+             with a TypeError for nil before any arm ran. The arm converts
+             the box, as it does a literal nil's. */
+          if (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val))) {
             kwty[e] = TY_POLY;
             if (val >= 0) kwtmp[e] = emit_poly_arg_temp(c, val, TY_POLY, 0, 1, kwtmp[e], ran, b);
             else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", kwtmp[e]);
@@ -14344,6 +14371,18 @@ void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
                   ((range_node >= 0 && subtree_has_side_effect(c, range_node)) ||
                    (start_node >= 0 && subtree_has_side_effect(c, start_node)) ||
                    (len_node >= 0 && subtree_has_side_effect(c, len_node)));
+  /* Ruby reads the receiver before the indices and the value: one of those
+     that runs code may hoist statements into the prelude (a `begin ...
+     ensure` value), which ran ahead of the receiver's read in the arm, so
+     a value that replaced the receiver (`b.s[0, 1] = (b.swap!; begin ...
+     end)`) stored into the new Array. The receiver is read first, into the
+     prelude, when an operand after it runs code. */
+  if (g_pre && recv >= 0 && !arg_ran_first(recv, 0) && nt_kind(c->nt, recv) != NK_SelfNode &&
+      (subtree_has_side_effect(c, rhs_node) ||
+       (range_node >= 0 && subtree_has_side_effect(c, range_node)) ||
+       (start_node >= 0 && subtree_has_side_effect(c, start_node)) ||
+       (len_node >= 0 && subtree_has_side_effect(c, len_node))))
+    hold_and_bind_pre(c, recv, 1);
   emit_array_splice_1(c, id, recv, rt, start_node, len_node, range_node, rhs_node, b);
   g_splice_hold = held;
   view_unbind(sv);
@@ -19797,13 +19836,9 @@ static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Bu
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
-  int sv_pd1 = g_prot_declared; g_prot_declared = id;
   cplan_call_vis(c, id, CVIS_GUARD | CVIS_SKIP_ROOT, &vr);
-  g_prot_declared = sv_pd1;
-  if (vr.kind != CVR_INSTANCE || vr.vis != SP_VIS_PROTECTED || !vr.plain || vr.at_main) return 0;
-  int owner = -1;
-  if (cplan_method_vis(c, id, vr.vcid, vr.vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
-  if (!protected_self_cond(c, id, owner, vr.vcid, cond)) return 0;
+  if (vr.protected_guard < 0 || !vr.plain || vr.at_main) return 0;
+  if (!protected_self_cond(c, id, vr.protected_guard, vr.vcid, cond)) return 0;
   Buf *sv_pre = g_pre;
   int sv_pd2 = g_prot_declared; g_prot_declared = id;
   g_pre = cpre;
@@ -22478,7 +22513,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
        entry): defer to the runtime ancestry helper rather than a blanket
        false. */
     else if (!exact) buf_printf(b, "sp_poly_kind_of_builtin(%s, \"%s\")", v, cn);
-    else buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", v, cn);
+    else { char tb[208]; buf_printf(b, "(strcmp(sp_poly_class_name(%s), \"%s\") == 0)", v, iof_builtin_class_name(cn, tb, sizeof tb)); }
   }
   return 1;
 }

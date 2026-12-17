@@ -123,7 +123,6 @@ typedef enum {
 
 void vo_memo_init_collect(VoMemo *m);
 void vo_memo_init_pred(VoMemo *m, int max_depth, int absorb, int capped_val, int cycle_val);
-void vo_memo_reset(VoMemo *m);
 void vo_memo_free(VoMemo *m);
 
 /* Collect/mark-all mode: returns 1 if dominated (SKIP), 0 if newly recorded (EXPLORE). */
@@ -181,7 +180,6 @@ typedef struct {
 
 int     vo_walk_run(Compiler *c, const VoConfig *cfg, int root, void *ud);
 int     vo_walk_node(VoWalk *w, int node, int depth);
-int     vo_walk_node_sub(VoWalk *w, int node, int sub, int depth);
 int     vo_walk_local(VoWalk *w, Scope *sc, const char *name, int depth);
 VoMemo *vo_walk_memo(VoWalk *w);
 

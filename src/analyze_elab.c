@@ -12140,16 +12140,6 @@ int elab_method_reflected(Compiler *c, const char *name, int sg) {
          lr_refl_cell_table(c, name, sg);
 }
 
-/* Does a reader name `name`: a Method's maker, a respond_to? the cells answer, any other reader by it; or one name
-   any, or a method list the cells answer (refl_cell_list: a class-side list, bit 1, a class's own instance-method
-   list, bit 2, a chain's, bit 4), which may name any method of its side */
-int elab_method_asked(Compiler *c, const char *name) {
-  const LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || !name) return 0;
-  return r->refl_any || r->refl_sg_any || r->refl_cell_list || lr_refl_has(r->refl, r->nrefl, name) || lr_refl_has(r->refl_cell, r->nrefl_cell, name) ||
-         lr_refl_has(r->refl_capt, r->nrefl_capt, name);
-}
-
 int elab_method_replaced(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
@@ -25586,25 +25576,6 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
        i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
     if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
-}
-
-/* The statement lists of the frames whose mixins of cls the record takes
-   (mixin_by_record) that are a singleton's (a `class << self` body), each
-   once, in the order they run; *n of them; the caller frees */
-int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n) {
-  int nmx = 0, nb = 0, k = 0;
-  const LrMixin *mx = elab_class_mixins(c, cls, &nmx);
-  const LrOpen *ob = nmx ? elab_class_bodies(c, cls, &nb) : NULL;
-  int *v = sp_xmalloc(sizeof(int) * (size_t)(nmx ? nmx : 1));
-  for (int i = 0; i < nmx; i++) {
-    if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND)) continue;
-    int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
-    for (int b = 0; b < nb && !seen; b++) seen = ob[b].body == fb;
-    for (int q = 0; q < k && !seen; q++) seen = v[q] == fb;
-    if (fb >= 0 && !seen) v[k++] = fb;
-  }
-  *n = k;
-  return v;
 }
 
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {

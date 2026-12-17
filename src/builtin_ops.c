@@ -5298,17 +5298,6 @@ int bop_share_kinds(const char *name, int *out, int max) {
   return n;
 }
 
-int bop_share_self_answer(const char *name, int has_block) {
-  size_t n = name ? strlen(name) : 0;
-  if (n == 0) return 0;
-  int s = bop_share_find(TY_STRING, name);
-  if (n >= 2 && name[n - 1] == '!') return s == BSH_RECV || s == BSH_ITER_FRESH_RECV || s == BSH_SUBST_BANG;
-  if (!has_block) return 0;
-  /* the analysis reads the any-receiver row after the String one (tap) */
-  if (!s) s = bop_share_find(BOP_ANY_RECV, name);
-  return s == BSH_ITER_FRESH_RECV || s == BSH_ITER_SELF || s == BSH_LINE || s == BSH_SUBST_BANG;
-}
-
 /* A family whose builtin methods keep no String they are handed and answer
    none the receiver holds, unless a row says otherwise: the scalars, a
    String (its methods copy their arguments' bytes), and IO (it writes them

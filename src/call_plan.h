@@ -3226,9 +3226,6 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    k-th element) is PRA_CELLS, with the cells of its versions as a respond_to?(name, true) reads them there: present where one
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
-/* Does visibility word id take a name the run's version cells decide (cplan_word_elem_presence gives PRA_CELLS), so that the word tests
-   it where it runs, even where it stands as a declaration of a class's body? */
-int cplan_word_tests_cells(Compiler *c, int id);
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
    program's, no word the record reads) in a class method, where self is a class? The raise codegen makes of an

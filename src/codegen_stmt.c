@@ -9149,7 +9149,7 @@ static void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int res_oi
   TyKind lt = n > 0 ? repr_as_ty(c, bb[n - 1]) : TY_NIL;
   /* An empty `[]`/`{}` tail caches TY_UNKNOWN on its own -- an empty literal
      carries no element type until something supplies one -- so build it
-     against the case's own result type here, the same role g_ret_type plays
+     against the case's own result type here, the same role g_cg.fn.ret_type plays
      for an empty literal in a method's tail position (mirrors
      emit_ternary_arm's handling of the same literal in an if/unless value
      position). Falling through to the value-less-tail arm below would run it
@@ -13084,7 +13084,7 @@ static int tail_needs_unbox(TyKind r0, TyKind ret) {
 /* The return slot's nil representation for a non-poly type. */
 static void emit_ret_nil(Compiler *c, TyKind t, Buf *b) {
   if (t == TY_BOOL) buf_puts(b, "0");
-  /* an Integer or Float return that answers nil is an sp_oint (g_ret_oint);
+  /* an Integer or Float return that answers nil is an sp_oint (g_cg.fn.ret_oint);
      a plain one has no nil, and a nil there is the TypeError a nil raises
      where an Integer is wanted */
   else if (oint_kind(t)) buf_puts(b, (g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint) ? oint_nil(t) : "sp_oint_arg(sp_oint_nil())");
@@ -13184,7 +13184,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_tail_void_call(c, node, b)) return;
   /* A poly tail slot (a poly return, or a poly result var -- e.g. an inlined
      method's result temp) takes the value as-is: do not rewrite a poly
-     `sp_box_nil()` into the scalar emit_ret_nil(g_ret_type) form below. */
+     `sp_box_nil()` into the scalar emit_ret_nil(g_cg.fn.ret_type) form below. */
   if (g_cg.fn.res.var ? g_cg.fn.res.poly : g_cg.fn.ret_type == TY_POLY) { emit_expr(c, node, b); return; }
   /* A call that answers no type -- a method whose value is a call on a
      constant defined nowhere, which raises NameError when it runs -- is a
@@ -13540,7 +13540,7 @@ static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int i
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, a[0], b);
         buf_printf(b, "); %s; })", default_value_from_compiler(c, ctx->retv_ty));
       }
-      /* the FRAME's slot type, not g_ret_type: see EnsureCtx.retv_ty */
+      /* the FRAME's slot type, not g_cg.fn.ret_type: see EnsureCtx.retv_ty */
       else if (ctx->retv_ty == TY_POLY && repr_of(c, a[0]).kind != RK_BOXED) emit_boxed(c, a[0], b);
       else if (oint_kind(ctx->retv_ty) && ctx->retv_o) emit_oint_expr(c, a[0], ctx->retv_ty, b);
       else if (ctx->retv_h) emit_string_return_value(c, a[0], b);
@@ -13575,9 +13575,9 @@ static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int i
 
 static void emit_return_1(Compiler *c, int id, Buf *b, int indent);
 /* A `return` leaves the method, so its value is typed by the method's slot
-   (g_ret_type/g_ret_oint, which an inlined body and a proc-return frame set
+   (g_cg.fn.ret_type/g_cg.fn.ret_oint, which an inlined body and a proc-return frame set
    to their funnel's). A begin/rescue or other value-position construct around
-   it leaves g_result_var naming that construct's own result temp, and the
+   it leaves g_cg.fn.res.var naming that construct's own result temp, and the
    tail-value emitters read the slot from it: an Integer begin around
    `return err if err` in a poly method stored the oint into an sp_RbVal. */
 void emit_return(Compiler *c, int id, Buf *b, int indent) {

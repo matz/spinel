@@ -2103,6 +2103,9 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
       buf_puts(b, "if (");
       emit_penum_kind_test(b, tv);
       emit_arysub_own_name_exclusions(c, id, name, b, tv);
+      /* (an Array or a Hash whose reopening, or a module it prepends, has the method takes that method's arm) */
+      if (an_builtin_reopen_owner(c, id, CORE_ARRAY, name) >= 0) buf_printf(b, " && !sp_poly_is_array_kind(_t%d.cls_id)", tv);
+      if (an_builtin_reopen_owner(c, id, CORE_HASH, name) >= 0) buf_printf(b, " && !sp_poly_is_hash_kind(_t%d.cls_id)", tv);
       buf_printf(b, ") { _t%d = ", tr);
       plan_put_result(c, id, ret, pcall, b);
       buf_puts(b, "; }\nelse ");

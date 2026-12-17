@@ -11498,6 +11498,28 @@ static int chain_has_aliases(Compiler *c, int ci) {
    a.size`), which leaves the block unused, as codegen calls it
    (reopen_override_block_ok). The reopen's method, or -1. */
 static int ty_array_or_hash(TyKind t) { return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t); }
+/* The program's method of the name a boxed Array's or Hash's lookup finds
+   (the class reopened, or a module prepended or included into it), or -1. */
+int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name) {
+  int aci = comp_core_class(c, core);
+  /* (a call a desugar marked builtin, a lowered super's, is the builtin's) */
+  if (aci < 0 || !name || (id >= 0 && cplan_builtin_call(c, id))) return -1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, aci, name, 0, &ml);
+  if (mi < 0 || ml.def_class < 0 || ml.def_class == comp_core_class(c, CORE_OBJECT) ||
+      ml.def_class == comp_core_class(c, CORE_KERNEL) || cplan_reopen_runs_builtin(c, id, mi))
+    return -1;
+  /* (the call a super of the method lowers to, in the method's own body: the builtin's) */
+  const Scope *es = id >= 0 ? comp_scope_of(c, id) : NULL;
+  if (es && es->name && c->scopes[mi].name && es->class_id == c->scopes[mi].class_id &&
+      sp_streq(es->name, c->scopes[mi].name))
+    return -1;
+  return mi;
+}
+int an_poly_builtin_owner(Compiler *c, int id, const char *name) {
+  int mi = an_builtin_reopen_owner(c, id, CORE_ARRAY, name);
+  return mi >= 0 ? mi : an_builtin_reopen_owner(c, id, CORE_HASH, name);
+}
 static int reopen_owner_of(Compiler *c, int id, int cn, const char *name) {
   /* A block-carrying call of a builtin's name is the reopen's only when it
      does not yield; asked first whether the program reopens the class at
@@ -12653,6 +12675,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (!c->classes[k].ctor_reachable) continue;
       if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
     }
+    /* (an Array or a Hash the program reopens, or prepends a module to, with a method of the name: its
+       instances have no `new` of the program's) */
+    if (an_poly_builtin_owner(c, id, name) >= 0) return TY_POLY;
   }
   /* Same, for a name outside that surface: only a yielding candidate makes
      the call a dispatch there, since a non-yielding one leaves a

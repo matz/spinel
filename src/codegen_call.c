@@ -1541,6 +1541,9 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     if (takes && quant == 2) return 0;
     if (takes || quant) owned = 1;
   }
+  /* (a reopened Array or Hash, or a module it prepends, whose method of the name takes no block: the boxed
+     Array's or Hash's answer is that method's, which only the dispatch has an arm for) */
+  if (!owned && quant != 2 && an_poly_builtin_owner(c, id, name) >= 0) owned = 1;
   return owned;
 }
 

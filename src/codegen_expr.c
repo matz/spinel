@@ -4666,7 +4666,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   ConstReadEffect effect = an_const_read_effect(c, v);
   const char *res = NULL;
   if (vt) {
-    if (vk == NK_LocalVariableReadNode) res = "local-variable";
+    if (vk == NK_LocalVariableReadNode ||
+        (vk == NK_GlobalVariableReadNode && nt_int(nt, v, "was_local", 0))) res = "local-variable";
     else if (vk == NK_InstanceVariableReadNode) {
       /* Return "instance-variable" only when the ivar is known to be assigned. */
       const char *inm = nt_str(nt, v, "name");

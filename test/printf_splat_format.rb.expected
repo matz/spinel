@@ -7,3 +7,13 @@ nil
 "<1>"
 5-x
 "too few arguments"
+"<1>"
+"[1]"
+"Y"
+"<9>"
+"[3]"
+"1-2"
+"too few arguments"
+"too few arguments"
+"too few arguments"
+"no implicit conversion of Integer into String"

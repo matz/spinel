@@ -19291,7 +19291,9 @@ sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b) { b = sp_arr_res(b);
 const char *sp_str_format_splat(sp_RbVal a) {
   SP_GC_ROOT_RBVAL(a);
   sp_int n = sp_poly_arr_len(a);
-  const char *fmt = n > 0 ? sp_poly_to_s(sp_poly_arr_get(a, 0)) : sp_str_empty;
+  /* CRuby's format takes its format by to_str, and none at all is too few */
+  if (n <= 0) sp_raise_cls("ArgumentError", "too few arguments");
+  const char *fmt = sp_poly_arg_str_chk(sp_poly_arr_get(a, 0));
   SP_GC_ROOT_STR(fmt);
   sp_PolyArray *rest = sp_PolyArray_new(); SP_GC_ROOT(rest);
   for (sp_int i = 1; i < n; i++) sp_PolyArray_push(rest, sp_poly_arr_get(a, i));

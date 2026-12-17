@@ -2410,6 +2410,10 @@ static int reader_ivar_set_outside(Compiler *c, int cls, const char *ivn) {
 typedef struct {
   int meth[8], meth_sidx[8];
   int is_hash, has_seed;
+  /* a parameter the walk meets is not followed (no_params): widened, its
+     callers' Arrays widen after it, and one that cannot (an RBS seed's) is
+     refused at the call */
+  int no_params;
   VoKey seed_key;
   VoFrame seed_fr;
   VoMemo check_memo; /* apply == 0: universal predicate (max_depth=6, absorb=0, capped=0, cycle=1) */
@@ -12720,6 +12724,7 @@ static int slot_value_walk(Compiler *c, Scope *ws, int v, AttrArgWalk *w) {
     if (nt_kind(nt, a) == NK_NilNode) continue;
     w->n++;
     if (ws && unassigned_param_read(c, ws, a) >= 0) {
+      if (w->st->no_params) return 1;
       LocalVar *pl = scope_local(ws, nt_str(nt, a, "name"));
       if (is_hash) {
         if (!pl || pl->rbs_seeded || !(ty_is_hash(pl->type) || pl->type == TY_UNKNOWN)) return 1;
@@ -13142,7 +13147,7 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
   }
   const char *ivk = ci->ivars[ivi];
   VoKey skey = vo_key_slot(VOK_IVAR, icls, ivk);
-  IvWalkEntry *m = !is_hash && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
+  IvWalkEntry *m = !is_hash && !st->no_params && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
   /* A Struct member the constructor sets widens now, as the alias step
      widens it (alias_side): the constructions' arguments widen with it
      in the rounds that follow (struct_new_types_members_at), or keep it
@@ -13549,7 +13554,7 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->is_block_param) return 0;
     if (lv->is_param) {
-      if (lv->rbs_seeded) return 0;
+      if (lv->rbs_seeded || st->no_params) return 0;
       if (!apply) return 1;
       lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
       return 1;
@@ -15258,6 +15263,41 @@ static int array_preserves_recv_kind(Compiler *c, const char *nm, const int *av,
   return array_answers_receiver_name(nm) || sp_streq(nm, "clear") || sp_streq(nm, "uniq!") ||
          sp_streq(nm, "compact!") || sp_streq(nm, "flatten!");
 }
+/* Does every construction of Struct class cls (`S.new(...)`, `S[...]`)
+   pass member iv a new Array literal, or leave it out? A member the walk
+   widens directly (ivar_src_walk's member step) widens those arguments in
+   the rounds after it, a parameter among them with its callers, which
+   no_params does not follow. A `new` or `[]` on any receiver not a
+   constant naming another class or a builtin, or self in another class,
+   is taken to be one. */
+static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || (!sp_streq(cn, "new") && !sp_streq(cn, "[]"))) continue;
+    int r = nt_ref(nt, id, "receiver");
+    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_SelfNode;
+    int rc = -2;
+    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+      rc = const_node_class_index(c, r);
+      /* (one naming a builtin, `Struct.new(:a)`: no class of the program) */
+      if (rc < 0 && infer_type(c, r) != TY_POLY) continue;
+    }
+    else if (rk == NK_SelfNode) { Scope *sc = comp_scope_of(c, id); rc = sc ? sc->class_id : -1; }
+    if (rc >= 0 && rc != cls && !is_descendant(c, rc, cls) && !is_descendant(c, cls, rc)) continue;
+    if (rc == -2 && sp_streq(cn, "[]")) continue;   /* (an index read on a value) */
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (iv >= an) continue;
+    for (int k = 0; k <= iv; k++) {
+      NodeKind ak = nt_kind(nt, av[k]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+    }
+    int a = value_node_or_self(nt, av[iv]);
+    if (nt_kind(nt, a) != NK_ArrayNode || !is_fresh_array(c, a)) return 0;
+  }
+  return 1;
+}
 /* A plain write `ivn = ...` that class cls itself makes (ivar_node_class),
    else -1: a node of that one class's slot, where a read of the ivar may
    reach several classes. */
@@ -15378,10 +15418,16 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
              given this one class's own write of the slot instead, it widens
              this class's alone. A Struct member's slot widens directly and
              marks nothing; a slot with no write of its own is left.) */
-          int rd = struct_member_set_by_new(c, icls, ivi) ? v : ivar_own_write_node(c, icls, ivn);
+          int mem = struct_member_set_by_new(c, icls, ivi);
+          if (mem && !struct_member_args_fresh(c, icls, ivi)) continue;
+          int rd = mem ? v : ivar_own_write_node(c, icls, ivn);
           if (rd < 0) continue;
+          /* (and only where no parameter feeds the slot, no_params: one a
+             caller passes a declared Array cannot widen, and the push may
+             never reach this class) */
           SrcWalk st;
           src_walk_init(&st, 0);
+          st.no_params = 1;
           if (ivar_src_walk(c, rd, icls, ivn, 0, &st, 0) == 1) ch |= ivar_src_walk(c, rd, icls, ivn, 1, &st, 0);
           src_walk_free(&st);
           continue;

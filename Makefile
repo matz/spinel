@@ -2628,6 +2628,10 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	grep -Fqx 'local sym_never_nil s: scalar ty=symbol' "$$tmp/smn.repr" && \
 	grep -Fqx 'local sym_never_nil x: scalar ty=symbol' "$$tmp/smn.repr" && \
 	grep -Fqx 'local sym_never_nil y: scalar ty=symbol' "$$tmp/smn.repr" || { echo "infer-test: FAIL (symbol_may_nil: Repr.may_nil missed nilable Symbol or over-marked definite Symbol)"; ok=0; }; \
+	$(SPINEL) test/oa_elem_call_on_narrowed_slot.rb -c --no-line-map -o "$$tmp/oec.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_on_narrowed_slot)"; ok=0; }; \
+	[ "$$(grep -c 'sp_PtrArray \* lv_bt = ' "$$tmp/oec.c")" = 4 ] && grep -q 'sp_Store_sum(sp_Store \*self, sp_IOBuffer \* lv_buf' "$$tmp/oec.c" || { echo "infer-test: FAIL (oa_elem_call_on_narrowed_slot: an Array of what a method answers on an element of a one-class Array stayed boxed)"; ok=0; }; \
+	$(SPINEL) test/oa_elem_call_beside_open_box.rb -c --no-line-map -o "$$tmp/oeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_beside_open_box)"; ok=0; }; \
+	grep -q 'sp_PolyArray \* lv_bt = ' "$$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 

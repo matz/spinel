@@ -543,6 +543,15 @@ int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
   return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
 }
 
+/* Does call id read a boxed receiver's builtin row with a block? A `&b` a
+   reader leaves unused (`o.take(1, &b)`) reads the blockless row, as the
+   counted first and last do; its operand is converted all the same. */
+int boxed_row_has_block(Compiler *c, int id, const char *nm) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0) return 0;
+  return !(nt_kind(c->nt, blk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, nm));
+}
+
 /* `recv.take(n, &b)`: the call hands on a block the builtin leaves unused.
    JSON::ParserError#line and #column, json's attr_readers, leave any block
    unused: `e.line { }` on a rescued exception, beside a class of the
@@ -5419,7 +5428,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
            row, as the dispatch's builtin default reads it) */
         if (an_bop_records(c, id) && !c->bop_inf[id]) {
           int blk = nt_ref(nt, id, "block") >= 0;
-          if (!an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, blk)) an_bop_find(c, id, TY_POLY, name, argc, blk);
+          if (!an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, boxed_row_has_block(c, id, name))) an_bop_find(c, id, TY_POLY, name, argc, blk);
         }
         *out = bt; return 1;
       }
@@ -5801,7 +5810,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (argc == 1 && sp_streq(name, "getbyte")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* After the random: forms, read the same boxed fallback as emission. */
   {
-    const BuiltinOp *op = bop_find_stage(BOP_BOXED_FALLBACK, name, argc, has_blk,
+    const BuiltinOp *op = bop_find_stage(BOP_BOXED_FALLBACK, name, argc, boxed_row_has_block(c, id, name),
                                          nt_argv_has_splat(nt, argv, argc), NULL, NULL, 0);
     if (op && !cplan_boxed_own_arm(c, name, argc)) {
       if (an_bop_records(c, id)) c->bop_inf[id] = op;

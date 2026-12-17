@@ -36831,6 +36831,20 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         }
       }
     }
+    /* UnboundMethod#bind_call puts self before the actual arguments.
+       Use the same slice as bind_unbound_invocation, including self for
+       a builtin wrapper whose first parameter receives it. */
+    if (recv >= 0 && is_bind_call(cn) && infer_type(c, recv) == TY_METHOD) {
+      int n; const int *args = nt_call_args(nt, id, &n);
+      int *nodes, count = method_recv_nodes(c, recv, &nodes);
+      for (int j = 0; n && j < count; j++) {
+        int target = method_obj_target_mi(c, nodes[j]);
+        if (target < 0) continue;
+        int skip = method_call_param_shift(c, nodes[j], target) ? 0 : 1;
+        changed |= mark_nullable_params_of_args(c, args + skip, n - skip, target);
+      }
+      free(nodes);
+    }
     if (recv >= 0 && cn && is_call_alias(cn) && mi < 0) {
       TyKind rt = infer_type(c, recv);
       int *mns = NULL;

@@ -28553,13 +28553,28 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
   free(args.p);
 }
 
+static const char *bind_call_zero(Compiler *c, Repr slot) {
+  return slot.as_ty == TY_POLY ? "sp_box_nil()" : slot.handle ? "NULL" : res_zero(c, slot.as_ty, slot.kind == RK_OPT);
+}
+
+/* Both boxed receivers and held methods join the arms in the call's
+   representation, including an optional numeric result's nil bit. */
+static Repr emit_bind_call_slot(Compiler *c, int id, int tr, Buf *b) {
+  TyKind ty = repr_as_ty(c, id);
+  if (ty_is_unknown_or_void(ty)) ty = TY_POLY;
+  Repr slot = repr_dispatch_slot(c, id, ty, repr_native_call_handle(c, id));
+  emit_result_ctype(c, slot, b);
+  buf_printf(b, " _t%d = %s; ", tr, bind_call_zero(c, slot));
+  return slot;
+}
+
 /* One target's arm of emit_bind_call_boxed: obj (the boxed `_t<to>`) must be
    an instance of the target's owner, of a subclass of it, else CRuby's
    TypeError; then the target runs with it as self, the arguments after obj
    bound as emit_bind_call binds them, and its answer goes to `_t<tr>`, a slot
    of `slot`'s type. */
 static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv, int argc,
-                               int to, int tr, TyKind slot, int slot_h, const char *kv, Buf *b) {
+                               int to, int tr, Repr slot, const char *kv, Buf *b) {
   Scope *tm = &c->scopes[target];
   ScopeAbi tm_abi = repr_scope_abi(c, target);
   int cid = tm->class_id;
@@ -28611,14 +28626,13 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   buf_puts(&call, ")");
   if (apre.p && apre.p[0]) buf_puts(b, apre.p);
   TyKind kr = tm_abi.ret.as_ty;
-  int kr_h = tm_abi.ret.handle;
   if (tm_abi.ret_void)
-    buf_printf(b, "%s; _t%d = %s;", call.p, tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
+    buf_printf(b, "%s; _t%d = %s;", call.p, tr, bind_call_zero(c, slot));
   else {
     buf_printf(b, "_t%d = ", tr);
-    if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, tm, call.p, b);
-    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_repr(c, repr_rendered(c, slot, slot_h), call.p, b);
-    else emit_text_conversion(c, id, repr_rendered(c, kr, kr_h), repr_rendered(c, slot, slot_h), CO_HOLD, call.p, "a bound method result", b);
+    if (slot.as_ty == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, tm, call.p, b);
+    else if (slot.as_ty != TY_POLY && kr == TY_POLY) emit_unbox_repr(c, slot, call.p, b);
+    else emit_text_conversion(c, id, tm_abi.ret, slot, CO_HOLD, call.p, "a bound method result", b);
     buf_puts(b, ";");
   }
   free(apre.p); free(call.p);
@@ -28641,9 +28655,6 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
    unknown", or, with a boxed obj, was refused. */
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym,
                                  const int *argv, int argc, Buf *b) {
-  TyKind slot = repr_as_ty(c, id);
-  int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
-  if (ty_is_unknown_or_void(slot)) { slot = TY_POLY; slot_h = 0; }
   int tk = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
   char tkn[24]; snprintf(tkn, sizeof tkn, "_t%d", tk);
   buf_puts(b, "({ ");
@@ -28680,16 +28691,15 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   emit_boxed(c, argv[0], &ob);
   buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", to, ob.p ? ob.p : "sp_box_nil()", to);
   free(ob.p);
-  emit_repr_ctype(c, repr_rendered(c, slot, slot_h), b);
-  buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
-  if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, slot_h, kn >= 0 ? tkn : NULL, b);
+  Repr slot = emit_bind_call_slot(c, id, tr, b);
+  if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, kn >= 0 ? tkn : NULL, b);
   else {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
       int tmi = class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL);
       if (tmi < 0) continue;
       buf_printf(b, " case %d: { ", k);
-      emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, slot_h, tkn, b);
+      emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, tkn, b);
       buf_puts(b, " } break;");
     }
     buf_puts(b, " } ");
@@ -28709,9 +28719,6 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   int nheld;
   const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
   if (!nheld) return 0;
-  TyKind slot = repr_of(c, id).as_ty;
-  int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
-  if (ty_is_unknown_or_void(slot)) { slot = TY_POLY; slot_h = 0; }
   int tu = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tu);
   emit_boxed(c, recv, b);
@@ -28728,11 +28735,10 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   /* (CRuby's message names the receiver alone) */
   buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && ((sp_BoundMethod *)_t%d.v.p)->unbound)) "
                 "sp_raise_nomethod(sp_nomethod_msg(\"bind_call\", _t%d)); ", tu, tu, tu, tu, tu);
-  emit_repr_ctype(c, repr_rendered(c, slot, slot_h), b);
-  buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
+  Repr slot = emit_bind_call_slot(c, id, tr, b);
   for (int i = 0; i < nheld; i++) {
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
-    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, slot_h, NULL, b);
+    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, NULL, b);
     buf_puts(b, " }\nelse ");
   }
   buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");

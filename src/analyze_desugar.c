@@ -15639,12 +15639,12 @@ int desugar_enum_no_each_call(Compiler *c) {
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
       scope_local_intern(comp_scope_of(c, id), tn);
     }
-    /* (an argument with no effect is left out: it changes nothing, and the
-       value of a raise the paren ends in is typed when it stands alone) */
+    /* Even a scalar operator with no user calls can raise before each
+       dispatch. Use the same test as for a discarded argument before a raise. */
     for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
-      if (!subtree_has_side_effect(c, a)) continue;
+      if (!an_operand_must_run(c, a)) continue;
       if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];

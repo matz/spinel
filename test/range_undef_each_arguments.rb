@@ -11,6 +11,12 @@ rescue NoMethodError => e
   p e.name, a
 end
 
+begin
+  r.zip([1 / 0], [], [], [], [], [], [], [], [])
+rescue ZeroDivisionError => e
+  p e.class
+end
+
 class Range
   def each
     yield 9

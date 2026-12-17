@@ -522,9 +522,10 @@ int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
    whose ends do not compare (nt_range_lit_builds)? Asked before inference,
    where it reads the tree and the constant facts: the settled answers
    (an_expr_may_raise, the operand-order record) exist only after it, and a
-   desugar that drops a value nobody reads asks this. A call is an effect
-   there already. (codegen_util.c) */
+   desugar that drops a value nobody reads asks this. After inference a scalar
+   operator may have no effect and still raise. (codegen_util.c) */
 int subtree_may_raise(Compiler *c, int id);
+int an_operand_must_run(Compiler *c, int id);
 int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,

@@ -2,4 +2,5 @@
 16
 :each
 9
+ZeroDivisionError
 [9]

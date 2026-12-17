@@ -39100,7 +39100,7 @@ static void desugar_begin_args(Compiler *c) {
   }
 }
 
-/* Does operand `a`, which runs before a diverging one, stay as a statement:
+/* Does an operand whose value is discarded stay as a statement:
    it has an effect, may raise (subtree_may_raise: `p(MISSING, raise "x")`
    raises NameError, not the later raise), may leave by a return, break or
    next (`p((c and return 5), raise "x")` returns 5) or run its begin again
@@ -39109,7 +39109,7 @@ static void desugar_begin_args(Compiler *c) {
    these is read by nobody and dropped. (A retry is asked by its kind, as
    the loops are: an_subtree_has_local_jump also picks the ensure lowering,
    where a retry is no jump of the kind it means.) */
-static int diverging_args_keep(Compiler *c, int a) {
+int an_operand_must_run(Compiler *c, int a) {
   static const NodeKind kept[] = { NK_RetryNode, NK_WhileNode, NK_UntilNode, NK_DefNode };
   const NodeTable *nt = c->nt;
   return subtree_has_side_effect(c, a) || subtree_may_raise(c, a) || an_subtree_has_local_jump(nt, a) ||
@@ -39133,9 +39133,9 @@ static void desugar_diverging_args(Compiler *c) {
     if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
     if (!st) continue;
-    if (recv >= 0 && diverging_args_keep(c, recv)) st[ns++] = recv;
+    if (recv >= 0 && an_operand_must_run(c, recv)) st[ns++] = recv;
     /* (the operands run in order) */
-    for (int i = 0; i < k; i++) if (diverging_args_keep(c, av[i])) st[ns++] = av[i];
+    for (int i = 0; i < k; i++) if (an_operand_must_run(c, av[i])) st[ns++] = av[i];
     st[ns++] = av[k];
     /* (one after it that holds a def, `def m`, `(def m; end)`, is never made, as a def written after a raise: kept as the dead
        statement it is, so the method it would make stays one that no call finds defined) */

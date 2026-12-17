@@ -4523,6 +4523,17 @@ static int pm_keys_fit(Compiler *c, int mi, int pat);
 static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct_keys", ks, mis, c->nclasses + 1), t = -1;
+  /* ...and so does a class whose #deconstruct_keys takes the keys (a parameter, or a rest that holds them): the
+     dispatcher has no pattern, and handed it nil */
+  for (int k = 0; k < c->nclasses && n < c->nclasses + 1; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->instantiated || ki->is_native_class || ki->is_struct || ki->is_data || comp_class_is_module(c, ki)) continue;
+    int seen = 0;
+    for (int i = 0; i < n && !seen; i++) seen = ks[i] == k;
+    int dc = -1, mi = seen ? -1 : comp_deconstruct_keys_method(c, pat, k, &dc);
+    if (mi < 0 || c->scopes[mi].nparams != 1) continue;
+    ks[n] = k; mis[n++] = mi;
+  }
   for (int i = 0; i < n; i++) {
     const ClassInfo *k = &c->classes[ks[i]];
     /* (a version that yields has no function of its own, scope_is_emitted, and one that takes no nil keys
@@ -9264,6 +9275,11 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         if (all_int && ndup < (int)(sizeof vals / sizeof vals[0])) vals[ndup++] = v;
       }
     }
+    /* (a C switch can't host a Ruby `break` that leaves the enclosing loop: an arm that breaks takes the if-else
+       form below, as the statement's case does) */
+    if (all_int && else_c >= 0 && vp_first_jump(c->nt, nt_ref(nt, else_c, "statements"), VJ_BREAK) >= 0) all_int = 0;
+    for (int w = 0; w < nw && all_int; w++)
+      if (vp_first_jump(c->nt, nt_ref(nt, whens[w], "statements"), VJ_BREAK) >= 0) all_int = 0;
     if (all_int) {
       /* an Integer that can be nil: its nil matches no label */
       if (g_case_scrut_oint == t) buf_printf(b, "switch (_o%d.nil ? %lldLL : _t%d) { ", t, case_switch_miss(nt, whens, nw), t);

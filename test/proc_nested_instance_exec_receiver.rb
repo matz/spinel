@@ -65,3 +65,22 @@ p nested.call
 p "xy".instance_exec(&nested)
 p nested.call
 p outer.call.call[1]
+
+# An iterator updates the current receiver. The lambda it leaves behind
+# captures that receiver and can itself be rebound on a later invocation.
+class ProcReceiver
+  def increment_and_read
+    -> {
+      [1].each { |i| @value += i }
+      -> { @value }
+    }
+  end
+end
+
+outer = ProcReceiver.new(1).increment_and_read
+saved = ProcReceiver.new(7).instance_exec(&outer)
+GC.start
+p saved.call
+p ProcReceiver.new(3).instance_exec(&saved)
+p outer.call.call
+p saved.call

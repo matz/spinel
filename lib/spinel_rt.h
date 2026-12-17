@@ -2246,6 +2246,7 @@ int sp_sock_rl_flag(sp_RbVal v);
    else, such as a Hash or a String, is CRuby's ArgumentError. An integer
    unit gives an Integer, the other units a Float. */
 sp_RbVal sp_process_clock_dyn(sp_int clock_id, sp_RbVal unit, int res);
+sp_int sp_process_clock_arg(sp_RbVal v, int res);   /* lib/sp_poly_cold.c: a clock id the run gives, a Symbol's too */
 int sp_sock_rl_flag(sp_RbVal v);
 /* A *_nonblock call's `exception:` switch read at run time: IO's
    read_nonblock and write_nonblock take true or false alone, and a socket
@@ -6744,6 +6745,11 @@ static inline sp_float sp_float_pow(sp_float a, sp_float b) {
 static inline sp_float sp_int_pow_float(sp_int a, sp_float b) {
   if (a == 0 && isnan(b)) return 0.0;
   return sp_float_pow((sp_float)a, b);
+}
+/* ...the same with the Integer base already read as a double */
+static inline sp_float sp_int_pow_float_d(sp_float a, sp_float b) {
+  if (a == 0.0 && isnan(b)) return 0.0;
+  return sp_float_pow(a, b);
 }
 /* rb_cmperr operand description: special constants and Floats read as their
    inspect (3, 1.5, nil, true, :sym), everything else as its class name --

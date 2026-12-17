@@ -5209,6 +5209,9 @@ static void emit_iter_recv(Compiler *c, int k, int mi, int tv, Buf *b) {
   if (sp_streq(dn, "Object")) cn = dn;
   if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric"))
     buf_printf(b, "_t%d", tv);
+  /* (a method of a class laid out by value takes its self as the struct) */
+  else if (repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ)
+    buf_printf(b, "*(sp_%s *)_t%d.v.p", cn, tv);
   else
     buf_printf(b, "(sp_%s *)_t%d.v.p", cn, tv);
 }
@@ -15756,12 +15759,17 @@ static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
   return mi;
 }
 /* Can a boxed value's #deconstruct_keys call method mi: an instance method
-   this TU emits that answers a Hash, of no parameter or of one the keys
-   (an Array, or nil) fit. */
+   this TU emits that answers a Hash, of no parameter, of one the keys
+   (an Array, or nil) fit, or of a rest alone (`def deconstruct_keys(*)`),
+   whose Array holds them. */
 int comp_deconstruct_keys_callable(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
   if (m->is_cmethod || !ty_is_hash(m->ret) || !m->reachable) return 0;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return 0;
+  if (m->nparams > 1) return 0;
+  if (m->nparams == 1 && m->rest_idx == 0) {
+    LocalVar *plv = scope_local(m, m->pnames[0]);
+    return plv && plv->type == TY_POLY_ARRAY;
+  }
   if (m->nparams == 1) {
     LocalVar *plv = scope_local(m, m->pnames[0]);
     if (!plv || (plv->type != TY_POLY_ARRAY && plv->type != TY_POLY &&
@@ -16014,8 +16022,11 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     int vobj = comp_ty_value_obj(c, ty_object(defc));
-    char argb[64]; argb[0] = 0;
-    if (m->nparams == 1) {
+    char argb[160]; argb[0] = 0;
+    /* (a rest alone holds the one argument, the keys: nil, as the dispatcher has none) */
+    if (m->nparams == 1 && m->rest_idx == 0)
+      snprintf(argb, sizeof argb, ", ({ sp_PolyArray *_r = sp_PolyArray_new(); SP_GC_ROOT(_r); sp_PolyArray_push(_r, sp_box_nil()); _r; })");
+    else if (m->nparams == 1) {
       LocalVar *plv = scope_local(m, m->pnames[0]);
       snprintf(argb, sizeof argb, ", %s",
                (plv && plv->type == TY_POLY_ARRAY) ? "sp_PolyArray_new()" : "sp_box_nil()");
@@ -16526,18 +16537,28 @@ static int user_deconstruct_scope(Compiler *c, int i, int *defcls) {
   int mi = comp_deconstruct_method(c, -1, i, defcls);
   return mi >= 0 && comp_deconstruct_callable(c, mi) ? mi : -1;
 }
+/* Is method mi's one parameter a rest (`def deconstruct(*)`), its C parameter the Array of the arguments? */
+static int deconstruct_lone_rest(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  if (m->nparams != 1 || m->rest_idx != 0 || !m->pnames[0]) return 0;
+  LocalVar *plv = scope_local((Scope *)m, m->pnames[0]);
+  return plv && plv->type == TY_POLY_ARRAY;
+}
 /* Can a boxed value's #deconstruct call method mi: one whose function the
-   program has (scope_is_emitted: not one that yields), of no parameter. */
+   program has (scope_is_emitted: not one that yields), of no parameter or of
+   a rest alone (`def deconstruct(*)`, handed none). */
 int comp_deconstruct_callable(Compiler *c, int mi) {
   const Scope *m = &c->scopes[mi];
-  return scope_is_emitted(c, mi) && m->nparams == 0 && !m->is_transplanted_source;
+  return scope_is_emitted(c, mi) && (m->nparams == 0 || deconstruct_lone_rest(c, mi)) && !m->is_transplanted_source;
 }
 /* The boxed answer of #deconstruct method mi, defined in class dcls, called
-   on the object boxed in v (and no block, for a `&b` parameter) */
+   on the object boxed in v (an empty Array for a rest, and no block, for a
+   `&b` parameter) */
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b) {
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s)", mc_method(c, &c->scopes[mi]),
-             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
+  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s%s)", mc_method(c, &c->scopes[mi]),
+             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v,
+             deconstruct_lone_rest(c, mi) ? ", sp_PolyArray_new()" : "", bridge_blk_arg(c, mi));
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }

@@ -1471,8 +1471,8 @@ static int local_range_held(Compiler *c, int node) {
   return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
-/* Can the Array `recv` names hold a Range, by its own sources: a literal
-   with an element that may be one, a local written such a literal in its
+/* Can the Array (or the Hash) `recv` names hold a Range, by its own sources: a literal
+   with an element (a pair's value) that may be one, a local written such a literal in its
    scope, or a rest parameter a call passed one (range_held) -- a builtin's
    Method wrapper's rest takes the Method's calls, which no site shows, so
    any argument. Memoized on VoWalk's VOK_ELEM / VOK_LOCAL keys so a local
@@ -1489,6 +1489,19 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     const int *el = nt_arr(nt, recv, "elements", &ne);
     for (int k = 0; k < ne && !r; k++)
       r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  /* (a Hash literal: a value of one of its pairs, `{ k: 0..1, j: 2 }[:k]`) */
+  if (rk == NK_HashNode) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0, ne = 0;
+    const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++) {
+      int v = nt_kind(nt, el[k]) == NK_AssocNode ? nt_ref(nt, el[k], "value") : -1;
+      r = v >= 0 && vo_walk_node(w, v, depth + 1);
+    }
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   if (rk == NK_LocalVariableReadNode) {
@@ -1508,7 +1521,7 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
       const char *wn = nt_str(nt, wi, "name");
       int v = nt_ref(nt, wi, "value");
       if (wn && sp_streq(wn, vn) && v >= 0 &&
-          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
+          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
           array_src_holds_range(w, c, v, depth + 1))
         r = 1;
     }

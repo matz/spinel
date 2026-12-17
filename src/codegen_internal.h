@@ -2652,6 +2652,8 @@ int emit_iter_autosplat(Compiler *c, int block, TyKind rt, const char *elem_src,
 int block_tail_is_unresolved(Compiler *c, int node);
 int emit_iter_value_expr(Compiler *c, int id, Buf *b);
 void set_enum_walk_result(int tmp);
+/* Is the walk's result temp set_enum_walk_result named still untaken (no walk recorded into it)? */
+int enum_walk_result_pending(void);
 int iter_value_answers_recv(Compiler *c, int id);
 int iter_fwd_proc_to_driver(Compiler *c, int id);
 int fwd_typed_ary_to_driver(Compiler *c, int id);

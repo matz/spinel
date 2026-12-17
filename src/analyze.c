@@ -9517,7 +9517,22 @@ static int desugar_builtin_method_obj(Compiler *c) {
           kcls = c->scopes[ks].class_id;
         if (kcls < 0) continue;
       }
-      else if (!kknown) continue;
+      else if (!kknown) {
+        /* Object's own builtin method captured on an implicit self that is not main's top level (a lambda's, a
+           def's: `-> { method(:inspect) }`) is self's: the capture is given its receiver, whose class's chain
+           the receiver's capture then reads (where a def of the program's answers the name, that def) */
+        if (builtin_object_method_known(ksym) && !an_user_defines_method(c, nm) &&
+            call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
+          int sn = nt_new_node(nt, "SelfNode");
+          if (sn < 0) continue;
+          comp_grow_node_arrays(c);
+          c->nscope[sn] = c->nscope[id];
+          c->node_cbody[sn] = c->node_cbody[id];
+          nt_set_self_receiver(nt, id, sn);
+          changed = 1;
+        }
+        continue;
+      }
       /* a user def wins where main has it at the capture; one that main defines only later (or removed) is not the
          Method's: it binds Kernel's, whose wrapper calls it through Kernel, not through main (CRuby's lookup at the
          capture) */
@@ -9637,6 +9652,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
         int bp = class_builtin_parent(c, ocid);
         for (int i = 0; bp != -116 && builtin_class_at(i); i++)
           if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) { sub_bcls = builtin_class_at(i)->name; break; }
+        /* (Object's own builtin method, `Foo.new.method(:inspect)`, where no def of the program's answers it) */
+        if (!sub_bcls && builtin_object_method_known(sym) && cplan_root_method(c, id, "Object", sym, NULL) < 0)
+          sub_bcls = "Object";
       }
       if (!obj_accessor && !sub_bcls) continue;       /* real def / non-accessor: handled elsewhere */
       if (obj_accessor) {
@@ -35935,11 +35953,27 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       for (int i = 0; c->scopes[si].pdefault && i < c->scopes[si].nparams; i++)
         if (c->scopes[si].pdefault[i] >= 0) wnh_note(c->scopes[si].pdefault[i]);
     }
+  /* (and a class or module body, which no scope's body walk enters: a write's value form there, `(A = v)`, read
+     the slot's type before the widening) */
+  if (const_widened) {
+    static const NodeKind bk[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+    for (int q = 0; q < 3; q++)
+      NT_FOREACH_KIND(nt, bk[q], id) {
+        int body = nt_ref(nt, id, "body");
+        if (body >= 0) wnh_note(body);
+      }
+  }
   /* the expressions over a widened hash (its reads' `[]`, a call it is an
      argument of) re-infer against it */
   if (wnh_n > 1) qsort(wnh_bodies, (size_t)wnh_n, sizeof(int), cmp_int_asc);
   for (int i = 0; i < wnh_n; i++)
     if (i == 0 || wnh_bodies[i] != wnh_bodies[i - 1]) infer_subtree(c, wnh_bodies[i]);
+  /* (a local a widened constant's write gives its value, `x = (c ? (A = v) : 3)`, follows the box, and its reads
+     re-infer against it) */
+  if (const_widened && rejoin_local_writes(c)) {
+    for (int i = 0; i < wnh_n; i++)
+      if (i == 0 || wnh_bodies[i] != wnh_bodies[i - 1]) infer_subtree(c, wnh_bodies[i]);
+  }
   wnh_n = 0;
 }
 
@@ -45619,6 +45653,67 @@ static const char *reinit_leaf(const NodeTable *nt, int n) {
   const char *t = nm ? strrchr(nm, ':') : NULL;
   return t ? t + 1 : nm;
 }
+/* The StatementsNodes of a class body's statement st that hold its statements where a condition decides them
+   (`def initialize(s) = .. if c`, `if c then def initialize .. else .. end`): the branches of an if or an unless, an
+   elsif's in turn, in out[0..*n) (at most cap) */
+static void reinit_cond_lists(const NodeTable *nt, int st, int *out, int *n, int cap, int depth) {
+  if (st < 0 || depth > 16) return;
+  NodeKind k = nt_kind(nt, st);
+  if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) return;
+  int l = nt_ref(nt, st, "statements");
+  if (l >= 0 && nt_kind(nt, l) == NK_StatementsNode && *n < cap) out[(*n)++] = l;
+  if (k != NK_ElseNode) reinit_cond_lists(nt, nt_ref(nt, st, k == NK_IfNode ? "subsequent" : "else_clause"), out, n, cap, depth + 1);
+}
+/* Is n a `def initialize` of the instance side whose body is not bound to running as initialize? */
+static int reinit_copyable(const NodeTable *nt, int n) {
+  return nt_kind(nt, n) == NK_DefNode && nt_ref(nt, n, "receiver") < 0 && nt_name_is(nt, n, SYM_INITIALIZE) &&
+         !reinit_body_bound(nt, nt_ref(nt, n, "body"), 0);
+}
+/* Each `def initialize` of statement list `list` gets its __spinel_reinit copy beside it (private, as initialize is),
+   one in a branch of a condition of the list in that branch: 1 where any was added */
+static int reinit_add_copies(NodeTable *nt, int list, int depth) {
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode || depth > 16) return 0;
+  int bn = 0; const int *bb1 = nt_arr(nt, list, "body", &bn);
+  int *bb = sp_xmalloc(sizeof(int) * (size_t)(bn * 3 + 1)), *bb0 = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  /* (a clone may move the body's array: read a copy) */
+  memcpy(bb0, bb1, sizeof(int) * (size_t)bn);
+  int m = 0, added = 0, any = 0;
+  for (int k = 0; k < bn; k++) {
+    int init = bb0[k];
+    bb[m++] = init;
+    int cl[16], ncl = 0;
+    reinit_cond_lists(nt, init, cl, &ncl, 16, 0);
+    for (int j = 0; j < ncl; j++) any |= reinit_add_copies(nt, cl[j], depth + 1);
+    if (!reinit_copyable(nt, init)) continue;
+    int copy = nt_clone_subtree(nt, init);
+    if (copy < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nt_node_set_str(nt, copy, "name", "__spinel_reinit");
+    nt_node_set_int(nt, copy, "reinit_of", init + 1);
+    /* private, as initialize is: no caller outside the class sees it */
+    int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode"),
+        priv = nt_new_node(nt, "CallNode");
+    if (sym < 0 || args < 0 || priv < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nt_node_set_str(nt, sym, "value", "__spinel_reinit");
+    nt_node_set_arr(nt, args, "arguments", &sym, 1);
+    nt_node_set_str(nt, priv, "name", "private");
+    nt_node_set_ref(nt, priv, "receiver", -1);
+    nt_node_set_ref(nt, priv, "arguments", args);
+    nt_node_set_ref(nt, priv, "block", -1);
+    long long line = nt_int(nt, init, "node_line", 0), file = nt_int(nt, init, "node_file", 0);
+    int ln[3] = { sym, args, priv };
+    for (int j = 0; j < 3 && line > 0; j++) {
+      nt_node_set_int(nt, ln[j], "node_line", line);
+      nt_node_set_int(nt, ln[j], "node_file", file);
+    }
+    bb[m++] = copy;
+    bb[m++] = priv;
+    added = 1;
+  }
+  if (added) nt_node_set_arr(nt, list, "body", bb, m);
+  free(bb);
+  free(bb0);
+  return added || any;
+}
 /* `def reload(s) = initialize(s)`: a method of the class calling its own
    initialize, for its effect and for its value. The emitted initialize is a
    constructor body: it answers nothing, and on a class laid out by value it
@@ -45641,10 +45736,20 @@ int desugar_explicit_initialize_calls_at(Compiler *c, LowerCtx *lc, int id) {
     if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
     int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
     int init = -1;
-    for (int k = 0; k < bn; k++)
+    for (int k = 0; k < bn; k++) {
       if (nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0 &&
           nt_name_is(nt, bb[k], SYM_INITIALIZE))
         init = bb[k];
+      /* (one a condition decides, `def initialize(s) = (@s = s) if c`: the copy goes beside it, in its branch) */
+      int cl[16], ncl = 0;
+      reinit_cond_lists(nt, bb[k], cl, &ncl, 16, 0);
+      for (int j = 0; j < ncl; j++) {
+        int ln = 0; const int *lb = nt_arr(nt, cl[j], "body", &ln);
+        for (int q = 0; q < ln; q++)
+          if (nt_kind(nt, lb[q]) == NK_DefNode && nt_ref(nt, lb[q], "receiver") < 0 && nt_name_is(nt, lb[q], SYM_INITIALIZE))
+            init = lb[q];
+      }
+    }
     if (init < 0 || reinit_body_bound(nt, nt_ref(nt, init, "body"), 0)) continue;
     int h = 0;
     for (int k = 0; k < bn; k++)
@@ -45692,43 +45797,7 @@ int desugar_explicit_initialize_calls_at(Compiler *c, LowerCtx *lc, int id) {
     if (!cn || !anh_has(&near, cn)) continue;
     int body = nt_ref(nt, cls, "body");
     if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    int bn = 0; const int *bb1 = nt_arr(nt, body, "body", &bn);
-    int *bb = sp_xmalloc(sizeof(int) * (size_t)(bn * 3 + 1)), *bb0 = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    /* (a clone may move the body's array: read a copy) */
-    memcpy(bb0, bb1, sizeof(int) * (size_t)bn);
-    int m = 0, added = 0;
-    for (int k = 0; k < bn; k++) {
-      int init = bb0[k];
-      bb[m++] = init;
-      if (nt_kind(nt, init) != NK_DefNode || nt_ref(nt, init, "receiver") >= 0 || !nt_name_is(nt, init, SYM_INITIALIZE) || reinit_body_bound(nt, nt_ref(nt, init, "body"), 0))
-        continue;
-      int copy = nt_clone_subtree(nt, init);
-      if (copy < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      nt_node_set_str(nt, copy, "name", "__spinel_reinit");
-      nt_node_set_int(nt, copy, "reinit_of", init + 1);
-      /* private, as initialize is: no caller outside the class sees it */
-      int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode"),
-          priv = nt_new_node(nt, "CallNode");
-      if (sym < 0 || args < 0 || priv < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      nt_node_set_str(nt, sym, "value", "__spinel_reinit");
-      nt_node_set_arr(nt, args, "arguments", &sym, 1);
-      nt_node_set_str(nt, priv, "name", "private");
-      nt_node_set_ref(nt, priv, "receiver", -1);
-      nt_node_set_ref(nt, priv, "arguments", args);
-      nt_node_set_ref(nt, priv, "block", -1);
-      long long line = nt_int(nt, init, "node_line", 0), file = nt_int(nt, init, "node_file", 0);
-      int ln[3] = { sym, args, priv };
-      for (int j = 0; j < 3 && line > 0; j++) {
-        nt_node_set_int(nt, ln[j], "node_line", line);
-        nt_node_set_int(nt, ln[j], "node_file", file);
-      }
-      bb[m++] = copy;
-      bb[m++] = priv;
-      added = 1;
-    }
-    if (added) nt_node_set_arr(nt, body, "body", bb, m);
-    free(bb);
-    free(bb0);
+    reinit_add_copies(nt, body, 0);
   }
   anh_free(&near);  return 0;
 }
@@ -45777,6 +45846,29 @@ static int reinit_reaches(Compiler *c, int si, int k, int depth) {
   return 0;
 }
 
+/* Is the copy mr a dispatcher a run-time condition made (cond_dispatch: `def initialize(s) = .. if c` copied in its
+   branch), each arm of which (a `__spinel_reinit` or `__spinel_reinit#..` of its class) is the copy of an initialize of that class, an
+   arm of its own dispatcher or the def itself? */
+static int reinit_arms_copy_initialize(Compiler *c, int mr) {
+  const NodeTable *nt = c->nt;
+  int d = c->scopes[mr].def_node, cls = c->scopes[mr].class_id, arms = 0;
+  if (d < 0 || !nt_int(nt, d, "cond_dispatch", 0)) return 0;
+  static const char pre[] = "__spinel_reinit";
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *a = &c->scopes[si];
+    if (si == mr || a->class_id != cls || a->is_cmethod || !a->name || strncmp(a->name, pre, sizeof pre - 1) ||
+        (a->name[sizeof pre - 1] && a->name[sizeof pre - 1] != '#') || a->def_node < 0) continue;
+    int of = (int)nt_int(nt, a->def_node, "reinit_of", 0) - 1, found = 0;
+    for (int sj = 0; sj < c->nscopes && of >= 0 && !found; sj++) {
+      const Scope *b = &c->scopes[sj];
+      found = b->class_id == cls && !b->is_cmethod && b->def_node == of && b->name && !strncmp(b->name, "initialize", 10) &&
+              (b->name[10] == 0 || b->name[10] == '#');
+    }
+    if (!found) return 0;
+    arms++;
+  }
+  return arms > 0;
+}
 static void refuse_reinit_mismatch(Compiler *c) {
   mtab_enter(c);   /* (refusal: it asks a call's question of the tables as they stand, and fills none) */
   const NodeTable *nt = c->nt;
@@ -45787,6 +45879,7 @@ static void refuse_reinit_mismatch(Compiler *c) {
     int mi = comp_method_in_chain(c, k, "initialize", NULL);
     int of = c->scopes[mr].def_node >= 0 ? (int)nt_int(nt, c->scopes[mr].def_node, "reinit_of", 0) - 1 : -1;
     if (mi >= 0 && of >= 0 && c->scopes[mi].def_node == of) continue;
+    if (mi >= 0 && of < 0 && reinit_arms_copy_initialize(c, mr)) continue;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm || !sp_streq(nm, "__spinel_reinit") || nt_ref(nt, id, "receiver") >= 0) continue;

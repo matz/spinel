@@ -4943,6 +4943,10 @@ int desugar_handle_reopen_self_recv(Compiler *c) {
     if (!cn || (!sp_streq(cn, "Thread") && !sp_streq(cn, "Fiber") &&
                 !is_builtin_exception_name(cn))) continue;
     if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
+    /* a top-level def of a name no builtin below Object answers is the
+       handle's private Object method, which the bare call reaches and an
+       explicit `self.m` does not */
+    if (!builtin_name_below_object(nm) && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     /* a bare `raise` (or `puts`, ...) in an exception's method is Kernel's
        function: no exception answers the name, where a Thread answers its
        own raise and exit */
@@ -31953,11 +31957,14 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     if (!ok) continue;
     /* Forwarded blocks keep their earlier route after the fixpoint. Array#group_by
        needs its Enumerable copy even for &:m: the parser has already turned
-       that into a one-parameter block and there is no Array emitter for it. */
+       that into a one-parameter block and there is no Array emitter for it. So does
+       any `&:m` walk over an Array of boxed values typed only after the fixpoint (the
+       values of a Hash stored into through a reader from outside its class): the
+       Array emitters left it to the method no class answers. */
     if (g_enum_late) {
       int lb = nt_ref(nt, id, "block");
       if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode) continue;
-      if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && sp_streq(name, "group_by"))) continue;
+      if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && (sp_streq(name, "group_by") || rt == TY_POLY_ARRAY))) continue;
     }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);
     if (copy < 0 || copy >= nt->count) continue;   /* no copy was made for this site */

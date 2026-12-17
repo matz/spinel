@@ -226,6 +226,22 @@ int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int 
   else if (need) *need = names[ask[0]];
   int n = 0, nrc = 0;
   const int *rc = nask == 0 ? poly_recv_classes(c, call, &nrc) : NULL;
+  /* (where the receiver's origins are not followed, `emi_id(st).instance_eval { @w = 1 }` through a method returning its
+     argument, the classes its class facts bound it to: the ivars the block names are theirs, which no class may own
+     yet) */
+  int fk[64];
+  if (nask == 0 && !rc && niv > 0) {
+    int r = nt_ref(c->nt, call, "receiver");
+    const ClsSet *cs = r >= 0 ? cls_fact_node(c, r) : NULL;
+    if (cs && !cs->all && cs->n > 0) {
+      int nf = 0, ok = 1;
+      for (int m = cls_set_next(cs, -1); m >= 0 && ok; m = cls_set_next(cs, m)) {
+        if (m >= c->cls_fact_ncls || nf == 64) ok = 0;
+        else fk[nf++] = m;
+      }
+      if (ok) { rc = fk; nrc = nf; }
+    }
+  }
   if (rc) {
     for (int i = 0; i < nrc && n < max; i++) {
       if (!ie_poly_class_ok(c, rc[i]) || call_target(c, call, rc[i], name, CT_METHODS, NULL) >= 0) continue;
@@ -1649,10 +1665,26 @@ static void ie_rself_give_self(Compiler *c, int n) {
 static int ie_rself_op_write(NodeKind k) {
   return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
 }
-/* A nested lambda takes the receiver of the invocation that creates
-   it. An inlined block has no Proc prologue to take that binding. */
-enum { IE_SELF_NESTED = 4 };
-enum { IE_DIRECT, IE_IN_BLOCK, IE_IN_LAMBDA };
+/* Is call's block one that runs on the self of the code around it, as an
+   iterator's does: no instance_eval or instance_exec, no lambda or proc
+   literal, and no method of the name that takes a block, which may keep it
+   for another instance_exec (ie_rself_mark_literals) */
+static int ie_rself_plain_block_call(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || is_instance_eval_family(nm) || sp_streq(nm, "lambda") || sp_streq(nm, "proc") || sp_streq(nm, "new") ||
+      sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") || sp_streq(nm, "method_missing") ||
+      sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))
+    return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, nm)) return 0;
+  return 1;
+}
+/* Keep the two receiver paths distinct. An iterator's ivars can use a
+   local in the enclosing body. A lambda takes the receiver when created
+   and can outlive that body. 1 is a direct use and 2 an unsupported one. */
+enum { IE_ITER_IVAR = 4, IE_SELF_NESTED = 8 };
+enum { IE_DIRECT, IE_IN_BLOCK, IE_IN_LAMBDA, IE_IN_ITERATOR };
 static int ie_rself_use(Compiler *c, int n, int nested) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
@@ -1662,10 +1694,16 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
      instance_variable_get / _set (ie_rself_ivars); so is `@x op= v`, `@x
      ||= v` or `@x &&= v`, which ie_rself_literal spells as that read and
      write first (cbi_lower_op_writes) */
+  /* (a `defined?` of an ivar in a nested block asks after the ivar, which the call the rewrite makes is not) */
+  if (k == NK_DefinedNode && nested) {
+    int ur = ie_rself_use(c, nt_ref(nt, n, "value"), nested);
+    return ur & IE_ITER_IVAR ? ur | 2 : ur;
+  }
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
-    if (nested) return nested == IE_IN_LAMBDA && k == NK_InstanceVariableReadNode ? IE_SELF_NESTED : 2;
-    if (k != NK_InstanceVariableReadNode) return 1 | ie_rself_use(c, nt_ref(nt, n, "value"), nested);
-    return 1;
+    if (nested == IE_IN_LAMBDA) return k == NK_InstanceVariableReadNode ? IE_SELF_NESTED : 2;
+    int own = nested == IE_IN_BLOCK ? 2 : nested == IE_IN_ITERATOR ? IE_ITER_IVAR : 1;
+    if (k != NK_InstanceVariableReadNode) return own | ie_rself_use(c, nt_ref(nt, n, "value"), nested);
+    return own;
   }
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
       nt_is_ivar_kind(k)) return 2;
@@ -1677,15 +1715,38 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
      even when a class of the program defines a method of its name: give_self
      leaves it receiverless, and a body whose only such call is one of these
      would be marked as running on a runtime self yet hold no self to read. */
-  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-      !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) return nested ? 2 : 1;
-  if (ie_rself_cmethod_call(c, n)) return nested ? 2 : 1;
-  int r0 = !nested && k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+  /* (its arguments are classified too: a block among them may hold a use of its own) */
+  int selfish = (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+                 !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
+                ie_rself_cmethod_call(c, n);
+  int r0 = selfish ? (nested ? 2 : 1) :
+           !nested && k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
            !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
   int in = nested, r = r0;
-  if (k == NK_LambdaNode && nested != IE_IN_BLOCK) in = IE_IN_LAMBDA;
-  else if (nt_is_block_kind(k)) in = IE_IN_BLOCK;
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) r |= ie_rself_use(c, nt_ref_at(nt, n, i), in);
+  if (k == NK_LambdaNode)
+    in = nested == IE_DIRECT || nested == IE_IN_LAMBDA ? IE_IN_LAMBDA : IE_IN_BLOCK;
+  else if (k == NK_BlockNode && nested == IE_DIRECT) in = IE_IN_BLOCK;
+  /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
+  int cblk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1;
+  /* (a selfish call's own block is left as it was: ie_rself_nested_ivars passes it by too) */
+  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
+    int scope = IE_IN_BLOCK;
+    if ((nested == IE_DIRECT || nested == IE_IN_ITERATOR) && ie_rself_plain_block_call(c, n))
+      scope = IE_IN_ITERATOR;
+    r |= ie_rself_use(c, cblk, scope);
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) {
+    int ch = nt_ref_at(nt, n, i);
+    if (ch == cblk && cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) continue;
+    /* proc_binding_selves attaches the maker's self even to an iterator.
+       It is captured at creation, not read by the block's statements. */
+    if (k == NK_BlockNode && nested == IE_IN_ITERATOR && ch >= 0 && ch == nt_ref(nt, n, "binding_self")) {
+      r |= IE_SELF_NESTED;
+      continue;
+    }
+    r |= ie_rself_use(c, ch, in);
+  }
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
     int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
     for (int j = 0; j < m; j++) r |= ie_rself_use(c, ids[j], in);
@@ -1759,6 +1820,58 @@ static void ie_rself_ivars(Compiler *c, int n) {
   nt_node_set_ref(nt, n, "arguments", args);
   nt_node_set_ref(nt, n, "block", -1);
   nt_set_vcall(nt, n, 0);
+  /* (the ivar itself, as `@x` is: a class's own instance_variable_get or _set is not what it reaches) */
+  nt_mark_builtin_call(nt, n);
+  free(name);
+}
+
+/* In a block nested in such a literal, `@x` and `@x = v` are the literal's
+   self's, which the nested block's own self is not: they read and write it
+   through local `holder`, which the literal's body sets to its self first
+   (ie_rself_literal). A def, class or module inside starts a self of its
+   own. */
+static void ie_rself_nested_ivars(Compiler *c, int n, int in_nested, const char *holder) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LambdaNode || nt_is_class_mod_def_kind(k)) return;
+  int in = in_nested || k == NK_BlockNode;
+  int skip = k == NK_CallNode && nt_int(nt, n, "ie_rself_skipblk", 0) ? nt_ref(nt, n, "block") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (nt_ref_at(nt, n, i) != skip) ie_rself_nested_ivars(c, nt_ref_at(nt, n, i), in, holder);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { ie_rself_nested_ivars(c, ids[j], in, holder); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  if (!in_nested || (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode)) return;
+  const char *iv = nt_str(nt, n, "name");
+  if (!iv) return;
+  char *name = sp_xstrdup(iv);
+  int value = k == NK_InstanceVariableWriteNode ? nt_ref(nt, n, "value") : -1;
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  int sym = nt_new_node(nt, "SymbolNode");
+  int args = nt_new_node(nt, "ArgumentsNode");
+  if (!name || rd < 0 || sym < 0 || args < 0) { free(name); return; }
+  comp_grow_node_arrays(c);
+  int made[3] = { rd, sym, args };
+  for (int i = 0; i < 3; i++) {
+    c->nscope[made[i]] = c->nscope[n];
+    if (c->node_cbody && n < c->node_cap && made[i] < c->node_cap) c->node_cbody[made[i]] = c->node_cbody[n];
+    nt_copy_loc(nt, made[i], n);
+  }
+  nt_node_set_str(nt, rd, "name", holder);
+  nt_node_set_int(nt, rd, "depth", 0);
+  nt_node_set_str(nt, sym, "value", name);
+  int av[2] = { sym, value };
+  nt_node_set_arr(nt, args, "arguments", av, value >= 0 ? 2 : 1);
+  if (value >= 0) c->bivar_table = 1;
+  nt_node_set_type(nt, n, "CallNode");
+  nt_node_set_str(nt, n, "name", value >= 0 ? "instance_variable_set" : "instance_variable_get");
+  nt_node_set_ref(nt, n, "receiver", rd);
+  nt_node_set_ref(nt, n, "arguments", args);
+  nt_node_set_ref(nt, n, "block", -1);
+  nt_set_vcall(nt, n, 0);
+  nt_mark_builtin_call(nt, n);
   free(name);
 }
 
@@ -1766,8 +1879,13 @@ static void ie_map_fit(Compiler *c);
 static void ie_rself_literal(Compiler *c, int lit) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = nt_ref(nt, lit, "body"), params = nt_ref(nt, lit, "parameters");
-  int u = ie_rself_use(c, body, 0) | ie_rself_use(c, params, 0);
+  /* (a nested block's ivar in a parameter's default runs ahead of the body, which sets the local it would read) */
+  int up = ie_rself_use(c, params, 0);
+  if (up & IE_ITER_IVAR) up |= 2;
+  int u = ie_rself_use(c, body, 0) | up;
   if (body < 0 || !u) return;
+  /* (a nested block's ivars go through a local the body's statements set first: a body of another shape has none) */
+  if ((u & IE_ITER_IVAR) && nt_kind(nt, body) != NK_StatementsNode) u |= 2;
   nt_node_set_int(nt, body, "ie_rself_lit", u & 2 ? 2 : 1);
   if (u & 2) return;
   if (u & IE_SELF_NESTED) nt_node_set_int(nt, body, "ie_nested_receiver", 1);
@@ -1784,6 +1902,29 @@ static void ie_rself_literal(Compiler *c, int lit) {
   }
   ie_rself_give_self(c, params); ie_rself_give_self(c, body);
   ie_rself_ivars(c, params); ie_rself_ivars(c, body);
+  if (u & IE_ITER_IVAR) {
+    /* `__ie_rself_N = self` ahead of the body: its self, which the nested blocks' ivars go through */
+    char holder[48];
+    snprintf(holder, sizeof holder, "__ie_rself_%d", lit);
+    int sn = ie_rself_new_self(c, body), w = nt_new_node(nt, "LocalVariableWriteNode");
+    if (sn < 0 || w < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    comp_grow_node_arrays(c);
+    c->nscope[w] = c->nscope[body];
+    if (c->node_cbody && body < c->node_cap && w < c->node_cap) c->node_cbody[w] = c->node_cbody[body];
+    nt_copy_loc(nt, w, body);
+    nt_copy_loc(nt, sn, body);
+    nt_node_set_str(nt, w, "name", holder);
+    nt_node_set_int(nt, w, "depth", 0);
+    nt_node_set_ref(nt, w, "value", sn);
+    int nb = 0; const int *old_b = nt_arr(nt, body, "body", &nb);
+    int *nbv = sp_xmalloc(sizeof(int) * ((size_t)nb + 1));
+    nbv[0] = w;
+    for (int i = 0; i < nb; i++) nbv[i + 1] = old_b[i];
+    ie_rself_nested_ivars(c, body, 0, holder);
+    nt_node_set_arr(nt, body, "body", nbv, nb + 1);
+    free(nbv);
+    scope_local_intern(comp_scope_of(c, body), holder);
+  }
   int at = ie_rself_mark(c, nt, params), bt = ie_rself_mark(c, nt, body);
   /* A body that only *passes* self to an inner lambda has no direct
      read to use for its ordinary-call fallback. */
@@ -2131,7 +2272,7 @@ static int ie_two_selves(Compiler *c, int id, const char *nm, int lit) {
 static int ie_rself_nested_use(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
-  if (nt_is_block_kind(nt_kind(nt, n))) return ie_rself_use(c, n, 1) != 0;
+  if (nt_is_block_kind(nt_kind(nt, n))) return ie_rself_use(c, n, IE_IN_BLOCK) != 0;
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (ie_rself_nested_use(c, nt_ref_at(nt, n, i))) return 1;
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
     int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);

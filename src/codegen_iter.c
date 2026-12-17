@@ -4666,6 +4666,7 @@ int iter_recv_bind_once(Compiler *c, int node) {
    that receives what `e.each { }` answers. */
 static int g_enum_walk_res = 0;
 void set_enum_walk_result(int tmp) { g_enum_walk_res = tmp; }
+int enum_walk_result_pending(void) { return g_enum_walk_res != 0; }
 
 /* A boxed receiver's `each { }` that the run-time dispatch serves because a
    class of the program takes a block for `each` built a proc and called

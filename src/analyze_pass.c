@@ -31759,7 +31759,7 @@ static int cr_recv_builtin_class(Compiler *c, const NodeTable *nt, int id, const
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) return 0;
   const char *cn = key_name(c, r);
-  return cn && const_node_class_index(c, r) < 0 && is_builtin_class_name(cn);
+  return cn && is_builtin_class_name(cn) && const_node_class_index(c, r) < 0 && !const_recv_is_value(c, r);
 }
 
 /* How many positional arguments the call at `id` passes, or -1 when the

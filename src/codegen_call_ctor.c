@@ -5934,6 +5934,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       *out = 1;
       return 1;
     }
+    if (const_recv_is_value(c, recv)) return 0;
     ci = const_node_class_index(c, recv);
   }
   else if (rk == NK_CallNode && class_def_is_record_call(nt, recv)) ci = anon_struct_ci_for_value(c, recv);

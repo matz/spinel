@@ -1052,6 +1052,9 @@ int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* A blockless call written Hash.new, resolved to the builtin. Use a
+   fresh lookup during rewrites, the settled plan during emission. */
+int cplan_plain_hash_new(Compiler *c, int call, int fresh);
 /* The user methods whose return is call node id's value, into out (at
    most cap): its plan's method and, for a switch, each member. A reader of
    what the call answers asks this; a reader of what the call enters (the

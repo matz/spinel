@@ -13322,23 +13322,15 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (nk == NK_CallNode && ty_is_hash(g_ret_type) && ty_hash_cname(g_ret_type) &&
       nt_ref(c->nt, node, "hash_capacity") >= 0 &&
       emit_empty_container_for_slot(c, node, g_ret_type, b)) return;
-  if (nk == NK_CallNode && ty_is_hash(g_ret_type) && ty_hash_cname(g_ret_type) &&
-      sp_streq(nt_str(c->nt, node, "name") ? nt_str(c->nt, node, "name") : "", "new") &&
-      nt_ref(c->nt, node, "block") < 0) {
-    int hr = nt_ref(c->nt, node, "receiver");
-    NodeKind hrk = nt_kind(c->nt, hr);
-    if ((nt_is_const_ref_kind(hrk)) &&
-        sp_streq(nt_str(c->nt, hr, "name") ? nt_str(c->nt, hr, "name") : "", "Hash")) {
-      const char *hcn = ty_hash_cname(g_ret_type);
-      int ha = nt_ref(c->nt, node, "arguments"); int hac = 0;
-      const int *hav = ha >= 0 ? nt_arr(c->nt, ha, "arguments", &hac) : NULL;
-      if (hac == 0) {
-        buf_printf(b, "sp_%sHash_new()", hcn);
-        return;
-      }
-      /* every hash variant has sp_<H>Hash_new_with_default (PolyPolyHash
-         gained it in #1674) */
-      emit_hash_new_with_default(c, g_ret_type, hav[0], b);
+  if (ty_is_hash(g_ret_type) && ty_hash_cname(g_ret_type) && cplan_plain_hash_new(c, node, 0)) {
+    int argc;
+    const int *argv = nt_call_args(c->nt, node, &argc);
+    if (!argc) {
+      buf_printf(b, "sp_%sHash_new()", ty_hash_cname(g_ret_type));
+      return;
+    }
+    if (argc == 1) {
+      emit_hash_new_with_default(c, g_ret_type, argv[0], b);
       return;
     }
   }

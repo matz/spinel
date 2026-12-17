@@ -428,6 +428,14 @@ static inline const char *const_key_at(Compiler *c, int node) {
    or NULL for none registered: the analysis readers ask by node (#10787
    PR 3a), so a slot can later be the entity's instead of a name's */
 LocalVar *comp_const_at(Compiler *c, int node);
+/* A constant can hold an ordinary receiver, even one named like a
+   builtin class. Its new is a method call. Keep class aliases on the
+   constructor path and missing constants on the lookup-error path. */
+static inline int const_recv_is_value(Compiler *c, int recv) {
+  return nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
+         const_node_class_ref(c, recv) == CLASS_REF_NONE &&
+         comp_const_at(c, recv) && !comp_const_undefined(c, recv);
+}
 /* The constant writes (`NAME = v`, `NAME ||= v`, ...) of the slot key
    `key` (const_key_at), newest first: const_writes_head gives the first or
    -1, const_writes_next the one after a write or -1. The chain holds until

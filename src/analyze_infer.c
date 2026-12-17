@@ -6514,6 +6514,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
   /* Class.new(...) -> an instance of that class; built-in .new constructors */
   if (recv >= 0 && (is_hash_constructor(name))) {
     NodeKind rk = nt_kind(nt, recv);
+    if (const_recv_is_value(c, recv)) return 0;
     /* a namespaced class (M::Sub) or root-qualified builtin (::Array etc) */
     if (rk == NK_ConstantPathNode) {
       const char *cn = const_recv_builtin_name(c, recv);

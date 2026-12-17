@@ -6405,6 +6405,22 @@ const char *mc_method(Compiler *c, const Scope *s) {
     exit(1);
   }
   char *name = mc_version_name(s);
+  /* A proc-form clone is spelled from the method it clones: its own name
+     is the plain `m#pf`, so the clones of two versions of m (an entry
+     beside the table's method) were one C function, and the second
+     definition never written -- a constructor that ran one clone passed
+     the other's arguments. */
+  if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes && !s->version_n && !s->entry && !s->main_n) {
+    const Scope *src = &c->scopes[s->pf_source - 1];
+    if (src->version_n || src->entry || src->main_n) {
+      char *sn = mc_version_name(src);
+      size_t n = strlen(sn) + 4;
+      free(name);
+      name = sp_xmalloc(n);
+      snprintf(name, n, "%s#pf", sn);
+      free(sn);
+    }
+  }
   const char *out;
   if (s->c_name) out = mc_ring_setf(c, "sp_%s", s->c_name);
   else if (s->class_id < 0) out = mc_ring_setf(c, "sp_%s", mc_top(c, name));
@@ -6724,6 +6740,15 @@ static unsigned shadow_hash(const char *nm, int cls, int cm) {
   return sp_strhash(nm) ^ ((unsigned)cls * 2654435761u) ^ (unsigned)cm;
 }
 static int scope_is_shadowed_scan(Compiler *c, int s);
+/* A proc form is hidden from the by-name lookups as the method it clones
+   is: the clone of an argument-specific version entry is no method of the
+   class's table, and counted as one it shadowed the table method's clone
+   of the same `m#pf` name, which then went unwritten. */
+static int scope_name_hidden(const Compiler *c, const Scope *sc) {
+  if (scope_by_name_hidden(sc)) return 1;
+  return sc->is_proc_form && sc->pf_source > 0 && sc->pf_source <= c->nscopes &&
+         scope_by_name_hidden(&c->scopes[sc->pf_source - 1]);
+}
 /* raw: by the class and the kind the scope has now, which is what the
    scan compares before the scopes settle; else by the scope's own class */
 static void shadow_tab_build(Compiler *c, int raw) {
@@ -6734,7 +6759,7 @@ static void shadow_tab_build(Compiler *c, int raw) {
   ShadowKey *tab = sp_xcalloc(cap, sizeof(ShadowKey));
   for (int k = n - 1; k >= 0; k--) {
     Scope *sc = &c->scopes[k];
-    if (!sc->name || scope_by_name_hidden(sc)) continue;   /* a hidden entry shadows no method; the public guard does */
+    if (!sc->name || scope_name_hidden(c, sc)) continue;   /* a hidden entry shadows no method; the public guard does */
     /* by the scope's own class, whatever an instance_exec block has moved
        (comp_scope_own_class): the move defines nothing in the class it
        moves to, and the table then reads the same whenever it is built */
@@ -6768,7 +6793,7 @@ static int shadow_tab_extend(Compiler *c) {
   int n = c->nscopes;
   if (!c->shadow.built || c->shadow.n > n) return 0;
   for (int k = c->shadow.n; k < n; k++)
-    if (c->scopes[k].name && !scope_by_name_hidden(&c->scopes[k])) return 0;
+    if (c->scopes[k].name && !scope_name_hidden(c, &c->scopes[k])) return 0;
   unsigned char *t = sp_xrealloc(c->shadow.tab, (size_t)(n > 0 ? n : 1));
   memset(t + c->shadow.n, 0, (size_t)(n - c->shadow.n));
   c->shadow.tab = t;
@@ -6836,7 +6861,7 @@ static int scope_is_shadowed_scan(Compiler *c, int s) {
   for (int k = s + 1; k < c->nscopes; k++) {
     Scope *o = &c->scopes[k];
     if (o->class_id == sc->class_id && o->is_cmethod == sc->is_cmethod &&
-        o->name && !scope_by_name_hidden(o) && sp_streq(o->name, sc->name)) return 1;
+        o->name && !scope_name_hidden(c, o) && sp_streq(o->name, sc->name)) return 1;
   }
   return 0;
 }

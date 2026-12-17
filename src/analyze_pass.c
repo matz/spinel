@@ -18338,15 +18338,11 @@ int infer_string_params(Compiler *c) {
 
 static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn);
 
-/* Widen the required parameters of a proc/lambda operand of Proc#>> / #<< to
-   POLY. Such an operand receives (or produces) the composition's dynamic
-   intermediate value, whose type is only known through the other proc, so an
-   otherwise-untyped param must not default to int (which bakes a wrong-type
-   dispatch into the body). #2650 */
-static int widen_proc_params_poly(Compiler *c, int ref) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int body = -1, pn = -1;
-  if (!fwd_callable_def(c, ref, &body, &pn) || pn < 0 || body < 0) return 0;
+/* A Proc composed, curried or supplied dynamically as a block receives
+   arguments through the boxed channel. Leave declared types alone. */
+static int widen_proc_required(Compiler *c, int body, int pn) {
+  if (pn < 0 || body < 0) return 0;
+  const NodeTable *nt = c->nt;
   Scope *sc = comp_scope_of(c, body);
   if (!sc) return 0;
   int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
@@ -18359,38 +18355,36 @@ static int widen_proc_params_poly(Compiler *c, int ref) {
   return changed;
 }
 
-/* The proc literals a block argument's value can be: the literal itself,
-   any value position (conditionals, begin/rescue/case, parens, ||/&&), or
-   any plain write to a local it reads. Up to `max` unique literals are
-   stored in `out`; the unique count found is returned. */
+static int widen_proc_params_poly(Compiler *c, int ref) {
+  int body = -1, pn = -1;
+  return fwd_callable_def(c, ref, &body, &pn) && widen_proc_required(c, body, pn);
+}
+
+/* Follow value positions and plain local writes. Widen at the literal
+   itself, so no fixed-size list can drop a later alternative. */
 typedef struct {
   Compiler *c;
-  int *out;
-  int max, n;
+  int changed;
 } ProcReachCtx;
 
 static VoAction proc_reach_node(VoWalk *w, int ref, int depth, void *ud) {
   (void)w; (void)depth;
   ProcReachCtx *p = ud;
-  NodeKind k = nt_kind(p->c->nt, ref);
-  if (k == NK_LambdaNode || is_proc_create(p->c, ref)) {
-    for (int i = 0; i < p->n && i < p->max; i++) if (p->out[i] == ref) return VO_STOP_0;
-    if (p->n < p->max) p->out[p->n] = ref;
-    p->n++;
-    return VO_STOP_0;
-  }
-  return VO_CONT;
+  Compiler *c = p->c;
+  if (nt_kind(c->nt, ref) != NK_LambdaNode && !is_proc_create(c, ref)) return VO_CONT;
+  p->changed |= widen_proc_required(c, a_proc_body(c, ref), a_proc_params_node(c, ref));
+  return VO_STOP_0;
 }
 
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max) {
-  ProcReachCtx ctx = { c, out, max, 0 };
+static int widen_reaching_literals_poly(Compiler *c, int ref) {
+  ProcReachCtx ctx = { c, 0 };
   static const VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
     .max_depth = 16,
     .on_node = proc_reach_node,
   };
   (void)vo_walk_run(c, &cfg, ref, &ctx);
-  return ctx.n;
+  return ctx.changed;
 }
 
 /* True when `ref` resolves along a single straight-line path (a literal,
@@ -18429,25 +18423,29 @@ static int single_static_proc(Compiler *c, int ref) {
    the call site types any of the literals' parameters, which then read their
    argument as the default Integer. Widen them to POLY, as for a proc that may
    be nil (the call site's own arm). */
-static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (single_static_proc(c, bexpr)) return 0;
-  int lits[16];
-  int nl = proc_literals_reaching(c, bexpr, lits, 16);
-  if (nl == 0) return 0;
-  if (nl > 16) nl = 16;
-  int changed = 0;
-  for (int i = 0; i < nl; i++) {
-    int body = a_proc_body(c, lits[i]), pn = a_proc_params_node(c, lits[i]);
-    Scope *sc = body >= 0 ? comp_scope_of(c, body) : NULL;
-    if (!sc || pn < 0) continue;
-    int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-    for (int k = 0; k < rn && reqs; k++) {
-      const char *pnm = nt_str(nt, reqs[k], "name");
-      LocalVar *lv = pnm ? scope_local(sc, pnm) : NULL;
-      if (lv && !lv->rbs_seeded && lv->type != TY_POLY) { lv_set_type(lv, TY_POLY); changed = 1; }
-    }
-  }
+static int bind_proc_block_arg(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int block = nt_ref(nt, id, "block");
+  if (block < 0 || nt_kind(nt, block) != NK_BlockArgumentNode) return 0;
+  int expr = nt_ref(nt, block, "expression");
+  if (expr < 0) return 0;
+  TyKind bt = infer_type(c, expr);
+  if (bt != TY_POLY && bt != TY_PROC) return 0;
+  int changed = bt == TY_POLY && widen_proc_params_poly(c, expr);
+  if (!single_static_proc(c, expr)) changed |= widen_reaching_literals_poly(c, expr);
+  return changed;
+}
+
+/* A composition can hand either operand the other's boxed result. */
+static int bind_proc_operation(Compiler *c, int id, int recv, const char *name) {
+  if (infer_type(c, recv) != TY_PROC) return 0;
+  if (sp_streq(name, "curry")) return widen_proc_params_poly(c, recv);
+  int n; const int *args = nt_call_args(c->nt, id, &n);
+  if (n != 1) return 0;
+  TyKind at = infer_type(c, args[0]);
+  if (at != TY_PROC && at != TY_POLY) return 0;
+  int changed = widen_proc_params_poly(c, recv);
+  changed |= at == TY_PROC ? widen_proc_params_poly(c, args[0]) : widen_reaching_literals_poly(c, args[0]);
   return changed;
 }
 
@@ -20737,54 +20735,9 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (bound) continue;
     }
 
-    /* proc >> proc / proc << proc: widen both operands' params to POLY so the
-       dynamic intermediate value flows through the boxed side-channel. #2650 */
-    if (recv >= 0 && name && (is_shift_op(name)) &&
-        infer_type(c, recv) == TY_PROC) {
-      int an; const int *aav = nt_call_args(nt, id, &an);
-      if (an == 1 && aav && infer_type(c, aav[0]) == TY_PROC) {
-        changed |= widen_proc_params_poly(c, recv);
-        changed |= widen_proc_params_poly(c, aav[0]);
-      }
-      /* (an operand only the run time holds, a Proc read out of an Array, `tw << [pr].last`, hands the receiver
-         what it answers or is handed what the receiver answers, as well: the receiver's params take it boxed) */
-      else if (an == 1 && aav && infer_type(c, aav[0]) == TY_POLY) {
-        changed |= widen_proc_params_poly(c, recv);
-        /* (and the procs the operand may hold, `e = ->(n) { n.to_s }; e = nil if c`: one of them is
-           the one composed, handed the value boxed) */
-        int lits[8], nl = proc_literals_reaching(c, aav[0], lits, 8);
-        for (int k = 0; k < nl && k < 8; k++) changed |= widen_proc_params_poly(c, lits[k]);
-      }
-    }
-
-    /* proc.curry: the deferred realization passes each accumulated argument
-       boxed (its static type is unknown at the curry site), so the target's
-       params must read them from the boxed side-channel -> widen to POLY.
-       Without this a String/object arg reaches an int-typed param as a raw
-       pointer value (#3183). */
-    if (recv >= 0 && name && sp_streq(name, "curry") &&
-        infer_type(c, recv) == TY_PROC) {
-      changed |= widen_proc_params_poly(c, recv);
-    }
-
-    /* `m(&pr)` where whether there IS a proc is decided at run time: the
-       value is poly (a proc or nil), so nothing at the call site can bind
-       the literal's parameters to what `m` yields, and the yield hands them
-       over through the boxed side-channel. Typed from nothing, the literal
-       read its parameter as the default scalar -- `proc { |x| x.path }`
-       passed an object asked it for a method Integer has, at run time, with
-       nothing raised at compile time. The same widening the composition and
-       curry sites above do, for the same reason. A proc whose presence is
-       STATIC keeps its bound parameter types: it is spliced, not boxed. */
-    { int bnode = nt_ref(nt, id, "block");
-      if (bnode >= 0 && nt_kind(nt, bnode) == NK_BlockArgumentNode) {
-        int bexpr = nt_ref(nt, bnode, "expression");
-        TyKind bt = bexpr >= 0 ? infer_type(c, bexpr) : TY_UNKNOWN;
-        if (bt == TY_POLY)
-          changed |= widen_proc_params_poly(c, bexpr);
-        if (bt == TY_POLY || bt == TY_PROC)
-          changed |= widen_reaching_literals_poly(c, bexpr);
-      } }
+    if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
+      changed |= bind_proc_operation(c, id, recv, name);
+    changed |= bind_proc_block_arg(c, id);
 
     if (recv < 0) {
       /* bare `new(args)` inside a class method constructs the enclosing

@@ -12234,6 +12234,12 @@ int arm_arg_param(Compiler *c, Scope *m) {
   return pi;
 }
 
+LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index) {
+  int pi = arm_arg_param(c, m);
+  if (index) *index = pi;
+  return pi >= 0 && m->pnames[pi] ? scope_local(m, m->pnames[pi]) : NULL;
+}
+
 /* Does parameter i of m take the argument written at index i, ahead of the
    first splat, however many values the splats hold? A required leading
    positional always does. An optional one does when the arguments written

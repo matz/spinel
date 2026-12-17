@@ -43813,6 +43813,31 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
     if (p >= 0 && call_target(c, id, p, mname, CT_METHODS | CT_REACH, NULL) >= 0) return;
     init = is_initialize_name(mname);
   }
+  /* Object's dup and clone hooks call initialize_copy. The builtin
+     Array and Hash implementations replace the native contents only
+     here, when super actually runs. Do not forward clone's freeze: flag. */
+  if (!init && is_initialize_hook_name(mname) &&
+      (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id))) {
+    int arg = -1;
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+      int pi;
+      if (arm_arg_local(c, s, &pi)) arg = zsuper_read(c, id, s->pnames[pi]);
+    }
+    else {
+      int n;
+      const int *av = nt_call_args(nt, id, &n);
+      if (n > 0) arg = av[0];
+    }
+    if (arg < 0) { zsuper_refuse(c, id, s); return; }
+    int delegate = !is_initialize_copy_name(mname) &&
+                   cplan_hook_target(c, id, st->class_id, "initialize_copy", NULL) >= 0;
+    int self = arysub_node(c, "SelfNode", id);
+    int args = arysub_args(c, id, &arg, 1);
+    arysub_set_call(c, id, self, delegate ? "initialize_copy" : "replace", args, -1);
+    if (!delegate) nt_mark_builtin_call((NodeTable *)nt, id);
+    nt_set_ignore_visibility((NodeTable *)nt, id, 1);
+    return;
+  }
   /* Array#initialize_copy is a replace, which the copy dup and clone make
      of an Array subclass instance has done already: super into it is the
      receiver */

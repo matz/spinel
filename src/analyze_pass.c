@@ -20932,15 +20932,16 @@ static int bind_raise_params(Compiler *c, int id) {
   return changed;
 }
 
-/* dup and clone pass the original object to initialize_copy. */
+/* The implicit copy call has no Ruby CallNode. Seed the parameter
+   that takes the original, including a post after optionals or rest. */
 static int bind_copy_hook(Compiler *c, int id, int recv) {
   TyKind rt = infer_type(c, recv);
   if (!ty_is_object(rt)) return 0;
-  int mi = cplan_hook_target(c, id, ty_object_class(rt), "initialize_copy", NULL);
+  int defcls;
+  const char *hook = nt_name_is(c->nt, id, SYM_CLONE) ? "initialize_clone" : "initialize_dup";
+  int mi = cplan_copy_hook_fn(c, id, ty_object_class(rt), hook, &defcls);
   if (mi < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  /* emit_init_copy_call passes the original in slot zero. */
-  LocalVar *p = m->nparams && m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  LocalVar *p = arm_arg_local(c, &c->scopes[mi], NULL);
   return p && !p->rbs_seeded && lv_widen(p, rt);
 }
 

@@ -14124,6 +14124,13 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
     buf_puts(b, "  return d;\n}\n");
     return;
   }
+  /* the ivars the instance keeps in the object-keyed map (a computed set's,
+     or a builtin reopening's names, desugar_builtin_ivars), as a program
+     object's dup copies them */
+  if (c->classes[cid].computed_ivar_set) buf_puts(b, "  sp_bivar_copy_obj(o, d);\n");
+  /* A Ruby hook starts with just the copied ivars. Its super fills
+     the embedded container and the caller freezes after the hook. */
+  buf_puts(b, "  if (mode < 0) return d;\n");
   buf_printf(b, "  %s_replace(&d->ary, &o->ary);\n", at);
   if (hash) {
     /* a Hash's copy keeps its default and default proc; its frozen state is
@@ -14139,10 +14146,6 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
   }
   else
     buf_puts(b, "  if (mode) d->ary.frozen = mode == 1 ? o->ary.frozen : mode == 3;\n");
-  /* the ivars the instance keeps in the object-keyed map (a computed set's,
-     or a builtin reopening's names, desugar_builtin_ivars), as a program
-     object's dup copies them */
-  if (c->classes[cid].computed_ivar_set) buf_puts(b, "  sp_bivar_copy_obj(o, d);\n");
   buf_puts(b, "  return d;\n}\n");
 }
 
@@ -21290,18 +21293,19 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
 /* The copy hook a dup (clone 0) or a clone (clone 1) of a class k instance
    runs: the program's initialize_dup / initialize_clone, else its
    initialize_copy, which Object's of those names calls, as the typed copy
-   picks it. The parameters after the original take their defaults
+   picks it. The remaining parameters take their defaults
    (emit_init_copy_call); one more required parameter is not run. */
 static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   if (!c->classes[k].instantiated) return -1;
   int mi = cplan_copy_hook_fn(c, -1, k, clone ? "initialize_clone" : "initialize_dup", defcls);
   if (mi < 0) return -1;
   Scope *m = &c->scopes[mi];
-  LocalVar *p = m->nparams >= 1 && m->rest_idx != 0 ? scope_local(m, m->pnames[0]) : NULL;
+  int pi;
+  LocalVar *p = arm_arg_local(c, m, &pi);
   if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || (!m->reachable && !m->is_proc_form) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
-  for (int i = 1; i < m->nparams; i++)
-    if (i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
+  for (int i = 0; i < m->nparams; i++)
+    if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
   return mi;
 }
 
@@ -21311,12 +21315,13 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
 static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char *clone, const char *copy,
                                      const char *orig_box, const char *orig_ptr, Buf *b) {
   Scope *m = &c->scopes[mi];
-  TyKind pt = scope_local(m, m->pnames[0])->type;
+  int pi;
+  TyKind pt = arm_arg_local(c, m, &pi)->type;
   char self[160], a0[160];
   snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
   if (pt == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(pt)].c_name, orig_ptr);
-  emit_init_copy_call(c, -1, m, self, a0, -1, clone, b);
+  emit_init_copy_call(c, -1, m, self, pi, a0, -1, clone, b);
 }
 
 /* class k's copy hooks, a dup's and a clone's, as a statement: one call where
@@ -21385,13 +21390,17 @@ static void emit_arysub_dup_dispatch(Compiler *c, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0) continue;
     const char *cn = c->classes[k].c_name;
+    int container = comp_ary_is_array_proper(c, k) || comp_ary_is_hash(c, k);
+    int defcls, dup = container && user_init_copy_scope(c, k, 0, &defcls) >= 0;
+    int clone = container && user_init_copy_scope(c, k, 1, &defcls) >= 0;
     buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; SP_GC_ROOT(o);\n"
-                  "      sp_%s *d = (sp_%s *)sp_%s__dup(o, keep_frozen ? 1 : 0); SP_GC_ROOT(d);\n",
-               k, cn, cn, cn, cn, cn);
-    /* (a clone's hook where the copy keeps the frozen state, as
-       sp_poly_dup tells a clone) */
+                  "      sp_%s *d = (sp_%s *)sp_%s__dup(o, keep_frozen ? %d : %d); SP_GC_ROOT(d);\n",
+               k, cn, cn, cn, cn, cn, clone ? -1 : 1, dup ? -1 : 0);
     Buf t; memset(&t, 0, sizeof t);
     if (emit_user_init_copy_calls(c, k, "keep_frozen", "d", "v", "o", &t)) buf_printf(b, "      %s\n", t.p);
+    if (clone) buf_puts(b, comp_ary_is_hash(c, k)
+      ? "      if (keep_frozen && sp_gc_is_frozen(o)) sp_gc_freeze(d);\n"
+      : "      if (keep_frozen && o->ary.frozen) d->ary.frozen = 1;\n");
     free(t.p);
     buf_puts(b, "      sp_RbVal r = v; r.v.p = d; *handled = TRUE; return r;\n    }\n");
   }

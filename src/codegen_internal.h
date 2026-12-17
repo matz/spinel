@@ -2201,7 +2201,7 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
 int str_cmp_conv_shape(Compiler *c, int node);
 int str_cmp_bound_foreign(Compiler *c, int n);
 /* Invoke the copy hook. freeze is -1 when omitted, mode is the boxed clone mode if known at runtime. */
-void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, const char *arg0,
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
@@ -3087,10 +3087,6 @@ int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name);
    into `m`? Writes the CRuby ArgumentError message into `msg` and returns 1,
    or 0 when the call fits or must be checked at run time. (codegen_fold.c) */
 int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n);
-/* The parameter of user method `m` that its one positional argument binds
-   to (not always the first: an optional may come before a required one),
-   or -1 when none does. (codegen_fold.c) */
-int arm_arg_param(Compiler *c, Scope *m);
 /* The arguments after self of a dispatch arm's call of user method `mi`,
    each led by ", ", when the C texts argv[0..argc) are its positionals.
    The layout of the call (arg_layout) places them. A parameter it leaves

@@ -52,12 +52,26 @@ module Mod
     def root = ROOT
   end
 end
+# Object is no ancestor of a class below BasicObject, nor its singleton class
+class Bare < BasicObject
+  class << self
+    def root = ROOT
+    def base = BASE
+    def root? = defined?(ROOT)
+  end
+end
+class Barer < Bare
+  class << self
+    def root = ROOT
+  end
+end
 
 p Plain.root, Plain.set, Plain.base
 p Written.root, Deeper.root2
 p Boom.root, Boom.kind
 p Pair.root
-[-> { Plain.kind }, -> { Plain.outside }, -> { Mod.root }].each do |f|
+p Bare.base, Bare.root?
+[-> { Plain.kind }, -> { Plain.outside }, -> { Mod.root }, -> { Bare.root }, -> { Barer.root }].each do |f|
   f.call
 rescue NameError => e
   puts e.message

@@ -17733,7 +17733,8 @@ typedef struct {
   int dyn_consts;       /* const_set with a computed name: any constant may be here */
   int aliased;          /* named through an assigned constant (bc_aliased) */
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
-  char **ext; int next;   /* extends: ancestors of the singleton class */
+  char **ext; int next;   /* extends: ancestors of the singleton class, the nearest first */
+  int next_pre;           /* ... the first of them, prepended to it: before its own constants */
   int const_missing;    /* defines `def self.const_missing` in its body */
   int cm_seen;          /* ... one the last walk has passed: defined where the load is */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
@@ -17889,22 +17890,40 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   return r;
 }
 
-/* ...of the singleton class of `k` itself: its own constants and those of
-   the modules it extends */
+/* `k` extends `mod` (owned), the `at`-th argument of its call: a later call's
+   modules come before an earlier one's, and one already there stays. `pre`:
+   a prepend to the singleton class. */
+static void bc_add_ext(BcMod *m, char *mod, int at, int pre) {
+  int lo = pre ? 0 : m->next_pre, hi = pre ? m->next_pre : m->next;
+  for (int i = lo; i < hi; i++)
+    if (sp_streq(m->ext[i], mod)) { free(mod); return; }
+  int p = lo + at < hi ? lo + at : hi;
+  m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1));
+  memmove(m->ext + p + 1, m->ext + p, sizeof(char *) * (size_t)(m->next - p));
+  m->ext[p] = mod;
+  m->next++;
+  if (pre) m->next_pre++;
+}
+
+/* ...of the singleton class of `k` itself: the modules prepended to it, its
+   own constants and the modules it extends, the first found being the hit */
 static int bc_sg_own(Bc *b, const char *k, const char *n, BcSet *seen, char **hit) {
   BcMod *m = bc_mod(b, k, 0);
   int r = 0;
   if (m) {
     if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = BC_UNSURE;
-    for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, seen, hit, 1));
+    for (int i = 0; i < m->next_pre; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, seen, hit, 1));
   }
   char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", k);
-  return bc_merge(r, bc_own_table(b, sc, n, hit));
+  r = bc_merge(r, bc_own_table(b, sc, n, hit));
+  for (int i = m ? m->next_pre : 0; m && i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, seen, hit, 1));
+  return r;
 }
 
 /* ...and up k's superclasses, whose singleton classes are the ancestors of
    k's: the program's as written, then a builtin's own, and Object and
-   BasicObject at the end of every class's. A module's has no such chain. */
+   BasicObject at the end. A class below BasicObject has no Object there, and
+   a module's has no such chain. */
 static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **hit) {
   int r = 0;
   for (int g = 0; *k; g++) {
@@ -17912,6 +17931,7 @@ static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **
     r = bc_merge(r, bc_sg_own(b, k, n, seen, hit));
     BcMod *m = bc_mod(b, k, 0);
     if (m && m->is_module == 1) return r;
+    if (sp_streq(k, "BasicObject")) return r;
     if (m && m->super) { k = m->super; continue; }
     if (is_builtin_module_const_name(k)) return r;
     if (!m && !builtin_ancestor_at(k, 0)) r = bc_merge(r, BC_UNSURE);   /* not a class the model knows */
@@ -18671,7 +18691,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
         /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
         BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
-        if (sp_streq(nm, "__cext_extend")) { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = sp_xstrdup(other); }
+        if (sp_streq(nm, "__cext_extend")) bc_add_ext(m, sp_xstrdup(other), 0, 0);
         else { m->inc = sp_xrealloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = sp_xstrdup(other); }
       }
     }
@@ -18715,7 +18735,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
           BcMod *m = bc_mod(b, inner, 1);
           if (ext || sing) {
             if (!mn) m->ext_unknown = 1;
-            else { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = mn; mn = NULL; }
+            else { bc_add_ext(m, mn, i - a0, sing && sp_streq(m2, "prepend")); mn = NULL; }
           }
           else {
             if (!mn) m->inc_unknown = 1;

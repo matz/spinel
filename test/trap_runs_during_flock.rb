@@ -1,9 +1,11 @@
+require "tmpdir"
+
 # A blocking File#flock lets a trap proc run while it waits, and a default
 # SIGINT raises Interrupt in it, as CRuby's does. They used to wait for the
 # lock first.
 $stdout.sync = true
 me = Process.pid
-path = "/tmp/sp_trap_runs_during_flock_#{me}.lock"
+path = File.join(Dir.tmpdir, "sp_trap_runs_during_flock_#{me}.lock")
 File.write(path, "")
 
 def held_by_child(path, sig)

@@ -1,3 +1,4 @@
+# spinel: timing
 # Each wait for the peer to take more of the request gets write_timeout. A
 # peer that stops reading raises Net::WriteTimeout, and an idempotent request
 # is sent once more on a new connection first, as after a read timeout; a

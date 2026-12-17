@@ -45,8 +45,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
       if (splat) {
         Buf items = {0};
         emit_splat_operand_array(c, operand, &items);
-        buf_printf(&call, "sp_RbVal _t%d = sp_box_poly_array(%s); SP_GC_ROOT_RBVAL(_t%d); ",
-                   temp, items.p, temp);
+        emit_root_rbvalf(&call, temp, " ", "sp_box_poly_array(%s)", items.p);
         free(items.p);
       }
       else temp = hold_operand(c, operand, TY_POLY, 1, temp, 1, " ", &call);
@@ -104,7 +103,7 @@ static void poly_sync_arg_after_recv(Compiler *c, int node, int tn, Buf *mv) {
   emit_boxed(c, node, &val);
   g_pre = sv_pre;
   buf_drain_to(&pre, mv);
-  buf_printf(mv, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tn, val.p ? val.p : "sp_box_nil()", tn);
+  emit_root_rbval(mv, tn, val.p, " ");
   free(val.p);
 }
 
@@ -213,7 +212,7 @@ static int emit_poly_values_at(Compiler *c, int id, const NodeTable *nt, int rec
   if (argc < 0) return 0;
   int ti9 = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", ti9, ti9);
+  emit_root_new(g_pre, "sp_PolyArray", ti9, "\n");
   for (int k = 0; k < argc; k++) {
     /* a splatted index list contributes each of its elements, not itself:
        pushed whole it became one index and the call answered from that
@@ -226,8 +225,7 @@ static int emit_poly_values_at(Compiler *c, int id, const NodeTable *nt, int rec
       { Buf sb9; memset(&sb9, 0, sizeof sb9);
         if (sx9 >= 0) emit_boxed(c, sx9, &sb9);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_to_poly_array(%s); SP_GC_ROOT(_t%d);\n",
-                   ts9, sb9.p ? sb9.p : "sp_box_nil()", ts9);
+        emit_root_ptrf(g_pre, "sp_PolyArray", ts9, "\n", "sp_poly_to_poly_array(%s)", sb9.p ? sb9.p : "sp_box_nil()");
         free(sb9.p); }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
@@ -290,8 +288,7 @@ static int emit_poly_queue_call(Compiler *c, int id, const NodeTable *nt, int re
     int splat = argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode;
     int tv = ++g_tmp, ta = g_tmp + 1;
     g_tmp += argc ? argc : 1;
-    buf_printf(&qv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &qv);
-    buf_printf(&qv, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    buf_puts(&qv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &qv);
     if (splat) {
       int ax = nt_ref(nt, argv[0], "expression");
       if (ax >= 0) poly_sync_arg_after_recv(c, ax, ta, &qv);
@@ -327,8 +324,7 @@ static int emit_poly_sync_wait(Compiler *c, int id, const NodeTable *nt, int rec
   if (nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0) return 0;
   int tv = ++g_tmp, ta = ++g_tmp, tt = ++g_tmp;
   Buf mv; memset(&mv, 0, sizeof mv);
-  buf_printf(&mv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &mv);
-  buf_printf(&mv, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  buf_puts(&mv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &mv);
   /* each argument's own prelude (a boxed values_at's pushes) runs after
      the receiver's temp, as emit_poly_arg_temp places it */
   if (is_wait) poly_sync_arg_after_recv(c, argv[0], ta, &mv);
@@ -418,8 +414,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (argc == 0) { buf_printf(&fv, "%s(", fn); emit_boxed(c, recv, &fv); buf_puts(&fv, ")"); }
       else {
         int tv = ++g_tmp, ta = ++g_tmp;
-        buf_printf(&fv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &fv);
-        buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+        buf_puts(&fv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &fv);
         poly_sync_arg_after_recv(c, argv[0], ta, &fv);
         buf_printf(&fv, "%s(_t%d, _t%d); })", fn, tv, ta);
       }
@@ -470,11 +465,8 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (argc > 3) return 0;
     Buf fv; memset(&fv, 0, sizeof fv);
     int tv = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
-    buf_printf(&fv, "({ sp_RbVal _t%d = ", tv);
-    emit_boxed(c, recv, &fv);
-    buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d; "
-                    "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) { (void)(",
-               tv, tr, tv, tv);
+    buf_puts(&fv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &fv);
+    buf_printf(&fv, "sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) { (void)(", tr, tv, tv);
     char tt[48]; snprintf(tt, sizeof tt, "((sp_thread *)_t%d.v.p)", tv);
     emit_concurrency_raise(c, tt, argc, argv, "sp_thread", 't', "sp_Thread_raise", &fv);
     buf_printf(&fv, "); _t%d = sp_box_nil(); } else { sp_Fiber *_t%d = sp_poly_as_fiber(_t%d, \"raise\"); "

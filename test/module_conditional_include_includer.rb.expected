@@ -1,0 +1,17 @@
+:n_m
+:n_m
+[:mm_s, :n_s]
+:b_m
+:n_m
+:n_m
+[:mm_s, :n_s]
+:n_m
+:none
+true
+false
+[A, MM, MN, Base]
+[C, Outer, MM, MN]
+:base_m
+:q
+false
+"undefined method 'm' for an instance of D"

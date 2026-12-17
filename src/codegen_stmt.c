@@ -1362,7 +1362,14 @@ else {
       emit_indent(b, indent);
       buf_printf(b, "{ double _t%d = ", tf); emit_float_expr(c, argv[0], b);
       buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                    " isnan(_t%d) ? \"NaN\" : \"Infinity\"); }\n", tf, tf);
+                    " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\"); }\n", tf, tf, tf);
+      return 1;
+    }
+    /* a boxed bound may hold a Float that is not finite, or a value no rand takes: it runs as the value form's
+       sp_rand_poly, which raises those */
+    if (repr_of(c, argv[0]).kind == RK_BOXED) {
+      emit_indent(b, indent);
+      buf_puts(b, "(void)sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, argv[0], b); buf_puts(b, ", 1);\n");
       return 1;
     }
     emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");\n");

@@ -376,7 +376,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv)) continue;
       /* Folding a local to its class can bind an alias that has not run.
          Use the constructor directly only when the alias is live. */
-      int anode = cplan_record_index_alias_node(c, t.fact_ci[l], nt_str(nt, id, "name"));
+      int anode = cplan_record_index_alias_node(c, t.fact_ci[l], call_node_own_name(nt, id));
       int order = anode >= 0 ? elab_cmp(elab_point_of(c, anode), elab_point_of(c, id)) : PROG_UNKNOWN;
       if (order == PROG_AFTER && nt_int(nt, anode, "record_alias_prior", 0)) continue;
       if (anode >= 0 && order != PROG_AFTER &&

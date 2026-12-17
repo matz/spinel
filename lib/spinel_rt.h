@@ -6746,6 +6746,11 @@ static inline sp_float sp_int_pow_float(sp_int a, sp_float b) {
   if (a == 0 && isnan(b)) return 0.0;
   return sp_float_pow((sp_float)a, b);
 }
+/* ...the same with the Integer base already read as a double */
+static inline sp_float sp_int_pow_float_d(sp_float a, sp_float b) {
+  if (a == 0.0 && isnan(b)) return 0.0;
+  return sp_float_pow(a, b);
+}
 /* rb_cmperr operand description: special constants and Floats read as their
    inspect (3, 1.5, nil, true, :sym), everything else as its class name --
    "comparison of VerN with 3 failed", not "... with Integer failed". */

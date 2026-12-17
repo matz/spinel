@@ -15143,7 +15143,8 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       TyKind at0 = a0r.as_ty;
       /* sp_float_pow raises loudly where CRuby would promote to a Complex
          (negative base, fractional exponent) instead of returning NaN */
-      if (emit_float_op_nil_in_order(c, recv, argc > 0 ? argv[0] : -1, rt, "**", "sp_float_pow", "the receiver of a Float `**`", b)) return 1;
+      if (emit_float_op_nil_in_order(c, recv, argc > 0 ? argv[0] : -1, rt, "**", rt == TY_INT ? "sp_int_pow_float_d" : "sp_float_pow",
+                                     "the receiver of a Float `**`", b)) return 1;
       /* (an Integer base: sp_int_pow_float, CRuby's fix_pow) */
       buf_puts(b, rt == TY_INT ? "sp_int_pow_float(" : "sp_float_pow(");
       if (rt == TY_INT) { buf_puts(b, "(sp_int)("); emit_expr(c, recv, b); buf_puts(b, ")"); }

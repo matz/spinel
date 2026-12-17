@@ -6377,7 +6377,7 @@ static int note_replace_boxed_param(Compiler *c, int id, int recv, int other, Ty
   LocalVar *lv = merge_param_recv(c, recv);
   if (!lv || lv->type != TY_POLY || lv->is_block_param) return 0;
   TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
-  const char *inm = nt_str(nt, id, "bang_splice") && nt_kind(nt, other) == NK_CallNode ? nt_str(nt, other, "name") : NULL;
+  const char *inm = nt_kind(nt, other) == NK_CallNode ? nt_str(nt, id, "bang_splice") : NULL;
   int tk = inm && sp_streq(inm, "transform_keys"), tv = inm && sp_streq(inm, "transform_values");
   if (tk || tv) {
     int blk = nt_ref(nt, other, "block");
@@ -29667,7 +29667,10 @@ int infer_block_params(Compiler *c) {
        site in the same iteration, before infer_block_params runs), widening
        it to the element scalar type collapses the outer array type to TY_POLY.
        Codegen emits a scoped shadow for the block param instead. */
-    if (ty_is_array(lv->type) && !ty_is_array(pt)) {
+    /* A missing Hash key enters the parameter itself before any writes
+       in the block. The same slot must hold both it and a later Array. */
+    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
+    if (!boxed_key && ty_is_array(lv->type) && !ty_is_array(pt)) {
       /* ...unless the variable is a PURE block parameter, one no write site
          in the scope assigns: its array type can only have come from the
          usage pass reading a push inside the block (`@rows.each { |r| r <<

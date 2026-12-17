@@ -44052,6 +44052,23 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
    and the block as lower_super_call has it. Array's initialize and
    Class#new stay with rewrite_array_subclass_super. A super with a program
    target, or an owner not carried yet, is not touched. */
+/* Is the super in method st of a reopened Array, Hash or Range (the class
+   itself, not a module prepended to it) one Enumerable answers, behind the
+   builtin's own: a name Enumerable has that the reopening replaced. Where
+   the builtin has a method of the name of its own (a Hash's select, a
+   Range's count), Enumerable's walks the elements each gives: the Array's
+   method over the builtin's to_a (*elems). An Array's own are Enumerable's
+   over its elements already. */
+static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, int *elems) {
+  *elems = 0;
+  if (!st || st->is_prepend_copy || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, st->class_id, &self);
+  int slot = root ? builtin_core_class_slot(root) : -1;
+  if (!self || (slot != CORE_ARRAY && slot != CORE_HASH && slot != CORE_RANGE)) return 0;
+  *elems = slot != CORE_ARRAY && builtin_method_known(root, mname);
+  return 1;
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -44079,7 +44096,10 @@ static void lower_builtin_supers(Compiler *c) {
     const char *mname = comp_scope_user_name(st);
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
-    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && comp_enum_reaches(c, st->class_id) &&
+    /* (a reopened Array, Hash or Range has Enumerable behind the builtin: reopen_enum_super) */
+    int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
+    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
+                     (comp_enum_reaches(c, st->class_id) || reopen_enum) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
@@ -44145,6 +44165,14 @@ static void lower_builtin_supers(Compiler *c) {
       int toa = an_interpose_recv_call(c, n, "to_a", -1);
       if (toa >= 0) nt_mark_builtin_call(nt, toa);
       if (!sp_streq(mn, "sum")) nt_node_set_str(nt, n, "name", "include?");
+    }
+    /* (a reopened Hash's or Range's method of a name it has of its own: Enumerable's walks the elements, the
+       Array's method over the builtin's to_a, reopen_enum_super) */
+    for (int n = id; relems && n < m0; n = n == id ? pre : n + 1) {
+      if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), mn) ||
+          !cplan_builtin_call(c, n)) continue;
+      int toa = an_interpose_recv_call(c, n, "to_a", -1);
+      if (toa >= 0) nt_mark_builtin_call(nt, toa);
     }
     m0 = nt->count;
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */

@@ -8108,6 +8108,21 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
   return 0;
 }
 
+/* Is node x a read of local `name`, or a call answering its receiver
+   (`itself`, `tap`, `to_a`: array_answers_receiver_name) on one, the same
+   Array either way? */
+static int param_array_read(const NodeTable *nt, int x, const char *name) {
+  while (x >= 0) {
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_ParenthesesNode) { x = nt_paren_single(nt, x); continue; }
+    if (k == NK_CallNode && array_answers_receiver_name(nt_str(nt, x, "name"))) { x = nt_ref(nt, x, "receiver"); continue; }
+    if (k != NK_LocalVariableReadNode) return 0;
+    const char *rn = nt_str(nt, x, "name");
+    return rn && sp_streq(rn, name);
+  }
+  return 0;
+}
+
 /* Does method m's first statement bind parameter `name` to a new Array
    (`a = a.dup`, `a += [x]`) whose own expression mutates no Array of that
    name? What the method mutates after it is that Array, not the
@@ -8151,16 +8166,20 @@ static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
   int *ids = nt_subtree_ids((NodeTable *)nt, &v, 1, &n);
   for (int i = 0; i < n && !hit; i++) {
     if (nt_kind(nt, ids[i]) != NK_CallNode) continue;
+    /* a mutator, or a call whose block is handed the receiver itself
+       (`x.tap { |y| y << 1 }`), on the parameter or a call that answers it
+       (`x.itself.push(1)`, param_array_read) */
     int r = nt_ref(nt, ids[i], "receiver");
-    const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-    if (rn && sp_streq(rn, name) && array_mutator_name(nt_str(nt, ids[i], "name"))) hit = 1;
+    const char *cn = nt_str(nt, ids[i], "name");
+    int self_block = cn && nt_ref(nt, ids[i], "block") >= 0 &&
+                     (is_tap_name(cn) || sp_streq(cn, "then") || sp_streq(cn, "yield_self") ||
+                      sp_streq(cn, "instance_eval") || sp_streq(cn, "instance_exec"));
+    if (param_array_read(nt, r, name) && (array_mutator_name(cn) || self_block)) hit = 1;
     /* (and a call the argument is handed to, which may mutate it) */
     int aa = nt_ref(nt, ids[i], "arguments"), an = 0;
     const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
-    for (int q = 0; q < an && !hit; q++) {
-      const char *an_ = nt_kind(nt, av[q]) == NK_LocalVariableReadNode ? nt_str(nt, av[q], "name") : NULL;
-      if (an_ && sp_streq(an_, name)) hit = 1;
-    }
+    for (int q = 0; q < an && !hit; q++)
+      if (param_array_read(nt, av[q], name)) hit = 1;
   }
   free(ids);
   return !hit;

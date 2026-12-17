@@ -4950,13 +4950,13 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         char cls_arm[220];
         if (c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c))
           snprintf(cls_arm, sizeof cls_arm, "({ const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d));"
-                   " _cn%d ? sp_box_str_new(sp_str_uminus_val(_cn%d)) : sp_box_nil(); })", t, t, t, t);
-        else snprintf(cls_arm, sizeof cls_arm, "sp_box_str_new(sp_str_uminus_val(sp_class_val_name(_t%d)))", t);
+                   " _cn%d ? sp_box_str_new(sp_str_frozen_name(_cn%d)) : sp_box_nil(); })", t, t, t, t);
+        else snprintf(cls_arm, sizeof cls_arm, "sp_box_str_new(sp_str_frozen_name(sp_class_val_name(_t%d)))", t);
         g_uses_symbols = 1;   /* a NameError's name is a Symbol */
         buf_printf(b, "sp_box_sym(sp_sym_intern(((sp_BoundMethod *)_t%d.v.p)->name))"
                       " : _t%d.tag == SP_TAG_CLASS ? %s"
-                      " : _t%d.tag == SP_TAG_ENCODING ? sp_box_str_new(sp_str_uminus_val(_t%d.v.s))"
-                      " : _t%d.tag == SP_TAG_SYM ? sp_box_str_new(sp_sym_name_str((sp_sym)_t%d.v.i))"   /* (a Symbol's name: its one frozen String, no fstring) */
+                      " : _t%d.tag == SP_TAG_ENCODING ? sp_box_str_new(sp_str_frozen_name(_t%d.v.s))"
+                      " : _t%d.tag == SP_TAG_SYM ? sp_box_str_new(sp_sym_name_str((sp_sym)_t%d.v.i))"
                       " : (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
                       " ? sp_exc_name_acc((sp_Exception *)_t%d.v.p)"
                       " : (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD && _t%d.v.p)"   /* a Thread's name or nil */

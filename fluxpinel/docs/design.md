@@ -602,13 +602,18 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   - `File.open` and `File.new` open a file of the table for a read. The
     mode is a String that only reads (`r`, `rb`, `rt`, with an encoding
     or not) or an Integer of flags that only reads (`File::RDONLY`). The
-    File reads a copy of the bytes in a file of the temporary directory,
-    which has no name after the open. The copy goes in `TMPDIR`, or in
-    `/tmp` when `TMPDIR` takes no file. Any other mode asks the disk,
-    which has no such path.
+    File reads a copy of the bytes. On Linux the copy is a file of the
+    memory (`memfd_create`), and no file system takes a write. On
+    another system, or with no `/proc`, the copy is a file of the
+    temporary directory, which has no name after the open. That copy
+    goes in `TMPDIR`, or in `/tmp` when `TMPDIR` takes no file. Any
+    other mode asks the disk, which has no such path.
   - `Dir.glob` and `Dir[]` list the table when the pattern or `base:`
     is a path of the table. A match is a path that `File.fnmatch` takes
-    with `FNM_PATHNAME` and the braces. `Dir.exist?`, `Dir.children`,
+    with `FNM_PATHNAME` and the braces. The start of a match is the
+    start of the pattern as the program wrote it, so a `..` stays. A
+    pattern with `/` at its end takes the directories only. A `..`
+    after the first wildcard has no match. `Dir.exist?`, `Dir.children`,
     `Dir.entries`, `Dir.each_child` and `Dir.foreach` answer for a
     directory of the table. `File.stat` and a Dir handle (`Dir.new`) ask
     the disk, which has no such path.

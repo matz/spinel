@@ -12,6 +12,9 @@
 
 #include "fluxpinel.h"
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
@@ -445,8 +448,8 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   SP_GC_ROOT(f);
   /* A file in the binary (the table of FX_EMBED), for a read: a gem opens
      a data file of its own by a path from __dir__. The File reads a copy
-     of the bytes in a file of the temporary directory, which has no name
-     after the open. The runtime opens the copy, so the mode, its
+     of the bytes, in a file of the memory or of the temporary directory,
+     which has no name after the open. The runtime opens the copy, so the mode, its
      encoding and the flags of the descriptor are those of an open of
      the disk. The mode is a String or an Integer of flags
      (File::RDONLY). Any other mode, and a mode that the runtime
@@ -457,12 +460,25 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   const char *m = mode.tag == SP_TAG_NIL ? "r" : sp_rbval_is_string(mode) ? sp_poly_arg_str_chk(mode) : NULL;
   int fl = !bytes ? -1 : mode.tag == SP_TAG_INT ? (int)sp_poly_to_i(mode) : m ? sp_io_mode_open_flags(m) : -1;
   if (fl >= 0 && (fl & O_ACCMODE) == O_RDONLY && !(fl & (O_CREAT | O_TRUNC | O_APPEND))) {
-    /* the copy goes in TMPDIR, or in /tmp when TMPDIR takes no file */
+    /* On Linux the copy is a file of the memory (memfd_create), which
+       the runtime opens by its path under /proc: no file system takes a
+       write. Where that is not there, the copy goes in TMPDIR, or in
+       /tmp when TMPDIR takes no file. */
     const char *env = getenv("TMPDIR");
     const char *const dirs[] = { env && *env ? env : "/tmp", "/tmp" };
     const char *dir = dirs[0];
     char tmp[PATH_MAX];
-    int fd = -1;
+    int fd = -1, mem = 0;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    /* by its number: the headers declare memfd_create for _GNU_SOURCE
+       only; 1 is MFD_CLOEXEC */
+    fd = (int)syscall(SYS_memfd_create, "fluxpinel", 1U);
+    if (fd >= 0) {
+      snprintf(tmp, sizeof tmp, "/proc/self/fd/%d", fd);
+      if (access(tmp, R_OK) == 0) mem = 1;
+      else { close(fd); fd = -1; }
+    }
+#endif
     for (int i = 0; fd < 0 && i < 2 && (i == 0 || strcmp(dirs[0], dirs[1])); i++) {
       dir = dirs[i];
       if ((size_t)snprintf(tmp, sizeof tmp, "%s/fluxpinel-XXXXXX", dir) < sizeof tmp) fd = mkstemp(tmp);
@@ -476,18 +492,20 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
       if (n <= 0) failed = errno ? errno : EIO;
       else done += (size_t)n;
     }
-    if (fd >= 0) close(fd);
+    /* the file of the memory stays open until the runtime has it */
+    if (fd >= 0 && (!mem || failed)) close(fd);
     if (failed) {
       /* the error of the copy: the message names the directory of the
          copy, because the file of the table is there */
-      if (fd >= 0) unlink(tmp);
+      if (fd >= 0 && !mem) unlink(tmp);
       sp_raise_cls(sp_errno_class_name(failed),
                    sp_sprintf("%s - the copy of %s in %s", strerror(failed), path, sp_str_dup_external(dir)));
     }
     const char *copy = sp_str_dup_external(tmp);
     SP_GC_ROOT_STR(copy);
     FX_UNLOCKED_ROOT(f = sp_File_open_val(copy, mode, p), SP_GC_ROOT(f));
-    unlink(tmp);
+    if (mem) close(fd);
+    else unlink(tmp);
     if (f) f->path = sp_str_keep(path);
     if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
     return f;
@@ -724,25 +742,52 @@ static sp_StrArray *fx_embed_each(char *(*take)(const char *path, size_t len, vo
    base is and the pattern is relative. A match is a path that
    File.fnmatch takes with FNM_PATHNAME and the braces, and with the
    flags of the call. With base, a match is relative to it. */
-typedef struct { const char *pat; sp_int flags; size_t skip; } FxEmbedGlob;
+/* A match is the head of the pattern as the program wrote it (the
+   segments before the first one with a wildcard, so a ".." stays), then
+   the path below the directory of the head. A pattern with "/" at its
+   end takes the directories only, and a match has the "/" too. */
+typedef struct { const char *pat; sp_int flags; const char *head; size_t skip; int dirs; } FxEmbedGlob;
 
 static char *fx_embed_glob_take(const char *path, size_t len, void *arg) {
   const FxEmbedGlob *g = arg;
-  if (len <= g->skip || len >= PATH_MAX) return NULL;
+  if (len <= g->skip || len >= PATH_MAX || (g->dirs && path[len] != '/')) return NULL;
   char text[PATH_MAX];
   memcpy(text, path, len);
   text[len] = 0;
   const char *cand = sp_str_dup_external(text);
   SP_GC_ROOT_STR(cand);
-  return sp_file_fnmatch(g->pat, cand, g->flags) ? strndup(path + g->skip, len - g->skip) : NULL;
+  if (!sp_file_fnmatch(g->pat, cand, g->flags)) return NULL;
+  size_t h = strlen(g->head), t = len - g->skip;
+  char *s = malloc(h + t + 2);
+  memcpy(s, g->head, h);
+  memcpy(s + h, path + g->skip, t);
+  if (g->dirs) s[h + t++] = '/';
+  s[h + t] = 0;
+  return s;
 }
 
 static sp_StrArray *fx_embed_glob(const char *pat, const char *base, sp_int flags) {
-  FxEmbedGlob g = { NULL, SP_FNM_PATHNAME | SP_FNM_EXTGLOB | (flags & (SP_FNM_DOTMATCH | SP_FNM_CASEFOLD | SP_FNM_NOESCAPE)), 0 };
-  const char *clean = base ? fx_path_clean(base) : NULL;
-  SP_GC_ROOT_STR(clean);
-  if (clean) g.skip = strlen(clean) + 1;
-  g.pat = fx_path_clean(clean ? sp_sprintf("%s/%s", clean, pat) : pat);
+  FxEmbedGlob g = { NULL, SP_FNM_PATHNAME | SP_FNM_EXTGLOB | (flags & (SP_FNM_DOTMATCH | SP_FNM_CASEFOLD | SP_FNM_NOESCAPE)),
+                    NULL, 0, 0 };
+  size_t n = strlen(pat);
+  char head[PATH_MAX];
+  if (n == 0 || n >= sizeof head) return sp_StrArray_new();
+  g.dirs = pat[n - 1] == '/';
+  while (n > 1 && pat[n - 1] == '/') n--;
+  /* the head ends before the first segment with a wildcard, or before
+     the last segment */
+  size_t cut = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (strchr("*?[{\\", pat[i])) break;
+    if (pat[i] == '/') cut = i + 1;
+  }
+  memcpy(head, pat, cut);
+  head[cut] = 0;
+  g.head = head;
+  const char *dir = fx_path_clean(base && cut ? sp_sprintf("%s/%s", base, head) : base ? base : head);
+  SP_GC_ROOT_STR(dir);
+  g.skip = strlen(dir) + 1;
+  g.pat = sp_sprintf("%s/%.*s", dir, (int)(n - cut), pat + cut);
   SP_GC_ROOT_STR(g.pat);
   return fx_embed_each(fx_embed_glob_take, &g);
 }

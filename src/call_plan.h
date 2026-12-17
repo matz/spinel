@@ -2044,6 +2044,17 @@ PolyPlan cplan_each_split(Compiler *c, int id);
    SP_VIS_PUBLIC where it calls the method, an entry whose face arms raise
    for the visibility the run gives the version (ct_face_for) included. */
 int cplan_cmethod_arm(Compiler *c, int call, int k, const char *nm, MethodLookup *ml, int *pfk, int *vis);
+/* Boxed Class dispatch, in class order. Keep inaccessible methods and
+   methods of the wrong arity so only their own arm raises. A singleton
+   accessor shadows a method. The caller frees arm. */
+typedef struct {
+  int cls, method, owner, proc_form, vis;
+} CMethodArm;
+typedef struct {
+  CMethodArm *arm;
+  int n, has_accessor;
+} CMethodArms;
+CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc, const int *argv);
 PolyPlan cplan_poly_cmeth(Compiler *c, int id);
 /* cplan_poly_cmeth's class-value trial arms alone (pa_class_value_trial),
    without the cost of asking every class for a class method of the name.

@@ -21692,6 +21692,28 @@ static void cpoly_cls_value_trials(Compiler *c, int id, const char *name, int ar
   }
 }
 
+CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc, const int *argv) {
+  CMethodArms arms = {0};
+  int sg_ok = cls_sg_args_ok(c->nt, name, argc, argv);
+  int cap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) {
+      arms.has_accessor = 1;
+      continue;
+    }
+    MethodLookup ml = { .def_class = -1 };
+    int pf = -1, vis = SP_VIS_PUBLIC;
+    int mi = cplan_cmethod_arm(c, id, k, name, &ml, &pf, &vis);
+    if (mi < 0) continue;
+    if (arms.n == cap) {
+      cap = cap ? cap * 2 : 4;
+      arms.arm = sp_xrealloc(arms.arm, (size_t)cap * sizeof *arms.arm);
+    }
+    arms.arm[arms.n++] = (CMethodArm){ k, mi, ml.def_class, pf, vis };
+  }
+  return arms;
+}
+
 PolyPlan cplan_poly_cmeth(Compiler *c, int id) {
   PolyPlan cp = {0};
   cp.ntype = cp.ret = comp_ntype(c, id);
@@ -21700,12 +21722,11 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id) {
   if (!name) return cpoly_keep(c, cp);
   int argc = 0;
   const int *argv = call_args(c->nt, id, &argc);
-  int sg_ok = cls_sg_args_ok(c->nt, name, argc, argv);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) continue;
-    int pf = -1, vis = SP_VIS_PUBLIC;
-    int mi = cplan_cmethod_arm(c, id, k, name, NULL, &pf, &vis);
-    if (mi < 0 || vis != SP_VIS_PUBLIC) continue;
+  CMethodArms arms = cplan_boxed_cmethods(c, id, name, argc, argv);
+  for (int i = 0; i < arms.n; i++) {
+    const CMethodArm *a = &arms.arm[i];
+    if (a->vis != SP_VIS_PUBLIC) continue;
+    int k = a->cls, mi = a->method, pf = a->proc_form;
     /* (by the C face, as the emitter boxes it: a void method, whose value
        nothing reads, answers nil after the call) */
     const Scope *ms = &c->scopes[pf >= 0 ? pf : mi];
@@ -21713,6 +21734,7 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id) {
     cpoly_add(&cp, &cap, pf >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret,
               method_is_void(ms) ? PC_VOID : mret == TY_POLY ? PC_SAME : PC_BOX);
   }
+  free(arms.arm);
   cpoly_cls_value_trials(c, id, name, argc, &cp, &cap);
   return cpoly_keep(c, cp);
 }

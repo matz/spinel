@@ -37499,6 +37499,84 @@ int desugar_core_initialize_calls(Compiler *c) {
   return changed;
 }
 
+/* Does the subtree at id hold anything that can run code another file or
+   method supplies: a call, a super, a yield, a backtick, a require of no file
+   the build found? */
+static int lerr_runs_code(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode ||
+      k == NK_XStringNode || k == NK_InterpolatedXStringNode || k == NK_CallOperatorWriteNode ||
+      k == NK_CallAndWriteNode || k == NK_CallOrWriteNode || k == NK_IndexOperatorWriteNode ||
+      k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_MatchWriteNode)
+    return 1;
+  /* (a require: one of a file the build found, or one the runtime provides, loads; any other raises LoadError) */
+  if (k == NK_LoadNode) {
+    const char *how = nt_str(nt, id, "how");
+    if (!how || !(sp_streq(how, "file") || is_load_how_core(how) || is_load_how_native(how))) return 1;
+  }
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) if (lerr_runs_code(nt, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (lerr_runs_code(nt, ids[j])) return 1;
+  }
+  return 0;
+}
+/* Every node of the subtree at id made a nil: a clause that never runs leaves no
+   write of a constant, nor a read of one, for the scans by kind to find */
+static void lerr_nil_out(NodeTable *nt, int id) {
+  if (id < 0) return;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) lerr_nil_out(nt, nt_ref_at(nt, id, i));
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) lerr_nil_out(nt, ids[j]);
+  }
+  nt_node_set_type(nt, id, "NilNode");
+}
+/* Does rescue clause rc name LoadError and nothing else? */
+static int lerr_rescues_load_error_only(const NodeTable *nt, int rc) {
+  int n = 0;
+  const int *ex = nt_arr(nt, rc, "exceptions", &n);
+  if (n < 1) return 0;
+  for (int i = 0; i < n; i++) {
+    int e = ex[i];
+    NodeKind k = nt_kind(nt, e);
+    if (k == NK_ConstantPathNode && nt_ref(nt, e, "parent") < 0) k = NK_ConstantReadNode;   /* (::LoadError) */
+    if (k != NK_ConstantReadNode || !sp_streq(nt_str(nt, e, "name"), "LoadError")) return 0;
+  }
+  return 1;
+}
+/* `begin ... rescue LoadError ... end` around statements that call nothing
+   (a require a build step resolved and left as `true`, then a constant set
+   from a class: Action Dispatch's `Headers = ::Rack::Headers`): only a call
+   (require, load) raises LoadError, and constants are resolved ahead of the
+   run, so the clause never runs. Dropped, so what it assigns (the other
+   `Headers =`, Rack 2's) does not make a constant two classes -- a Class
+   value whose `new` was a switch over every class of the program. Only a
+   begin with no else or ensure, and only clauses naming LoadError alone. */
+int desugar_dead_load_error_rescue(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_BeginNode, id) {
+    int rc = nt_ref(nt, id, "rescue_clause");
+    if (rc < 0 || nt_ref(nt, id, "else_clause") >= 0 || nt_ref(nt, id, "ensure_clause") >= 0) continue;
+    if (lerr_runs_code(nt, nt_ref(nt, id, "statements"))) continue;
+    while (rc >= 0 && lerr_rescues_load_error_only(nt, rc)) {
+      int next = nt_ref(nt, rc, "subsequent");
+      nt_node_set_ref(nt, rc, "subsequent", -1);
+      nt_node_set_ref(nt, id, "rescue_clause", next);
+      lerr_nil_out(nt, rc);
+      rc = next;
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 /* Random::Formatter#random_number on a Random, the Random class, or a boxed
    value of either: rand where the two agree, with no argument (a Float in
    [0, 1)) or a positive Integer literal (an Integer below it). They differ

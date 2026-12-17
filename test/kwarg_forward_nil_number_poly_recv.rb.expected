@@ -1,0 +1,7 @@
+both max_age=60 ratio=0.5
+neither
+int only max_age=0
+float only ratio=1.25
+explicit nil
+class arm facade nil nil
+class arm facade 7 nil

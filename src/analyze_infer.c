@@ -2078,8 +2078,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
       NodeKind vk = nt_kind(nt, v);
       int arr = -1;   /* the ArrayNode whose elements to inspect */
       if (vk == NK_ArrayNode) arr = v;
-      else if (vk == NK_CallNode && nt_str(nt, v, "name") &&
-               sp_streq(nt_str(nt, v, "name"), "*")) {
+      else if (vk == NK_CallNode && nt_name_is(nt, v, SYM_MUL)) {
         int ar = nt_ref(nt, v, "receiver");   /* `[..] * n` */
         if (ar >= 0 && nt_kind(nt, ar) == NK_ArrayNode) arr = ar;
       }
@@ -2565,13 +2564,12 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
       NodeKind vk = nt_kind(nt, v);
       int arr = -1;
       if (vk == NK_ArrayNode) arr = v;
-      else if (vk == NK_CallNode && nt_str(nt, v, "name") &&
-               sp_streq(nt_str(nt, v, "name"), "*")) {
+      else if (vk == NK_CallNode && nt_name_is(nt, v, SYM_MUL)) {
         int ar = nt_ref(nt, v, "receiver");
         if (ar >= 0 && nt_kind(nt, ar) == NK_ArrayNode) arr = ar;
       }
-      else if (vk == NK_CallNode && nt_str(nt, v, "name") &&
-               (sp_streq(nt_str(nt, v, "name"), "map") || sp_streq(nt_str(nt, v, "name"), "collect"))) {
+      else if (vk == NK_CallNode &&
+               (nt_name_is(nt, v, SYM_MAP) || nt_name_is(nt, v, SYM_COLLECT))) {
         /* `@x = src.map { ... }`: elements are the block's result type. */
         int blk = nt_ref(nt, v, "block");
         int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
@@ -2695,14 +2693,14 @@ static int const_array_elems_all_int_array_impl(Compiler *c, const char *cname) 
     if (v < 0) return 0;
     /* `CNAME = [...].freeze` binds the same literal */
     if (nt_kind(nt, v) == NK_CallNode &&
-        nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "freeze") &&
+        nt_name_is(nt, v, SYM_FREEZE) &&
         nt_ref(nt, v, "receiver") >= 0)
       v = nt_ref(nt, v, "receiver");
     NodeKind vk = nt_kind(nt, v);
     int arr = -1;
     if (vk == NK_ArrayNode) arr = v;
-    else if (vk == NK_CallNode && nt_str(nt, v, "name") &&
-             (sp_streq(nt_str(nt, v, "name"), "map") || sp_streq(nt_str(nt, v, "name"), "collect"))) {
+    else if (vk == NK_CallNode &&
+             (nt_name_is(nt, v, SYM_MAP) || nt_name_is(nt, v, SYM_COLLECT))) {
       int blk = nt_ref(nt, v, "block");
       int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
       int bn = 0;
@@ -3832,7 +3830,7 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
     int up = par && id < nt->count ? par[id] : -1;
     /* (the argument's parent is its ArgumentsNode, whose parent is the call) */
     if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode) up = par[up];
-    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && sp_streq(nt_str(nt, up, "name"), "equal?")) return 1;
+    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_name_is(nt, up, SYM_EQUAL_P)) return 1;
   }
   /* the call it is the receiver of, the locals it is written to, and the
      calls on each, off the variable-site index: scanning every call per ask
@@ -4145,7 +4143,7 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
   /* first(n) / take(n) over the endless cycle of a site's array: the bounded
      elements, boxed as a poly array beside any other site's (T4). The fold
      (emit_cycle_bounded_expr) boxes them to match. */
-  if (rk == TY_ENUMERATOR && (ac == 1 && (sp_streq(nt_str(nt, node, "name"), "first") ||
+  if (rk == TY_ENUMERATOR && (ac == 1 && (nt_name_is(nt, node, SYM_FIRST) ||
       sp_streq(nt_str(nt, node, "name"), "take"))) && yield_is_cycle_recv(nt, node) &&
       comp_builtin_kind_reopen_mi(c, node, TY_ENUMERATOR, nt_str(nt, node, "name")) < 0) { *out = TY_POLY_ARRAY; return 1; }
   /* Was `ac == 1` only (dig/[]/sample's own 1-arg needs); widened to any
@@ -6559,12 +6557,24 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         { *out = infer_array_new_fill_at(c, id, argv[1]); return 1; }
       if (cn && sp_streq(cn, "Array")) {
         int blk = anblk;
+        /* A sole Array is copied even with a block. For a boxed source,
+           the copy and the size/block path need a common representation. */
+        if (argc == 1) {
+          TyKind at = infer_type(c, argv[0]);
+          if (array_new_copies(at)) { *out = at; return 1; }
+          if (cplan_to_ary_method(c, id, argv[0], cplan_to_ary_class_of(c, at)) >= 0)
+            { *out = TY_POLY_ARRAY; return 1; }
+          if (at == TY_POLY || is_empty_array_literal(nt, argv[0], nt->count)) { *out = TY_POLY_ARRAY; return 1; }
+          if (at == TY_UNKNOWN && g_infer_optimistic) { *out = at; return 1; }
+        }
         if (blk >= 0) {
           /* Array.new(n) { body }: element type from last expression of block body */
           int bbody = nt_ref(nt, blk, "body");
           int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
           if (bn > 0 && bb) {
             TyKind et = infer_type(c, bb[bn - 1]);
+            if (vp_first_jump(nt, bbody, VJ_NEXT) >= 0)
+              et = block_value_join_ty(c, bbody, et);
             if (et != TY_UNKNOWN) { *out = ty_array_of(et); return 1; }
             /* Element type unsettled: stay UNKNOWN rather than latch
                POLY_ARRAY. "I do not know what this holds yet" is not "it holds
@@ -6603,12 +6613,6 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
            and give it the kind its use fixes, as `[]` has. */
         /* (with a `&` value typed nil it stays the Array the arm builds) */
         if (argc == 0 && nt_ref(nt, id, "block") < 0) { *out = infer_empty_array_kind(c, id); return 1; }
-        /* Array.new(array) is a copy of the array, of its own kind (#7449).
-           An argument not typed yet may still turn out to be one. */
-        if (argc == 1 && blk < 0) {
-          TyKind at = infer_type(c, argv[0]);
-          if (array_new_copies(at) || (at == TY_UNKNOWN && g_infer_optimistic)) { *out = at; return 1; }
-        }
         { *out = TY_POLY_ARRAY; return 1; }
       }
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; } /* Array.new / Array.new(n) */
@@ -8718,14 +8722,13 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       if (rty0_k == NK_ArrayNode) { nt_arr(nt, recv, "elements", &en0); if (!en0) { *out = TY_CLASS; return 1; } }
       if (nt_is_hash_kind(rty0_k)) { nt_arr(nt, recv, "elements", &en0); if (!en0) { *out = TY_CLASS; return 1; } }
       /* an argument-less `Array.new` is that same empty array (#3613) */
-      if (rty0_k == NK_CallNode && nt_str(nt, recv, "name") &&
-          sp_streq(nt_str(nt, recv, "name"), "new") && nt_ref(nt, recv, "block") < 0) {
+      if (rty0_k == NK_CallNode && nt_name_is(nt, recv, SYM_NEW) && nt_ref(nt, recv, "block") < 0) {
         int arn0 = nt_ref(nt, recv, "receiver");
         int aa0 = nt_ref(nt, recv, "arguments"); int aac0 = 0;
         if (aa0 >= 0) nt_arr(nt, aa0, "arguments", &aac0);
         if (aac0 == 0 && arn0 >= 0 &&
             nt_kind(nt, arn0) == NK_ConstantReadNode &&
-            nt_str(nt, arn0, "name") && sp_streq(nt_str(nt, arn0, "name"), "Array"))
+            nt_name_is(nt, arn0, SYM_ARRAY))
           { *out = TY_CLASS; return 1; }
       }
       /* top-level `self.class`: self is main (an Object) -> Object (#3035) */
@@ -8754,7 +8757,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   /* X.class.name / .to_s -> the class-name string (X.class is already that) */
   if (recv >= 0 && argc == 0 && rt == TY_CLASS && (sp_streq(name, "name") || sp_streq(name, "to_s")) &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class"))
+      nt_name_is(nt, recv, SYM_CLASS))
     { *out = TY_STRING; return 1; }
 
   /* <enc>.encoding.name -> the encoding name string */
@@ -9014,6 +9017,9 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     }
     if (at == TY_STRING) { *out = TY_STR_ARRAY; return 1; }    /* Array(str)   -> [str]   */
     if (at == TY_RANGE)  { *out = TY_INT_ARRAY; return 1; }    /* Array(range) enumerates */
+    /* a boxed value that is an Array is answered as itself, of whatever
+       kind it is, as CRuby's Array(arr) is the same object */
+    if (at == TY_POLY)   { *out = TY_POLY; return 1; }
     { *out = TY_POLY_ARRAY; return 1; }
   }
   if (is_hash_const_name(name) && argc == 1) { *out = kconv_hash_kind(c, id, argv[0]); return 1; }
@@ -9308,7 +9314,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     }
     /* obj.class.cmeth(...) -> unify class method return types across hierarchy */
     if (rk == NK_CallNode &&
-        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class")) {
+        nt_name_is(nt, recv, SYM_CLASS)) {
       int robj = nt_ref(nt, recv, "receiver");
       TyKind rrt = robj >= 0 ? infer_type(c, robj) : TY_UNKNOWN;
       if (ty_is_object(rrt)) {
@@ -10567,7 +10573,7 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
        by, is an Enumerator cycled as it is pulled: Enumerator#first's row
        answers, as codegen's emit_cycle_bounded_expr declines it) */
     int hop = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "enum_hop") &&
-              nt_str(nt, pr, "name") && sp_streq(nt_str(nt, pr, "name"), "to_a") &&
+              nt_name_is(nt, pr, SYM_TO_A) &&
               nt_ref(nt, pr, "receiver") >= 0 && infer_type(c, nt_ref(nt, pr, "receiver")) == TY_ENUMERATOR;
     if (cac == 0 && pr >= 0 && !hop && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
       TyKind rt2 = infer_type(c, pr); if (ty_is_array(rt2)) { *out = rt2; return 1; }
@@ -11619,7 +11625,7 @@ int an_push_widens_fresh(Compiler *c, int id) {
      frozen flag, so the push raises CRuby's FrozenError */
   int fr = nt_paren_single(nt, recv);
   int fa = nt_ref(nt, fr, "arguments");
-  if (nt_str(nt, fr, "name") && sp_streq(nt_str(nt, fr, "name"), "freeze") &&
+  if (nt_name_is(nt, fr, SYM_FREEZE) &&
       nt_ref(nt, fr, "receiver") >= 0 && fa < 0 && nt_ref(nt, fr, "block") < 0 &&
       !nt_safe_nav(nt, fr) && cplan_user_fresh(c, fr).mi < 0)
     recv = nt_ref(nt, fr, "receiver");
@@ -13163,7 +13169,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (sp_streq(name, "inspect") && argc == 0 && recv >= 0) {
     int pr = recv;
     if (nt_kind(nt, pr) == NK_CallNode &&
-        nt_str(nt, pr, "name") && sp_streq(nt_str(nt, pr, "name"), "to_a"))
+        nt_name_is(nt, pr, SYM_TO_A))
       pr = nt_ref(nt, pr, "receiver");
     if (pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "name") &&
         (sp_streq(nt_str(nt, pr, "name"), "product") || sp_streq(nt_str(nt, pr, "name"), "slice_before") ||
@@ -16095,7 +16101,7 @@ int an_program_news_object(Compiler *c) {
   const NodeTable *nt = c->nt;
   int found = 0;
   for (int n = comp_kind_first(c, NK_CallNode); n >= 0 && !found; n = comp_kind_next(c, n)) {
-    if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), "new")) continue;
+    if (nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_NEW)) continue;
     int r = nt_ref(nt, n, "receiver");
     found = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && key_name(c, r) &&
             sp_streq(key_name(c, r), "Object");

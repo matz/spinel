@@ -1,0 +1,11 @@
+["a", Integer]
+[1, Integer]
+["a", K]
+[TypeError, "no implicit conversion of Class into Array"]
+[TypeError, "wrong argument type Class (must respond to :each)"]
+[TypeError, "no implicit conversion of Module into Array"]
+[TypeError, "wrong argument type Class (must respond to :each)"]
+["a", Integer]
+["a", 1]
+nil
+nil

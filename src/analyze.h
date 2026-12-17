@@ -1153,6 +1153,11 @@ int elab_runs_unseen(Compiler *c);
    of a computed name with arguments or a block may also be one of them, as
    its name may be a definer's; LoadRecord.names_any is the two together */
 int elab_defines_unreadable(Compiler *c, int *sends);
+/* does send call n of a name the source does not spell make no method or
+   constant: one that passes at most one plain argument and no block, as no
+   arm of the computed send reaches a builtin form that would
+   (lr_send_names_nothing)? */
+int elab_send_names_nothing(const NodeTable *nt, int n);
 /* may a version of `name` run outside its interval: does the program name
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */

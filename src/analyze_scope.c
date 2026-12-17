@@ -16180,6 +16180,15 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
   /* a callables query keeps the callable literals it reaches (in the
      origins' slots) */
   if (c->pivs->hash_mode == 2 && pivs_callable_lit(c, v)) return pivs_keep_literal(c, v);
+  /* (a Hash store's origins: a call or a constant typed a scalar, `Float::NAN`, `0.0 / 0`, holds no Hash and no
+     object, as a literal of it does not) */
+  if (c->pivs->hash_mode == 1 && (nt_kind(nt, v) == NK_CallNode || nt_is_const_ref_kind(nt_kind(nt, v)))) {
+    TyKind st = infer_type(c, v);
+    if (st == TY_INT || st == TY_FLOAT || st == TY_BOOL || st == TY_SYMBOL || st == TY_NIL) {
+      pivs_note_builtin(c);
+      return 1;
+    }
+  }
   switch (nt_kind(nt, v)) {
     case NK_HashNode: case NK_KeywordHashNode:
       pivs_note_builtin(c);

@@ -8991,7 +8991,7 @@ static int poly_arg_held_oint(Compiler *c, int v, TyKind held) {
 /* Bind argument v of a re-entered builtin arm to the dispatch's temp _t<tn>
    (held as `held`): the temp as it is, or one held boxed for its nil as the
    oint it holds. */
-static int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn) {
+int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn) {
   if (poly_arg_held_oint(c, v, held))
     return view_bind_o(v, "%s(_t%d)", oint_unbox(repr_as_ty(c, v)), tn);
   return view_bind_temp(v, tn);
@@ -12061,7 +12061,12 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           int kwrooted = 0;
           kwtmp[e] = ++g_tmp;
           TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
-          if (ty_is_nil_void_or_unknown(at)) {
+          /* boxed as a positional's temp is (poly_arg_temp_ty): an Integer
+             or a Float that can be nil (`max_age: max_age` forwarding a nil
+             default) has no plain C value, and its plain temp unwrapped it
+             with a TypeError for nil before any arm ran. The arm converts
+             the box, as it does a literal nil's. */
+          if (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val))) {
             kwty[e] = TY_POLY;
             if (val >= 0) kwtmp[e] = emit_poly_arg_temp(c, val, TY_POLY, 0, 1, kwtmp[e], ran, b);
             else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", kwtmp[e]);

@@ -157,6 +157,7 @@ int enum_call_runs_each_first(const NodeTable *nt, int id);   /* builtin_names.c
 enum { ENE_NONE, ENE_EMPTY, ENE_ARGERR, ENE_EACH, ENE_GEN, ENE_LAZY };
 int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg);
 typedef enum { RS_WALK, RS_ENDPOINTS, RS_GUARD } RangeSumRoute;
+int an_guard_range_each(Compiler *c, int id, int recv);
 int an_range_uses_each(Compiler *c, int id, const char *name);
 RangeSumRoute an_range_sum_route(Compiler *c, int id);
 int enum_no_each_call_class(Compiler *c, int id);   /* analyze_desugar.c: the no-each Enumerable class call id is on, or -1 */   /* builtin_names.c: the other forms on a class with no each */

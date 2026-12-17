@@ -5514,7 +5514,8 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
   int k0 = nt->count;
   int native = -1;
-  int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id, &native) : -1;
+  RangeEachPlan live = RANGE_EACH_NATIVE;
+  int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id, 0, &native, &live) : -1;
   if (test == EG_RANGE_EACH && cond < 0) return -1;
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
@@ -5536,7 +5537,7 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   }
   if (test == EG_RANGE_EACH) {
     nt_node_set_int(nt, lowered, "range_each_arm", RANGE_EACH_MISSING);
-    nt_node_set_int(nt, kept, "range_each_arm", RANGE_EACH_RUBY);
+    nt_node_set_int(nt, kept, "range_each_arm", live);
     if (native >= 0) {
       int builtin = nt_clone_subtree(nt, kept);
       nt_node_set_int(nt, builtin, "range_each_arm", RANGE_EACH_NATIVE);
@@ -5584,6 +5585,9 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   comp_grow_node_arrays(c);
   for (int k = k0; k < nt->count; k++) c->nscope[k] = sc;
   return lowered;
+}
+int an_guard_range_each(Compiler *c, int id, int recv) {
+  return an_guard_enum_call(c, id, recv, EG_RANGE_EACH);
 }
 static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt, int id) {
   int body = class_def_body(nt, id);
@@ -5996,7 +6000,8 @@ static void synth_enum_to_a(Compiler *c) {
         !(m->yields || (m->blk_param && m->blk_param[0]) ||
           /* a class that mixes Enumerable in still gets the materializer even
              when its #each never yields: the mixin is simply empty (#3755) */
-          an_class_includes_enumerable(c, m->class_id))) continue;
+          an_class_includes_enumerable(c, m->class_id) ||
+          (m->class_id == comp_core_class(c, CORE_RANGE) && !m->blk_param))) continue;
     if (call_target(c, -1, m->class_id, "__enum_to_a", CT_OWN | CT_SHARED, NULL) >= 0) continue;
     /* a module's methods are compiled into each class that includes it,
        which gets its own materializer; the module has no instances, and
@@ -6209,7 +6214,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!cn) continue;
     if (sp_streq(cn, "first") || sp_streq(cn, "take") || sp_streq(cn, "find") ||
         sp_streq(cn, "detect") || sp_streq(cn, "take_while") || sp_streq(cn, "lazy") ||
-        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn) ||
+        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn) || is_quantifier(cn) || is_with_object_alias(cn) ||
         (comp_core_class(c, CORE_RANGE) >= 0 && is_map_alias(cn) && nt_ref(nt, id, "block") < 0))
       names[nnames++] = sp_xstrdup("each");
   }
@@ -13798,6 +13803,8 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      the blockless map answered the member Array's Enumerator) */
   if (rac == 0 && rrecv >= 0 && demr_recv_ty(c, rty) == TY_RANGE &&
       an_reopen_owner(c, id, CORE_RANGE) < 0) {
+    /* Missing each is checked on consumption, never by a to_a hop. */
+    if (cplan_range_each(c, id) == RANGE_EACH_MISSING) return 0;
     /* The blockless map itself is the Enumerator. Materializing the
        receiver here would run a reopened each before the first read. */
     if (is_map_alias(nt_str(nt, id, "name")) && cplan_range_each(c, id) != RANGE_EACH_NATIVE) {
@@ -15139,7 +15146,7 @@ static const char *enum_source_helper(Compiler *c, int id, int cid, const char *
   if ((sp_streq(nm, "first") || sp_streq(nm, "take") || sp_streq(nm, "lazy") ||
        (is_find_or_take_while(nm) && nt_ref(nt, id, "block") >= 0) ||
        (is_membership_alias(nm) && nt_ref(nt, id, "block") < 0) ||
-       (is_each_window(nm) && cid == comp_core_class(c, CORE_RANGE)) || enum_gen_reads_only(nt, id, nm)) &&
+       ((is_each_window(nm) || is_quantifier(nm)) && cid == comp_core_class(c, CORE_RANGE)) || enum_gen_reads_only(nt, id, nm)) &&
       call_target(c, id, cid, "__to_enum#each", CT_METHODS, NULL) >= 0)
     return "__to_enum#each";
   return "__enum_to_a";
@@ -15862,6 +15869,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY) {
       int rcid = comp_core_class(c, CORE_RANGE);
       int range_own = !an_range_uses_each(c, id, qn);
+      if (!range_own && cplan_range_each_deferred(c, id)) continue;
       if (rcid >= 0 && !range_own && !sp_streq(nm, "each") &&
           !(sp_streq(nm, "each_with_index") && blk >= 0) &&
           core_method_vis("Enumerable", qn, 0, NULL) == 1 &&

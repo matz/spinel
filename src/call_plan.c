@@ -30484,15 +30484,23 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
          call_attr_target(c, -1, k, name, CT_ATTR, NULL);
 }
 
+int cplan_range_each_deferred(Compiler *c, int id) {
+  int ci = comp_core_class(c, CORE_RANGE);
+  const char *msg = NULL;
+  return ci >= 0 && !nt_int(c->nt, id, "range_each_arm", 0) &&
+         ver_chain_undef(c, ci, 0, "each") == 1 &&
+         (enum_call_blockless_enumerator(c->nt, id) || enum_call_no_each_form(c->nt, id, &msg) == ENE_GEN);
+}
+
 /* A method body can run both before and after a reopened Range loses
    each. Use the load record's own version cells to distinguish the two
    calls. A removal or a mixin needs a full ancestor lookup. */
-int cplan_range_each_undef_guard(Compiler *c, int id, int *native) {
+int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
   int ci = comp_core_class(c, CORE_RANGE);
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || ver_chain_undef(c, ci, 0, "each") != 1) return -1;
   /* A generator created while each is missing can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
-  if (native) {
+  if (!deferred) {
     if (!elab_in_method_body(c, id) || cplan_undef_before(c, id, ci, "each")) return -1;
     const LrDef *ds[VER_MAX_ARMS];
     int framed = elab_plan_enter(c, id), some = 0;
@@ -30515,11 +30523,14 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int *native) {
     arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };
     n++;
   }
-  if (!n || (!native && n == nv)) return -1;
+  if (!n) return -1;
+  int past_native = cplan_undef_before(c, id, ci, "each");
+  if (n == nv && past_native) return -1;
+  *live = n == nv ? RANGE_EACH_NATIVE : RANGE_EACH_RUBY;
   /* Version zero is the native iterator. A call may span that state,
      a missing method, and a Ruby definition that restores it. */
   DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
-  if (native) *native = disp_cell_any((NodeTable *)c->nt, &zero, 1);
+  *native = n < nv && !past_native ? disp_cell_any((NodeTable *)c->nt, &zero, 1) : -1;
   ver_need_history_guard(c, ci, 0, "each");
   return disp_cell_any((NodeTable *)c->nt, arms, n);
 }

@@ -46,3 +46,16 @@ end
   m = r.method(%w[minmax].first)
   p [m.parameters, m.arity]
 end
+
+# The receiver of a Method of an unknown name runs before the NameError,
+# and only where the call is reached.
+def made_range
+  puts "made"
+  1.0..2.0
+end
+begin
+  made_range.method(:nope)
+rescue NameError => e
+  p e.class
+end
+p(ARGV.size > 3 && made_range.method(:nope))

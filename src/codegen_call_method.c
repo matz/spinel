@@ -4178,10 +4178,16 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (self_rooted) buf_printf(b, "_t%d", self_tmp);
     else if (recv >= 0 && repr_as_ty(c, recv) == TY_CLASS) buf_puts(b, "NULL");
     /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
-       has no wrapper, so the bind raises; its receiver runs for its effects) */
+       has no wrapper, so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
+       other argument holds the raise, as C does not order a call's arguments) */
     else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || (priv && repr_as_ty(c, recv) == TY_FLOAT)) &&
              repr_of(c, recv).kind != RK_BOXED) {
-      buf_puts(b, "((void)("); emit_expr(c, recv, b); buf_puts(b, "), (void *)NULL)");
+      Buf rv; memset(&rv, 0, sizeof rv);
+      emit_expr(c, recv, &rv);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", rv.p ? rv.p : "0");
+      free(rv.p);
+      buf_puts(b, "(void *)NULL");
     }
     else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
     /* (on main, Object's method binds main: ML_OBJECT, method_obj_lookup) */

@@ -6579,33 +6579,15 @@ static void emit_merge_blk_store(Compiler *c, int blk, TyKind rt, const char *hn
   else emit_blk_value_as(c, blk, ty_hash_val(rt), hold, b);
   buf_puts(b, "); }\nelse { ");
 }
-/* emit_blk_value_as in the oint form of an Integer or Float kind vt: a
-   block value that can be nil (`fetch(i) { nil }`) answers it rather than
-   raising at the unwrap. A body with a `next` keeps the plain form, lifted. */
+/* A nilable numeric result stays in the same slot through an ordinary
+   tail, a next or an empty body. */
 static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int bbody = nt_ref(nt, blk, "body");
-  if (vp_first_jump(c->nt, bbody, VJ_NEXT) >= 0) {
-    buf_printf(b, "%s(", oint_of(vt)); emit_blk_value_as(c, blk, vt, 0, b); buf_puts(b, ")");
-    return;
-  }
-  int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-  int bval = bn > 0 ? bb[bn - 1] : -1;
-  buf_puts(b, "({ ");
-  Buf *saved_pre = g_pre; g_pre = b;
-  emit_block_lead(c, bbody, bn - 1, b, 0);
-  if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {   /* as emit_blk_value_as */
-    emit_stmt(c, bval, b, 0);
-    g_pre = saved_pre;
-    buf_printf(b, "%s; })", oint_nil(vt));
-    return;
-  }
-  Buf tv; memset(&tv, 0, sizeof tv);
-  if (bval >= 0) emit_oint_expr(c, bval, vt, &tv);
-  g_pre = saved_pre;
-  buf_puts(b, tv.p ? tv.p : oint_nil(vt));
-  free(tv.p);
-  buf_puts(b, "; })");
+  char dest[32]; snprintf(dest, sizeof dest, "_t%d", ++g_tmp);
+  buf_printf(b, "({ %s %s = %s;\n", oint_ctype(vt), dest, oint_nil(vt));
+  CgPre saved = cg_pre_enter(b, g_indent);
+  emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
+  cg_pre_leave(saved);
+  buf_printf(b, " %s; })", dest);
 }
 
 static void emit_merge_arg_boxed(Compiler *c, int arg, Buf *b) {

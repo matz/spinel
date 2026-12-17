@@ -6041,6 +6041,7 @@ int an_record_index_alias(Compiler *c, int ci, int i) {
   const LrMixin *mx = elab_class_mixins(c, ci, &n);
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
+  if (nt_str(c->nt, at, "alias_absent")) return 0;
   ElabVersion only;
   return elab_history_versions(c, ci, 1, name, &only, 1) == 1 &&
          only.v->kind == LR_ALIAS && only.v->node == at &&
@@ -6701,7 +6702,12 @@ void register_aliases(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (a[i].kind != LR_ALIAS || !a[i].target || a[i].cls < 0 || alias_replaced_later(a, n, i)) continue;
     acc[i] = alias_accessor_version(c, &a[i]);
-    int si = acc[i] ? -1 : alias_copy_source(c, &a[i]);
+    /* Struct and Data install [] on the singleton itself. An extend or
+       singleton include sits behind it, so do not copy that module's
+       implementation into the alias. A prepend still comes first. */
+    int record = a[i].sg && c->classes[a[i].cls].is_struct && is_aref_name(a[i].target) &&
+                 elab_own_cmethod_at(c, a[i].cls, a[i].target, elab_point_of(c, a[i].node)) == ELAB_NO;
+    int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i]);
     /* (the def is kept on the alias for register_alias_methods, which makes
        its copy: asked again there, a method made since, an accessor alias's
        `def foo = @foo` under another name, reads as a later def of the

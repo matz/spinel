@@ -3176,6 +3176,21 @@ void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err) {
   sp_raise_cls(key_err ? "NoMatchingPatternKeyError" : "NoMatchingPatternError",
                detail ? sp_sprintf("%s: %s", s, detail) : s);
 }
+/* Is v an object of a class the program writes, or a container that may hold
+   one, in a program with operators of its own? Comparing it again for the
+   message could then run the program's == a second time. */
+int sp_pm_holds_obj(sp_RbVal v) {
+  if (!sp_user_binop_hook || v.tag != SP_TAG_OBJ) return 0;
+  v = sp_arr_res(v);
+  if (sp_poly_is_user_obj(sp_poly_bsub_obj(v))) return 1;
+  switch (v.cls_id) {
+  case SP_BUILTIN_PTR_ARRAY: case SP_BUILTIN_POLY_ARRAY:
+  case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH:
+    return 1;
+  default:
+    return 0;
+  }
+}
 /* `pat === v` was false; pat is the pattern's inspect */
 /* sp_sprintf renders a long message again from its arguments after it
    allocates, so every inspect it is handed is rooted first */

@@ -884,8 +884,10 @@ static void sd_bind_args(Compiler *c, const Scope *s, const int *argv, int argc,
   int by_index = s->rest_idx < 0 && s->npost_rest == 0;
   for (int i = first; i < argc; i++) {
     int pi = i - first, m = am_each[i];
-    if (!m) continue;
     NodeKind ak = nt_kind(nt, argv[i]);
+    /* (an empty splat moves the arguments after it as much as a full one) */
+    if (ak == NK_SplatNode) by_index = 0;
+    if (!m) continue;
     if (ak == NK_KeywordHashNode) {
       int el, nel = 0;
       const int *els = nt_arr(nt, argv[i], "elements", &nel);
@@ -947,7 +949,17 @@ static int sd_call(Compiler *c, int id) {
   int symsend = sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
   if (symsend && argc >= 1) {
     if (nt_kind(nt, argv[0]) == NK_SymbolNode && nt_str(nt, argv[0], "value")) { callee = nt_str(nt, argv[0], "value"); first = 1; }
-    else { dyn_send = 1; mask |= g_sd.allk; }
+    else {
+      /* the name may be any method's, instance_variable_set and define_method among them */
+      int rest_m = 0;
+      for (int i = 1; i < argc; i++) rest_m |= am_each[i];
+      sd_grow(&g_sd.dyniv, rest_m);
+      sd_grow(&g_sd.dynm, g_sd.allk);
+      /* `send(*args)`: the name and the arguments are one splat */
+      if (nt_kind(nt, argv[0]) == NK_SplatNode) sd_grow(&g_sd.dynp, am);
+      else dyn_send = 1;
+      mask |= g_sd.allk;
+    }
   }
   else if (symsend) { sd_grow(&g_sd.dynp, g_sd.src); mask |= g_sd.allk; }
   /* `req.method` with no argument is a reader, not Kernel#method */
@@ -963,6 +975,9 @@ static int sd_call(Compiler *c, int id) {
     }
     else { sd_grow(&g_sd.dynp, g_sd.src); mask |= g_sd.allk; }
   }
+  /* a send by a literal name runs the builtin it names: its own arguments follow the name */
+  const int *xa = argv + first, *xm = am_each + first;
+  int xc = argc - first;
   /* the arguments bind the parameters of the methods of the name */
   const char *bn = sp_streq(callee, "new") ? "initialize" : callee;
   for (int si = an_scopes_named_first(c, bn); si >= 1; si = an_scopes_named_next(c, bn, si))
@@ -990,10 +1005,10 @@ static int sd_call(Compiler *c, int id) {
     if (rr >= 0 && nt_is_const_ref_kind(nt_kind(nt, rr)) && nt_name_is(nt, rr, SYM_CLASS_CLS)) mask |= g_sd.allk;
   }
   /* a method defined or renamed by name */
-  if (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) {
-    if (argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode && nt_str(nt, argv[0], "value")) {
-      int bm2 = blk >= 0 ? sd_tm(c, blk) : (argc >= 2 ? am_each[1] : g_sd.allk);
-      sd_or(&g_sd.meths, nt_str(nt, argv[0], "value"), bm2);
+  if (sp_streq(callee, "define_method") || sp_streq(callee, "define_singleton_method")) {
+    if (xc >= 1 && nt_kind(nt, xa[0]) == NK_SymbolNode && nt_str(nt, xa[0], "value")) {
+      int bm2 = blk >= 0 ? sd_tm(c, blk) : (xc >= 2 ? xm[1] : g_sd.allk);
+      sd_or(&g_sd.meths, nt_str(nt, xa[0], "value"), bm2);
     }
     else {
       /* a method no def names: its callers' arguments, and its value to them */
@@ -1002,28 +1017,28 @@ static int sd_call(Compiler *c, int id) {
       sd_grow(&g_sd.dynm, blk >= 0 ? sd_tm(c, blk) : g_sd.allk);
     }
   }
-  if (sp_streq(nm, "alias_method")) {
-    if (argc == 2 && nt_kind(nt, argv[0]) == NK_SymbolNode && nt_kind(nt, argv[1]) == NK_SymbolNode &&
-        nt_str(nt, argv[0], "value") && nt_str(nt, argv[1], "value")) {
+  if (sp_streq(callee, "alias_method")) {
+    if (xc == 2 && nt_kind(nt, xa[0]) == NK_SymbolNode && nt_kind(nt, xa[1]) == NK_SymbolNode &&
+        nt_str(nt, xa[0], "value") && nt_str(nt, xa[1], "value")) {
       char pk[420];
-      snprintf(pk, sizeof pk, "%s\x01%s", nt_str(nt, argv[0], "value"), nt_str(nt, argv[1], "value"));
+      snprintf(pk, sizeof pk, "%s\x01%s", nt_str(nt, xa[0], "value"), nt_str(nt, xa[1], "value"));
       sd_or(&g_sd.alias_to, pk, 1);
     }
     else sd_grow(&g_sd.dynm, g_sd.allk);
   }
   /* code run from a String can make any value anywhere; a block run on another self reads the names the pass keys by */
-  if (sp_streq(nm, "eval") || ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) && argc >= 1))
+  if (sp_streq(callee, "eval") || ((sp_streq(callee, "class_eval") || sp_streq(callee, "module_eval") || sp_streq(callee, "instance_eval")) && xc >= 1))
     g_sd.dyn = 1;
-  if (sp_streq(nm, "const_get")) mask |= g_sd.allk;
-  if (sp_streq(nm, "const_set")) g_sd.dyn = 1;
-  if (sp_streq(nm, "instance_variable_get") && argc >= 1) {
-    const char *iv = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
+  if (sp_streq(callee, "const_get")) mask |= g_sd.allk;
+  if (sp_streq(callee, "const_set")) g_sd.dyn = 1;
+  if (sp_streq(callee, "instance_variable_get") && xc >= 1) {
+    const char *iv = nt_kind(nt, xa[0]) == NK_SymbolNode ? nt_str(nt, xa[0], "value") : NULL;
     mask |= iv ? sd_get(&g_sd.vars, iv) : g_sd.allk;
   }
-  if (sp_streq(nm, "instance_variable_set") && argc >= 2) {
-    const char *iv = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
-    if (iv) sd_or(&g_sd.vars, iv, am_each[1]);
-    else sd_grow(&g_sd.dyniv, am_each[1]);
+  if (sp_streq(callee, "instance_variable_set") && xc >= 2) {
+    const char *iv = nt_kind(nt, xa[0]) == NK_SymbolNode ? nt_str(nt, xa[0], "value") : NULL;
+    if (iv) sd_or(&g_sd.vars, iv, xm[1]);
+    else sd_grow(&g_sd.dyniv, xm[1]);
   }
   /* an attribute reader or writer of an instance variable */
   { size_t l = strlen(callee);
@@ -1071,7 +1086,7 @@ static int sd_call(Compiler *c, int id) {
   /* the object an each_with_object or an inject with a start value answers */
   if (argc >= 1 && (sp_streq(callee, "each_with_object") || sp_streq(callee, "inject") || sp_streq(callee, "reduce"))) mask |= am_each[0];
   /* a thrown value reaches the catch that takes it */
-  if (sp_streq(nm, "throw") && argc >= 2) sd_grow(&g_sd.thrown, am_each[1]);
+  if (sp_streq(callee, "throw") && xc >= 2) sd_grow(&g_sd.thrown, xm[1]);
   if (sp_streq(callee, "catch")) mask |= g_sd.thrown;
   if (am_each != am_buf) free(am_each);
   return mask;

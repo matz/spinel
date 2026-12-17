@@ -1715,6 +1715,32 @@ static void emit_ctor_bound_args(Compiler *c, int id, int mi, const char *lead, 
   emit_ctor_block_slot(c, id, mi, c->scopes[mi].nparams ? ", " : lead, b);
 }
 
+/* Does the literal block of call id take class ci's object as its own: each
+   of its parameters, plain required ones only, a local typed boxed or that
+   class? Then the splice of ci's yielding initialize runs it as the arm's
+   (`k.new(1, 2) { |pt| pt.x += 100 }` on a Struct class held in a local). */
+static int ctor_struct_block_fits(Compiler *c, int id, int ci) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 1;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int pp = nt_ref(nt, bp, "parameters");
+  if (pp < 0) return 1;
+  int nr = 0, no = 0, np = 0, nk = 0;
+  const int *rq = nt_arr(nt, pp, "requireds", &nr);
+  nt_arr(nt, pp, "optionals", &no); nt_arr(nt, pp, "posts", &np); nt_arr(nt, pp, "keywords", &nk);
+  if (no || np || nk || nt_ref(nt, pp, "rest") >= 0 || nt_ref(nt, pp, "keyword_rest") >= 0 || nt_ref(nt, pp, "block") >= 0) return 0;
+  Scope *sc = comp_scope_of(c, blk);
+  for (int i = 0; i < nr; i++) {
+    const char *pn = nt_kind(nt, rq[i]) == NK_RequiredParameterNode ? nt_str(nt, rq[i], "name") : NULL;
+    LocalVar *lv = pn && sc ? scope_local(sc, pn) : NULL;
+    if (!lv || !(lv->type == TY_POLY || lv->type == ty_object(ci))) return 0;
+  }
+  return 1;
+}
+
 /* The arm of a dynamic `new` (call id) for class ci that splices the
    yielding initialize the plan answers for the arm (cplan_new_arm_initialize),
    as emit_ctor_yield_inline does at a static one with the site's: 0, for
@@ -1735,7 +1761,7 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
      (ctor_struct_proc_block) is the run's, called with the object as built: the splice takes it too. */
   int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
   int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode) || ctor_block_forwards_none(c, id);
-  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci)) return 0;
+  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci) && !ctor_struct_block_fits(c, id, ci)) return 0;
   int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};
@@ -4910,7 +4936,7 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
   }
   buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
   if (opt.enc)
-    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+    buf_printf(b, "sp_str_apply_encoding(_t%d, _t%d); ", ts, tm);
   buf_printf(b, "_t%d; })", ts);
 }
 
@@ -5616,6 +5642,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      proc literal's function is: a nested default block's function
      written straight into g_procs landed in the middle of this one. */
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  int literals = fzl_mark();
   Buf *pb = &dproc_buf;
   /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
      in a Hash subclass's) has its self in a temporary of the caller's
@@ -5685,6 +5712,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   cg_pre_leave(sv_pre); g_self = sv_self;
   buf_puts(pb, "}\n");
   buf_drain_to(&dproc_buf, &g_procs);
+  fzl_publish(literals);
   if (dp_val) {
     /* (the copy is rooted across the hash's own allocation, which runs
        before the constructor stores it) */

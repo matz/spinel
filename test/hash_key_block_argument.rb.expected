@@ -1,0 +1,16 @@
+key
+slice
+{1 => 2}
+except
+{}
+dig
+5
+missing
+nil
+path
+nil
+splat
+2
+5
+missing string
+nil

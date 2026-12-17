@@ -1723,7 +1723,8 @@ static int cf_block_one_plain_param(CF *f, int blk) {
   return k == NK_RequiredParameterNode || k == NK_OptionalParameterNode;
 }
 /* every name a block, a lambda or a def declares as a parameter, into out */
-static int cf_all_param_names(CF *f, int params_owner, const char **out, int max) {
+static int cf_all_param_names(CF *f, int params_owner, const char **out, int max, int *npos) {
+  if (npos) *npos = 0;
   const NodeTable *nt = f->nt;
   int bp = nt_ref(nt, params_owner, "parameters");
   if (bp < 0) return 0;
@@ -1734,6 +1735,7 @@ static int cf_all_param_names(CF *f, int params_owner, const char **out, int max
       if (!nm) break;
       out[n++] = nm;
     }
+    if (npos) *npos = n;
     return n;
   }
   int pn = nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : bp;
@@ -1741,6 +1743,7 @@ static int cf_all_param_names(CF *f, int params_owner, const char **out, int max
   static const char *const lists[] = { "requireds", "optionals", "posts", "keywords", NULL };
   int n = 0;
   for (int l = 0; lists[l]; l++) {
+    if (npos && sp_streq(lists[l], "keywords")) *npos = n;
     int ln = 0; const int *ps = nt_arr(nt, pn, lists[l], &ln);
     for (int i = 0; i < ln && n < max; i++) {
       const char *nm = nt_str(nt, ps[i], "name");
@@ -2034,7 +2037,7 @@ static int cf_masgn_target(CF *f, int v) {
 }
 static void cf_all_block_params_at(CF *f, int blk, int line) {
   const char *names[64];
-  int n = cf_all_param_names(f, blk, names, 64);
+  int n = cf_all_param_names(f, blk, names, 64, NULL);
   int body = nt_ref(f->nt, blk, "body");
   for (int i = 0; i < n; i++) cf_add_set_at(f, cf_lv(f, body >= 0 ? body : blk, names[i]), CF_ALL, line);
   int poss[64]; unsigned char splats[64];
@@ -2071,17 +2074,20 @@ static void cf_rt_block_params(CF *f, int blk) {
 }
 /* blk's parameters take what src holds */
 static void cf_src_block_params(CF *f, int blk, int src) {
-  const char *names[64], *pos[CF_YARGS], *rest = NULL;
-  int plain = 1;
-  int np = cf_block_params(f, blk, pos, CF_YARGS, &plain, &rest);
-  int n = cf_all_param_names(f, blk, names, 64);
+  const char *names[64];
+  /* A post takes an argument itself, unlike a rest which holds the
+     arguments as elements. Count every named positional in the same
+     walk, including posts and numbered parameters. */
+  int npos;
+  int n = cf_all_param_names(f, blk, names, 64, &npos);
   int body = nt_ref(f->nt, blk, "body");
   for (int i = 0; i < n; i++) {
     int el = cf_lv(f, body >= 0 ? body : blk, names[i]);
     if (el < 0) continue;
-    int positional = 0;
-    for (int j = 0; j < np; j++) if (pos[j] && sp_streq(pos[j], names[i])) positional = 1;
-    if (positional) { cf_edge(f, src, el); continue; }
+    if (i < npos) {
+      cf_edge(f, src, el);
+      continue;
+    }
     cf_add_set(f, el, cf_bv_set(f));
     cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]);
   }
@@ -2093,7 +2099,6 @@ static void cf_src_block_params(CF *f, int blk, int src) {
     cf_load(f, src, el);
     if (splats[i]) { cf_add_set(f, el, cf_bv_set(f)); cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]); }
   }
-  (void)rest;
 }
 
 /* the owning method of node v: the DefNode above it, -1 at the top level
@@ -3311,7 +3316,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     }
     int body = nt_ref(nt, blk, "body");
     const char *names[64];
-    int n = cf_all_param_names(f, blk, names, 64);
+    int n = cf_all_param_names(f, blk, names, 64, NULL);
     /* `[[a, b]].each { |x, y| }`: an element that is an Array is spread
        over the parameters, so each takes that element's elements too; one
        element of the block's own holds what a parameter takes whole */
@@ -5544,39 +5549,29 @@ static int cf_bk_own(CF *f, NodeKind k) {
   }
   /* nil, or a node that has no value of its own, or one that seeds itself in
      its arm (a container, a Range, a Proc) or passes values on */
-  case NK_NilNode: case NK_NONE: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_RangeNode:
-  case NK_LambdaNode: case NK_SelfNode: case NK_OptionalParameterNode: case NK_OptionalKeywordParameterNode:
-  case NK_AssocNode: case NK_AssocSplatNode: case NK_SplatNode: case NK_BlockArgumentNode: case NK_ParenthesesNode:
-  case NK_StatementsNode: case NK_ElseNode: case NK_BeginNode: case NK_RescueNode: case NK_IfNode: case NK_UnlessNode:
-  case NK_CaseNode: case NK_CaseMatchNode: case NK_AndNode: case NK_OrNode: case NK_RescueModifierNode:
-  case NK_WhileNode: case NK_UntilNode: case NK_ForNode: case NK_MultiWriteNode: case NK_MultiTargetNode:
-  case NK_YieldNode: case NK_ReturnNode: case NK_NextNode: case NK_BreakNode: case NK_BlockNode: case NK_CallNode:
-  case NK_CallOrWriteNode: case NK_CallAndWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode:
-  case NK_IndexOperatorWriteNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-  case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode: case NK_LocalVariableReadNode:
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode: case NK_InstanceVariableReadNode:
-  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode: case NK_ClassVariableReadNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-  case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableTargetNode: case NK_GlobalVariableReadNode:
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-  case NK_ConstantReadNode: case NK_ConstantPathNode:
-  /* the kinds that are no value (a parameter list, a clause, a pattern, a jump
-     target, an alias or undef whose value is nil) */
-  case NK_ArgumentsNode: case NK_BlockLocalVariableNode: case NK_EnsureNode: case NK_FindPatternNode:
-  case NK_ForwardingParameterNode: case NK_ImplicitNode: case NK_ImplicitRestNode: case NK_ItParametersNode:
-  case NK_NoKeywordsParameterNode: case NK_ProgramNode: case NK_RequiredKeywordParameterNode:
-  case NK_WhenNode: case NK_AliasMethodNode: case NK_AliasGlobalVariableNode: case NK_UndefNode: case NK_MatchRequiredNode:
-  case NK_RedoNode: case NK_RetryNode: case NK_ParametersNode: case NK_BlockParametersNode: case NK_NumberedParametersNode:
-  case NK_RequiredParameterNode: case NK_RestParameterNode: case NK_KeywordRestParameterNode: case NK_BlockParameterNode:
-  case NK_InNode: case NK_EmbeddedStatementsNode: case NK_PreExecutionNode: case NK_PostExecutionNode:
-  case NK_PinnedExpressionNode: case NK_PinnedVariableNode: case NK_CallTargetNode: case NK_IndexTargetNode:
-    return CF_EMPTY;
-  default: return cf_bk_any(f);   /* (a class or module body's value, `$1`, `it`, a kind no arm below knows) */
+  default: {
+    uint32_t t = nt_kind_traits(k);
+    if (t & (NTK_NAMED_SLOT | NTK_CALL | NTK_JUMP | NTK_BLOCK | NTK_MOD_STMT |
+             NTK_PARAM | NTK_LOOP | NTK_COND | NTK_LOGICAL | NTK_CONTAINER | NTK_TARGET))
+      return CF_EMPTY;
+    if ((t & (NTK_CALL_W | NTK_INDEX_W)) && k != NK_CallOperatorWriteNode)
+      return CF_EMPTY;
+    switch (k) {
+    case NK_NilNode: case NK_NONE: case NK_RangeNode: case NK_SelfNode:
+    case NK_AssocNode: case NK_AssocSplatNode: case NK_SplatNode: case NK_BlockArgumentNode:
+    case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_BeginNode:
+    case NK_RescueNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_RescueModifierNode:
+    case NK_MultiWriteNode: case NK_ArgumentsNode: case NK_BlockLocalVariableNode:
+    case NK_EnsureNode: case NK_FindPatternNode: case NK_ImplicitNode: case NK_ImplicitRestNode:
+    case NK_ItParametersNode: case NK_ProgramNode: case NK_WhenNode: case NK_MatchRequiredNode:
+    case NK_ParametersNode: case NK_BlockParametersNode: case NK_NumberedParametersNode:
+    case NK_InNode: case NK_EmbeddedStatementsNode: case NK_PreExecutionNode:
+    case NK_PostExecutionNode: case NK_PinnedExpressionNode: case NK_PinnedVariableNode:
+      return CF_EMPTY;
+    default:
+      return cf_bk_any(f);   /* (a class or module body's value, `$1`, `it`, a kind no arm below knows) */
+    }
+  }
   }
 }
 
@@ -7937,6 +7932,28 @@ static int cfj_class_breaks(Compiler *c, int k, int join) {
    (kept while the node table's names and nodes stay as they are, as
    an_ivar_reflection_spelled keeps its answer) */
 static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; signed char r; } cfj_rf = { .r = -1 };
+/* Does name n reach an object a join may hold? respond_to? reaches none: it
+   asks the object's class, and the classes below a live join answer alike
+   (each has the join's methods and no hook of its own, cfj_class_breaks) */
+static int cfj_reach_name(const char *n) {
+  return is_object_reach_reflection(n) && !sp_streq(n, "respond_to?");
+}
+/* Does call v reach an object a join may hold? A method lookup on a
+   constant naming a class or module hands on that module, no instance
+   (a constant that may hold a value, reassigned or an alias, still
+   counts: an_const_read_is_value; so does a builtin class's name, which
+   that helper answers without asking whether it was reassigned) */
+static int cfj_call_reaches(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *n = nt_str(nt, v, "name");
+  if (!cfj_reach_name(n)) return 0;
+  if (sp_streq(n, "method") || sp_streq(n, "public_method") || sp_streq(n, "singleton_method")) {
+    int r = nt_ref(nt, v, "receiver");
+    const char *ck = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? const_key_at(c, r) : NULL;
+    if (ck && !is_builtin_class_name(ck) && const_node_class_index(c, r) >= 0 && !an_const_read_is_value(c, r)) return 0;
+  }
+  return 1;
+}
 static int cfj_program_reflects(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cfj_rf.r >= 0 && cfj_rf.c == c && cfj_rf.nt == nt && cfj_rf.ver == nt->version && cfj_rf.edits == nt->edits)
@@ -7948,7 +7965,8 @@ static int cfj_program_reflects(Compiler *c) {
   for (int pass = 0; pass < 3 && !r; pass++) {
     int n = 0;
     const int *v = nt_nodes_of_kind(nt, kinds[pass], &n);
-    for (int i = 0; i < n && !r; i++) r = is_object_reach_reflection(nt_str(nt, v[i], fields[pass]));
+    for (int i = 0; i < n && !r; i++)
+      r = pass == 0 ? cfj_call_reaches(c, v[i]) : cfj_reach_name(nt_str(nt, v[i], fields[pass]));
   }
   cfj_rf.c = c; cfj_rf.nt = nt; cfj_rf.ver = nt->version; cfj_rf.edits = nt->edits; cfj_rf.r = (signed char)r;
   return r;
@@ -8312,20 +8330,16 @@ static int cfj_slot_is(const CfjSlot *r, char k, const char *nm) {
 /* the slot kind of a write node's kind: 'l', 'i', 'c', 'g', or 0; *rmw: an
    op-write, `||=` or `&&=`, which reads the slot before it writes */
 static char cfj_write_slot(NodeKind k, int *rmw) {
+  uint32_t t = nt_kind_traits(k);
   *rmw = 0;
-  switch (k) {
-  case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_LocalVariableWriteNode: return 'l';
-  case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_InstanceVariableWriteNode: return 'i';
-  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_ClassVariableWriteNode: return 'c';
-  case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_GlobalVariableWriteNode: return 'g';
-  case NK_CallOperatorWriteNode: case NK_CallOrWriteNode: case NK_CallAndWriteNode: *rmw = 1; return 'a';
-  case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: *rmw = 1; return 'x';
-  default: return 0;
-  }
+  if (!(t & NTK_ASSIGN_W) || !(t & (NTK_VAR_SLOT | NTK_CALL_W | NTK_INDEX_W))) return 0;
+  *rmw = (t & NTK_COMPOUND_W) != 0;
+  if (t & NTK_LOCAL)   return 'l';
+  if (t & NTK_IVAR)    return 'i';
+  if (t & NTK_CVAR)    return 'c';
+  if (t & NTK_GVAR)    return 'g';
+  if (t & NTK_CALL_W)  return 'a';
+  return 'x';
 }
 /* Do the facts follow node v's value? Not where they say every class, nor
    where they hold classes of the program's beside a builtin part: such a set

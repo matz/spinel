@@ -48,7 +48,8 @@ const char *poly_recv_class_values(Compiler *c, int call);
 int poly_cls_value_reaches(Compiler *c, int call, int k);
 /* Is the class-value arm for class method kmi of class k left out of boxed
    call `call`: a module's own `def self.x` when no box can hold the module
-   or none reaches the method. The dispatch (poly_cls_value_cands) and the
+   or none reaches the method, or a later singleton def when the boxed
+   capture inherited a root. The dispatch (poly_cls_value_cands) and the
    call's type (an_class_concrete) both ask it, so they take the same arms. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi);
 /* A class method of `name` on one of the Class values the boxed receiver of
@@ -1002,18 +1003,22 @@ int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out
    the call in a mixin's copy of the body holding it: at no point, in the
    window elab_call_window answers for the copy's call. */
 typedef struct { int at, win, n; const LrDef *d; ElabWindow w; } ElabMeet;
-enum { ELAB_MEET_COPY = 2, ELAB_MEET_RECORD = 4 };
+enum { ELAB_MEET_COPY = 2, ELAB_MEET_RECORD = 4, ELAB_MEET_CLASS = 8 };
 /* ELAB_MEET_RECORD (with 1): the call runs after its point only because the
    record keeps the block around it (elab_in_record_kept_block), not because
    the plan proves it runs later: where the window gives no answer (the span
    cannot tell: the chain may move in it), the version live at the point is
-   the answer, as it was before the window was asked. */
+   the answer, as it was before the window was asked. ELAB_MEET_CLASS: the
+   call asks an instance-side history of the class object (a method_defined?
+   kin, a list of its instance methods), which it may do from the header that
+   opens the class on, not only once an instance may exist. */
 void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int how, ElabMeet *m, const LrDef **out, int cap);
 /* ...and its window half, which needs no point: the versions of cls's
    `name` (singleton when sg) call id may meet over its window
    (elab_call_window; *w when given), widened to its region's end
-   (elab_window_open) when `open` (the call may run after its point: how & 1
-   to elab_call_meet), into out[0..cap): elab_method_span's answer, or
+   (elab_window_open) when `open` has 1 (the call may run after its
+   point: how & 1 to elab_call_meet), from the class's header on when it
+   has 2 (ELAB_MEET_CLASS), into out[0..cap): elab_method_span's answer, or
    ELAB_SPAN_NO_WINDOW for a call with no window. elab_call_meet asks it
    after its answer at the point (elab_method_at). The call plan asks it
    itself where it needs no answer at the point (cplan_window_version and
@@ -1202,7 +1207,7 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
-int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
+int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
 /* does a body of cls define name with a def of its own on its instance
@@ -1472,6 +1477,7 @@ int elab_attr_replaced(Compiler *c, int cls, int sg, const char *name);
    class's last version of the name the registration applies is a def, an
    alias or another method, not the accessor? */
 int elab_inst_attr_replaced(Compiler *c, int cls, const char *name);
+int elab_inst_attr_late(Compiler *c, int cls, const char *name);   /* is cls's instance accessor name one a call may meet before its first version runs (lr_late_make)? Its versions are methods of their own (elab_replaced_attrs), which a subclass finds by its chain */
 /* The attr_* call that declares the accessor name (a writer's as `x=`)
    class cls's instances answer: its own, or a module's it includes or
    prepends, or a superclass's; -1 for none (a Struct's or a Data's member,
@@ -1659,6 +1665,7 @@ int lines_sep_ty(Compiler *c, int a);
 /* `recv` is a blockless call making an Enumerator that yields two values per
    element: each_with_index, with_index, each_with_object, with_object. */
 int enum_pair_source_call(const NodeTable *nt, int recv);
+int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step's several values spread into */
 
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */
@@ -1693,6 +1700,8 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
 int nullable_scalar_nil_only_call(Compiler *c, int id);
 int nullable_int_elem_array(Compiler *c, int node);
+/* A boxed local proven to hold only arrays or nil, safe for direct indexing. */
+int expr_is_arr_or_nil(Compiler *c, int v);
 /* an Array literal with an element and no splat: it is never empty */
 int array_literal_filled(const NodeTable *nt, int v);
 int elem_nil_reach_expr(Compiler *c, int v);
@@ -1886,6 +1895,10 @@ int block_keyword_default(Compiler *c, int block, int idx);
    here (not analyze_internal.h) so codegen can distinguish an inlined iteration
    block from a nested proc/lambda literal. */
 int is_proc_constant(const NodeTable *nt, int n);
+/* Shape shared by analysis and emission for a lambda, a proc call,
+   or a block lifted directly into a Proc. */
+int a_proc_params_node(Compiler *c, int create);
+int a_proc_body(Compiler *c, int create);
 int is_proc_literal(Compiler *c, int id);
 /* Can the callable call id forwards (`a.m(&b)`) be nil at run time? The
    enclosing method's own block is where some call enters the method
@@ -1977,6 +1990,11 @@ int ie_call_kwhash(Compiler *c, int id);
    "desugared_param" mark says (desugared_param_name) */
 enum { DPN_OWN, DPN_WRITTEN, DPN_NAMELESS, DPN_NONE };
 int desugared_param_name(const NodeTable *nt, int p, const char **written);
+/* Visit the public parameters of a ParametersNode in Ruby reflection order.
+   The name is NULL for a nameless slot. Return the Proc arity for this view. */
+typedef void (*ParamVisitor)(void *data, const char *kind, const char *name);
+int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data);
+
 int ie_kwhash_value(Compiler *c, int kwhash, const char *name);
 TyKind ie_kwhash_computed_type(Compiler *c, int kwhash);
 int ie_kwhash_computed_value(const NodeTable *nt, int el);

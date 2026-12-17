@@ -448,6 +448,11 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   int hb1 = hash_param_handle(c, p1_lv, p1_actual);
   int ns0 = !hb0 && p0_orig && p0_actual != TY_UNKNOWN && p0_decl != TY_UNKNOWN && (p0_decl != p0_actual || p0_r.handle);
   int ns1 = !hb1 && p1_orig && p1_actual != TY_UNKNOWN && p1_decl != TY_UNKNOWN && (p1_decl != p1_actual || p1_r.handle);
+  /* (not a boxed value parameter the body writes, `|k, v| v = 1 if c`: the
+     write lands in its slot, which takes the value boxed, bx1) */
+  int bx1 = ns1 && p1_decl == TY_POLY && !repr_hash_is(hr, TY_POLY, TY_POLY) &&
+            subtree_writes_var(c, block, p1_orig, VW_LOCAL);
+  if (bx1) ns1 = 0;
   int st0 = -1, sri0 = -1, srn0 = 0; char *sro0 = NULL;
   int st1 = -1, sri1 = -1, srn1 = 0; char *sro1 = NULL;
   /* p0 reads the key for a 2-param block, or for select-style solo binding. */
@@ -526,6 +531,14 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
       /* (a value of a Hash that holds the handle is the handle) */
       emit_strbuf_param_bind_h(c, p1_lv, TY_STRING, typed_elem_is_handle(hr.as_ty), src, g_pre);
       buf_puts(g_pre, ";\n");
+    }
+    else if (bx1) {
+      Buf vb = {0};
+      buf_printf(&vb, "sp_%sHash_get%s(_t%d, _t%d->order[_t%d])", hn, typed_elem_store_sfx(hr.as_ty), trecv, trecv, ti);
+      buf_printf(g_pre, "lv_%s = ", p1);
+      emit_boxed_repr(c, repr_rendered(c, p1_actual, typed_elem_is_handle(hr.as_ty)), vb.p, g_pre);
+      buf_puts(g_pre, ";\n");
+      free(vb.p);
     }
     else {
       if (repr_hash_is(hr, TY_POLY, TY_POLY))
@@ -2358,11 +2371,16 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   /* A two-param block over a boxed HASH walks [key, value] pairs, so the
      element auto-splats across the params -- binding only the first left the
      second nil, and `h.sum { |k, v| v }` added nil to the accumulator. */
+  /* (and each parameter past the second its element of the Array: `|a, b, w|`
+     took w nil) */
   { const char *p1 = block_param_name(c, block, 1);
     if (p0r && p1 && !block_binds_gathered(c, block)) {
-      const char *p1r = rename_local(p1);
-      buf_printf(b, "sp_RbVal lv_%s = sp_poly_massign_get(lv_%s, 1LL); "
-                    "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p1r, p0r, p0r, p0r);
+      for (int k = 1; k < 64; k++) {
+        const char *pk = block_param_name(c, block, k);
+        if (!pk) break;
+        buf_printf(b, "sp_RbVal lv_%s = sp_poly_massign_get(lv_%s, %dLL); ", rename_local(pk), p0r, k);
+      }
+      buf_printf(b, "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p0r, p0r);
     } }
   {
     Buf inner = {0}, valb = {0};
@@ -5636,7 +5654,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     int handled = emit_minmax_cmp_expr(c, id, b);
     view_unwind(v);
     return handled;
@@ -5650,7 +5668,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                ta, tr, rb.p ? rb.p : "", tr, ta);
     free(rb.p);
-    int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
     int handled = emit_minmax_cmp_expr(c, id, b);
     view_unwind(v);
     return handled;
@@ -5945,7 +5963,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                  ta, tr, rb.p ? rb.p : "", tr, ta);
       free(rb.p);
-      int v = view_bind_typed_temp(c, es_recv, ta, TY_INT_ARRAY);
+      ViewMark v = view_bind_typed_temp(c, es_recv, ta, TY_INT_ARRAY);
       int done = emit_collect_expr(c, id, b);
       view_unwind(v);
       return done;
@@ -7025,6 +7043,8 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
   if (p1) {
     emit_indent(g_pre, innerIndent);
     if (clv1 && clv1->type == TY_POLY) buf_printf(g_pre, "lv_%s = sp_box_int(_t%d);\n", p1, tidx);
+    /* (an index the body may set to nil holds its nil beside the value) */
+    else if (clv1 && slot_is_oint(clv1)) buf_printf(g_pre, "lv_%s = sp_oint_of(_t%d);\n", p1, tidx);
     else buf_printf(g_pre, "lv_%s = _t%d;\n", p1, tidx);
   }
   /* each.with_index's body is a loop body, as `each`'s is (emit_loop_body):
@@ -7350,9 +7370,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   if (inc)
     buf_printf(g_pre, "int _t%d = FALSE;\n", tres);
   /* (one? counts the hits; the others hold the answer, flipped by the
-     element that decides it) */
+     element that decides it. volatile: the count is read after the
+     StopIteration's longjmp, where a register copy of it is the one
+     setjmp saved, 0) */
   else if (quant)
-    buf_printf(g_pre, "int _t%d = %s;\n", tres, (q_all || q_none) ? "TRUE" : "0");
+    buf_printf(g_pre, "volatile int _t%d = %s;\n", tres, (q_all || q_none) ? "TRUE" : "0");
   else if (take)
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
   else
@@ -7562,6 +7584,8 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     if (p1t == TY_POLY)
       buf_printf(g_pre, "lv_%s = sp_box_int(_t%d + _t%d);\n", p1, ti, toff);
+    else if (b1 && slot_is_oint(b1))
+      buf_printf(g_pre, "lv_%s = sp_oint_of(_t%d + _t%d);\n", p1, ti, toff);
     else
       buf_printf(g_pre, "lv_%s = _t%d + _t%d;\n", p1, ti, toff);
   }
@@ -8655,7 +8679,24 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
             const char *conv2 = pt == TY_STR_POLY_HASH  ? "sp_poly_as_str_poly_hash"
                               : pt == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
                               : pt == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash" : NULL;
+            /* ...and so does a scalar-valued one: an empty `{}` a version
+               entry boxed as a PolyPolyHash was cast to a StrStrHash, and
+               an Integer in the box was read as a Hash pointer. An RBS-seeded
+               parameter asserts the box is a Hash first, as the typed-array
+               arm does */
+            const char *conv3 = pt == TY_STR_STR_HASH ? "sp_poly_as_str_str_hash"
+                              : pt == TY_STR_INT_HASH ? "sp_poly_as_str_int_hash"
+                              : pt == TY_INT_INT_HASH ? "sp_poly_as_int_int_hash"
+                              : pt == TY_INT_STR_HASH ? "sp_poly_as_int_str_hash" : NULL;
             if (conv2) buf_printf(out, "%s(_t%d)", conv2, ht);
+            else if (conv3 && p && p->rbs_seeded) {
+              char tn[32]; snprintf(tn, sizeof tn, "_t%d", ht);
+              Buf ck = {0};
+              emit_rbs_checked_text(c, pt, m->pnames[idx], tn, &ck);
+              buf_printf(out, "%s(%s)", conv3, ck.p ? ck.p : tn);
+              free(ck.p);
+            }
+            else if (conv3) buf_printf(out, "%s(_t%d)", conv3, ht);
             else       buf_printf(out, "(sp_%sHash *)_t%d.v.p", hn, ht);
             return;
           }
@@ -11521,7 +11562,24 @@ static int rest_required_for(Compiler *c, Scope *m) {
    no method. Their existing selector decides whether a count error belongs
    to a live method; otherwise their missing-method arm must run instead. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  if (!m) return 0;
+  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0)) return 1;
+  /* ...and so do the version entries (Scope.entry) whose else arm raises
+     NoMethodError (ver_els_nomethod) and whose run-time test of a live
+     version the call can make (emit_implied_entry_test), where their
+     parameters are required ones alone: the versions' own count, or the
+     call's (ver_call_arity; its `*r, **k` passes the count on) */
+  if (m->entry == ENTRY_NONE || m->rest_idx >= 0 || m->kwrest_idx >= 0 || m->def_node < 0 ||
+      !nt_int(c->nt, m->def_node, "ver_els_nomethod", 0)) return 0;
+  CplanCells cs;
+  if (!cplan_implied_entry_cells(c, (int)(m - c->scopes), 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
+  /* (each cell a reader kept: the test reads its global) */
+  for (int i = 0; i < cs.n; i++) {
+    HolderRef gh;
+    LocalVar *g = holder_gvar(c, cs.cell[i] + 1, &gh) ? gh.lv : NULL;
+    if (!g || cplan_cell_dropped(c, g)) return 0;
+  }
+  return 1;
 }
 
 /* Prefix only the check, after argument evaluation: putting the binding

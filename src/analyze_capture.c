@@ -141,17 +141,16 @@ void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) a_collect_alias_used(c, _ch, out, depth); }
 }
 int a_proc_params_node(Compiler *c, int create) {
-  NodeKind k = nt_kind(c->nt, create);
-  if (k == NK_LambdaNode) return nt_ref(c->nt, create, "parameters");
-  int block = nt_ref(c->nt, create, "block");
-  if (block < 0) return -1;
-  int bp = nt_ref(c->nt, block, "parameters");
-  return bp < 0 ? -1 : nt_ref(c->nt, bp, "parameters");
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, create);
+  if (k == NK_LambdaNode) return nt_ref(nt, create, "parameters");
+  int block = k == NK_BlockNode ? create : nt_ref(nt, create, "block");
+  int bp = block >= 0 ? nt_ref(nt, block, "parameters") : -1;
+  return bp < 0 ? -1 : nt_ref(nt, bp, "parameters");
 }
 int a_proc_body(Compiler *c, int create) {
   NodeKind k = nt_kind(c->nt, create);
-  if (k == NK_LambdaNode) return nt_ref(c->nt, create, "body");
-  int block = nt_ref(c->nt, create, "block");
+  int block = k == NK_LambdaNode || k == NK_BlockNode ? create : nt_ref(c->nt, create, "block");
   return block >= 0 ? nt_ref(c->nt, block, "body") : -1;
 }
 static int a_call_forwards_blk_param(const NodeTable *nt, int nid, const Scope *m) {
@@ -1350,7 +1349,10 @@ void mark_proc_captures(Compiler *c) {
   McBody *mc_bodies = NULL;
   for (int id = 0; id < nt->count; id++)
     if (a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id)) {
-      int body = a_proc_body(c, id); if (body >= 0) a_mark_subtree(c, body, inproc); }
+      int body = a_proc_body(c, id), pn = a_proc_params_node(c, id);
+      if (body >= 0) a_mark_subtree(c, body, inproc);
+      if (pn >= 0) a_mark_subtree(c, pn, inproc);
+    }
 
   /* Which proc frame each node belongs to: the INNERMOST proc whose body
      contains it, or -1 for the enclosing scope's own code. A local written in
@@ -1371,6 +1373,8 @@ void mark_proc_captures(Compiler *c) {
       if (!a_proc_create_or_lifted(c, id) && !a_block_forwarded_to_proc(c, id)) continue;
       int body = a_proc_body(c, id);
       if (body >= 0) a_count_subtree(c, body, pdepth, 0);
+      int pn = a_proc_params_node(c, id);
+      if (pn >= 0) a_count_subtree(c, pn, pdepth, 0);
     }
     int maxd = 0;
     for (int id = 0; id < nt->count; id++) {
@@ -1383,6 +1387,8 @@ void mark_proc_captures(Compiler *c) {
         if (pdepth[id] != d) continue;
         int body = a_proc_body(c, id);
         if (body >= 0) a_stamp_subtree(c, body, procof, id, 0);
+        int pn = a_proc_params_node(c, id);
+        if (pn >= 0) a_stamp_subtree(c, pn, procof, id, 0);
       }
   }
   free(pdepth);

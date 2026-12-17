@@ -1,0 +1,13 @@
+[:a]
+[:x, false, true]
+[1, 1, 1]
+[]
+[:a]
+[:mm]
+false
+[:a, :bq]
+[:pv]
+[:mm, :mq]
+true
+[:a, :bq]
+[:mm, :mq]

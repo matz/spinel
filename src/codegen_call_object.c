@@ -930,6 +930,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       /* the arguments are the caller's: they run first, reading its ivars,
          into temps the binds read (as the object splice does); the block's
          defaults and body run under the receiver */
+      CgSelfState ie_outer = g_cg.self;   /* (the self a lazy chain built outside the block reads: ie_self_outside) */
       int sv_nil_ie = g_ie_nil_ivars; g_ie_nil_ivars = 0;
       if (nexec) emit_args_off_self(c, niav, niac, g_pre);
       g_ie_nil_ivars = id + 1;
@@ -971,6 +972,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       TyKind nbt = nbn > 0 ? nbtr.as_ty : TY_NIL;
       char selfb[32]; snprintf(selfb, sizeof selfb, "_t%d", tself);
       CgSelfBind sv_sb = cg_self_bind(selfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
+      /* (a lazy chain held in a local built outside the block, forced in
+         it, reads the self it was built under, as in the object splice) */
+      int nie_frame = ie_nframes < 32 ? ie_nframes++ : -1;
+      if (nie_frame >= 0) { ie_frames[nie_frame].outer = ie_outer; ie_frames[nie_frame].blk = nblk; ie_frames[nie_frame].own = comp_scope_of(c, id)->idx; ie_frames[nie_frame].sc = -1; }
       CgYieldState sv_nyield = g_cg.yield;
       if (nblk_fwd) {
         bi_block_side(&nbi);
@@ -986,6 +991,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         g_ie_nil_ivars = sv_nil_ie;
+        if (nie_frame >= 0) ie_nframes = nie_frame;
         buf_puts(b, "sp_box_nil()"); return 1;
       }
       int nscalar = is_scalar_ret(nbt) && !ty_is_nil_void_or_unknown(nbt);
@@ -1039,6 +1045,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "%s", vb.p && !nbox ? vb.p : "sp_box_nil()"); free(vb.p);
       }
       g_ie_nil_ivars = sv_nil_ie;
+      if (nie_frame >= 0) ie_nframes = nie_frame;
       return 1;
     }
     /* Non-object receiver (e.g. TY_CLASS) forwarding &block when caller passed
@@ -2124,34 +2131,20 @@ static int sn_builtin_reopened_defines(Compiler *c, const char *nm) {
 static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int *wrote) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
-  switch (nt_kind(nt, n)) {
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
-    case NK_SymbolNode: case NK_StringNode: case NK_SelfNode: case NK_LocalVariableReadNode:
-    case NK_InstanceVariableReadNode: case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
-    case NK_ConstantReadNode:
-      return 1;
+  NodeKind k = nt_kind(nt, n);
+  uint32_t t = nt_kind_traits(k);
+  if (nt_is_read_or_lit_kind(k) && k != NK_ConstantPathNode) return 1;
+  if ((t & NTK_VAR_SLOT) && (t & NTK_ASSIGN_W) && !((t & NTK_AND_W) && !(t & NTK_LOCAL))) {
+    /* (a write of the receiver's own variable: the read is not the String the call has) */
+    const char *wn = nt_str(nt, n, "name");
+    uint32_t rslot = rk == NK_LocalVariableReadNode ? NTK_LOCAL
+                   : rk == NK_InstanceVariableReadNode ? NTK_IVAR
+                   : rk == NK_ClassVariableReadNode ? NTK_CVAR : NTK_GVAR;
+    if ((t & rslot) && (!wn || !nm || sp_streq(wn, nm))) { *wrote = 1; return 0; }
+  } else switch (k) {
     case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode:
     case NK_ElseNode: case NK_AndNode: case NK_OrNode: case NK_ArrayNode:
       break;
-    case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:
-    case NK_LocalVariableAndWriteNode:
-    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
-    case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode:
-    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode: {
-      /* (a write of the receiver's own variable: the read is not the String the call has) */
-      const char *wn = nt_str(nt, n, "name");
-      NodeKind wk = nt_kind(nt, n);
-      int same = rk == NK_LocalVariableReadNode ? (wk == NK_LocalVariableWriteNode || wk == NK_LocalVariableOperatorWriteNode ||
-                                                   wk == NK_LocalVariableOrWriteNode || wk == NK_LocalVariableAndWriteNode)
-               : rk == NK_InstanceVariableReadNode ? (wk == NK_InstanceVariableWriteNode || wk == NK_InstanceVariableOperatorWriteNode ||
-                                                      wk == NK_InstanceVariableOrWriteNode)
-               : rk == NK_ClassVariableReadNode ? (wk == NK_ClassVariableWriteNode || wk == NK_ClassVariableOperatorWriteNode ||
-                                                   wk == NK_ClassVariableOrWriteNode)
-               : (wk == NK_GlobalVariableWriteNode || wk == NK_GlobalVariableOperatorWriteNode ||
-                  wk == NK_GlobalVariableOrWriteNode);
-      if (same && (!wn || !nm || sp_streq(wn, nm))) { *wrote = 1; return 0; }
-      break;
-    }
     case NK_InterpolatedStringNode: {
       int pn = 0; const int *ps = nt_arr(nt, n, "parts", &pn);
       for (int i = 0; i < pn; i++) {

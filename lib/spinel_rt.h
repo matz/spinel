@@ -557,6 +557,7 @@ int sp_process_io_fileno(void *f, int *owned);   /* lib/sp_poly_cold.c: the desc
 int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
+sp_PolyArray *sp_process_waitall(void);
 sp_int sp_process_waitpid(sp_int pid);   /* Process.wait / waitpid: the pid reaped */
 sp_RbVal sp_process_wait_flags(sp_int pid, sp_int flags, int pair);   /* the waits with flags: the pid or [pid, status], nil under WNOHANG for a running child */
 
@@ -6935,7 +6936,9 @@ static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) SP_UNUSED;
 static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(r);
   if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id))
-    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_cmperr_desc(r)));
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)",
+                                         r.tag == SP_TAG_NIL ? "nil" : r.tag == SP_TAG_BOOL ? (r.v.b ? "true" : "false")
+                                                                       : sp_poly_class_name(r)));
   sp_RbVal lo = sp_poly_range_begin_v(r), hi = sp_poly_range_end_v(r);
   if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(r))
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
@@ -7456,6 +7459,7 @@ static const char *sp_poly_cmp_err_repr(sp_RbVal v) {
   return sp_poly_cmp_err_immediate_p(v) ? sp_poly_inspect(v) : sp_poly_class_name(v);
 }
 sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
+sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 /* clamp(lo, hi) where a nil bound is an open (unbounded) side: a nil lo skips
    the lower comparison, a nil hi the upper. Returns the chosen boxed operand so
    its Integer/Float class is preserved. Both bounds present falls back to the
@@ -8531,6 +8535,7 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
+sp_RbVal sp_kernel_array_v(sp_RbVal x);   /* boxed: an Array of any kind as itself */
 /* Issues #770, #789: NULL + bounds guard. Out-of-range set no-ops. */
 SP_NOINLINE SP_COLD void sp_PolyArray_set_cold(sp_PolyArray *a, sp_int i, sp_RbVal v);
 /* An in-bounds store into a live array, the common case, inlines as the typed
@@ -9961,6 +9966,7 @@ static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);
+int sp_poly_rev_beginless(sp_RbVal *v);
 /* What a boxed receiver's element-by-element walk reads (the spliced poly
    each loop, sp_poly_enum_proc): a generator or endless Enumerator as a
    walker that runs its source one item ahead of the walk, so a block that
@@ -10142,6 +10148,30 @@ static sp_PolyPolyHash *sp_poly_as_poly_poly_hash(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return (sp_PolyPolyHash *)v.v.p;
   if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_PolyPolyHash *)0;
   return sp_PolyPolyHash_from_poly(v);
+}
+/* ...and the scalar-valued variants: the variant itself is the pointer, and
+   a box of another Hash is rebuilt, raising TypeError for an entry the
+   variant cannot hold. Cast as they were, an empty `{}` boxed as a
+   PolyPolyHash was read as a StrStrHash and its first `each` read garbage. */
+static SP_UNUSED sp_StrStrHash *sp_poly_as_str_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_STR_HASH) return (sp_StrStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrStrHash *)0;
+  return sp_StrStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_StrIntHash *sp_poly_as_str_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_INT_HASH) return (sp_StrIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrIntHash *)0;
+  return sp_StrIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_IntIntHash *sp_poly_as_int_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_INT_HASH) return (sp_IntIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_IntIntHash *)0;
+  return sp_IntIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static SP_UNUSED sp_IntStrHash *sp_poly_as_int_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_STR_HASH) return (sp_IntStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_IntStrHash *)0;
+  return sp_IntStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
 }
 
 /* A boxed array entering a slot of a CONCRETE element kind. Exactly the defect
@@ -15175,6 +15205,8 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
 /* A String (or Symbol) Range walks by succ only for a Fixnum step; CRuby
    adds any other Integer to the begin, which raises */
 void sp_srange_step_fixnum_chk(sp_int n, int sym);
+const char *sp_srange_step_open(sp_StrRange r, sp_RbVal stride);
+const char *sp_srange_step_after(sp_StrRange r, sp_RbVal stride, const char *cur);
 /* `v.step` with no argument and no block on a boxed receiver: a step of 1,
    always as an Enumerator. A number or an endless Range walks without end,
    a bounded Integer or Float Range over its members, a String Range by succ;
@@ -15557,6 +15589,8 @@ void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v);
 /* The Array an array pattern matches, out of a #deconstruct answer that may
    be none: CRuby's TypeError for anything but an Array */
 sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v);
+/* ...and a #deconstruct answer itself, kept as it is where it is an Array */
+sp_RbVal sp_pm_deconstructed_chk(sp_RbVal v);
 sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v);
 /* Array#each_slice(n) with no block: a materialized Enumerator whose items are
    the consecutive non-overlapping slices of length n (the last may be short).
@@ -15830,6 +15864,7 @@ sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e);
 sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v);
 
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e);
+sp_Enumerator *sp_enum_bsearch_walk(sp_Enumerator *e);   /* sp_cold.c: the walk a boxed each runs of a blockless bsearch */
 /* Enumerator#size, defined after sp_proc_call so a callable size can be driven
    through the boxed-return channel. */
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e);
@@ -17510,6 +17545,11 @@ static SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
     }
   }
   return sp_String_new_shared(s);
+}
+/* Handle-face String#+ against a C byte operand: preserves nil-receiver
+   NoMethodError, nil-operand TypeError, and O(1) 0xfe handle adoption (#11391). */
+static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, const char *b) {
+  return sp_strface_h_bytes(sp_str_plus(sp_strbuf_read(a), b));
 }
 /* bytes held across a block that are a live payload's (a view a bound read
    answered, marker 0xfd, of a handle that is not frozen) are copied: the

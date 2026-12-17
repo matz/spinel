@@ -1,0 +1,13 @@
+"method 'hidden_mark' for class '#<Class:Plain>' is private"
+:hidden_mark
+#<Class:Plain>
+"method 'hidden_mark' for class '#<Class:Other>' is protected"
+:hidden_mark
+#<Class:Other>
+"method 'hidden_mark' for class '#<Class:String>' is protected"
+:hidden_mark
+#<Class:String>
+:root
+"method 'hidden_mark' for class 'Integer' is protected"
+:hidden_mark
+Integer

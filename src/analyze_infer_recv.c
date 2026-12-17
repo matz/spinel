@@ -382,7 +382,7 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (rt == TY_FLOAT && argc == 1 && comp_ntype(c, argv[0]) == TY_RATIONAL &&
       (is_modulo_alias(name))) { *out = TY_FLOAT; return 1; }
   if (rt == TY_FLOAT && sp_streq(name, "clamp") && argc == 1 &&
-      comp_ntype(c, argv[0]) == TY_RANGE) { *out = TY_POLY; return 1; }
+      (comp_ntype(c, argv[0]) == TY_RANGE || comp_ntype(c, argv[0]) == TY_POLY)) { *out = TY_POLY; return 1; }
   /* clamp(Float range): the clamped-to bound keeps its Float class; the result
      is boxed (Float, or Int for an in-range Int receiver) -> poly. */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 1 &&
@@ -1210,12 +1210,6 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   (void)a0;
   if (recv >= 0 && ty_is_array(rt)) {
     int block = nt_ref(nt, id, "block");
-    /* Array#bsearch without a block is enum_for(:bsearch), whose size is
-       unknown until the caller supplies a predicate. */
-    if (sp_streq(name, "bsearch") && block < 0 && argc == 0) {
-      *out = TY_ENUMERATOR;
-      return 1;
-    }
     /* dig(*keys) walks a runtime key list: the depth, and so the value's
        type, is not known here. A sole splat has the kind of its elements, so
        the dig row's one-key result cannot tell it from a key: answered ahead
@@ -1227,6 +1221,12 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        guard an argument's kind (an index, a count, slice!'s Range) */
     {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
+      /* A fill that cannot store its value in the receiver's slots
+         widens the result. Locals widen at the write site. */
+      if (op && sp_streq(name, "fill") && !fill_value_fits(c, id, rt)) {
+        *out = TY_POLY_ARRAY;
+        return 1;
+      }
       if (op && (*out = an_bop_result(c, op, rt, id, argc, argv)) != TY_UNKNOWN) return 1;
     }
     /* + - & | with an operand that is no Array and converts to none (a
@@ -1429,15 +1429,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
       { *out = rt; return 1; }
     }
-    if (is_array_push_family(name) ||
-        /* a fill value (or block value) the element type cannot hold makes
-           the result a poly array (see below) */
-        (sp_streq(name, "fill") && ((!fill_block(c, id) && argc >= 1 && argc <= 3) ||
-                                    (fill_block(c, id) && argc <= 2)) &&
-         fill_value_fits(c, id, rt))) { *out = rt; return 1; }
-    if (sp_streq(name, "fill") && ((!fill_block(c, id) && argc >= 1 && argc <= 3) ||
-                                   (fill_block(c, id) && argc <= 2)))
-      { *out = TY_POLY_ARRAY; return 1; }   /* the incompatible-value fill fell through above */
+    if (is_array_push_family(name)) { *out = rt; return 1; }
     /* blockless: an Enumerator over the tuples, as CRuby answers. A poly-array
        receiver keeps the materialized Array -- chains reached through a
        container read it directly (#3614). */
@@ -2047,12 +2039,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     { *out = an_class_concrete(c, id, name, TY_STRING); return 1; }
   }
   /* The rest of the Method surface on a BOXED receiver: #unbind answers another
-     Method-carrying value, #receiver the bound object and #to_proc a Proc --
+     Method-carrying value (as #super_method does, or nil), #receiver the
+     bound object and #to_proc a Proc --
      each boxed. Without a type the boxed result was dropped and read as nil
      (#3692). Guarded on the program building Method objects at all, since
      these names also belong to exceptions and procs. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk &&
-      (sp_streq(name, "unbind") || sp_streq(name, "receiver")) &&
+      (sp_streq(name, "unbind") || sp_streq(name, "receiver") || is_super_method_name(name)) &&
       an_program_builds_methods(c) && !an_user_recv_defines_method(c, name))
     { *out = TY_POLY; return 1; }
   /* Numeric#fdiv / Complex#fdiv on a boxed receiver: Complex when the

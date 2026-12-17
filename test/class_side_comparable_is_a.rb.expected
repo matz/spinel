@@ -1,0 +1,24 @@
+[V, true, true, true, false]
+[W, true, true, true, false]
+[X, true, true, true, false]
+[Y, false, false, false, false]
+[V2, true, true, true, false]
+[Z, true, true, true, false]
+[Mod, true, true, true, false]
+[Comparable, false, false, false, false]
+[Integer, false, false, false, false]
+[String, false, false, false, false]
+true
+true
+true
+false
+true
+true
+true
+false
+true
+false
+true
+[V, W, X, V2, Z, Mod]
+[V, W, X, V2, Z, Mod]
+[3, 3, 3, 2, 3, 3, 3, 2, 2, 2]

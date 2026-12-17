@@ -1,0 +1,20 @@
+:kernel_mark
+[Marked, 1]
+[Marked, 2]
+:own
+:hidden_mark
+:kernel_mark
+[Plain, 1]
+[Plain, 2]
+Plain
+"method 'hidden_mark' for class '#<Class:Plain>' is private"
+:kernel_mark
+[String, 1]
+[String, 2]
+String
+"method 'hidden_mark' for class '#<Class:String>' is private"
+:kernel_mark
+[42, 1]
+[42, 2]
+42
+"method 'hidden_mark' for class 'Integer' is private"

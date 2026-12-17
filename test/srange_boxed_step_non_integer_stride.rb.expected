@@ -1,0 +1,10 @@
+[TypeError, "no implicit conversion of Float into String"]
+ace
+a aa aaa 
+[NoMethodError, "undefined method '+' for an instance of Symbol"]
+a ab abb abbb 
+"a".."e"
+[TypeError, "no implicit conversion of nil into String"]
+a;aa;"a".."aa"
+:a
+"undefined method '+' for an instance of Symbol"

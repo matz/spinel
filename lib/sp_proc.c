@@ -1,6 +1,7 @@
 /* sp_proc.c -- cold sp_Proc/sp_Curry ops (see sp_proc.h). 0 optcarrot uses. */
 #include "sp_proc.h"
 #include "sp_exc.h"   /* sp_arity_check */
+const char *sp_sym_inspect_name(const char *name);   /* lib/sp_str_cold.c */
 
 /* A dup or clone keeps its lineage root (origin) for Proc#== and the hash,
    which compare roots by address: the root must live as long as any copy of
@@ -22,11 +23,18 @@ sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen) {
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_proc_new_meta(fn, cap, cap_scan, 0, FALSE, 0, NULL, NULL); }
 sp_int sp_proc_arity(sp_Proc *p) { return p ? p->arity : 0; }
 sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
-/* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>"; the
-   source location is not tracked, so the address form (+ lambda marker) is
-   the best-effort rendering. */
+/* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file
+   and line of the block or lambda it was built from (sp_proc_at), a
+   Symbol's to_proc its name; one with neither (a Method's to_proc, a
+   curry) prints the address alone */
 const char *sp_proc_inspect(sp_Proc *p) {SP_GC_ROOT(p);
   if (!p) return SPL("nil");
+  /* (a Symbol's to_proc: its name, line -1, `#<Proc:0x...(&:upcase) (lambda)>`) */
+  if (p->src_file && p->src_line < 0)
+    return sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file));
+  if (p->src_file && !(p->cap_scan == sp_method_proc_scan && p->cap))
+    return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
+                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line);
   return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
                     (unsigned long long)(uintptr_t)p);
 }
@@ -376,6 +384,9 @@ void *sp_proc_bound_method(sp_Proc *p) { return p && p->fn == (void *)sp_method_
    the collector should follow, and of which kind. */
 void sp_BoundMethod_scan(void *p) {
   sp_BoundMethod *m = (sp_BoundMethod *)p;
+  /* A boxed receiver can supply the class name at run time. The
+     description survives unbind, even when there is no self to mark. */
+  sp_mark_string(m->desc);
   if (!m->self) return;
   if (m->self_kind == SP_BM_SELF_OBJ || m->self_kind == SP_BM_SELF_RBVAL) sp_gc_mark(m->self);
   else if (m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_CLASS) sp_mark_string((const char *)m->self);

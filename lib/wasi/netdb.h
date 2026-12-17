@@ -16,6 +16,7 @@ struct addrinfo {
 #define AI_NUMERICSERV 0x400
 #define EAI_FAIL     (-4)
 #define EAI_NONAME   (-2)
+#define EAI_SERVICE  (-8)
 #define EAI_SYSTEM   (-11)
 #define NI_MAXHOST 255
 #define NI_MAXSERV 32

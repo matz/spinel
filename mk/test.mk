@@ -592,6 +592,16 @@ forwarding-large-ast-test: $(SPINEL)
 
 test-run: forwarding-large-ast-test
 
+# Exercise the binding count without compiling a 65,536-argument Ruby program.
+.PHONY: view-mark-test
+view-mark-test: build/view-mark-test
+	build/view-mark-test
+
+build/view-mark-test: tools/view_mark_test.c $(filter-out build/csrc/main.o,$(SPINEL_OBJ)) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
+	$(CC) $(CFLAGS) -Isrc -I$(PRISM_INC) $^ $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
+
+test-run: view-mark-test
+
 # ied_walk walks an elsif ladder with its own stack: the 260-arm ladders
 # of test/elsif_ladder_flat_deep.rb compile under a 3 MiB stack.
 # One of test-run's legs.
@@ -3999,4 +4009,3 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	rm -rf build/bench-results; \
 	echo "Benchmarks: $$pass pass, $$fail fail, $$err error, $$skip skip"; \
 	if [ $$fail -ne 0 ] || [ $$err -ne 0 ]; then exit 1; fi
-

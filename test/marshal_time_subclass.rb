@@ -1,3 +1,4 @@
+# spinel: int64
 # A Time subclass instance dumps as CRuby's `Iu` record under its class's
 # name, its own instance variables ahead of the Time's, and loads back as
 # an instance of that class, its link id after its record.

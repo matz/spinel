@@ -1,0 +1,33 @@
+[:miss, :miss, :miss]
+[:miss, :miss, :miss, false]
+miss
+miss
+[:hit, :miss, :hit]
+[:hit, :miss, :hit, true]
+hit
+miss
+[:miss, :miss, :miss]
+[:miss, :miss, :miss, false]
+miss
+miss
+[:miss, :hit, :miss]
+[:miss, :hit, :miss, false]
+miss
+hit
+[:miss, :miss, :miss]
+[:miss, :miss, :miss, false]
+miss
+miss
+[:miss, :miss, :miss]
+[:miss, :miss, :miss, false]
+miss
+miss
+[:miss, :hit]
+[:none, :none]
+[:nil, :none]
+[:true, :none]
+[:symbol, :none]
+[:constant, :symbol]
+[:array, :array]
+[:none, :none]
+[:none, :none]

@@ -10,3 +10,5 @@ g = "%Y\0%m"
 p t.strftime(g)
 p t.strftime("%Y-%m-%d")
 p t.asctime
+p "abc\0%f" % 1.5
+p format("d\0%.1f", 2.5)

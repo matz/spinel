@@ -17696,7 +17696,34 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       int empty_lit = unk_rhs && !o_rhs && an_bare_empty_container(c, argv[0]) ? argv[0] : -1;
       emit_boxed_writer_arms_h(c, base, name, objp, src, at_eff, at_eff_h, argv[0], tv, tval,
                                !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
-      buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+      /* A builtin's setter of the name (Hash#default=) on any other
+         receiver: the call without the program's writers, on the receiver
+         and value taken, as the statement's switch does (emit_call_stmt) */
+      /* (a nil literal is written again, with nothing to run; a number
+         that may be nil, held boxed, is read as the oint it holds) */
+      Repr avr = repr_of(c, argv[0]);
+      int nil_lit = nt_kind(nt, argv[0]) == NK_NilNode;
+      int bi_arm = call_is_setter_assign(nt, id) && g_pd_skip != id && (!nil_rhs || nil_lit) && (!unk_rhs || o_rhs) &&
+                   (nil_lit || o_rhs || (at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE))) &&
+                   rh < 0 && !hold && ty_poly_face_owners(name, 1, 0, 1, 1);
+      if (bi_arm) {
+        buf_puts(b, " default: {\n");
+        int vb = view_substitute_temp(recv, tv);
+        if (o_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
+        else if (!nil_lit) view_substitute_temp(argv[0], tval);
+        int va = view_push_arm(id, g_prbd_skip, g_poly_builtin_arm);
+        { Buf op = {0}, oe = {0};   /* (its prelude in the arm) */
+          Buf *sv = g_pre; g_pre = &op;
+          emit_expr_for_effect(c, id, &oe);
+          g_pre = sv;
+          buf_drain_to(&op, b);
+          emit_indent(b, g_indent + 1); buf_printf(b, "(void)(%s);\n", oe.p ? oe.p : "0");
+          free(oe.p); }
+        view_pop(c, va);
+        view_unbind(vb);
+        emit_indent(b, g_indent); buf_puts(b, "break; }");
+      }
+      else buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
       /* the call answers the value it stored; a shared handle stored where
          the call is read as a String answers the String it holds */
       Repr svr = repr_of(c, id);
@@ -20184,6 +20211,12 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
   };
   const char *name = *name_p;
   int has_blk = nt_ref(nt, id, "block") >= 0;
+  /* (a writer an attr_writer or attr_accessor of the program's makes,
+     `attr_accessor :default` beside Hash#default=: the writer switch
+     (emit_poly_index_call) has its arm, and re-enters here for the
+     builtin's in its default) */
+  char wbase[256];
+  if (argc == 1 && !has_blk && g_pd_skip != id && cplan_boxed_writer(c, id, name, wbase, sizeof wbase)) return 0;
   unsigned own = an_zero_arg_builtin_shadowed(c, name, argc) ? 0
                  : ty_poly_face_owners(name, argc, has_blk, nt_call_args_plain(nt, id), 0);
   unsigned kinds = own & PF_OWNERS;

@@ -19954,7 +19954,11 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               buf_puts(b, " default: {\n");
               int vb = view_substitute_temp(recv, tv);
               view_substitute_temp(argv[0], tval);
+              /* (the builtin face, which declines the call where the
+                 program has a writer of the name, takes it here) */
+              int va = view_push_arm(id, g_prbd_skip, g_poly_builtin_arm);
               emit_effect_stmt(c, id, b, indent + 1);   /* (its temps inside the arm) */
+              view_pop(c, va);
               view_unbind(vb);
               emit_indent(b, indent); buf_puts(b, "break; }");
             }

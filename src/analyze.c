@@ -36186,6 +36186,22 @@ static int mark_hash_nil_values(Compiler *c) {
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
+    /* A conflict stores the block's result just like h[key] = value.
+       An empty block and a bare next both store a present nil. */
+    if (nm && is_hash_merge_bang(nm)) {
+      int block = nt_ref(nt, id, "block");
+      if (nt_kind(nt, block) != NK_BlockNode) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0) continue;
+      unsigned char *f = hash_vnil_flag(c, infer_type(c, recv));
+      if (!f || *f || cplan_user(c, id).dispatch != CP_NONE) continue;
+      int body = nt_ref(nt, block, "body");
+      if (body < 0 || hash_store_val_may_nil(c, body) || block_next_value_nullable(c, block)) {
+        *f = 1;
+        changed = 1;
+      }
+      continue;
+    }
     if (nm && is_hash_transform(nm)) {
       unsigned char *f = hash_vnil_flag(c, infer_type(c, id));
       if (!f || *f) continue;

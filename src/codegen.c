@@ -19916,6 +19916,161 @@ static void emit_super_call_tail(Compiler *c, int id, Scope *s, int mi, int has_
   buf_puts(b, ")");
 }
 
+/* SystemCallError#initialize(msg = nil, func = nil) builds the message
+   from the class's errno ("No such file or directory - msg") and
+   stores #errno; a bare `super` forwards this initialize's parameters */
+/* SystemExit#initialize(status = true, msg = nil) stores the status */
+static void emit_super_system_init(Compiler *c, int id, Scope *s, int super_exit,
+                                   int argc, const int *argv, Buf *b) {
+  const char *super_fn = super_exit ? "sp_sysexit_super" : "sp_syserr_super";
+  char lead[64]; snprintf(lead, sizeof lead, "(sp_Exception *)%s, ", g_self);
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) {
+    /* a declared keyword (`def initialize(msg:)`) goes over as a Hash
+       of keywords, which the loop below would pass by position */
+    int nkwd = repr_scope_params(c, s->idx).nkw;
+    if (nt_ref(c->nt, id, "block") >= 0)
+      unsupported(c, id, super_exit ? "a bare super forwarding a block parameter to SystemExit#initialize"
+                                    : "a bare super forwarding a block parameter to SystemCallError#initialize");
+    /* a rest's elements and the keywords go over as `super(*a, **k)`
+       hands them on; the count is the run time's */
+    if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkwd > 0) {
+      char self_text[80]; snprintf(self_text, sizeof self_text, "(sp_Exception *)%s", g_self);
+      emit_exc_attrs_zsuper(c, id, s, self_text, super_fn, b);
+      return;
+    }
+    if (s->nparams == 0) { buf_printf(b, "%s(%s0, NULL)", super_fn, lead); return; }
+    int t0 = g_tmp + 1;
+    g_tmp += s->nparams;
+    buf_puts(b, "({ ");
+    for (int k = 0; k < s->nparams; k++) {
+      LocalVar *pk = scope_local(s, s->pnames[k]);
+      Buf rn; memset(&rn, 0, sizeof rn); emit_scope_local_ref(c, s, s->pnames[k], &rn);
+      TyKind pt = (pk && pk->type != TY_UNKNOWN) ? pk->type : TY_POLY;
+      buf_printf(b, "sp_RbVal _t%d = ", t0 + k);
+      emit_boxed_repr(c, repr_rendered(c, pt, pk ? repr_of_slot(c, pk).handle : 0), rn.p ? rn.p : "0", b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t0 + k);
+      free(rn.p);
+    }
+    buf_printf(b, "%s(%s%d, (sp_RbVal[]){", super_fn, lead, s->nparams);
+    for (int k = 0; k < s->nparams; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
+    buf_puts(b, "}); })");
+    return;
+  }
+  emit_syserr_call(c, id, super_fn, lead, argc, argv, b);
+}
+
+/* The message of an ordinary Exception, attached to the receiver. */
+static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc, const int *argv, Buf *b) {
+  if (argc > 0) {
+    /* msg is a const char*; a poly message (e.g. an un-instantiated
+       subclass whose `message` param never got constrained to a String)
+       must be coerced, not assigned raw. emit_str_expr also coerces the
+       unresolved-call gate (TY_UNKNOWN sp_raise_nomethod) that comp_ntype
+       can't see. */
+    /* a shared String message is held as its handle too (exc_msg_hold) */
+    Buf mh; memset(&mh, 0, sizeof mh);
+    int mk, hm = repr_as_ty(c, argv[0]) == TY_STRING && exc_msg_hold(c, argv[0], b, &mh, &mk);
+    buf_printf(b, "(%s->msg = ", g_self);
+    /* keywords alone (`super(**opts)`): none passes no message at all,
+       the class name's default, and some pass their Hash, as its to_s */
+    if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode) {
+      int th = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th, th);
+      buf_printf(b, ", sp_gc_wb((void *)%s), %s->msg)", g_self, g_self);
+      free(mh.p);
+      return;
+    }
+    /* nilable: Exception#initialize STRINGIFIES its message (super(nil)
+       keeps the class-name default in CRuby), it never type-checks it.
+       A boxed nil stays NULL (no message given): emit_str_expr_nilable
+       reads it as an empty String, and the separator form
+       (sp_poly_sep_str, made for a line reader) is the existing read
+       that keeps nil. */
+    emit_str_expr_sep(c, argv[0], b);
+    /* The message is made after self, and a collection inside its
+       making can promote self: the store is recorded (sp_gc_wb), or a
+       minor collection frees the young message self still names. */
+    buf_printf(b, ", sp_gc_wb((void *)%s)", g_self);
+    if (hm) buf_printf(b, ", (void)sp_exc_attach_msg((void *)%s, %s)", g_self, mh.p);
+    free(mh.p);
+    buf_printf(b, ", %s->msg)", g_self);
+    if (hm) exc_msg_release(b, mk);
+  }
+  else if (nt_kind(c->nt, id) == NK_ForwardingSuperNode && s->nparams > 0) {
+    LocalVar *p0 = scope_local(s, s->pnames[0]);
+    Buf rn; memset(&rn, 0, sizeof rn); emit_scope_local_ref(c, s, s->pnames[0], &rn);
+    /* Effective type mirrors emit_method_signature: a NULL/TY_UNKNOWN
+       param is declared TY_POLY (sp_RbVal), so it too must be coerced. */
+    TyKind pt = (p0 && p0->type != TY_UNKNOWN) ? p0->type : TY_POLY;
+    /* recorded, as the explicit super(msg) store above */
+    if (pt == TY_POLY)
+      buf_printf(b, "(%s->msg = %s.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(%s), sp_gc_wb((void *)%s), %s->msg)",
+                 g_self, rn.p, rn.p, g_self, g_self);
+    /* a parameter whose slot is the rule's shared
+       handle (the message is changed in place through another name)
+       gives its bytes as the message, and the exception holds the handle
+       too, as the explicit super(m) store above does (exc_msg_handle).
+       `share`, not `handle`: the default build keeps its handle for a
+       parameter changed in place, and shares no message. */
+    else if (repr_of_slot(c, p0).handle) {
+      buf_printf(b, "(%s->msg = ", g_self);
+      str_read_handle(b, rn.p);
+      buf_printf(b, ", sp_gc_wb((void *)%s), "
+                    "(void)sp_exc_attach_msg((void *)%s, %s), %s->msg)",
+                 g_self, g_self, rn.p, g_self);
+    }
+    else
+      buf_printf(b, "(%s->msg = %s, sp_gc_wb((void *)%s), %s->msg)", g_self, rn.p, g_self, g_self);
+    free(rn.p);
+  }
+  else
+    buf_puts(b, "((void)0)");
+}
+
+static void emit_super_exception_init(Compiler *c, int id, Scope *s, Buf *b) {
+  NodeKind ty_k = nt_kind(c->nt, id);
+  int argc;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  /* KeyError's key:, NameError's name and their like: more than a message.
+     A splat's count is the run time's: the runtime reads the gathered
+     arguments as Exception#initialize does for any other class. */
+  int sci = s->class_id;
+  const char *spar = class_is_exc_reopen(c, sci) ? c->classes[sci].name : exc_builtin_parent(c, sci);
+  /* a reopening of a builtin exception above this class defines initialize
+     (NoMethodError's super reaches a reopened NameError#initialize): it
+     runs, and reaches the builtin's through its own super */
+  int upi = exc_super_reopen_initialize(c, sci);
+  if (upi >= 0) {
+    /* a yielding initialize above has no function of its own: its proc-form
+       clone runs it, on the block this super hands on */
+    int upf = c->scopes[upi].yields ? scope_proc_form_of(c, upi) : -1;
+    if (upf >= 0) upi = upf;
+    buf_printf(b, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[upi]), g_self);
+    emit_super_call_tail(c, id, s, upi, 1, b);
+    return;
+  }
+  int spread = ty_k != NK_ForwardingSuperNode && argv && nt_argv_has_splat(c->nt, argv, argc) &&
+               !class_is_syserr(c, sci) && !exc_init_takes_own_args(spar);
+  /* a bare super hands on a rest parameter's elements (and a **rest's
+     keywords), as `super(*a, **k)` does: the gathered Array itself is
+     no message */
+  int zspread = ty_k == NK_ForwardingSuperNode && (s->rest_idx >= 0 || s->kwrest_idx >= 0) &&
+                !class_is_syserr(c, sci) && !class_is_sysexit(c, sci) && !exc_init_takes_own_args(spar);
+  if (spread || zspread || class_takes_exc_attrs(c, sci)) {
+    char self_text[80]; snprintf(self_text, sizeof self_text, "(sp_Exception *)%s", g_self);
+    if (ty_k == NK_ForwardingSuperNode) emit_exc_attrs_zsuper(c, id, s, self_text, NULL, b);
+    else emit_exc_args_super(c, id, self_text, class_takes_exc_attrs(c, sci) ||
+                             (class_is_exc_reopen(c, sci) && exc_reopen_super_takes_attrs(c->classes[sci].name)),
+                             argc, argv, b);
+    return;
+  }
+  int super_exit = class_is_sysexit(c, sci);
+  if (super_exit || class_is_syserr(c, sci))
+    emit_super_system_init(c, id, s, super_exit, argc, argv, b);
+  else emit_super_exception_message(c, id, s, argc, argv, b);
+}
+
 /* Prepend keeps the next method under a shadow name in the same class. */
 static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, const char *shadow, Buf *b) {
   /* The plan's target for the generated shadow in this class: it, or the
@@ -20322,155 +20477,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     return;
   }
   if (mi < 0) {
-    /* super(msg) in exception subclass initialize: capture msg into self->msg */
-    if (barm == BSUP_EXC_INIT) {
-      int args_id = nt_ref(c->nt, id, "arguments");
-      int argc2 = 0;
-      const int *argv2 = NULL;
-      if (args_id >= 0) argv2 = nt_arr(c->nt, args_id, "arguments", &argc2);
-      /* KeyError's key:, NameError's name and their like: more than a message.
-         A splat's count is the run time's: the runtime reads the gathered
-         arguments as Exception#initialize does for any other class. */
-      int sci = s->class_id;
-      const char *spar = class_is_exc_reopen(c, sci) ? c->classes[sci].name : exc_builtin_parent(c, sci);
-      /* a reopening of a builtin exception above this class defines initialize
-         (NoMethodError's super reaches a reopened NameError#initialize): it
-         runs, and reaches the builtin's through its own super */
-      int upi = exc_super_reopen_initialize(c, sci);
-      if (upi >= 0) {
-        /* a yielding initialize above has no function of its own: its proc-form
-           clone runs it, on the block this super hands on */
-        int upf = c->scopes[upi].yields ? scope_proc_form_of(c, upi) : -1;
-        if (upf >= 0) upi = upf;
-        buf_printf(b, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[upi]), g_self);
-        emit_super_call_tail(c, id, s, upi, 1, b);
-        return;
-      }
-      int spread = ty_k != NK_ForwardingSuperNode && argv2 && nt_argv_has_splat(c->nt, argv2, argc2) &&
-                   !class_is_syserr(c, sci) && !exc_init_takes_own_args(spar);
-      /* a bare super hands on a rest parameter's elements (and a **rest's
-         keywords), as `super(*a, **k)` does: the gathered Array itself is
-         no message */
-      int zspread = ty_k == NK_ForwardingSuperNode && (s->rest_idx >= 0 || s->kwrest_idx >= 0) &&
-                    !class_is_syserr(c, sci) && !class_is_sysexit(c, sci) && !exc_init_takes_own_args(spar);
-      if (spread || zspread || class_takes_exc_attrs(c, sci)) {
-        char self_text[80]; snprintf(self_text, sizeof self_text, "(sp_Exception *)%s", g_self);
-        if (ty_k == NK_ForwardingSuperNode) emit_exc_attrs_zsuper(c, id, s, self_text, NULL, b);
-        else emit_exc_args_super(c, id, self_text, class_takes_exc_attrs(c, sci) ||
-                                 (class_is_exc_reopen(c, sci) && exc_reopen_super_takes_attrs(c->classes[sci].name)),
-                                 argc2, argv2, b);
-        return;
-      }
-      /* SystemCallError#initialize(msg = nil, func = nil) builds the message
-         from the class's errno ("No such file or directory - msg") and
-         stores #errno; a bare `super` forwards this initialize's parameters */
-      /* SystemExit#initialize(status = true, msg = nil) stores the status */
-      int super_exit = class_is_sysexit(c, s->class_id);
-      const char *super_fn = super_exit ? "sp_sysexit_super" : "sp_syserr_super";
-      if (super_exit || class_is_syserr(c, s->class_id)) {
-        char lead[64]; snprintf(lead, sizeof lead, "(sp_Exception *)%s, ", g_self);
-        if (ty_k == NK_ForwardingSuperNode) {
-          /* a declared keyword (`def initialize(msg:)`) goes over as a Hash
-             of keywords, which the loop below would pass by position */
-          int nkwd = repr_scope_params(c, s->idx).nkw;
-          if (nt_ref(c->nt, id, "block") >= 0)
-            unsupported(c, id, super_exit ? "a bare super forwarding a block parameter to SystemExit#initialize"
-                                          : "a bare super forwarding a block parameter to SystemCallError#initialize");
-          /* a rest's elements and the keywords go over as `super(*a, **k)`
-             hands them on; the count is the run time's */
-          if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkwd > 0) {
-            char self_text[80]; snprintf(self_text, sizeof self_text, "(sp_Exception *)%s", g_self);
-            emit_exc_attrs_zsuper(c, id, s, self_text, super_fn, b);
-            return;
-          }
-          if (s->nparams == 0) { buf_printf(b, "%s(%s0, NULL)", super_fn, lead); return; }
-          int t0 = g_tmp + 1;
-          g_tmp += s->nparams;
-          buf_puts(b, "({ ");
-          for (int k = 0; k < s->nparams; k++) {
-            LocalVar *pk = scope_local(s, s->pnames[k]);
-            Buf rn; memset(&rn, 0, sizeof rn); emit_scope_local_ref(c, s, s->pnames[k], &rn);
-            TyKind pt = (pk && pk->type != TY_UNKNOWN) ? pk->type : TY_POLY;
-            buf_printf(b, "sp_RbVal _t%d = ", t0 + k);
-            emit_boxed_repr(c, repr_rendered(c, pt, pk ? repr_of_slot(c, pk).handle : 0), rn.p ? rn.p : "0", b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t0 + k);
-            free(rn.p);
-          }
-          buf_printf(b, "%s(%s%d, (sp_RbVal[]){", super_fn, lead, s->nparams);
-          for (int k = 0; k < s->nparams; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
-          buf_puts(b, "}); })");
-          return;
-        }
-        emit_syserr_call(c, id, super_fn, lead, argc2, argv2, b);
-        return;
-      }
-      if (argc2 > 0) {
-        /* msg is a const char*; a poly message (e.g. an un-instantiated
-           subclass whose `message` param never got constrained to a String)
-           must be coerced, not assigned raw. emit_str_expr also coerces the
-           unresolved-call gate (TY_UNKNOWN sp_raise_nomethod) that comp_ntype
-           can't see. */
-        /* a shared String message is held as its handle too (exc_msg_hold) */
-        Buf mh; memset(&mh, 0, sizeof mh);
-        int mk, hm = repr_as_ty(c, argv2[0]) == TY_STRING && exc_msg_hold(c, argv2[0], b, &mh, &mk);
-        buf_printf(b, "(%s->msg = ", g_self);
-        /* keywords alone (`super(**opts)`): none passes no message at all,
-           the class name's default, and some pass their Hash, as its to_s */
-        if (argc2 == 1 && nt_kind(c->nt, argv2[0]) == NK_KeywordHashNode) {
-          int th = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, argv2[0], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th, th);
-          buf_printf(b, ", sp_gc_wb((void *)%s), %s->msg)", g_self, g_self);
-          free(mh.p);
-          return;
-        }
-        /* nilable: Exception#initialize STRINGIFIES its message (super(nil)
-           keeps the class-name default in CRuby), it never type-checks it.
-           A boxed nil stays NULL (no message given): emit_str_expr_nilable
-           reads it as an empty String, and the separator form
-           (sp_poly_sep_str, made for a line reader) is the existing read
-           that keeps nil. */
-        emit_str_expr_sep(c, argv2[0], b);
-        /* The message is made after self, and a collection inside its
-           making can promote self: the store is recorded (sp_gc_wb), or a
-           minor collection frees the young message self still names. */
-        buf_printf(b, ", sp_gc_wb((void *)%s)", g_self);
-        if (hm) buf_printf(b, ", (void)sp_exc_attach_msg((void *)%s, %s)", g_self, mh.p);
-        free(mh.p);
-        buf_printf(b, ", %s->msg)", g_self);
-        if (hm) exc_msg_release(b, mk);
-      }
-      else if (ty_k == NK_ForwardingSuperNode && s->nparams > 0) {
-        LocalVar *p0 = scope_local(s, s->pnames[0]);
-        Buf rn; memset(&rn, 0, sizeof rn); emit_scope_local_ref(c, s, s->pnames[0], &rn);
-        /* Effective type mirrors emit_method_signature: a NULL/TY_UNKNOWN
-           param is declared TY_POLY (sp_RbVal), so it too must be coerced. */
-        TyKind pt = (p0 && p0->type != TY_UNKNOWN) ? p0->type : TY_POLY;
-        /* recorded, as the explicit super(msg) store above */
-        if (pt == TY_POLY)
-          buf_printf(b, "(%s->msg = %s.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(%s), sp_gc_wb((void *)%s), %s->msg)",
-                     g_self, rn.p, rn.p, g_self, g_self);
-        /* a parameter whose slot is the rule's shared
-           handle (the message is changed in place through another name)
-           gives its bytes as the message, and the exception holds the handle
-           too, as the explicit super(m) store above does (exc_msg_handle).
-           `share`, not `handle`: the default build keeps its handle for a
-           parameter changed in place, and shares no message. */
-        else if (repr_of_slot(c, p0).handle) {
-          buf_printf(b, "(%s->msg = ", g_self);
-          str_read_handle(b, rn.p);
-          buf_printf(b, ", sp_gc_wb((void *)%s), "
-                        "(void)sp_exc_attach_msg((void *)%s, %s), %s->msg)",
-                     g_self, g_self, rn.p, g_self);
-        }
-        else
-          buf_printf(b, "(%s->msg = %s, sp_gc_wb((void *)%s), %s->msg)", g_self, rn.p, g_self, g_self);
-        free(rn.p);
-      }
-      else
-        buf_puts(b, "((void)0)");
-      return;
-    }
+    if (barm == BSUP_EXC_INIT) { emit_super_exception_init(c, id, s, b); return; }
     /* `super` in a copy hook (initialize_copy / initialize_dup /
        initialize_clone) whose only ancestor is Object: Object provides these
        as no-ops -- and spinel's dup/clone already memcpy'd the whole struct

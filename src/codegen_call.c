@@ -268,7 +268,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   /* (a Struct's given a proc, which has no constructor taking one (ctor_init_proc_form): the body spliced as for a
      literal, its yields calling the proc, as a spliced super's do with `super(&pr)` (ctor_struct_proc_block). It
      was refused, `S.new(1, &pr)`) */
-  int fwd_block = 0, proc_blk = -1;
+  int fwd_block = 0, proc_blk = -1, fwd_none = 0;
   if (ctor_struct_proc_block(c, id, ci)) { proc_blk = block; block = -1; }
   else if (nt_call_has_block_arg(nt, id)) {
     /* `&b` naming the inlined method's block parameter (or an anonymous `&`)
@@ -281,6 +281,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     if (rb != block) {
       block = rb;
       fwd_block = rb >= 0;
+      fwd_none = rb < 0;
     }
     else if (bexpr >= 0 && nt_kind(nt, bexpr) == NK_NilNode) block = -1;
     else return 0;
@@ -337,10 +338,32 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     g_yield_self_fallback = g_self;
     g_yield_self_deref_fallback = g_self_deref;
     g_yield_emitting_class_fallback = g_emitting_class_id;
+    /* ... and so does the proc a proc form's `yield` calls, which the
+       spliced block's own `yield` reaches as a method inline's does */
+    g_yield_proc_ref_fallback2 = g_yield_proc_ref_fallback;
+    g_yield_slot_ty_fallback2 = g_yield_slot_ty_fallback;
+    g_yield_slot_handle_fallback2 = g_yield_slot_handle_fallback;
+    g_yield_proc_ref_fallback = g_yield_proc_ref;
+    g_yield_slot_ty_fallback = g_yield_slot_ty;
+    g_yield_slot_handle_fallback = g_yield_slot_handle;
+    g_yield_lowered_fallback = g_current_scope_is_lowered;
+    g_yield_lowered_blk_fallback = g_lowered_blk_name;
   }
   g_block_id = fwd_block ? saved_block : block;
   g_block_nren = fwd_block ? saved_bnren : saved_nren;
   g_block_param_name = m->blk_param;
+  /* The caller's proc (a proc form's block parameter) is the block of this
+     construction only when a written `&b` forwards it (forwarded_real_proc):
+     kept for `Bag.new(x)` inside a proc form, the spliced initialize's
+     `yield` and `block_given?` ran the proc form's block, which Ruby does
+     not hand to a `new` given none. */
+  if (proc_blk < 0 && !fwd_none) {
+    g_yield_proc_ref = NULL;
+    g_yield_slot_ty = TY_UNKNOWN;
+    g_yield_slot_handle = 0;
+    g_current_scope_is_lowered = 0;
+    g_lowered_blk_name = NULL;
+  }
   if (proc_blk >= 0) {
     g_yield_proc_ref = proc_ref;
     g_yield_slot_ty = TY_UNKNOWN;

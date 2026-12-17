@@ -3,7 +3,8 @@
 # Hash `{}.tap` yields as a Hash, where an index write with a key of no
 # settled type had decided the kind. The program's own `each`, yielding
 # from a block, is what makes an inner block a proc, where its receiver may
-# hold a Slice (INDEX2); over Arrays alone the inner blocks are spliced.
+# hold a Slice (INDEX2); INDEX's walk over an Array alone is spliced. (TABLE
+# is wrapped for its `upto` block.)
 
 class Slice
   def initialize(n) = @n = n
@@ -32,7 +33,7 @@ end
 p INDEX
 
 INDEX2 = {}.tap do |index|
-  [%w[x y], Slice.new(2)].each { |src| src.each { |c| index[c.to_s.ord] = [:sym, c].freeze } }
+  [%w[x y], Slice.new(2)].each { |src| src.each { |c| index[c.ord] = [:sym, c].freeze } }
 end
 
 p INDEX2

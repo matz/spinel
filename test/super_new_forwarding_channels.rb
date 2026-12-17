@@ -65,3 +65,17 @@ class Default
   def initialize(x = label, y: 3) = yield(x, y)
 end
 Default.new(y: 4) { |x, y| p [x, y] }
+
+class Ordered
+  def self.new
+    super((p :argument; 2), &(p :block; proc { |n, x, y| p [n, x, y] }))
+  end
+  def label
+    p :default
+    :label
+  end
+  def initialize(n, x = label, y = 0)
+    yield(n, x, y)
+  end
+end
+Ordered.new

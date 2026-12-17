@@ -12,3 +12,7 @@ WithBlock
 "wrong number of arguments (given 1, expected 0)"
 :hi
 [:label, 4]
+:argument
+:block
+:default
+[2, :label, 0]

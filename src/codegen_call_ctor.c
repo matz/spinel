@@ -1004,6 +1004,15 @@ void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int sel
    object (no initialize), then run initialize with self bound to it, so the
    default sees the object CRuby would have evaluated it on. Answers the object
    (a pointer, or the struct itself for a value-type class). */
+static void stage_ctor_block(Compiler *c, int id, Buf *b) {
+  Buf pb; memset(&pb, 0, sizeof pb);
+  emit_ctor_block_value(c, id, &pb);
+  int t = ++g_tmp;
+  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
+  free(pb.p);
+  g_cg.fn.ctor_block = (CgCtorBlock){id, t};
+}
+
 static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const int *argv, int argc,
                             int call_id, const char *rtid, Buf *b);
 int ctor_init_takes_block(Compiler *c, int initm);
@@ -1027,6 +1036,17 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
   int pf = initm >= 0 && c->scopes[initm].yields ? scope_proc_form_of(c, initm) : -1;
   if (pf >= 0) initm = pf;
   buf_puts(b, "({ ");
+  /* Supplied operands run in the caller, before the new self is
+     installed and any initializer defaults are evaluated. A class
+     dispatch may already have staged this block for all its arms. */
+  ViewMark operands = view_mark();
+  CgCtorBlock saved = g_cg.fn.ctor_block;
+  if (call_id >= 0 && ctor_blk_tmp_of(call_id) < 0 && nt_call_has_block_arg(c->nt, call_id)) {
+    CgPre pre = cg_pre_enter(b, 0);
+    hoist_dispatch_args(c, argsNode, 1);
+    stage_ctor_block(c, call_id, b);
+    cg_pre_leave(pre);
+  }
   int t = ctor_alloc_decl(c, cid, rtid, b);
   char *selftxt = ctor_self_text(c, cid, initm, t);
   const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
@@ -1048,6 +1068,8 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
   ctor_init_call(c, cid, initm, t, args.p ? args.p : "", b);
   free(args.p);
   g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+  ctor_block_leave(saved);
+  view_unwind(operands);
   free(selftxt);
   buf_printf(b, "_t%d; })", t);
 }
@@ -1587,12 +1609,7 @@ CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b) {
     takes = ctor_init_takes_block(c, im) && ctor_init_uses_block(c, im);
   }
   if (!takes && ctor_block_spliceable(c, id) && ctor_block_splices(c, id) && !ctor_recv_may_be_builtin(c, id)) return sv;
-  Buf pb; memset(&pb, 0, sizeof pb);
-  emit_ctor_block_value(c, id, &pb);
-  int t = ++g_tmp;
-  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
-  free(pb.p);
-  g_cg.fn.ctor_block.tmp = t;
+  stage_ctor_block(c, id, b);
   return sv;
 }
 

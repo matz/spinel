@@ -39465,11 +39465,21 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       /* (a delegator's forward to the same name of a name only the tables
          give counts for: what it reaches decides, splat_builtin_spec_range) */
       if (spec && splat_fw_same_scope(nt, s)) continue;
-      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) {
+      /* (so does the dispatcher a def under a run-time condition is lowered to, desugar_conditional_defs: its arms
+         are the methods `name#__condN` of its class) */
+      int cdisp = s->def_node >= 0 && nt_int(nt, s->def_node, "cond_dispatch", 0) && s->entry == ENTRY_NONE;
+      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED || cdisp) {
         /* A version/visibility dispatch entry gathers (*__condr, **__condk)
            only to forward to its real targets; check those targets instead of
            letting its synthetic kwrest/rest abort length dispatch. */
-        int to[VER_MAX_ARMS + 1], ntgt = ver_entry_targets(c, si, to, NULL);
+        int to[VER_MAX_ARMS + 1], ntgt = cdisp ? 0 : ver_entry_targets(c, si, to, NULL);
+        size_t cl = strlen(cnm);
+        for (int sj = 0; cdisp && sj < c->nscopes && ntgt < VER_MAX_ARMS; sj++) {
+          const Scope *a = &c->scopes[sj];
+          if (a->class_id == s->class_id && a->is_cmethod == s->is_cmethod && a->name && !strncmp(a->name, cnm, cl) &&
+              a->name[cl] == '#' && a->def_node >= 0 && nt_int(nt, a->def_node, "cond_arm", 0))
+            to[ntgt++] = sj;
+        }
         for (int ti = 0; ti < ntgt; ti++) {
           int tm = to[ti];
           if (tm < 0 || tm == si) continue;

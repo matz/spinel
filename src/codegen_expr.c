@@ -5220,7 +5220,7 @@ done:
 }
 
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
-static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int block) {
   if (ty_k == NK_ArrayNode) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
@@ -5486,7 +5486,7 @@ else {
     else buf_printf(g_pre, "sp_%sHash *_t%d = sp_%sHash_new();\n", hn, t, hn);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
-    if (emit_lit_loop(c, id, ht, t, els, n)) {
+    if (block < 0 && emit_lit_loop(c, id, ht, t, els, n)) {
       buf_printf(b, "_t%d", t);
       return 1;
     }
@@ -5500,6 +5500,7 @@ else {
       if (ek == NK_AssocSplatNode) {
         if (deferred.p) { buf_puts(g_pre, deferred.p); free(deferred.p); memset(&deferred, 0, sizeof deferred); }
         defer_active = 0;
+        if (block >= 0) emit_kw_arg_first(c, els[j], j + 1 < n || subtree_has_side_effect(c, block));
         /* `**h`: merge the spread hash into the fresh literal. In `{ **h, k: v }`
            the splat is emitted before the explicit assocs, so a following key
            overrides the merged one (Ruby's last-wins). Only a same-variant
@@ -5553,6 +5554,7 @@ else {
         }
         continue;
       }
+      if (block >= 0) emit_kw_arg_first(c, els[j], 0);
       int key = nt_ref(nt, els[j], "key");
       int val = nt_ref(nt, els[j], "value");
       /* In CRuby, contiguous plain assoc pairs evaluate all keys and values before
@@ -5728,10 +5730,17 @@ else {
       free(kb.p); free(vb.p);
     }
     if (deferred.p) { buf_puts(g_pre, deferred.p); free(deferred.p); }
-    buf_printf(b, "_t%d", t);
+    if (block >= 0) view_hold(view_bind_temp(id, t));
+    else buf_printf(b, "_t%d", t);
     return 1;
   }
   return 0;
+}
+
+/* Bind the literal and its operands in one pass so each spread lands
+   before later keyword expressions and before &expr. */
+void emit_held_keyword_hash(Compiler *c, int id, int block) {
+  emit_array_hash_literal_expr(c, id, NULL, c->nt, NK_KeywordHashNode, block);
 }
 
 /* The static answer of an arm's predicate in value position: 1 or 0 for a
@@ -8043,7 +8052,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
     return;
   }
-  if (emit_array_hash_literal_expr(c, id, b, nt, ty_k)) return;
+  if (emit_array_hash_literal_expr(c, id, b, nt, ty_k, -1)) return;
   if (emit_if_expr(c, id, b, nt, ty_k)) return;
   if (ty_k == NK_CallNode) { emit_call(c, id, b); return; }
   if (nt_is_super_kind(ty_k) && upl_call_site(c, id)) {

@@ -406,6 +406,9 @@ typedef struct CgLoopState {
      around it, which a break in the call's receiver or arguments takes */
   int         brk_call;
   const struct CgLoopState *brk_outer;
+  /* a block whose own `break` raises LocalJumpError wherever it is (a
+     lazy stage's, emit_lazy_pipeline_expr), or -1 */
+  int         ljump_block;
   int         enum_item_empty_tmp;
 } CgLoopState;
 

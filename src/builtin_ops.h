@@ -1017,4 +1017,23 @@ int iter_shape_count(TyKind rt, const char *nm, int argc, TyKind *elem, int *has
    "plan-check: iter-row-error" line per fault. */
 void iter_rows_check(void);
 
+/* Layer 1 Math module primitive IDs for plain float-returning Math.* calls. */
+typedef enum {
+  BMATH_NONE = 0,
+  BMATH_SQRT, BMATH_SIN, BMATH_COS, BMATH_TAN,
+  BMATH_ASIN, BMATH_ACOS, BMATH_ATAN,
+  BMATH_SINH, BMATH_COSH, BMATH_TANH,
+  BMATH_ASINH, BMATH_ACOSH, BMATH_ATANH,
+  BMATH_EXP, BMATH_CBRT, BMATH_EXPM1, BMATH_LOG1P,
+  BMATH_ERF, BMATH_ERFC, BMATH_GAMMA,
+  BMATH_LOG, BMATH_LOG2, BMATH_LOG10,
+  BMATH_ATAN2, BMATH_HYPOT, BMATH_LOG_BASE
+} BopMathOp;
+
+/* Single Layer 1 catalog for plain float-returning Math.* operations, shared
+   by analyze_infer.c and codegen_call_module.c. Pass argc < 0 to match any
+   arity (type inference). */
+BopMathOp bop_math_lookup(const char *name, int argc);
+const char *bop_math_c_fn(BopMathOp op);
+
 #endif

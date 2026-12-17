@@ -692,6 +692,29 @@ int unassigned_param_read(Compiler *c, Scope *sc, int n) {
   int k = unassigned_param_or_kwarg_read(c, sc, n);
   return k >= 0 && callee_param_is_declared_kwarg(c, sc, sc->pnames[k]) ? -1 : k;
 }
+/* Is n a read of a local whose every write is a read of such a parameter
+   (`list = items; list << :x`)? It holds what the caller passes, as the
+   parameter does. */
+static int local_param_alias(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  n = nt_paren_single(nt, n);
+  if (n < 0 || nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param) return 0;
+  int si = (int)(sc - c->scopes), any = 0;
+  for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (c->nscope[w] != si) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    if (v < 0 || unassigned_param_read(c, sc, v) < 0) return 0;
+    any = 1;
+  }
+  return any;
+}
 
 /* Sets bit `k` of `*mask`; 1 when it was clear. */
 static int mask_add(unsigned long long *mask, int k) {
@@ -2887,8 +2910,11 @@ static int join_container_alias_groups(Compiler *c) {
    lv_keep_decisions puts the pin back only at the end of this pass. Its
    Array of objects joins no group, as a `[]` seed's does not: joined as
    the general Array, it made every site of a typed Array the walk put in
-   its group allocate the general Array, for good) */
-#define CTR_OA_HELD(lv) (ty_is_obj_array((lv)->oa_pin) && (lv)->type == TY_POLY_ARRAY)
+   its group allocate the general Array, for good. So does one narrowed
+   to a table of typed rows: joined as the general Array, it widened the
+   locals that hold the table with it, `x = each_row(t) { }` among them,
+   and they kept the general Array when its pin came back) */
+#define CTR_OA_HELD(lv) ((ty_is_obj_array((lv)->oa_pin) || ty_is_ptr_array((lv)->oa_pin)) && (lv)->type == TY_POLY_ARRAY)
 #define CTR_JOINS_LV(lv) (!(lv)->rbs_seeded && !(lv)->is_block_param && !CTR_OA_HELD(lv) && (ty_is_array((lv)->type) || ty_is_hash((lv)->type)))
   unsigned char *excl = sp_xcalloc((size_t)n, 1);
   for (int s = 0; s < ns; s++)
@@ -5941,6 +5967,8 @@ static int tap_param_recv(Compiler *c, int recv) {
    `r[1] += 0.5`, through which b widens as it does for a local alias. */
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
+  /* (a sequence's leaf is read again: a tap's block parameter there, `(0; x).push(:b)`, names the receiver too) */
+  for (int seq = 0; seq < 4; seq++) {
   for (int hop = 0; hop < 8; hop++) {
     NodeKind k = nt_kind(nt, recv);
     int r = k == NK_LocalVariableReadNode ? tap_param_recv(c, recv) : -1;
@@ -5954,12 +5982,20 @@ static int store_recv_target(Compiler *c, int recv) {
   int recv1 = nt_paren_single(nt, recv);
   if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
     int leaf = -1;
-    if (value_leaves(c, recv, &leaf, 0, 1) == 1) return leaf;
+    if (value_leaves(c, recv, &leaf, 0, 1) == 1) {
+      if (leaf >= 0 && leaf != recv && nt_kind(nt, leaf) == NK_LocalVariableReadNode && tap_param_recv(c, leaf) >= 0) {
+        recv = leaf;
+        continue;
+      }
+      return leaf;
+    }
   }
   else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
                              nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
                              nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
     return recv1;
+  return recv;
+  }
   return recv;
 }
 /* Is `recv`, a store's receiver, an expression that hands on an Array it
@@ -6683,7 +6719,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          class's) */
       if (sp_streq(name, "<<") && recv >= 0 &&
           (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
-          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 &&
+          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 && !local_param_alias(c, recv) &&
           !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
           !shl_recv_answers_array(c, recv)) return 0;
       is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
@@ -11013,6 +11049,14 @@ static int array_new_fill_call(Compiler *c, int v, ContainerLiterals *out) {
   out->typed = 1;
   return cplan_const_user(c, v, r, 1).mi < 0 && ty_is_array(infer_type(c, v));
 }
+/* The builder answers its Array, or with a block that may break, the
+   break's value beside it (`Array.new(2) { break nil if c; [0, 0] }`,
+   boxed): the rows its block builds are the Array's either way. */
+static int builder_answers_array(Compiler *c, int call) {
+  TyKind t = infer_type(c, call);
+  int blk = nt_ref(c->nt, call, "block");
+  return ty_is_array(t) || (t == TY_POLY && blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode);
+}
 /* A builtin that supplies its elements from a block tail or a fill
    argument. Only its value sources belong to an element write. Where the
    answer reads the types and the plan, out is typed. */
@@ -11029,11 +11073,11 @@ static int container_row_builder(Compiler *c, int call, const char *name, int re
     }
     if (nt_kind(nt, recv) != NK_ConstantReadNode || !is_array_new(nt_str(nt, recv, "name"), name)) return 0;
     out->typed = 1;
-    return ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
+    return builder_answers_array(c, call) && cplan_const_user(c, call, recv, 1).mi < 0;
   }
   if (!is_map_alias(name)) return 0;
   out->typed = 1;
-  return ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
+  return builder_answers_array(c, call) && cplan_user_fresh(c, call).mi < 0;
 }
 
 static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int depth) {
@@ -15333,6 +15377,22 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
             ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
             : widen_boxed_array_sources(c, r, elem, depth + 1);
     if (bcall || ty_is_array(crt)) return ch;
+  }
+  /* A method defined again (under a condition the run decides, `def g = 1
+     if c`) or that a subclass overrides answers any of its bodies' values:
+     each body's arrays widen, as array_src_walk follows them
+     (src_method_values_body) */
+  if (mi >= 0 && !direct_arr && method_has_other_body(c, mi)) {
+    const Scope *m = &c->scopes[mi];
+    for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
+      const Scope *o = &c->scopes[t];
+      if (t != mi && !(o->is_cmethod == m->is_cmethod &&
+                       (o->class_id == m->class_id ||
+                        (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
+        continue;
+      ch |= widen_method_value_sources(c, v, t, elem, depth, 1);
+    }
+    return ch;
   }
   if (mi >= 0) return ch | widen_method_value_sources(c, v, mi, elem, depth, direct_arr);
   /* a call no one method is resolved for, on a receiver whose class only the

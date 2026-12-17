@@ -1598,6 +1598,11 @@ int cplan_cmethod_is_inherited_copy(Compiler *c, int mi, int p);
    instead of the name: a same-name method the class's lookup does not find
    there (a module method a singleton def shadows) is no target of it. */
 int cplan_cbody_direct(Compiler *c, int id);
+/* Does a user method on either side answer the name for an explicit receiver? */
+int cplan_recv_user_defines(Compiler *c, const char *name);
+/* Can a boxed setter in value position use the synthesized writer switch?
+   On success, base holds the attribute name without the trailing equals. */
+int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap);
 /* Conservative guards before choosing a boxed builtin. A class method
    may answer even when a literal block rules out the class-tag switch. */
 int cplan_any_cmethod_at(Compiler *c, int id, const char *name);
@@ -2064,6 +2069,17 @@ PolyPlan cplan_each_split(Compiler *c, int id);
    SP_VIS_PUBLIC where it calls the method, an entry whose face arms raise
    for the visibility the run gives the version (ct_face_for) included. */
 int cplan_cmethod_arm(Compiler *c, int call, int k, const char *nm, MethodLookup *ml, int *pfk, int *vis);
+/* Boxed Class dispatch, in class order. Keep inaccessible methods and
+   methods of the wrong arity so only their own arm raises. A singleton
+   accessor shadows a method. The caller frees arm. */
+typedef struct {
+  int cls, method, owner, proc_form, vis;
+} CMethodArm;
+typedef struct {
+  CMethodArm *arm;
+  int n, has_accessor;
+} CMethodArms;
+CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc, const int *argv);
 PolyPlan cplan_poly_cmeth(Compiler *c, int id);
 /* cplan_poly_cmeth's class-value trial arms alone (pa_class_value_trial),
    without the cost of asking every class for a class method of the name.
@@ -3519,6 +3535,12 @@ int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned fl
 const char *cplan_self_text(Compiler *c, int id, int ci, char *buf, size_t cap);
 
 int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
+/* The program's method of the name a boxed Array's or Hash's lookup finds at
+   call id (the class reopened, or a module it prepends or includes), or -1
+   (analyze_infer.c). */
+int an_poly_builtin_owner(Compiler *c, int id, const char *name);
+/* The same for one builtin class (CORE_ARRAY, CORE_HASH). */
+int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */

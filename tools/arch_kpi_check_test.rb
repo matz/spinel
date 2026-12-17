@@ -61,6 +61,13 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   _, err, st = run_kpi("--root", dir)
   ok(!st.success? && err.include?("cg_comp_ntype: 2 > ceiling 1"), "fails when a KPI exceeds its ceiling")
 
+  # Either mutation reintroduces an analysis write in codegen.
+  %w[comp_set_ntype lv_set_storage_type].each do |helper|
+    File.binwrite(File.join(dir, "src/codegen_sample.c"), "void f(void) { #{helper}(); }\n")
+    _, err, st = run_kpi("--root", dir)
+    ok(!st.success? && err.include?("cg_type_mut: 1 > ceiling 0"), "rejects #{helper}")
+  end
+
   # Each retired String helper must independently trip the zero ceiling.
   %w[emit_ctype_h emit_unbox_text_h emit_coerce_text_h].each do |helper|
     File.binwrite(File.join(dir, "src/codegen_sample.c"), "void f(void) { #{helper}(); }\n")

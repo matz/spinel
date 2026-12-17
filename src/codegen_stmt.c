@@ -9264,6 +9264,11 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         if (all_int && ndup < (int)(sizeof vals / sizeof vals[0])) vals[ndup++] = v;
       }
     }
+    /* (a C switch can't host a Ruby `break` that leaves the enclosing loop: an arm that breaks takes the if-else
+       form below, as the statement's case does) */
+    if (all_int && else_c >= 0 && vp_first_jump(c->nt, nt_ref(nt, else_c, "statements"), VJ_BREAK) >= 0) all_int = 0;
+    for (int w = 0; w < nw && all_int; w++)
+      if (vp_first_jump(c->nt, nt_ref(nt, whens[w], "statements"), VJ_BREAK) >= 0) all_int = 0;
     if (all_int) {
       /* an Integer that can be nil: its nil matches no label */
       if (g_case_scrut_oint == t) buf_printf(b, "switch (_o%d.nil ? %lldLL : _t%d) { ", t, case_switch_miss(nt, whens, nw), t);

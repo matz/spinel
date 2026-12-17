@@ -86,6 +86,10 @@ typedef struct {
   sp_int bsearch_lo, bsearch_hi, bsearch_mid;
   sp_bool bsearch_waiting;
   sp_RbVal bsearch_result;
+  sp_PolyArray *bsearch_src;             /* a bsearch Enumerator's candidates, the Array's elements, which
+                                             #next / #feed and each with a block search; its items are the
+                                             elements a search visits whose every answer is nil, which the
+                                             Enumerable walks see, as CRuby's collectors answer nil */
   sp_RbVal sub_pat;                      /* a gsub or gsub! Enumerator's pattern, whose each runs
                                              the substitution with its block (sp_enum_gsub_each);
                                              the source is then the receiver (sp_gc_alloc

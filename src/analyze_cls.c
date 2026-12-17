@@ -748,7 +748,7 @@ static int cf_string_node(CF *f, int x) {
     static const char *const always[] = { "to_s", "to_str", "inspect", "join", "format", "sprintf", NULL };
     for (int i = 0; always[i]; i++) if (sp_streq(nm, always[i])) return 1;
     int r = nt_ref(nt, x, "receiver");
-    if (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "String")) return 1;
+    if (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_STRING)) return 1;
     static const char *const of_string[] = { "+@", "-@", "dup", "clone", "freeze", "itself", "upcase", "downcase", "capitalize", "swapcase",
       "strip", "lstrip", "rstrip", "chomp", "chop", "squeeze", "tr", "tr_s", "gsub", "sub", "center", "ljust", "rjust", "succ", "next",
       "encode", "force_encoding", "unicode_normalize", "b", "scrub", "delete_prefix", "delete_suffix", "*", "+", "%", NULL };
@@ -1723,7 +1723,8 @@ static int cf_block_one_plain_param(CF *f, int blk) {
   return k == NK_RequiredParameterNode || k == NK_OptionalParameterNode;
 }
 /* every name a block, a lambda or a def declares as a parameter, into out */
-static int cf_all_param_names(CF *f, int params_owner, const char **out, int max) {
+static int cf_all_param_names(CF *f, int params_owner, const char **out, int max, int *npos) {
+  if (npos) *npos = 0;
   const NodeTable *nt = f->nt;
   int bp = nt_ref(nt, params_owner, "parameters");
   if (bp < 0) return 0;
@@ -1734,6 +1735,7 @@ static int cf_all_param_names(CF *f, int params_owner, const char **out, int max
       if (!nm) break;
       out[n++] = nm;
     }
+    if (npos) *npos = n;
     return n;
   }
   int pn = nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : bp;
@@ -1741,6 +1743,7 @@ static int cf_all_param_names(CF *f, int params_owner, const char **out, int max
   static const char *const lists[] = { "requireds", "optionals", "posts", "keywords", NULL };
   int n = 0;
   for (int l = 0; lists[l]; l++) {
+    if (npos && sp_streq(lists[l], "keywords")) *npos = n;
     int ln = 0; const int *ps = nt_arr(nt, pn, lists[l], &ln);
     for (int i = 0; i < ln && n < max; i++) {
       const char *nm = nt_str(nt, ps[i], "name");
@@ -2034,7 +2037,7 @@ static int cf_masgn_target(CF *f, int v) {
 }
 static void cf_all_block_params_at(CF *f, int blk, int line) {
   const char *names[64];
-  int n = cf_all_param_names(f, blk, names, 64);
+  int n = cf_all_param_names(f, blk, names, 64, NULL);
   int body = nt_ref(f->nt, blk, "body");
   for (int i = 0; i < n; i++) cf_add_set_at(f, cf_lv(f, body >= 0 ? body : blk, names[i]), CF_ALL, line);
   int poss[64]; unsigned char splats[64];
@@ -2071,17 +2074,20 @@ static void cf_rt_block_params(CF *f, int blk) {
 }
 /* blk's parameters take what src holds */
 static void cf_src_block_params(CF *f, int blk, int src) {
-  const char *names[64], *pos[CF_YARGS], *rest = NULL;
-  int plain = 1;
-  int np = cf_block_params(f, blk, pos, CF_YARGS, &plain, &rest);
-  int n = cf_all_param_names(f, blk, names, 64);
+  const char *names[64];
+  /* A post takes an argument itself, unlike a rest which holds the
+     arguments as elements. Count every named positional in the same
+     walk, including posts and numbered parameters. */
+  int npos;
+  int n = cf_all_param_names(f, blk, names, 64, &npos);
   int body = nt_ref(f->nt, blk, "body");
   for (int i = 0; i < n; i++) {
     int el = cf_lv(f, body >= 0 ? body : blk, names[i]);
     if (el < 0) continue;
-    int positional = 0;
-    for (int j = 0; j < np; j++) if (pos[j] && sp_streq(pos[j], names[i])) positional = 1;
-    if (positional) { cf_edge(f, src, el); continue; }
+    if (i < npos) {
+      cf_edge(f, src, el);
+      continue;
+    }
     cf_add_set(f, el, cf_bv_set(f));
     cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]);
   }
@@ -2093,7 +2099,6 @@ static void cf_src_block_params(CF *f, int blk, int src) {
     cf_load(f, src, el);
     if (splats[i]) { cf_add_set(f, el, cf_bv_set(f)); cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]); }
   }
-  (void)rest;
 }
 
 /* the owning method of node v: the DefNode above it, -1 at the top level
@@ -2194,7 +2199,7 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
   const char *vn = nt_str(nt, v, "name");
   int vr = nt_ref(nt, v, "receiver"), vb = nt_ref(nt, v, "block");
   int maker = vn && ((vr < 0 && (sp_streq(vn, "proc") || sp_streq(vn, "lambda"))) ||
-                     (vr >= 0 && sp_streq(vn, "new") && nt_kind(nt, vr) == NK_ConstantReadNode && sp_streq(nt_str(nt, vr, "name"), "Proc")));
+                     (vr >= 0 && sp_streq(vn, "new") && nt_kind(nt, vr) == NK_ConstantReadNode && nt_name_is(nt, vr, SYM_PROC)));
   if (!maker || nt_ref(nt, v, "arguments") >= 0 || vb < 0 || nt_kind(nt, vb) != NK_BlockNode) return -1;
   if (vr < 0 && cf_byname(f, vn)->n) return -1;   /* (a `proc` or `lambda` of the program's) */
   out[0] = nt_ref(nt, vb, "body");
@@ -3311,7 +3316,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     }
     int body = nt_ref(nt, blk, "body");
     const char *names[64];
-    int n = cf_all_param_names(f, blk, names, 64);
+    int n = cf_all_param_names(f, blk, names, 64, NULL);
     /* `[[a, b]].each { |x, y| }`: an element that is an Array is spread
        over the parameters, so each takes that element's elements too; one
        element of the block's own holds what a parameter takes whole */
@@ -4881,7 +4886,7 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   }
   int kernel_fn = r < 0 || ((nt_kind(nt, r) == NK_ConstantReadNode ||
                              (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) &&
-                            sp_streq(nt_str(nt, r, "name"), "Kernel"));
+                            nt_name_is(nt, r, SYM_KERNEL));
   if (kernel_fn && f->throw_el >= 0 && sp_streq(nm, "catch") && !an_user_defines_method(f->c, nm)) {
     /* (an `it` or `_1` block reads the tag through no element: its value is every class, as before) */
     int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
@@ -5544,39 +5549,29 @@ static int cf_bk_own(CF *f, NodeKind k) {
   }
   /* nil, or a node that has no value of its own, or one that seeds itself in
      its arm (a container, a Range, a Proc) or passes values on */
-  case NK_NilNode: case NK_NONE: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_RangeNode:
-  case NK_LambdaNode: case NK_SelfNode: case NK_OptionalParameterNode: case NK_OptionalKeywordParameterNode:
-  case NK_AssocNode: case NK_AssocSplatNode: case NK_SplatNode: case NK_BlockArgumentNode: case NK_ParenthesesNode:
-  case NK_StatementsNode: case NK_ElseNode: case NK_BeginNode: case NK_RescueNode: case NK_IfNode: case NK_UnlessNode:
-  case NK_CaseNode: case NK_CaseMatchNode: case NK_AndNode: case NK_OrNode: case NK_RescueModifierNode:
-  case NK_WhileNode: case NK_UntilNode: case NK_ForNode: case NK_MultiWriteNode: case NK_MultiTargetNode:
-  case NK_YieldNode: case NK_ReturnNode: case NK_NextNode: case NK_BreakNode: case NK_BlockNode: case NK_CallNode:
-  case NK_CallOrWriteNode: case NK_CallAndWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode:
-  case NK_IndexOperatorWriteNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-  case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode: case NK_LocalVariableReadNode:
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode: case NK_InstanceVariableReadNode:
-  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
-  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode: case NK_ClassVariableReadNode:
-  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-  case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableTargetNode: case NK_GlobalVariableReadNode:
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-  case NK_ConstantReadNode: case NK_ConstantPathNode:
-  /* the kinds that are no value (a parameter list, a clause, a pattern, a jump
-     target, an alias or undef whose value is nil) */
-  case NK_ArgumentsNode: case NK_BlockLocalVariableNode: case NK_EnsureNode: case NK_FindPatternNode:
-  case NK_ForwardingParameterNode: case NK_ImplicitNode: case NK_ImplicitRestNode: case NK_ItParametersNode:
-  case NK_NoKeywordsParameterNode: case NK_ProgramNode: case NK_RequiredKeywordParameterNode:
-  case NK_WhenNode: case NK_AliasMethodNode: case NK_AliasGlobalVariableNode: case NK_UndefNode: case NK_MatchRequiredNode:
-  case NK_RedoNode: case NK_RetryNode: case NK_ParametersNode: case NK_BlockParametersNode: case NK_NumberedParametersNode:
-  case NK_RequiredParameterNode: case NK_RestParameterNode: case NK_KeywordRestParameterNode: case NK_BlockParameterNode:
-  case NK_InNode: case NK_EmbeddedStatementsNode: case NK_PreExecutionNode: case NK_PostExecutionNode:
-  case NK_PinnedExpressionNode: case NK_PinnedVariableNode: case NK_CallTargetNode: case NK_IndexTargetNode:
-    return CF_EMPTY;
-  default: return cf_bk_any(f);   /* (a class or module body's value, `$1`, `it`, a kind no arm below knows) */
+  default: {
+    uint32_t t = nt_kind_traits(k);
+    if (t & (NTK_NAMED_SLOT | NTK_CALL | NTK_JUMP | NTK_BLOCK | NTK_MOD_STMT |
+             NTK_PARAM | NTK_LOOP | NTK_COND | NTK_LOGICAL | NTK_CONTAINER | NTK_TARGET))
+      return CF_EMPTY;
+    if ((t & (NTK_CALL_W | NTK_INDEX_W)) && k != NK_CallOperatorWriteNode)
+      return CF_EMPTY;
+    switch (k) {
+    case NK_NilNode: case NK_NONE: case NK_RangeNode: case NK_SelfNode:
+    case NK_AssocNode: case NK_AssocSplatNode: case NK_SplatNode: case NK_BlockArgumentNode:
+    case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_BeginNode:
+    case NK_RescueNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_RescueModifierNode:
+    case NK_MultiWriteNode: case NK_ArgumentsNode: case NK_BlockLocalVariableNode:
+    case NK_EnsureNode: case NK_FindPatternNode: case NK_ImplicitNode: case NK_ImplicitRestNode:
+    case NK_ItParametersNode: case NK_ProgramNode: case NK_WhenNode: case NK_MatchRequiredNode:
+    case NK_ParametersNode: case NK_BlockParametersNode: case NK_NumberedParametersNode:
+    case NK_InNode: case NK_EmbeddedStatementsNode: case NK_PreExecutionNode:
+    case NK_PostExecutionNode: case NK_PinnedExpressionNode: case NK_PinnedVariableNode:
+      return CF_EMPTY;
+    default:
+      return cf_bk_any(f);   /* (a class or module body's value, `$1`, `it`, a kind no arm below knows) */
+    }
+  }
   }
 }
 
@@ -6456,7 +6451,7 @@ static int cf_lit_proc_called(CF *f, int v, int blk) {
     return -1;
   int p = f->par[v];
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != v || nt_ref(nt, p, "block") >= 0 ||
-      !cf_blk_call_name(nt_str(nt, p, "name")) || sp_streq(nt_str(nt, p, "name"), "==="))
+      !cf_blk_call_name(nt_str(nt, p, "name")) || nt_name_is(nt, p, SYM_CASE_EQ))
     return -1;
   const char *names[CF_YARGS], *rest = NULL;
   int plain = 1, np = cf_block_params(f, blk, names, CF_YARGS, &plain, &rest);
@@ -8335,20 +8330,16 @@ static int cfj_slot_is(const CfjSlot *r, char k, const char *nm) {
 /* the slot kind of a write node's kind: 'l', 'i', 'c', 'g', or 0; *rmw: an
    op-write, `||=` or `&&=`, which reads the slot before it writes */
 static char cfj_write_slot(NodeKind k, int *rmw) {
+  uint32_t t = nt_kind_traits(k);
   *rmw = 0;
-  switch (k) {
-  case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_LocalVariableWriteNode: return 'l';
-  case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_InstanceVariableWriteNode: return 'i';
-  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_ClassVariableWriteNode: return 'c';
-  case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: *rmw = 1; /* fallthrough */
-  case NK_GlobalVariableWriteNode: return 'g';
-  case NK_CallOperatorWriteNode: case NK_CallOrWriteNode: case NK_CallAndWriteNode: *rmw = 1; return 'a';
-  case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: *rmw = 1; return 'x';
-  default: return 0;
-  }
+  if (!(t & NTK_ASSIGN_W) || !(t & (NTK_VAR_SLOT | NTK_CALL_W | NTK_INDEX_W))) return 0;
+  *rmw = (t & NTK_COMPOUND_W) != 0;
+  if (t & NTK_LOCAL)   return 'l';
+  if (t & NTK_IVAR)    return 'i';
+  if (t & NTK_CVAR)    return 'c';
+  if (t & NTK_GVAR)    return 'g';
+  if (t & NTK_CALL_W)  return 'a';
+  return 'x';
 }
 /* Do the facts follow node v's value? Not where they say every class, nor
    where they hold classes of the program's beside a builtin part: such a set

@@ -1,0 +1,8 @@
+[10]
+[TypeError, "no implicit conversion of D into Proc"]
+{a: 1}
+{a: 1}
+[TypeError, "no implicit conversion of Opts into Hash"]
+[TypeError, "no implicit conversion of Opts into Hash"]
+[-3]
+TypeError

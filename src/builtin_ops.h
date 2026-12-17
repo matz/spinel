@@ -174,6 +174,7 @@ typedef enum {
   BOPE_HASH_ASSOC,        /* assoc / rassoc */
   BOPE_HASH_COMPACT,      /* Hash#compact */
   /* Array (codegen_call_array.c) */
+  BOPE_ARRAY_BSEARCH,     /* Array#bsearch / #bsearch_index */
   BOPE_ARRAY_SHIFT_N,     /* Array#shift(n) / #pop(n) */
   BOPE_ARRAY_CYCLE_N,     /* Array#cycle(n) without a block, materialized */
   BOPE_ARRAY_LAST,        /* Array#last */
@@ -195,7 +196,6 @@ typedef enum {
   BOPE_ARRAY_SUM0,        /* Array#sum without a seed or a block */
   BOPE_ARRAY_COMPACT_BANG, /* Array#compact! / #flatten! with no depth */
   BOPE_ARRAY_FLATTEN,     /* Array#flatten / #flatten(depth) / #flatten!(depth) */
-  BOPE_ARRAY_PUSH,        /* Array#push / << / append of one value (poly) */
   BOPE_ARRAY_INSERT_N,    /* Array#insert(i, v...) (poly) */
   BOPE_ARRAY_TRANSPOSE,   /* Array#transpose (poly) */
   BOPE_ARRAY_NIL_RECV,    /* Array#length / size / count / empty? / to_a / entries: a receiver that may be nil is tested */

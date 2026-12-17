@@ -24261,7 +24261,11 @@ const char *str_format_fn_lit(const char *f) {
 const char *str_format_fn(Compiler *c, int recv) {
   int r = recv >= 0 ? nt_paren_single(c->nt, recv) : -1;
   if (r < 0) r = recv;
-  return str_format_fn_lit(r >= 0 && nt_kind(c->nt, r) == NK_StringNode ? nt_str(c->nt, r, "content") : NULL);
+  const char *f = r >= 0 && nt_kind(c->nt, r) == NK_StringNode ? nt_str(c->nt, r, "content") : NULL;
+  /* Ruby formats bytes past a NUL. The C-string scan cannot rule out
+     a float conversion in the suffix, so keep the full formatter. */
+  if (f && memchr(f, 0, nt_str_len(c->nt, r, "content"))) f = NULL;
+  return str_format_fn_lit(f);
 }
 /* See codegen_call_arms.h. */
 /* Does building the format run code that allocates, though what it answers

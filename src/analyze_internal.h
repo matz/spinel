@@ -1078,6 +1078,9 @@ int desugar_class_eval_value(Compiler *c);
 int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
 void an_lower_record_index_alias(Compiler *c, int id, int ci);
+/* Record constructor alias reached by a literal send to a constant or
+   fixed class self. Return the alias node and set *owner, or return -1. */
+int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);
 int desugar_builtin_class_var_recv(Compiler *c);
 int desugar_class_body_bare_new(Compiler *c);
 int desugar_bare_spawn(Compiler *c);
@@ -1441,6 +1444,7 @@ int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);

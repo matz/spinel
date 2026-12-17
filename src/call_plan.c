@@ -3730,13 +3730,18 @@ static int ct_send_shadow(Compiler *c, int id, const char *name) {
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
 }
 
-int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
-  if (!c->has_cm_builtin_alias || !name || cls < 0 || cls >= c->nclasses || !c->classes[cls].is_struct) return -1;
-  ClassInfo *cl = &c->classes[cls];
+/* A NULL name asks whether the owner has any captured constructor. */
+static int record_index_alias_node(Compiler *c, int cls, const char *name) {
+  if (!c->has_cm_builtin_alias || cls < 0 || cls >= c->nclasses || !c->classes[cls].is_struct) return -1;
+  const ClassInfo *cl = &c->classes[cls];
   for (int i = 0; i < cl->naliases; i++)
-    if (cl->alias_sg[i] && sp_streq(cl->alias_new[i], name) &&
+    if (cl->alias_sg[i] && (!name || sp_streq(cl->alias_new[i], name)) &&
         nt_int(c->nt, cl->alias_node[i], "record_index_alias", 0)) return cl->alias_node[i];
   return -1;
+}
+
+int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
+  return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
 /* On the owner, following the fallback's alias into a later definition
@@ -16603,14 +16608,19 @@ static int cls_guarded_miss(Compiler *c, int id, int k, const char *name) {
 
 int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name, int argc, int in_proc) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
-  if (!name || cls_builtin_answers(name) || cplan_object_method_named(c, name) ||
+  if (!name) return 0;
+  /* A guarded constructor has a known owner. A builtin on an
+     unrelated class (Math.sqrt, for example) cannot answer here. */
+  int guarded = cls_guarded_miss(c, id, k, name);
+  if ((guarded ? cplan_other_answers(c, k, 1, name, 0) : cls_builtin_answers(name)) ||
+      cplan_object_method_named(c, name) ||
       cplan_object_method_named(c, "method_missing")) return 0;
   if (cplan_has_method(c, id, k, name, CT_CMETHOD) || cplan_cls_own_sg_answers(c, id, k, name, argc) ||
       cplan_cmethod_target(c, id, k, "method_missing", 0) >= 0) return 0;
   for (int j = 0; j < c->nclasses; j++)
     if (cls_reopen_answers(c, id, j, name)) return 0;
   if (cplan_sg_cm_absent_at(c, id, k, name, 0)) return 1;
-  return !const_cmethod_may_be_made_at_run(c, name, in_proc, cls_guarded_miss(c, id, k, name));
+  return !const_cmethod_may_be_made_at_run(c, name, in_proc, guarded);
 }
 
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
@@ -25736,6 +25746,10 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
           : ver_cond_accessor(c, &vs[i]) ? 2
           : (d->may && ver_in_md_guard(c->nt, par, d->node)) ? 4 : 0;
     if (st < 0 || par[st] < 0 || (d->may == LR_MAY_IN && st != d->node) || ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
+    /* Removing the record's hook clears its cell (ver_cells_write).
+       The entry's ordinary fallback handles that state. */
+    if (d->kind == LR_REMOVE && sg && is_method_missing_method(name) &&
+        cls >= 0 && c->classes[cls].is_struct && !elab_history_open(c, cls, sg, name)) continue;
     if (string_guard && d->kind == LR_UNDEF) {
       vs[na] = vs[i];
       to[na++] = -1;
@@ -26604,6 +26618,13 @@ static void ver_named_asks(Compiler *c, int demand) {
   VerNamedAsks q;
   ver_named_facts(c, &q, demand);
   elab_open_histories(c, ver_named_one, &q);
+  /* A send to a saved record constructor can reach method_missing
+     before either definition runs. The send exposes the name only
+     after this pass. Use the usual version entry for the hook. */
+  if (c->has_cm_builtin_alias && c->has_record && elab_method_versions(c, METHOD_MISSING_NAME))
+    for (int k = 0; k < c->nclasses; k++)
+      if (record_index_alias_node(c, k, NULL) >= 0 && !elab_history_open(c, k, 1, METHOD_MISSING_NAME))
+        ver_named_one(&q, k, 1, METHOD_MISSING_NAME);
   /* A guaranteed own definition still has an initial builtin while a
      prepended method calls super before the definition runs. */
   int sci = comp_core_class(c, CORE_STRING);

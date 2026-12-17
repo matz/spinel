@@ -5019,8 +5019,20 @@ static void cf_call(CF *f, int v) {
   int blk = nt_ref(nt, v, "block");
   if (!nm) { cf_all(f, v); return; }
   /* `send(:m, a, b)` with the name a literal is the call `m(a, b)` */
-  { const char *lit = cf_send_literal(nt, nm, argv, argc);
-    if (lit) { nm = lit; argv++; argc--; } }
+  const char *lit = cf_send_literal(nt, nm, argv, argc);
+  /* This walk precedes send lowering. Include the constructor result
+     and member flow even when an earlier definition may also answer. */
+  if (lit && c->has_cm_builtin_alias && blk < 0) {
+    int owner, an = an_record_send_alias(c, v, r, lit, &owner);
+    if (an >= 0) {
+      if (an_class_owns_send(c, v, owner, nm)) lit = NULL;
+      else {
+        cf_construct(f, v, owner, argv + 1, argc - 1, blk, "[]");
+        if (elab_def_before_call(c, v, an)) return;
+      }
+    }
+  }
+  if (lit) { nm = lit; argv++; argc--; }
   /* `K.exception(a)` on a class of Exception named here is `K.new(a)`: the
      walk comes ahead of the call's desugaring (desugar_exception_class_ctor) */
   if (is_exception_ctor_name(nm)) {

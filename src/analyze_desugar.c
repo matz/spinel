@@ -7751,6 +7751,11 @@ static int send_poly_user_answers(Compiler *c, int id, int recv, const char *nam
   return 0;
 }
 
+/* Class flow already knows the receiver and cannot ask infer_type. */
+int an_class_owns_send(Compiler *c, int id, int ci, const char *name) {
+  return send_top_answers(c, id, name) || send_own_in_chain(c, id, ci, name, 1);
+}
+
 static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
   if (send_top_answers(c, id, name)) return 1;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {

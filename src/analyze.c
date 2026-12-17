@@ -43070,52 +43070,71 @@ static int cm_alias_prior_arm(Compiler *c, int id, int ci, int an, const char *f
   return sd_if(nt, pred, call, other);
 }
 
+static int cm_alias_owner(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) return const_node_class_index(c, recv);
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return -1;
+  Scope *sc = comp_scope_of(c, id);
+  return sc && sc->is_cmethod ? sc->class_id : -1;
+}
+
+static void cm_alias_set_receiver(Compiler *c, int id, int ci) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) {
+    recv = nt_new_node(nt, "ConstantReadNode");
+    comp_grow_node_arrays(c);
+    c->nscope[recv] = c->nscope[id];
+    nt_node_set_ref(nt, id, "receiver", recv);
+  }
+  else if (nt_kind(nt, recv) == NK_SelfNode) nt_node_reset(nt, recv, "ConstantReadNode");
+  if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+    nt_node_set_str(nt, recv, "name", c->classes[ci].name);
+    comp_node_set_class(c, recv, ci);
+  }
+}
+
 /* `Time.stamp(a)` where the alias may not be made yet ->
    `($flag ? Time.stamp(a) : Time.stamp(a))`: the first is renamed to the
    builtin's call, the second stays as written and raises the NoMethodError
    CRuby raises for a method that is not there. */
-static void cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm) {
+static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   char flag[400];
   cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
   int base = nt->count;
+  /* Retargeted sends run after scope construction. Evaluate their
+     arguments before the guard and only copy the resulting reads. */
+  int *pre = NULL, np = sent ? sd_hold_call_operands(c, id, &pre, 0) : 0;
+  if (np < 0) { free(pre); return -1; }
   int live = cm_alias_copy(nt, id, 1), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
   int prior = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
-  int ost = ast_stmts(nt, &ifn, 1);
+  if (pre) pre[np] = ifn;
+  int ost = ast_stmts(nt, pre ? pre : &ifn, np + 1);
+  free(pre);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", ost);
-  /* (a bare or a self call names the class, as the renamed one does: the
-     call as written would be a missing function of the program's) */
-  int er = nt_ref(nt, early, "receiver");
-  if (er < 0) {
-    er = nt_new_node(nt, "ConstantReadNode");
-    nt_node_set_ref(nt, early, "receiver", er);
-  }
-  else if (nt_kind(nt, er) == NK_SelfNode) nt_node_reset(nt, er, "ConstantReadNode");
   comp_stamp_scope_from(c, base, id);
-  if (nt_kind(nt, er) == NK_ConstantReadNode && !nt_str(nt, er, "name")) {
-    nt_node_set_str(nt, er, "name", c->classes[ci].name);
-    comp_node_set_class(c, er, ci);
-  }
+  /* A class-side method_missing needs the class receiver. Otherwise
+     preserve the send's ordinary fallback on self (including Kernel). */
+  if (!sent || prior != early || call_target(c, early, ci, "method_missing", CT_CMETHOD, NULL) >= 0)
+    cm_alias_set_receiver(c, early, ci);
+  if (sent) return live;
   /* (the copies' own calls, and those in their arguments) */
   int end = nt->count;
   for (int k = base; k < end; k++)
     if (nt_kind(nt, k) == NK_CallNode) rewrite_builtin_cm_alias_call_in(c, k, 1);
+  return live;
 }
+
 static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if (!c->has_cm_builtin_alias) return;
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = call_node_own_name(nt, id);
-  int recv = nt_ref(nt, id, "receiver"), ci = -1;
   if (!nm || cplan_builtin_call(c, id) || nt_int(nt, id, "cm_alias_early", 0)) return;
-  if (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv))))
-    ci = const_node_class_index(c, recv);
-  else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-    int si = c->nscope[id];
-    ci = si >= 0 && c->scopes[si].is_cmethod ? c->scopes[si].class_id : -1;
-  }
+  int recv = nt_ref(nt, id, "receiver"), ci = cm_alias_owner(c, id, recv);
   if (ci < 0 || !c->classes[ci].name || c->classes[ci].naliases == 0) return;
   int an = batch ? cm_alias_flag_node(ci, nm) : -1;
   int index = an >= 0 && c->classes[ci].is_struct;
@@ -43132,7 +43151,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
     if (index && elab_cmp(elab_point_of(c, an), elab_point_of(c, def >= 0 ? def : id)) == PROG_BEFORE)
       unsure = 0;
     else if (unsure || def >= 0 || nt_int(nt, an, "record_alias_prior", 0)) {
-      cm_alias_wrap_checked(c, id, ci, nm);
+      cm_alias_wrap_checked(c, id, ci, nm, 0);
       return;
     }
   }
@@ -43145,17 +43164,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   }
   if (!nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
   char *target = sp_xstrdup(rn);
-  if (recv < 0) {
-    recv = nt_new_node(nt, "ConstantReadNode");
-    comp_grow_node_arrays(c);
-    c->nscope[recv] = c->nscope[id];
-    nt_node_set_ref(nt, id, "receiver", recv);
-  }
-  else if (nt_kind(nt, recv) == NK_SelfNode) nt_node_reset(nt, recv, "ConstantReadNode");
-  if (nt_kind(nt, recv) == NK_ConstantReadNode) {
-    nt_node_set_str(nt, recv, "name", c->classes[ci].name);
-    comp_node_set_class(c, recv, ci);
-  }
+  cm_alias_set_receiver(c, id, ci);
   if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
   nt_node_set_str(nt, id, "name", target);
   nt_mark_builtin_call(nt, id);
@@ -43236,7 +43245,7 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
       nt_int(nt, id, "cm_alias_checked", 0) || nt_int(nt, id, record ? "record_alias_else" : "cm_alias_early", 0)) return 0;
   NodeKind rk = nt_kind(nt, recv);
   if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
-      rk != NK_CallNode && rk != NK_ParenthesesNode) return 0;
+      rk != NK_CallNode && rk != NK_ParenthesesNode && !(record && rk == NK_LocalVariableWriteNode)) return 0;
   if (!record) {
     int owners = 0;
     for (int i = 0; i < g_ncm_alias_flagged; i++)
@@ -43268,6 +43277,34 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
   return 1;
 }
 
+/* See analyze_internal.h. */
+int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner) {
+  int ci = cm_alias_owner(c, id, recv);
+  int an = cplan_record_index_alias_node(c, ci, nm);
+  if (an < 0) return -1;
+  if ((recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) &&
+      (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2 || class_has_subclass(c, ci))) return -1;
+  *owner = ci;
+  return an;
+}
+
+/* A send exposes the name after the pass over direct aliases. A local
+   may already have folded to its class by then. */
+static int cm_alias_record_send(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_int(nt, id, "cm_alias_early", 0) || cplan_builtin_call(c, id)) return 0;
+  const char *nm = call_node_own_name(nt, id);
+  int ci, an = an_record_send_alias(c, id, recv, nm, &ci);
+  if (an < 0) return 0;
+  if (!elab_def_before_call(c, id, an)) {
+    id = cm_alias_wrap_checked(c, id, ci, nm, 1);
+    if (id < 0) return 0;
+  }
+  cm_alias_set_receiver(c, id, ci);
+  an_lower_record_index_alias(c, id, ci);
+  return 1;
+}
+
 /* Wait for receiver types. An ordinary instance method with the same
    name must not acquire a constructor arm. */
 static int desugar_record_value_aliases(Compiler *c) {
@@ -43284,8 +43321,11 @@ static int desugar_record_value_aliases(Compiler *c) {
   int changed = 0;
   for (int i = 0; i < count; i++) {
     int id = calls[i], recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && nt_ref(nt, id, "block") < 0 && comp_ntype(c, recv) == TY_CLASS)
-      changed |= cm_alias_value_call(c, id, 1);
+    if (nt_ref(nt, id, "block") >= 0) continue;
+    if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) {
+      if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
+        changed |= cm_alias_record_send(c, id, recv);
+    } else if (comp_ntype(c, recv) == TY_CLASS) changed |= cm_alias_value_call(c, id, 1);
   }
   free(calls);
   return changed;
@@ -49118,7 +49158,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_class_eval_value", desugar_class_eval_value(c));
     ch |= AN_PASS("desugar_instance_eval_builtin", desugar_instance_eval_builtin(c));    /* "s".instance_eval { m } -> splice on a temp */
     ch |= AN_PASS("desugar_builtin_class_var_recv", desugar_builtin_class_var_recv(c));   /* k = Array; k.new(..) -> Array.new(..) */
-    ch |= AN_PASS("desugar_record_value_aliases", desugar_record_value_aliases(c));
     ch |= AN_PASS("desugar_compose_method_operand", desugar_compose_method_operand(c));   /* proc >> meth -> proc >> meth.to_proc */
     ch |= AN_PASS("desugar_array_op_to_ary", desugar_array_op_to_ary(c));          /* [1] + w -> [1] + w.to_ary (w answers to_ary) */
     ch |= AN_PASS("desugar_masgn_to_ary", desugar_masgn_to_ary(c));             /* a, b = w -> a, b = w.to_ary (w answers to_ary) */
@@ -49150,6 +49189,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_enumerable_chain", desugar_enumerable_chain(c));               /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
     ch |= AN_PASS("desugar_implicit_send", desugar_implicit_send(c));            /* send(:m, a) -> m(a) on self */
     ch |= AN_PASS("desugar_public_send_recv", desugar_public_send_recv(c));         /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
+    ch |= AN_PASS("desugar_record_value_aliases", desugar_record_value_aliases(c));
     ch |= AN_PASS("desugar_core_initialize_calls", desugar_core_initialize_calls(c));   /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
     ch |= AN_PASS("desugar_random_number_calls", desugar_random_number_calls(c));   /* Random.random_number(10) -> Random.rand(10) */
     ch |= AN_PASS("desugar_class_value_builtin_cmethod", desugar_class_value_builtin_cmethod(c));   /* k.now on a boxed Time -> k.equal?(Time) ? Time.now : k.now */

@@ -18,7 +18,6 @@
    open-addressed hash probe returning a 192-bit trait bitset. */
 
 #define BN_TRAIT_CAP 2048u
-typedef struct { uint64_t w[3]; } BnTraits;
 typedef struct { const char *name; BnTraits t; } BnTraitSlot;
 static BnTraitSlot bn_trait_ht[BN_TRAIT_CAP];
 static int bn_trait_ready = 0;
@@ -449,6 +448,10 @@ static inline BnTraits bn_traits(const char *s) {
   }
 }
 
+BnTraits bn_traits_of(const char *s) {
+  return bn_traits(s);
+}
+
 int bn_has(const char *s, unsigned bit) {
   if (bit >= BN_TRAIT_COUNT) return 0;
   BnTraits t = bn_traits(s);
@@ -492,14 +495,6 @@ int is_value_constructor(const char *recv, const char *meth) {
 /* `Array.new(...)`, by its receiver's constant name and the method */
 int is_array_new(const char *recv, const char *meth) {
   return is_array_class_name(recv) && meth && sp_streq(meth, "new");
-}
-
-int is_method_invoke(const char *n) {
-  return is_call_alias(n) || sp_streq(n, "===");
-}
-
-int is_int_arith_op(const char *n) {
-  return is_basic_arith(n) || sp_streq(n, "%");
 }
 
 int is_send_family(const char *n) {
@@ -565,11 +560,6 @@ int is_deferred_block_call(const char *recv, const char *n) {
          (sp_streq(recv, "ObjectSpace") && sp_streq(n, "define_finalizer"));
 }
 
-int is_run_grouping(const char *n) {
-  return n && (sp_streq(n, "chunk_while") || sp_streq(n, "slice_when") || sp_streq(n, "slice_before") ||
-         sp_streq(n, "slice_after") || sp_streq(n, "chunk"));
-}
-
 /* The visibility a bare `module_function` / `public` / `private` /
    `protected` sets: BVIS_* as named, 0 for any other name. */
 int visibility_of_name(const char *n) {
@@ -613,19 +603,11 @@ int builtin_operator_cut(const char *name, const char *gone) {
   return BCUT_NONE;
 }
 
-int is_eval_exec_family(const char *n) {
-  return is_class_eval_family(n) || sp_streq(n, "instance_eval") || sp_streq(n, "instance_exec");
-}
-
 /* The calls that read the frame a String of code runs in: one that runs
    code itself, the frame's binding, and its file's directory, which an
    eval's text answers its own */
 int is_eval_frame_reader(const char *n) {
   return is_code_eval_name(n) || is_eval_exec_family(n) || sp_streq(n, "binding") || sp_streq(n, "__dir__");
-}
-
-int is_proc_invoke(const char *n) {
-  return is_call_or_yield(n) || sp_streq(n, "===");
 }
 
 /* The names of the calls that add to $LOAD_PATH: Array's pushes and concat. */
@@ -691,21 +673,6 @@ int is_name_checked_call(const char *n) {
                class_method_vis_of_name(n) || sp_streq(n, "ruby2_keywords"));
 }
 
-int is_find_or_take_while(const char *n) {
-  return sp_streq(n, "find") || sp_streq(n, "detect") || sp_streq(n, "take_while");
-}
-
-/* each_slice each_cons each_with_index find_index: the Enumerable names
-   whose blockless Enumerator, or value search, a program Enumerable answers
-   by running its #each only as far as it is read (__to_enum_each) */
-int is_each_gen_reader(const char *n) {
-  return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index"));
-}
-
-int is_seq_index_call(const char *n) {
-  return is_slice_alias(n) || sp_streq(n, "[]=") || sp_streq(n, "slice!") || sp_streq(n, "byteslice");
-}
-
 /* A method name written as an identifier: a letter or `_` (or a non-ASCII byte) then letters, digits and `_`,
    with a `?` or `!` last: no setter (`x=`), no operator, no `[]`. */
 int is_identifier_method_name(const char *n) {
@@ -761,20 +728,9 @@ ClassSuperArm class_super_arm(const char *n) {
   return CSA_NONE;
 }
 
-int is_eq_or_eqq_name(const char *n) {
-  return is_class_compare(n) || sp_streq(n, "===");
-}
-
-int is_send_or_method(const char *n) {
-  return is_send_family(n) || sp_streq(n, "method");
-}
-
-int is_self_rebinding_call(const char *n) {
-  return is_eval_exec_family(n) || sp_streq(n, "define_singleton_method");
-}
-/* ...and every call whose block runs with another self than the code
-   around it: those, define_method's (an instance), a class builder's (the
-   new class) */
+/* Every call whose block runs with another self than the code around it:
+   is_self_rebinding_call's, define_method's (an instance), a class builder's
+   (the new class). */
 int is_block_self_call(const char *recv, const char *n) {
   return n && (is_self_rebinding_call(n) || is_define_method_name(n) || is_class_builder(recv, n));
 }
@@ -791,10 +747,6 @@ int is_bound_method_maker(const char *n) { return n && (sp_streq(n, METHOD_NAME)
 
 int is_const_reaching_name(const char *n) {
   return n && (is_constant_or_object_reflection(n) || is_constants_list_name(n) || is_const_table_def_name(n) || is_remove_const_name(n));
-}
-
-int is_const_query_name(const char *n) {
-  return sp_streq(n, "const_get") || is_const_defined_name(n) || sp_streq(n, "const_source_location");
 }
 
 /* the methods a definition runs when the program defines them: inherited
@@ -874,11 +826,6 @@ int is_object_loader(const char *recv, const char *meth, int argc) {
   }
 }
 
-/* UnboundMethod#bind and bind_call */
-int is_method_bind_name(const char *n) {
-  return is_bind_name(n) || is_bind_call(n);
-}
-
 /* Timeout.timeout(sec, klass): raises klass.new when the time runs out */
 int is_timeout_call(const char *recv, const char *meth) {
   return recv && meth && sp_streq(recv, "Timeout") && sp_streq(meth, "timeout");
@@ -886,14 +833,6 @@ int is_timeout_call(const char *recv, const char *meth) {
 
 int is_format_call_name(const char *n) {
   return is_format_alias(n) || is_printf_name(n);
-}
-
-/* A call that tells an ivar assigned from one never assigned: the
-   reflective readers and removal, and the default inspect (inspect, and p
-   and pp, which print it) */
-int is_ivar_presence_read(const char *n) {
-  return is_ivar_list_name(n) || sp_streq(n, "instance_variable_defined?") ||
-         is_ivar_remove_name(n) || is_inspect_name(n) || is_inspect_print(n);
 }
 
 /* A builtin class whose values keep their ivars in the runtime's map
@@ -913,10 +852,6 @@ const char *handle_attr_store(const char *n, int write) {
   return NULL;
 }
 
-int encoding_mutator_max_argc(const char *n) {
-  return sp_streq(n, "encode!") ? 3 : 2;
-}
-
 /* BasicSocket#send's arities: to the connected peer (mesg, flags), to a
    packed sockaddr (mesg, flags, dest_sockaddr), and UDPSocket's to a host
    and port (mesg, flags, host, port) */
@@ -924,16 +859,8 @@ int is_socket_send_argc(int argc) {
   return argc >= 2 && argc <= 4;
 }
 
-int is_io_write(const char *n) {
-  return sp_streq(n, "write") || is_io_syswrite(n);
-}
-
 int cmethod_block_closes_handle(const char *cls, const char *n) {
   return cls && n && sp_streq(n, "open") && (sp_streq(cls, "File") || sp_streq(cls, "Dir"));
-}
-
-int is_casecmp_family(const char *n) {
-  return sp_streq(n, "casecmp") || is_casecmp_predicate(n);
 }
 
 int str_int_promotes(const char *n, int argc) {
@@ -956,25 +883,6 @@ const char *typed_array_adapter_op(const char *n) {
   return !n ? NULL : sp_streq(n, "[]") ? "get" : is_index_assign(n) ? "set" : sp_streq(n, "push") ? "push" : NULL;
 }
 
-/* The formats Spinel's runtime writes and reads itself once "time" is
-   required, which CRuby's time.rb (packages/time) defines in Ruby: Time#x
-   and Time.x for each. time.rb's own definitions of them are not what a
-   program reaches here; its parse and strptime are (#9946). */
-int is_time_native_format(const char *n) {
-  return is_iso8601_alias(n) || sp_streq(n, "httpdate") || is_rfc2822_alias(n);
-}
-
-/* Time's class-method parsers: parse, strptime and the native formats */
-int is_time_parser_name(const char *n) {
-  return sp_streq(n, "parse") || sp_streq(n, "strptime") || is_time_native_format(n);
-}
-
-/* The methods CRuby makes private wherever they are defined:
-   initialize, its copy forms, and respond_to_missing? */
-int is_implicitly_private_name(const char *n) {
-  return n && (is_initialize_hook_name(n) || sp_streq(n, "respond_to_missing?"));
-}
-
 /* the methods Ruby makes private wherever they are defined, which every
    object has: public_method finds them and refuses them */
 int builtin_private_object_method(const char *n) {
@@ -986,19 +894,12 @@ int builtin_private_object_method(const char *n) {
 int is_initialize_family(const char *n) {
   return is_initialize_copy_name(n) || is_initialize_name(n);
 }
-int is_initialize_hook_name(const char *n) {
-  return is_initialize_family(n) || sp_streq(n, "initialize_clone") || sp_streq(n, "initialize_dup");
-}
 
 /* Does the builtin of this name take keywords in CRuby? The rows say so for
    the names that have one (BOPF_KEYWORDS); readlines, readline and the
    Kernel conversion functions have none. */
 int builtin_name_takes_keywords(const char *n) {
   return n && (bop_name_keywords(n) || bn_has(n, BN_NAME_TAKES_KEYWORDS));
-}
-
-int is_range_end_value(const char *n) {
-  return is_range_end_reader(n) || sp_streq(n, "max");
 }
 
 /* The first row of each name, through a table hashed on the first ask: the
@@ -1034,41 +935,12 @@ int builtin_core_class_slot(const char *n) {
   return -1;
 }
 
-/* A class or module besides the builtin classes (is_builtin_reopen) whose
-   methods every builtin value may run: Object, BasicObject, Kernel,
-   Comparable, Enumerable, Module. */
-int is_builtin_method_host_name(const char *n) {
-  return is_object_root(n) || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || sp_streq(n, "Module");
-}
-
-/* The four builtin classes that also live under Thread (`Thread::Mutex`). */
-int is_thread_class_name(const char *n) {
-  return is_queue_class_name(n) || sp_streq(n, "Mutex") || sp_streq(n, "ConditionVariable");
-}
-
-/* A constant whose use makes the program threaded: Thread, Monitor and the
-   classes under Thread. */
-int is_threading_name(const char *n) {
-  return is_thread_const_name(n) || sp_streq(n, "Monitor") || is_thread_class_name(n);
-}
-
 int gvar_name_runtime_owned(const char *n) {
   if (!n) return 0;
   /* (the run time's globals are defined from the start: $_, $~, $0, $-w,
      $stdout, $LOAD_PATH, $VERBOSE, $FILENAME and their kin) */
   return !n[0] || (!n[1] && !isalpha((unsigned char)n[0])) || n[0] == '-' ||
          is_runtime_gvar_name(n);
-}
-int gvar_runtime_owned(const char *gn) {
-  return gn && gn[0] == '$' && gvar_name_runtime_owned(gn + 1);
-}
-
-int is_ivar_access(const char *n) {
-  return sp_streq(n, "instance_variable_get") || is_ivar_set_name(n);
-}
-
-int is_string_append_or_prepend(const char *n) {
-  return is_append_concat(n) || sp_streq(n, "prepend");
 }
 
 /* The arguments String mutator `n`, called with `argc` of them, takes as
@@ -1092,14 +964,6 @@ static int builtin_name_in(const char *name, const char *const *names) {
   return 0;
 }
 
-/* The globals the runtime sets, by name without the `$` (the punctuation ones
-   are told by their spelling): their values are the runtime's objects, not
-   a write of the program's. tools/runtime_gvar_check.rb holds the list
-   against CRuby's global_variables. */
-int is_numbered_param_name(const char *n) {
-  return n && n[0] == '_' && n[1] >= '1' && n[1] <= '9' && !n[2];
-}
-
 /* The constants the runtime defines that are no class or module (the classes are is_builtin_class_name's): the
    standard streams, ARGV and the rest, DATA (which only a program with __END__ has), and every RUBY_ one.
    tools/runtime_gvar_check.rb holds the list against CRuby's Object.constants. */
@@ -1112,9 +976,6 @@ int is_runtime_const_name(const char *n) {
 int builtin_mixin_module_id(const char *n) {
   int id = n ? builtin_class_id(n) : 0;
   return id == -114 || id == -115 || id == -119 || id == -130 ? id : 0;
-}
-int is_file_load_name(const char *n) {
-  return n && (is_require_name(n) || is_load_name(n) || is_autoload_name(n));
 }
 
 /* Does the builtin class of id `bid`, or a builtin class above it, mix in
@@ -1206,12 +1067,6 @@ int builtin_enumerable_owns(const char *cls, const char *m) {
   int a;
   if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash"))) return 0;
   return !builtin_method_known(cls, m) && builtin_enumerable_arity(m, &a);
-}
-
-/* Method#arity of a Comparable method: between?(min, max), clamp(min, max)
-   or clamp(range), and the one-operand comparisons. */
-int builtin_comparable_arity(const char *m) {
-  return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1;
 }
 
 /* Numeric's own methods on Integer and Float, which inherit them */
@@ -1353,8 +1208,6 @@ int is_engine_string_const(const char *n) {
      constant the program must not be taken to define, and RUBY_PATCHLEVEL is an Integer) */
   return bn_has(n, BN_ENGINE_STRING_CONST);
 }
-/* to_proc curry: a proc made of a Symbol, a Method or a proc */
-int is_proc_conversion_name(const char *n) { return is_to_proc_name(n) || (n && sp_streq(n, "curry")); }
 
 /* Dir's surface rewrites keep the written name distinct from the builtin
    operation it lowers to. The iterator aliases apply only without a block. */
@@ -1610,9 +1463,6 @@ int is_method_list(const char *n) {
 /* A list of the methods a chain answers (methods, public_methods and the instance-method lists, which a class
    or module asks for its instances), not the singleton list, which names an object's own */
 int is_chain_method_list(const char *n) { return method_list_vis_mask(n) && !is_singleton_method_list(n); }
-/* The Module methods that read a class's method table: the instance-method
-   lists and instance_method */
-int is_instance_method_table_read(const char *n) { return n && (is_instance_method_list(n) || sp_streq(n, "instance_method")); }
 /* Does the builtin Module / Class method n answer from its receiver's
    class: an instance-method listing, const_defined?, class_variable_get,
    class_variable_set, class_variable_defined? (the Class emitters a
@@ -3288,12 +3138,6 @@ const char *builtin_next_class_answering(int *i, const char *m) {
   return NULL;
 }
 static int self_fact_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
-/* main's own methods, beside Object's: its singleton's (main_singleton_method)
-   and the private ones a top-level body calls as a class body would
-   (`include`, `private`, `define_method`, ...) */
-int main_self_method(const char *m) {
-  return main_singleton_method(m) || bn_has(m, BN_MAIN_SELF_METHOD);
-}
 /* See builtin_names.h. Kernel's module functions and Object's surface
    answer on every self; the facts' Object, BasicObject and Kernel methods
    too, Module's on a module or class, Class's on a class. A binary search
@@ -3328,9 +3172,6 @@ int is_define_method_name(const char *n) {
 /* lambda define_method define_singleton_method: the builtins whose literal
    block's `return` leaves only the block (a lambda's, a method body's) */
 const char *const block_return_binder_names[] = { "lambda", DEFINE_METHOD_NAME, "define_singleton_method", NULL };
-int is_block_return_binder_name(const char *n) {
-  return n && (is_lambda_constructor(n) || is_define_method_name(n) || is_define_singleton_method_name(n));
-}
 /* Module#method_defined? and its visibility kin */
 int is_method_defined_query(const char *n) {
   return method_defined_vis_mask(n) != 0;
@@ -3341,13 +3182,6 @@ int method_defined_vis_mask(const char *n) {
   for (size_t i = 0; n && i < sizeof mdef_tbl / sizeof mdef_tbl[0]; i++)
     if (sp_streq(n, mdef_tbl[i].name)) return mdef_tbl[i].mask;
   return 0;
-}
-/* respond_to? or a *method_defined? query: whether one method by name is there */
-int is_method_presence_name_query(const char *n) {
-  return is_respond_to_name(n) || is_method_defined_query(n);
-}
-int is_method_presence_reader(const char *n) {
-  return is_method_presence_name_query(n) || is_method_list(n);
 }
 
 /* The encoding `Encoding::<nm>` names, or NULL. CRuby defines a constant
@@ -3390,13 +3224,6 @@ int strh_op(const char *n, int argc, int block) {
 
 int is_order_op(const char *n) { return is_ascending_order_op(n) || (n && (sp_streq(n, ">") || sp_streq(n, ">="))); }
 
-int is_identity_value_name(const char *n) { return is_hash_name(n) || is_object_id_name(n); }
-int builtin_call_reads_identity(const char *n) {
-  return n && (is_class_compare(n) || is_case_eq(n) || is_identity_value_name(n));
-}
-
-int is_object_hook_name(const char *n) { return is_hash_name(n) || (n && sp_streq(n, "eql?")) || is_spaceship_name(n); }
-
 /* File::Stat's predicates, which the TY_IO arms answer for the handle a stat
    is carried in: the mode predicates by their slot in sp_stat_pred (zero?,
    slot 1, has its own poly arm), the type predicates by theirs in
@@ -3425,10 +3252,6 @@ int stat_field_slot(const char *name) {
   for (int k = 0; boxed_stat_sfield[k]; k++)
     if (sp_streq(name, boxed_stat_sfield[k])) return k;
   return -1;
-}
-/* mode or one of those fields */
-int boxed_stat_name(const char *name) {
-  return sp_streq(name, "mode") || stat_field_slot(name) >= 0;
 }
 
 /* File::Stat shares the TY_IO carrier with streams, but does not
@@ -3786,10 +3609,6 @@ int is_method_handoff_name(const char *n) {
          !sp_streq(n, "respond_to?") && !is_method_defined_query(n);
 }
 
-int is_singleton_reach_call(const char *n) {
-  return n && (sp_streq(n, "define_singleton_method") || sp_streq(n, "extend") ||
-               sp_streq(n, "singleton_class") || is_instance_eval_family(n));
-}
 /* A call on a module that makes its singleton class, given argc
    arguments: CRuby makes a module's singleton class only on the first of
    its makers, and Method's NameError names it `#<Class:M>` from then on,
@@ -3801,11 +3620,6 @@ int is_singleton_class_maker(const char *n, int argc) {
   if (!n) return 0;
   if (sp_streq(n, "module_function")) return argc > 0;
   return bn_has(n, BN_SINGLETON_CLASS_MAKER);
-}
-/* The attribute declarations (`attribute`/`attributes` are Spinel's own
-   compile-time class-body declarations, accessors as attr_accessor's) */
-int is_attr_name(const char *n) {
-  return n && (sp_streq(n, "attr") || is_attr_reader_family(n) || is_attr_writer_family(n));
 }
 /* Whether Spinel's class-body `attribute` and `attributes` declare
    accessors: not in a program that defines a method of either name, whose
@@ -3820,11 +3634,6 @@ int is_attr_decl_reader(const char *n) {
 }
 int is_attr_decl_writer(const char *n) {
   return n && (is_attr_writer_family(n) || is_attr_synonym(n));
-}
-/* A call that may declare a writer: the writer declarations, and `attr`
-   (whose `attr :x, true` form is one) */
-int is_attr_may_write(const char *n) {
-  return n && (is_attr_decl_writer(n) || sp_streq(n, "attr"));
 }
 /* The class-body declarations that run no code of the class's own: a
    visibility change (of instance methods, class methods or constants), an
@@ -3896,10 +3705,6 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     }
   }
   return 0;
-}
-int is_method_list_call(const char *n) {
-  return n && (sp_streq(n, "attr") || is_attr_reader_family(n) || is_attr_writer_family(n) ||
-               sp_streq(n, "remove_method") || sp_streq(n, "undef_method"));
 }
 
 /* A name CRuby (or a library spinel provides) answers at the top level: the classes and modules, and the

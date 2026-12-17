@@ -208,6 +208,8 @@ typedef struct {
   uint8_t kind;                   /* FX_TR_* */
   uint8_t singleton;              /* the method runs on a class: "A.m", not "A#m" */
   uint8_t levels;                 /* a block: how many blocks deep in its method */
+  uint64_t call;                  /* the serial of the call of the frame that has a
+                                     block literal now (FxBlock.call); 0 for none */
 } FxTrace;
 
 typedef struct FxFrameStack {
@@ -228,6 +230,8 @@ typedef struct FxBlock {
   int depth;                      /* home->depth; the home is live while
                                      fs->serial[depth] == serial */
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
+  uint64_t call;                  /* the serial of that call; the call runs while
+                                     fs->tr[depth].call == call */
   sp_sym sym;                     /* &:sym */
   int lambda;
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
@@ -258,6 +262,8 @@ typedef struct {
   sp_BoundMethod bm;
   sp_RbVal recv;          /* nil when unbound */
   const FxMethod *m;
+  const struct FxEntry *at; /* the entry of the ancestors where method() found m:
+                               a super in m goes on after it; NULL for none */
   sp_sym name;
   const FxClass *klass;   /* unbound: the class or module that gave it */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
@@ -775,6 +781,7 @@ static void fx_require_exact(const char *path);
 
 /* responds.c */
 static int fx_rs_responds(sp_RbVal r, const char *mn);
+static int fx_rs_singleton(const char *cls, const char *mn);
 static int fx_rs_known(sp_RbVal r, const char *mn);
 static int fx_rs_lacks(sp_RbVal r, const char *mn);
 static int fx_rs_errno_name(const char *name);

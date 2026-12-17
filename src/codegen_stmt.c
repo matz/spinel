@@ -1800,7 +1800,7 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   t = hold_operand(c, x, TY_POLY, 0, t, 1, " ", b);
   int native = repr_native_call_handle(c, v);
   /* (to_s of a String subclass instance is a new String, #9968) */
-  buf_printf(b, is_to_s_name(nt_str(nt, v, "name")) && program_has_strsub(c)
+  buf_printf(b, nt_name_is(nt, v, SYM_TO_S) && program_has_strsub(c)
                 ? "sp_rbval_is_string(_t%d) ? sp_poly_to_s_strbuf(_t%d) : "
                 : "sp_rbval_is_string(_t%d) ? sp_poly_as_strbuf(_t%d) : ", t, t);
   int sn = nt_safe_nav(nt, v), sn_skip = g_sn_skip;
@@ -4523,6 +4523,17 @@ static int pm_keys_fit(Compiler *c, int mi, int pat);
 static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct_keys", ks, mis, c->nclasses + 1), t = -1;
+  /* ...and so does a class whose #deconstruct_keys takes the keys (a parameter, or a rest that holds them): the
+     dispatcher has no pattern, and handed it nil */
+  for (int k = 0; k < c->nclasses && n < c->nclasses + 1; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->instantiated || ki->is_native_class || ki->is_struct || ki->is_data || comp_class_is_module(c, ki)) continue;
+    int seen = 0;
+    for (int i = 0; i < n && !seen; i++) seen = ks[i] == k;
+    int dc = -1, mi = seen ? -1 : comp_deconstruct_keys_method(c, pat, k, &dc);
+    if (mi < 0 || c->scopes[mi].nparams != 1) continue;
+    ks[n] = k; mis[n++] = mi;
+  }
   for (int i = 0; i < n; i++) {
     const ClassInfo *k = &c->classes[ks[i]];
     /* (a version that yields has no function of its own, scope_is_emitted, and one that takes no nil keys
@@ -9264,6 +9275,11 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         if (all_int && ndup < (int)(sizeof vals / sizeof vals[0])) vals[ndup++] = v;
       }
     }
+    /* (a C switch can't host a Ruby `break` that leaves the enclosing loop: an arm that breaks takes the if-else
+       form below, as the statement's case does) */
+    if (all_int && else_c >= 0 && vp_first_jump(c->nt, nt_ref(nt, else_c, "statements"), VJ_BREAK) >= 0) all_int = 0;
+    for (int w = 0; w < nw && all_int; w++)
+      if (vp_first_jump(c->nt, nt_ref(nt, whens[w], "statements"), VJ_BREAK) >= 0) all_int = 0;
     if (all_int) {
       /* an Integer that can be nil: its nil matches no label */
       if (g_case_scrut_oint == t) buf_printf(b, "switch (_o%d.nil ? %lldLL : _t%d) { ", t, case_switch_miss(nt, whens, nw), t);
@@ -16551,7 +16567,7 @@ static int masgn_target_at(const NodeTable *nt, int mw, int i) {
 static int masgn_store_may_change_source(Compiler *c, int t) {
   NodeKind k = nt_kind(c->nt, t);
   /* a program-name store converts its value with to_str, which may run code */
-  if (k == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(c->nt, t, "name"))) return 1;
+  if (k == NK_GlobalVariableTargetNode && nt_name_is2(c->nt, t, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) return 1;
   if (k == NK_SplatNode) {
     int e = nt_ref(c->nt, t, "expression");
     return e >= 0 && masgn_store_may_change_source(c, e);
@@ -16709,7 +16725,7 @@ static int masgn_store_allocates(Compiler *c, int id, int tgt, int boxed) {
   NodeKind kind = nt_kind(nt, tgt);
   if (kind == NK_SplatNode) return nt_ref(nt, tgt, "expression") >= 0;
   /* (the program name holds a frozen copy of its String: sp_program_name_of) */
-  if (kind == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, tgt, "name"))) return 1;
+  if (kind == NK_GlobalVariableTargetNode && nt_name_is2(nt, tgt, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) return 1;
   if (kind == NK_MultiWriteNode || kind == NK_MultiTargetNode) {
     if (kind == NK_MultiTargetNode) {
       int one;
@@ -18975,7 +18991,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       emit_massign_poly_target(c, id, mt, lefts[i], ge.p ? ge.p : "sp_box_nil()", tmpts[i], els[i], indent, b);
       free(ge.p);
     }
-    else if (lk == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, lefts[i], "name"))) {
+    else if (lk == NK_GlobalVariableTargetNode && nt_name_is2(nt, lefts[i], SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
       /* `$0, x = ...`: the program name, as the plain write stores it */
       TyKind gvalt = tmpts ? tmpts[i] : repr_as_ty(c, els[i]);
       int gvalt_h = tmpts_h ? tmpts_h[i] : 0;
@@ -21013,7 +21029,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
      slot's kind. Emitted as its own call it was a poly array, which a typed
      Array slot could not take (`Reg::CONTEXT = Array.new`, the slot typed by
      the pushes elsewhere). */
-  if (vk == NK_CallNode && ty_is_array(lv->type) && is_new_name(nt_str(nt, v, "name")) &&
+  if (vk == NK_CallNode && ty_is_array(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
       nt_ref(nt, v, "block") < 0 && nt_ref(nt, v, "arguments") < 0) {
     int ar = nt_ref(nt, v, "receiver");
     if (ar >= 0 && nt_kind(nt, ar) == NK_ConstantReadNode && nt_name_is(nt, ar, SYM_ARRAY)) v_empty_arr = 1;
@@ -21023,7 +21039,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
      the untyped Hash.new call (#3205). */
   int v_hash_dflt = -1;   /* `$g = Hash.new(default)`: the default's node */
   int v_hash_cap = 0;     /* `$g = Hash.new(capacity: n)` */
-  if (vk == NK_CallNode && ty_is_hash(lv->type) && is_new_name(nt_str(nt, v, "name")) &&
+  if (vk == NK_CallNode && ty_is_hash(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
       nt_ref(nt, v, "block") < 0) {
     int hr = nt_ref(nt, v, "receiver");
     const char *hrn = hr >= 0 && nt_kind(nt, hr) == NK_ConstantReadNode
@@ -21477,8 +21493,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   }
   /* `$0 = name` / `$PROGRAM_NAME = name`: the slot the reads of both return
      (sp_program_name, marked by the collector), as CRuby has them one value */
-  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") &&
-      is_program_name_global(nt_str(nt, id, "name"))) {
+  if (ty_k == NK_GlobalVariableWriteNode && nt_name_is2(nt, id, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
     if (v >= 0 && repr_of(c, v).as_ty == TY_STRING) { buf_puts(b, "sp_program_name = sp_program_name_of("); emit_expr(c, v, b); }
@@ -21487,7 +21502,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     return 1;
   }
   /* `$~ = v`: nil clears the match registers, a MatchData loads them, another class raises */
-  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$~")) {
+  if (ty_k == NK_GlobalVariableWriteNode && nt_name_is(nt, id, SYM_GVAR_TILDE)) {
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
     buf_puts(b, "sp_re_assign_last_match(");
@@ -23401,7 +23416,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* A tail GLOBAL write answers the stored value too (`def m; $g = v; end`),
      and the statement form returned nil. Same shape as the local write:
      emit the write, then hand back the slot. */
-  if (k == NK_GlobalVariableWriteNode && is_program_name_global(nt_str(c->nt, id, "name"))) {
+  if (k == NK_GlobalVariableWriteNode && nt_name_is2(c->nt, id, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
     /* `$0 = v`: the assigned String, as the value form; $0 holds a frozen
        copy of it */
     int v9 = nt_ref(c->nt, id, "value");

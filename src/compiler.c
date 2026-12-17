@@ -1471,8 +1471,8 @@ static int local_range_held(Compiler *c, int node) {
   return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
-/* Can the Array `recv` names hold a Range, by its own sources: a literal
-   with an element that may be one, a local written such a literal in its
+/* Can the Array (or the Hash) `recv` names hold a Range, by its own sources: a literal
+   with an element (a pair's value) that may be one, a local written such a literal in its
    scope, or a rest parameter a call passed one (range_held) -- a builtin's
    Method wrapper's rest takes the Method's calls, which no site shows, so
    any argument. Memoized on VoWalk's VOK_ELEM / VOK_LOCAL keys so a local
@@ -1489,6 +1489,19 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     const int *el = nt_arr(nt, recv, "elements", &ne);
     for (int k = 0; k < ne && !r; k++)
       r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  /* (a Hash literal: a value of one of its pairs, `{ k: 0..1, j: 2 }[:k]`) */
+  if (rk == NK_HashNode) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0, ne = 0;
+    const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++) {
+      int v = nt_kind(nt, el[k]) == NK_AssocNode ? nt_ref(nt, el[k], "value") : -1;
+      r = v >= 0 && vo_walk_node(w, v, depth + 1);
+    }
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   if (rk == NK_LocalVariableReadNode) {
@@ -1508,7 +1521,7 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
       const char *wn = nt_str(nt, wi, "name");
       int v = nt_ref(nt, wi, "value");
       if (wn && sp_streq(wn, vn) && v >= 0 &&
-          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
+          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
           array_src_holds_range(w, c, v, depth + 1))
         r = 1;
     }
@@ -4343,7 +4356,7 @@ static int defined_operand(const NodeTable *nt, int pred) {
 int socket_table_path(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   int par = nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1;
-  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || !sp_streq(nt_str(nt, par, "name"), "Socket") ||
+  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || !nt_name_is(nt, par, SYM_SOCKET) ||
       !sp_feature_required("socket"))
     return 0;
   /* (a constant the program defines in Socket is its own, as
@@ -5728,7 +5741,7 @@ static void cv_self_answers(Compiler *c, unsigned char *v, int n, const char *cl
   if (n < 0 || depth > 400) return;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_CallNode && !discarded && cls && nt_ref(nt, n, "receiver") < 0 &&
-      is_class_self_answer(nt_str(nt, n, "name")))
+      nt_name_has(nt, n, BN_CLASS_SELF_ANSWER))
     cv_mark_name(c, v, cls);
   if (k == NK_StatementsNode) {
     int m = 0; const int *ids = nt_arr(nt, n, "body", &m);
@@ -5767,7 +5780,7 @@ static int cv_compare_keeps_nothing(Compiler *c, int recv, const char *nm) {
     if (!cn || (const_node_class_index(c, recv) < 0 && !is_builtin_class_name(cn) && !is_builtin_module_const_name(cn)))
       return 0;
   }
-  else if (rk != NK_CallNode || !is_class_query(nt_str(nt, recv, "name")) || cv_argc(nt, recv) != 0) return 0;
+  else if (rk != NK_CallNode || !nt_name_is(nt, recv, SYM_CLASS) || cv_argc(nt, recv) != 0) return 0;
   const char *names[2] = { nm, "==" };
   int mod = comp_core_class(c, CORE_MODULE), obj = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < 2; i++) {
@@ -8172,8 +8185,7 @@ int comp_has_sclass_values(Compiler *c) {
   int any = 0;
   for (int id = 0; id < nt->count && !any; id++)
     any = (nt_kind(nt, id) == NK_SelfNode && nt_pass_flag(nt, id, NT_PF_SCLASS_VALUE)) ||
-          (nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") &&
-           sp_streq(nt_str(nt, id, "name"), "singleton_class"));
+          (nt_kind(nt, id) == NK_CallNode && nt_name_is(nt, id, SYM_SINGLETON_CLASS));
   memo_c = c; memo = any;
   return any;
 }

@@ -4999,7 +4999,7 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
          or for a site class one made at run time (emit_ctor_rt_arg; a copy
          an inherited method gets is the site's too) */
       if (nt_kind(c->nt, nid) == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0 &&
-          (is_new_name(nt_str(c->nt, nid, "name")) || allocate_on_own_class(c, nid) >= 0)) { ans = 1; break; }
+          (nt_name_is(c->nt, nid, SYM_NEW) || allocate_on_own_class(c, nid) >= 0)) { ans = 1; break; }
       NodeKind ty_k = nt_kind(c->nt, nid);
       /* a method-table edit by a run-time name edits the class it is called on (dedit_edit_call) */
       if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans = 1; break; }
@@ -5209,6 +5209,9 @@ static void emit_iter_recv(Compiler *c, int k, int mi, int tv, Buf *b) {
   if (sp_streq(dn, "Object")) cn = dn;
   if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric"))
     buf_printf(b, "_t%d", tv);
+  /* (a method of a class laid out by value takes its self as the struct) */
+  else if (repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ)
+    buf_printf(b, "*(sp_%s *)_t%d.v.p", cn, tv);
   else
     buf_printf(b, "(sp_%s *)_t%d.v.p", cn, tv);
 }
@@ -10047,8 +10050,7 @@ void proc_collect_used(Compiler *c, int id, NameSet *out) {
     nameset_add(out, nt_str(c->nt, id, "name"));
   /* yield and block_given? need the forwarded block even without a local read */
   if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "name") &&
-       sp_streq(nt_str(c->nt, id, "name"), "block_given?") &&
+      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
        (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
@@ -15683,12 +15685,17 @@ static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
   return mi;
 }
 /* Can a boxed value's #deconstruct_keys call method mi: an instance method
-   this TU emits that answers a Hash, of no parameter or of one the keys
-   (an Array, or nil) fit. */
+   this TU emits that answers a Hash, of no parameter, of one the keys
+   (an Array, or nil) fit, or of a rest alone (`def deconstruct_keys(*)`),
+   whose Array holds them. */
 int comp_deconstruct_keys_callable(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
   if (m->is_cmethod || !ty_is_hash(m->ret) || !m->reachable) return 0;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return 0;
+  if (m->nparams > 1) return 0;
+  if (m->nparams == 1 && m->rest_idx == 0) {
+    LocalVar *plv = scope_local(m, m->pnames[0]);
+    return plv && plv->type == TY_POLY_ARRAY;
+  }
   if (m->nparams == 1) {
     LocalVar *plv = scope_local(m, m->pnames[0]);
     if (!plv || (plv->type != TY_POLY_ARRAY && plv->type != TY_POLY &&
@@ -15941,8 +15948,11 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     int vobj = comp_ty_value_obj(c, ty_object(defc));
-    char argb[64]; argb[0] = 0;
-    if (m->nparams == 1) {
+    char argb[160]; argb[0] = 0;
+    /* (a rest alone holds the one argument, the keys: nil, as the dispatcher has none) */
+    if (m->nparams == 1 && m->rest_idx == 0)
+      snprintf(argb, sizeof argb, ", ({ sp_PolyArray *_r = sp_PolyArray_new(); SP_GC_ROOT(_r); sp_PolyArray_push(_r, sp_box_nil()); _r; })");
+    else if (m->nparams == 1) {
       LocalVar *plv = scope_local(m, m->pnames[0]);
       snprintf(argb, sizeof argb, ", %s",
                (plv && plv->type == TY_POLY_ARRAY) ? "sp_PolyArray_new()" : "sp_box_nil()");
@@ -16453,18 +16463,28 @@ static int user_deconstruct_scope(Compiler *c, int i, int *defcls) {
   int mi = comp_deconstruct_method(c, -1, i, defcls);
   return mi >= 0 && comp_deconstruct_callable(c, mi) ? mi : -1;
 }
+/* Is method mi's one parameter a rest (`def deconstruct(*)`), its C parameter the Array of the arguments? */
+static int deconstruct_lone_rest(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  if (m->nparams != 1 || m->rest_idx != 0 || !m->pnames[0]) return 0;
+  LocalVar *plv = scope_local((Scope *)m, m->pnames[0]);
+  return plv && plv->type == TY_POLY_ARRAY;
+}
 /* Can a boxed value's #deconstruct call method mi: one whose function the
-   program has (scope_is_emitted: not one that yields), of no parameter. */
+   program has (scope_is_emitted: not one that yields), of no parameter or of
+   a rest alone (`def deconstruct(*)`, handed none). */
 int comp_deconstruct_callable(Compiler *c, int mi) {
   const Scope *m = &c->scopes[mi];
-  return scope_is_emitted(c, mi) && m->nparams == 0 && !m->is_transplanted_source;
+  return scope_is_emitted(c, mi) && (m->nparams == 0 || deconstruct_lone_rest(c, mi)) && !m->is_transplanted_source;
 }
 /* The boxed answer of #deconstruct method mi, defined in class dcls, called
-   on the object boxed in v (and no block, for a `&b` parameter) */
+   on the object boxed in v (an empty Array for a rest, and no block, for a
+   `&b` parameter) */
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b) {
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s)", mc_method(c, &c->scopes[mi]),
-             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
+  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s%s)", mc_method(c, &c->scopes[mi]),
+             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v,
+             deconstruct_lone_rest(c, mi) ? ", sp_PolyArray_new()" : "", bridge_blk_arg(c, mi));
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }
@@ -17135,7 +17155,7 @@ static int obj_kernel_inspect_used(Compiler *c) {
     if (nt_int(c->nt, cn, "rt_probe", 0) || (cs && cs->name && !iter_scope_emitted(c, (int)(cs - c->scopes)))) continue;
     int r = nt_ref(c->nt, cn, "receiver");
     TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
-    if (cplan_builtin_call(c, cn) && is_inspect_name(nt_str(c->nt, cn, "name")) && ty_is_object(rt)) return 1;
+    if (cplan_builtin_call(c, cn) && nt_name_is(c->nt, cn, SYM_INSPECT) && ty_is_object(rt)) return 1;
   }
   return 0;
 }
@@ -19957,7 +19977,7 @@ void emit_super(Compiler *c, int id, Buf *b) {
     /* (the initialize's own value, which new drops) */
     for (int n = id, p = pr; self_val && p >= 0; n = p, p = par[p]) {
       NodeKind pk = nt_kind(c->nt, p);
-      if (pk == NK_DefNode) { if (is_initialize_name(nt_str(c->nt, p, "name"))) self_val = 0; break; }
+      if (pk == NK_DefNode) { if (nt_name_is(c->nt, p, SYM_INITIALIZE)) self_val = 0; break; }
       if (pk == NK_ParenthesesNode || pk == NK_ElseNode || pk == NK_BeginNode) continue;
       if ((pk == NK_IfNode || pk == NK_UnlessNode) && nt_ref(c->nt, p, "predicate") != n) continue;
       if (pk != NK_StatementsNode) break;
@@ -22087,7 +22107,8 @@ static void emit_struct_hash_body(Compiler *c, ClassInfo *ci, Buf *b) {
   for (int i = 0; i < ci->nmembers; i++) {
     char fe[128]; snprintf(fe, sizeof fe, "o->iv_%s", iv_c(ci->ivars[i] + 1));
     Buf bx; memset(&bx, 0, sizeof bx); emit_member_boxed_text(c, ci, i, "o->", fe, &bx);
-    buf_printf(b, "      _h = (_h ^ (uint64_t)sp_rbval_hash_key(%s)) * 1099511628211ULL;\n", bx.p ? bx.p : fe);
+    /* (a member that met a repeat is cut as a whole: sp_rbval_hash_member, as the typed inline hash does) */
+    buf_printf(b, "      _h = (_h ^ (uint64_t)sp_rbval_hash_member(%s)) * 1099511628211ULL;\n", bx.p ? bx.p : fe);
     free(bx.p);
   }
   buf_puts(b, "      return (sp_int)(_h >> 1);");

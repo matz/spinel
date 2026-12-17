@@ -263,7 +263,7 @@ static int ct_literal_fold(const NodeTable *nt, int node) {
 static int ct_class_new(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
   int rv = nt_ref(nt, call, "receiver"), argc = 0;
   const int *av = ct_args(nt, call, &argc);
-  if (rv < 0 || nt_kind(nt, rv) != NK_ConstantReadNode || !is_class_const_name(nt_str(nt, rv, "name")) ||
+  if (rv < 0 || nt_kind(nt, rv) != NK_ConstantReadNode || !nt_name_is(nt, rv, SYM_CLASS_CLS) ||
       nt_ref(nt, call, "block") >= 0 || argc != 1) return 0;
   CtVal pv;
   if (!ct_eval(nt, e, av[0], &pv) || pv.k != CT_CONST) return 0;
@@ -504,7 +504,7 @@ static int ct_self_singleton(const NodeTable *nt, CtEnv *e, int rv) {
   const int *bb = NULL;
   switch (nt_kind(nt, rv)) {
   case NK_CallNode:
-    return is_singleton_class_name(nt_str(nt, rv, "name")) && nt_ref(nt, rv, "arguments") < 0 &&
+    return nt_name_is(nt, rv, SYM_SINGLETON_CLASS) && nt_ref(nt, rv, "arguments") < 0 &&
            nt_ref(nt, rv, "block") < 0 && ct_self_core(nt, e, rv, nt_str(nt, rv, "name"));
   case NK_SingletonClassNode:
     return nt_kind(nt, nt_ref(nt, rv, "expression")) == NK_SelfNode && nt_kind(nt, ct_single(nt, nt_ref(nt, rv, "body"))) == NK_SelfNode;
@@ -1114,7 +1114,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     int rv = nt_ref(nt, n, "receiver");
     CtVal v;
     if (!e->self_macro || rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return 0;
-    if (is_freeze_name(nt_str(nt, n, "name")) && nt_ref(nt, n, "block") < 0) {
+    if (nt_name_is(nt, n, SYM_FREEZE) && nt_ref(nt, n, "block") < 0) {
       /* `x.freeze` of an Array or Hash as a statement: the object's frozen
          state is the run time's, so the statement runs as written where the
          call stands (a residual); the value is frozen from here on */

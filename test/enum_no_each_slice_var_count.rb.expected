@@ -1,0 +1,10 @@
+Enumerator
+true
+Enumerator
+#<ArgumentError: invalid slice size>
+#<ArgumentError: invalid size>
+NoMethodError
+[[1, 2], [3]]
+[[1, 2], [2, 3]]
+Enumerator
+1

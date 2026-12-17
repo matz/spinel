@@ -7573,6 +7573,17 @@ sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   return c <= 0;
 }
 
+/* Regexp.linear_time? of a boxed value: a Regexp's pattern, or a String's
+   (#to_str's) as the source it compiles, inspected for what defeats a linear
+   match; any other value is the TypeError of its conversion to a String */
+sp_bool sp_poly_re_linear_time(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return sp_re_src_linear_time(sp_re_source(v.v.p));
+  SP_GC_ROOT_RBVAL(v);
+  const char *s = sp_rbval_is_string(v) ? sp_rbval_string_bytes(v) : sp_poly_check_str(v);
+  if (!s) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(v)));
+  return sp_re_src_linear_time(s);
+}
+
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
@@ -9047,6 +9058,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
+  /* (each_entry walks as each does, and inspects under its own name) */
+  if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
   return sp_enum_src_size(e, v);
 }
 
@@ -9773,6 +9786,22 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   else sp_PolyArray_push(a, sp_box_str_new(ips));
   sp_PolyArray_push(a, sp_box_str_new(ips));
   return a;
+}
+
+/* A clock id the run gives (`c = :CLOCK_MONOTONIC; Process.clock_gettime(c)`):
+   an Integer is the id; a Symbol names one of the clocks, as the literal
+   spelling does (emit_clock_id), and any other Symbol is CRuby's EINVAL;
+   another value converts as an Integer argument does */
+sp_int sp_process_clock_arg(sp_RbVal v, int res) {
+  if (v.tag == SP_TAG_SYM) {
+    const char *nm = sp_sym_to_s((sp_sym)v.v.i);
+    if (strcmp(nm, "CLOCK_MONOTONIC") == 0) return (sp_int)CLOCK_MONOTONIC;
+    if (strcmp(nm, "CLOCK_REALTIME") == 0) return (sp_int)CLOCK_REALTIME;
+    if (strcmp(nm, "CLOCK_PROCESS_CPUTIME_ID") == 0) return (sp_int)CLOCK_PROCESS_CPUTIME_ID;
+    if (strcmp(nm, "CLOCK_THREAD_CPUTIME_ID") == 0) return (sp_int)CLOCK_THREAD_CPUTIME_ID;
+    sp_raise_cls("Errno::EINVAL", sp_sprintf("Invalid argument - %s(:%s)", res ? "clock_getres" : "clock_gettime", nm));
+  }
+  return sp_poly_arg_int_chk(v);
 }
 
 sp_RbVal sp_process_clock_dyn(sp_int clock_id, sp_RbVal unit, int res) {

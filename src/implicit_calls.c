@@ -156,7 +156,7 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
     if (nk == NK_CallNode && is_store_alias(name) && call_plain_argc(c, id) == 2) {
       int recv = nt_ref(nt, id, "receiver");
       int env = c->ic && c->ic->typed ? env_value_recv(c, recv, comp_ntype(c, recv))
-                : nt_kind(nt, recv) == NK_ConstantReadNode && is_env_const(nt_str(nt, recv, "name"));
+                : nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ENV);
       if (env) {
         if (s->roles & BCR_ARG) ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
         return s->n;
@@ -278,7 +278,7 @@ static int ic_class_receiver(Compiler *c, int id, int recv) {
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)
     return sc && sc->class_id >= 0 && sc->is_cmethod ? sc->class_id : -1;
   if (nt_kind(nt, recv) == NK_ConstantReadNode) return const_node_class_index(c, recv);
-  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") && is_class_query(nt_str(nt, recv, "name")) &&
+  if (nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) &&
       nt_ref(nt, recv, "arguments") < 0) {
     int r = nt_ref(nt, recv, "receiver");
     if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return sc && sc->class_id >= 0 && !sc->is_cmethod ? sc->class_id : -1;

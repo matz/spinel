@@ -341,6 +341,11 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
       }
     }
     if (!guarded && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, r->at_cls, r->at_side, r->v[i])) continue;
+    /* (an own list where the record places every def of the name after it, which the table answers where the cells
+       are off: a list of a class the run gives, refl_inst_value) */
+    if (!guarded && !cells && r->at && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
+        elab_own_defs_all_after(c, r->at_cls, r->v[i], r->at - 1))
+      continue;
     buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, r->v[i]);
     buf_puts(b, "))); ");

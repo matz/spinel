@@ -348,6 +348,12 @@ spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized con
 spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
 == test/reject/basic_object_method_missing_super.rb [promote] rc=1
 spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
+== test/reject/bind_call_capture_undef.rb [default] rc=1
+spinel: test/reject/bind_call_capture_undef.rb:8: a dynamic instance_method capture spanning an undef
+spinel: 1 refusal, nothing written
+== test/reject/bind_call_capture_undef.rb [promote] rc=1
+spinel: test/reject/bind_call_capture_undef.rb:8: a dynamic instance_method capture spanning an undef
+spinel: 1 refusal, nothing written
 == test/reject/bind_call_class_value_block_target.rb [default] rc=1
 spinel: test/reject/bind_call_class_value_block_target.rb:12: unsupported call: node N (CallNode `bind_call`) recv=CallNode/ty0 argc=1 arg0ty1001
 spinel: 1 refusal, nothing written

@@ -13427,9 +13427,18 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
 }
 
 const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc) {
-  if (rt != TY_POLY || argc != 1 || !is_instance_method_name(name)) return NULL;
+  if ((rt != TY_POLY && rt != TY_CLASS) || argc != 1 || !is_instance_method_name(name)) return NULL;
   const char *sym = method_sym_arg(c, id);
-  return sym && !an_user_defines_method(c, name) && !poly_recv_class_values(c, id) ? sym : NULL;
+  if (!sym || an_user_defines_method(c, name)) return NULL;
+  if (rt == TY_CLASS) {
+    /* An immediate bind_call has its own switch, which also handles
+       generated accessors. Only materialize a capture that escapes it. */
+    if (is_public_method_lookup(name) || !class_recv_is_dynamic(c, nt_ref(c->nt, id, "receiver")) ||
+        comp_name_answered(c, name, 1) || !comp_name_answered(c, sym, 0)) return NULL;
+    int use = comp_recv_parent(c, id);
+    return use >= 0 && is_bind_call(nt_str(c->nt, use, "name")) ? NULL : sym;
+  }
+  return !poly_recv_class_values(c, id) ? sym : NULL;
 }
 
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
@@ -13444,7 +13453,18 @@ CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const ch
   if (is_builtin_reopen(ki->name) || ki->is_singleton_of) return (CplanInstanceArm){ .kind = CP_IM_SKIP };
   MethodLookup ml = { .def_class = -1 };
   int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
-  if (mi < 0 || comp_scope_is_private_helper(c, mi)) return (CplanInstanceArm){ .kind = CP_IM_ABSENT };
+  /* A kept capture can execute on both sides of an undef. Only
+     report absence unconditionally when the record proves it. */
+  int stopped = cplan_undef_stops(c, id, cls, sym);
+  if (stopped && id >= 0 && !cplan_undef_before(c, id, cls, sym)) {
+    if (cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), cls))
+      return (CplanInstanceArm){ .kind = CP_IM_SKIP };
+    /* A static descriptor cannot choose between a live method and
+       an undef. Do not silently use the final table for every call. */
+    return (CplanInstanceArm){ .kind = CP_IM_UNTOLD };
+  }
+  if (mi < 0 || comp_scope_is_private_helper(c, mi) || stopped)
+    return (CplanInstanceArm){ .kind = CP_IM_ABSENT };
   if (ml.kind == ML_ENTRY) return (CplanInstanceArm){ .kind = CP_IM_ENTRY };
   if (comp_scope_copied_away(c, mi)) return (CplanInstanceArm){ .kind = CP_IM_COPIED };
   int pf = scope_proc_form_of(c, mi);
@@ -13458,6 +13478,28 @@ CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const ch
   return (CplanInstanceArm){ CP_IM_METHOD, mi, own };
 }
 
+/* Use the capture switch's exact targets for parameter binding,
+   reachability and held dispatch. A class can inherit another arm. */
+int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
+  *out = NULL;
+  const char *name = nt_str(c->nt, id, "name");
+  if (!is_instance_method_name(name) || is_public_method_lookup(name)) return 0;
+  int argc, n = 0, cap = 0;
+  nt_call_args(c->nt, id, &argc);
+  const char *sym = cplan_boxed_instance_name(c, id, name, rt, argc);
+  if (!sym) return 0;
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
+  for (int k = 0; k < c->nclasses; k++) {
+    CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
+    if (arm.kind != CP_IM_METHOD || seen[arm.mi]) continue;
+    seen[arm.mi] = 1;
+    SP_VEC_ENSURE(*out, cap, n + 1, 4);
+    (*out)[n++] = arm.mi;
+  }
+  free(seen);
+  return n;
+}
+
 /* A held method needs an addressable function. Use the same rule for
    captures, prototypes and bodies, including live proc-form clones. */
 int scope_is_emitted(Compiler *c, int s) {
@@ -13469,7 +13511,8 @@ int scope_is_emitted(Compiler *c, int s) {
 static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *seen, int mi, int capture) {
   if (mi < 0 || seen[mi]) return;
   const Scope *s = &c->scopes[mi];
-  if (s->class_id < 0 || s->is_cmethod || s->entry || !scope_is_emitted(c, mi)) return;
+  if (s->class_id < 0 && (!bam_builtin_sym(c, mi, NULL) || bam_poly_wrapper(c, mi))) return;
+  if (s->is_cmethod || s->entry || !scope_is_emitted(c, mi)) return;
   seen[mi] = 1;
   if (m->nheld == m->cheld) {
     m->cheld = m->cheld ? 2 * m->cheld : 8;
@@ -13485,28 +13528,27 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
 void cplan_record_held_methods(Compiler *c) {
   if (an_calls_named_first(c, "bind") < 0 && an_calls_named_first(c, "bind_call") < 0) return;
   int *ids = NULL;
-  int n = an_calls_named_if(c, is_instance_method_name, c->nt->count, &ids);
+  int n = an_unbound_method_captures(c, &ids);
   if (!n) { free(ids); return; }
   struct CplanMemo *m = cplan_memo(c);
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
   for (int i = 0; i < n; i++) {
     int id = ids[i], mi = method_obj_target_mi(c, id);
+    int *overrides;
+    int nf = an_unbound_alternatives(c, id, &overrides);
+    for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id);
+    free(overrides);
     if (mi >= 0) {
       int to[2 * (VER_MAX_ARMS + 1)];
       int count = cplan_method_held(c, mi, id, to);
       for (int j = 0; j < count; j++) held_method_add(c, m, seen, to[j], id);
       continue;
     }
-    const char *name = nt_str(c->nt, id, "name");
-    int recv = nt_ref(c->nt, id, "receiver"), argc;
-    if (recv < 0 || is_public_method_lookup(name)) continue;
-    nt_call_args(c->nt, id, &argc);
-    const char *sym = cplan_boxed_instance_name(c, id, name, repr_of(c, recv).as_ty, argc);
-    if (!sym) continue;
-    for (int k = 0; k < c->nclasses; k++) {
-      CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
-      if (arm.kind == CP_IM_METHOD) held_method_add(c, m, seen, arm.mi, id);
-    }
+    int recv = nt_ref(c->nt, id, "receiver"), *targets;
+    if (recv < 0) continue;
+    int count = cplan_instance_targets(c, id, repr_of(c, recv).as_ty, &targets);
+    for (int j = 0; j < count; j++) held_method_add(c, m, seen, targets[j], id);
+    free(targets);
   }
   free(seen);
   free(ids);

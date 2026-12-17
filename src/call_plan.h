@@ -2934,16 +2934,18 @@ int cplan_self_class(Compiler *c, int id);
 /* The Ruby owner of a captured method, shared by the descriptor,
    Method#owner and a class-value arm. A builtin is named in *bname. */
 int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname);
-/* A literal instance_method capture on a boxed class value outside
-   the bounded class-value walk. Pass the receiver type in the current
+/* A literal instance_method capture on a dynamic Class or on a boxed
+   value outside the bounded class-value walk. Pass the receiver type in the current
    view. A statically resolved capture takes precedence. */
 const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
-typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
+typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
 typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
 CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
+/* Functions a dynamic class capture can hold. The caller frees *out. */
+int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
 /* Does this scope have a function once reachability has settled? */
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture

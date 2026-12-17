@@ -415,7 +415,7 @@ void an_const_presence(Compiler *c) {
     if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_CallNode) {
       int r = nt_ref(nt, id, k == NK_SingletonClassNode ? "expression" : "receiver");
       if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_math_module_name(key_name(c, r)) &&
-          !(k == NK_CallNode && is_math_fn_name(nt_str(nt, id, "name"))))
+          !(k == NK_CallNode && nt_name_has(nt, id, BN_MATH_FN_NAME)))
         w.math_own = 1;
     }
   }
@@ -809,8 +809,16 @@ ConstReadEffect an_const_read_effect(Compiler *c, int id) {
      flag, asks none) */
   int cp = const_class_presence(c, id, 0);
   if (cp && !an_class_presence_is_read(c, cp - 1)) cp = 0;
+  /* `Own::LIMIT` with LIMIT in a module Own includes under a condition: found where the include ran */
+  int mg = 0, mm = -1, par = k == NK_ConstantPathNode ? nt_ref(c->nt, id, "parent") : -1;
+  if (par >= 0 && nt_kind_is_constant(nt_kind(c->nt, par))) {
+    int pk = const_node_class_index(c, par);
+    const char *leaf = nt_str(c->nt, id, "qc_orig_name") ? nt_str(c->nt, id, "qc_orig_name") : nt_str(c->nt, id, "name");
+    mm = pk >= 0 ? class_const_by_may_mixin(c, pk, leaf) : -1;
+    if (mm >= 0) mg = pk + 1;
+  }
   return (ConstReadEffect){ const_has_flag(lv) && (k != NK_ConstantPathNode || const_path_reaches_leaf_const(c, id)) ? lv : NULL,
-                           cp };
+                           cp, mg, mm };
 }
 
 /* See analyze.h. */
@@ -824,7 +832,7 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
      system's table a Socket constant that not every platform defines:
      emit_defined_value) */
   if (vk == NK_ConstantPathNode &&
-      (process_platform_path(c, v) || (socket_table_path(c, v) && !sock_const_always(nt_str(nt, v, "name")))))
+      (process_platform_path(c, v) || (socket_table_path(c, v) && !nt_name_has(nt, v, BN_SOCK_CONST_ALWAYS))))
     return -1;
   /* each leaf must be a member of what its parent names, not only resolve
      by its own name somewhere in the program */

@@ -298,7 +298,7 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
        below the nil-free length the slot itself is compared with the
        literal, which no nil equals; the rest reads it with its nil */
     const NodeTable *nt = c->nt;
-    int er = nt_kind(nt, recv) == NK_CallNode && is_aref_name(nt_str(nt, recv, "name"))
+    int er = nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_AREF)
              && nt_ref(nt, recv, "block") < 0 ? nt_ref(nt, recv, "receiver") : -1;
     int ea = nt_ref(nt, recv, "arguments"), ean = 0;
     const int *eav = er >= 0 && ea >= 0 ? nt_arr(nt, ea, "arguments", &ean) : NULL;
@@ -1711,10 +1711,10 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (eff_rt == TY_UNKNOWN) {
       NodeKind rvk = nt_kind(nt, recv);
       if (rvk == NK_ArrayNode) eff_rt = TY_POLY_ARRAY;
-      else if (rvk == NK_CallNode && is_new_name(nt_str(nt, recv, "name"))) {
+      else if (rvk == NK_CallNode && nt_name_is(nt, recv, SYM_NEW)) {
         int rr = nt_ref(nt, recv, "receiver");
         if (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode &&
-            is_array_class_name(nt_str(nt, rr, "name"))) eff_rt = TY_POLY_ARRAY;
+            nt_name_is(nt, rr, SYM_ARRAY)) eff_rt = TY_POLY_ARRAY;
       }
     }
     /* a bool receiver's class depends on its VALUE: true is a TrueClass,
@@ -1972,6 +1972,23 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
   else emit_unbox_text(c, want, trn, b);
   buf_puts(b, "; })");
   return 1;
+}
+
+/* Does a reopened builtin class other than Integer and Float (which
+   emit_poly_reopened_binop answers) define operator name itself (`class
+   Time; def +(o)`, `class String; alias_method :+, :plus`)? A boxed
+   receiver then takes the method dispatch, whose arms run the program's
+   method for a value of that class, not the runtime's builtin operator. */
+static int poly_binop_reopened_elsewhere(Compiler *c, int id, const char *name) {
+  int ki = comp_core_class(c, CORE_INTEGER), kf = comp_core_class(c, CORE_FLOAT);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == ki || k == kf || !class_is_builtin_reopen(c, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = cplan_method_target(c, id, k, name, 0, &ml);
+    int defc = ml.def_class >= 0 ? ml.def_class : (mi >= 0 ? c->scopes[mi].class_id : -1);
+    if (mi >= 0 && defc == k) return 1;
+  }
+  return 0;
 }
 
 /* A nullable Bigint holds nil or an Integer. Only their overrides matter. */
@@ -2428,6 +2445,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          has no array case and answered "no implicit conversion of Array into
          Array" on two real Arrays (#3475) */
       !((ty_is_array(rt) || rt == TY_POLY_ARRAY) && is_minus_op(name))) {
+    if (rt == TY_POLY && poly_binop_reopened_elsewhere(c, id, name) && emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     const PolyBinOp *po = find_poly_binop(name);
     const char *pfn = NULL;

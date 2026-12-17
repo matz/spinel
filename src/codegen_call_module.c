@@ -10,6 +10,87 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Snapshot only the files the caller named, never a path taken from Ruby
+   source. Each is read once so repeated uses all see the same bytes. */
+typedef struct { const char *path; char *data; size_t size; int used; } EmbedFile;
+static EmbedFile *embeds;
+static int nembeds;
+/* The reads that could have been embedded and were not selected, warned once each (file:line and path) */
+static char **embed_warned;
+static int nembed_warned;
+
+int codegen_embed_file(const char *path) {
+  if (!path || path[0] != '/') return 0;
+  for (int i = 0; i < nembeds; i++)
+    if (sp_streq(embeds[i].path, path)) return 1;
+  int flags = O_RDONLY;
+#ifdef O_NONBLOCK
+  flags |= O_NONBLOCK;
+#endif
+#ifdef O_BINARY
+  flags |= O_BINARY;
+#endif
+  int fd = open(path, flags);
+  if (fd < 0) return 0;
+  struct stat st;
+  int regular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= 1024 * 1024;
+  FILE *f = regular ? fdopen(fd, "rb") : NULL;
+  if (!f) { close(fd); return 0; }
+  size_t n = (size_t)st.st_size;
+  char *bytes = sp_xmalloc(n + 1);
+  int ok = fread(bytes, 1, n + 1, f) == n && !ferror(f);
+  fclose(f);
+  if (!ok) { free(bytes); return 0; }
+  embeds = sp_xrealloc(embeds, sizeof *embeds * (size_t)(nembeds + 1));
+  embeds[nembeds++] = (EmbedFile){ path, bytes, n, 0 };
+  return 1;
+}
+
+/* A selected file no embeddable read used: warned after codegen, as the option then changes nothing */
+void codegen_embed_report_unused(void) {
+  for (int i = 0; i < nembeds; i++)
+    if (!embeds[i].used)
+      fprintf(stderr, "spinel: warning: --embed-file=%s: no whole-file read in a required library names it; "
+                      "it is not embedded\n", embeds[i].path);
+}
+
+/* The selected file a whole-file read's path argument names, or NULL. A read in a required library that names
+   another absolute path the same way is told once, with the option that would embed it. */
+static const EmbedFile *embed_for_read(Compiler *c, int arg) {
+  char *rp = an_library_read_path(c, arg);
+  if (!rp) return NULL;
+  for (int i = 0; i < nembeds; i++)
+    if (sp_streq(embeds[i].path, rp)) {
+      free(rp);
+      if (!g_unsup_probe) embeds[i].used = 1;
+      return &embeds[i];
+    }
+  /* (only a path the option would take: a regular file of at most 1 MiB there at the build, not /proc's) */
+  struct stat st;
+  int takes = stat(rp, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 1024 * 1024 &&
+              strncmp(rp, "/proc/", 6) != 0;
+  if (!g_unsup_probe && takes) {
+    int ln;
+    const char *file = unsup_pos(c, arg, &ln);
+    size_t len = strlen(file) + strlen(rp) + 32;
+    char *key = sp_xmalloc(len);
+    snprintf(key, len, "%s:%d %s", file, ln, rp);
+    int seen = 0;
+    for (int i = 0; i < nembed_warned && !seen; i++) seen = sp_streq(embed_warned[i], key);
+    if (!seen) {
+      embed_warned = sp_xrealloc(embed_warned, sizeof *embed_warned * (size_t)(nembed_warned + 1));
+      embed_warned[nembed_warned++] = key;
+      fprintf(stderr, "spinel: warning: %s:%d reads %s at run time; --embed-file=%s would embed it\n", file, ln, rp, rp);
+    }
+    else free(key);
+  }
+  free(rp);
+  return NULL;
+}
 
 /* Table-driven module / class-method arm dispatch. Each table entry binds a
    Ruby method name and arity range [min_argc, max_argc] (max_argc < 0 for
@@ -23,8 +104,6 @@ enum {
   MOD_INT1,       /* arm->fn(emit_int_expr(argv[0])) */
   MOD_INT2,       /* arm->fn(emit_int_expr(argv[0]), emit_int_expr(argv[1])) */
   MOD_BOXED1,     /* arm->fn(emit_boxed(argv[0])) */
-  MOD_MATH1,      /* arm->fn(emit_math_arg(argv[0])) */
-  MOD_MATH2,      /* arm->fn(emit_math_arg(argv[0]), emit_math_arg(argv[1])) */
   MOD_OP_BASE
 };
 
@@ -57,8 +136,6 @@ static int emit_mod_simple_arm(Compiler *c, const ModArm *arm, const int *argv, 
   case MOD_INT1:   buf_printf(b, "%s(", arm->fn); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
   case MOD_INT2:   buf_printf(b, "%s(", arm->fn); emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
   case MOD_BOXED1: buf_printf(b, "%s(", arm->fn); emit_boxed(c, argv[0], b); buf_puts(b, ")"); return 1;
-  case MOD_MATH1:  buf_printf(b, "%s(", arm->fn); emit_math_arg(c, argv[0], b); buf_puts(b, ")"); return 1;
-  case MOD_MATH2:  buf_printf(b, "%s(", arm->fn); emit_math_arg(c, argv[0], b); buf_puts(b, ", "); emit_math_arg(c, argv[1], b); buf_puts(b, ")"); return 1;
   default: return 0;
   }
 }
@@ -265,7 +342,7 @@ static int kwh_enc_value(const NodeTable *nt, int v) {
     int par = nt_ref(nt, v, "parent");
     const char *cn = nt_str(nt, v, "name");
     if (!cn || par < 0 || nt_kind(nt, par) != NK_ConstantReadNode ||
-        !sp_streq(nt_str(nt, par, "name"), "Encoding")) return KWH_ENC_NONE;
+        !nt_name_is(nt, par, SYM_ENCODING_CLS)) return KWH_ENC_NONE;
     static const struct { const char *c; int enc; } enc_consts[] = {
       {"UTF_8", KWH_ENC_UTF8},
       {"BINARY", KWH_ENC_BINARY},
@@ -447,6 +524,17 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (argc == 1) {
           /* binread answers BYTES (CRuby names them ASCII-8BIT); read answers text */
           int bin_r = is_bin || read_bin;
+          const EmbedFile *emb = embed_for_read(c, argv[0]);
+          if (emb) {
+            /* Each read returns a fresh String, including for empty files. */
+            buf_puts(b, "({ const char *_data = sp_str_from_bytes(\"");
+            emit_c_escaped_n(b, emb->data, emb->size);
+            buf_printf(b, "\", %zu); ", emb->size);
+            if (bin_r) buf_puts(b, "sp_str_as_binary(_data); })");
+            else if (read_utf8) buf_puts(b, "_data; })");
+            else buf_puts(b, "sp_enc_default_ext_bin ? sp_str_as_binary(_data) : _data; })");
+            return 1;
+          }
           /* an encoding: of UTF-8 is that whatever Encoding.default_external is */
           if (bin_r) buf_puts(b, "sp_str_as_binary(");
           else if (read_utf8) buf_puts(b, "sp_str_as_text(");
@@ -1462,7 +1550,7 @@ int emit_marshal_value_call(Compiler *c, int id, Buf *b) {
   if (nt_is_const_ref_kind(rk)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   if ((rt != TY_POLY && rt != TY_CLASS) || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;
-  if (repr_of(c, id).kind != RK_BOXED || recv_user_defines(c, name)) return 0;
+  if (repr_of(c, id).kind != RK_BOXED || cplan_recv_user_defines(c, name)) return 0;
   int tr = ++g_tmp, ta = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tr);
   emit_boxed(c, recv, b);
@@ -1601,7 +1689,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
   }
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 0 &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Encoding")) {
+      nt_name_is(nt, recv, SYM_ENCODING_CLS)) {
     static const ModArm k_encoding_const_arms[] = {
       {"name_list", MOD_LIT0, 0, 0, "sp_encoding_name_list()", 0}, {"aliases", MOD_LIT0, 0, 0, "sp_encoding_aliases()", 0},
     };
@@ -1949,33 +2037,23 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
   }
 
-  /* Math module functions -> C math.h equivalents */
+  /* Math module functions -> C math.h equivalents (shared catalog in builtin_ops.c
+     for plain 1/2-arg float functions; special arms for sqrt/lgamma/frexp/log(x, base)/ldexp). */
   if (rcore == CORE_MATH) {
-    enum { MOP_SQRT = MOD_OP_BASE, MOP_FREXP, MOP_LOG2, MOP_LDEXP };
+    enum { MOP_SQRT = MOD_OP_BASE, MOP_LGAMMA, MOP_FREXP, MOP_LOG2, MOP_LDEXP };
     static const ModArm k_math_arms[] = {
-      /* Domain-restricted functions route through sp_math_* wrappers that
-         raise Math::DomainError on out-of-domain input (CRuby parity); the
-         rest call libc directly (all reals are in domain). */
-      {"sin", MOD_MATH1, 1, 1, "sin", 0}, {"cos", MOD_MATH1, 1, 1, "cos", 0},
-      {"tan", MOD_MATH1, 1, 1, "tan", 0}, {"asin", MOD_MATH1, 1, 1, "sp_math_asin", 0},
-      {"acos", MOD_MATH1, 1, 1, "sp_math_acos", 0}, {"atan", MOD_MATH1, 1, 1, "atan", 0},
-      {"sinh", MOD_MATH1, 1, 1, "sinh", 0}, {"cosh", MOD_MATH1, 1, 1, "cosh", 0},
-      {"tanh", MOD_MATH1, 1, 1, "tanh", 0}, {"asinh", MOD_MATH1, 1, 1, "asinh", 0},
-      {"acosh", MOD_MATH1, 1, 1, "sp_math_acosh", 0}, {"atanh", MOD_MATH1, 1, 1, "sp_math_atanh", 0},
-      {"exp", MOD_MATH1, 1, 1, "exp", 0}, {"cbrt", MOD_MATH1, 1, 1, "sp_math_cbrt", 0},
-      {"expm1", MOD_MATH1, 1, 1, "expm1", 0}, {"log1p", MOD_MATH1, 1, 1, "sp_math_log1p", 0},
-      {"erf", MOD_MATH1, 1, 1, "erf", 0}, {"erfc", MOD_MATH1, 1, 1, "erfc", 0},
-      {"gamma", MOD_MATH1, 1, 1, "sp_math_gamma", 0}, {"lgamma", MOD_MATH1, 1, 1, "sp_math_lgamma", 0},
-      {"log", MOD_MATH1, 1, 1, "sp_math_log", 0}, {"log2", MOD_MATH1, 1, 1, "sp_math_log2", 0},
-      {"log10", MOD_MATH1, 1, 1, "sp_math_log10", 0}, {"atan2", MOD_MATH2, 2, 2, "atan2", 0},
-      {"hypot", MOD_MATH2, 2, 2, "hypot", 0}, {"sqrt", MOP_SQRT, 1, 1, "sp_math_sqrt", 0},
-      {"frexp", MOP_FREXP, 1, 1, NULL, 0}, {"log", MOP_LOG2, 2, 2, NULL, 0},
-      {"ldexp", MOP_LDEXP, 2, 2, NULL, 0},
+      {"lgamma", MOP_LGAMMA, 1, 1, "sp_math_lgamma", 0},
+      {"sqrt",   MOP_SQRT,   1, 1, NULL,             0},
+      {"frexp",  MOP_FREXP,  1, 1, NULL,             0},
+      {"log",    MOP_LOG2,   2, 2, NULL,             0},
+      {"ldexp",  MOP_LDEXP,  2, 2, NULL,             0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_math_arms, name, argc);
     if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
       switch (arm->op) {
+      case MOP_LGAMMA:
+        buf_printf(b, "%s(", arm->fn); emit_math_arg(c, argv[0], b); buf_puts(b, ")");
+        return 1;
       case MOP_SQRT:
         if (repr_as_ty(c, argv[0]) == TY_COMPLEX) {
           buf_puts(b, "sp_complex_math_sqrt("); emit_expr(c, argv[0], b); buf_puts(b, ")");
@@ -1985,8 +2063,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           buf_puts(b, "sp_poly_math_sqrt("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
           return 1;
         }
-        buf_printf(b, "%s(", arm->fn); emit_math_arg(c, argv[0], b); buf_puts(b, ")");
-        return 1;
+        break;
       case MOP_FREXP: {
         /* Math.frexp(x) -> [fraction, exponent] as a poly array */
         int te = ++g_tmp, tf = ++g_tmp, o = ++g_tmp;
@@ -2011,7 +2088,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "double _t%d = %s;\n", t1, a1.p ? a1.p : "0"); free(a1.p);
         /* computed as CRuby computes it (sp_math_log_base) */
-        buf_printf(b, "sp_math_log_base(_t%d, _t%d)", t0, t1);
+        buf_printf(b, "%s(_t%d, _t%d)", bop_math_c_fn(BMATH_LOG_BASE), t0, t1);
         return 1;
       }
       case MOP_LDEXP:
@@ -2035,6 +2112,15 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       default: break;
       }
+    }
+    BopMathOp mop = bop_math_lookup(name, argc);
+    const char *mfn = mop != BMATH_NONE ? bop_math_c_fn(mop) : NULL;
+    if (mfn) {
+      buf_printf(b, "%s(", mfn);
+      emit_math_arg(c, argv[0], b);
+      if (argc == 2) { buf_puts(b, ", "); emit_math_arg(c, argv[1], b); }
+      buf_puts(b, ")");
+      return 1;
     }
   }
 

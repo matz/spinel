@@ -2065,7 +2065,16 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (cg_qm && !cg_own) {
       /* the value or the class of that leaf, as the typing chose */
       int cg_cls;
-      const char *cg_key = const_get_resolve_at(c, id, cg_rk, cg_qm, &cg_cls);
+      /* a constant only an include that may not run brings (`include Base if c`):
+         the module's, where the run says the include ran, else NameError */
+      int cg_mm = cg_inherit && cg_rk >= 0 && cg_rk < c->nclasses ? class_const_by_may_mixin(c, cg_rk, cg_qm) : -1;
+      const char *cg_key = const_get_resolve_at(c, id, cg_mm >= 0 ? cg_mm : cg_rk, cg_qm, &cg_cls);
+      int cg_mg = cg_mm >= 0 && (cg_key || cg_cls >= 0);
+      if (cg_mg) {
+        const char *cgq = class_ruby_name(c, cg_rk);
+        buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
+                   cg_rk, cg_mm, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+      }
       /* a class value receiver reads the one slot only where its class
          sees it: a class whose chain holds no such constant raises
          NameError, as CRuby's lookup misses (`[Own, Other].each { |k|
@@ -2110,7 +2119,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && cgh.r.handle && !cgv->init_guarded) {
+        if (cgv && cgh.r.handle) {
           size_t sref_len = strlen(cg_key) + 5;
           char *sref = sp_xmalloc(sref_len);
           snprintf(sref, sref_len, "cst_%s", cg_key);
@@ -2120,6 +2129,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         else buf_printf(b, "cst_%s", cg_key);
         if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
+        if (cg_mg) buf_puts(b, ")");
         return 1;
       }
       /* A CLASS or module name: const_get answers the class object. The lookup
@@ -2128,6 +2138,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (cg_cls >= 0) {
         if (repr_as_ty(c, id) == TY_CLASS) buf_printf(b, "((sp_Class){%d})", cg_cls);
         else buf_printf(b, "sp_box_class((sp_Class){%d})", cg_cls);
+        if (cg_mg) buf_puts(b, ")");
         return 1;
       }
       /* a builtin class or module the receiver's chain does not hold is the top-level one
@@ -2218,7 +2229,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (ak == NK_StringNode) qm = nt_str(nt, argv[0], "content");
     /* a run-time name asks Socket's table as a literal one does: the program
        declares none of the system's constants for desugar's arms to list */
-    if (!qm && argc == 1 && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
+    if (!qm && argc == 1 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
       TyKind st = repr_as_ty(c, argv[0]);
       buf_puts(b, "sp_sock_const_defined(");
       if (st == TY_STRING) emit_expr(c, argv[0], b);
@@ -2230,7 +2241,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* (name, inherit): the name read first, then the flag (which Socket's
        table has no ancestors for), and a name that is neither a String nor
        a Symbol a TypeError, as CRuby's */
-    if (!qm && argc == 2 && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
+    if (!qm && argc == 2 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn);
       emit_boxed(c, argv[0], b);
@@ -6446,7 +6457,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           return 1;
         }
         const NodeKind rk0 = nt_kind(nt, recv);
-        if (rk0 == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Socket") &&
+        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) &&
             sp_feature_required("socket")) {
           buf_printf(b, "(sp_sock_const_defined(\"%s\"))", cn0);
           return 1;
@@ -6457,6 +6468,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         int yes = lit0 ? const_defined_from(c, rk0c, cn0) &&
                          !(vci < 0 && const_defined_basic_object_misses(c, recv, cn0))
                        : const_defined_known(c, CG_NONE, cn0);
+        /* a constant only an include that may not run brings: defined where it ran */
+        int mm0 = lit0 && !yes && rk0c >= 0 && rk0c < c->nclasses && !strstr(cn0, "::") ? class_const_by_may_mixin(c, rk0c, cn0) : -1;
+        if (mm0 >= 0) {
+          buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
+          buf_printf(b, "), sp_class_le((sp_Class){%d}, (sp_Class){%d}))", rk0c, mm0);
+          return 1;
+        }
         /* a constant two modules own (A__X, B__X) has no flat X: the classes
            that see it answer below */
         if (!lit0 && !yes) yes = const_defined_any_class(c, cn0);
@@ -7480,6 +7498,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* a descendant of self's class overrides the def (cplan_self_root_override) */
     if (!shadowed && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls) &&
         cplan_root_switch(c, id, ecls)) shadowed = 1;
+    if (!shadowed && cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)) shadowed = 1;
     if (!shadowed) { emit_method_call(c, id, b); return 1; }
   }
   /* bare call to a sibling class method (inside def self.foo, calling bar()) */
@@ -8049,6 +8068,9 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
     size_t at = b->len;
     buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
     int open = emit_reopen_recv_in_order(c, id, mi, recv, 1, NULL, at, b);
+    /* (a method whose yield is lowered to a block parameter takes the call's block, or NULL, as the other roots'
+       calls pass it) */
+    emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
     buf_puts(b, open ? "); })" : ")");
     if (wrap_b) buf_puts(b, ")");
     return 1;
@@ -8844,7 +8866,7 @@ int dedit_edit_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
   if (kind == DEDIT_SDEF) {
     /* (on the class's singleton class, `singleton_class` read on self, with a literal block for the body) */
-    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !is_singleton_class_name(nt_str(nt, recv, "name")) ||
+    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
         nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
       return 0;
     recv = nt_ref(nt, recv, "receiver");
@@ -8891,7 +8913,7 @@ int dedit_edit_call(Compiler *c, int id) {
 /* See codegen_call_arms.h. */
 int dedit_sdef_receiver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !is_singleton_class_name(nt_str(nt, id, "name"))) return 0;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS)) return 0;
   const int *par = codegen_node_parents(c, id);
   int p = par ? par[id] : -1;
   return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
@@ -9750,7 +9772,7 @@ static int dedit_alias_names(Compiler *c, int id, const char **nw, const char **
   if (g_class_body_id < 0 || g_class_body_id >= c->nclasses || !dedit_on(c) || !DEDIT_HAS(DEDIT_VIS)) return 0;
   int a = -1, o = -1;
   if (nt_kind(nt, id) == NK_AliasMethodNode) { a = nt_ref(nt, id, "new_name"); o = nt_ref(nt, id, "old_name"); }
-  else if (nt_kind(nt, id) == NK_CallNode && is_alias_method_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0 &&
+  else if (nt_kind(nt, id) == NK_CallNode && nt_name_is(nt, id, SYM_ALIAS_METHOD) && nt_ref(nt, id, "block") < 0 &&
            (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode)) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 2 || !av) return 0;

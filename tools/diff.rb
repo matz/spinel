@@ -79,7 +79,7 @@ end
 
 # `ruby -v` says 3.4 or newer: the spellings spinel writes.
 def ruby_pre34(ruby)
-  v = sh(ruby + " -e 'print RUBY_VERSION'").strip
+  v = sh(shell_word(ruby) + " -e 'print RUBY_VERSION'").strip
   return false if v.length == 0
   parts = v.split(".")
   major = parts[0].to_i
@@ -91,8 +91,8 @@ end
 def unified(a, b, ta, tb, tmpa, tmpb)
   File.write(tmpa, a)
   File.write(tmpb, b)
-  d = sh("diff -u --label '" + ta + "' --label '" + tb + "' " + tmpa + " " + tmpb)
-  d
+  sh("diff -u --label " + shell_word(ta) + " --label " + shell_word(tb) +
+     " " + shell_word(tmpa) + " " + shell_word(tmpb))
 end
 
 def describe_run(r)
@@ -128,6 +128,8 @@ def main
       i += 1
       die("spinel-diff: --ruby needs a path", 4) if i >= args.length
       ruby = args[i]
+      # The child runs in the source directory. Keep symlinks and .. intact.
+      ruby = File.join(Dir.pwd, ruby) if ruby.include?("/") && !ruby.start_with?("/")
     elsif a == "--emit-issue"
       i += 1
       die("spinel-diff: --emit-issue needs a path", 4) if i >= args.length
@@ -163,7 +165,7 @@ def main
 
   # the spinel build: no C is the compiler's refusal, a C that does not build
   # is the link error; the compiler says which on stderr
-  build = sh(spinel + " " + src + " -o " + bin)
+  build = sh(shell_word(spinel) + " " + shell_word(src) + " -o " + shell_word(bin))
   compile_ok = $sh_status == 0
   link_ok = compile_ok
   if !compile_ok

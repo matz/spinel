@@ -1127,8 +1127,10 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
      --defer-refusals its refusal stands at the call all the same) */
   refuse_prepass_at_emit(c, id);
   /* a user method shadows the builtin: the enclosing class's own chain first
-     (it sits above Kernel), then the top-level table (Object) */
+     (it sits above Kernel), then an explicit undef on that chain, then the
+     top-level table (Object) */
   if (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
+  if (cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* (a module main extends, or Object includes or prepends, answers it at the call: the main-chain fact) */
   if (!cplan_builtin_call(c, id)) {
@@ -1800,7 +1802,7 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   t = hold_operand(c, x, TY_POLY, 0, t, 1, " ", b);
   int native = repr_native_call_handle(c, v);
   /* (to_s of a String subclass instance is a new String, #9968) */
-  buf_printf(b, is_to_s_name(nt_str(nt, v, "name")) && program_has_strsub(c)
+  buf_printf(b, (nt_name_is(nt, v, SYM_TO_S) || sp_streq(nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "", "to_str")) && program_has_strsub(c)
                 ? "sp_rbval_is_string(_t%d) ? sp_poly_to_s_strbuf(_t%d) : "
                 : "sp_rbval_is_string(_t%d) ? sp_poly_as_strbuf(_t%d) : ", t, t);
   int sn = nt_safe_nav(nt, v), sn_skip = g_sn_skip;
@@ -4563,6 +4565,18 @@ static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
   else buf_printf(b, "_t%d = sp_poly_pat_keyed(_t%d); _t%d; })", t, t, t);
 }
 
+/* The temporary a hash pattern's match condition kept its keyed value in, which its binding reads rather than
+   ask the value's #deconstruct_keys a second time (CRuby calls it once per pattern); 0 for none. Kept for the last
+   condition emitted of each pattern. */
+static int g_pmk_pat[64], g_pmk_tmp[64], g_pmk_n;
+static int pm_keyed_cached(int pat) {
+  for (int i = g_pmk_n; i-- > 0 && i >= g_pmk_n - 64; )
+    if (g_pmk_pat[i % 64] == pat) return g_pmk_tmp[i % 64];
+  return 0;
+}
+static void pm_keyed_cache(int pat, int t) {
+  g_pmk_pat[g_pmk_n % 64] = pat; g_pmk_tmp[g_pmk_n % 64] = t; g_pmk_n++;
+}
 /* Hash-pattern match condition over a BOXED value (any hash variant),
    expression form: the value is a hash, every listed key is present, and
    each value sub-pattern matches. Used for nested hash patterns (a hash
@@ -4577,9 +4591,18 @@ static void emit_pm_hash_cond_poly(Compiler *c, int pat, const char *hexpr, Buf 
      (#3161/#3180). */
   int hc_const = nt_ref(nt, pat, "constant");
   char subj0[24]; snprintf(subj0, sizeof subj0, "_t%d", th0);
+  /* (the keyed value kept where the statement's pre code declares it, for the binding: pm_keyed_cached) */
+  int keep = g_pre ? ++g_tmp : 0;
+  if (keep) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", keep, keep);
+  }
   buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d = ", th0, hexpr, th);
+  if (keep) buf_printf(b, "_t%d = ", keep);
   pm_keyed(c, pat, subj0, b);
   buf_puts(b, ";");
+  if (keep) pm_keyed_cache(pat, keep);
+  else pm_keyed_cache(pat, 0);
   buf_printf(b, " sp_bool _t%d = 0; (void)_t%d; "
                 "int _t%d = (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id));",
              tf, tf, tok, th, th);
@@ -5289,9 +5312,13 @@ static int pm_value_const(Compiler *c, int pat, const char *cn) {
 /* A constant in `when` that holds a value, not a class or module: one
    pm_value_const answers, or one holding a class value that may be a class
    made at run time (cplan_class_value_may_be_rt), whose own === answers
-   through the class-value arm, as a local holding it does. */
+   through the class-value arm, as a local holding it does. The constant is
+   asked by its slot's key: two classes' `RE` have no slot named RE. cn, the
+   class name the arm would test, stands in for a constant with no key. */
 static int when_value_const(Compiler *c, int cond, const char *cn) {
-  return pm_value_const(c, cond, cn) || cplan_class_value_may_be_rt(c, cond);
+  char kb[192];
+  const char *key = isa_match_key(c, cond, kb, sizeof kb);
+  return pm_value_const(c, cond, key ? key : cn) || cplan_class_value_may_be_rt(c, cond);
 }
 /* the kinds whose === is ==, so the arm is the equality test of `in ^x` */
 static int pm_eq_scalar(TyKind k) {
@@ -6162,10 +6189,11 @@ static void emit_pm_bind_hash_poly(Compiler *c, int pat, const char *hexpr, int 
   /* deconstruct a user object (a Struct/Data read as a boxed poly) into its
      keyed hash so the per-key reads below find the members; a real hash is
      left untouched by the runtime guard (#3161/#3180). */
-  int thd = ++g_tmp;
+  int thd = ++g_tmp, kept = pm_keyed_cached(pat);
   emit_indent(b, indent);
   buf_printf(b, "sp_RbVal _t%d = ", thd);
-  pm_keyed(c, pat, hexpr, b);
+  if (kept) buf_printf(b, "_t%d", kept);
+  else pm_keyed(c, pat, hexpr, b);
   buf_puts(b, ";\n");
   char hbuf[24]; snprintf(hbuf, sizeof hbuf, "_t%d", thd);
   hexpr = hbuf;
@@ -8904,7 +8932,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           /* isa_match_name: a qualified path naming a builtin exception
              matches by its FULL name ("Errno::ENOENT", the name the raised
              exception carries), the leaf otherwise */
-          char cq2[192], vk2[192];
+          char cq2[192];
           const char *cn2 = (nt_is_const_ref_kind(cty2_k))
                            ? isa_match_class_name(c, conds[j], cq2, sizeof cq2) : NULL;
           /* a VALUE constant (`STATE_TITLE = :title`; registered in
@@ -8916,10 +8944,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
              to a constant false and the branch was never taken. So is a
              builtin's value constant (`Socket::AF_INET`, `File::SEPARATOR`):
              typed a number or a String, not a class (pm_value_const). */
-          if (cn2) {
-            const char *vk = isa_match_key(c, conds[j], vk2, sizeof vk2);
-            if (when_value_const(c, conds[j], vk ? vk : cn2)) cn2 = NULL;
-          }
+          if (cn2 && when_value_const(c, conds[j], cn2)) cn2 = NULL;
         /* a class whose own class method `===` (or an ancestor's) answers
            `when Klass`: that method with the subject, as CRuby calls it */
         if (cn2 && emit_when_class_cmethod_eq(c, conds[j], t, pt, b)) { }
@@ -9472,9 +9497,8 @@ static int subtree_changes_local_syn(Compiler *c, int root, const char *name) {
       if (mn && recv >= 0 &&
           nt_kind(nt, recv) == NK_LocalVariableReadNode &&
           nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
-        /* any String mutator, by the table the share analysis reads
-           (bop_name_mutates), and the ones that rebind
-           (is_string_rebind_mutator); freezing changes no bytes */
+        /* Check both builtin mutations and operations that rebind the
+           receiver. Freezing alone leaves the bytes unchanged. */
         if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
       }
     }
@@ -15967,18 +15991,27 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
       else if (at == TY_POLY && !ty_is_untyped(pt)) emit_unbox_repr(c, repr_rendered(c, pt, wa.pt_h), src, &vb);
       else buf_puts(&vb, src);
       char selfp[160];
-      snprintf(selfp, sizeof selfp, "((sp_%s *)%s)", c->classes[wmdc].c_name, objp);
+      /* (a method that takes its self boxed, an Object reopening's: the dispatch's box) */
+      if (repr_self_boxed(c, kmi)) {
+        if (box_tv < 0) { free(vb.p); continue; }
+        snprintf(selfp, sizeof selfp, "_t%d", box_tv);
+      }
+      else snprintf(selfp, sizeof selfp, "((sp_%s *)%s)", c->classes[wmdc].c_name, objp);
       const char *val = vb.p ? vb.p : "";
       Buf pre = {0}, args = {0};
       char raise[640];
+      /* (and a plain Object.new, whose box carries the builtin Object's id) */
+      char olab[48] = "";
+      if (box_tv >= 0 && repr_self_boxed(c, kmi) && k == comp_core_class(c, CORE_OBJECT))
+        snprintf(olab, sizeof olab, " case SP_BUILTIN_OBJECT:");
       if (emit_arm_args_text(c, kmi, selfp, &val, 1, &pre, &args, NULL, raise, sizeof raise)) {
-        buf_printf(b, " case %d: { ", k);
+        buf_printf(b, " case %d:%s { ", k, olab);
         if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, b);
         buf_printf(b, "%s%s(%s%s); break; }", pre.p ? pre.p : "",
                    mc_method(c, arm), selfp, args.p ? args.p : "");
       }
       else
-        buf_printf(b, " case %d: { %s break; }", k, raise);
+        buf_printf(b, " case %d:%s { %s break; }", k, olab, raise);
       free(vb.p); free(pre.p); free(args.p);
       continue;
     }
@@ -16567,7 +16600,7 @@ static int masgn_target_at(const NodeTable *nt, int mw, int i) {
 static int masgn_store_may_change_source(Compiler *c, int t) {
   NodeKind k = nt_kind(c->nt, t);
   /* a program-name store converts its value with to_str, which may run code */
-  if (k == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(c->nt, t, "name"))) return 1;
+  if (k == NK_GlobalVariableTargetNode && nt_name_is2(c->nt, t, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) return 1;
   if (k == NK_SplatNode) {
     int e = nt_ref(c->nt, t, "expression");
     return e >= 0 && masgn_store_may_change_source(c, e);
@@ -16725,7 +16758,7 @@ static int masgn_store_allocates(Compiler *c, int id, int tgt, int boxed) {
   NodeKind kind = nt_kind(nt, tgt);
   if (kind == NK_SplatNode) return nt_ref(nt, tgt, "expression") >= 0;
   /* (the program name holds a frozen copy of its String: sp_program_name_of) */
-  if (kind == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, tgt, "name"))) return 1;
+  if (kind == NK_GlobalVariableTargetNode && nt_name_is2(nt, tgt, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) return 1;
   if (kind == NK_MultiWriteNode || kind == NK_MultiTargetNode) {
     if (kind == NK_MultiTargetNode) {
       int one;
@@ -18991,7 +19024,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       emit_massign_poly_target(c, id, mt, lefts[i], ge.p ? ge.p : "sp_box_nil()", tmpts[i], els[i], indent, b);
       free(ge.p);
     }
-    else if (lk == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, lefts[i], "name"))) {
+    else if (lk == NK_GlobalVariableTargetNode && nt_name_is2(nt, lefts[i], SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
       /* `$0, x = ...`: the program name, as the plain write stores it */
       TyKind gvalt = tmpts ? tmpts[i] : repr_as_ty(c, els[i]);
       int gvalt_h = tmpts_h ? tmpts_h[i] : 0;
@@ -21029,7 +21062,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
      slot's kind. Emitted as its own call it was a poly array, which a typed
      Array slot could not take (`Reg::CONTEXT = Array.new`, the slot typed by
      the pushes elsewhere). */
-  if (vk == NK_CallNode && ty_is_array(lv->type) && is_new_name(nt_str(nt, v, "name")) &&
+  if (vk == NK_CallNode && ty_is_array(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
       nt_ref(nt, v, "block") < 0 && nt_ref(nt, v, "arguments") < 0) {
     int ar = nt_ref(nt, v, "receiver");
     if (ar >= 0 && nt_kind(nt, ar) == NK_ConstantReadNode && nt_name_is(nt, ar, SYM_ARRAY)) v_empty_arr = 1;
@@ -21039,7 +21072,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
      the untyped Hash.new call (#3205). */
   int v_hash_dflt = -1;   /* `$g = Hash.new(default)`: the default's node */
   int v_hash_cap = 0;     /* `$g = Hash.new(capacity: n)` */
-  if (vk == NK_CallNode && ty_is_hash(lv->type) && is_new_name(nt_str(nt, v, "name")) &&
+  if (vk == NK_CallNode && ty_is_hash(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
       nt_ref(nt, v, "block") < 0) {
     int hr = nt_ref(nt, v, "receiver");
     const char *hrn = hr >= 0 && nt_kind(nt, hr) == NK_ConstantReadNode
@@ -21493,8 +21526,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   }
   /* `$0 = name` / `$PROGRAM_NAME = name`: the slot the reads of both return
      (sp_program_name, marked by the collector), as CRuby has them one value */
-  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") &&
-      is_program_name_global(nt_str(nt, id, "name"))) {
+  if (ty_k == NK_GlobalVariableWriteNode && nt_name_is2(nt, id, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
     if (v >= 0 && repr_of(c, v).as_ty == TY_STRING) { buf_puts(b, "sp_program_name = sp_program_name_of("); emit_expr(c, v, b); }
@@ -21503,7 +21535,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     return 1;
   }
   /* `$~ = v`: nil clears the match registers, a MatchData loads them, another class raises */
-  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$~")) {
+  if (ty_k == NK_GlobalVariableWriteNode && nt_name_is(nt, id, SYM_GVAR_TILDE)) {
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
     buf_puts(b, "sp_re_assign_last_match(");
@@ -23417,7 +23449,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* A tail GLOBAL write answers the stored value too (`def m; $g = v; end`),
      and the statement form returned nil. Same shape as the local write:
      emit the write, then hand back the slot. */
-  if (k == NK_GlobalVariableWriteNode && is_program_name_global(nt_str(c->nt, id, "name"))) {
+  if (k == NK_GlobalVariableWriteNode && nt_name_is2(c->nt, id, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
     /* `$0 = v`: the assigned String, as the value form; $0 holds a frozen
        copy of it */
     int v9 = nt_ref(c->nt, id, "value");

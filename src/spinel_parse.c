@@ -4706,7 +4706,9 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
    whichever the call. */
 static int sp_load_resolve(SpLoadGraph *g, int from, const char *method, const char *path, int line, int force_rel) {
   int rel = force_rel || (method && strcmp(method, "require_relative") == 0), to = -1;
-  int how = sp_load_target(g, from, rel, path, &to);
+  /* (an absolute path is the file it names, not a feature: no directory of
+     the load path goes before it) */
+  int how = sp_load_target(g, from, rel || path[0] == '/', path, &to);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, from, line, !rel, path, how, to);
   return g->nedge - 1;
 }

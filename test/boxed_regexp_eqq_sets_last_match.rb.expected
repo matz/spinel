@@ -1,0 +1,8 @@
+[true, "la"]
+[false, nil]
+[true, "bl"]
+nil
+[false, nil]
+[true, "42"]
+[true, nil]
+[true, nil]

@@ -288,7 +288,7 @@ int prog_load_path_seeded(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, id)
     if (require_is_computed(nt, id)) return 1;
   NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, id)
-    if (is_load_path_global(nt_str(nt, id, "name"))) return 1;
+    if (nt_name_has(nt, id, BN_P_IS_LOAD_PATH_GLOBAL)) return 1;
   return 0;
 }
 
@@ -705,7 +705,7 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
 
 /* The same for a singleton-class body, which runs only the output calls. */
 int prog_sclass_call_executable(Compiler *c, int id) {
-  return is_stmt_output_name(nt_str(c->nt, id, "name"));
+  return nt_name_has(c->nt, id, BN_P_IS_STMT_OUTPUT_NAME);
 }
 
 /* Is the load of an autoload in a singleton class body that no emitter
@@ -730,7 +730,7 @@ static int prog_lambda_block(Compiler *c, const int *parent, int b) {
   int call = parent[b];
   return nt_kind(nt, b) == NK_BlockNode && call >= 0 && nt_kind(nt, call) == NK_CallNode &&
          nt_ref(nt, call, "block") == b && nt_ref(nt, call, "arguments") < 0 &&
-         is_lambda_constructor(nt_str(nt, call, "name")) && elab_builtin_lambda(c, call, parent);
+         nt_name_is(nt, call, SYM_LAMBDA) && elab_builtin_lambda(c, call, parent);
 }
 
 /* The literal block of a define_method or define_singleton_method call: the
@@ -1065,7 +1065,7 @@ static int prog_file_load_src(LoadSrc *s, int r) {
 /* ...the constant reference a raise's first argument names (`raise K`, `raise K, msg`, `raise K.new(msg)`, `raise
    M::K`), -1 for any other */
 static int prog_raise_ref(const NodeTable *nt, int a) {
-  if (nt_kind(nt, a) == NK_CallNode && is_new_name(nt_str(nt, a, "name"))) a = nt_ref(nt, a, "receiver");
+  if (nt_kind(nt, a) == NK_CallNode && nt_name_is(nt, a, SYM_NEW)) a = nt_ref(nt, a, "receiver");
   NodeKind k = a >= 0 ? nt_kind(nt, a) : NK_NilNode;
   return nt_is_const_ref_kind(k) ? a : -1;
 }
@@ -1143,7 +1143,7 @@ static int prog_hold_leaf(const VpLeaf *l, void *ud) {
     case NK_LocalVariableReadNode: return prog_local_may_hold(h->s, v, nt_str(nt, v, "name"), h->depth - 1);
     case NK_CallNode:
       v = nt_ref(nt, v, "receiver");
-      if (v < 0 || !is_new_name(nt_str(nt, l->node, "name"))) return 1;
+      if (v < 0 || !nt_name_is(nt, l->node, SYM_NEW)) return 1;
       k = nt_kind(nt, v);
       if (!nt_is_const_ref_kind(k)) return 1;
       /* fall through: the class a `K.new` makes is K's */
@@ -1206,7 +1206,7 @@ static int prog_raise_reraises(LoadSrc *s, int n, int a) {
     stop = k == NK_DefNode || k == NK_EnsureNode || k == NK_RescueModifierNode;
   }
   if (a < 0) return rc < 0 || (!s->bodies && prog_rescue_may_catch_load(s->c, rc));
-  if (nt_kind(nt, a) == NK_GlobalVariableReadNode && is_errinfo_gvar_name(nt_str(nt, a, "name")))   /* (the exception being handled) */
+  if (nt_kind(nt, a) == NK_GlobalVariableReadNode && nt_name_is(nt, a, SYM_GVAR_BANG))   /* (the exception being handled) */
     return rc < 0 || (!s->bodies && prog_rescue_may_catch_load(s->c, rc));
   if (nt_kind(nt, a) != NK_LocalVariableReadNode) return s->le;
   int ref = rc >= 0 ? nt_ref(nt, rc, "reference") : -1;
@@ -1286,7 +1286,7 @@ static int prog_names_load_error(Compiler *c, const int *parent) {
     }
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id)
-    if (is_constant_or_object_reflection(nt_str(nt, id, "name"))) return 1;
+    if (nt_name_has(nt, id, BN_CONSTANT_OR_OBJECT_REFLECTION)) return 1;
   return 0;
 }
 
@@ -1947,7 +1947,7 @@ static int prog_class_defines_new(const NodeTable *nt, int cls) {
 /* Is `leaf.allocate` called anywhere: an object made without initialize */
 static int prog_class_allocated(const NodeTable *nt, const char *leaf) {
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    if (!sp_streq(nt_str(nt, k, "name"), "allocate")) continue;
+    if (!nt_name_is(nt, k, SYM_ALLOCATE)) continue;
     const char *rn = prog_const_leaf(nt, nt_ref(nt, k, "receiver"));
     if (rn && sp_streq(rn, leaf)) return 1;
   }

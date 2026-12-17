@@ -5994,7 +5994,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   /* uniq on a bare poly value that is an array at runtime (an ivar assigned a
      caller-splat rest array widens to poly): the distinct elements (#3341). */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "uniq") && argc == 0 &&
-      nt_ref(nt, id, "block") < 0 && !recv_user_defines(c, name)) {
+      nt_ref(nt, id, "block") < 0 && !cplan_recv_user_defines(c, name)) {
     buf_puts(b, "sp_poly_uniq("); emit_expr(c, recv, b); buf_puts(b, ")");
     return 1;
   }
@@ -6003,7 +6003,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
      Array -- which is what the receiver was (#3423). */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (sp_streq(name, "compact") || sp_streq(name, "flatten")) &&
-      !recv_user_defines(c, name)) {
+      !cplan_recv_user_defines(c, name)) {
     /* compact keeps the receiver's kind (a Hash drops its nil VALUES and stays
        a Hash), so it answers boxed; flatten is an Array either way. */
     buf_printf(b, "sp_poly_%s(", sp_streq(name, "compact") ? "compact_val" : "flatten");
@@ -6013,7 +6013,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   /* flatten(depth): the depth unwraps that many levels (sp_poly_flatten_d) */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
       sp_streq(name, "flatten") && repr_as_ty(c, argv[0]) == TY_INT &&
-      !recv_user_defines(c, name)) {
+      !cplan_recv_user_defines(c, name)) {
     buf_puts(b, "sp_poly_flatten_d("); emit_expr(c, recv, b);
     buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ", 1)");
     return 1;
@@ -6022,7 +6022,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
      (sp_bigint_arg_int_chk), raised after the receiver is evaluated */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
       is_flatten_name(name) && repr_of(c, argv[0]).kind != RK_BOXED && repr_as_ty(c, argv[0]) == TY_BIGINT &&
-      !recv_user_defines(c, name)) {
+      !cplan_recv_user_defines(c, name)) {
     int tr = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_flatten_d(_t%d, sp_bigint_arg_int_chk(", tr, tr);
@@ -6033,7 +6033,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
      Array#flatten(nil) is the full flatten */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
       is_flatten_name(name) && repr_of(c, argv[0]).kind == RK_BOXED &&
-      !recv_user_defines(c, name)) {
+      !cplan_recv_user_defines(c, name)) {
     int tr = ++g_tmp, td = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, td); emit_expr(c, argv[0], b);
@@ -17645,18 +17645,10 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* `x = v` through a SYNTHESIZED writer (attr_writer / accessor, a Struct
      member) on a poly receiver, in value position: the statement form's
      cls_id switch over the writer arms, yielding the assigned value the way
-     `[]=` below does. A name some class defines as a method instead takes
-     the user-method dispatch, which yields the value itself; so does one
-     a class method has, where the receiver may be a Class that has it. */
-  if (recv >= 0 && rt == TY_POLY && argc == 1 && name_is_plain_setter(name) &&
-      nt_ref(nt, id, "block") < 0 && !recv_user_defines_instance(c, name) &&
-      (!recv_user_defines(c, name) || !cplan_boxed_cmethod(c, id, name))) {
+     `[]=` below does. */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0) {
     char base[256];
-    int ncand = 0;
-    if (setter_base_name(name, base, sizeof base))
-      for (int k = 0; k < c->nclasses; k++)
-        if (comp_is_writer(&c->classes[k], base)) ncand++;
-    if (ncand > 0) {
+    if (cplan_boxed_writer(c, id, name, base, sizeof base)) {
       Repr ar0 = repr_of(c, argv[0]);
       TyKind at = ar0.as_ty;
       int nil_rhs = (ty_is_nil_or_void(at));

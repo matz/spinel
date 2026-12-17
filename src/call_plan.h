@@ -1585,6 +1585,11 @@ int cplan_cmethod_is_inherited_copy(Compiler *c, int mi, int p);
    instead of the name: a same-name method the class's lookup does not find
    there (a module method a singleton def shadows) is no target of it. */
 int cplan_cbody_direct(Compiler *c, int id);
+/* Does a user method on either side answer the name for an explicit receiver? */
+int cplan_recv_user_defines(Compiler *c, const char *name);
+/* Can a boxed setter in value position use the synthesized writer switch?
+   On success, base holds the attribute name without the trailing equals. */
+int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap);
 /* Conservative guards before choosing a boxed builtin. A class method
    may answer even when a literal block rules out the class-tag switch. */
 int cplan_any_cmethod_at(Compiler *c, int id, const char *name);

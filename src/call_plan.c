@@ -17010,6 +17010,26 @@ int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* A top-level def is private to Object. Only the instance and class
+   chains compete with a builtin on an explicit receiver. In the builtin
+   arm of a poly dispatch the user objects have already been handled. */
+static int recv_user_defines_at(Compiler *c, int id, const char *name) {
+  if (g_poly_builtin_arm || comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
+  if (comp_name_answered(c, name, 0)) return 1;
+  return comp_name_answered(c, name, 1) && (id < 0 || cplan_boxed_cmethod(c, id, name));
+}
+
+int cplan_recv_user_defines(Compiler *c, const char *name) {
+  return recv_user_defines_at(c, -1, name);
+}
+
+/* An instance method takes the general dispatch. A class method only
+   does so where the receiver can hold a Class that answers (#15993).
+   Native setters can share the synthesized writer switch. */
+int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap) {
+  return setter_base_name(name, base, cap) && comp_name_writer_any(c, base) && !recv_user_defines_at(c, id, name);
+}
+
 /* Unlike cplan_boxed_cmethod this asks about a possible method, not
    the lowering of the class-tag arm. Keep call-site versions and aliases. */
 int cplan_any_cmethod_at(Compiler *c, int id, const char *name) {

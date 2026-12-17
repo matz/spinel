@@ -17,6 +17,19 @@ rescue ZeroDivisionError => e
   p e.class
 end
 
+# Receiver evaluation precedes count validation even with no visible writes.
+zero = 0
+begin
+  ((1 / zero)..3).each_slice(0) { |x| p x }
+rescue ZeroDivisionError => e
+  p e.class
+end
+begin
+  ((1 / zero)..3).each_cons(zero) { |x| p x }
+rescue ZeroDivisionError => e
+  p e.class
+end
+
 class Range
   def each
     yield 9

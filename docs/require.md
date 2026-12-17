@@ -252,10 +252,11 @@ The option takes one regular file of at most 1 MiB. Give its absolute path
 with a leading slash. Its contents become part of the binary, so use it only
 for public data and rebuild when the file changes.
 
-Only whole-file `File.read` and `File.binread` calls in required libraries
-can use the snapshot. The path must match exactly as an absolute literal or
-resolve to it through `File.expand_path("...", __dir__)`. Reads in the main
-program, computed paths and reads with a length or offset still run normally.
+Only whole-file `File.read` and `File.binread` calls in files loaded by
+`require` or `require_relative` can use the snapshot. The path must match
+exactly as an absolute literal or resolve to it through
+`File.expand_path("...", __dir__)`. Reads in the main program, computed paths
+and reads with a length or offset still run normally.
 Without the option all reads take place at runtime.
 
 ### Planned

@@ -7387,7 +7387,10 @@ static char *ffi_fold_str(Compiler *c, int nid) {
    directory must still use the working directory of the running program. */
 int an_library_path_is(Compiler *c, int nid, const char *path) {
   const NodeTable *nt = c->nt;
-  if (nid < 0 || !nt_file_tier(nt, (int)nt_int(nt, nid, "node_file", 0))) return 0;
+  /* File zero is the entry program. A require_relative child has no
+     library tier, but still has its own root in the load graph. */
+  int fid = nid < 0 ? -1 : (int)nt_int(nt, nid, "node_file", -1);
+  if (fid <= 0 || fid >= nt->nfile_roots) return 0;
   if (nt_kind(nt, nid) == NK_StringNode) return nt_str_is(nt, nid, "content", path);
   if (nt_kind(nt, nid) != NK_CallNode || !nt_str_is(nt, nid, "name", "expand_path")) return 0;
   int n, recv = nt_ref(nt, nid, "receiver");

@@ -1286,9 +1286,10 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) -I test/require_load_path test/require_load_path/main.rb -o "$$tmp/lp" >"$$tmp/lp.out" 2>&1 && \
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
-	mkdir -p "$$tmp/vgem/lib"; root=$$(cd "$$tmp/vgem" && pwd -P); \
+	mkdir -p "$$tmp/vgem/lib/vgem"; root=$$(cd "$$tmp/vgem" && pwd -P); \
 	printf 'a\000b' > "$$root/data"; echo old > "$$root/live"; \
-	printf 'module VGem\n  TEXT = File.read(File.expand_path("../data", __dir__))\n  DATA = File.binread(File.expand_path("../data", __dir__))\n  LIVE = File.read(File.expand_path("../live", __dir__)).strip\nend\n' > "$$root/lib/vgem.rb"; \
+	printf 'module VGem\n  TEXT = File.read(File.expand_path("../../data", __dir__))\nend\n' > "$$root/lib/vgem/text.rb"; \
+	printf 'require_relative "vgem/text"\nmodule VGem\n  DATA = File.binread(File.expand_path("../data", __dir__))\n  LIVE = File.read(File.expand_path("../live", __dir__)).strip\nend\n' > "$$root/lib/vgem.rb"; \
 	printf 'require "vgem"\nputs VGem::TEXT.bytesize, VGem::DATA.unpack1("H*"), VGem::DATA.encoding, VGem::LIVE\nputs File.read(File.expand_path("data", __dir__))\n' > "$$root/main.rb"; \
 	$(SPINEL) --embed-file="$$root/data" -I "$$root/lib" "$$root/main.rb" -o "$$tmp/snapshot" >"$$tmp/snapshot.out" 2>&1 && \
 	  echo new > "$$root/live" && echo changed > "$$root/data" && \

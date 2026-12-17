@@ -2240,6 +2240,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/general_array_reopened_method_in_default.rb:21: a general Array is passed to `safe`'s parameter `x`, declared Array[String], which the method mutates: the argument would be copied into an Array[String], so the mutation would not reach the caller's array. Build the argument as an Array[String], or declare the parameter as Array[untyped].
 spinel: 1 refusal, nothing written
 == test/reject/general_array_reopened_method_in_default.rb [promote] rc=0
+== test/reject/general_array_returned_from_declared_param.rb [default] rc=1
+spinel: test/reject/general_array_returned_from_declared_param.rb:13: a general Array is passed to `same`'s parameter `a`, declared Array[String], which the method returns, the caller then holding the copy: the argument would be copied into an Array[String], so the mutation would not reach the caller's array. Build the argument as an Array[String], or declare the parameter as Array[untyped].
+spinel: 1 refusal, nothing written
+== test/reject/general_array_returned_from_declared_param.rb [promote] rc=0
 == test/reject/hash_values_obj_array_arg_runs_code.rb [default] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written

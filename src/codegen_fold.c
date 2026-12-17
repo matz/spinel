@@ -8210,10 +8210,49 @@ static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
   return param_reads_safe(c, v, name);
 }
 
+/* May method m answer parameter `name`'s own Array (`def same(a) = a`,
+   `a.sort!`, `a.tap { }`) to call `provided` is an argument of, where the
+   call's value is used? The caller then holds the copy where it held its
+   argument. A method whose values cannot all be named may. */
+static int param_answered(Compiler *c, Scope *m, const char *name, int provided) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  /* (from above the argument: one that is a call, `sb.items`, is not the
+     call it is an argument of) */
+  int call = provided >= 0 ? par[provided] : -1;
+  while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
+  if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
+  int lv[256];
+  int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
+  if (n < 0) return 1;
+  for (int i = 0; i < n; i++) {
+    /* down the receivers of calls that may answer theirs: one whose row
+       or name family says so (`sort!`, `each { }`, `itself`), one with no
+       Array row, or one the program's own method answers; a builtin row
+       answering something else (`dup`, `size`) stops it */
+    int x = lv[i];
+    for (;;) {
+      int one = -1;
+      if (x >= 0 && vp_one(nt, x, VPS_NONE, &one) == VP1_NODE) x = one;
+      if (x < 0 || nt_kind(nt, x) != NK_CallNode) break;
+      const char *cn = nt_str(nt, x, "name");
+      int argc = 0, hb = nt_ref(nt, x, "block") >= 0;
+      nt_call_args(nt, x, &argc);
+      if (cn && bop_row_takes(BOP_ANY_ARRAY, cn, argc, hb) && !bop_answers_recv(BOP_ANY_ARRAY, cn, argc, hb) &&
+          !array_answers_receiver_name(cn) && cplan_user(c, x).mi < 0) break;
+      x = nt_ref(nt, x, "receiver");
+    }
+    const char *rn = x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+    if (rn && sp_streq(rn, name)) return 1;
+  }
+  return 0;
+}
+
 /* Would parameter `idx` of `m`, taking argument `provided` as a copy of
    another Array kind, mutate storage the caller still holds? 1 where the
-   method mutates the parameter itself (*direct) or hands it on to where it
-   is (push_widened); 0 for a literal or a new Array, whose copy is the only
+   method mutates the parameter itself (*direct 1) or hands it on to where
+   it is (push_widened), or answers it (param_answered, *direct 2); 0 for a
+   literal or a new Array, whose copy is the only
    one there is, and where the method binds the parameter to another value
    first (param_rebound_first). */
 static int copied_array_arg_mutated(Compiler *c, Scope *m, int idx, int provided, int *direct) {
@@ -8223,7 +8262,8 @@ static int copied_array_arg_mutated(Compiler *c, Scope *m, int idx, int provided
          (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
          !param_rebound_first(c, m, m->pnames[idx]) &&
          ((*direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
-          (p && p->push_widened));
+          (p && p->push_widened) ||
+          (param_answered(c, m, m->pnames[idx], provided) && (*direct = 2)));
 }
 
 /* Refuse an Array[Integer] / [String] / [Float] argument `provided` that
@@ -8240,7 +8280,7 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
              "(an rbs seed, or callers that all pass Array[%s]), or build the argument as a general Array.",
              at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float",
              m->name ? m->name : "?", m->pnames[idx],
-             direct ? "mutates" : "hands on to where it is mutated",
+             direct == 2 ? "returns, the caller then holding the copy" : direct ? "mutates" : "hands on to where it is mutated",
              at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float");
     unsupported_feature(c, provided, msg);
   }
@@ -8260,7 +8300,7 @@ static void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int pro
              "the argument would be copied into an Array[%s], so the mutation would not reach the caller's "
              "array. Build the argument as an Array[%s], or declare the parameter as Array[untyped].",
              m->name ? m->name : "?", m->pnames[idx], k,
-             direct ? "mutates" : "hands on to where it is mutated", k, k);
+             direct == 2 ? "returns, the caller then holding the copy" : direct ? "mutates" : "hands on to where it is mutated", k, k);
     unsupported_feature(c, provided, msg);
   }
 }

@@ -6548,7 +6548,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int ncm = 0;
       if (!sp_streq(name, "equal?")) comp_cmethod_candidates(c, name, &ncm);
       if (neg && ncm == 0) comp_cmethod_candidates(c, "==", &ncm);
-      if (at == TY_POLY && ncm == 0) {
+      /* A compiler identity guard can acquire a typed operand when
+         a method with a mixed receiver is specialized. */
+      if (ncm == 0 && (at == TY_POLY || (is_equal_name(name) && cplan_builtin_call(c, id)))) {
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
         buf_printf(b, "; sp_RbVal _cl%dv = ", _clt); emit_boxed(c, argv[0], b);
         buf_printf(b, "; %s(_cl%dv.tag == SP_TAG_NIL ? _cl%d.cls_id == SP_CLASS_NIL_ID "

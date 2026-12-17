@@ -31,3 +31,9 @@ p m([1, 2]) { :outer }
 p [1].map { |y| fw([y]).xs }
 p fw([3]) { |e| e + 1 }.xs
 p Bag.new.initialize_pf_redef1
+
+# ... and one spelled as the entry's clone would be
+class Bag
+  def initialize_entry_pf = :own_entry
+end
+p Bag.new.initialize_entry_pf

@@ -16085,10 +16085,17 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
   free(bx.p);
   return 1;
 }
+/* A reopened builtin class (`class Array; def each`): its values are the builtin's, boxed with the builtin's
+   class id, not objects of the program's class i, and its methods take the boxed value, so the hook has no arm
+   for i (an Array.new anywhere made it instantiated, and its arm passed a struct pointer the methods do not take) */
+static int obj_to_a_builtin_reopen(Compiler *c, int i) {
+  return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
+}
 int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
     if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0) return 1;
@@ -16131,6 +16138,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+      if (obj_to_a_builtin_reopen(c, i)) continue;
       char msg[512];
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
       int mi = h.mi, defc = h.def_class;

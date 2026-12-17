@@ -21655,19 +21655,23 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
 
 static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   const NodeTable *nt = c->nt;
-  /* the builtin's own answer, boxed: the call's type joined the class methods'
-     or singleton accessors' (an_class_concrete), which its emitters do not
-     answer in */
-  int own_arm = cplan_cls_value_arm(c, id);
-  TyKind bt = own_arm && c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
+  CplanTagFallback fallback = cplan_cls_tag_fallback(c, id);
+  TyKind bt = fallback.result;
   /* what the builtin puts ahead of its answer (the receiver read as a String)
      belongs to this arm: in the statement's prelude it ran ahead of the tag
      test, for the Class value too */
   Buf apre; memset(&apre, 0, sizeof apre);
   Buf *sv_pre = g_pre;
-  if (own_arm) g_pre = &apre;
+  if (fallback.kind != CP_TAG_CALL) g_pre = &apre;
   Buf ab; memset(&ab, 0, sizeof ab);
-  if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != repr_as_ty(c, id)) {
+  /* The Class tag has already been tested. Let the writer use the
+     held operand in its current form and run its own visibility check. */
+  if (fallback.kind == CP_TAG_WRITER) {
+    int va = view_push_arm(g_pd_skip, g_prbd_skip, 1);
+    emit_boxed(c, id, &ab);
+    view_pop(c, va);
+  }
+  else if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != repr_as_ty(c, id)) {
     /* (`&.`: the nil test here, and the call as its value arm emits it,
        g_sn_skip, in the builtin's own type) */
     int sn = nt_safe_nav(nt, id), sv_sn = g_sn_skip;

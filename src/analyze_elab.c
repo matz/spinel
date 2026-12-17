@@ -13931,6 +13931,21 @@ static int lr_sg_mix_shared(Compiler *c, int cls) {
   }
   return 0;
 }
+/* The record can end at a reopened core class (File), even when
+   its builtin singleton method is inherited (IO.open). Visit the
+   reopening of each superclass before its own builtin entry. */
+static int lr_cmethod_next(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_core_reopening(c, cls)) return lr_super(c, cls);
+  int slot = c->classes[cls].core_slot;
+  if (builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | BSG_OWN).owner &&
+      elab_original_cmethod_at(c, cls, name, p)) return LR_UNKNOWN_CLASS;
+  for (int k = builtin_core_parent(slot); k >= 0; k = builtin_core_parent(k)) {
+    int ci = comp_core_class(c, k);
+    if (ci >= 0) return ci;
+    if (builtin_singleton(core_class_name(k), name, BSG_CHAIN | BSG_OWN).owner) break;
+  }
+  return LR_UNKNOWN_CLASS;
+}
 /* See analyze.h. lr_sg_chain_find's walk, with a mixin's undef stopping it as in CRuby. */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name || p.region < 0) return 0;
@@ -13948,8 +13963,7 @@ int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
     const LrDef *v = NULL;
     int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
     if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }
-    if (lr_builtin_singleton_ends(c, cls, 1, name)) break;
-    cls = lr_super(c, cls);
+    cls = lr_cmethod_next(c, cls, name, p);
   }
   lr_memo_free(&memo);
   return res;

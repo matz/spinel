@@ -16600,8 +16600,7 @@ static int cls_reopen_answers(Compiler *c, int id, int k, const char *name) {
 static int cls_guarded_miss(Compiler *c, int id, int k, const char *name) {
   if (!cplan_before_record_alias(c, id, k, name)) return 0;
   int an = cplan_record_index_alias_node(c, k, name);
-  int prior = nt_int(c->nt, an, "record_alias_prior", 0) - 1;
-  LoadPoint at = elab_point_of(c, prior >= 0 ? c->scopes[prior].def_node : an);
+  LoadPoint at = elab_point_of(c, an_record_alias_start(c, an));
   if (elab_method_at(c, k, name, 1, at, NULL) != ELAB_NO) return 0;
   int n = 0;
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
@@ -21666,6 +21665,19 @@ int cplan_module_call_on_class(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, int *at) {
   int sg = (flags & CPV_CMETHOD) != 0, root = (flags & CPV_ROOT) != 0, here = -1, asked = 0;
+  /* The pinned arm calls the definition just before the alias. Its
+     visibility is the one at that point, even when [] is later hidden. */
+  if (sg && c->has_cm_builtin_alias && name && id >= 0 && nt_int(c->nt, id, "cm_alias_early", 0)) {
+    int mi = ct_pin_for(c, id, name);
+    int an = mi >= 0 ? cplan_record_index_alias_node(c, ci, name) : -1;
+    if (an >= 0 && nt_int(c->nt, an, "record_alias_prior", 0) == mi + 1) {
+      int v = elab_method_vis_at(c, ci, name, 1, elab_point_of(c, an));
+      if (v >= 0) {
+        if (at) *at = ci;
+        return v;
+      }
+    }
+  }
   mtab_enter(c);   /* (the question's own reads: the tables', the record's and the binding's) */
   int vis = sg ? comp_cmethod_vis_declared(c, ci, name, at) : comp_method_vis_declared(c, ci, name, at);
   /* (a name of one def whose visibility a later word changes, `private :m` in
@@ -21711,6 +21723,8 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
   if (nt_ignore_visibility(c->nt, id) || nt_str(c->nt, id, "send_blind")) return 1;
   int owner = -1;
   int vis = cplan_method_vis(c, id, ci, name, CPV_CMETHOD, &owner);
+  /* A missing entry cannot take the visibility of a future alias. */
+  if (vis != SP_VIS_PUBLIC && name && cls_guarded_miss(c, id, ci, name)) return 1;
   if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {
     if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
         nt_int(c->nt, id, "self_call", 0)) return 1;
@@ -28987,7 +29001,10 @@ void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out) {
      the visibility is the owner's, which emit_bare_vis_raise renders where
      every self takes it) */
   if (stamped && cplan_bare_may_raise(c, id) == 0) return;
-  const char *vnm = nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
+  /* A captured constructor already passed the alias visibility check.
+     Only an actual [] call takes the current visibility of []. */
+  if (cplan_builtin_call(c, id) && nt_int(nt, id, "index_ctor", 0)) return;
+  const char *vnm = call_node_own_name(nt, id);
   out->plain = plain;
   out->vrecv = vrecv;
   out->vnm = vnm;

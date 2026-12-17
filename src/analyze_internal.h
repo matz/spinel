@@ -1077,6 +1077,8 @@ int desugar_public_method(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
 int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
+/* First binding of a saved constructor name, including a prior def. */
+int an_record_alias_start(Compiler *c, int an);
 void an_lower_record_index_alias(Compiler *c, int id, int ci);
 /* Record constructor alias reached by a literal send to a constant or
    fixed class self. Return the alias node and set *owner, or return -1. */

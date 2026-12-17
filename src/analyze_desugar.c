@@ -25685,6 +25685,14 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
   case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode:
     if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_CallNode) cdef_q(q, CDEF_WALK, nt_ref(nt, id, "value"), x);
     break;
+  case NK_ParenthesesNode: {
+    /* (a branch's `(protected def m = 1)`, a ternary's arm: the visibility word's def, as the branch's own
+       `protected def` is; a bare def there is the load record's, as before) */
+    int pb = nt_ref(nt, id, "body"), pn = 0;
+    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    if (x.here && x.st >= 0 && pn == 1 && cdef_vis_def(nt, ps[0]) >= 0) cdef_q(q, CDEF_WALK, ps[0], x);
+    break;
+  }
   case NK_CallNode: {
     /* a block that becomes a class body only later (desugar_class_new_blocks):
        its defs are a class of their own, which cls -2 marks */

@@ -16047,23 +16047,22 @@ void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k){
   (void)sp_PolyPolyHash_delete_value(h, k);
 }
 
+/* pop and shift of a typed Array: the typed call raises FrozenError for a
+   frozen one before it answers nil for an empty one, as CRuby does */
 sp_RbVal sp_poly_pop(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return sp_Queue_pop((sp_queue *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     switch (v.cls_id) {
       case SP_BUILTIN_INT_ARRAY: {
         sp_IntArray *a = (sp_IntArray *)v.v.p;
-        if (a->len <= 0) return sp_box_nil();
         return sp_box_oint(sp_IntArray_pop_o(a));
       }
       case SP_BUILTIN_FLT_ARRAY: {
         sp_FloatArray *a = (sp_FloatArray *)v.v.p;
-        if (a->len <= 0) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_pop_o(a));
       }
       case SP_BUILTIN_STR_ARRAY: {
         sp_StrArray *a = (sp_StrArray *)v.v.p;
-        if (a->len <= 0) return sp_box_nil();
         return SP_SEBOX(sp_StrArray_pop_e(a));
       }
       case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_pop((sp_PolyArray *)v.v.p);
@@ -16086,17 +16085,14 @@ sp_RbVal sp_poly_shift(sp_RbVal v) { v = sp_arr_res(v);
     switch (v.cls_id) {
       case SP_BUILTIN_INT_ARRAY: {
         sp_IntArray *a = (sp_IntArray *)v.v.p;
-        if (a->len <= 0) return sp_box_nil();
         return sp_box_oint(sp_IntArray_shift_o(a));
       }
       case SP_BUILTIN_FLT_ARRAY: {
         sp_FloatArray *a = (sp_FloatArray *)v.v.p;
-        if (a->len <= 0) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_shift_o(a));
       }
       case SP_BUILTIN_STR_ARRAY: {
         sp_StrArray *a = (sp_StrArray *)v.v.p;
-        if (a->len <= 0) return sp_box_nil();
         return SP_SEBOX(sp_StrArray_shift_e(a));
       }
       case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_shift((sp_PolyArray *)v.v.p);

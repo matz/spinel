@@ -4564,12 +4564,23 @@ void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre) {
   memcpy(p->jb, g_unsup_recover, sizeof p->jb);
   p->moves = comp_scope_move_depth(); p->views = view_mark();
   p->state = emit_state_snapshot(c);
+  p->swaps = c->nt->str_swap_overflow ? -1 : c->nt->nstr_swaps;
   g_pre = pre; g_unsup_probe = 1;
 }
 void arm_probe_dropped(ArmProbe *p) {
   comp_scope_move_unwind(p->moves); view_unwind(p->views);
 }
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok) {
+  /* a call rename (nt_node_swap_str) the refusal jumped past is put back:
+     left in place, the node answered to the other name from then on, and
+     the plan read for it (cplan_poly_face) was the other name's */
+  if (!ok && p->swaps >= 0) {
+    NodeTable *nt = (NodeTable *)c->nt;
+    while (nt->nstr_swaps > p->swaps && !nt->str_swap_overflow) {
+      NtStrSwap s = nt->str_swaps[nt->nstr_swaps - 1];
+      nt_node_restore_str(nt, s.id, s.key, (char *)s.old_val);
+    }
+  }
   emit_state_release(c, p->state, !ok);
   memcpy(g_unsup_recover, p->jb, sizeof p->jb);
   g_open_defaults = p->open_defaults;

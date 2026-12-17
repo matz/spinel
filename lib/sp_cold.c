@@ -8769,16 +8769,17 @@ sp_StrStrHash *sp_encoding_aliases(void) {
   }
   return h;
 }
-/* force_encoding with an Encoding or a name known only at run time: 1 for
-   ASCII-8BIT, 0 for UTF-8 or US-ASCII, -1 for an encoding spinel has no tag
-   for. A bad argument raises as CRuby's does. */
+/* force_encoding and encode use the same canonical destination tags. */
+static int sp_encoding_mode(const char *name) {
+  if (!name) return -1;
+  if (!strcmp(name, "UTF-8")) return SP_STR_UTF8;
+  if (!strcmp(name, "ASCII-8BIT")) return SP_STR_BINARY;
+  if (!strcmp(name, "US-ASCII")) return SP_STR_US_ASCII;
+  return -1;
+}
 int sp_force_encoding_mode(sp_RbVal enc) {
   sp_RbVal e = sp_encoding_find(enc);
-  const char *n = e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
-  if (!n) return -1;
-  if (!strcmp(n, "ASCII-8BIT")) return 1;
-  if (!strcmp(n, "UTF-8") || !strcmp(n, "US-ASCII")) return 0;
-  return -1;
+  return sp_encoding_mode(e.tag == SP_TAG_ENCODING ? e.v.s : NULL);
 }
 /* The encoding a set_encoding argument names, of the two a String can
    have: 1 UTF-8, 3 US-ASCII (read as UTF-8, named as set), 2 ASCII-8BIT (nil is the default
@@ -10474,12 +10475,6 @@ SP_NORETURN void sp_raise_cannot_freeze(const char *cls, void *p) {
    or undef: other than nil or :replace, a replace: that is no String or is
    broken UTF-8, raise as CRuby's options do. They were not read before:
    `s.encode(1)` and `s.encode("l")` answered the String unchanged. */
-static int sp_enc_kind(const char *n) {   /* 1 UTF-8, 2 binary, 3 US-ASCII, 0 another */
-  if (!strcmp(n, "UTF-8")) return 1;
-  if (!strcmp(n, "ASCII-8BIT")) return 2;
-  if (!strcmp(n, "US-ASCII")) return 3;
-  return 0;
-}
 /* CRuby's Encoding#ascii_compatible?, for the encodings it answers false,
    by canonical name (sp_encoding_find's); Encoding.compatible? and the
    boxed Encoding's predicate ask it too (spinel_rt.h) */
@@ -10621,7 +10616,6 @@ static const char *sp_enc_cp_desc(const unsigned char *p, size_t w) {
   else if (w == 4) cp = ((p[0] & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
   return sp_sprintf("U+%04X", cp);
 }
-static int sp_enc_repl_kind(const char *r) { return sp_str_is_binary(r) ? 2 : 1; }
 /* n bytes at p as a String, binary where the source is ASCII-8BIT */
 static const char *sp_enc_bytes_str(const char *p, size_t n, int binary) {
   char *out = sp_str_alloc_raw(n + 1);
@@ -10654,13 +10648,14 @@ void sp_enc_stage_info(const char *sn, const char *dn, const char *bytes, size_t
 static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int bad, int from, int to,
                             const char *sn, const char *dn) {
   unsigned char b = (unsigned char)s[i];
-  const char *d = !bad && from == 1 ? sp_enc_cp_desc((const unsigned char *)s + i, w)
-                : sp_enc_bytes_desc(s + i, bad && from == 1 ? w : 1);
+  const char *d = !bad && from == SP_STR_UTF8 ? sp_enc_cp_desc((const unsigned char *)s + i, w)
+                : sp_enc_bytes_desc(s + i, bad && from == SP_STR_UTF8 ? w : 1);
   SP_GC_ROOT_STR(d);
-  const char *msg;
+  const char *msg = NULL;
+  SP_GC_ROOT_STR(msg);  /* the following byte can allocate after formatting */
   const char *again = NULL;
   int incomplete = 0;
-  if (bad && from == 3) msg = sp_sprintf("%s on US-ASCII", d);
+  if (bad && from == SP_STR_US_ASCII) msg = sp_sprintf("%s on US-ASCII", d);
   else if (bad) {
     /* a lead byte cut short names what cut it, or that the String ended */
     int lead = b >= 0xC2 && b <= 0xF4;
@@ -10672,14 +10667,13 @@ static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int ba
       msg = sp_sprintf("%s followed by %s on UTF-8", d, nx);
       again = sp_enc_bytes_str(s + i + w, 1, 1);
     }
-  } else if (from == 2 && to == 3) {
+  } else if (from == SP_STR_BINARY && to == SP_STR_US_ASCII) {
     sn = "ASCII-8BIT"; dn = "UTF-8";   /* the hop that failed */
     msg = sp_sprintf("%s to UTF-8 in conversion from ASCII-8BIT to UTF-8 to US-ASCII", d);
   } else
     msg = sp_sprintf("%s from %s to %s", d, sn, dn);
-  SP_GC_ROOT_STR(msg);
   SP_GC_ROOT_STR(again);
-  sp_enc_stage_info(sn, dn, s + i, from == 1 ? w : 1, bad || from == 2, again, incomplete);
+  sp_enc_stage_info(sn, dn, s + i, from == SP_STR_UTF8 ? w : 1, bad || from == SP_STR_BINARY, again, incomplete);
   sp_raise_cls(bad ? "Encoding::InvalidByteSequenceError" : "Encoding::UndefinedConversionError", msg);
 }
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
@@ -10698,7 +10692,7 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   if (repl && !sp_str_is_binary(repl) &&
       sp_str_scrub_bad(repl, (sp_int)sp_str_byte_len(repl), 0, &bad_len) < (sp_int)sp_str_byte_len(repl))
     sp_raise_cls("ArgumentError", sp_sprintf("replacement string is broken: %s as UTF-8", sp_str_dump(repl)));
-  const char *own = sp_str_is_binary(s) ? "ASCII-8BIT" : "UTF-8";
+  const char *own = sp_str_is_binary(s) ? "ASCII-8BIT" : sp_str_ascii_name(s) ? "US-ASCII" : "UTF-8";
   int dk = 1, sk = 1;
   /* no destination is the default internal encoding, nil, which keeps the
      String's own */
@@ -10708,11 +10702,11 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   SP_GC_ROOT_STR(sn);
   if (!dk || !sk) {
     /* the same name twice converts nothing; CRuby answers the bytes, as binary */
-    if (!strcasecmp(dn, sn)) return sp_str_as_binary(sp_str_dup(s));
+    if (!strcasecmp(dn, sn)) return sp_str_apply_encoding(sp_str_dup(s), SP_STR_BINARY);
     sp_raise_cls("Encoding::ConverterNotFoundError",
                  sp_sprintf("code converter not found (%s to %s)", sn, dn));
   }
-  int from = sp_enc_kind(sn), to = sp_enc_kind(dn);
+  int from = sp_encoding_mode(sn), to = sp_encoding_mode(dn);
   /* a replace: without invalid: :replace puts the replacement in for an
      undefined character too, as CRuby's option reading does */
   int inv_rep = sp_enc_kw_replace(invalid), undef_rep = sp_enc_kw_replace(undef) || (repl && !inv_rep);
@@ -10726,7 +10720,7 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
      names it. */
   size_t bl = sp_str_byte_len(s);
   int ascii = sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, bl);
-  if (!from || !to) {
+  if (from < 0 || to < 0) {
     /* (an empty String has no bytes in any encoding) */
     int empty = !bl && (!repl || sp_str_ascii_only(repl));
     if (!empty && !(ascii && sp_enc_ascii_compat(sn) && sp_enc_ascii_compat(dn)))
@@ -10735,49 +10729,47 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
                               "US-ASCII only", sn, dn));
     const char *t = sp_str_dup(s);
     if (ascii) sp_str_mark_ascii7(t);
-    return to == 2 ? sp_str_as_binary(t) : to ? sp_str_as_text(t) : t;
+    return sp_str_apply_encoding(t, to);
   }
-  sp_int nlen = 0, nb = (from == 1 && !ascii) ? sp_str_scrub_bad(s, (sp_int)bl, 0, &nlen) : (sp_int)bl;
+  sp_int nlen = 0, nb = (from == SP_STR_UTF8 && !ascii) ? sp_str_scrub_bad(s, (sp_int)bl, 0, &nlen) : (sp_int)bl;
   if (from == to) {
     /* the bytes, tagged as the encoding they are named in (a binary
        "\xC3\xA9" encoded from UTF-8 to UTF-8 is U+00E9); invalid: :replace
        scrubs them. Its replacement has to suit that encoding, which CRuby
        looks at unless the String is already clean in it: when there is
        something to replace, or the String is tagged otherwise */
-    int dirty = from == 1 ? nb < (sp_int)bl : from == 3 && !ascii;
-    /* (a String spinel holds is never tagged US-ASCII, so CRuby looks at a
-       US-ASCII one's replacement always) */
-    if (inv_rep && repl && !sp_str_ascii_only(repl) && sp_enc_repl_kind(repl) != from &&
-        (dirty || from == 3 || from != (sp_str_is_binary(s) ? 2 : 1)))
+    int dirty = from == SP_STR_UTF8 ? nb < (sp_int)bl : from == SP_STR_US_ASCII && !ascii;
+    if (inv_rep && repl && !sp_str_ascii_only(repl) && sp_str_encoding_mode_of(repl) != from &&
+        (dirty || from == SP_STR_US_ASCII || from != sp_encoding_mode(own)))
       sp_raise_cls("Encoding::CompatibilityError",
                    sp_sprintf("incompatible character encodings: %s and %s",
-                              from == 2 ? "BINARY (ASCII-8BIT)" : sn,
+                              from == SP_STR_BINARY ? "BINARY (ASCII-8BIT)" : sn,
                               sp_str_is_binary(repl) ? "BINARY (ASCII-8BIT)" : "UTF-8"));
     /* CRuby tags the bytes US-ASCII as they are, a broken String spinel's
        US-ASCII (ASCII in UTF-8) cannot hold */
-    if (from == 3 && dirty && !inv_rep)
+    if (from == SP_STR_US_ASCII && dirty && !inv_rep)
       sp_raise_cls("NotImplementedError",
                    "String#encode from US-ASCII to US-ASCII of non-ASCII text: spinel's US-ASCII "
                    "holds ASCII only");
     if (!inv_rep || !dirty) {
       const char *t = sp_str_dup(s);
       if (ascii) sp_str_mark_ascii7(t);
-      return to == 2 ? sp_str_as_binary(t) : sp_str_as_text(t);
+      return sp_str_apply_encoding(t, to);
     }
-    if (from == 1) return sp_str_as_text(sp_str_scrub_utf8(s, repl));
+    if (from == SP_STR_UTF8) return sp_str_as_text(sp_str_scrub_utf8(s, repl));
     /* US-ASCII scrubs each byte >= 0x80, in the walk below */
   }
   if (ascii) {
     const char *t = sp_str_dup(s);
     sp_str_mark_ascii7(t);
-    return to == 2 ? sp_str_as_binary(t) : sp_str_as_text(t);
+    return sp_str_apply_encoding(t, to);
   }
-  const char *r = repl ? repl : to == 1 ? "\xEF\xBF\xBD" : "?";
+  const char *r = repl ? repl : to == SP_STR_UTF8 ? "\xEF\xBF\xBD" : "?";
   size_t rl = repl ? sp_str_byte_len(repl) : strlen(r);
   /* a replacement goes in as the destination holds it, which only ASCII
      does across encodings; CRuby converts it as it opens the converter,
      which ASCII text between these encodings never needs */
-  if (from != to && repl && !sp_str_ascii_only(repl) && sp_enc_repl_kind(repl) != to)
+  if (from != to && repl && !sp_str_ascii_only(repl) && sp_str_encoding_mode_of(repl) != to)
     sp_raise_cls("Encoding::ConverterNotFoundError",
                  sp_sprintf("code converter not found (%s to %s)", sn, dn));
   size_t cap = bl + 1, o = 0;
@@ -10787,8 +10779,8 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
     unsigned char b = (unsigned char)s[i];
     if (b < 0x80) { if (o + 1 >= cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) sp_oom_die(); } out[o++] = (char)b; i++; continue; }
     size_t w = 1;
-    int bad = from == 3;   /* a high byte read as US-ASCII is no character */
-    if (from == 1) {
+    int bad = from == SP_STR_US_ASCII;   /* a high byte read as US-ASCII is no character */
+    if (from == SP_STR_UTF8) {
       bad = (sp_int)i == nb;
       w = bad ? (size_t)nlen : (size_t)sp_utf8_advance(s + i);
     }
@@ -10799,12 +10791,12 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
     while (o + rl + 1 >= cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) sp_oom_die(); }
     memcpy(out + o, r, rl); o += rl;
     i += w;
-    if (from == 1 && (sp_int)i > nb) nb = sp_str_scrub_bad(s, (sp_int)bl, (sp_int)i, &nlen);
+    if (from == SP_STR_UTF8 && (sp_int)i > nb) nb = sp_str_scrub_bad(s, (sp_int)bl, (sp_int)i, &nlen);
   }
   char *res = sp_str_alloc_raw(o + 1);
   memcpy(res, out, o); res[o] = 0; sp_str_set_len(res, o);
   free(out);
-  return to == 2 ? sp_str_as_binary(res) : sp_str_as_text(res);
+  return sp_str_apply_encoding(res, to);
 }
 /* String#encode! on `s`, given the String encode answered for it (`t`). The
    same bytes retag `s` in place, which every name for the String sees, and
@@ -10820,8 +10812,7 @@ const char *sp_str_encode_into(const char *s, const char *t) {
     sp_raise_cls("NotImplementedError",
                  "String#encode! that replaces characters is not supported on this String "
                  "(one held in a variable supports it); write `s = s.encode(...)`");
-  if (sp_str_is_binary(t)) sp_str_as_binary(s); else sp_str_as_text(s);
-  return s;
+  return sp_str_apply_encoding(s, sp_str_encoding_mode_of(t));
 }
 /* The same for a String whose single slot takes it back (no other name
    sees it): the String,
@@ -10829,8 +10820,7 @@ const char *sp_str_encode_into(const char *s, const char *t) {
 const char *sp_str_encode_slot(const char *s, const char *t) {
   size_t n = sp_str_byte_len(s);
   if (n != sp_str_byte_len(t) || memcmp(s, t, n)) return t;
-  if (sp_str_is_binary(t)) sp_str_as_binary(s); else sp_str_as_text(s);
-  return s;
+  return sp_str_apply_encoding(s, sp_str_encoding_mode_of(t));
 }
 /* The same on a shared String handle, which takes new bytes itself */
 void sp_String_encode_into(sp_String *h, const char *t) {
@@ -10838,7 +10828,7 @@ void sp_String_encode_into(sp_String *h, const char *t) {
   const char *s = sp_String_cstr(h);
   size_t n = sp_str_byte_len(t);
   if (n != sp_str_byte_len(s) || memcmp(s, t, n)) sp_String_set_bin(h, t);
-  sp_String_force_encoding(h, sp_str_is_binary(t) ? 1 : 0);
+  sp_String_force_encoding(h, sp_str_encoding_mode_of(t));
 }
 
 /* ---- Warning module: category flags (Warning[] / Warning[]=) ----

@@ -155,6 +155,7 @@ typedef enum {
   BOPE_HASH_DEFAULT,      /* Hash#default, #default(key) */
   BOPE_HASH_KEYS,         /* Hash#keys */
   BOPE_HASH_DIG,          /* one key reads as [], a path walks boxed keys */
+  BOPE_ENV_VALUES_AT,
   BOPE_HASH_VALUES_AT,    /* values_at / fetch_values */
   BOPE_HASH_SUBSET,       /* slice / except */
   BOPE_HASH_FETCH,        /* fetch(key), no default, no block */

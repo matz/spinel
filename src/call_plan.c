@@ -15464,6 +15464,63 @@ int cplan_bare_self_runs(Compiler *c, int id, int mi) {
   }
   return 0;
 }
+/* A definition or a lambda runs where it is called, outside the rescue
+   surrounding its definition. */
+static NtWalkAction bare_rescue_walk(const NodeTable *nt, int n, int depth, void *target) {
+  (void)depth;
+  if (n == *(const int *)target) return NT_WALK_STOP;
+  NodeKind k = nt_kind(nt, n);
+  return nt_is_scope_owner_kind(k) || k == NK_LambdaNode ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
+
+/* Is the call `id` written in a begin whose rescue names NameError or
+   NoMethodError? A bare rescue does not count: that a method may be missing
+   has to be what the program says it handles. */
+static int call_rescued_as_missing(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_BeginNode, b) {
+    int names = 0;
+    for (int r = nt_ref(nt, b, "rescue_clause"); r >= 0 && !names; r = nt_ref(nt, r, "subsequent")) {
+      int nexc = 0; const int *exc = nt_arr(nt, r, "exceptions", &nexc);
+      for (int i = 0; i < nexc; i++) {
+        const char *en = nt_kind(nt, exc[i]) == NK_ConstantReadNode ? nt_str(nt, exc[i], "name") : NULL;
+        if (en && (sp_streq(en, "NameError") || sp_streq(en, "NoMethodError"))) names = 1;
+      }
+    }
+    if (names && nt_walk_preorder(nt, nt_ref(nt, b, "statements"), bare_rescue_walk, &id)) return 1;
+  }
+  return 0;
+}
+
+/* A send from a base method can reach an attr_reader on a subclass. */
+static int bare_family_reader(Compiler *c, int ci, const char *name) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  if (comp_is_reader(&c->classes[ci], name)) return 1;
+  int n;
+  const int *ds = comp_descendants(c, ci, &n);
+  for (int i = 0; i < n; i++) {
+    ClassInfo *k = &c->classes[ds[i]];
+    if (!k->unreferenced && comp_is_reader(k, name)) return 1;
+  }
+  return 0;
+}
+
+/* See call_plan.h. */
+BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || builtin_object_method_known(name) || cplan_module_call_on_class(c, id)) return BARE_FALL_NONE;
+  int argc;
+  nt_call_args(nt, id, &argc);
+  if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
+  int defined = an_user_defines_method(c, name) || (untyped_self && comp_name_answered(c, name, 1));
+  if (defined && (in_eval || cplan_bare_miss_arm(c, id) != BMISS_OWNER)) return BARE_FALL_NONE;
+  int blind = nt_str(nt, id, "send_blind") != NULL;
+  if (nt_str(nt, id, "vis_enforce") || (blind && !cplan_bare_row_answers(c, id)) ||
+      call_rescued_as_missing(nt, id)) return BARE_FALL_PROBE;
+  if ((!defined && cplan_bare_miss_arm(c, id) != BMISS_OWNER) || !cplan_bare_raises(c, id)) return BARE_FALL_NONE;
+  return blind ? BARE_FALL_PROBE : BARE_FALL_OWNER;
+}
+
 /* See call_plan.h. */
 BareMissArm cplan_bare_miss_arm(Compiler *c, int id) {
   if (!cplan_bare_misses(c, id)) return BMISS_NONE;

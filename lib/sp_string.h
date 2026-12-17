@@ -200,11 +200,21 @@ static inline sp_String *sp_String_from_cbinstr(const char *s, int len) {
    bare-literal-safe entry, sp_str_byte_len for the binary one). */
 /* the operand may be a view of this very payload (`s << s`, `s.replace(s)`):
    its offset survives the move a growth makes, its pointer does not */
-static inline void sp_fd_append_len(sp_String*s,const char*t,int64_t tl){
+static inline void sp_fd_append_encoded(sp_String*s,const char*t,int64_t tl,int binary){
   int64_t off=(uintptr_t)t>=(uintptr_t)s->data&&(uintptr_t)t<=(uintptr_t)(s->data+s->len)?(int64_t)(t-s->data):-1;
   if(!sp_fd_grow(s,s->len+tl))return;
   if(off>=0)t=s->data+off;
+  /* Commit the encoding only once the bytes fit. A failed growth
+     leaves both the existing bytes and their encoding unchanged. */
+  if(binary>=0){
+    s->ascii_name=0;
+    s->binary=(unsigned)binary;
+    if(!binary)sp_str_as_text(s->data);
+  }
   memmove(s->data+s->len,t,(size_t)tl);s->len+=tl;s->data[s->len]=0;sp_fd_publish(s);
+}
+static inline void sp_fd_append_len(sp_String*s,const char*t,int64_t tl){
+  sp_fd_append_encoded(s,t,tl,-1);
 }
 static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}sp_fd_append_len(s,t,(int64_t)strlen(t));}
 /* Binary-safe append: sizes the operand with the header length so an embedded
@@ -247,17 +257,16 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
    before s changes. US-ASCII names also take the operand encoding
    when the first non-ASCII byte arrives. */
 void sp_str_enc_incompatible(int recv_bin);
-static inline void sp_String_append_enc(sp_String*s,const char*t,size_t tl){
+/* -1 preserves the receiver's encoding, otherwise take t's binary tag. */
+static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
   int tb=sp_str_is_binary(t);
-  if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return;
+  if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return -1;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
       if(s->len>0&&!sp_fd_is_ascii7(s)&&!sp_str_ascii_only(s->data))sp_str_enc_incompatible((int)s->binary);
-      s->ascii_name=0;
-      if(tb)s->binary=1;
-      else{s->binary=0;sp_str_as_text(s->data);}
-      return;
+      return tb;
     }
+  return -1;
 }
 /* the first tl bytes of t: the append form of an interpolation (emit_interp_append).
    Callers such as gsub tails and rb_str_cat may pass interior or raw C pointers
@@ -269,8 +278,8 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   if(tl==0){sp_fd_sync_binary(s);return;}
   int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
   int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
-  if(!keep_a7)sp_String_append_enc(s,t,tl);
-  sp_fd_append_len(s,t,(int64_t)tl);
+  int enc=keep_a7?-1:sp_String_append_enc(s,t,tl);
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
@@ -279,9 +288,9 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
-  if(!t_a7)sp_String_append_enc(s,t,tl);
+  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_len(s,t,(int64_t)tl);
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
@@ -290,9 +299,9 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
-  if(!t_a7)sp_String_append_enc(s,t,tl);
+  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_len(s,t,(int64_t)tl);
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
 /* concat(a, b, ...) with the arguments already taken (CRuby's

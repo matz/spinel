@@ -16469,11 +16469,62 @@ static int struct_ivar_table_under(Compiler *c, int k) {
   }
   return changed;
 }
+/* Can the runtime self of a literal an untraced `o.instance_exec(&p)` may run (ie_rself_literal) be an instance of
+   class k: its maker's self, or the receiver of such a site, each bounded by its type. -1 where a site's receiver
+   has none that bounds it (a boxed value, a site with no receiver). A receiver not typed yet bounds nothing until
+   it is: the slot is laid out in the sweep that types it, as the walk's answers grow. */
+static int ie_rself_set_reaches(Compiler *c, int self_node, int k) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, self_node);
+  /* (a top-level def's maker: its self is whichever object calls it, as an Object method's is; main's is main) */
+  if (s && s != &c->scopes[0] && !s->is_cmethod && s->class_id < 0) return -1;
+  if (s && !s->is_cmethod && s->class_id >= 0) {
+    /* (a maker of Object's or a module's: its self is any object the method runs on, which no parent chain bounds) */
+    const ClassInfo *mk = &c->classes[s->class_id];
+    if (is_object_root(mk->name) || comp_class_is_module(c, mk)) return -1;
+    if (k == s->class_id || is_descendant(c, k, s->class_id)) return 1;
+  }
+  static int *sites, nsites, csites, at_count = -1, at_ver = -1;
+  static const NodeTable *at_nt;
+  if (at_nt != nt || at_count != nt->count || at_ver != an_ie_usite_ver) {
+    nsites = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (!nt_int(nt, id, "ie_usite", 0)) continue;
+      SP_VEC_ENSURE(sites, csites, nsites + 1, 16);
+      sites[nsites++] = id;
+    }
+    at_nt = nt; at_count = nt->count; at_ver = an_ie_usite_ver;
+  }
+  int hit = 0;
+  for (int si = 0; si < nsites; si++) {
+    int id = sites[si];
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0) return -1;
+    TyKind rt = infer_type(c, r);
+    if (rt == TY_UNKNOWN) continue;
+    if (ty_is_object(rt)) {
+      int rk = ty_object_class(rt);
+      if (k == rk || is_descendant(c, k, rk)) hit = 1;
+      continue;
+    }
+    /* (a boxed receiver: the classes its value can hold, where the class pass bounds them, an `is_a?` guard's) */
+    const ClsSet *cs = cls_fact_node(c, r);
+    if (!cs || cs->all) return -1;
+    if (!cls_fact_excludes(c, r, k)) hit = 1;
+  }
+  return hit;
+}
 /* Can the boxed receiver of instance_variable_set call `call` be an
    instance of class k (one poly_ivar_set_class takes)? Every class can
    when the analysis cannot bound them. */
 int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (call < 0 || call >= c->nt->count) return 0;   /* no receiver: no class */
+  int sr = nt_ref(c->nt, call, "receiver");
+  if (sr >= 0 && k >= 0 && k < c->nclasses && nt_kind(c->nt, sr) == NK_SelfNode && nt_int(c->nt, sr, "ie_rself", 0) &&
+      !ie_rebound_node(c, sr)) {
+    int b = ie_rself_set_reaches(c, sr, k);
+    if (b >= 0) return b;
+  }
   const char *set = pivs_call_set(c, call, NULL, NULL, 0);
   if (k < 0 || k >= c->nclasses) return 0;
   if (set) return set[k];

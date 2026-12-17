@@ -4722,6 +4722,7 @@ int ie_forwards_block_tail(Compiler *c, int node) {
 /* set by yield_value_diverges to make yield_value_type unify all call sites
    (rather than take the first concrete one) for divergence detection */
 int an_ie_class_id = -1;
+int an_ie_usite_ver;
 typedef struct { Compiler *c; int base_depth; TyKind result; } ScanBreakCtx;
 static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void *ud) {
   ScanBreakCtx *u = (ScanBreakCtx *)ud;

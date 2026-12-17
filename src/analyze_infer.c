@@ -7003,16 +7003,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         /* Marshal */
         { CORE_MARSHAL, "dump", 1, 1, 0, TY_STRING }, { CORE_MARSHAL, "dump", 2, 2, 0, TY_IO },
         { CORE_MARSHAL, "load", 1, 1, 0, TY_POLY },
-        /* Math */
-        CM0(CORE_MATH, "sin", TY_FLOAT), CM0(CORE_MATH, "cos", TY_FLOAT), CM0(CORE_MATH, "tan", TY_FLOAT),
-        CM0(CORE_MATH, "asin", TY_FLOAT), CM0(CORE_MATH, "acos", TY_FLOAT), CM0(CORE_MATH, "atan", TY_FLOAT),
-        CM0(CORE_MATH, "atan2", TY_FLOAT), CM0(CORE_MATH, "sinh", TY_FLOAT), CM0(CORE_MATH, "cosh", TY_FLOAT),
-        CM0(CORE_MATH, "tanh", TY_FLOAT), CM0(CORE_MATH, "asinh", TY_FLOAT), CM0(CORE_MATH, "acosh", TY_FLOAT),
-        CM0(CORE_MATH, "atanh", TY_FLOAT), CM0(CORE_MATH, "exp", TY_FLOAT), CM0(CORE_MATH, "log", TY_FLOAT),
-        CM0(CORE_MATH, "log2", TY_FLOAT), CM0(CORE_MATH, "log10", TY_FLOAT), CM0(CORE_MATH, "sqrt", TY_FLOAT),
-        CM0(CORE_MATH, "cbrt", TY_FLOAT), CM0(CORE_MATH, "hypot", TY_FLOAT), CM0(CORE_MATH, "expm1", TY_FLOAT),
-        CM0(CORE_MATH, "log1p", TY_FLOAT), CM0(CORE_MATH, "ldexp", TY_FLOAT), CM0(CORE_MATH, "erf", TY_FLOAT),
-        CM0(CORE_MATH, "erfc", TY_FLOAT), CM0(CORE_MATH, "gamma", TY_FLOAT),
+        /* Math (plain float functions resolved via shared bop_math_lookup catalog below) */
+        CM0(CORE_MATH, "ldexp", TY_FLOAT),
         { CORE_MATH, "lgamma", 1, 1, 0, TY_POLY_ARRAY }, { CORE_MATH, "frexp", 1, 1, 0, TY_POLY_ARRAY },
         /* Dir */
         CM0(CORE_DIR, "exist?", TY_BOOL), CM0(CORE_DIR, "exists?", TY_BOOL),
@@ -7047,6 +7039,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
 #undef CMF
       TyKind cr = an_core_cmethod_lookup(nt, AN_CORE_CMETHODS, bcore, name, argc, argv, has_blk);
       if (cr != TY_UNKNOWN) { *out = cr; return 1; }
+      if (bcore == CORE_MATH && bop_math_lookup(name, -1) != BMATH_NONE) { *out = TY_FLOAT; return 1; }
     }
     /* Encoding.name_list / Encoding.aliases (bare constant only) */
     if (rk == NK_ConstantReadNode &&

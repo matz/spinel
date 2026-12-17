@@ -10720,16 +10720,18 @@ void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   int isrc = im ? nt_ref(c->nt, id, "ene_insp_src") : -1;
   if (isrc < 0) { emit_fiber_new_here(c, id, b, as_gen, size_node); return; }
   int iarg = nt_ref(c->nt, id, "ene_insp_arg");
+  /* Boxing the source (a Range, for example) or an argument can
+     allocate. Root the metadata before allocating the generator. */
+  int src = ++g_tmp, arg = iarg >= 0 ? ++g_tmp : -1;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, isrc, src, " ", b);
+  if (iarg >= 0) emit_root_boxed_node(c, iarg, arg, " ", b);
   buf_puts(b, "sp_enum_set_insp(");
   emit_fiber_new_here(c, id, b, as_gen, size_node);
-  buf_puts(b, ", ");
-  emit_boxed(c, isrc, b);
-  buf_puts(b, ", ");
+  buf_printf(b, ", _t%d, ", src);
   emit_str_literal(b, im);
-  buf_printf(b, ", %d, ", iarg >= 0 ? 1 : 0);
-  if (iarg >= 0) emit_boxed(c, iarg, b);
-  else buf_puts(b, "sp_box_nil()");
-  buf_puts(b, ")");
+  if (iarg >= 0) buf_printf(b, ", 1, _t%d); })", arg);
+  else buf_puts(b, ", 0, sp_box_nil()); })");
 }
 /* A Thread block's parameter typed from Thread.new's argument, an Integer or
    a Float (infer_block_params): the runtime hands the value over boxed, and

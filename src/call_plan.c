@@ -30064,8 +30064,40 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
          call_attr_target(c, -1, k, name, CT_ATTR, NULL);
 }
 
+/* A method body can run both before and after a reopened Range loses
+   each. Use the load record's own version cells to distinguish the two
+   calls. A removal or a mixin needs a full ancestor lookup. */
+int cplan_range_each_undef_guard(Compiler *c, int id) {
+  int ci = comp_core_class(c, CORE_RANGE);
+  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || !elab_in_method_body(c, id) ||
+      !name_list_has(c->classes[ci].undefs, c->classes[ci].nundefs, "each") ||
+      cplan_undef_before(c, id, ci, "each")) return -1;
+  const LrDef *ds[VER_MAX_ARMS];
+  int framed = elab_plan_enter(c, id), some = 0;
+  ct_every_span(c, id, ci, "each", 0, ds, VER_MAX_ARMS, &some);
+  if (framed) elab_plan_leave(c);
+  if (some != 1) return -1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
+  DispArm arms[VER_MAX_ARMS];
+  char sel[VER_MAX_ARMS][32];
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->body || v->may || vs[i].hist != vs[0].hist) return -1;
+    if (v->kind == LR_DEF) continue;
+    if (v->kind != LR_UNDEF) return -1;
+    ver_cell_name(vs[i].cell, sel[n]);
+    arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };
+    n++;
+  }
+  if (!n || n == nv) return -1;
+  ver_need_history_guard(c, ci, 0, "each");
+  return disp_cell_any((NodeTable *)c->nt, arms, n);
+}
 RangeEachPlan cplan_range_each(Compiler *c, int id) {
   if (!c || (id >= 0 && cplan_builtin_call(c, id))) return RANGE_EACH_NATIVE;
+  int arm = id >= 0 ? nt_int(c->nt, id, "range_each_arm", 0) : 0;
+  if (arm) return (RangeEachPlan)arm;
   int rcid = comp_core_class(c, CORE_RANGE);
   if (rcid < 0) return RANGE_EACH_NATIVE;
   /* A later def removes each from the final undef list. Check the

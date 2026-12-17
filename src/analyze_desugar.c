@@ -15512,7 +15512,7 @@ int enum_no_each_call_class(Compiler *c, int id) {
     if (ci < 0 || !name || cplan_range_each(c, id) != RANGE_EACH_MISSING ||
         cplan_has_method_missing(c, id, ci, 0)) return -1;
     if (sp_streq(name, "each")) return ci;
-    if (an_range_endpoint_sum(c, id)) return -1;
+    if (an_range_sum_route(c, id) != RS_WALK) return -1;
     return core_method_vis("Range", name, 0, NULL) == 0 &&
            core_method_vis("Enumerable", name, 0, NULL) == 1 &&
            an_reopen_owner(c, id, CORE_RANGE) < 0 ? ci : -1;

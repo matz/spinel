@@ -44,6 +44,8 @@ static inline sp_Range sp_range_new_step(sp_int f,sp_int l,sp_int e,sp_int s){sp
 /* a Range whose sides may be absent (`..5`, `1..`, `nil..nil`): a nil bound is
    an open side, stored as the extreme and flagged */
 static inline sp_Range sp_range_new_o(sp_oint f,sp_oint l,sp_int e){sp_Range r=sp_range_new(f.nil?SP_RANGE_NO_BEGIN:f.v,l.nil?SP_RANGE_NO_END:l.v,e);r.nobeg=f.nil;r.noend=l.nil;return r;}
+/* Range#sum needs each unless both endpoints are Integers. */
+static inline int sp_range_sum_walk(sp_Range r){return r.nobeg || r.noend || r.fe;}
 /* the bounds as nullable Integers (nil for an open side) */
 static inline sp_oint sp_range_begin_o(sp_Range r){return r.nobeg?sp_oint_nil():sp_oint_of(r.first);}
 static inline sp_oint sp_range_end_o(sp_Range r){return r.noend?sp_oint_nil():sp_oint_of(r.last);}

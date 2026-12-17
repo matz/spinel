@@ -155,7 +155,8 @@ int builtin_name_below_object(const char *m);   /* builtin_names.c */
 int enum_call_runs_each_first(const NodeTable *nt, int id);   /* builtin_names.c: an Enumerable call that runs each first */
 enum { ENE_NONE, ENE_EMPTY, ENE_ARGERR, ENE_EACH, ENE_GEN, ENE_LAZY };
 int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg);
-int an_range_endpoint_sum(Compiler *c, int id);
+typedef enum { RS_WALK, RS_ENDPOINTS, RS_GUARD } RangeSumRoute;
+RangeSumRoute an_range_sum_route(Compiler *c, int id);
 int enum_no_each_call_class(Compiler *c, int id);   /* analyze_desugar.c: the no-each Enumerable class call id is on, or -1 */   /* builtin_names.c: the other forms on a class with no each */
 int enum_call_blockless_enumerator(const NodeTable *nt, int id);   /* builtin_names.c: a blockless Enumerable call that answers an Enumerator */
 int builtin_object_method_known(const char *m);   /* builtin_names.c */

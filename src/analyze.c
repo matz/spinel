@@ -5503,10 +5503,13 @@ static int an_enum_reaches(Compiler *c, int ci) {
   return r;
 }
 
-static int an_guard_enum_call(Compiler *c, int id, int recv) {
+typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_RANGE_EACH } EnumGuard;
+static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
   int k0 = nt->count;
+  int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id) : -1;
+  if (test == EG_RANGE_EACH && cond < 0) return -1;
   NodeKind rk = nt_kind(nt, recv);
   int held = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
   char hn[48];
@@ -5514,23 +5517,42 @@ static int an_guard_enum_call(Compiler *c, int id, int recv) {
   if (held && sc >= 0 && sc < c->nscopes) scope_local_intern(&c->scopes[sc], hn);
   int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
   if (lowered < 0 || kept < 0) return -1;
-  nt_node_set_int(nt, kept, "enum_guard_skip", 1);
+  if (test != EG_RANGE_EACH) nt_node_set_int(nt, kept, "enum_guard_skip", 1);
+  int write = -1;
   if (held) {
+    write = ast_lvar_write(nt, hn, recv);
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  int enm = ast_const_read(nt, "Enumerable");
-  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv),
-                           "is_a?", &enm, 1);
+  if (test == EG_RANGE_EACH) {
+    nt_node_set_int(nt, lowered, "range_each_arm", RANGE_EACH_MISSING);
+    nt_node_set_int(nt, kept, "range_each_arm", RANGE_EACH_RUBY);
+  } else if (test == EG_RANGE_SUM) {
+    int obj = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
+    cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);
+    nt_mark_builtin_call(nt, cond);
+    nt_node_set_int(nt, lowered, "enum_guard_walk", 1);
+  } else {
+    int enm = ast_const_read(nt, "Enumerable");
+    /* is_a? narrows the value assigned by its receiver. A Range guard
+       instead reads the typed local after the assignment has completed. */
+    cond = ast_call_args(nt, held ? write : nt_clone_subtree(nt, recv), "is_a?", &enm, 1);
+  }
   int then = nt_new_node(nt, "StatementsNode"), other = nt_new_node(nt, "StatementsNode");
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_arr(nt, then, "body", &lowered, 1);
   nt_node_set_arr(nt, other, "body", &kept, 1);
   nt_node_set_ref(nt, els, "statements", other);
-  nt_node_reset_keep_loc(nt, id, "IfNode");
-  nt_node_set_ref(nt, id, "predicate", cond);
-  nt_node_set_ref(nt, id, "statements", then);
-  nt_node_set_ref(nt, id, "subsequent", els);
+  int branch = id;
+  if (held && test != EG_MIXIN) {
+    branch = nt_new_node(nt, "IfNode");
+    int seq[] = { write, branch };
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, seq, 2));
+  } else nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, branch, "predicate", cond);
+  nt_node_set_ref(nt, branch, "statements", then);
+  nt_node_set_ref(nt, branch, "subsequent", els);
   comp_grow_node_arrays(c);
   for (int k = k0; k < nt->count; k++) c->nscope[k] = sc;
   return lowered;
@@ -15124,13 +15146,41 @@ static int enum_stream_serves(Compiler *c, int id, int cid, const char *hname) {
   return call_target(c, id, cid, hname, CT_METHODS, NULL) >= 0 &&
          call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0;
 }
-/* Integer Range#sum can read the endpoints even when #each is missing. */
-int an_range_endpoint_sum(Compiler *c, int id) {
+/* Only two integer endpoints and an integer initial value bypass
+   Enumerable#each. A local or parameter may hold both kinds of Range. */
+RangeSumRoute an_range_sum_route(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (!sp_streq(nt_str(nt, id, "name"), "sum") || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!sp_streq(nt_str(nt, id, "name"), "sum") || nt_ref(nt, id, "block") >= 0) return RS_WALK;
+  if (nt_int(nt, id, "enum_guard_skip", 0)) return RS_ENDPOINTS;
+  if (nt_int(nt, id, "enum_guard_walk", 0)) return RS_WALK;
   int n = 0;
   const int *args = nt_call_args(nt, id, &n);
-  return n == 0 || (n == 1 && infer_type(c, args[0]) == TY_INT);
+  if (n && (n != 1 || infer_type(c, args[0]) != TY_INT)) return RS_WALK;
+  int rn = range_lit_node(c, nt_ref(nt, id, "receiver"));
+  if (rn < 0) return RS_GUARD;
+  int l = nt_ref(nt, rn, "left"), r = nt_ref(nt, rn, "right");
+  if (l < 0 || r < 0 || nt_kind(nt, l) == NK_NilNode || nt_kind(nt, r) == NK_NilNode) return RS_WALK;
+  if (infer_type(c, l) == TY_INT && infer_type(c, r) == TY_INT && !an_range_lit_may_open(c, rn))
+    return RS_ENDPOINTS;
+  return RS_GUARD;
+}
+/* Interposing the materializer on the receiver would walk it before
+   the initial value is evaluated. Hold both operands in source order. */
+static void enum_hold_sum_seed(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (ac != 1 || nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) return;
+  int seed = av[0], recv = nt_ref(nt, id, "receiver"), base = nt->count;
+  Scope *sc = comp_scope_of(c, id);
+  int pre[3], np = 0;
+  int r = sd_hold(c, nt, sc, id, "esum", -1, recv, pre, &np);
+  int a = sd_hold(c, nt, sc, id, "esum", 0, seed, pre, &np);
+  pre[np++] = r;
+  nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np)));
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, &a, 1));
+  comp_grow_node_arrays(c);
+  for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
 }
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):
@@ -15373,6 +15423,9 @@ static int desugar_enum_method_recv(Compiler *c) {
     int id = cands[ci];
     if (id >= n0) break;
     if (nt_kind(nt, id) != NK_CallNode) continue;
+    /* The no-each rewrite retains the original call only for its
+       result type. Its receiver already performs the missing dispatch. */
+    if (nt_int(nt, id, "ene_kept", 0)) continue;
     mtab_pop(c, mt_pass);
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
@@ -15456,6 +15509,15 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (rn && sp_streq(rn, "__enum_to_a")) continue;
     }
     int blk = nt_ref(nt, id, "block");
+    if (sp_streq(nm, "sum") && blk < 0 && demr_recv_ty(c, &rty) == TY_RANGE &&
+        cplan_range_each(c, id) != RANGE_EACH_NATIVE && an_reopen_owner(c, id, CORE_RANGE) < 0) {
+      RangeSumRoute route = an_range_sum_route(c, id);
+      if (route != RS_ENDPOINTS && (an_guard_enum_call(c, id, recv, EG_RANGE_EACH) >= 0 ||
+          (route == RS_GUARD && an_guard_enum_call(c, id, recv, EG_RANGE_SUM) >= 0))) {
+        changed = 1;
+        continue;
+      }
+    }
     int is_zip = sp_streq(nm, "zip") || sp_streq(nm, "product");
     if (demr_is_non_enum_literal(rk)) {
       if (!ctx.has_any_e2a || !is_zip) continue;
@@ -15696,7 +15758,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       int rn_lit = nt_paren_single(nt, recv);
       int endless_lit = rn_lit >= 0 && nt_kind(nt, rn_lit) == NK_RangeNode && nt_ref(nt, rn_lit, "right") < 0;
       int range_own =
-        an_range_endpoint_sum(c, id) ||
+        an_range_sum_route(c, id) != RS_WALK ||
         ((sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set")) && endless_lit) ||
         (core_method_vis("Range", qn, 0, NULL) == 1 &&
          !(sp_streq(qn, "to_a") || sp_streq(qn, "entries") || sp_streq(qn, "to_set") ||
@@ -15713,6 +15775,7 @@ static int desugar_enum_method_recv(Compiler *c) {
         if (enum_stream_builtin_walk(c, id, rcid)) continue;
         int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));
         if (returns_self) nt_node_set_int(nt, id, "enum_self_result", recv);
+        if (sp_streq(qn, "sum") && blk < 0 && ran == 1) enum_hold_sum_seed(c, id);
         int wrap = an_interpose_recv_call(c, id, enum_source_helper(c, id, rcid, nm), -1);
         if (wrap >= 0) {
           if (returns_self) nt_node_set_str(nt, wrap, "enum_recv", "1");
@@ -15770,7 +15833,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       int er = an_enum_reaches(c, cid);
       if (er == 0) continue;
       if (er < 0) {
-        int lowered = an_guard_enum_call(c, id, recv);
+        int lowered = an_guard_enum_call(c, id, recv, EG_MIXIN);
         if (lowered >= 0 && an_interpose_recv_call(c, lowered, "__enum_to_a", -1) >= 0) changed = 1;
         continue;
       }

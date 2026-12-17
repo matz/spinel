@@ -40,3 +40,22 @@ class SpecificPost
 end
 SpecificPost.new.dup
 SpecificPost.new.clone(freeze: true)
+
+class ArrayCopy < Array
+  def initialize_copy(original = 0)
+    puts :unexpected
+  end
+  def initialize_dup(original)
+    p [:dup, original.class]
+  end
+end
+class HashCopy < Hash
+  def initialize_copy(original = 0)
+    puts :unexpected
+  end
+  def initialize_clone(original, freeze: nil)
+    p [:clone, original.class, freeze]
+  end
+end
+ArrayCopy.new.dup
+HashCopy.new.clone(freeze: false)

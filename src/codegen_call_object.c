@@ -1662,10 +1662,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
                      t, k, cn, c->classes[k].c_name, t, mode);
       buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); SP_GC_ROOT(_t%d); ", cn, cn, t, mode, d);
-      /* the class's initialize_copy hook, as for any program object; its
-         super into Array is a replace, which the copy has already done */
+      /* Select the same hook as bind_copy_hook. The native container
+         copy has already replaced the contents for initialize_copy. */
       int defcls = -1;
-      int ic = cplan_copy_hook_fn(c, id, cid, NULL, &defcls);
+      const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+      int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
       /* the original handed as the parameter's class, or boxed -- as its
          Array or Hash, its class read back off its scan -- to a parameter
          the program also hands other values; the other parameters take
@@ -1688,7 +1689,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         }
         else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
         buf_printf(b, "if (_t%d) ", d);
-        emit_init_copy_call(c, id, m, copyself, pi, a0.p, -1, NULL, b);
+        emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
         free(a0.p);
       }
       buf_printf(b, "_t%d; })", d);

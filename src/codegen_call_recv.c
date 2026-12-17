@@ -7267,7 +7267,8 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
 static void emit_hash_fetch_values_miss(Compiler *c, int id, int blk, int tp, int th, int key, Buf *b) {
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) {
     Buf bind = {0};
-    emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
+    if (!emit_single_yield_binds(c, blk, key, &bind))
+      emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
     emit_fallback_block_value(c, blk, bind.p, 1, TY_POLY, b);
     free(bind.p);
     return;

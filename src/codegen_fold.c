@@ -11268,11 +11268,15 @@ static void emit_argument_error(const char *msg);
    true, and `m(**h, **1, **src)` never runs src. Each value runs into the
    temp its uses read (emit_args_in_source_order). */
 void emit_args_run(Compiler *c, const int *argv, int argc) {
+  emit_args_run_before(c, argv, argc, -1);
+}
+
+void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv; i++) {
     int v = vals[i];
-    emit_arg_first(c, v, value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
+    emit_arg_first(c, v, value_rebound(c, vals, ds, nv, i, &block, block >= 0), g_pre);
     if (ds[i] != 1) continue;
     Repr vr = repr_of(c, v);
     TyKind t = vr.as_ty;

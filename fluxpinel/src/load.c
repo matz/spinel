@@ -84,6 +84,26 @@ static int fx_embed_dir(const char *path) {
   return 0;
 }
 
+/* The rows of the table, for a listing (Dir.glob and Dir.children,
+   file.c): their count, and the path of one. The rows are in the order
+   of strcmp, so the rows below a directory are next to each other. */
+static int fx_embed_rows(void) {
+#ifdef FX_EMBED
+  return fx_embed_count;
+#else
+  return 0;
+#endif
+}
+
+static const char *fx_embed_row(int i) {
+#ifdef FX_EMBED
+  return fx_embed_files[i].path;
+#else
+  (void)i;
+  return "";
+#endif
+}
+
 /* The bytes of a file of the table, for a method of File that reads a
    path (file.c): NULL when the table has no such file. The bytes are
    those of the table, and they stay. */
@@ -1048,6 +1068,24 @@ static sp_RbVal fx_require_lib(const char *name) {
     }
   }
   sp_raise_load_error(name);
+}
+
+/* Whether the file that an autoload names has run: its source is loaded.
+   A path that is absolute or begins with ./ or ../ names the file; any
+   other name is found as require finds it, in $LOAD_PATH. */
+static int fx_autoload_provided(const char *path) {
+  char *real;
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+    size_t n = strlen(path);
+    real = fx_real_path(n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path));
+  }
+  else real = fx_load_path_find(path);
+  if (!real) return 0;
+  int found = 0;
+  for (int i = 0; i < L.nsources && !found; i++)
+    found = L.sources[i]->loaded && !strcmp(L.sources[i]->real, real);
+  free(real);
+  return found;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's

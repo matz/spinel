@@ -6,6 +6,51 @@
 #include "call_plan.h"
 #include "value_pos.h"
 
+/* A Lazy has no materialized value. Diagnose the stage that blocked
+   fusion, or a chain held somewhere the compiler cannot splice (#9160). */
+void refuse_unfused_lazy(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") < 0 || nt_ref(nt, id, "block") >= 0 ||
+      nt_ref(nt, id, "arguments") >= 0 || diag_user_defines(c, id, "lazy")) return;
+  if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
+        rt == TY_STR_RANGE || rt == TY_ENUMERATOR)) return;
+  int made = 0;
+  for (int up = id, d = 0; d < 16; d++) {
+    int nx = an_lazy_next_call(nt, up);
+    if (nx < 0) break;
+    const char *xn = nt_str(nt, nx, "name");
+    int xwin = is_each_window(xn);
+    if (xwin && nt_ref(nt, nx, "block") < 0) {
+      if (an_lazy_past_window(nt, nx))
+        unsupported(c, nx, "a lazy stage after each_slice or each_cons over a source that may not "
+                           "end (an endless Range, an Enumerator) is not supported yet: put the "
+                           "stage ahead of each_slice, or take a finite part of the source first "
+                           "(see docs/limitations.md)");
+      break;
+    }
+    /* (a chain written in place forced by a call the pipeline does
+       not fuse is held nowhere: refused naming that call, past a
+       to_a the compiler added) */
+    if (xn && (!lazy_stage_name(xn) || xwin) && !(is_with_index_alias(xn) && nt_ref(nt, nx, "block") < 0) &&
+        !nt_int(nt, nx, "made_to_a", 0)) {
+      char lmsg[320];
+      snprintf(lmsg, sizeof lmsg, "a lazy chain forced by `%s` (an Enumerator::Lazy is fused into "
+                                  "the call that forces it: first, to_a, force, or each { } or "
+                                  "each_with_index { } after a stage such as map or select)", xn);
+      unsupported(c, nx, lmsg);
+    }
+    made |= nt_int(nt, nx, "made_to_a", 0);
+    up = nx;
+  }
+  if (made)
+    unsupported(c, id, "a lazy chain forced by a call it is not fused into (an Enumerator::Lazy is "
+                       "fused into the call that forces it: first, to_a, force, or each { } or "
+                       "each_with_index { } after a stage such as map or select)");
+  unsupported(c, id, "a lazy chain held in an instance, class or global variable or a "
+                     "constant (an Enumerator::Lazy is fused into the call that forces it; "
+                     "keep the chain in a local or force it where it is built)");
+}
+
 /* Returns 1 if `id` is a `Float::INFINITY` / `nil` / absent range endpoint. */
 int lazy_endpoint_is_infinite(Compiler *c, int right) {
   const NodeTable *nt = c->nt;
@@ -83,9 +128,7 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
        the OUTERMOST call is a fusion-capable terminal (#3012). */
     int forced = 0, node = r;
     for (int depth = 0; depth < 16; depth++) {
-      int call = -1;
-      for (int k = 0; k < nt->count; k++)
-        if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == node) { call = k; break; }
+      int call = an_lazy_next_call(nt, node);
       if (call < 0) break;
       const char *cn = nt_str(nt, call, "name");
       if (!cn) break;
@@ -138,7 +181,7 @@ static int lazy_src_view(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, n) != NK_CallNode || cplan_user(c, n).dispatch != CP_NONE) return 0;
   if (nt_ref(nt, n, "receiver") < 0) return 0;
-  return repr_as_ty(c, n) == TY_ENUMERATOR || (is_to_array_alias(nt_str(nt, n, "name")) && nt_int(nt, n, "made_to_a", 0));
+  return repr_as_ty(c, n) == TY_ENUMERATOR || (nt_name_is2(nt, n, SYM_TO_A, SYM_ENTRIES) && nt_int(nt, n, "made_to_a", 0));
 }
 /* Is call n a String iterator's Enumerator over a String, or a String
    iterator on a boxed receiver? */
@@ -148,7 +191,7 @@ static int lazy_src_str_iter(Compiler *c, int n) {
   if (r < 0) return 0;
   TyKind rt = repr_as_ty(c, r);
   return ((ty_is_string(rt)) && repr_as_ty(c, n) == TY_ENUMERATOR) ||
-         (rt == TY_POLY && is_str_each_iter(nt_str(nt, n, "name")));
+         (rt == TY_POLY && nt_name_has(nt, n, BN_STR_EACH_ITER));
 }
 /* Is n a read of a local of write's scope that no write of it can rebind
    between `write` and the force: every write of it comes before `write` in
@@ -429,6 +472,39 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   else if (slot_is_oint(local)) emit_unbox_nilable_text(c, type, value, g_pre);
   else emit_unbox_repr(c, slot, value, g_pre);
   buf_puts(g_pre, ";\n");
+}
+
+/* A stage block with a `next` of its own answers the `next`'s value, as
+   it answers its tail: the body runs in a do { } while (0), whose
+   `continue` leaves the block and not the pipeline's loop, and both values
+   land in the boxed carrier _t<carrier> that the stage then reads. */
+static void emit_lazy_next_carrier(Compiler *c, int body, int carrier, int indent) {
+  int bn = 0; const int *bb = nt_arr(c->nt, body, "body", &bn);
+  char nx[24]; snprintf(nx, sizeof nx, "_t%d", carrier);
+  CgLoopState sv_loop = cg_loop_enter();
+  g_ie_next_var = nx; g_ie_res_poly = 1; g_ie_next_ty = TY_UNKNOWN; g_ie_next_handle = 0; g_ie_next_oint = 0;
+  emit_indent(g_pre, indent);
+  buf_printf(g_pre, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", nx, nx);
+  emit_indent(g_pre, indent); buf_puts(g_pre, "do {\n");
+  emit_iter_step_lead(c, body, bn - 1, g_pre, indent + 1);
+  Buf eb = {0};
+  int svind = g_indent; g_indent = indent + 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
+  emit_indent(g_pre, indent + 1);
+  buf_printf(g_pre, "%s = %s;\n", nx, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+  emit_indent(g_pre, indent); buf_puts(g_pre, "} while (0);\n");
+  cg_loop_leave(sv_loop);
+}
+
+/* The stage block's value at the pipeline's indent: its carrier when it
+   has one, else its tail, boxed (lazy_stage_value) or as a C condition
+   (lazy_stage_cond). */
+static void lazy_stage_value(Compiler *c, int tail, int carrier, int indent, Buf *b) {
+  if (carrier) { buf_printf(b, "_t%d", carrier); return; }
+  int svind = g_indent; g_indent = indent; emit_boxed(c, tail, b); g_indent = svind;
+}
+static void lazy_stage_cond(Compiler *c, int tail, int carrier, int indent, Buf *b) {
+  if (carrier) { buf_printf(b, "sp_poly_truthy(_t%d)", carrier); return; }
+  int svind = g_indent; g_indent = indent; emit_cond(c, tail, b); g_indent = svind;
 }
 
 /* One item of a fused chain handed to its terminal `each { }`'s block: the
@@ -854,6 +930,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "%s = sp_enum_step_item(_t%d->yields_pair, %s);\n", vbuf, tenum, vbuf);
   }
+  /* A stage's block runs when the chain is forced, after the call that
+     took it returned: its `break` is CRuby's LocalJumpError wherever the
+     chain is, not a C break out of the pipeline's loop. */
+  int sv_ljump = g_cg.loop.ljump_block;
   /* ops are collected terminal-first; apply them source-first. */
   for (int oi = nops - 1; oi >= 0; oi--) {
     /* Blockless counter stages have no block to bind -- apply and skip the
@@ -920,6 +1000,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       continue;
     }
     int blk = ops[oi].block;
+    g_cg.loop.ljump_block = blk;
     if (ops[oi].kind == OP_DROPWHILE) {
       /* Bind and run the predicate until it first accepts an item. */
       emit_indent(g_pre, g_indent + 1);
@@ -927,10 +1008,12 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       emit_lazy_item_binds(c, blk, vbuf, pair, g_indent + 2);
       int dwb = nt_ref(nt, blk, "body");
       int dwn = 0; const int *dwv = dwb >= 0 ? nt_arr(nt, dwb, "body", &dwn) : NULL;
-      emit_iter_step_lead(c, dwb, dwn - 1, g_pre, g_indent + 2);
+      int dwc = dwn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
+      if (dwc) emit_lazy_next_carrier(c, dwb, dwc, g_indent + 2);
+      else emit_iter_step_lead(c, dwb, dwn - 1, g_pre, g_indent + 2);
       if (dwn >= 1) {
         Buf cb; memset(&cb, 0, sizeof cb);
-        int svind = g_indent; g_indent += 2; emit_cond(c, dwv[dwn - 1], &cb); g_indent = svind;
+        lazy_stage_cond(c, dwv[dwn - 1], dwc, g_indent + 2, &cb);
         emit_indent(g_pre, g_indent + 2);
         buf_printf(g_pre, "if (%s) continue;\n", cb.p ? cb.p : "0");
         free(cb.p);
@@ -943,11 +1026,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     emit_lazy_item_binds(c, blk, vbuf, ops[oi].kind == OP_FILTER ? "0" : pair, g_indent + 1);
     int bbody = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-    emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
+    int carrier = bn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
+    if (carrier) emit_lazy_next_carrier(c, bbody, carrier, g_indent + 1);
+    else emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
     if (bn < 1) continue;
     if (ops[oi].kind == OP_MAP) {
       Buf eb; memset(&eb, 0, sizeof eb);
-      int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
+      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
       pair = "0";
@@ -955,7 +1040,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     else if (ops[oi].kind == OP_FILTERMAP) {
       /* map, then drop a falsy result */
       Buf eb; memset(&eb, 0, sizeof eb);
-      int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
+      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
       pair = "0";
@@ -967,7 +1052,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
          result pushes as itself), honoring the terminal count, then skip the
          shared tail push. Only ever the last-applied stage (oi == 0). */
       Buf eb; memset(&eb, 0, sizeof eb);
-      int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
+      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
       int tfm = ++g_tmp, tfj = ++g_tmp;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tfm, eb.p ? eb.p : "sp_box_nil()", tfm); free(eb.p);
@@ -1003,7 +1088,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     }
     else {
       Buf cb; memset(&cb, 0, sizeof cb);
-      int svind = g_indent; g_indent += 1; emit_cond(c, bb[bn - 1], &cb); g_indent = svind;
+      lazy_stage_cond(c, bb[bn - 1], carrier, g_indent + 1, &cb);
       emit_indent(g_pre, g_indent + 1);
       if (ops[oi].kind == OP_TAKEWHILE)
         buf_printf(g_pre, "if (!(%s)) break;\n", cb.p ? cb.p : "0");
@@ -1014,6 +1099,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       free(cb.p);
     }
   }
+  g_cg.loop.ljump_block = sv_ljump;
   /* (each's block takes the item as the Lazy hands it, a with_index pair
      packed in one value; each_with_index's yields the pair as two values,
      a lone |x| taking the item) */

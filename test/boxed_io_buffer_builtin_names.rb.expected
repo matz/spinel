@@ -1,0 +1,7 @@
+[[:buf, 4], [:buf, 4], [:buf, 4], [:buf, 4], [:buf, 2], [:buf, 3]]
+[TypeError, TypeError, TypeError, -7, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError, "el", "e"]
+[TypeError, TypeError, NoMethodError, NoMethodError, [2, 3], 2]
+255
+85
+1

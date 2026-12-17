@@ -207,7 +207,8 @@ The version has four commands. They are one binary:
 `xpin compile` gives the file to spinel first. A program that spinel
 compiles is a binary of spinel, with no interpreter. When spinel refuses a
 place of the program, the binary is the interpreter with the files of the
-program inside:
+program inside. The command finds the gems of RubyGems that the program
+requires, and the binary has their files:
 
 ```console
 $ xpin compile bin/calc.rb -o calc

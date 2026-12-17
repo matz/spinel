@@ -724,10 +724,6 @@ int elab_scope_late(Compiler *c, const char *name, int scope);
    presence answers (refl_fixed). A respond_to? whose answer the version
    cells hold for a class method (sg) does not. */
 int elab_method_reflected(Compiler *c, const char *name, int sg);
-/* Does any reflection reader the record takes (lr_refl_take) name `name`:
-   one answering from the table, a respond_to? or defined? the cells
-   answer, a Method's maker; or one name any? */
-int elab_method_asked(Compiler *c, const char *name);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
 /* The record's histories of method `name`, one class and side at a time:
    the first with i -1, then the one after i; -1 past the last. *cls the
@@ -1199,7 +1195,6 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n);
    frees the array. */
 typedef struct { int cls, body, only_stmt; } ElabBody;
 ElabBody *elab_all_bodies(Compiler *c, int *n);
-int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n);   /* the singleton frames' lists of cls's record-taken mixins */
 int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /* the frame of cls's mixins taken from another body's list body, -1 */
 /* the mixins run on cls (-1: main's, at a file's top level), one per
    module, in the order they run: `include A, B` as `include B` then
@@ -1625,7 +1620,6 @@ int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
 int an_indexed_each_source(const NodeTable *nt, int recv);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
-const char *an_memo_reader_ivar(Compiler *c, int mi);
 
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen
    reads the cached results via comp_ntype. */
@@ -1871,7 +1865,6 @@ const char *block_rest_name(Compiler *c, int block);
 /* A literal block that takes no values: no parameters, or locals only. */
 int block_takes_no_values(Compiler *c, int block);
 const char *block_opt_name(Compiler *c, int block, int idx);
-const char *block_param_at(Compiler *c, int block, int idx, int n);
 int call_plain_argc(Compiler *c, int call);
 const char *block_post_name(Compiler *c, int block, int idx);
 int block_lone_rest(Compiler *c, int block);
@@ -2036,6 +2029,9 @@ const char *class_value_instance_method_sym(Compiler *c, int node); /* instance_
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless);
 int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
+/* Capture sites that can supply an UnboundMethod. Caller frees *out. */
+int an_unbound_method_captures(Compiler *c, int **out);
+int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
@@ -2154,6 +2150,12 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
 void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh,
                         ArgLayout *L);
 void arg_layout_free(ArgLayout *L);
+/* The parameter of user method `m` that its one positional argument binds
+   to (not always the first: an optional may come before a required one),
+   or -1 when none does. (codegen_fold.c) */
+int arm_arg_param(Compiler *c, Scope *m);
+/* The corresponding local, with its index if requested. */
+LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index);
 /* May source `s` of a gathered call (argument s, or at pos_argc the hash
    the gather carries by gather_kwh) land in parameter i (analyze_pass.c)? */
 int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gather_kwh, int s, int i);

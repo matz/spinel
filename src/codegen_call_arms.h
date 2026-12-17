@@ -480,7 +480,7 @@ int re_src_has_backref(const char *s);
 int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b);
 void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
-int emit_clock_id(Compiler *c, int node, Buf *b);
+int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);
 int json_to_json_is_builtin(Compiler *c, int id, int recv);
 int node_is_stringio(Compiler *c, int node);

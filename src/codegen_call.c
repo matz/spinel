@@ -24007,33 +24007,41 @@ int str_format_left_alone(Compiler *c, int recv, int arg) {
   return r >= 0 && !format_ran_first(recv, r) && !format_is_held(c, r) && !format_is_own_made(c, r) &&
          !format_arg_is_inert(c, arg, 0);
 }
-/* See codegen_call_arms.h. */
-const char *str_format_fn_lit(const char *f) {
-  if (!f) return "sp_str_format_polyarr";
+static int format_needs_float(const char *f) {
+  if (!f) return 1;
   for (const char *p = f; *p; p++) {
     if (*p != '%') continue;
     p++;
     if (*p == '%') continue;
     if (*p == '{') {   /* %{name}: the value's to_s, no conversion */
       while (*p && *p != '}') p++;
-      if (!*p) return "sp_str_format_polyarr";
+      if (!*p) return 1;
       continue;
     }
     for (;;) {   /* flags, width, precision, N$, <name> */
       if (*p && strchr(" #+-0123456789.*$", *p)) { p++; continue; }
-      if (*p == '<') { while (*p && *p != '>') p++; if (!*p) return "sp_str_format_polyarr"; p++; continue; }
+      if (*p == '<') { while (*p && *p != '>') p++; if (!*p) return 1; p++; continue; }
       break;
     }
-    if (!*p || strchr("feEgGaA", *p)) return "sp_str_format_polyarr";
+    if (!*p || strchr("feEgGaA", *p)) return 1;
   }
-  return "sp_str_format_polyarr_nf";
+  return 0;
+}
+/* See codegen_call_arms.h. */
+const char *str_format_fn_lit(const char *f) {
+  if (g_cgp.format != CG_FORMAT_FULL)
+    g_cgp.format = format_needs_float(f) ? CG_FORMAT_FULL : CG_FORMAT_NO_FLOAT;
+  return "SP_TU_FORMAT";
 }
 /* See codegen_call_arms.h. */
 const char *str_format_fn(Compiler *c, int recv) {
   int r = recv >= 0 ? nt_paren_single(c->nt, recv) : -1;
   if (r < 0) r = recv;
-  if (r < 0 || nt_kind(c->nt, r) != NK_StringNode) return "sp_str_format_polyarr";
-  return str_format_fn_lit(nt_str(c->nt, r, "content"));
+  const char *f = r >= 0 && nt_kind(c->nt, r) == NK_StringNode ? nt_str(c->nt, r, "content") : NULL;
+  /* Ruby formats bytes past a NUL. The C-string scan cannot rule out
+     a float conversion in the suffix, so keep the full formatter. */
+  if (f && memchr(f, 0, nt_str_len(c->nt, r, "content"))) f = NULL;
+  return str_format_fn_lit(f);
 }
 /* See codegen_call_arms.h. */
 /* Does building the format run code that allocates, though what it answers

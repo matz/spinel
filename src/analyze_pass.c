@@ -15258,6 +15258,17 @@ static int array_preserves_recv_kind(Compiler *c, const char *nm, const int *av,
   return array_answers_receiver_name(nm) || sp_streq(nm, "clear") || sp_streq(nm, "uniq!") ||
          sp_streq(nm, "compact!") || sp_streq(nm, "flatten!");
 }
+/* A plain write `ivn = ...` that class cls itself makes (ivar_node_class),
+   else -1: a node of that one class's slot, where a read of the ivar may
+   reach several classes. */
+static int ivar_own_write_node(Compiler *c, int cls, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, ivn) && ivar_node_class(c, w) == cls) return w;
+  }
+  return -1;
+}
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -15352,7 +15363,30 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
         int icls = isl.cls[q];
         ClassInfo *ci = &c->classes[icls];
         int ivi = comp_ivar_index(ci, ivn);
-        if (ivi < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_types[ivi] != TY_POLY) continue;
+        if (ivi < 0 || class_ivar_pinned(ci, ivn)) continue;
+        /* (#818) a class whose slot is a typed Array that cannot hold the
+           element: the read is boxed because the receiver is of several
+           classes (`o.items` over A and B), and the store through the box
+           lands in this class's Array as it is. It widens as a typed read
+           of it would (ivar_src_walk, array_src_walk's step for one class
+           of such a read), where every write of it can be the general
+           Array; the other classes' slots keep their kinds. */
+        TyKind it = ci->ivar_types[ivi];
+        if (ty_is_array(it) && it != TY_POLY_ARRAY && !ty_is_ptr_array(it) && ty_array_elem(it) != elem) {
+          /* (the walk marks the read it is given for the slot's widening
+             after the fixpoint, which widens every class that read reaches:
+             given this one class's own write of the slot instead, it widens
+             this class's alone. A Struct member's slot widens directly and
+             marks nothing; a slot with no write of its own is left.) */
+          int rd = struct_member_set_by_new(c, icls, ivi) ? v : ivar_own_write_node(c, icls, ivn);
+          if (rd < 0) continue;
+          SrcWalk st;
+          src_walk_init(&st, 0);
+          if (ivar_src_walk(c, rd, icls, ivn, 0, &st, 0) == 1) ch |= ivar_src_walk(c, rd, icls, ivn, 1, &st, 0);
+          src_walk_free(&st);
+          continue;
+        }
+        if (it != TY_POLY) continue;
         if (struct_member_set_by_new(c, icls, ivi) && !ci->ivar_alias_wide[ivi]) {
           ci->ivar_alias_wide[ivi] = 1;
           ch = 1;

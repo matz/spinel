@@ -12788,57 +12788,25 @@ static int desugar_builtin_new_init_args(Compiler *c) {
   return changed;
 }
 
+/* An optional parameter's default is hoisted to the call site. Like a
+   direct argument, Hash.new there has no variable whose key usage could
+   select its layout (#3878). Only rewrite the builtin constructor. */
+static int pin_hash_new_argument(Compiler *c, int call) {
+  if (!cplan_plain_hash_new(c, call, 1)) return 0;
+  nt_node_set_str((NodeTable *)c->nt, call, "name", "__hash_new_default");
+  return 1;
+}
+
 static int pin_arg_position_hash_new(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
+  const NodeTable *nt = c->nt;
   int changed = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
-    int argsn = nt_ref(nt, id, "arguments");
-    if (argsn < 0) continue;
-    int an = 0;
-    const int *av = nt_arr(nt, argsn, "arguments", &an);
-    for (int j = 0; j < an; j++) {
-      int a = av[j];
-      if (a < 0) continue;
-      NodeKind ak = nt_kind(nt, a);
-      if (ak != NK_CallNode) continue;
-      const char *anm = nt_str(nt, a, "name");
-      if (!anm || !sp_streq(anm, "new") || nt_ref(nt, a, "block") >= 0) continue;
-      int arecv = nt_ref(nt, a, "receiver");
-      if (arecv < 0) continue;
-      NodeKind rk = nt_kind(nt, arecv);
-      if (!nt_is_const_ref_kind(rk)) continue;
-      const char *cn = key_name(c, arecv);
-      if (cn && sp_streq(cn, "Hash")) {
-        if (cplan_const_user(c, a, arecv, 1).mi >= 0) continue;
-        nt_node_set_str(nt, a, "name", "__hash_new_default");
-        changed = 1;
-      }
-    }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int argc;
+    const int *argv = nt_call_args(nt, id, &argc);
+    for (int j = 0; j < argc; j++) changed |= pin_hash_new_argument(c, argv[j]);
   }
-  /* An optional parameter's default is hoisted to the call site, which is
-     argument position by another name: `def m(x, memo = Hash.new)` had no
-     variable whose key usage could pick a variant either, and the call fell
-     to the unresolved-call gate (#3878). */
-  for (int id = 0; id < nt->count; id++) {
-    { NodeKind pk = nt_kind(nt, id);
-      if (pk != NK_OptionalParameterNode) continue; }
-    int a = nt_ref(nt, id, "value");
-    if (a < 0 || nt_kind(nt, a) != NK_CallNode) continue;
-    const char *anm = nt_str(nt, a, "name");
-    if (!anm || !sp_streq(anm, "new") || nt_ref(nt, a, "block") >= 0) continue;
-    int arecv = nt_ref(nt, a, "receiver");
-    if (arecv < 0) continue;
-    NodeKind rk = nt_kind(nt, arecv);
-    if (!nt_is_const_ref_kind(rk)) continue;
-    const char *cn = nt_str(nt, arecv, "name");
-    if (cn && sp_streq(cn, "Hash")) {
-      if (cplan_const_user(c, a, arecv, 1).mi >= 0) continue;
-      nt_node_set_str(nt, a, "name", "__hash_new_default");
-      changed = 1;
-    }
-  }
+  NT_FOREACH_KIND(nt, NK_OptionalParameterNode, id)
+    changed |= pin_hash_new_argument(c, nt_ref(nt, id, "value"));
   return changed;
 }
 

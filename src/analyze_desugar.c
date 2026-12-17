@@ -15573,6 +15573,31 @@ static int ene_int_count(Compiler *c, int id, int depth) {
   if (!op || ac != 1 || (!sp_streq(op, "+") && !sp_streq(op, "-") && !sp_streq(op, "*"))) return 0;
   return ene_int_count(c, nt_ref(nt, id, "receiver"), depth + 1) && ene_int_count(c, av[0], depth + 1);
 }
+/* A blockless call saves its arguments now and dispatches the same
+   Enumerable operation with a forwarding block when the generator runs. */
+static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int ac,
+                            const char *yielder, int missing, int guard) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char name[160];
+  snprintf(name, sizeof name, "__ene_item_%s", comp_node_tag(c, id));
+  int item = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, item, "name", name);
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, params, "requireds", &item, 1);
+  int bp = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bp, "parameters", params);
+  int value = ast_lvar_read(nt, name);
+  int push = ast_call_args(nt, ast_lvar_read(nt, yielder), "<<", &value, 1);
+  int block = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, block, "parameters", bp);
+  nt_node_set_ref(nt, block, "body", ast_stmts(nt, &push, 1));
+  LocalVar *v = scope_local_intern(comp_scope_of(c, id), name);
+  if (v) v->is_block_param = 1;
+  int walk = ast_call_args(nt, nt_clone_subtree(nt, recv), nt_str(nt, id, "name"), args, ac);
+  nt_node_set_ref(nt, walk, "block", block);
+  nt_node_set_int(nt, walk, "range_each_arm", RANGE_EACH_RUBY);
+  return disp_choose(nt, guard, missing, walk);
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -15644,6 +15669,7 @@ int desugar_enum_no_each_call(Compiler *c) {
        typed as it is without the rewrite, never reached) */
     int in_recv = form == ENE_NONE && !lazy_enum && nq == 0;
     int base = nt->count, sc = c->nscope[id];
+    int resume = range && lazy_enum && form == ENE_NONE ? cplan_range_each_undef_guard(c, id, NULL) : -1;
     /* One effect per argument, a count check, the dispatch and up to
        two receiver operations. zip accepts an arbitrary argument list. */
     size_t slots = (size_t)ac + 4;
@@ -15671,8 +15697,8 @@ int desugar_enum_no_each_call(Compiler *c) {
         abody[na++] = check;
         continue;
       }
-      if (!an_operand_must_run(c, a)) continue;
-      if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
+      if (!an_operand_must_run(c, a) && (resume < 0 || nt_kind(nt, a) == NK_IntegerNode)) continue;
+      if (!in_recv && !dyn_count && resume < 0) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -15718,6 +15744,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       /* (blockless: the Enumerator, whose walk runs the each) */
       char yn[160];
       snprintf(yn, sizeof yn, "__ene_y_%s", comp_node_tag(c, id));
+      if (resume >= 0) each = ene_range_resume(c, id, r, cargs, ac, yn, each, resume);
       int yp = nt_new_node(nt, "RequiredParameterNode");
       nt_node_set_str(nt, yp, "name", yn);
       int params = nt_new_node(nt, "ParametersNode");

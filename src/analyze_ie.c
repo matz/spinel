@@ -1816,6 +1816,7 @@ static void ie_rself_ivar_call(Compiler *c, int n, int presence) {
   nt_set_vcall(nt, n, 0);
   /* (the ivar itself, as `@x` is: a class's own instance_variable_get or _set is not what it reaches) */
   nt_mark_builtin_call(nt, n);
+  nt_node_set_int(nt, n, "ie_ivar", 1);
   free(name);
 }
 
@@ -1890,6 +1891,7 @@ static void ie_rself_nested_ivars(Compiler *c, int n, int in_nested, const char 
   nt_node_set_ref(nt, n, "block", -1);
   nt_set_vcall(nt, n, 0);
   nt_mark_builtin_call(nt, n);
+  nt_node_set_int(nt, n, "ie_ivar", 1);
   free(name);
 }
 

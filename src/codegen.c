@@ -17791,6 +17791,23 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       else {
         char drn[512], darg[512];
         obj_default_name(c, i, "p", drn, sizeof drn, darg, sizeof darg);
+        /* one whose instances keep ivars in the object's table (an instance_exec literal's rewritten write):
+           the table's names follow the address, and an ivar that points back at the object shows `...` */
+        if (c->classes[i].computed_ivar_set)
+          buf_printf(b,
+            "    case %d: {\n"
+            "      if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, p, NULL))\n"
+            "        return sp_box_str_new(sp_sprintf(\"#<%s:0x%%016llx ...>\", %s(unsigned long long)(uintptr_t)p));\n"
+            "      int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, p, NULL);\n"
+            "      sp_String *_s = sp_String_new(sp_sprintf(\"#<%s:0x%%016llx\", %s(unsigned long long)(uintptr_t)p));\n"
+            "      SP_GC_ROOT(_s);\n"
+            "      sp_bivar_inspect_into(_s, (const void *)p, 0, 0);\n"
+            "      sp_String_append(_s, \">\");\n"
+            "      sp_poly_recur_pop(_rcm);\n"
+            "      return sp_box_str_new(_s->data);\n"
+            "    }\n",
+            i, drn, darg, drn, darg);
+        else
         buf_printf(b, "    case %d: return sp_box_str_new(sp_sprintf(\"#<%s:0x%%016llx>\", %s(unsigned long long)(uintptr_t)p));\n",
                    i, drn, darg);
       }

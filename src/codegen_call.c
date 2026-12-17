@@ -21320,12 +21320,9 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
 
 /* Stage a list whose final count depends on a splat or keywords. The
    receiver and arguments must survive a conversion of the block argument. */
-static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
-                                          int argc, const int *argv, Buf *b) {
-  int tr = ++g_tmp, ta = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tr);
-  emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
+static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, int tr,
+                                       int argc, const int *argv, Buf *b) {
+  int ta = ++g_tmp;
   emit_gather_call_args(c, argv, argc, ta, b);
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
@@ -21333,7 +21330,17 @@ static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, i
     emit_block_arg_check_staged(c, id, b);
     cg_pre_leave(sv);
   }
-  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data); })", c_lit_text(nm), tr, ta, ta);
+  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data)", c_lit_text(nm), tr, ta, ta);
+}
+
+static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
+                                          int argc, const int *argv, Buf *b) {
+  int tr = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr);
+  emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  emit_gathered_missing_args(c, id, nm, tr, argc, argv, b);
+  buf_puts(b, "; })");
 }
 
 /* Runtime class names come from the boxed receiver. Size the result slot
@@ -24865,16 +24872,22 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    sp_blank_slate_rt table so blank-slate instances without that method (and
    without Kernel or method_missing) raise NoMethodError, while every other
    value proceeds unchanged through normal dispatch. */
-/* The NoMethodError of a blank slate that lacks `name`, for call id on the
+/* Raise NoMethodError when no method answers call id on the
    receiver held in _t<tr>: the call's arguments run first, in source order
    (emit_raise_operands), and are staged on the exception (#args), behind the
    method's own name where the call was rewritten from a literal send
    (`send_sym`), as CRuby's send passes them -- `public_send(:peak, 9)`
    raises with args [:peak, 9], `public_send("peak", 9)` with ["peak", 9]. */
-void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
+void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   int staged = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  if (!staged && !send_sym && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    buf_puts(b, "sp_raise_nomethod(({ ");
+    emit_gathered_missing_args(c, id, name, tr, argc, argv, b);
+    buf_puts(b, "; }));");
+    return;
+  }
   int t0 = g_tmp + 1;
   g_tmp += argc;
   emit_raise_operands(c, id, staged, t0, b);
@@ -24959,7 +24972,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   {
     CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
-    emit_blank_slate_nomethod(c, id, name, via_send, tr, &raise_ops);
+    emit_held_receiver_nomethod(c, id, name, via_send, tr, &raise_ops);
     cg_pre_leave(sv_pre);
   }
   {

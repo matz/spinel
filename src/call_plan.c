@@ -16527,11 +16527,95 @@ CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name,
   return f;
 }
 
+/* A core module whose inclusion gives the includer no class method:
+   it has no `included` or `extended` hook. */
+static int core_mixin_no_hook(const NodeTable *nt, int cref) {
+  static const char *const core[] = { "Kernel", "Comparable", "Enumerable", NULL };
+  const char *cn = nt_str(nt, cref, "name");
+  return cn && str_in(cn, core);
+}
+/* May the program give a class or module a class method of `name` while it runs, by a way the compiler does
+   not compile: a definer that names it, or names a method it computes (`define_singleton_method(name, ...)`,
+   `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
+   `extend`, `class << self` in a def), whose effect depends on when the method runs? Then a call no class
+   method answers now is no proof of CRuby's NoMethodError, and stays refused. */
+static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends, int before_alias) {
+  static const char *const definers[] = {
+    "define_singleton_method", "define_method", "module_function", "extend", "alias_method", "alias",
+    "attr_accessor", "attr_reader", "attr_writer", "attr", "public_class_method", "private_class_method",
+    "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+    "singleton_class", "send", "__send__", "public_send", "eval", "include", "prepend", NULL };
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *cn = nt_str(nt, ids[i], "name");
+    if (!cn || !str_in(cn, definers)) continue;
+    if (before_alias && nt_int(nt, ids[i], "record_index_alias", 0)) continue;
+    if (skip_sends && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) continue;
+    Scope *sc = comp_scope_of(c, ids[i]);
+    if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
+    int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
+    for (int a = 0; a < ac; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak == NK_SymbolNode || ak == NK_StringNode) {
+        const char *v = nt_str(nt, av[a], ak == NK_SymbolNode ? "value" : "unescaped");
+        if (!v || sp_streq(v, name)) return 1;
+      }
+      else if (!nt_is_const_ref_kind(ak) && ak != NK_LambdaNode && ak != NK_BlockArgumentNode) return 1;
+      /* (a mixin of a module the program does not define, a library's or one it never loaded: its hooks may
+         give the class methods, as Singleton's `included` gives `instance`) */
+      else if (nt_is_const_ref_kind(ak) && const_node_class_index(c, av[a]) < 0 && !core_mixin_no_hook(nt, av[a])) return 1;
+    }
+  }
+  /* (a singleton class opened or a singleton def made in a method body) */
+  const int *ss = nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
+  for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
+  return 0;
+}
+
+static int cls_builtin_answers(const char *name) {
+  return builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
+         builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
+         builtin_method_known("Kernel", name) || is_kernel_module_function(name);
+}
+
+static int cls_reopen_answers(Compiler *c, int id, int k, const char *name) {
+  const char *kn = c->classes[k].name;
+  return kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, k, name, 0);
+}
+
+/* A guard rules out the alias and any previous definition it captured.
+   Only discount the alias_method statement when the lookup before both
+   is empty. The load record may stop at a reopened core ancestor. */
+static int cls_guarded_miss(Compiler *c, int id, int k, const char *name) {
+  if (!cplan_before_record_alias(c, id, k, name)) return 0;
+  int an = cplan_record_index_alias_node(c, k, name);
+  int prior = nt_int(c->nt, an, "record_alias_prior", 0) - 1;
+  LoadPoint at = elab_point_of(c, prior >= 0 ? c->scopes[prior].def_node : an);
+  if (elab_method_at(c, k, name, 1, at, NULL) != ELAB_NO) return 0;
+  int n = 0;
+  const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++)
+    if (pc[i].cls >= 0 && c->classes[pc[i].cls].core_slot >= 0) return 0;
+  return 1;
+}
+
+int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name, int argc, int in_proc) {
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
+  if (!name || cls_builtin_answers(name) || cplan_object_method_named(c, name) ||
+      cplan_object_method_named(c, "method_missing")) return 0;
+  if (cplan_has_method(c, id, k, name, CT_CMETHOD) || cplan_cls_own_sg_answers(c, id, k, name, argc) ||
+      cplan_cmethod_target(c, id, k, "method_missing", 0) >= 0) return 0;
+  for (int j = 0; j < c->nclasses; j++)
+    if (cls_reopen_answers(c, id, j, name)) return 0;
+  if (cplan_sg_cm_absent_at(c, id, k, name, 0)) return 1;
+  return !const_cmethod_may_be_made_at_run(c, name, in_proc, cls_guarded_miss(c, id, k, name));
+}
+
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   int n = 0;
-  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
-      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
-      builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
+  if (!name || cls_builtin_answers(name)) return 0;
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
   for (int i = 0; i < n; i++)
     if (!cplan_before_record_alias(c, id, pc[i].cls, name)) return 0;
@@ -16540,8 +16624,7 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0; nt_call_args(c->nt, id, &argc);
   for (int k = 0; k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, k, name, 0)) return 0;
+    if (cls_reopen_answers(c, id, k, name)) return 0;
     if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
   }
   return 1;

@@ -3577,7 +3577,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_indent(&sw, indent + 1);
       Buf rs = {0};
       CgPre sv_pre = cg_pre_enter(&rs, 0);
-      emit_blank_slate_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
+      emit_held_receiver_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
       cg_pre_leave(sv_pre);
       buf_printf(&sw, "{ %s }\n", rs.p ? rs.p : "");
       free(rs.p);

@@ -6932,7 +6932,7 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
       lazy_endpoint_is_infinite(c, left);
   /* `-Float::INFINITY` is the negation call around the constant */
   if (!left_unbounded && left >= 0 && nt_kind(nt, left) == NK_CallNode &&
-      nt_str(nt, left, "name") && sp_streq(nt_str(nt, left, "name"), "-@") &&
+      nt_name_is(nt, left, SYM_UMINUS) &&
       lazy_endpoint_is_infinite(c, nt_ref(nt, left, "receiver")))
     left_unbounded = 1;
   /* An explicit Float::INFINITY still has a value. The Float-end

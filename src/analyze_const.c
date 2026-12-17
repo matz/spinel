@@ -415,7 +415,7 @@ void an_const_presence(Compiler *c) {
     if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_CallNode) {
       int r = nt_ref(nt, id, k == NK_SingletonClassNode ? "expression" : "receiver");
       if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_math_module_name(key_name(c, r)) &&
-          !(k == NK_CallNode && is_math_fn_name(nt_str(nt, id, "name"))))
+          !(k == NK_CallNode && nt_name_has(nt, id, BN_MATH_FN_NAME)))
         w.math_own = 1;
     }
   }
@@ -824,7 +824,7 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
      system's table a Socket constant that not every platform defines:
      emit_defined_value) */
   if (vk == NK_ConstantPathNode &&
-      (process_platform_path(c, v) || (socket_table_path(c, v) && !sock_const_always(nt_str(nt, v, "name")))))
+      (process_platform_path(c, v) || (socket_table_path(c, v) && !nt_name_has(nt, v, BN_SOCK_CONST_ALWAYS))))
     return -1;
   /* each leaf must be a member of what its parent names, not only resolve
      by its own name somewhere in the program */

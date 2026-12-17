@@ -1236,7 +1236,7 @@ int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth) {
     }
     case NK_CallNode:
       /* an arm that raises hands no block on */
-      if (nt_ref(nt, x, "receiver") < 0 && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), "raise")) return 0;
+      if (nt_ref(nt, x, "receiver") < 0 && nt_name_is(nt, x, SYM_RAISE)) return 0;
       /* (nor does the method_missing arm of a split: it runs only on an
          instance of a class whose method_missing the program defines, and
          answers no literal block) */
@@ -1488,9 +1488,9 @@ static int ie_builtin_recv(Compiler *c, int recv) {
 static int ie_untraced_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* (a Proc value a define_method made a method of: run on the method's receiver, dmp_runtime_proc) */
-  if (nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "__ie_bind")) return 1;
+  if (nt_ref(nt, id, "receiver") < 0 && nt_name_is(nt, id, SYM_U_IE_BIND)) return 1;
   int blk = nt_ref(nt, id, "block");
-  if (!is_instance_eval_family(nt_str(nt, id, "name")) || nt_ref(nt, id, "receiver") < 0 ||
+  if (!nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC) || nt_ref(nt, id, "receiver") < 0 ||
       blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int x = nt_ref(nt, blk, "expression");
   NodeKind k = x >= 0 ? nt_kind(nt, x) : NK_NONE;
@@ -1943,10 +1943,10 @@ void proc_binding_selves(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "receiver") ||
+    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_RECEIVER) ||
         nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
     int b = nt_ref(nt, id, "receiver");
-    if (b < 0 || nt_kind(nt, b) != NK_CallNode || !nt_str(nt, b, "name") || !sp_streq(nt_str(nt, b, "name"), "binding") ||
+    if (b < 0 || nt_kind(nt, b) != NK_CallNode || !nt_name_is(nt, b, SYM_BINDING) ||
         nt_ref(nt, b, "arguments") >= 0 || nt_ref(nt, b, "block") >= 0) continue;
     int pr = nt_ref(nt, b, "receiver");
     if (pr < 0 || nt_kind(nt, pr) == NK_SelfNode) continue;
@@ -1987,7 +1987,7 @@ static int ie_body_on_class_value(Compiler *c, const int *bodies, int n, int bod
 static void ie_self_recv_untraced(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blk = nt_ref(nt, id, "block");
-  if (nt_ref(nt, id, "receiver") >= 0 || !is_instance_eval_family(nt_str(nt, id, "name")) ||
+  if (nt_ref(nt, id, "receiver") >= 0 || !nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC) ||
       blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return;
   int x = nt_ref(nt, blk, "expression");
   NodeKind k = x >= 0 ? nt_kind(nt, x) : NK_NONE;
@@ -2173,7 +2173,7 @@ static void ie_mark_ccls_tree(Compiler *c, int node, int enc, const unsigned cha
   int cur = c->ie_map.ccls[node];
   int next = (cur == 0 || cur == enc) ? enc : 1;
   if (cur != next) { c->ie_map.ccls[node] = next; if (touch) comp_touch_node(c, node); }
-  int skip = (k == NK_CallNode && is_instance_eval_family(nt_str(nt, node, "name"))) ? nt_ref(nt, node, "block") : -1;
+  int skip = (k == NK_CallNode && nt_name_is2(nt, node, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) ? nt_ref(nt, node, "block") : -1;
   for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
     int ch = nt_ref_at(nt, node, i);
     if (ch != skip && !ie_rb_stops_ccls(rb_arr, rb_n, ch))
@@ -2432,7 +2432,7 @@ void build_ie_map(Compiler *c) {
   int ncl_n = 0, *ncl = sp_xmalloc(sizeof(int) * (size_t)(ncands + 1));
   for (int i = 0; i < ncands; i++) {
     int id = cands[i], blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !is_instance_eval_family(nt_str(nt, id, "name")) ||
+    if (r < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC) ||
         infer_type(c, r) != TY_CLASS) continue;
     int b = ie_block_body(c, blk);
     if (b >= 0) ncl[ncl_n++] = b;

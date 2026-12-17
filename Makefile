@@ -537,7 +537,7 @@ build/csrc/.rbs-cfg: FORCE | build/csrc
 	printf '%s\n' "$$SP_RBS_CFG" > $$t; \
 	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
-SP_PARSE_HDRS = src/node_kinds.inc src/well_known_syms.inc src/spinel_parse_internal.h src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PLATFORM_HDRS)
+SP_PARSE_HDRS = src/node_kinds.inc src/well_known_syms.inc src/builtin_names.h src/spinel_parse_internal.h src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PLATFORM_HDRS)
 SP_PARSE_COMMON_OBJ = build/csrc/spinel_parse.o build/csrc/prism_eval.o build/csrc/sp_snippet.o build/csrc/parse_errors.o
 SP_PARSE_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs.o
 SP_PARSE_NO_RBS_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs_no_rbs.o

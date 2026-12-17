@@ -2282,7 +2282,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
      it is then (sp_poly_cycle, sp_Enumerator_cycle_gen) */
   const NodeTable *nt = c->nt;
   int r = x->recv, rr = r >= 0 && nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
-  if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
+  if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && nt_name_is2(nt, r, SYM_TO_A, SYM_ENTRIES) &&
                    repr_as_ty(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) ||
                   /* ...and so is any Enumerator's, through the hop the analysis routes it
                      by: a generator runs only as far as the cycle is read */
@@ -3614,7 +3614,7 @@ static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
   /* Range#initialize called by name (`r.send(:initialize, 1, 2)`), which
      the class does not define: the ends it is given, checked as CRuby
      checks them */
-  if (is_initialize_name(nt_str(c->nt, id, "name"))) {
+  if (nt_name_is(c->nt, id, SYM_INITIALIZE)) {
     for (int i = 0; i < an; i++)
       if (nt_kind(c->nt, av[i]) == NK_SplatNode || nt_kind(c->nt, av[i]) == NK_KeywordHashNode || nt_kind(c->nt, av[i]) == NK_BlockArgumentNode) return 0;
     int t = ++g_tmp, x[3];

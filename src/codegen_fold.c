@@ -2689,7 +2689,7 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   if (!name || !sp_streq(name, "inspect")) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
-  int materialized = nt_kind(nt, recv) == NK_CallNode && is_to_a_name(nt_str(nt, recv, "name"));
+  int materialized = nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_TO_A);
   if (materialized) recv = nt_ref(nt, recv, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
@@ -4894,7 +4894,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   /* ...but not a value that may be an object of a class with its own
      each_with_index: that one is called, and the call dispatches (the items
      of a builtin there raised NoMethodError on the object) */
-  if (poly_src && sp_streq(nt_str(nt, nt_ref(nt, id, "receiver"), "name"), "each_with_index") &&
+  if (poly_src && nt_name_is(nt, nt_ref(nt, id, "receiver"), SYM_EACH_WITH_INDEX) &&
       program_defines_ewi(c)) return 0;
   if (poly_src) { rt = TY_POLY_ARRAY; rr.elem = TY_POLY; }
   if (!ty_is_array(rt)) return 0;
@@ -5931,9 +5931,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
      mirror of the block-form redispatch in emit_iteration_stmt). */
   if (ty_iter_shape(name) == TY_ITER_MAP &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") &&
-      (sp_streq(nt_str(nt, recv, "name"), "each_slice") ||
-       sp_streq(nt_str(nt, recv, "name"), "each_cons")) &&
+      nt_name_is2(nt, recv, SYM_EACH_SLICE, SYM_EACH_CONS) &&
       nt_ref(nt, recv, "block") < 0) {
     int es_recv = nt_ref(nt, recv, "receiver");
     if (es_recv >= 0 && repr_as_ty(c, es_recv) == TY_RANGE &&
@@ -5953,7 +5951,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   /* array.each_slice(n).map { |x, y, ...| } chain: unroll into a direct slice loop */
   if (ty_iter_shape(name) == TY_ITER_MAP &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "each_slice") &&
+      nt_name_is(nt, recv, SYM_EACH_SLICE) &&
       nt_ref(nt, recv, "block") < 0) {
     int es_recv = nt_ref(nt, recv, "receiver");
     int es_argc; const int *es_argv = nt_call_args(nt, recv, &es_argc);
@@ -6049,7 +6047,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   /* array.each_cons(n).map { |pair| } or { |a,b| } or { |(a,b)| } chain */
   if (ty_iter_shape(name) == TY_ITER_MAP &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "each_cons") &&
+      nt_name_is(nt, recv, SYM_EACH_CONS) &&
       nt_ref(nt, recv, "block") < 0) {
     int ec_recv = nt_ref(nt, recv, "receiver");
     int ec_argc; const int *ec_argv = nt_call_args(nt, recv, &ec_argc);
@@ -6162,11 +6160,11 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   /* array.each_cons(n).with_index(off).map { |pair, i| } or { |(a,b), i| } chain */
   if (ty_iter_shape(name) == TY_ITER_MAP &&
       nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "with_index") &&
+      nt_name_is(nt, recv, SYM_WITH_INDEX) &&
       nt_ref(nt, recv, "block") < 0) {
     int wi_recv = nt_ref(nt, recv, "receiver");
     if (wi_recv >= 0 && nt_kind(nt, wi_recv) == NK_CallNode &&
-        nt_str(nt, wi_recv, "name") && sp_streq(nt_str(nt, wi_recv, "name"), "each_cons") &&
+        nt_name_is(nt, wi_recv, SYM_EACH_CONS) &&
         nt_ref(nt, wi_recv, "block") < 0) {
       int ec_recv2 = nt_ref(nt, wi_recv, "receiver");
       int ec_argc2; const int *ec_argv2 = nt_call_args(nt, wi_recv, &ec_argc2);

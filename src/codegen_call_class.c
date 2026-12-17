@@ -2218,7 +2218,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (ak == NK_StringNode) qm = nt_str(nt, argv[0], "content");
     /* a run-time name asks Socket's table as a literal one does: the program
        declares none of the system's constants for desugar's arms to list */
-    if (!qm && argc == 1 && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
+    if (!qm && argc == 1 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
       TyKind st = repr_as_ty(c, argv[0]);
       buf_puts(b, "sp_sock_const_defined(");
       if (st == TY_STRING) emit_expr(c, argv[0], b);
@@ -2230,7 +2230,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* (name, inherit): the name read first, then the flag (which Socket's
        table has no ancestors for), and a name that is neither a String nor
        a Symbol a TypeError, as CRuby's */
-    if (!qm && argc == 2 && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
+    if (!qm && argc == 2 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn);
       emit_boxed(c, argv[0], b);
@@ -6446,7 +6446,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           return 1;
         }
         const NodeKind rk0 = nt_kind(nt, recv);
-        if (rk0 == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Socket") &&
+        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) &&
             sp_feature_required("socket")) {
           buf_printf(b, "(sp_sock_const_defined(\"%s\"))", cn0);
           return 1;
@@ -8844,7 +8844,7 @@ int dedit_edit_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
   if (kind == DEDIT_SDEF) {
     /* (on the class's singleton class, `singleton_class` read on self, with a literal block for the body) */
-    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !is_singleton_class_name(nt_str(nt, recv, "name")) ||
+    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
         nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
       return 0;
     recv = nt_ref(nt, recv, "receiver");
@@ -8891,7 +8891,7 @@ int dedit_edit_call(Compiler *c, int id) {
 /* See codegen_call_arms.h. */
 int dedit_sdef_receiver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !is_singleton_class_name(nt_str(nt, id, "name"))) return 0;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS)) return 0;
   const int *par = codegen_node_parents(c, id);
   int p = par ? par[id] : -1;
   return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
@@ -9750,7 +9750,7 @@ static int dedit_alias_names(Compiler *c, int id, const char **nw, const char **
   if (g_class_body_id < 0 || g_class_body_id >= c->nclasses || !dedit_on(c) || !DEDIT_HAS(DEDIT_VIS)) return 0;
   int a = -1, o = -1;
   if (nt_kind(nt, id) == NK_AliasMethodNode) { a = nt_ref(nt, id, "new_name"); o = nt_ref(nt, id, "old_name"); }
-  else if (nt_kind(nt, id) == NK_CallNode && is_alias_method_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0 &&
+  else if (nt_kind(nt, id) == NK_CallNode && nt_name_is(nt, id, SYM_ALIAS_METHOD) && nt_ref(nt, id, "block") < 0 &&
            (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode)) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 2 || !av) return 0;

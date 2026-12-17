@@ -20352,6 +20352,83 @@ static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, int nargs, 
     return struct_new_types_members_at(c, id, k, 1);
   return 0;
 }
+/* For klass.new(*args) any element can reach each positional slot
+   from the first splat on. Each reachable initialize gets the call.
+   A record without one gets the elements as its members. */
+static int bind_splat_constructor(Compiler *c, int id, int recv, int aref, int *changed) {
+  const NodeTable *nt = c->nt;
+  int nargs; const int *av = nt_call_args(nt, id, &nargs);
+  int first_splat = 0;
+  while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
+  if (first_splat == nargs) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_CLASS && rt != TY_POLY) return 0;
+  const ClsSet *fwd_rec = aref ? NULL : forwarded_record_new_classes(c, recv, av, nargs, NULL);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) continue;
+    int imi = cplan_new_arm_initialize(c, id, k);
+    if (imi >= 0) {
+      *changed |= bind_call_params(c, id, imi);
+      /* which element lands in which parameter differs per class and
+         per call, so each one the splat can reach holds any of them */
+      Scope *im = &c->scopes[imi];
+      for (int pk = first_splat; pk < im->nparams; pk++) {
+        if (pk == im->rest_idx || pk == im->kwrest_idx || !im->pnames[pk] ||
+            callee_has_kwarg(c, im, im->pnames[pk])) continue;
+        LocalVar *p = scope_local(im, im->pnames[pk]);
+        if (p && !p->rbs_seeded) *changed |= slot_take(c, p, TY_POLY, av[first_splat]);
+      }
+      continue;
+    }
+    /* a Struct's members, which a sole splat or forwarded call sets */
+    *changed |= type_dynamic_splat_new_struct(c, id, k, nargs, fwd_rec);
+  }
+  return 1;
+}
+
+static void bind_boxed_record_aref(Compiler *c, int id, int *changed) {
+  int npos = 0, kwh = 0;
+  dynamic_new_arg_counts(c, id, &npos, &kwh);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k)) continue;
+    int imi = cplan_new_arm_initialize(c, id, k);
+    if (imi >= 0) {
+      if (dynamic_new_kw_class(c, id, k, imi) >= 0 || dynamic_new_fits_initialize(c, imi, npos, kwh))
+        *changed |= bind_call_params(c, id, imi);
+    }
+    else *changed |= struct_new_types_members_at(c, id, k, 1);
+  }
+}
+
+/* A class value can reach class-side methods on several classes. An
+   instance's [] can still be an ordinary call after binding record arms. */
+static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *name, int *changed) {
+  CplanAccessorArms a = cplan_accessor_arms(c, id);
+  for (int k = 0; k < a.n; k++) *changed |= bind_call_params(c, id, a.arm[k].mi);
+  free(a.arm);
+  if (a.n) return 1;
+
+  if (nt_is_const_ref_kind(nt_kind(c->nt, recv)) || class_var_static_ci(c, recv) >= 0) return 0;
+  int aref = c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
+  int splat = (is_new_name(name) || aref) && bind_splat_constructor(c, id, recv, aref, changed);
+  if (!splat && cplan_as_new(c, id, -1)) {
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_CLASS || rt == TY_POLY) *changed |= bind_dynamic_new_initializers(c, id);
+  }
+  if (aref && !splat) bind_boxed_record_aref(c, id, changed);
+  if (infer_type(c, recv) == TY_CLASS) {
+    int bound_any = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      /* (a class the call cannot reach binds nothing) */
+      int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
+              : cplan_cmethod_target(c, id, k, name, CT_OWN);
+      if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
+    }
+    if (bound_any) return 1;
+  }
+  return splat && !aref;
+}
+
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -20859,94 +20936,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
       continue;
     }
-    /* Every class the singleton reader can hold receives these arguments. */
-    {
-      CplanAccessorArms a = cplan_accessor_arms(c, id);
-      for (int k = 0; k < a.n; k++) changed |= bind_call_params(c, id, a.arm[k].mi);
-      free(a.arm);
-      if (a.n) continue;
-    }
-    /* `target.seen(x)` where `target` is a Class VALUE the analysis cannot pin
-       to one class -- a parameter, an element, an untyped slot. At run time the
-       dispatch reaches every class method of that name, so every one of them
-       has this call as a caller. Binding none of them let the OTHER callers
-       settle the parameter alone, and this call was then read at that type:
-       an object arrived as a String (answering with its bytes) and an Integer
-       segfaulted, with nothing said at compile time (#4066). */
-    {
-      NodeKind rty0_k = nt_kind(nt, recv);
-      int static_cls = (nt_is_const_ref_kind(rty0_k));
-      if (!static_cls && class_var_static_ci(c, recv) >= 0) static_cls = 1;
-      int splat_new = 0;
-      /* `klass.new(*args)` on such a value: every initialize the dispatch
-         can land on takes the array's elements, which no other site may
-         pass it -- an optional typed from its default alone was handed an
-         element of any class. */
-      int boxed_rec_aref = !static_cls && c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
-      if ((!static_cls && sp_streq(name, "new")) || boxed_rec_aref) {
-        int nargs = 0;
-        int an = nt_ref(nt, id, "arguments");
-        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &nargs) : NULL;
-        int splat = nt_argv_has_splat(nt, av, nargs);
-        TyKind rt0 = splat ? infer_type(c, recv) : TY_UNKNOWN;
-        if (rt0 == TY_CLASS || rt0 == TY_POLY) {
-          int first_splat = 0;
-          while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
-          const ClsSet *fwd_rec = boxed_rec_aref ? NULL : forwarded_record_new_classes(c, recv, av, nargs, NULL);
-          for (int k = 0; k < c->nclasses; k++) {
-            if (boxed_rec_aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) continue;
-            int imi = cplan_new_arm_initialize(c, id, k);
-            if (imi >= 0) {
-              changed |= bind_call_params(c, id, imi);
-              /* which element lands in which parameter differs per class and
-                 per call, so each one the splat can reach holds any of them */
-              Scope *im = &c->scopes[imi];
-              for (int pk = first_splat; pk < im->nparams; pk++) {
-                if (pk == im->rest_idx || pk == im->kwrest_idx || !im->pnames[pk] ||
-                    callee_has_kwarg(c, im, im->pnames[pk])) continue;
-                LocalVar *p = scope_local(im, im->pnames[pk]);
-                if (p && !p->rbs_seeded) changed |= slot_take(c, p, TY_POLY, av[first_splat]);
-              }
-              continue;
-            }
-            /* a Struct's members, which a sole splat or forwarded call sets */
-            changed |= type_dynamic_splat_new_struct(c, id, k, nargs, fwd_rec);
-          }
-          splat_new = 1;
-        }
-      }
-      /* the same without a splat: an argument that reaches an initialize only
-         through this call left its parameter typed by the static
-         constructions alone, and the arm then read it as their type */
-      if (!static_cls && !splat_new && cplan_as_new(c, id, -1)) {
-        TyKind rt1 = infer_type(c, recv);
-        if (rt1 == TY_CLASS || rt1 == TY_POLY) changed |= bind_dynamic_new_initializers(c, id);
-      }
-      if (boxed_rec_aref && !splat_new) {
-        int npos = 0, kwh = 0;
-        dynamic_new_arg_counts(c, id, &npos, &kwh);
-        for (int k = 0; k < c->nclasses; k++) {
-          if (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k)) continue;
-          int imi = cplan_new_arm_initialize(c, id, k);
-          if (imi >= 0) {
-            if (dynamic_new_kw_class(c, id, k, imi) >= 0 || dynamic_new_fits_initialize(c, imi, npos, kwh))
-              changed |= bind_call_params(c, id, imi);
-          }
-          else changed |= struct_new_types_members_at(c, id, k, 1);
-        }
-      }
-      if (!static_cls && infer_type(c, recv) == TY_CLASS) {
-        int bound_any = 0;
-        for (int k = 0; k < c->nclasses; k++) {
-          /* (a class the call cannot reach binds nothing) */
-          int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
-                  : cplan_cmethod_target(c, id, k, name, CT_OWN);
-          if (cmi >= 0) { changed |= bind_call_params(c, id, cmi); bound_any = 1; }
-        }
-        if (bound_any) continue;
-      }
-      if (splat_new && !boxed_rec_aref) continue;
-    }
+    if (bind_dynamic_class_call(c, id, recv, name, &changed)) continue;
     /* Class.new -> initialize params; Class.cmethod -> cmethod params */
     {
       const char *rty = nt_type(nt, recv);

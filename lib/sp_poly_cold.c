@@ -5230,6 +5230,13 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
     sp_float_arg_check(idx.v.f);
     return sp_poly_index_poly(recv, sp_box_int((sp_int)idx.v.f));
   }
+  /* an object of the program's own indexes an Array, a String or a Symbol as the Integer its #to_int answers,
+     and one with none is CRuby's TypeError (sp_poly_arg_int_obj) */
+  if (SP_UNLIKELY(idx.tag == SP_TAG_OBJ && idx.cls_id >= 0 && idx.v.p) &&
+      (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))) {
+    SP_GC_ROOT_RBVAL(recv);
+    return sp_poly_index_poly(recv, sp_box_int(sp_poly_arg_int_obj(idx)));
+  }
   /* an Integer index into an array is the common read, and it matches nothing
      below until the very last line (array kinds are builtin, so the Struct arm
      with its cls_id >= 0 test cannot claim it) */

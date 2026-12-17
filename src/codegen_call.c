@@ -17941,6 +17941,86 @@ static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A boxed receiver's call of a name a native (C-backed) class binds and a
+   builtin below Object answers too (IO::Buffer's `&`, `~`, `slice`): the
+   builtin's emitters take such a call and carry no arm for the native
+   class, so its objects raised NoMethodError. The receiver is held once; an
+   object of the class calls its binding, and any other value takes the
+   ordinary call, re-entered below with the receiver in the temp. Object's
+   own names (clone, dup, <=>) keep the ordinary dispatch, which knows them. */
+static int g_poly_native_node = -1;
+static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (g_poly_native_node == id || g_n_argov >= MAX_ARG_OVERRIDE || c->n_native_methods == 0) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || recv < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (name[0] == '_' || sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "!") || sp_streq(name, "equal?") ||
+      !builtin_name_below_object(name) || builtin_object_method_known(name) || !an_native_defines_method(c, name)) return 0;
+  Repr rr = repr_of(c, recv);
+  if (rr.kind != RK_BOXED || rr.as_ty != TY_POLY) return 0;
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (argc > 6) return 0;
+  for (int i = 0; i < argc; i++) {
+    NodeKind ak = nt_kind(nt, argv[i]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+  }
+  /* the call's own answer: a box, or the value the binding answers itself */
+  Repr wr = repr_of(c, id);
+  TyKind ret = wr.kind == RK_BOXED ? TY_POLY : wr.as_ty;
+  int so = wr.kind == RK_OPT && ret == TY_INT;
+  if (!(wr.kind == RK_BOXED || so || (wr.kind == RK_SCALAR && (ret == TY_INT || ret == TY_FLOAT || ret == TY_BOOL)))) return 0;
+  int atmp[6];
+  TyKind aty[6];
+  for (int i = 0; i < argc; i++) { atmp[i] = ++g_tmp; aty[i] = TY_POLY; }
+  int ks[16], nk = 0;
+  for (int k = 0; k < c->nclasses && nk < 16; k++) {
+    TyKind mret = TY_UNKNOWN;
+    if (!c->classes[k].is_native_class || !c->classes[k].instantiated ||
+        poly_native_arm_fits(c, k, name, argc, argv, aty, NULL, &mret, NULL) < 0) continue;
+    /* (a method of the program's of the name, a reopening's, comes first: the ordinary dispatch's) */
+    if (call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+    /* (an answer the call's slot holds as it is, or boxed) */
+    if (!(ret == TY_POLY || mret == ret || (mret == TY_POLY && is_scalar_ret(ret)))) return 0;
+    ks[nk++] = k;
+  }
+  if (!nk) return 0;
+  int tv = hoist_boxed_rooted(c, recv), tr = ++g_tmp;
+  buf_puts(b, "({ ");
+  if (so) buf_puts(b, "sp_oint");
+  else if (ret == TY_POLY) buf_puts(b, "sp_RbVal");
+  else emit_ctype(c, ret, b);
+  buf_printf(b, " _t%d; ", tr);
+  for (int q = 0; q < nk; q++) {
+    buf_printf(b, "%sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { ", q ? "else " : "", tv, tv, ks[q]);
+    for (int i = 0; i < argc; i++) {
+      buf_printf(b, "sp_RbVal _t%d = ", atmp[i]);
+      emit_boxed(c, argv[i], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", atmp[i]);
+    }
+    Buf cb; TyKind mret = TY_UNKNOWN; int mret_h = 0;
+    if (!poly_native_arm_call(c, ks[q], name, argc, argv, atmp, aty, NULL, tv, &cb, &mret, &mret_h)) {
+      buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", name, tv);
+      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
+    }
+    else {
+      emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, so, tr, 0, b);
+      buf_puts(b, " ");
+    }
+    free(cb.p);
+    buf_puts(b, "} ");
+  }
+  buf_printf(b, "else _t%d = ", tr);
+  view_bind_temp(recv, tv);
+  int sv = g_poly_native_node; g_poly_native_node = id;
+  emit_call(c, id, b);
+  g_poly_native_node = sv;
+  view_unbind(g_n_argov - 1);
+  buf_printf(b, "; _t%d; })", tr);
+  return 1;
+}
+
 /* String#upcase / downcase / capitalize / swapcase, their `!` forms and
    Symbol's take case-mapping options, which CRuby checks before it maps or,
    for a `!` form, checks frozen (check_case_options): :ascii alone, :turkic
@@ -29955,6 +30035,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_builtin_arity_guard)) return;
   /* ...and on a boxed receiver, for the classes that reject the count */
   if (emit_or_take_back(c, id, b, emit_poly_arity_guard)) return;
+  /* ...and a native class's binding of a name a builtin answers too (defined above) */
+  if (emit_or_take_back(c, id, b, emit_poly_native_builtin_name)) return;
   /* String#upcase and friends' case-mapping options (defined above) */
   if (emit_or_take_back(c, id, b, emit_case_opts_guard)) return;
   /* An argument whose static class the method cannot take (defined above). */

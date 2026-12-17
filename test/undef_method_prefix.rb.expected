@@ -1,0 +1,29 @@
+:left
+:middle
+NameError
+"undefined method 'left' for class 'Series'"
+"left"
+true
+false
+false
+3
+:extra
+"undefined method 'left' for class 'Child'"
+"left"
+Child
+false
+3
+"never_defined"
+Quiet
+5
+:in_front
+:in_front
+6
+"undefined method 'make' for class 'Factory'"
+"make"
+Factory
+:item
+false
+:item
+false
+9

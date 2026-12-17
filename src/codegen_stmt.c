@@ -3952,7 +3952,12 @@ int static_block_given_cond(Compiler *c, int pred) {
       /* a proc form's own block, NULL where its caller gave none */
       if (fwd_yield_proc_form_block(c)) return -1;
       if (g_yield_block_fallback >= 0 || g_yield_proc_ref_fallback) return 1;
-      if (g_yield_lowered_fallback) return -1;
+      /* (a lowered method every call of which gives a block: its type is the block arm's, method_call_ret) */
+      if (g_yield_lowered_fallback) {
+        const int *par = comp_parent_map(c);
+        int call = par ? par[g_block_id] : -1;
+        return call >= 0 && an_encl_always_given_block(c, call) ? 1 : -1;
+      }
       return 0;
     }
     return 1;

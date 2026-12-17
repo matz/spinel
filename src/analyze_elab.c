@@ -10972,7 +10972,15 @@ static const LrDef *lr_alias_origin(Compiler *c, int sg, const LrDef *v) {
   do {
     LoadPoint p = elab_point_of(c, v->node);
     const LrDef *d = NULL;
-    if (!v->target || elab_method_at(c, v->owner, v->target, sg, p, &d) != ELAB_YES || !d) return NULL;
+    int at = v->target ? elab_method_at(c, v->owner, v->target, sg, p, &d) : ELAB_NO;
+    /* (a module's module_function of a name it has no method of copies Object's, as CRuby's rb_mod_modfunc looks
+       there next: a top-level def) */
+    if (at == ELAB_NO && v->target && v->kind == LR_COPY && v->owner >= 0 && v->owner < c->nclasses &&
+        comp_class_is_module(c, &c->classes[v->owner])) {
+      d = NULL;
+      at = elab_method_at(c, LR_MAIN, v->target, 0, p, &d);
+    }
+    if (at != ELAB_YES || !d) return NULL;
     v = d;
   } while (v->kind == LR_ALIAS);
   return v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD ? v : NULL;

@@ -49708,6 +49708,40 @@ static int biv_subclasses(Compiler *c, NodeTable *nt, int n0) {
    it rewrote reads no ivar any more); it is there for the defs the walk
    splices into the reopening (a hook's `base.class_eval { def tag = @tag }`
    on String), which lower_span lowers by the rows that have run. */
+/* the def a statement of the reopening's body is (or `private def`), and each one under the arms of its conditions,
+   which the class has where the branch ran (desugar_conditional_defs: `def m(v) = (@x = v) if c`) */
+static void biv_stmt_defs(Compiler *c, NodeTable *nt, int d, int mode) {
+  if (d < 0) return;
+  NodeKind k = nt_kind(nt, d);
+  if (k == NK_CallNode && nt_str(nt, d, "name") && visibility_of_name(nt_str(nt, d, "name"))) {
+    int ac; const int *av = nt_call_args(nt, d, &ac);
+    if (ac == 1) biv_stmt_defs(c, nt, av[0], mode);
+    return;
+  }
+  if (k == NK_DefNode) {
+    if (nt_ref(nt, d, "receiver") < 0) biv_def(c, nt, d, mode);
+    return;
+  }
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *st = nt_arr(nt, d, "body", &n);
+    int *cp = n > 0 ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
+    if (n > 0) memcpy(cp, st, sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) biv_stmt_defs(c, nt, cp[i], mode);
+    free(cp);
+    return;
+  }
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    biv_stmt_defs(c, nt, nt_ref(nt, d, "statements"), mode);
+    biv_stmt_defs(c, nt, nt_ref(nt, d, k == NK_IfNode ? "subsequent" : "else_clause"), mode);
+    return;
+  }
+  if (k == NK_ElseNode) biv_stmt_defs(c, nt, nt_ref(nt, d, "statements"), mode);
+  else if (k == NK_ParenthesesNode) biv_stmt_defs(c, nt, nt_ref(nt, d, "body"), mode);
+  else if (k == NK_AndNode || k == NK_OrNode) {
+    biv_stmt_defs(c, nt, nt_ref(nt, d, "left"), mode);
+    biv_stmt_defs(c, nt, nt_ref(nt, d, "right"), mode);
+  }
+}
 int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owner = lc->owner;
@@ -49720,15 +49754,9 @@ int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   if (mode == BIV_NONE) return 0;
   /* `module Text; class String` is the program's own class */
   if (biv_nested(nt, lower_parents(c, lc), owner)) return 0;
-  int d = id;
-  if (nt_kind(nt, d) == NK_CallNode && nt_str(nt, d, "name") && visibility_of_name(nt_str(nt, d, "name"))) {
-    int ac; const int *av = nt_call_args(nt, d, &ac);
-    d = ac == 1 ? av[0] : -1;
-  }
-  if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
   int before = nt->count;
   g_biv_collect = mode == BIV_TABLE ? biv_family(cn) : BIVF_NONE;
-  biv_def(c, nt, d, mode);
+  biv_stmt_defs(c, nt, id, mode);
   g_biv_collect = BIVF_NONE;
   if (nt->count == before) return 0;
   comp_grow_node_arrays(c);

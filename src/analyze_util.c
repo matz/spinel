@@ -4780,6 +4780,8 @@ static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void 
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_DefNode) return NT_WALK_SKIP;
   if (ty_k == NK_BlockNode && depth > 0) return NT_WALK_SKIP; /* inner block's breaks don't escape */
+  /* nor an inner while's, until's or for's: they leave that loop */
+  if ((ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode) && depth > 0) return NT_WALK_SKIP;
   if (ty_k == NK_BreakNode) {
     TyKind t = TY_NIL;
     int v = nt_ref(nt, id, "arguments");

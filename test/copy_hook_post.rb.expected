@@ -9,3 +9,12 @@
 [:clone, SpecificPost, true]
 [:dup, ArrayCopy]
 [:clone, HashCopy, false]
+[0, false]
+1
+[7]
+[0, false, true]
+[9]
+true
+[0, false, true]
+1
+true

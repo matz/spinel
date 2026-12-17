@@ -59,3 +59,30 @@ class HashCopy < Hash
 end
 ArrayCopy.new.dup
 HashCopy.new.clone(freeze: false)
+
+class Contents < Array
+  def initialize_dup(src)
+    p [size, frozen?]
+    super
+    p size
+  end
+  def initialize_clone(src, freeze: nil)
+    p [size, frozen?, freeze]
+    self << 9
+  end
+end
+values = Contents.new([7])
+p values.dup
+copy = values.clone(freeze: true)
+p copy, copy.frozen?
+
+class IndexCopy < Hash
+  def initialize_clone(src, freeze: nil)
+    p [size, frozen?, freeze]
+    super
+    p size
+  end
+end
+index = IndexCopy.new
+index[:k] = 4
+p index.clone(freeze: true).frozen?

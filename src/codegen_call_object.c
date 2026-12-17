@@ -1653,7 +1653,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          class it carries when a subclass's instance can be behind it (#7449) */
       int cid = ty_object_class(drt), t = ++g_tmp, d = ++g_tmp;
       const char *cn = c->classes[cid].c_name;
-      int mode = fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
+      int defcls = -1;
+      const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+      int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
+      int staged = ic >= 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid));
+      int mode = staged ? -1 : fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
       buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
       emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%s *_t%d = !_t%d ? NULL : ", t, cn, d, t);
@@ -1662,11 +1666,6 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
                      t, k, cn, c->classes[k].c_name, t, mode);
       buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); SP_GC_ROOT(_t%d); ", cn, cn, t, mode, d);
-      /* Select the same hook as bind_copy_hook. The native container
-         copy has already replaced the contents for initialize_copy. */
-      int defcls = -1;
-      const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
-      int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
       /* the original handed as the parameter's class, or boxed -- as its
          Array or Hash, its class read back off its scan -- to a parameter
          the program also hands other values; the other parameters take
@@ -1691,6 +1690,12 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         buf_printf(b, "if (_t%d) ", d);
         emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
         free(a0.p);
+      }
+      if (staged && fdm == FDM_CLONE && freeze_mode != 0) {
+        int hash = comp_ary_is_hash(c, cid);
+        buf_printf(b, "if (_t%d", d);
+        if (freeze_mode < 0) buf_printf(b, hash ? " && sp_gc_is_frozen(_t%d)" : " && _t%d->ary.frozen", t);
+        buf_printf(b, hash ? ") sp_gc_freeze(_t%d); " : ") _t%d->ary.frozen = 1; ", d);
       }
       buf_printf(b, "_t%d; })", d);
       return 1;

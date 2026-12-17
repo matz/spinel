@@ -1877,21 +1877,25 @@ static int cr_class_side_scope(Compiler *c, int t) {
   return cr_module_extended(c, s->class_id, 0);
 }
 
-/* Does a `new` call pass a `capacity:` keyword, or a `**h` that may hold one? Hash.new's converts it through
-   its #to_int (emit_hash_new_capacity_check), a call the conversion names nowhere in the AST. */
-static int new_call_passes_capacity(const NodeTable *nt, int id) {
-  int args = nt_ref(nt, id, "arguments"), n = 0, en = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
-  if (!is_new_name(nt_str(nt, id, "name"))) return 0;
-  if (nt_ref(nt, id, "hash_capacity") >= 0) return 1;
+/* Constructor keyword conversions have no explicit call in the AST.
+   A **spread can supply either capacity: (#to_int) or encoding: (#to_str). */
+static void new_call_conversions(Compiler *c, int id, int *capacity, int *encoding) {
+  const NodeTable *nt = c->nt;
+  if (!is_new_name(nt_str(nt, id, "name"))) return;
+  if (nt_ref(nt, id, "hash_capacity") >= 0) *capacity = 1;
+  int n = 0, en = 0;
+  const int *av = nt_call_args(nt, id, &n);
   int kh = nt_argv_kwh(nt, av, n);
   const int *el = kh >= 0 ? nt_arr(nt, kh, "elements", &en) : NULL;
   for (int j = 0; j < en; j++) {
     int key = nt_kind(nt, el[j]) == NK_AssocNode ? nt_ref(nt, el[j], "key") : -1;
-    if (nt_kind(nt, el[j]) == NK_AssocSplatNode ||
-        (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && is_capacity_keyword(nt_str(nt, key, "value")))) return 1;
+    const char *name = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!name || is_capacity_keyword(name)) *capacity = 1;
+    if (!*encoding && (!name || sp_streq(name, "encoding"))) {
+      const char *cn = const_recv_builtin_name(c, nt_ref(nt, id, "receiver"));
+      if (cn && builtin_keywords_new_own(cn)) *encoding = 1;
+    }
   }
-  return 0;
 }
 /* Each --ext-entry designation, Module.method, in the order given: f(Module,
    method, ud). A designation with no dot is refused, as the host calls only a
@@ -2323,11 +2327,11 @@ void compute_reachable(Compiler *c, int typed) {
      define_method of it in the program) implicitly; format, sprintf, printf
      and a String's % keep that conversion and its bridge. */
   {
-    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0;
+    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_kenc = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0;
     NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
-      has_kcap |= new_call_passes_capacity(c->nt, id);
+      if (!has_kcap || !has_kenc) new_call_conversions(c, id, &has_kcap, &has_kenc);
       /* a Data's keyword key may be an object that converts through its #to_str (rb_check_id) */
       if (sp_streq(nm, "define")) {
         int dr = nt_ref(c->nt, id, "receiver");
@@ -2403,7 +2407,7 @@ void compute_reachable(Compiler *c, int typed) {
       for (int _k = 0; _k < c->nclasses; _k++) { int _e = cplan_hook_entry(c, _k, (NM), 0); \
         if (_e >= 0 && !c->scopes[_e].replaced && !c->scopes[_e].reachable) cr_live_reach(&lv, _e); } } while (0)
     if (has_kint) { MARK_CONV("to_int"); MARK_CONV("to_str"); MARK_CONV("to_i"); }
-    if (has_dkey) MARK_CONV("to_str");
+    if (has_dkey || has_kenc) MARK_CONV("to_str");
     if (has_kcap) MARK_CONV("to_int");
     if (has_kflt || has_unum) MARK_CONV("to_f");
     if (c->uses_kw_to_hash) MARK_CONV("to_hash");
@@ -2412,7 +2416,7 @@ void compute_reachable(Compiler *c, int typed) {
     if (c->uses_rat_conv) { MARK_CONV("to_r"); MARK_CONV("to_int"); }
     if (c->uses_c_conv) MARK_CONV("to_c");
     #undef MARK_CONV
-    if (has_kint || has_kcap || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
+    if (has_kint || has_kcap || has_kenc || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
         c->uses_rat_conv || c->uses_c_conv)
       while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
@@ -39898,6 +39902,17 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     /* A builtin's `new` that runs a program initialize ahead of its own, or builds its empty value (cplan_builtin_new_form),
        keeps its splat whole: desugar_builtin_new_init_args evaluates it as CRuby builds the argument list, `[*b]` */
     if (cplan_builtin_new_form(c, id) >= BNF_EMPTY) continue;
+    /* A builtin that processes its own keywords also reads a splat at
+       run time. Dispatching on length would append the keyword Hash to
+       the positionals before String.new can distinguish the two. */
+    if (is_new_name(cnm) && nt_argv_kwh(nt, argv, argc) >= 0) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *name = const_recv_builtin_name(c, r);
+      if (name && builtin_keywords_new_own(name)) {
+        int ci = const_node_class_index(c, r);
+        if (ci < 0 || cplan_user_new(c, id, ci) < 0) continue;
+      }
+    }
     if (sp_streq(cnm, "join")) {
       int fr = nt_ref(nt, id, "receiver");
       const char *frn = fr >= 0 && nt_kind(nt, fr) == NK_ConstantReadNode ? nt_str(nt, fr, "name") : NULL;

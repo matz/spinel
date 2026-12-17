@@ -5080,6 +5080,129 @@ static int array_fill_held_only_here(Compiler *c, int fill, int fh, const char *
   return !is_numeric_literal_tag(k) && operand_allocates_beside(c, fill);
 }
 
+/* The positional String must survive keyword evaluation as a value (in
+   particular, a mutable handle). Validate the keywords before converting
+   the content, then convert encoding before capacity, as String#initialize
+   does. A missing option differs from an explicitly supplied nil. */
+typedef struct {
+  int enc, cap, has_enc, has_cap, hash;
+} StringNewOpts;
+
+static int string_new_literal_keys(const NodeTable *nt, const int *pairs, int n) {
+  for (int i = 0; i < n; i++) {
+    int key = nt_kind(nt, pairs[i]) == NK_AssocNode ? nt_ref(nt, pairs[i], "key") : -1;
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return 0;
+    const char *kn = nt_str(nt, key, "value");
+    if (!kn || !(sp_streq(kn, "capacity") || sp_streq(kn, "encoding"))) return 0;
+  }
+  return 1;
+}
+
+static int string_new_option(int hash, const char *name, int *found, Buf *b) {
+  int v = ++g_tmp;
+  *found = ++g_tmp;
+  buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, "
+                "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d); SP_GC_ROOT_RBVAL(_t%d); ",
+             *found, v, hash, name, *found, v);
+  return v;
+}
+
+static StringNewOpts emit_string_new_opts(Compiler *c, int kw, Buf *b) {
+  StringNewOpts opt = {0};
+  if (kw < 0) return opt;
+  int n = 0;
+  const int *pairs = nt_arr(c->nt, kw, "elements", &n);
+  if (string_new_literal_keys(c->nt, pairs, n)) {
+    for (int i = 0; i < n; i++) {
+      int key = nt_ref(c->nt, pairs[i], "key"), value = nt_ref(c->nt, pairs[i], "value");
+      int v = hold_operand(c, value, TY_POLY, 1, ++g_tmp, 1, " ", b);
+      if (sp_streq(nt_str(c->nt, key, "value"), "capacity")) opt.cap = v;
+      else opt.enc = v;
+    }
+  }
+  else {
+    opt.hash = hold_operand(c, kw, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  }
+  return opt;
+}
+
+/* Keep only the first positional and the count. Snapshot both before
+   a later argument can modify the source Array. */
+static int emit_string_new_spread(Compiler *c, int pos, const int *argv, int count, Buf *b) {
+  int first = ++g_tmp;
+  buf_printf(b, "sp_int _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ", count, first, first);
+  for (int i = 0; i < pos; i++) {
+    if (nt_kind(c->nt, argv[i]) != NK_SplatNode) {
+      int v = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      buf_printf(b, "if (!_t%d) _t%d = _t%d; _t%d++; ", count, first, v, count);
+      continue;
+    }
+    int op = nt_ref(c->nt, argv[i], "expression"), ta = ++g_tmp;
+    Buf ab = {0}, *prev = g_pre;
+    g_pre = b;
+    emit_splat_operand_array(c, op >= 0 ? op : argv[i], &ab);
+    g_pre = prev;
+    buf_printf(b, "sp_PolyArray *_t%d = %s; if (!_t%d && _t%d->len) _t%d = sp_PolyArray_get(_t%d, 0); "
+                  "_t%d += _t%d->len; ", ta, ab.p, count, ta, first, ta, count, ta);
+    free(ab.p);
+  }
+  return first;
+}
+
+static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int kw = nt_argv_kwh(nt, argv, argc);
+  int pos = argc - (kw >= 0);
+  int splat = nt_argv_has_splat(nt, argv, pos);
+  /* The common call needs neither argument storage nor a keyword hash.
+     sp_str_dup copies the header length, including embedded NULs. */
+  if (!splat && kw < 0 && pos <= 1) {
+    if (!pos) buf_puts(b, "sp_str_empty_binary()");
+    else { buf_puts(b, "sp_str_dup("); emit_str_expr(c, argv[0], b); buf_puts(b, ")"); }
+    return;
+  }
+  buf_puts(b, "({ ");
+  int count = splat ? ++g_tmp : 0, content = 0;
+  if (splat) content = emit_string_new_spread(c, pos, argv, count, b);
+  else if (pos == 1) content = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  else if (pos > 1) {
+    for (int i = 0; i < pos; i++) emit_arg_effect_stmt(c, argv[i], NULL, b);
+  }
+  StringNewOpts opt = emit_string_new_opts(c, kw, b);
+  if (splat) buf_printf(b, "if (_t%d > 1) sp_raise_arity(_t%d, 0, 1, 0); ", count, count);
+  else if (pos > 1) buf_printf(b, "sp_raise_arity(%d, 0, 1, 0); ", pos);
+  if (opt.hash) {
+    int h = opt.hash;
+    buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"encoding\", \"capacity\", 0}, "
+                  "(const char *const[]){0}, (const char *const[]){0}, 1); ", h);
+    opt.enc = string_new_option(h, "encoding", &opt.has_enc, b);
+    opt.cap = string_new_option(h, "capacity", &opt.has_cap, b);
+  }
+  /* A conversion can mutate the source. Keep its handle until the
+     options have been converted, and duplicate the bytes only then. */
+  int th = ++g_tmp, tm = ++g_tmp, ts = ++g_tmp;
+  buf_printf(b, "sp_String *_t%d = ", th);
+  if (splat) buf_printf(b, "_t%d ? sp_poly_arg_str_handle(_t%d) : NULL", count, content);
+  else if (content) buf_printf(b, "sp_poly_arg_str_handle(_t%d)", content);
+  else buf_puts(b, "NULL");
+  buf_printf(b, "; SP_GC_ROOT(_t%d); ", th);
+  if (opt.enc) {
+    buf_printf(b, "int _t%d = -1; ", tm);
+    if (opt.has_enc) buf_printf(b, "if (_t%d) ", opt.has_enc);
+    buf_printf(b, "{ if (_t%d.tag != SP_TAG_ENCODING && !sp_rbval_is_string(_t%d)) "
+                  "_t%d = sp_box_obj(sp_poly_arg_str_handle(_t%d), SP_BUILTIN_STRBUF); "
+                  "_t%d = sp_force_encoding_mode(_t%d); } ", opt.enc, opt.enc, opt.enc, opt.enc, tm, opt.enc);
+  }
+  if (opt.cap) {
+    if (opt.has_cap) buf_printf(b, "if (_t%d) ", opt.has_cap);
+    buf_printf(b, "(void)sp_poly_arg_int_chk(_t%d); ", opt.cap);
+  }
+  buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
+  if (opt.enc)
+    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+  buf_printf(b, "_t%d; })", ts);
+}
+
 /* Regexp.new(src [, opts]), and Regexp.compile, its alias: the pattern
    into a temp, its source handed over by length */
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
@@ -5960,143 +6083,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "String")) {
-      /* String.new(str = "", capacity:, encoding:): always a mutable heap copy.
-         The capacity/encoding keyword arguments are hints that do not change
-         the value, so the content is the leading positional argument (when it
-         is not itself the keyword hash). emit_str_expr emits it as a plain
-         `const char *` for sp_str_dup_external, unboxing a poly-typed
-         argument through sp_poly_arg_str_chk (which raises TypeError like
-         CRuby for a non-String, non-to_str value). */
-      NodeKind a0k = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
-      int has_content = argc >= 1 && a0k != NK_KeywordHashNode;
-      /* sp_str_dup, not sp_str_dup_external: the argument is a spinel
-         string, whose length is in its header. _external sizes with strlen,
-         which is right for a C string from getenv and wrong here -- it cut
-         String.new("a\0b") down to one byte while the same literal kept all
-         three, so a copy silently lost data a literal did not. */
-      /* `encoding:` does change the value: String.new(encoding: BINARY)
-         is an ASCII-8BIT buffer, whose appended Integers are bytes
-         (#5538). It tags the copy the way force_encoding would. */
-      int kwh = nt_argv_kwh(nt, argv, argc);
-      int enc_kw = -1, cap_kw = -1, kw_dyn = 0, nbad = 0;
-      char bad_keys[200]; bad_keys[0] = 0;
-      if (kwh >= 0) {
-        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-        for (int e = 0; e < en; e++) {
-          int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
-          const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-          if (!kn) { kw_dyn = 1; break; }
-          if (sp_streq(kn, "encoding")) enc_kw = nt_ref(nt, el[e], "value");
-          else if (sp_streq(kn, "capacity")) cap_kw = nt_ref(nt, el[e], "value");
-          else {
-            char insp[128];
-            kw_key_inspect(kn, 1, insp, sizeof insp);
-            kw_names_add(bad_keys, sizeof bad_keys, &nbad, insp);
-          }
-        }
-      }
-      if (!kw_dyn && nbad > 0) {
-        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-        buf_puts(b, "({ ");
-        if (has_content) {
-          int a0 = a0k == NK_SplatNode ? nt_ref(nt, argv[0], "expression") : argv[0];
-          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
-          Buf *sp = g_pre; g_pre = &ep;
-          if (a0 >= 0) emit_expr_for_effect(c, a0, &eb);
-          g_pre = sp;
-          if (ep.len) buf_puts(b, ep.p);
-          if (eb.len) { buf_puts(b, "(void)("); buf_puts(b, eb.p); buf_puts(b, "); "); }
-          free(ep.p); free(eb.p);
-        }
-        for (int e = 0; e < en; e++) {
-          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
-          Buf *sp = g_pre; g_pre = &ep;
-          emit_expr_for_effect(c, nt_ref(nt, el[e], "value"), &eb);
-          g_pre = sp;
-          if (ep.len) buf_puts(b, ep.p);
-          if (eb.len) { buf_puts(b, "(void)("); buf_puts(b, eb.p); buf_puts(b, "); "); }
-          free(ep.p); free(eb.p);
-        }
-        char msg[256];
-        kw_error_message(msg, sizeof msg, "unknown", nbad, bad_keys);
-        emit_poly_arity_raise(b, msg);
-        buf_puts(b, " sp_str_empty_binary(); })");
-        { *out = 1; return 1; }
-      }
-      Buf nb, nbp; memset(&nb, 0, sizeof nb); memset(&nbp, 0, sizeof nbp);
-      Buf *nb_sv = g_pre;
-      if (kw_dyn || cap_kw >= 0) g_pre = &nbp;
-      /* String.new(*a): the content is the splat's one element, none is
-         the empty String, and more raise ArgumentError. Taken as the one
-         argument it was, the splatted Array went to the String slot. */
-      if (has_content && a0k == NK_SplatNode &&
-          (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) {
-        int ta = ++g_tmp;
-        buf_printf(&nb, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", ta);
-        emit_boxed(c, nt_ref(nt, argv[0], "expression"), &nb);
-        buf_printf(&nb, ")); SP_GC_ROOT(_t%d); if (_t%d->len > 1) sp_raise_arity(_t%d->len, 0, 1, 0);"
-                        " _t%d->len ? sp_str_dup(sp_poly_arg_str_chk(sp_PolyArray_get(_t%d, 0)))"
-                        " : sp_str_empty_binary(); })", ta, ta, ta, ta, ta);
-      }
-      else if (has_content) { buf_puts(&nb, "sp_str_dup("); emit_str_expr(c, argv[0], &nb); buf_puts(&nb, ")"); }
-      else buf_puts(&nb, "sp_str_empty_binary()");
-      g_pre = nb_sv;
-      if (kw_dyn) {
-        /* Dynamic `**kw` or computed key: evaluate positional content first,
-           build the boxed keyword hash, validate against encoding:/capacity:,
-           check capacity: is an Integer, and apply encoding: if given. */
-        int ts = ++g_tmp, thw = ++g_tmp, tf = ++g_tmp, tv = ++g_tmp, tm = ++g_tmp;
-        Buf kb, kp; memset(&kb, 0, sizeof kb); memset(&kp, 0, sizeof kp);
-        Buf *sp = g_pre; g_pre = &kp;
-        emit_boxed(c, argv[argc - 1], &kb);
-        g_pre = sp;
-        buf_puts(b, "({ ");
-        if (nbp.len) buf_puts(b, nbp.p);
-        buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d); ", ts, nb.p ? nb.p : "sp_str_empty_binary()", ts);
-        if (kp.len) buf_puts(b, kp.p);
-        buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, kb.p ? kb.p : "sp_box_nil()", thw);
-        buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"encoding\", \"capacity\", 0}, (const char *const[]){0}, (const char *const[]){0}, 1); ", thw);
-        buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"capacity\")), &_t%d); "
-                      "if (_t%d) (void)sp_poly_arg_int_chk(_t%d); ", tf, tv, thw, tf, tf, tv);
-        buf_printf(b, "_t%d = 0; _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"encoding\")), &_t%d); "
-                      "if (_t%d) { int _t%d = sp_force_encoding_mode(_t%d); if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); } "
-                      "_t%d; })", tf, tv, thw, tf, tf, tm, tv, tm, ts, tm, ts, ts);
-        free(kb.p); free(kp.p);
-      }
-      else if (cap_kw >= 0) {
-        /* Evaluate positional content, then every keyword value in Ruby source order,
-           then validate capacity: as Integer and apply encoding: if given. */
-        int ts = ++g_tmp, tc = -1, te = -1;
-        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-        buf_puts(b, "({ ");
-        if (nbp.len) buf_puts(b, nbp.p);
-        buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d); ", ts, nb.p ? nb.p : "sp_str_empty_binary()", ts);
-        for (int e = 0; e < en; e++) {
-          const char *kn = nt_str(nt, nt_ref(nt, el[e], "key"), "value");
-          int ev = nt_ref(nt, el[e], "value");
-          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
-          Buf *sp = g_pre; g_pre = &ep;
-          emit_boxed(c, ev, &eb);
-          g_pre = sp;
-          if (ep.len) buf_puts(b, ep.p);
-          int tv = ++g_tmp;
-          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tv, eb.p ? eb.p : "sp_box_nil()", tv);
-          if (kn && sp_streq(kn, "capacity")) tc = tv;
-          else if (kn && sp_streq(kn, "encoding")) te = tv;
-          free(ep.p); free(eb.p);
-        }
-        if (tc >= 0) buf_printf(b, "(void)sp_poly_arg_int_chk(_t%d); ", tc);
-        if (te >= 0) {
-          int tm = ++g_tmp;
-          buf_printf(b, "int _t%d = sp_force_encoding_mode(_t%d); if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ",
-                     tm, te, tm, ts, tm, ts);
-        }
-        buf_printf(b, "_t%d; })", ts);
-      }
-      else if (enc_kw >= 0) emit_str_force_encoding(c, "force_encoding", nb.p ? nb.p : "", &enc_kw, 1, b);
-      else buf_puts(b, nb.p ? nb.p : "");
-      free(nb.p); free(nbp.p);
-      { *out = 1; return 1; }
+      emit_string_new(c, argc, argv, b);
+      *out = 1;
+      return 1;
     }
     if (cn && sp_streq(cn, "Object") && argc == 0) {
       buf_puts(b, "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)");

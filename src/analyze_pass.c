@@ -28861,6 +28861,21 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     }
     return changed | 2;
   }
+  /* `k.new { |a| ... }` with k a class value the run time names (read out of
+     a mixed Array): the block may become the Proc that k.new makes, called
+     with whatever its caller passes, so a parameter nothing else types is
+     boxed, as an escaping proc literal's is (a guess from its uses, `a << "w"`
+     an Array, held the String a call passed) */
+  if (recv >= 0 && sp_streq(name, "new") && nt_kind(nt, block) == NK_BlockNode && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+      (infer_type(c, recv) == TY_POLY || infer_type(c, recv) == TY_CLASS)) {
+    Scope *bs = comp_scope_of(c, block);
+    for (int k = 0; ; k++) {
+      const char *bp = block_param_name(c, block, k);
+      if (!bp) break;
+      LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
+      if (lv->type != TY_POLY) { lv_set_type(lv, TY_POLY); changed = 1; }
+    }
+  }
 
   /* Array.new(n) { |i| ... }: i is the integer index */
   if (recv >= 0 && sp_streq(name, "new") &&

@@ -82,3 +82,41 @@ class Pair
     include First, Second
   end
 end
+
+# reflection on `base` asks the singleton class, as it does written in the body
+module Guarded
+  def self.included(base)
+    p base.instance_methods(false).sort, base.method_defined?(:own_flag)
+    base.class_eval do
+      def own_flag = :guarded unless method_defined?(:own_flag)
+    end
+  end
+end
+class Gate
+  class << self
+    def own_flag = :own
+    include Guarded
+  end
+end
+p Gate.own_flag
+
+# `base` in a block that runs with another self is still the singleton class
+module Origin
+  def self.included(base)
+    base.define_method(:origin) { base.inspect }
+  end
+end
+class Source
+  class << self
+    include Origin
+  end
+end
+module Outer
+  class Inner
+    class << self
+      include Origin
+    end
+  end
+end
+class Derived < Source; end
+p Source.origin, Outer::Inner.origin, Derived.origin

@@ -39720,8 +39720,43 @@ static int sc_walk(NodeTable *nt, int node, const char *cls) {
 }
 
 /* ...for a node the walk places in a `class << self` body (a mixin hook's
-   statement or argument, lr_fire_mixin) */
-void incl_give_sclass_self(NodeTable *nt, int node) { sc_walk(nt, node, NULL); }
+   statement or argument, lr_fire_mixin), `cls` naming the class whose
+   singleton class it is as desugar_singleton_body_self names it (NULL: none) */
+void incl_give_sclass_self(NodeTable *nt, int node, const char *cls) { sc_walk(nt, node, cls); }
+
+/* A hook body spliced into the singleton class of `cls` (lr_fire_mixin): in a
+   block that runs with another self (`base.define_method(:m) { base }`, a
+   class_eval block), a read of the parameter `param` is still the singleton
+   class, which the self that incl_subst gives it is not there:
+   `cls.singleton_class`. Run before incl_subst. */
+void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, const char *cls, int in_blk) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || class_def_opens_frame(nt, node)) return;
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (!in_blk || !nm || !sp_streq(nm, param)) return;
+    int recv = fwd_new_node_like(nt, node, "ConstantReadNode");
+    nt_node_set_str(nt, recv, "name", cls);
+    nt_node_reset_keep_loc(nt, node, "CallNode");
+    nt_node_set_str(nt, node, "name", "singleton_class");
+    nt_node_set_ref(nt, node, "receiver", recv);
+    nt_node_set_ref(nt, node, "arguments", -1);
+    nt_node_set_ref(nt, node, "block", -1);
+    return;
+  }
+  int blk = -1, rebinds = 0;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    blk = nt_ref(nt, node, "block");
+    rebinds = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nm &&
+              (is_eval_exec_family(nm) || sp_streq(nm, "define_method") ||
+               sp_streq(nm, "define_singleton_method"));
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    incl_sclass_blk_base(nt, ch, param, cls, in_blk || (ch == blk && rebinds));
+}
 
 /* Is the value of node id taken? Climbs through the places a value is
    passed on (vp_climb, over AN_DROP_CLIMB: an arm of a conditional, a case

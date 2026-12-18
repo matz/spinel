@@ -20511,6 +20511,19 @@ static int lr_frame_const(Compiler *c, int def) {
    constant `class << K` names, or, for `class << self`, the one the class
    around it is written under (self is the singleton class there). -2 for none
    to be had. */
+/* The class whose singleton class `frame` (a `class << X`) is, named as
+   desugar_singleton_body_self names it: X's constant, or for `class << self`
+   the bare name of the class or module around it. NULL for none. */
+static const char *lr_sclass_owner_name(Compiler *c, int frame) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ex = nt_ref(nt, frame, "expression");
+  if (ex >= 0 && nt_kind(nt, ex) == NK_ConstantReadNode) return nt_str(nt, ex, "name");
+  if (ex < 0 || nt_kind(nt, ex) != NK_SelfNode) return NULL;
+  const LrStmt *s = lr_stmt_of(c->lrec, frame);
+  int up = s && s->frame >= 0 ? c->lrec->st[s->frame].node : -1;
+  return up >= 0 && class_def_opens_frame(nt, up) ? class_def_bare_key(c, up) : NULL;
+}
+
 static int lr_hook_recv(Compiler *c, int frame) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, frame) != NK_SingletonClassNode) return lr_frame_const(c, frame);
@@ -21003,7 +21016,7 @@ static void lr_mixin_emit_call(Compiler *c, const LrEvent *v, int node, int fram
            : recv >= 0 ? nt_clone_subtree(nt, recv)
            : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
   if (base < 0) return;   /* (a body with no constant to name its class by) */
-  if (sclass) incl_give_sclass_self(nt, base);
+  if (sclass) incl_give_sclass_self(nt, base, NULL);
   int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
   nt_node_set_int(nt, call, "class_recv", 1);   /* (a module is a class value: the receiver is proven one) */
   nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
@@ -23589,6 +23602,8 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   lr_feat_self_calls(nt, clone);
   lr_mark_hook_cref(nt, clone, ds ? ds->frame : -1);
   InclSubst is = { param, v->arg, v->mod, wrap_splice, wrap_splice ? wrap_path : body_cls_node, p };
+  const char *sclass_of = is_sclass ? lr_sclass_owner_name(c, frame) : NULL;
+  if (sclass_of && param) incl_sclass_blk_base(nt, clone, param, sclass_of, 0);
   incl_self_ivar_calls(c, nt, clone, &is);
   incl_subst(c, nt, clone, &is, 1);
   if (feat) {
@@ -23619,7 +23634,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   /* a bare Object or Module method among them has the class for self, as
      one written in the body has: the step that gives it ran before the walk */
   for (int q = 0; q < n; q++) {
-    if (is_sclass) incl_give_sclass_self(nt, ids[q]);
+    if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
   if (wrap_splice) {

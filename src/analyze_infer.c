@@ -3239,6 +3239,12 @@ int range_enum_redispatch(Compiler *c, int id) {
   int rn = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
   if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
     int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
+    /* an endless integer Range: the run groupings with a block read it as
+       the consumer asks (sp_adjacent_enumerator), and list no member */
+    if (lo >= 0 && hi < 0 && block >= 0 && argc == 0 && is_run_grouping(name)) {
+      TyKind lt = infer_type(c, lo);
+      return lt == TY_INT || lt == TY_POLY;
+    }
     if (lo < 0 || hi < 0) return 0;
     /* A BOXED bound is fine: the range literal's own emission coerces it to the
        sp_int sp_Range holds, exactly as it does for `(1...m).sum`. Demanding a
@@ -3249,6 +3255,9 @@ int range_enum_redispatch(Compiler *c, int id) {
       if (bt != TY_INT && bt != TY_POLY) return 0;
     }
   }
+  /* a Range held in a variable or returned by a call: an integer one, which
+     the run groupings with a block read as the consumer asks */
+  if (!(rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) && block >= 0 && argc == 0 && is_run_grouping(name)) return 1;
   /* Non-collecting Enumerable methods: their result does not depend on the
      block-produced element type, so materializing the range to an int array is
      transparent. The array-building collectors (chunk_while) are not typed

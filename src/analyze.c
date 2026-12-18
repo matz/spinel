@@ -7138,11 +7138,60 @@ static int tf_collect_jump(const NodeTable *nt, int jump, void *ud) {
   j->n++;
   return 0;
 }
+/* A step takes the value *after* the block has returned, including
+   any ensure clauses. Give next a local exit with that value. If the
+   block also has break, forward that exit to the enclosing walk. */
+static int tf_block_value(NodeTable *nt, int blk, const char *tag) {
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0) return nt_new_node(nt, "NilNode");
+  if (vp_first_jump(nt, blk, VJ_NEXT) < 0) return ast_paren(nt, body);
+  int forward = vp_first_jump(nt, blk, VJ_BREAK) >= 0;
+  TfJumps jumps = {0};
+  vp_each_jump(nt, blk, VJ_NEXT | VJ_BREAK, tf_collect_jump, &jumps);
+  jumps.ids = sp_xmalloc(sizeof(int) * (size_t)jumps.n);
+  jumps.cap = jumps.n; jumps.n = 0;
+  vp_each_jump(nt, blk, VJ_NEXT | VJ_BREAK, tf_collect_jump, &jumps);
+  for (int i = 0; i < jumps.n; i++) {
+    int n = 0; const int *av = nt_call_args(nt, jumps.ids[i], &n);
+    if (nt_argv_has(nt, av, n, NT_ARG_SPLAT)) { free(jumps.ids); return -1; }
+  }
+  char leave[96], value[96];
+  snprintf(leave, sizeof leave, "__tf_leave_%s", tag);
+  snprintf(value, sizeof value, "__tf_value_%s", tag);
+  for (int i = 0; i < jumps.n; i++) {
+    int jump = jumps.ids[i];
+    if (forward) {
+      /* Record the exit after its operand runs. An ensure may replace
+         either kind of exit with the other one. */
+      int br = nt_kind(nt, jump) == NK_BreakNode;
+      int n = 0; const int *av = nt_call_args(nt, jump, &n);
+      int val = !n ? nt_new_node(nt, "NilNode") : n == 1 ? av[0] : ast_array(nt, av, n);
+      int set[] = { te_lvwrite(nt, value, val), te_lvwrite(nt, leave, nt_new_node(nt, br ? "TrueNode" : "FalseNode")),
+                    te_lvread(nt, value) };
+      nt_node_set_ref(nt, jump, "arguments", te_args1(nt, ast_paren(nt, ast_stmts(nt, set, 3))));
+    }
+    nt_node_set_type(nt, jump, "BreakNode");
+  }
+  free(jumps.ids);
+  int done = nt_new_node(nt, "BreakNode"), loop = nt_new_node(nt, "WhileNode");
+  nt_node_set_ref(nt, done, "arguments", te_args1(nt, ast_paren(nt, body)));
+  nt_node_set_ref(nt, loop, "predicate", nt_new_node(nt, "TrueNode"));
+  nt_node_set_ref(nt, loop, "statements", te_stmts1(nt, done));
+  if (!forward) return loop;
+  int stop = nt_new_node(nt, "BreakNode"), test = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, stop, "arguments", te_args1(nt, te_lvread(nt, value)));
+  nt_node_set_ref(nt, test, "predicate", te_lvread(nt, leave));
+  nt_node_set_ref(nt, test, "statements", te_stmts1(nt, stop));
+  int seq[] = { te_lvwrite(nt, leave, nt_new_node(nt, "FalseNode")), te_lvwrite(nt, value, loop),
+                test, te_lvread(nt, value) };
+  return ast_paren(nt, ast_stmts(nt, seq, 4));
+}
+
 /* The names of transform_bang_walk's locals, after the call's tag. */
 typedef struct { char h[96], k[96], n[96], o[96], v[96], r[96], i[96]; int keys; } TfWalk;
 /* One step of the walk with `val` the block's value (a fresh node each
    call): transform_values! stores it, h[k] = val; transform_keys! takes it
-   as the new key and moves the entry. A `next v` becomes this step of v. */
+   as the new key and moves the entry. The block value is evaluated once. */
 /* The entry's old key, __tfo[__tfi] */
 static int tf_walk_old(NodeTable *nt, const TfWalk *w) {
   return te_call(nt, te_lvread(nt, w->o), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
@@ -7184,8 +7233,8 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
      __tfr.equal?(__tfo) ? __tfh : __tfr
 
    Hash#each answers its receiver; each_with_index answers __tfo unless a
-   break left it. A `next v` the block owns becomes the step of v (the
-   parenthesized store). Answers 0, changing nothing, for a values block with no
+   break left it. A `next v` the block owns supplies v through
+   tf_block_value. Answers 0, changing nothing, for a values block with no
    break, a block with a redo, one whose parameters are not one plain name (`|v|`;
    not `|(a, b)|`, `_1` or `it`), a mapping argument, a `next` with a splat,
    and transform_keys! asked late (below): those keep the splice. */
@@ -7204,15 +7253,6 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   if (late && sp_streq(nm, "transform_keys!")) return 0;
   int param = tf_block_sole_param(nt, blk);
   if (param < 0) return 0;
-  TfJumps nx = { 0, 0, NULL };
-  vp_each_jump(nt, blk, VJ_NEXT, tf_collect_jump, &nx);
-  nx.ids = sp_xmalloc(sizeof(int) * (size_t)(nx.n + 1));
-  nx.cap = nx.n; nx.n = 0;
-  vp_each_jump(nt, blk, VJ_NEXT, tf_collect_jump, &nx);
-  for (int i = 0; i < nx.n; i++) {
-    int an = 0; const int *av = nt_call_args(nt, nx.ids[i], &an);
-    for (int j = 0; j < an; j++) if (nt_kind(nt, av[j]) == NK_SplatNode) { free(nx.ids); return 0; }
-  }
   TfWalk w;
   w.keys = sp_streq(nm, "transform_keys!");
   int base0 = nt->count;
@@ -7221,25 +7261,8 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   snprintf(w.n, sizeof w.n, "__tfn_%s", tag); snprintf(w.o, sizeof w.o, "__tfo_%s", tag);
   snprintf(w.v, sizeof w.v, "__tfv_%s", tag); snprintf(w.r, sizeof w.r, "__tfr_%s", tag);
   snprintf(w.i, sizeof w.i, "__tfi_%s", tag);
-  /* A next can be superseded by ensure. Let the original block finish
-     in its own value frame before applying the step to the receiver. */
-  int framed = nx.n && vp_first_jump(nt, blk, VJ_BREAK) < 0;
-  for (int i = 0; !framed && i < nx.n; i++) {
-    int an = 0; const int *av = nt_call_args(nt, nx.ids[i], &an);
-    int val = an == 0 ? nt_new_node(nt, "NilNode") : an == 1 ? av[0] : ast_array(nt, av, an);
-    nt_node_set_ref(nt, nx.ids[i], "arguments", te_args1(nt, tf_walk_step(nt, &w, val)));
-  }
-  free(nx.ids);
-  int bval;
-  if (framed) {
-    param = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, param, "name", w.k);
-    bval = te_call(nt, te_lvread(nt, w.k), "then", -1, blk);
-    nt_mark_builtin_call(nt, bval);
-  } else {
-    int body = nt_ref(nt, blk, "body");
-    bval = body >= 0 ? ast_paren(nt, body) : nt_new_node(nt, "NilNode");
-  }
+  int bval = tf_block_value(nt, blk, tag);
+  if (bval < 0) return 0;
   int kp = nt_new_node(nt, "RequiredParameterNode");
   nt_node_set_str(nt, kp, "name", w.keys ? w.i : w.k);
   int ps[2] = { w.keys ? param : kp, w.keys ? kp : param };

@@ -55537,6 +55537,105 @@ static int bce_unwrap_defs(Compiler *c, int n0) {
   free(calls);
   return changed;
 }
+/* A visibility word the class body runs on itself, named on the class from outside it (`K.private_class_method :f`,
+   `K.send(:private, :g)`, `K.class_eval { private_class_method :f }`), with literal names. */
+static int crv_word_name(const char *n) {
+  return n && (visibility_of_name(n) || sp_streq(n, "private_class_method") || sp_streq(n, "public_class_method") ||
+               sp_streq(n, "private_constant") || sp_streq(n, "public_constant"));
+}
+static int crv_lits(const NodeTable *nt, const int *av, int from, int an) {
+  if (an <= from) return 0;
+  for (int i = from; i < an; i++)
+    if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return 0;
+  return 1;
+}
+/* receiverless word statement st with literal names, no block */
+static int crv_word_stmt(const NodeTable *nt, int st) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  return crv_word_name(nt_str(nt, st, "name")) && crv_lits(nt, av, 0, an);
+}
+/* the reopening a top-level statement st becomes, or -1: the receiver names a class or module that a statement
+   ahead of it at the top level defines (seen, is_mod each), or a builtin one the program may reopen */
+static int crv_rewrite(NodeTable *nt, int st, char **seen, const int *seen_mod, int nseen) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st)) return -1;
+  int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block"), an = 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (recv < 0 || !nm || nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
+  const char *leaf = nt_str(nt, recv, "name");
+  int is_mod = -1;
+  for (int i = 0; i < nseen && leaf; i++) if (sp_streq(seen[i], leaf)) is_mod = seen_mod[i];
+  if (is_mod < 0) {
+    int bm = 0;
+    if (!leaf || !bce_target(nt, recv, &bm)) {
+      if (!leaf || !is_builtin_module_name(leaf) || sp_streq(leaf, "Kernel") || builtin_mixin_module_id(leaf)) return -1;
+      bm = 1;
+    }
+    is_mod = bm;
+  }
+  const int *av = nt_call_args(nt, st, &an);
+  int body = -1;
+  if (is_class_eval_family(nm)) {
+    if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) return -1;
+    int bb = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bs = bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &bn) : NULL;
+    if (!bn) return -1;
+    for (int i = 0; i < bn; i++) if (!crv_word_stmt(nt, bs[i])) return -1;
+    body = bb;
+  }
+  else {
+    if (blk >= 0) return -1;
+    int first = 0;
+    const char *word = nm;
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__")) {
+      if (an < 2 || nt_kind(nt, av[0]) != NK_SymbolNode) return -1;
+      word = nt_str(nt, av[0], "value");
+      first = 1;
+    }
+    else if (visibility_of_name(nm)) return -1;   /* (private and the rest are private methods: CRuby raises) */
+    if (!crv_word_name(word) || !crv_lits(nt, av, first, an)) return -1;
+    if (sp_streq(word, "module_function") && !is_mod) return -1;
+    int args = nt_ref(nt, st, "arguments");
+    if (first) nt_node_set_arr(nt, args, "arguments", av + 1, an - 1);
+    { char w[64]; snprintf(w, sizeof w, "%s", word); nt_node_set_str(nt, st, "name", w); }
+    nt_node_set_ref(nt, st, "receiver", -1);
+    body = nt_new_node(nt, "StatementsNode");
+    if (body < 0) return -1;
+    nt_node_set_arr(nt, body, "body", &st, 1);
+  }
+  return bce_reopening(nt, st, recv, is_mod, body);
+}
+int desugar_const_recv_vis_words(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ProgramNode) continue;
+    int stmts = nt_ref(nt, id, "statements"), bn = 0;
+    const int *bb0 = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
+    if (!bn) continue;
+    int *bb = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(bb, bb0, sizeof(int) * (size_t)bn);
+    char **seen = sp_xmalloc(sizeof(char *) * (size_t)bn);
+    int *seen_mod = sp_xmalloc(sizeof(int) * (size_t)bn), nseen = 0, any = 0;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i];
+      NodeKind k = nt_kind(nt, st);
+      if (k == NK_ClassNode || k == NK_ModuleNode) {
+        int cp = nt_ref(nt, st, "constant_path");
+        const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+        if (cn) { seen[nseen] = sp_xstrdup(cn); seen_mod[nseen++] = k == NK_ModuleNode; }
+        continue;
+      }
+      int rn = crv_rewrite(nt, st, seen, seen_mod, nseen);
+      if (rn >= 0) { bb[i] = rn; any = 1; }
+    }
+    if (any) { nt_node_set_arr(nt, stmts, "body", bb, bn); changed = 1; }
+    for (int i = 0; i < nseen; i++) free(seen[i]);
+    free(seen); free(seen_mod); free(bb);
+  }
+  return changed;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

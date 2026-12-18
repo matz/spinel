@@ -58,6 +58,7 @@ SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);
    path, and a return or a C break pops it by the cleanup. */
 SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void);
 int sp_hash_iter_suspended(const void *h);
+void sp_hash_iter_forget(const void *h);
 static inline int sp_hash_iter_active(const void *h) {
   return sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL) || sp_hash_iter_suspended(h);
 }

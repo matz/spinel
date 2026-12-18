@@ -18739,6 +18739,15 @@ static void zsuper_gather_close(Buf *o) {
   buf_puts(o, o == g_pre ? "\n" : " ");
 }
 
+/* A destination with no keyword slots (including NoMethodError#args)
+   receives the forwarded keywords as one trailing Hash. */
+static int zsuper_has_keywords(Compiler *c, Scope *s) {
+  if (s->kwrest_idx >= 0 && s->pnames[s->kwrest_idx]) return 1;
+  for (int i = 0; i < s->nparams; i++)
+    if (callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 1;
+  return 0;
+}
+
 /* Pack forwarded positionals, including fixed parameters when the
    NoMethodError must retain them as its arguments. */
 static int zsuper_pack(Compiler *c, Scope *s, int kwpos, Buf *o) {
@@ -18832,8 +18841,7 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
   char gv[256];
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     /* (the builtin takes no keywords: this method's are one more positional Hash) */
-    int kwpos = s->kwrest_idx >= 0 && s->pnames[s->kwrest_idx];
-    for (int i = 0; i < s->nparams && !kwpos; i++) kwpos = callee_param_is_declared_kwarg(c, s, s->pnames[i]);
+    int kwpos = zsuper_has_keywords(c, s);
     /* a rest past the arguments the arm reads, and no keywords: the count is the parameters before and after it and
        the rest's length, and the arm reads its arguments as the parameters, with no list built */
     if (!kwpos && s->rest_idx >= nread && s->pnames[s->rest_idx]) {
@@ -20882,7 +20890,7 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
     int error = cplan_forwarded_super_error(c, id);
     if (error != FSE_NONE) {
       buf_puts(b, "({ ");
-      int args = zsuper_pack(c, s, 0, b);
+      int args = zsuper_pack(c, s, zsuper_has_keywords(c, s), b);
       buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, uname, args,
                  error == FSE_MISSING, tail);
     } else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);

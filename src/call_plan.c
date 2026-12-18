@@ -3084,9 +3084,15 @@ int cplan_forwarded_super_error(Compiler *c, int id) {
   if (!s || !s->is_cmethod_copy || !send_def_just_supers(c, (int)(s - c->scopes))) return FSE_NONE;
   int core = comp_replaced_class_core(c, s, comp_scope_def_name(c, s));
   if (core < 0) return FSE_NONE;
-  /* With no superclass or with (...) forwarding, CRuby reports the
-     ordinary missing-call message. Both forms retain the arguments. */
-  return core == CORE_BASIC_OBJECT || cplan_def_forwards(c, s) ? FSE_MISSING : FSE_SUPER;
+  /* Only a forwarding-only (...) has the ordinary missing-call text.
+     With a leading parameter the call is reported as super. */
+  if (core == CORE_BASIC_OBJECT) return FSE_MISSING;
+  if (cplan_def_forwards(c, s)) {
+    int required = 0;
+    nt_arr(c->nt, nt_ref(c->nt, s->def_node, "parameters"), "requireds", &required);
+    if (!required) return FSE_MISSING;
+  }
+  return FSE_SUPER;
 }
 
 /* See call_plan.h. */

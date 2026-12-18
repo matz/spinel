@@ -13806,6 +13806,25 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
    the inherited cls method into each calling subclass (the copy's class_id
    makes codegen's `new` resolve to that subclass). The defining-class source
    is DCE'd unless it is itself called directly. Covers #224 / #229 / #1451. */
+/* A reopening of Object can first supply the implementation after
+   the forwarding method has already run. Use the same cell and hidden
+   chain as a late extend. Until the def runs, the original forwarder
+   without the new link still reports the missing super and its args. */
+static void guard_late_super_copy(Compiler *c, int own, int cp, int def) {
+  const Scope *s = &c->scopes[own];
+  if (def < 0 || elab_def_before_call(c, s->def_node, def)) return;
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  int list = def < n ? par[def] : -1;
+  if (nt_kind(c->nt, list) != NK_StatementsNode) return;
+  int bh = cmethod_copy_behind_extend(c, own, s->class_id, s->class_id, s->name);
+  if (bh < 0) return;
+  int cell = 0;
+  c->scopes[cp].guard_behind = bh;
+  c->scopes[cp].mixin_guarded = prepend_cell(c, &cell);
+  prepend_cell_write(c, def, list, def, cell);
+}
+
 /* A class method `own` that calls super into its parent's method of the
    name: super runs that method with self still own's class, so a
    class-level @ivar it names is own's class's. The inherited copy above is
@@ -13820,6 +13839,22 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   int ci = os->class_id;
   if (!os->is_cmethod || ci < 0 || !os->name || !scope_body_has_super(c, own) ||
       comp_super_shadow(c, os)) return;
+  /* A copy of Module's own replacement starts super after Module.
+     Specialize Object's implementation for the same class receiver,
+     behind the copy, without exposing it as a new singleton method. */
+  if (os->is_cmethod_copy && class_method_vis_of_name(os->name) &&
+      comp_replaced_class_core(c, os, os->name) == CORE_MODULE) {
+    int obj = comp_core_class(c, CORE_OBJECT);
+    int target = obj >= 0 ? call_target(c, -1, obj, os->name, CT_REACH, NULL) : -1;
+    if (target >= 0) {
+      int cp = cmethod_copy_behind_extend(c, target, c->scopes[target].class_id, ci, os->name);
+      if (cp < 0) return;
+      int def = c->scopes[target].def_node;
+      guard_late_super_copy(c, own, cp, def);
+      comp_cprep_chain_add(&c->classes[ci], c->scopes[own].name, c->scopes[cp].name);
+    }
+    return;
+  }
   /* A copy this pass made of an inherited method for a subclass that calls
      it (own >= snap): its super starts above the class that wrote the
      method, not above the subclass, and still runs with self the subclass */

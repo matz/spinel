@@ -19,5 +19,7 @@ Num== 7
 pinned hit
 ver 3
 span covers
+same object
+same array
 Num== 9
 NoMatchingPatternError: Num(8): 9 === Num(8) does not return true

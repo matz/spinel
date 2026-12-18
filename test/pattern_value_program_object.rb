@@ -60,6 +60,24 @@ in ^span then puts "span covers"
 else puts "span misses"
 end
 
+# Object#=== is the very object before its ==: a pin holding the subject
+# itself matches, though its == says false.
+class Never
+  def ==(o) = (puts "Never=="; false)
+end
+nv = Never.new
+held = ARGV.size > 9 ? 1 : nv
+case nv
+in ^held then puts "same object"
+else puts "other object"
+end
+arr = [Never.new]
+same = ARGV.size > 9 ? 1 : arr
+case arr
+in ^same then puts "same array"
+else puts "other array"
+end
+
 begin
   Num.new(8) => 9
 rescue NoMatchingPatternError => e

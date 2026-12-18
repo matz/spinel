@@ -1224,28 +1224,9 @@ void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b) {
   buf_printf(b, "sp_%sHash_%s%s(_t%d, _t%d, sp_%sHash_%s%s(_t%d, _t%d));",
              hn, vn ? "oset" : "set", cs, to, tk, hn, vn ? "vget" : "get", cs, from, tk);
 }
-/* fetch's key on an Integer-keyed table, as the _okey lookup takes it
-   (hash_okey_form): a boxed key, or an Integer that can be nil, becomes an
-   sp_oint `_t<tk>` that is nil where it matches no entry. A boxed key is
-   also held as it was given, in the temp answered (else -1), for the block's
-   parameter. Any other key is the table's own kind. */
-static int emit_fetch_blk_key(Compiler *c, int key, TyKind kt, int tk, Buf *b) {
-  if (!hash_okey_form(c, key, kt)) {
-    buf_printf(b, "; %s _t%d = ", c_bytes_type_name(kt), tk); emit_hash_key(c, key, kt, b);
-    return -1;
-  }
-  if (repr_of(c, key).kind != RK_BOXED) {
-    buf_printf(b, "; sp_oint _t%d = ", tk); emit_hash_key_o(c, key, kt, b);
-    return -1;
-  }
-  int tb = ++g_tmp;
-  buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, key, b);
-  buf_printf(b, "; sp_oint _t%d = sp_poly_okey(_t%d)", tk, tb);
-  return tb;
-}
-/* ... and the block's parameter, handed that key: the boxed key as given
+/* A fetch or delete block receives the original key: the boxed key as given
    (tb), else the Integer-or-nil key, each in the parameter's form */
-static void emit_fetch_blk_okey_param(Compiler *c, int blk, int tb, int tk, Buf *b) {
+static void emit_hash_blk_okey_param(Compiler *c, int blk, int tb, int tk, Buf *b) {
   const char *fp0 = block_param_name(c, blk, 0);
   if (!fp0) return;
   Scope *fbs = comp_scope_of(c, blk);
@@ -7619,7 +7600,8 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   if (argc == 2) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   int okf = hash_okey_form(c, argv[0], ty_hash_key(rt));
   const char *ks = okf ? "_okey" : "";
-  int tb = emit_fetch_blk_key(c, argv[0], ty_hash_key(rt), tk, b);
+  buf_puts(b, "; ");
+  int tb = emit_hash_lookup_key_temp(c, argv[0], ty_hash_key(rt), tk, b);
   int bbody = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
   int bval = bn > 0 ? bb[bn - 1] : -1;
@@ -7644,7 +7626,7 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   }
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk);
   Buf fbind; memset(&fbind, 0, sizeof fbind);
-  if (okf) emit_fetch_blk_okey_param(c, blk, tb, tk, &fbind);
+  if (okf) emit_hash_blk_okey_param(c, blk, tb, tk, &fbind);
   else emit_fetch_blk_param(c, id, blk, ty_hash_key(rt), tk, &fbind);  /* fetch yields the key */
   emit_fallback_block_value(c, blk, fbind.p, (vt == TY_POLY || mismatch) && bvt != TY_POLY,
                             (vt == TY_POLY || mismatch) ? TY_POLY : vt, b);
@@ -7751,22 +7733,24 @@ static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int bl
                                   TyKind rt, const char *hn, Buf *b) {
   if (!hash_block_key_supported(c, id, key, rt,
         "Hash#delete with a block and a key of another class than the hash's keys")) return 0;
-  int tk = ++g_tmp;
-  int th = emit_hash_delete_operands(c, recv, key, rt, 0, tk, b);
+  int tk = ++g_tmp, tb;
+  const char *suffix = hash_okey_sfx(c, key, ty_hash_key(rt));
+  int th = emit_hash_delete_operands(c, recv, key, rt, tk, &tb, b);
   const char *param = block_param_name(c, block, 0);
   int tvv = ++g_tmp;
-  buf_printf(b, "; sp_RbVal _t%d; if (sp_%sHash_has_key(_t%d, _t%d)) { _t%d = ",
-             tvv, hn, th, tk, tvv);
+  buf_printf(b, "; sp_RbVal _t%d; if (sp_%sHash_has_key%s(_t%d, _t%d)) { _t%d = ",
+             tvv, hn, suffix, th, tk, tvv);
   if (ty_hash_val(rt) == TY_POLY) buf_printf(b, "sp_%sHash_get(_t%d, _t%d)", hn, th, tk);
   else {
     char hs[24], ks[24];
     snprintf(hs, sizeof hs, "_t%d", th);
-    snprintf(ks, sizeof ks, "_t%d", tk);
+    snprintf(ks, sizeof ks, "_t%d%s", tk, *suffix ? ".v" : "");
     emit_hash_val_boxed(c, recv, rt, hs, ks, b);
   }
-  buf_printf(b, "; sp_%sHash_delete(_t%d, _t%d); }\nelse {", hn, th, tk);
+  buf_printf(b, "; sp_%sHash_delete%s(_t%d, _t%d); }\nelse {", hn, suffix, th, tk);
   Buf dbind; memset(&dbind, 0, sizeof dbind);
-  if (param) {
+  if (*suffix) emit_hash_blk_okey_param(c, block, tb, tk, &dbind);
+  else if (param) {
     char keytmp[32]; snprintf(keytmp, sizeof keytmp, "_t%d", tk);
     buf_printf(&dbind, "lv_%s = ", rename_local(param));
     if (ty_hash_key(rt) == TY_POLY) buf_puts(&dbind, keytmp);

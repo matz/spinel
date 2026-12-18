@@ -3348,8 +3348,9 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b);
 /* Stage a fetch operand into g_pre, retaining a String key by its handle. */
 int fetch_hold_operand(Compiler *c, int node);
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b);
 /* Open a delete expression, binding its key to tk. Return the held receiver. */
-int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int okey, int tk, Buf *b);
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b);
 int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_invert(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_flatten(Compiler *c, const BopCtx *x, Buf *b);

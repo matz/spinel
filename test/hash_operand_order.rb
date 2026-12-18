@@ -36,3 +36,16 @@ begin
 rescue RuntimeError => e
   p e.message
 end
+
+# A nilable Integer key misses without coercion. Freeze wins over a miss.
+numbers = {1 => 2}
+missing = [1][ARGV.size + 2]
+p numbers.delete(missing) { |k| p k; 8 }
+p numbers.delete([1][ARGV.size]) { raise "unexpected miss" }
+p numbers
+numbers.freeze
+begin
+  p numbers.delete(missing) { raise "unexpected yield" }
+rescue FrozenError
+  puts "frozen"
+end

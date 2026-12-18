@@ -841,18 +841,30 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Keep the original boxed key for a miss block. An Integer table's
+   optional lookup key alone cannot distinguish nil from another class. */
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b) {
+  if (hash_okey_form(c, key, kt) && repr_of(c, key).kind == RK_BOXED) {
+    int tb = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, key, b);
+    buf_printf(b, "; sp_oint _t%d = sp_poly_okey(_t%d)", tk, tb);
+    return tb;
+  }
+  buf_printf(b, "%s _t%d = ", hash_key_ctype(c, key, kt), tk);
+  emit_hash_key_o(c, key, kt, b);
+  return -1;
+}
+
 /* Both delete forms evaluate the key before testing for a frozen
    receiver. Keep its hoisted statements after the receiver too. */
-int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int okey, int tk, Buf *b) {
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b) {
   buf_puts(b, "({ ");
   int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, key), " ", b);
-  TyKind kt = ty_hash_key(rt);
   Buf value = {0}, *saved = g_pre;
   g_pre = b;
-  if (okey) emit_hash_key_o(c, key, kt, &value);
-  else emit_hash_key(c, key, kt, &value);
+  int tb = emit_hash_lookup_key_temp(c, key, ty_hash_key(rt), tk, &value);
   g_pre = saved;
-  buf_printf(b, "%s _t%d = ", okey ? "sp_oint" : c_bytes_type_name(kt), tk);
+  if (boxed) *boxed = tb;
   buf_drain_to(&value, b);
   buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s)", th, th, hash_box_cls(rt));
   return th;
@@ -871,7 +883,7 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind vt = ty_hash_val(rt);
   int tk = ++g_tmp, tv = ++g_tmp;
   const char *ks = hash_okey_sfx(c, argv[0], ty_hash_key(rt));
-  int th = emit_hash_delete_operands(c, recv, argv[0], rt, ks[0] != 0, tk, b);
+  int th = emit_hash_delete_operands(c, recv, argv[0], rt, tk, NULL, b);
   if (rt == TY_STR_POLY_HASH) {
     buf_printf(b, "; sp_StrPolyHash_delete_value(_t%d, _t%d); })", th, tk);
     return 1;

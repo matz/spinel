@@ -495,7 +495,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
         buf_puts(b, "), sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %s into Float\", sp_convert_src_name(");
         emit_boxed(c, av[0], b);
-        buf_puts(b, "))), 0.0)");
+        buf_puts(b, "))), SP_FLT(0.0))");
       }
       return 1;
     }
@@ -799,7 +799,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
        the finiteness check precedes the narrowing cast. */
     if (repr_as_ty(c, av[0]) == TY_FLOAT) {
       int tf = ++g_tmp, tn = ++g_tmp;
-      buf_printf(b, "({ double _t%d = ", tf); emit_float_expr(c, av[0], b);
+      buf_printf(b, "({ sp_float _t%d = ", tf); emit_float_expr(c, av[0], b);
       buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
                     " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\");", tf, tf, tf);
       buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
@@ -936,13 +936,13 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     if (sr.kind == RK_OPT && (st == TY_INT || st == TY_FLOAT)) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", st == TY_INT ? "sp_oint" : "sp_ofloat", tn); emit_oint_expr(c, argv[0], st, b);
-      buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), 0.0) : (sp_float)_t%d.v; })", tn, tn);
+      buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), SP_FLT(0.0)) : (sp_float)_t%d.v; })", tn, tn);
     }
-    else if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
+    else if (st == TY_INT) { buf_puts(b, "(sp_float)"); emit_expr(c, argv[0], b); }
     else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);
-      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), 0.0) : sp_poly_time_interval(_t%d); })", tn, tn);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), SP_FLT(0.0)) : sp_poly_time_interval(_t%d); })", tn, tn);
     }
     else if (st == TY_BOOL) {
       buf_puts(b, "({ sp_raise_cls(\"TypeError\", (");

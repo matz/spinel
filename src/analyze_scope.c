@@ -5749,13 +5749,21 @@ void register_structs(Compiler *c) {
         /* `Ns::S = Struct.new(:a)` or a branch of a constant's write
            (`S = k.new(:x)` with k a Class value that may be Struct, split on
            it): the write names the class it holds when it runs. */
+        /* (so does a constant written with what a call answers, the class passed to it: `P = id(Struct.new(:a))`,
+           whose method may answer its argument) */
         if (!is_recv) {
           VpUp up;
-          if (vp_climb(nt, par, id, VPS_ALL | VP_AND_LEFT, &up) == VPU_ENDED && up.parent >= 0) {
+          int at = id;
+          for (int hop = 0; hop < 4 && vp_climb(nt, par, at, VPS_ALL | VP_AND_LEFT, &up) == VPU_ENDED && up.parent >= 0; hop++) {
             NodeKind ak = nt_kind(nt, up.parent);
             if ((ak == NK_ConstantWriteNode || ak == NK_ConstantPathWriteNode) &&
-                nt_ref(nt, up.parent, "value") == up.node)
+                nt_ref(nt, up.parent, "value") == up.node) {
               nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
+              break;
+            }
+            int call = ak == NK_ArgumentsNode ? par[up.parent] : -1;
+            if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "arguments") != up.parent) break;
+            at = call;
           }
         }
         ClassInfo *cls = comp_class_new(c, an, id);
@@ -14503,7 +14511,7 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
-      int layered = stmt_here && !string_chain && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
+      int layered = stmt_here && !string_chain && !mx[j].conditional && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
       int here = stmt_here && !mixin_rebrought_behind(c, ci, mod_id, at) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
       if (mx[j].conditional && !here) {
         if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_declined", 1);

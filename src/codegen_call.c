@@ -9917,6 +9917,12 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      whatever the analysis recorded for an answer nothing reads */
   if (bt == TY_UNKNOWN && tr < 0 && argc == 1 && call_is_setter_assign(nt, id)) bt = atmp_ty[0];
   if (bt == TY_UNKNOWN) return 0;
+  /* a String the program reopens with the name under a run-time condition: the re-entered call is the
+     reopen's entry, which answers boxed whichever version runs, not the builtin row's type */
+  if (ret == TY_POLY && bt != TY_POLY) {
+    int smi = comp_builtin_kind_reopen_mi(c, id, TY_STRING, name);
+    if (smi >= 0 && c->scopes[smi].ret == TY_POLY) bt = TY_POLY;
+  }
   /* (an arm run for its effect, a setter's whose value is
      its argument's temp (tr < 0), answers into no slot of the call's type:
      a setter read as the handle keeps its synthesized writers'

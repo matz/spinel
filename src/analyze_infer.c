@@ -11247,7 +11247,9 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
       ((argc == 0 && sp_streq(name, "times")) ||
        (argc == 1 && (is_bounded_int_step(name)))) &&
       ((infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name)) ||
-       infer_type(c, recv) == TY_INT))
+       /* (not where the program's reopen of Integer defines the name, under a run-time condition too: the call is
+          the reopen's entry, which answers what the reopen does) */
+       (infer_type(c, recv) == TY_INT && comp_builtin_kind_reopen_mi(c, id, TY_INT, name) < 0)))
     { *out = an_int_step_range_chain(c, id) ? TY_RANGE : TY_ENUMERATOR; return 1; }
   /* `poly.find { }` / `detect { }` answer the winning ELEMENT, boxed. Without
      an arm here they fell through to the last-resort Hash face below, which

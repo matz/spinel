@@ -296,6 +296,29 @@ const char *sp_openssl_hmac(const char *name, const char *key, const char *data)
 #endif
 }
 
+/* The last OpenSSL error is local to the native worker that read it. */
+static SP_TLS char sp_ssl_errbuf[512];
+
+/* The reason of the last error OpenSSL queued, as CRuby words it: the
+   caller's name for the step, the reason, and the error's data. */
+static void sp_openssl_error_reason(const char *what) {
+  const char *data = NULL, *reason;
+  int flags = 0;
+  unsigned long e;
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+  e = ERR_peek_last_error_all(NULL, NULL, NULL, &data, &flags);
+#else
+  e = ERR_peek_last_error_line_data(NULL, NULL, &data, &flags);
+#endif
+  reason = e ? ERR_reason_error_string(e) : NULL;
+  if (!(flags & ERR_TXT_STRING) || (data && !*data)) data = NULL;
+  if (!reason) snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s", what ? what : "unknown error");
+  else if (what && data) snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s: %s (%s)", what, reason, data);
+  else if (what) snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s: %s", what, reason);
+  else snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s", reason);
+  ERR_clear_error();
+}
+
 /* PBKDF2 (RFC 8018). Password and salt are byte strings; only the digest
    name is NUL-terminated. libcrypto takes int lengths even on a 64-bit host. */
 const char *sp_openssl_pbkdf2(const char *pass, const char *salt, sp_int iterations,
@@ -311,11 +334,20 @@ const char *sp_openssl_pbkdf2(const char *pass, const char *salt, sp_int iterati
     sp_raise_cls("ArgumentError", "string contains null byte");
   int owned = 0;
   const EVP_MD *md = sp_openssl_md_get(name, &owned);
-  if (length < 0 || iterations <= 0) {
+  if (length < 0) {
     if (owned) SP_MD_FREE(md);
-    if (length < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
-    sp_raise_cls("OpenSSL::KDF::KDFError", "iterations must be positive");
+    sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   }
+  if (iterations == 0) {
+    if (owned) SP_MD_FREE(md);
+    sp_raise_cls("OpenSSL::KDF::KDFError", "PKCS5_PBKDF2_HMAC: invalid iteration count");
+  }
+#if defined(LIBRESSL_VERSION_NUMBER) || OPENSSL_VERSION_NUMBER < 0x30000000L
+  if (iterations < 0) {
+    if (owned) SP_MD_FREE(md);
+    sp_raise_cls("OpenSSL::KDF::KDFError", "PKCS5_PBKDF2_HMAC: invalid iteration count");
+  }
+#endif
   char *out = sp_str_alloc((size_t)length);
   unsigned char *key = (unsigned char *)out;
 #ifdef SP_THREADS
@@ -346,16 +378,18 @@ const char *sp_openssl_pbkdf2(const char *pass, const char *salt, sp_int iterati
   int ok = PKCS5_PBKDF2_HMAC(password, (int)pn, salt_bytes, (int)sn,
                              (int)iterations, md, (int)length, key);
   sp_native_leave();
+  if (ok != 1) sp_openssl_error_reason("PKCS5_PBKDF2_HMAC");
+  else if (iterations <= 0) {
+    ok = 0;
+    snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "PKCS5_PBKDF2_HMAC: invalid iteration count");
+  }
 #ifdef SP_THREADS
   if (ok == 1) memcpy(out, key, (size_t)length);
   OPENSSL_cleanse(buf, n);
   OPENSSL_free(buf);
 #endif
   if (owned) SP_MD_FREE(md);
-  if (ok != 1) {
-    ERR_clear_error();
-    sp_raise_cls("OpenSSL::KDF::KDFError", "PKCS5_PBKDF2_HMAC failed");
-  }
+  if (ok != 1) sp_raise_cls("OpenSSL::KDF::KDFError", sp_ssl_errbuf);
   out[length] = 0;
   sp_str_set_len(out, (size_t)length);
   return sp_str_as_binary(out);
@@ -423,11 +457,6 @@ typedef struct {
 } sp_ssl_conn;
 
 static sp_ssl_conn sp_ssl_tab[SP_SSL_MAX];
-/* Per-thread, like sp_ssl_want_state below: this is a "what happened on MY
-   last call" slot, and spinel runs native calls on parallel workers. As a
-   process-global it let one thread's success clear another's failure -- and
-   two threads doing TLS could already read each other's reasons. */
-static SP_TLS char sp_ssl_errbuf[512];
 /* Per-thread for the same reason: SSL_read decrypts into this before the
    bytes are copied out, and two threads reading two connections at once
    would decrypt into one buffer. */
@@ -1569,6 +1598,35 @@ static const char *sp_openssl_integer_decimal(sp_RbVal value) {
   return decimal;
 }
 
+/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
+sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(value);
+  long long number;
+  char message[128];
+  if (value.tag == SP_TAG_FLT) {
+    double f = value.v.f;
+    if (!isfinite(f)) sp_raise_cls("RangeError", isnan(f) ? "float NaN out of range of integer" :
+      f > 0 ? "float Inf out of range of integer" : "float -Inf out of range of integer");
+    if (f < (double)LLONG_MIN || f >= -(double)LLONG_MIN) {
+      snprintf(message, sizeof message, "float %.10g out of range of integer", f);
+      sp_raise_cls("RangeError", message);
+    }
+    number = (long long)f;
+  } else if (value.tag == SP_TAG_INT) number = (long long)value.v.i;
+  else if (value.tag == SP_TAG_BIGINT) {
+    const char *decimal = sp_openssl_integer_decimal(value);
+    errno = 0;
+    number = strtoll(decimal, NULL, 10);
+    if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  } else return sp_box_nil();
+  if (number < INT_MIN || number > INT_MAX) {
+    snprintf(message, sizeof message, "integer %lld too %s to convert to 'int'", number,
+             number < 0 ? "small" : "big");
+    sp_raise_cls("RangeError", message);
+  }
+  return sp_box_int((sp_int)number);
+}
+
 static sp_int sp_openssl_bn_cmp_bigint_int(sp_Bigint *b, sp_int i) {
   if (!b) return (0 > i) - (0 < i);
   int bsign = sp_bigint_sign(b);
@@ -1747,7 +1805,8 @@ const char *sp_openssl_bn_string(sp_RbVal value, sp_int base) {
 }
 
 sp_RbVal sp_ec_group_order(const char *curve) {SP_GC_ROOT_STR(curve);
-  EC_GROUP *group = curve ? EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve)) : NULL;
+  if (!curve) sp_raise_cls("OpenSSL::PKey::EC::Group::Error", "EC_GROUP is not initialized");
+  EC_GROUP *group = EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve));
   BIGNUM *order = BN_new();
   int ok = group && order && EC_GROUP_get_order(group, order, NULL);
   EC_GROUP_free(group);
@@ -3095,26 +3154,6 @@ static EVP_PKEY *sp_ec_evp_private(const char *curve, const char *priv) {
    as a build over that DER without a key: the old signature stays, as it
    does in CRuby, until the certificate is signed again. */
 
-/* The reason of the last error OpenSSL queued, as CRuby words it: the
-   caller's name for the step, the reason, and the error's data. */
-static void sp_x509_reason(const char *what) {
-  const char *data = NULL, *reason;
-  int flags = 0;
-  unsigned long e;
-#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
-  e = ERR_peek_last_error_all(NULL, NULL, NULL, &data, &flags);
-#else
-  e = ERR_peek_last_error_line_data(NULL, NULL, &data, &flags);
-#endif
-  reason = e ? ERR_reason_error_string(e) : NULL;
-  if (!(flags & ERR_TXT_STRING) || (data && !*data)) data = NULL;
-  if (!reason) snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s", what ? what : "unknown error");
-  else if (what && data) snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s: %s (%s)", what, reason, data);
-  else if (what) snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s: %s", what, reason);
-  else snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s", reason);
-  ERR_clear_error();
-}
-
 static SP_TLS sp_x509_out sp_x509_build_out, sp_x509_field_out, sp_x509_name_out;
 
 static X509_NAME *sp_x509_name_from_der(const char *der) {
@@ -3131,7 +3170,7 @@ static const char *sp_x509_name_answer(X509_NAME *name, const char *what) {
   unsigned char *p;
   if (n <= 0 || !sp_x509_room(&sp_x509_name_out, (size_t)n)) {
     X509_NAME_free(name);
-    sp_x509_reason(what);
+    sp_openssl_error_reason(what);
     sp_ffi_bin_len = 0;
     return "";
   }
@@ -3160,7 +3199,7 @@ const char *sp_x509_name_add(const char *der, const char *field, const char *val
   if (len > (size_t)INT_MAX ||
       !X509_NAME_add_entry_by_txt(name, field, (int)type, (const unsigned char *)value, (int)len, -1, 0)) {
     X509_NAME_free(name);
-    sp_x509_reason("X509_NAME_add_entry_by_txt");
+    sp_openssl_error_reason("X509_NAME_add_entry_by_txt");
     sp_ffi_bin_len = 0;
     return "";
   }
@@ -3177,7 +3216,7 @@ const char *sp_x509_name_oneline(const char *der) {
   sp_ssl_errbuf[0] = 0;
   if (!name || !(s = X509_NAME_oneline(name, NULL, 0))) {
     X509_NAME_free(name);
-    sp_x509_reason("X509_NAME_oneline");
+    sp_openssl_error_reason("X509_NAME_oneline");
     sp_ffi_bin_len = 0;
     return "";
   }
@@ -3212,7 +3251,7 @@ const char *sp_x509_name_entries(const char *der) {
   int count;
 
   sp_ssl_errbuf[0] = 0;
-  if (!name) { sp_x509_reason("d2i_X509_NAME"); sp_ffi_bin_len = 0; return ""; }
+  if (!name) { sp_openssl_error_reason("d2i_X509_NAME"); sp_ffi_bin_len = 0; return ""; }
   count = X509_NAME_entry_count(name);
   if (!sp_x509_room(&sp_x509_name_out, 1)) { X509_NAME_free(name); return sp_x509_fail("out of memory"); }
   for (int i = 0; i < count; i++) {
@@ -3399,7 +3438,7 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
     if (!sp_x509_apply(x, code, f + at, n)) {
       X509_free(x);
       if (md_owned) SP_MD_FREE(md);
-      sp_x509_reason(NULL);
+      sp_openssl_error_reason(NULL);
       sp_ffi_bin_len = 0;
       return "";
     }
@@ -3410,7 +3449,7 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
     int ok = k && X509_sign(x, k, md) > 0;
     if (md_owned) SP_MD_FREE(md);
     EVP_PKEY_free(k);
-    if (!ok) { X509_free(x); sp_x509_reason("X509_sign"); sp_ffi_bin_len = 0; return ""; }
+    if (!ok) { X509_free(x); sp_openssl_error_reason("X509_sign"); sp_ffi_bin_len = 0; return ""; }
   }
   /* A field changed on a certificate that was read, and not signed again:
      OpenSSL 3.0 keeps the TBS encoding it read and i2d_X509 writes that one
@@ -3419,7 +3458,7 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
      version, as CRuby shows them. X509_sign does this itself. */
   else if (flen > 0 && sp_str_byte_len(base) > 0 && i2d_re_X509_tbs(x, NULL) <= 0) {
     X509_free(x);
-    sp_x509_reason("i2d_re_X509_tbs");
+    sp_openssl_error_reason("i2d_re_X509_tbs");
     sp_ffi_bin_len = 0;
     return "";
   }
@@ -3428,7 +3467,7 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
     unsigned char *p;
     if (n <= 0 || !sp_x509_room(&sp_x509_build_out, (size_t)n)) {
       X509_free(x);
-      sp_x509_reason(NULL);
+      sp_openssl_error_reason(NULL);
       sp_ffi_bin_len = 0;
       return "";
     }
@@ -3503,7 +3542,7 @@ const char *sp_x509_field(const char *der, sp_int code) {
     unsigned char *p;
     if (len <= 0 || !sp_x509_room(&sp_x509_field_out, (size_t)len)) {
       X509_free(x);
-      sp_x509_reason("X509_get_pubkey");
+      sp_openssl_error_reason("X509_get_pubkey");
       sp_ffi_bin_len = 0;
       return "";
     }
@@ -3558,17 +3597,17 @@ sp_int sp_x509_verify(const char *der, const char *spki) {
   int r;
 
   sp_ssl_errbuf[0] = 0;
-  if (!x) { sp_x509_reason("d2i_X509"); return -1; }
+  if (!x) { sp_openssl_error_reason("d2i_X509"); return -1; }
   if (sp_str_byte_len(spki) > (size_t)INT_MAX ||
       !(k = d2i_PUBKEY(NULL, &p, (long)sp_str_byte_len(spki)))) {
     X509_free(x);
-    sp_x509_reason("d2i_PUBKEY");
+    sp_openssl_error_reason("d2i_PUBKEY");
     return -1;
   }
   r = X509_verify(x, k);
   EVP_PKEY_free(k);
   X509_free(x);
-  if (r < 0) { sp_x509_reason(NULL); return -1; }
+  if (r < 0) { sp_openssl_error_reason(NULL); return -1; }
   ERR_clear_error();
   return r > 0 ? 1 : 0;
 }

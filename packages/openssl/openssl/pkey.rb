@@ -83,13 +83,16 @@ module OpenSSL
     class EC
       class Group
         class Error < OpenSSLError; end
-        def curve_name = @curve_name.dup
-        # (a Group that was allocated and not initialized has no curve)
+        def curve_name
+          raise Error, "EC_GROUP is not initialized" if @curve_name.nil?
+          @curve_name.dup
+        end
         def order
-          raise Error, "EC group order unavailable" if @curve_name.nil?
+          raise Error, "EC_GROUP is not initialized" if @curve_name.nil?
           BN.new(Native.ec_group_order(@curve_name))
         end
         def generator
+          raise Error, "EC_GROUP is not initialized" if @curve_name.nil?
           bytes = Native.ec_point_mul(@curve_name, "".b, "1")
           raise Error, Native.last_error if bytes.empty?
           Point.new(self, bytes)

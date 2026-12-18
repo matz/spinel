@@ -43,8 +43,24 @@ module OpenSSL
       pass = OpenSSL.send(:comparison_string, pass)
       salt = OpenSSL.send(:comparison_string, salt)
       algo = hash.is_a?(Digest) ? hash.name : OpenSSL.send(:comparison_string, hash)
-      Native.pbkdf2(pass, salt, iterations, length, algo)
+      Native.pbkdf2(pass, salt, pbkdf2_int(iterations), pbkdf2_int(length), algo)
     end
+
+    def self.pbkdf2_int(value)
+      number = Native.int_arg(value)
+      return number unless number.nil?
+      raise TypeError, "no implicit conversion from nil to integer" if value.nil?
+      unless value.respond_to?(:to_int, true)
+        kind = true.equal?(value) || false.equal?(value) ? value.inspect : value.class
+        raise TypeError, "no implicit conversion of #{kind} into Integer"
+      end
+      converted = value.__send__(:to_int)
+      unless ::Integer === converted
+        raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{converted.class})"
+      end
+      Native.int_arg(converted)
+    end
+    private_class_method :pbkdf2_int
   end
 
   # CRuby's older spelling of the same derivation: positional arguments, the

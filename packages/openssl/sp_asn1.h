@@ -127,35 +127,6 @@ const char *sp_openssl_asn1_integer(sp_RbVal value) {
   return sp_openssl_asn1_der(V_ASN1_INTEGER, decimal, 0);
 }
 
-/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
-sp_RbVal sp_openssl_asn1_unused_bits(sp_RbVal value) {
-  SP_GC_ROOT_RBVAL(value);
-  long number;
-  char message[128];
-  if (value.tag == SP_TAG_FLT) {
-    double f = value.v.f;
-    if (!isfinite(f)) sp_raise_cls("RangeError", isnan(f) ? "float NaN out of range of integer" :
-      f > 0 ? "float Inf out of range of integer" : "float -Inf out of range of integer");
-    if (f < (double)LONG_MIN || f >= -(double)LONG_MIN) {
-      snprintf(message, sizeof message, "float %.10g out of range of integer", f);
-      sp_raise_cls("RangeError", message);
-    }
-    number = (long)f;
-  } else if (value.tag == SP_TAG_INT) number = (long)value.v.i;
-  else if (value.tag == SP_TAG_BIGINT) {
-    const char *decimal = sp_openssl_integer_decimal(value);
-    errno = 0;
-    number = strtol(decimal, NULL, 10);
-    if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  } else return sp_box_nil();
-  if (number < INT_MIN || number > INT_MAX) {
-    snprintf(message, sizeof message, "integer %ld too %s to convert to 'int'", number,
-             number < 0 ? "small" : "big");
-    sp_raise_cls("RangeError", message);
-  }
-  return sp_box_int((sp_int)number);
-}
-
 static void sp_asn1_decode_error(const char *prefix) {
   const char *reason = ERR_reason_error_string(ERR_peek_last_error());
   char message[256];

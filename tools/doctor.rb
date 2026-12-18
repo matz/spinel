@@ -230,12 +230,12 @@ def main
     fn = -1
     File.read(cobj).split("\n").each { |cl|
       if cl.start_with?("#line ")
-        parts = cl.split(" ")
-        cur_line = parts[1].to_i
-        if parts.length > 2
-          f = parts[2].to_s
-          cur_file = f[1, f.length - 2].to_s if f.length > 2
-        end
+        cur_line = cl.split(" ")[1].to_i
+        # A quoted filename can contain spaces. A directive with only a
+        # line number keeps the previous filename.
+        first = cl.index('"')
+        last = cl.rindex('"')
+        cur_file = cl[first + 1, last - first - 1].to_s if first && last && last > first
       else
         if bd == 0 && cl.include?("(") && cl.include?("{")
           nm = c_fn_name(cl)

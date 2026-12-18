@@ -4519,9 +4519,10 @@ doctor-test: $(SPINEL) bin/spinel-doctor
 	@set -e; \
 	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-doctor.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
 	tmp="$$d/doctor's files"; mkdir "$$tmp"; \
-	printf 'puts 42\n' > "$$tmp/a b.rb"; \
-	TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-doctor --only build,behavior "$$tmp/a b.rb" -- -I "$$tmp" > "$$d/report" || \
+	printf 'a = [1, "a"][0]\np a + 2\n' > "$$tmp/a b.rb"; \
+	TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-doctor --only build,behavior,advice "$$tmp/a b.rb" -- -I "$$tmp" > "$$d/report" || \
 	  { cat "$$d/report"; exit 1; }; \
+	grep -Fq "$$tmp/a b.rb:2:" "$$d/report"; \
 	grep -Fq '[ok]   build' "$$d/report"; \
 	if command -v ruby >/dev/null 2>&1; then grep -Fq '[ok]   behavior' "$$d/report"; fi; \
 	echo "doctor-test: pass"

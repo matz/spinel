@@ -22767,6 +22767,27 @@ static int oa_only_seen_calls(Compiler *c, const Scope *M) {
     }
   return 1;
 }
+/* A parameter default a call that leaves the argument out may hand the
+   parameter, keeping it narrowed: an Array literal, a block-form
+   `Array.new` the pass builds (oa_built_array_arg), or a read of a
+   constant, an instance variable or an earlier parameter. A call's value
+   joins only one target method's answer (a subclass may override it), and
+   a wrapper, a condition or another `Array.new` is not built at the
+   narrowed kind, so any other keeps the parameter boxed. */
+static int oa_default_modeled(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, v)) {
+  case NK_ArrayNode:
+  case NK_ConstantReadNode:
+  case NK_InstanceVariableReadNode:
+  case NK_LocalVariableReadNode:
+    return 1;
+  case NK_CallNode:
+    return oa_built_array_arg(c, v);
+  default:
+    return 0;
+  }
+}
 static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int *argv, int argc) {
   OAS *sl = ctx->sl;
   int n = ctx->n, nc = ctx->nc;
@@ -22814,11 +22835,13 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
         oa_note_src(T, a);
       }
       /* no argument reaches it (`m("d")`): its default does, which
-         oa_param_defaults classifies once for every call that leaves it out.
-         Only where every way into the method is such a call
-         (oa_only_seen_calls) */
+         oa_param_defaults classifies as it does every default. Only where
+         every way into the method is such a call (oa_only_seen_calls), and
+         only a default whose value the pass models and codegen builds at
+         the parameter's kind (oa_default_modeled); any other is an
+         unmodeled value, as below */
       else if (a < 0 && k < L.n && L.from[k] == ARG_DEFAULT && M->pdefault[k] >= 0 &&
-               oa_only_seen_calls(c, M)) {
+               oa_default_modeled(c, M->pdefault[k]) && oa_only_seen_calls(c, M)) {
       }
       else {
         sl[T].alive = 0;   /* unmodeled incoming value for this position */
@@ -23424,33 +23447,8 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
     for (int k = 0; k < M->nparams; k++)
       if (M->pnames[k] && sp_streq(M->pnames[k], plv->name)) { v = M->pdefault[k]; break; }
     if (v < 0 || (dead && dead[v]) || is_empty_array_literal(nt, v, c->node_cap)) continue;
-    /* a default behind a wrapper (a Mutex#synchronize block, parentheses,
-       statements) answers its last statement's value, which is not built
-       at the parameter's narrowed kind, so keep the parameter boxed */
-    NodeKind vk = nt_kind(nt, v);
-    if (vk == NK_ParenthesesNode || vk == NK_StatementsNode || oa_synchronize_tail(c, v) >= 0) {
-      sl[i].alive = 0;
-      continue;
-    }
-    /* an `Array.new` default the pass builds is the block form after an
-       Integer size or none (oa_built_array_arg). Any other keeps the
-       parameter boxed: one the program defines builds what its own body
-       says, a copy (`Array.new(xs) { ... }` drops the block) holds what xs
-       holds, a fill (`Array.new(n, v)`) is not built at the narrowed kind. */
-    int vr = vk == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
-    if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, v, "name")) && !oa_built_array_arg(c, v)) {
-      sl[i].alive = 0;
-      continue;
-    }
-    /* an if / unless (or ternary) default: its arms' Arrays are not noted
-       as values built at the narrowed kind, so keep the parameter boxed */
-    if (vk == NK_IfNode || vk == NK_UnlessNode) {
-      sl[i].alive = 0;
-      continue;
-    }
     oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, v);
-    if (vk == NK_ArrayNode || oa_built_array_arg(c, v)) oa_note_src(i, v);
+    if (nt_kind(nt, v) == NK_ArrayNode || oa_built_array_arg(c, v)) oa_note_src(i, v);
   }
 }
 /* The multi-write a target is one of, when its value is a call (`x, y =

@@ -17162,6 +17162,13 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
             TyKind pvt = infer_type(c, sav[1]);
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
+              /* a native class has no slot: a write rewritten from an instance_exec literal's `@x` goes in the
+                 object's table, as a computed write's does, and the class is marked for the reads of the table */
+              if (pk->is_native_class && nt_int(nt, id, "ie_ivar", 0) && poly_ivar_set_reaches(c, id, k) &&
+                  !pk->computed_ivar_set) {
+                pk->computed_ivar_set = 1;
+                changed = 1;
+              }
               if (!poly_ivar_set_class(c, k)) continue;
               /* a class the receiver cannot be keeps its layout; one
                  that already has the slot still takes the value's type,

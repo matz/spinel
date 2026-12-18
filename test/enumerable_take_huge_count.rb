@@ -1,8 +1,11 @@
+# spinel: int64 -- assumes a 64-bit Integer (values or arithmetic past 2^31); not run on a 32-bit target
 # Enumerable#take and #first make their Array of the count before they
 # walk: a count past the largest Array is ArgumentError, where Array#take
 # and Array#first answer what there is.
-n = 2**63 - 1
-m = [2**62, "x"][0]
+# Both counts must fit a signed long, even on a 32-bit target.
+half = 1 << (1.size * 8 - 2)
+n = half - 1 + half
+m = [half, "x"][0]
 p(((1..3).take(n) rescue $!))
 p(((1...4).take(m) rescue $!))
 p(((1..3).first(n) rescue $!))

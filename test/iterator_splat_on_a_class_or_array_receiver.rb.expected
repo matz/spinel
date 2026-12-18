@@ -1,0 +1,9 @@
+[:A, [1]]
+[:A, [1, 2]]
+[:A, []]
+Enumerator
+"wrong number of arguments (given 1, expected 0)"
+[:A, [3]]
+Enumerator
+[:box, [1]]
+"wrong number of arguments (given 1, expected 0)"

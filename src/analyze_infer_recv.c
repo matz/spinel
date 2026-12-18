@@ -1860,24 +1860,16 @@ int poly_blockless_enum_name(const char *name) {
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */
-static int block_yields_int_too(const NodeTable *nt, int blk) {
-  int n = 0;
-  const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  for (int i = 0; i < n; i++)
-    if (nt_ref(nt, calls[i], "block") == blk && is_byte_codepoint_each(nt_str(nt, calls[i], "name"))) return 1;
-  return 0;
-}
-
-/* A return-type query can revisit the call after its block slot is declared. */
-static void infer_boxed_string_param(Compiler *c, int block) {
+/* Add the value yielded by a boxed String iterator to its block slot.
+   A later query must keep a wider slot, including writes by nested blocks. */
+static void infer_boxed_iter_param(Compiler *c, int block, TyKind yielded) {
   if (an_read_only_inference()) return;
   const char *param = block_param_name(c, block, 0);
   Scope *scope = param ? comp_scope_of(c, block) : NULL;
   LocalVar *slot = scope ? scope_local(scope, param) : NULL;
-  if (!slot || ty_is_string(slot->type)) return;
-  TyKind type = slot->type == TY_INT ||
-    (slot->type == TY_POLY && block_yields_int_too(c->nt, block)) ? TY_POLY : TY_STRING;
-  lv_set_type(slot, type);
+  if (!slot || slot->type == TY_POLY || slot->type == yielded ||
+      (yielded == TY_STRING && ty_is_string(slot->type))) return;
+  lv_set_type(slot, slot->type == TY_UNKNOWN ? yielded : TY_POLY);
 }
 
 int poly_lines_args(Compiler *c, int argc, const int *argv) {
@@ -2341,7 +2333,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
       (argc == 0 || poly_lines_args(c, argc, argv)) && string_line_args(c, argc, argv) &&
       !an_user_defines_or_reads(c, name)) {
-    infer_boxed_string_param(c, nt_ref(nt, id, "block"));
+    infer_boxed_iter_param(c, nt_ref(nt, id, "block"), TY_STRING);
     *out = TY_POLY;
     return 1;
   }
@@ -2351,13 +2343,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "split") && argc <= 2 &&
       nt_ref(nt, id, "block") >= 0 && !an_user_defines_or_reads(c, name)) {
     int sb = nt_ref(nt, id, "block");
-    if (nt_kind(nt, sb) == NK_BlockNode) {
-      const char *sbp = block_param_name(c, sb, 0);
-      Scope *sbs = sbp ? comp_scope_of(c, sb) : NULL;
-      LocalVar *sbl = (sbs && sbp) ? scope_local(sbs, sbp) : NULL;
-      if (!an_read_only_inference() && sbl && !ty_is_string(sbl->type) && sbl->type != TY_POLY)
-        lv_set_type(sbl, sbl->type == TY_UNKNOWN ? TY_STRING : TY_POLY);
-    }
+    if (nt_kind(nt, sb) == NK_BlockNode) infer_boxed_iter_param(c, sb, TY_STRING);
     *out = TY_POLY;
     return 1;
   }
@@ -2369,18 +2355,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       (sp_streq(name, "each_char") || sp_streq(name, "each_line")) &&
       nt_ref(nt, id, "block") >= 0 && !an_user_defines_or_reads(c, name) &&
       !an_user_defines_or_reads(c, sp_streq(name, "each_char") ? "chars" : "lines")) {
-    infer_boxed_string_param(c, nt_ref(nt, id, "block"));
+    infer_boxed_iter_param(c, nt_ref(nt, id, "block"), TY_STRING);
     /* the receiver, which may be a boxed IO where the program makes one */
     { *out = sp_streq(name, "each_char") && an_program_makes_io(c) ? TY_POLY : TY_STRING; return 1; }
   }
   if (recv >= 0 && rt == TY_POLY && argc == 0 && is_byte_codepoint_each(name) &&
       nt_ref(nt, id, "block") >= 0 && !an_user_defines_or_reads(c, name)) {
-    int eb = nt_ref(nt, id, "block");
-    const char *ebp = block_param_name(c, eb, 0);
-    Scope *ebs = ebp ? comp_scope_of(c, eb) : NULL;
-    LocalVar *ebl = (ebs && ebp) ? scope_local(ebs, ebp) : NULL;
-    if (!an_read_only_inference() && ebl && ebl->type != TY_INT && ebl->type != TY_POLY)
-      lv_set_type(ebl, ebl->type == TY_UNKNOWN ? TY_INT : TY_POLY);
+    infer_boxed_iter_param(c, nt_ref(nt, id, "block"), TY_INT);
     { *out = an_program_makes_io(c) ? TY_POLY : TY_STRING; return 1; }
   }
   /* `poly.empty?`: the dispatch carries builtin String / Array / Hash arms, so

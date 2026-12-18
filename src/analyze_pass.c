@@ -7094,13 +7094,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          is left to the store, so the typed arguments beside it are still
          evidence. Into any other receiver, or with an argument of any
          other kind, the call brings none. */
-      int conflict_list = nt_ref(nt, id, "block") >= 0 && an_hash_merge_source_list(nt, id);
+      int conflict = nt_ref(nt, id, "block") >= 0;
       int boxed = 0, other = 0;
       for (int ai = 0; ai < an && !other; ai++) {
         TyKind mai = infer_type(c, argv[ai]);
-        /* A splat, boxed source or #to_hash can supply any layout.
-           The next conflict reads the value the previous one stored. */
-        if (conflict_list && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
+        /* Conversion and splat expansion can supply any key/value layout,
+           including on a single source with a forwarded conflict Proc. */
+        if (conflict && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }

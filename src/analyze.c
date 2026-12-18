@@ -5542,6 +5542,10 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   int write = -1;
   if (held) {
     write = ast_lvar_write(nt, hn, recv);
+    /* Retire the cloned operands before replacing them. Detached reads
+       of an outer guard's holder have no dominating assignment. */
+    nt_subtree_blank(nt, nt_ref(nt, lowered, "receiver"));
+    nt_subtree_blank(nt, nt_ref(nt, kept, "receiver"));
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
@@ -5566,6 +5570,8 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
       scope_local_intern(comp_scope_of(c, id), sn);
       seed_write = ast_lvar_write(nt, sn, seed);
       int a = ast_lvar_read(nt, sn), b = ast_lvar_read(nt, sn);
+      nt_subtree_blank(nt, nt_ref(nt, lowered, "arguments"));
+      nt_subtree_blank(nt, nt_ref(nt, kept, "arguments"));
       nt_node_set_ref(nt, lowered, "arguments", ast_args(nt, &a, 1));
       nt_node_set_ref(nt, kept, "arguments", ast_args(nt, &b, 1));
       int integer = ast_const_read(nt, "Integer");

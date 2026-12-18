@@ -5315,7 +5315,7 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
      the default may run with: CRuby's NameError, naming self as it runs) */
   /* (so is one on the self a Proc's body runs with, which a rebinding gave it: no arm took that self) */
-  int rself_vcall = recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && nt_int(c->nt, id, "rself_vcall", 0);
+  int rself_vcall = recv >= 0 && nt_int(c->nt, id, "rself_vcall", 0);
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);

@@ -21884,6 +21884,18 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   const char *nm = cls_value_raise_name(nt, id, name);
   if (nm != name && argc > 0) { argv++; argc--; }
   else nm = name;
+  /* (a variable-like call on the self a rebinding gave a literal, ie_rself_give_self: CRuby's NameError, naming
+     that self, as emit_poly_last_default's arm has it) */
+  if (nm == name && argc == 0 && recv >= 0 && nt_int(nt, id, "rself_vcall", 0) &&
+      nt_ref(nt, id, "block") < 0) {
+    int t = ++g_tmp;
+    buf_printf(b, "(({ sp_RbVal _t%d = ", t);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local "
+                  "variable or method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); 0; }), %s)",
+               t, c_lit_text(name), t, t, boxed ? "sp_box_nil()" : dflt);
+    return;
+  }
 
   /* A boxed Integer or Float can still answer from its kind's row. Keep
      sp_raise_nomethod at the front for coercions that recognize the token. */

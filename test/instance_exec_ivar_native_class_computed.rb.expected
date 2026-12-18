@@ -1,0 +1,22 @@
+[:@x, :@y]
+nil
+7
+7
+8
+8
+true
+[]
+#<StringIO:0xX @x=8>
+[#<StringIO:0xX @x=8>]
+#<StringIO:0xX>
+#<StringIO:0xX @x=8>
+8
+true
+[:@x]
+8
+false
+nil
+[]
+nil
+#<StringIO:0xX>
+"ab"

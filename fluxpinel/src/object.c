@@ -3247,6 +3247,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
      through it goes to its class (k) */
   FxClass *kc = k;
   if (meta) {
+    if (!strcmp(name, "new") || !strcmp(name, "allocate")) sp_raise_cls("TypeError", "can't create instance of singleton class");
     if (argc == 0 && (!strcmp(name, "name") || !strcmp(name, "to_s") || !strcmp(name, "inspect"))) {
       *out = name[0] == 'n' ? sp_box_nil() : sp_box_str_new(sp_str_dup(k->name));
       return 1;
@@ -3356,6 +3357,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   }
   if (!strcmp(name, "new") || !strcmp(name, "allocate")) {
     if (k->is_module) return 0;
+    if (k->singleton || meta) sp_raise_cls("TypeError", "can't create instance of singleton class");
     /* an exception is a runtime sp_Exception, for a builtin class too */
     if (name[0] == 'n' && fx_is_exc_class(k)) {
       *out = fx_exc_new(k, argc, argv, blk);

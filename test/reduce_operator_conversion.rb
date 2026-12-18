@@ -20,6 +20,10 @@ class Child < Bag
   end
 end
 
+child = Child.new
+p child.reduce(operator)
+p child.inject(10, operator)
+
 r = [Bag.new, [1, 2]][ARGV.size]
 begin
   r.reduce(3)

@@ -339,6 +339,30 @@ int imemo_step_close(int rec, int *dep) {
   }
   return n;
 }
+/* See compiler.h. */
+int imemo_sub_open(void) {
+  if (g_imemo_rec_n >= IMEMO_REC_MAX) return -1;
+  int i = g_imemo_rec_n++;
+  g_imemo_rec[i].n = 0;
+  imemo_dep_on = 1;
+  return i;
+}
+/* See compiler.h. */
+int imemo_sub_close(int rec, int *dep) {
+  if (rec < 0) { imemo_deps_join(NULL, -1); return -1; }
+  ImemoRec r = g_imemo_rec[rec];
+  g_imemo_rec_n = rec;
+  imemo_dep_on = g_imemo_rec_n > 0;
+  if (r.n > 0) memcpy(dep, r.dep, sizeof(int) * (size_t)r.n);
+  imemo_deps_join(r.dep, r.n);
+  return r.n;
+}
+/* See compiler.h. */
+void imemo_deps_join(const int *dep, int n) {
+  if (g_imemo_rec_n <= 0) return;
+  ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+  if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
+}
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;
@@ -4384,6 +4408,9 @@ TyKind infer_call(Compiler *c, int id) {
   if (!an_builtin_only && !ty_is_untyped(t) && cplan_cls_value_arm(c, id))
     t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
   if (t == TY_UNKNOWN && boxed_struct_aref_may_construct(c, id)) return TY_POLY;
+  /* a boxed receiver's ancestors, included_modules or subclasses has the class value's arm beside the program's
+     (poly_class_reflect_arm), an Array: an answer of another type, the program's Array subclass, is boxed with it */
+  if (!an_builtin_only && !ty_is_untyped(t) && t != TY_POLY && t != TY_POLY_ARRAY && cplan_poly_reflect_array_arm(c, id)) return TY_POLY;
   int av = t == TY_UNKNOWN ? builtin_arity_violation(c, id, 0) : 0;
   if (av) return av == 2 ? TY_POLY : TY_NIL;
   /* a count every builtin refuses where a method_missing may answer the
@@ -7139,6 +7166,10 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       }
       *out = TY_POLY; return 1;
     }
+    if (sp_feature_required("socket") && is_socket_option_const(c->nt, recv) &&
+        (((sp_streq(name, "new") || sp_streq(name, "int") || sp_streq(name, "bool")) && argc == 4) ||
+         (sp_streq(name, "linger") && argc == 2)))
+      { *out = TY_SOCKOPT; return 1; }
     if (rk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Addrinfo") && sp_feature_required("socket")) {
       if (((sp_streq(name, "tcp") || sp_streq(name, "udp")) && argc == 2) ||
@@ -7174,6 +7205,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "gethostbyname",      1, 1,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
+        { CORE_SOCKET, "ip_address_list",    0, 0,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "getnameinfo",        1, 2,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "tcp_server_sockets", 1, 2,          ACM_NO_BLOCK, TY_POLY_ARRAY },
         { CORE_SOCKET, "sockaddr_in",        2, 2,          0,            TY_STRING     },
         { CORE_SOCKET, "pack_sockaddr_in",   2, 2,          0,            TY_STRING     },
@@ -14014,7 +14047,8 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   }
   /* Socket::<CONST> is an Integer flag; the runtime resolves its value, so
      an unknown name raises NameError there rather than typing here. */
-  if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm)
+  if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm &&
+      !is_socket_option_const(c->nt, id))
     { *out = TY_INT; return 1; }
   if (nm && const_node_class_index(c, id) >= 0) { *out = TY_CLASS; return 1; }
   /* (a module of the program that includes Errno or Math: the runtime's
@@ -15559,7 +15593,12 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (nk == NK_NumberedReferenceReadNode) return TY_STRING;  /* $1..$9: capture, or nil (NULL) */
   if (nk == NK_BackReferenceReadNode) return TY_STRING;  /* $&/$`/$'/$~/$+: nullable string */
   { TyKind r; if (infer_constant_path(c, id, nt, nk, &r)) return r; }
-  if (nk == NK_SelfNode) { if (!g_self_raw && nt_int(nt, id, "ie_rself", 0)) return TY_POLY;
+  if (nk == NK_SelfNode) {
+    int binding = nt_int(nt, id, "ie_rself", 0);
+    if (!g_self_raw && binding) {
+      if (binding == IE_RSELF_INHERITED && ie_class_eval_target(c, id) >= -1) return TY_CLASS;
+      return TY_POLY;
+    }
     if (nt_int(nt, id, "main_self", 0)) return TY_POLY;   /* main, a boxed Object (#4926): a split on self names it */
     if (sclass_self_target(c, id) >= 0) return TY_CLASS;
     if (ie_class_eval_target(c, id) >= -1) return TY_CLASS;

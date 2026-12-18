@@ -19,6 +19,10 @@
 # A rule reads the node and the file of the node (Place), and nothing
 # else: it knows no other rule and no step of the build. A new kind of
 # place is a new file in rules/ and a new row of ALL.
+#
+# spinel compiles an autoload of a path of the run, and the binary fails
+# there. The rule of such a line (rules/autoload.rb) thus has no refusal,
+# and it is no row of ALL.
 
 require_relative "edit"
 
@@ -41,12 +45,16 @@ end
 
 require_relative "rules/load"
 require_relative "rules/define_method"
+require_relative "rules/autoload"
 
 module Fluxpinel
   module Xpin
     module Select
       module Rules
         ALL = [Load.new, DefineMethod.new].freeze
+        # the rule of a place that spinel does not refuse: the build names
+        # the lines of such a place (select.rb)
+        AUTOLOAD = Autoload.new
 
         # the rule of a refusal, or nil
         def self.for(refusal)

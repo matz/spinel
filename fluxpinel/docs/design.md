@@ -1411,16 +1411,16 @@ option `--select`.
     `autoload` whose path is no string literal. The other sign is a read
     of the place of the file (`__dir__`, `__FILE__`), as for a data file
     beside lib. spinel compiles such a line, and its binary then needs
-    the gem on the machine. For such a gem, the command shows the line,
-    and the interpreter runs all of the program.
+    the gem on the machine. For such a gem, a compile with no `--select`
+    shows the line, and the interpreter runs all of the program.
   - The table of a binary with the interpreter has each file of the
     directory of a gem, under `/@fluxpinel/gems/GEM-VERSION`. The lib
     directories are in the `$LOAD_PATH` of the binary. `File.open` reads
     a file of the table, so a gem reads a data file of its own.
   - With `--select`, the files of the gems are files of the choice
     (section 3.3.22). A gem that needs its files when the program runs
-    stays a gem of the first kind: the interpreter runs all of the
-    program.
+    goes to the choice too. The interpreter runs the `autoload`, and
+    spinel compiles the rest of the gem.
 - **The name of the binary.** With no `-o`, it is the name of the file
   with no `.rb`. The command fails before it runs spinel when the binary
   is the Ruby file itself: the binary replaces a file of its name. The
@@ -1538,6 +1538,8 @@ spinel refuses. spinel compiles the rest of the program. With no
     is the tool of a rule.
   - `consts.rb` adds the statements that give the constants of the
     program to the interpreter.
+  - `undefined.rb` gives the interpreter the reads of a constant that
+    the program defines nowhere.
   - `stage.rb` holds the files that spinel reads.
   - `Select.run` runs the rounds.
 - **The Integer of the interpreter.** The native part of a binary with
@@ -1636,6 +1638,44 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The command tells that limit on the line of the place.
   - The rule leaves a `define_method` with no block of its own, such as
     one with `&blk`. Such a body can be a block of the compiled part.
+- **The rule of `autoload`.** spinel compiles an `autoload` whose path
+  the program makes when it runs. The binary of spinel then fails at a
+  read of the constant: native code runs no Ruby file. spinel refuses
+  no such line, so the build names them itself.
+  - The build finds each such line in the files of the gems that the
+    program requires (`lib/fluxpinel/xpin/gems.rb`). The sign is a
+    second argument that is no string literal.
+  - A program with such a line goes to the choice with no run of spinel
+    alone. The choice starts with the lines, before the first round.
+  - The rule gives the call to the interpreter with `eval_with.rb`. The
+    interpreter then has the `autoload`, and it loads the file at the
+    first read of the constant.
+  - The rule leaves an `autoload` with a string literal as its path.
+    spinel resolves such a path when it compiles.
+  - The build does not look for such a line in a file of the user.
+- **A constant of the interpreter alone.** The code that the
+  interpreter runs can define a constant: the file of a `load`, or the
+  file of an `autoload`. The compiled part does not have such a
+  constant. spinel warns at one read of it
+  (`uninitialized constant NAME: defined nowhere in the program`), and
+  its binary raises `NameError` at each read.
+  - In a program with a place for the interpreter, each read of such a
+    constant goes to the interpreter (`undefined.rb`).
+    `Words::LIST` becomes
+    `::Fluxpinel.eval_with(self, "Scope", "Words::LIST", nil, nil, PATH, LINE)`.
+  - The interpreter reads the constant with the classes and modules
+    around the place. An `autoload` of the constant runs there. A
+    constant that the interpreter does not have raises `NameError`.
+  - spinel names the constant as the program names it. The reads are
+    the nodes with that text, in each file of the program. A read of a
+    constant under such a constant goes to the interpreter as a whole.
+  - The rewrite of the reads comes before the rules of a round. A
+    refusal can come from such a read, as spinel does not know the type
+    of its value. Such a refusal thus waits for the next run.
+  - The operand of `defined?` stays as it is. So does the name of a
+    class or of a module in its definition.
+  - A call of `const_get` with the name of such a constant stays in the
+    compiled part, and raises `NameError`.
 - **The constants.** spinel keeps a constant of the program in a C
   variable, and no table of the kernel names it. The first round with a
   rewrite thus adds a statement after each assignment of a constant
@@ -1700,6 +1740,16 @@ spinel refuses. spinel compiles the rest of the program. With no
     requires a gem. The native part gives the runtime its own
     directories before that, for a require of a name that the program
     makes when it runs.
+  - A file of a gem in the native part has its place on the machine of
+    the build as `__dir__` and `__FILE__`. A read of a data file by such
+    a path reads the disk, and not the table. A path of an `autoload`
+    that the gem makes from its place names the disk too. The binary
+    thus needs the gem at the same path when it runs. The command tells
+    the first such line, and the count of the lines.
+  - `--select` thus gives up a property of the binary for such a gem. A
+    compile with no `--select` makes a binary that needs no gem on the
+    machine: the interpreter runs all of the program, and reads each
+    file of the gem from the table (section 3.3.21).
 - **The paths of a copy.** spinel makes `__FILE__` and `__dir__` from
   the real path of the file that it reads. A copy thus gets the two as
   text: the path of the file of the user, and its directory

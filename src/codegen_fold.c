@@ -10665,7 +10665,10 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
        three, not the four. Held as the Array itself, the spread read it
        after the push; a splat a later argument may change is held as a
        copy (#11506). */
+    /* A boxed source may run to_a. Hold its converted elements at the
+       splat position, before a later operand can observe or mutate them. */
     const char *dup = nt_kind(nt, v) != NK_SplatNode || !rebound ? NULL :
+                      at == TY_POLY ? "sp_splat_snapshot" :
                       at == TY_INT_ARRAY ? "sp_IntArray_dup" : at == TY_FLOAT_ARRAY ? "sp_FloatArray_dup" :
                       at == TY_STR_ARRAY ? "sp_StrArray_dup" : at == TY_POLY_ARRAY ? "sp_PolyArray_dup" : NULL;
     int t = dup && g_argov.n > na && g_argov.node[g_argov.n - 1] == x ? ran_first_temp_of(x) : -1;

@@ -1475,9 +1475,11 @@ void emit_block_arg_check_staged(Compiler *c, int id, Buf *b) {
   int fe = nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression");
   if (cplan_block_arg_value(c, id, &cn) == CB_BINDS) {
     if (fe >= 0 && !order_operand_inert(c, id, fe, 0)) {
-      buf_puts(b, " (void)(");
-      emit_expr_for_effect(c, fe, b);
-      buf_puts(b, ");");
+      /* b may itself be the prelude where the operand emits setup. */
+      Buf value = {0};
+      emit_expr_for_effect(c, fe, &value);
+      buf_printf(b, " (void)(%s);", value.p ? value.p : "0");
+      free(value.p);
     }
     return;
   }

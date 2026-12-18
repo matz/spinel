@@ -4850,7 +4850,8 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
 }
 
 static void emit_creation_site(Compiler *c, int id, Buf *b) {
-  const char *path = c->nt->source_file;
+  char mapped[SP_OUT_PATH_MAX];
+  const char *path = codegen_out_path(c->nt->source_file, mapped, sizeof mapped);
   buf_puts(b, ", \"");
   emit_c_escaped(b, path && *path ? path : "source.rb");
   buf_printf(b, "\", %d)", (int)nt_int(c->nt, id, "node_line", 0));

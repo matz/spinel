@@ -99,3 +99,19 @@ puts Root1.new([Pin.new(1), Pin.new(2)]).rs + Leaf1.new([Pin.new(3)]).ls
 puts Root3.new([Pin.new(4)]).rs + Leaf3.new([Pin.new(5)]).ls
 puts Root4.new([Pin.new(6)]).rs + Leaf4.new([Pin.new(7)]).ls
 puts Root5.new([Pin.new(8)]).rs + Leaf5.new([Pin.new(9)]).lx.size
+# A class-method super under an alias of `new` runs Class#new as well, so
+# it reaches initialize: AlLeaf's stays boxed (the factory is not called
+# here).
+class AlBase
+  class << self
+    alias build new
+  end
+end
+class AlMaker < AlBase
+  def self.build(xs) = super(xs + [Other.new])
+end
+class AlLeaf < AlMaker
+  def initialize(xs) = @xs = xs
+  def size = @xs.size
+end
+puts AlLeaf.new([Pin.new(1)]).size

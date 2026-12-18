@@ -24362,6 +24362,10 @@ static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
           if (!other) continue;
           int before = su.n;
           oa_supers_add(&su, nt, other, su.cls[i], su.cm[i], su.own[i], su.down[i], su.at[i]);
+          /* a class-method super that an alias of `new` names runs Class#new
+             too, so it reaches initialize like a `new` super does */
+          if (su.cm[i] && sp_streq(other, "new"))
+            oa_supers_add(&su, nt, "initialize", su.cls[i], 0, 1, 1, su.at[i]);
           if (su.n > before) grew = 1;
         }
   }

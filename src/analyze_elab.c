@@ -4087,6 +4087,12 @@ static int lr_send_names_nothing(const NodeTable *nt, int n, const int *av, int 
   }
   return 1;
 }
+/* See analyze.h. */
+int elab_send_names_nothing(const NodeTable *nt, int n) {
+  int ac = 0, used = 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  return !call_sent_name(nt, n, &used) && lr_send_names_nothing(nt, n, av, ac, used);
+}
 /* Record the name lr_name just took as made at `node`, in sites v, n:
    an attr form's reader or writer (accs), an alias (als) */
 static void lr_site(LoadRecord *r, LrSite **v, int *n, int *cap, int node) {

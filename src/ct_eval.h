@@ -136,6 +136,10 @@ typedef struct {
      of MV_UNDEF is one not known. One not listed is unset (nil), or not
      known when ivar_open. */
   CtLocal *ivar; int nivar, civar, ivar_open;
+  /* ...and the values written over that may have held a String (itself,
+     or in an Array or Hash) no instance variable holds now (ivar_lost
+     set when more than CT_IVAR_LOST_MAX were) */
+  CtVal *lost; int nlost, clost, ivar_lost;
   /* a `return` ran in the frame running (returning), with this value */
   CtVal ret; int returning;
   /* how many loop blocks the run is inside: a local read that many scopes

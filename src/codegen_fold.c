@@ -8114,12 +8114,17 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
    receiver (`itself`, `each { }`) or yields it (`tap`, `then`) does not. A
    block it takes is handed elements, and its reads of the name are checked
    themselves. */
-static int param_call_keeps_recv(const NodeTable *nt, int call) {
+static int param_call_keeps_recv(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
   int blk = nt_ref(nt, call, "block"), argc = 0, hb = blk >= 0;
   nt_call_args(nt, call, &argc);
+  /* (a row or the name family saying it answers its receiver denies:
+     `itself`'s row carries no identity flag; a call the program's own
+     method answers, a reopened `Array#size`, is no builtin's) */
   if (!nm || !bop_row_takes(BOP_ANY_ARRAY, nm, argc, hb) || bop_name_mutates(nm, BOP_MUT_CONTAINER) ||
-      bop_answers_recv(BOP_ANY_ARRAY, nm, argc, hb)) return 0;
+      bop_answers_recv(BOP_ANY_ARRAY, nm, argc, hb) || array_answers_receiver_name(nm) ||
+      cplan_user(c, call).mi >= 0) return 0;
   if (!hb) return 1;
   const IterRow *r = iter_row_of(BOP_ANY_ARRAY, nm, argc);
   if (!r) return 0;
@@ -8150,7 +8155,7 @@ static int param_reads_safe(Compiler *c, int root, const char *name) {
       VpUp up;
       ok = vp_climb(nt, par, id, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
            nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node &&
-           param_call_keeps_recv(nt, up.parent);
+           param_call_keeps_recv(c, up.parent);
     }
     else if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
              k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||

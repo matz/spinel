@@ -7117,12 +7117,17 @@ static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {
-    if (g_ie_rself_on) { buf_puts(b, "_sp_rself"); return; }
-    Buf tb; memset(&tb, 0, sizeof tb);
-    g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;
-    emit_boxed_text(c, an_self_node_type(c, id), tb.p ? tb.p : "", b);
-    free(tb.p);
-    return;
+    /* A lifted Proc has a boxed invocation slot. An inlined class
+       forward already has the class receiver in its native form. */
+    TyKind want = repr_as_ty(c, id);
+    if (g_ie_rself_on) { emit_unbox_text(c, want, "_sp_rself", b); return; }
+    if (want == TY_POLY) {
+      Buf tb = {0};
+      g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;
+      emit_boxed_text(c, an_self_node_type(c, id), tb.p ? tb.p : "", b);
+      free(tb.p);
+      return;
+    }
   }
   /* in a `class << X` body: X's singleton class */
   { int sc = sclass_self_target(c, id);

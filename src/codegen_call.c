@@ -2544,7 +2544,8 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
    class-method switch (the program's methods of the name, then the raise)? */
 static int cls_value_answer_raises(const char *t) {
   return strncmp(t, "sp_raise_", 9) == 0 || strstr(t, "sp_raise_nomethod(") ||
-         strstr(t, "sp_raise_poly_nomethod(") || strstr(t, "sp_raise_cls(\"NoMethodError\"");
+         strstr(t, "sp_raise_poly_nomethod(") || strstr(t, "sp_raise_poly_nomethod0(") ||
+         strstr(t, "sp_raise_cls(\"NoMethodError\"");
 }
 /* The default arm of the class-side switch below: a class value whose class
    defines no class method of this name, answered as a Class the compiler
@@ -4982,7 +4983,14 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int dsr = g_pre && nt_int(nt, recv, "dsr_recv", 0);
   Buf *outer_pre = g_pre, rpre, npre, nb;
   memset(&rpre, 0, sizeof rpre); memset(&npre, 0, sizeof npre); memset(&nb, 0, sizeof nb);
-  if (!ty_is_unknown_or_void(rt) && subtree_has_side_effect(c, recv) && g_n_argov < MAX_ARG_OVERRIDE) {
+  /* (held too where several arms read a boxed value or an object by its pointer: the switch then names a
+     temp of its own, not the site's local or capture, and is written once for the sends that switch alike,
+     dsend_share; a value-type object stays where it is, as an arm writes through it) */
+  int share_hold = narm > 1 && !g_incremental &&
+                   (rt == TY_POLY || (ty_is_object(rt) && ty_object_class(rt) < c->nclasses &&
+                                      !c->classes[ty_object_class(rt)].is_value_type));
+  if (!ty_is_unknown_or_void(rt) && (subtree_has_side_effect(c, recv) || share_hold) &&
+      g_n_argov < MAX_ARG_OVERRIDE) {
     int tr = ++g_tmp;
     recv_held = 1;
     Buf hb;
@@ -5116,6 +5124,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a switch over the name's symbol, not an `if ... else if` chain: one arm
      per method name the program defines, and a chain of thousands nested
      each `else` a level deeper, past what clang's parser has stack for */
+  size_t sw_at = b->len + 2;   /* (the switch, which dsend_share writes once) */
   buf_printf(b, "; sp_RbVal _r%d; switch (_t%d) { ", t, t);
   if (sockr.p) {
     /* (its conversions in the case, where the held payload is read: a hold
@@ -5212,6 +5221,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (dt) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
+    dsend_share(c, b, sw_at, t);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
     return 1;
@@ -5322,6 +5332,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
   }
+  dsend_share(c, b, sw_at, t);
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);
   return 1;
@@ -6648,6 +6659,17 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     if (repr_as_ty(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
     buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
     buf_printf(b, ", SPL(\"%s\"))", lab);
+    return 1;
+  }
+  /* __enum_each_answer: what the copy's receiver (__self) answered for its each with a block, itself, but a boxed
+     Enumerator's walk's result (sp_poly_each_answer: the collection an `each` Enumerator was made from, a
+     generator's value), as Enumerator#each_with_index answers */
+  if (recv < 0 && sp_streq(name, "__enum_each_answer") && argc == 0) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    /* (every copy of a Ruby-written builtin has its receiver as __self) */
+    if (!sv) { unsupported_feature(c, id, "__enum_each_answer outside a builtin's copy"); buf_puts(b, "sp_box_nil()"); return 1; }
+    if (sv->type == TY_POLY) buf_printf(b, "sp_poly_each_answer(lv_%s)", rename_local("__self"));
+    else buf_printf(b, "lv_%s", rename_local("__self"));
     return 1;
   }
   /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
@@ -16187,8 +16209,9 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
     emit_c_escaped(b, cn);
     buf_puts(b, step->sg ? ">\");" : "\");");
   } else {
-    buf_printf(b, step->sg ? ")) sp_raise_undef_absent(sp_box_class((sp_Class){sp_sclass_id(%d)}), "
-                           : ")) sp_raise_undef_absent(sp_box_class((sp_Class){%d}), ", step->cls);
+    /* The error names the singleton class but exposes its attached
+       class as NameError#receiver. */
+    buf_printf(b, ")) sp_raise_undef_absent(sp_box_class((sp_Class){%d}), ", step->cls);
     emit_str_literal(b, step->name);
     buf_puts(b, !step->sg && step->cls >= 0 && comp_class_is_module(c, &c->classes[step->cls])
                  ? ", \"module\", \"" : ", \"class\", \"");
@@ -20505,7 +20528,7 @@ void emit_missing_operand(Compiler *c, int op, int t, Buf *b) {
    CRuby evaluates it before the method is looked up: its value is taken as a
    proc (a Symbol or a Method is one, anything else answers its TypeError) and
    run for its effect, the prelude of each in front. */
-static void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
+void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
   Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
   const char *cn;
@@ -21592,15 +21615,19 @@ static void emit_raise_arg_effects(Compiler *c, int argc, const int *argv, Buf *
 }
 
 /* Keep any prelude in the arm that actually runs the arguments. */
-static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *out) {
+static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc, const int *argv, int held, Buf *out) {
+  int op = is_reduce_alias(name) && argc == 1 && nt_ref(c->nt, id, "block") < 0;
+  if (held) {
+    if (op) buf_printf(out, "(void)sp_poly_inject_op(_t%d); ", held);
+    return;
+  }
   Buf pre = {0}, body = {0};
   Buf *saved = cg_pre_capture(&pre);
   Buf *b = &body;
   /* The outer arguments and &expr run first, but the missing call
      is Enumerable's each, with no positional arguments. */
   const NodeTable *nt = c->nt;
-  if (is_reduce_alias(name) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      !cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) {
+  if (op) {
     buf_puts(b, "(void)sp_poly_inject_op(");
     emit_boxed(c, argv[0], b);
     buf_puts(b, "); ");
@@ -21620,37 +21647,45 @@ static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc,
   buf_drain_to(&body, out);
 }
 
-/* A subclass can undefine an Enumerable method used inside an
-   inherited method. It then misses the written name, before either
-   argument validation or the inner call to each. */
-static void emit_enum_undef_guard(Compiler *c, int id, const char *name, int ts, Buf *b) {
-  int nd, any = 0;
-  const int *ds = comp_descendants(c, g_emitting_class_id, &nd);
-  for (int i = 0; i < nd; i++) {
-    int k = ds[i];
-    /* An inherited call with no single load point uses the same
-       final-table fallback as an ordinary subclass miss. */
-    if (c->classes[k].unreferenced || !cplan_undefined(c, k, 0, name)) continue;
-    buf_printf(b, "%s_t%d.cls_id == %d", any ? " || " : "if (", ts, k);
-    any = 1;
+static void emit_staged_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, int staged, int argc, int t0, Buf *b);
+
+/* One inherited body can run on both sides of an undef and on a
+   subclass whose history differs from its parent's. */
+static void emit_enum_undef_test(Compiler *c, int id, int ci, const char *name, int ts, Buf *test) {
+  int nd;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    if (i >= 0 && c->classes[k].unreferenced) continue;
+    CplanEnumUndef lookup;
+    int plan = cplan_enum_undef_cells(c, k, name, &lookup);
+    if (!plan) continue;
+    int live = plan > 0 && cplan_enum_testable(c, &lookup);
+    if (!live && !cplan_enum_undefined(c, id, k, name)) { free(lookup.steps); continue; }
+    if (test->len) buf_puts(test, " || ");
+    buf_printf(test, "(_t%d.cls_id == %d", ts, k);
+    if (live) {
+      /* A flat sequence also avoids the C parser's nesting limit. */
+      buf_puts(test, " && ({ int _hidden = 0; ");
+      for (int j = 0; j < lookup.n; j++) {
+        const CplanEnumStep *step = &lookup.steps[j];
+        buf_puts(test, j ? "else if (" : "if (");
+        if (step->gate[0]) {
+          emit_cell_match(c, step->gate, 1, test);
+          buf_puts(test, " && ");
+        }
+        emit_cell_match(c, step->cell, step->val, test);
+        buf_printf(test, ") _hidden = %d; ", step->hidden);
+      }
+      buf_puts(test, "_hidden; })");
+    }
+    free(lookup.steps);
+    buf_puts(test, ")");
   }
-  if (!any) return;
-  buf_puts(b, ") { ");
-  Buf pre = {0}, body = {0};
-  CgPre prev = cg_pre_enter(&pre, 0);
-  if (nt_vcall(c->nt, id)) {
-    emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, &body);
-    buf_puts(&body, ";");
-  }
-  else emit_held_receiver_nomethod(c, id, name, 0, ts, &body);
-  cg_pre_leave(prev);
-  buf_drain_to(&pre, b);
-  buf_drain_to(&body, b);
-  buf_puts(b, " } ");
 }
 
 static void emit_missing_each(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b) {
-  int direct = sp_streq(name, "each") || cplan_enum_undefined(c, id, g_emitting_class_id, name);
+  int direct = sp_streq(name, "each");
   if (direct && nt_vcall(c->nt, id)) {
     emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, b);
     return;
@@ -21662,13 +21697,28 @@ static void emit_missing_each(Compiler *c, int id, const char *name, int argc, c
   if (es && es->class_id != g_emitting_class_id && g_self) emit_obj_self_box(c, g_emitting_class_id, g_self, b);
   else emit_call_self_boxed(c, id, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
-  if (!direct) emit_enum_undef_guard(c, id, name, ts, b);
+  Buf test = {0};
+  if (!direct) emit_enum_undef_test(c, id, g_emitting_class_id, name, ts, &test);
+  int t0 = 0;
+  if (test.len) {
+    t0 = g_tmp + 1;
+    g_tmp += argc;
+    emit_raise_operands(c, id, 1, t0, b);
+    buf_puts(b, "if (");
+    buf_drain_to(&test, b);
+    buf_puts(b, ") { ");
+    if (nt_vcall(c->nt, id)) {
+      emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, b);
+      buf_puts(b, ";");
+    }
+    else emit_staged_nomethod(c, id, name, 0, ts, 1, argc, t0, b);
+    buf_puts(b, " } ");
+  }
   const char *msg = direct ? NULL : enum_self_arg_error(c->nt, id);
-  if (msg && cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) msg = NULL;
   if (direct) emit_held_receiver_nomethod(c, id, name, 0, ts, b);
   else if (msg) buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
   else {
-    emit_enum_miss_args(c, id, name, argc, argv, b);
+    emit_enum_miss_args(c, id, name, argc, argv, t0, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"each\", _t%d, 0, NULL));", ts);
   }
   buf_printf(b, " %s; })", raise_slot_value(c, id, repr_as_ty(c, id)));
@@ -24840,6 +24890,12 @@ void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send
   int t0 = g_tmp + 1;
   g_tmp += argc;
   emit_raise_operands(c, id, staged, t0, b);
+  emit_staged_nomethod(c, id, name, send_sym, tr, staged, argc, t0, b);
+}
+/* The receiver and arguments have already run, even where an
+   intervening lookup decides which exception to report. */
+static void emit_staged_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, int staged, int argc, int t0, Buf *b) {
+  const NodeTable *nt = c->nt;
   buf_puts(b, staged ? "sp_raise_nomethod(sp_nomethod_msg_args(\"" : "sp_raise_nomethod(sp_nomethod_msg(\"");
   emit_c_escaped(b, name);
   buf_printf(b, "\", _t%d", tr);
@@ -25203,8 +25259,43 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_closed): CRuby's
+   NoMethodError, 'private method 'name' called for' the receiver, after the receiver and the arguments have run. */
+static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
+  if (!cplan_root_word_closed(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  int tv = ++g_tmp, ta = ++g_tmp, plain = 1;
+  const char *bcn;
+  /* (the arguments NoMethodError#args lists, where each is one value) */
+  for (int k = 0; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+  }
+  /* (each operand's own prelude runs just before it: the receiver first, then the arguments in order) */
+  buf_puts(b, "(({ ");
+  emit_missing_operand(c, recv, tv, b);
+  buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", ta, plain ? "sp_PolyArray_new()" : "NULL", ta);
+  if (plain) {
+    for (int k = 0; k < argc; k++) {
+      int tk = ++g_tmp;
+      emit_missing_operand(c, argv[k], tk, b);
+      buf_printf(b, "sp_PolyArray_push(_t%d, _t%d); ", ta, tk);
+    }
+  }
+  else emit_dsend_miss_args(c, id, argv, argc, b);
+  /* (a block operand that is no proc raises its TypeError first) */
+  if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS)) emit_block_arg_operand(c, id, fe, b);
+  buf_printf(b, "sp_raise_private_call(\"%s\", _t%d, _t%d); })", nt_str(nt, id, "name"), tv, ta);
+  emit_raise_placeholder(c, id, b);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_late_mixin_limit(c, id, b)) return;
+  if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);

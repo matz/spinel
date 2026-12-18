@@ -493,9 +493,10 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Does at first capture the public record constructor, with at most a prior
-   def (*prior, or -1) and only identical captures of name afterwards? */
-int elab_public_record_alias(Compiler *c, int cls, const char *name, int at, int *prior);
+/* Does at first capture the record constructor after at most one prior
+   def (*prior, or -1), with only repeats and at most one closing
+   visibility declaration (*close, or -1) later? */
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -1174,6 +1175,11 @@ int elab_runs_unseen(Compiler *c);
    of a computed name with arguments or a block may also be one of them, as
    its name may be a definer's; LoadRecord.names_any is the two together */
 int elab_defines_unreadable(Compiler *c, int *sends);
+/* does send call n of a name the source does not spell make no method or
+   constant: one that passes at most one plain argument and no block, as no
+   arm of the computed send reaches a builtin form that would
+   (lr_send_names_nothing)? */
+int elab_send_names_nothing(const NodeTable *nt, int n);
 /* may a version of `name` run outside its interval: does the program name
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
@@ -2051,6 +2057,7 @@ const char *block_param_multi_leaf(Compiler *c, int block, int idx, int leaf_idx
 /* Bound-Method (`method(:sym)`) resolution, shared with codegen. */
 const char *method_sym_arg(Compiler *c, int node);   /* :sym arg name, or NULL */
 int is_method_obj_call(Compiler *c, int node);        /* is node a method(:sym) call? */
+int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap); /* the values a method may answer, a nil adding none; -1 when unknown */
 int method_obj_target_mi(Compiler *c, int node);      /* target method scope idx, or -1 */
 /* A `method(:sym)` on self (bare or `self.`) in an instance method, or on a local's or an
    ivar's read holding an object of the program's: the subclasses of the receiver's class on

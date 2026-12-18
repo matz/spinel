@@ -2081,23 +2081,23 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       }
       case MOP_LDEXP:
-        /* a Bignum exponent overflows a C long -> RangeError (CRuby), not a
-           pointer-to-int cast that silently truncates to Infinity (#2616);
+        /* the exponent converts as CRuby's NUM2INT: a Bignum past a C long
+           raises RangeError (#2616), and so does a value past a C int, which
+           a cast would silently wrap (`Math.ldexp(1.0, 2**32)` is not 1.0);
            one whose value fits (`z.bit_length - 100` under promote, a Bignum
            by its type) is that value */
         if (repr_of(c, argv[1]).big) {
           buf_puts(b, "({ sp_float _sp_lx = "); emit_math_arg(c, argv[0], b);
           buf_puts(b, "; sp_Bigint *_sp_le = "); emit_expr(c, argv[1], b);
-          buf_puts(b, "; if (!sp_bigint_fits_int(_sp_le)) sp_raise_cls(\"RangeError\", \"bignum too big to convert into `long'\");"
-                      " int64_t _sp_li = sp_bigint_to_int(_sp_le);"
-                      " ldexp(_sp_lx, _sp_li > 2147483647 ? 2147483647 : _sp_li < -2147483647 ? -2147483647 : (int)_sp_li); })");
+          buf_puts(b, "; if (!sp_bigint_fits_int(_sp_le)) sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\");"
+                      " ldexp(_sp_lx, sp_int_to_cint(sp_bigint_to_int(_sp_le))); })");
           return 1;
         }
         buf_puts(b, "ldexp(");
-        emit_math_arg(c, argv[0], b); buf_puts(b, ", (int)");
+        emit_math_arg(c, argv[0], b); buf_puts(b, ", sp_int_to_cint(");
         /* the exponent may be a poly array element (`Math.ldexp(f[0], f[1])`):
            emit_int_expr coerces it to sp_int instead of casting a struct (#2592) */
-        emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+        emit_int_expr(c, argv[1], b); buf_puts(b, "))");
         return 1;
       default: break;
       }

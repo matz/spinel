@@ -339,6 +339,30 @@ int imemo_step_close(int rec, int *dep) {
   }
   return n;
 }
+/* See compiler.h. */
+int imemo_sub_open(void) {
+  if (g_imemo_rec_n >= IMEMO_REC_MAX) return -1;
+  int i = g_imemo_rec_n++;
+  g_imemo_rec[i].n = 0;
+  imemo_dep_on = 1;
+  return i;
+}
+/* See compiler.h. */
+int imemo_sub_close(int rec, int *dep) {
+  if (rec < 0) { imemo_deps_join(NULL, -1); return -1; }
+  ImemoRec r = g_imemo_rec[rec];
+  g_imemo_rec_n = rec;
+  imemo_dep_on = g_imemo_rec_n > 0;
+  if (r.n > 0) memcpy(dep, r.dep, sizeof(int) * (size_t)r.n);
+  imemo_deps_join(r.dep, r.n);
+  return r.n;
+}
+/* See compiler.h. */
+void imemo_deps_join(const int *dep, int n) {
+  if (g_imemo_rec_n <= 0) return;
+  ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+  if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
+}
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;
@@ -616,9 +640,9 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
    with nothing else edited between: the tree after one is the tree before
    it. Counted so that a step whose answers stand on the tree (the edits less
    these) is not taken for one over a changed tree. */
-static unsigned long g_nt_transient_edits, g_nt_real_seen = ULONG_MAX;
-static int g_nt_probe_depth;
-unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
+unsigned long g_nt_transient_edits;
+static unsigned long g_nt_real_seen = ULONG_MAX;
+int g_nt_probe_depth;
 /* The call's answer with its block taken off, as a builtin that leaves the
    block unused answers it: the block is put back after. The tree is then
    the tree before, and its edits count as a probe's (g_nt_transient_edits)
@@ -11229,9 +11253,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
     { *out = TY_POLY; return 1; }
   /* find_all is NOT the third spelling of select: Hash#select answers a Hash,
      Hash#find_all the [k, v] pairs as an Array, whatever the receiver turns
-     out to be. */
+     out to be. (Not where a class of the program defines or reads the
+     name: its method's answer is one of the call's, an Integer reader's
+     beside the Array.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && argc == 0 &&
-      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY)
+      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
   /* `poly.each_slice(n) { }` / `each_cons(n) { }` answer the receiver, whatever
      kind it turns out to be -- an Array for an Array, the Hash itself for a
@@ -12907,6 +12933,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
+     Enumerator's walk's result, boxed as the receiver is */
+  if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    return sv ? sv->type : TY_UNKNOWN;
+  }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {

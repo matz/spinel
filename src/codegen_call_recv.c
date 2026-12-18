@@ -13062,6 +13062,9 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
        still answers; where it cannot tell, the table's undef stands. */
     int und = cplan_undef_at(c, id, cid, name);
     if (und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name))) {
+      /* An explicit self can run the same body before the undef. */
+      if (nt_kind(nt, recv) == NK_SelfNode && call_misses_enum_each(c, id))
+        return emit_unresolved_call(c, id, b);
       TyKind ret_ty = repr_as_ty(c, id);
       {
         char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
@@ -16948,7 +16951,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (box_cls_fb) buf_puts(b, "sp_box_bool(");
         buf_puts(b, "({ sp_RbVal _ep = "); emit_boxed(c, recv, b);
         buf_puts(b, "; sp_poly_coll_chk(_ep, \"empty?\");"
-                    " sp_poly_no_empty(_ep) ? (sp_raise_poly_nomethod(\"empty?\", _ep), 0)"
+                    " sp_poly_no_empty(_ep) ? (sp_raise_poly_nomethod0(\"empty?\", _ep), 0)"
                     " : (sp_poly_length(_ep) == 0); })");
         if (box_cls_fb) buf_puts(b, ")");
       } else if (arm->flag == 1) {
@@ -17061,7 +17064,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (ici >= 0 && call_target(c, id, ici, "ord", CT_OWN, NULL) >= 0) {
         int tg = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tg); emit_expr(c, recv, b);
-        buf_printf(b, "; if (_t%d.tag == SP_TAG_BIGINT) sp_raise_poly_nomethod(\"ord\", _t%d);"
+        buf_printf(b, "; if (_t%d.tag == SP_TAG_BIGINT) sp_raise_poly_nomethod0(\"ord\", _t%d);"
                       " sp_poly_ord(_t%d); })", tg, tg, tg);
         *out = 1; return 1;
       }
@@ -18861,9 +18864,17 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (!c->classes[k].instantiated) continue;
         HolderRef h;
         int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
-        if (cplan_builtin_call(c, id) && !is_builtin_reopen(c->classes[k].name) &&
+        /* a native class has no slot for the ivar. A write rewritten from an instance_exec literal's `@x` that can
+           reach one goes in the object's table: infer_ivar_types marked the class, so its reads, instance_variables
+           and remove_instance_variable use the table too */
+        int native_map = nt_int(nt, id, "ie_ivar", 0) && c->classes[k].is_native_class && c->classes[k].computed_ivar_set;
+        if (cplan_builtin_call(c, id) && !is_builtin_reopen(c->classes[k].name) && !native_map &&
             (iv < 0 || comp_ty_value_obj(c, ty_object(k))) && poly_ivar_set_reaches(c, id, k))
           unsupported(c, id, "instance variable write to a receiver without a writable slot");
+        if (native_map) {
+          buf_printf(b, " case %d: sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d); break;", k, tv, sym, tv);
+          continue;
+        }
         if (comp_ty_value_obj(c, ty_object(k))) continue;   /* by value: no reference to write through */
         /* a Struct member is no ivar (#2849): one of its name is in the table */
         if (iv >= 0 && c->classes[k].is_struct && iv < c->classes[k].nmembers) {

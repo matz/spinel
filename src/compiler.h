@@ -125,10 +125,23 @@ void imemo_dep_global(void);
    the program (more than fit, or a reader of every owner). */
 int imemo_step_open(int scope);
 int imemo_step_close(int rec, int *dep);
+/* A record of the owners one computation reads, opened and closed around
+   it whether or not an inference is open (a memo beside infer_type's keeps
+   them with its answer): close answers their count, up to IMEMO_DEPS_MAX,
+   -1 for the program, and they join the record open beneath it, as a
+   nested inference's do. A kept answer's owners join the record open now
+   through imemo_deps_join (n < 0: the program). */
+int imemo_sub_open(void);
+int imemo_sub_close(int rec, int *dep);
+void imemo_deps_join(const int *dep, int n);
 /* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
 int imemo_owners_stand(const int *dep, int n, unsigned long at);
-/* the node table's edits less those of the probes that put the tree back as it was */
-unsigned long an_nt_net_edits(const NodeTable *nt);
+/* the node table's edits less those of the probes that put the tree back as it was, and whether one is under way
+   (analyze_infer.c, infer_call_without_block) */
+extern unsigned long g_nt_transient_edits;
+extern int g_nt_probe_depth;
+static inline unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
+static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)

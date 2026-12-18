@@ -21,6 +21,11 @@
 #
 # Each file of the program is under the directory of the user: a file
 # outside has no path here (outside).
+#
+# A file of a gem of RubyGems is the one exception. The directory of a
+# gem GEM-VERSION is `.gems/GEM-VERSION` here, and spinel takes the lib
+# directories of this directory with -I (options). A require of a name
+# of a gem thus finds the file of the stage, which can be a copy.
 
 require "fileutils"
 require_relative "copy"
@@ -39,20 +44,38 @@ module Fluxpinel
         # the main file. files: the files of the program (Program#files).
         # root, main and files are real paths. graph: the text of the load
         # graph of the main file (`spinel FILE --dump-load-graph`).
-        def initialize(dir, root, main, files, graph)
+        # gems: the lib directories of the gems of RubyGems, as real
+        # paths. files has the files of the gems too.
+        def initialize(dir, root, main, files, graph, gems: [])
           @dir = File.realpath(dir)
           @root = root
           @main = main
           @files = files
+          @gems = gems.map { |lib| File.dirname(lib) }
           @requirers = requirers_of(graph)
           @resolved = resolved_of(graph)
           @text = {}
         end
 
+        # the name of the gems in the stage
+        GEMS = ".gems"
+
         # the first file of the program that is not under the directory
-        # of the user, or nil
+        # of the user, or nil. A file of a gem is no such file.
         def outside
-          @files.find { |f| !f.start_with?(@root + "/") }
+          @files.find { |f| !f.start_with?(@root + "/") && gem_of(f).nil? }
+        end
+
+        # the first file of the user at a path that the stage gives the
+        # gems, or nil
+        def taken
+          return nil if @gems.empty?
+          @files.find { |f| f.start_with?(File.join(@root, GEMS) + "/") && gem_of(f).nil? }
+        end
+
+        # the arguments of spinel for the lib directories of the gems
+        def options
+          @gems.flat_map { |home| ["-I", File.join(@dir, GEMS, File.basename(home), "lib")] }
         end
 
         # Makes the directory: the main file as a copy, and a link for
@@ -70,6 +93,8 @@ module Fluxpinel
 
         # the path of a file of the program in the stage
         def path(file)
+          home = gem_of(file)
+          return File.join(@dir, GEMS, File.basename(home), file.delete_prefix(home + "/")) if home
           File.join(@dir, file.delete_prefix(@root + "/"))
         end
 
@@ -78,7 +103,13 @@ module Fluxpinel
         # a file that is not one of the program.
         def original(name)
           at = File.expand_path(name, @dir)
-          at = File.join(@root, at.delete_prefix(@dir + "/")) if at.start_with?(@dir + "/")
+          staged = File.join(@dir, GEMS) + "/"
+          if at.start_with?(staged)
+            home = @gems.find { |h| at.start_with?(staged + File.basename(h) + "/") }
+            at = File.join(home, at.delete_prefix(staged + File.basename(home) + "/")) if home
+          elsif at.start_with?(@dir + "/")
+            at = File.join(@root, at.delete_prefix(@dir + "/"))
+          end
           @files.include?(at) ? at : nil
         end
 
@@ -105,6 +136,12 @@ module Fluxpinel
         end
 
         private
+
+        # the directory of the gem of a file, or nil. A gem under the
+        # directory of the user (a vendored one) is a gem too.
+        def gem_of(file)
+          @gems.find { |home| file.start_with?(home + "/") }
+        end
 
         def copy(file)
           write(file, Copy.text(File.binread(file), file, file == @main, @resolved.fetch(file, [])))

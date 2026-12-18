@@ -128,3 +128,10 @@ def lambda_return
   :after
 end
 p lambda_return
+
+# A discarded read does not convert the incoming block to a Proc.
+def discarded(&block)
+  block
+  p Hash.new(&block).default_proc.equal?(block)
+end
+discarded { |_, key| key }

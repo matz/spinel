@@ -4393,15 +4393,21 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
     }
   }
   /* an Array, a Hash or a Bignum subject is matched by the value's ===,
-     which for those is ==, not by the pointers both sides hold; the value
-     is rooted across the comparison, whose == may allocate */
-  else if (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BIGINT) {
+     which for those is ==, not by the pointers both sides hold; so is a
+     program object on either side, whose == the program may define (an
+     Integer's === asks the object's ==), as a `when` arm asks it. The value
+     is rooted across the comparison, whose == may allocate. Object#===, which
+     these inherit, is rb_equal: the very object matches before its == runs */
+  else if (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BIGINT || ty_is_object(pt) ||
+           (repr_of(c, valnode).kind != RK_BOXED && ty_is_object(repr_of(c, valnode).as_ty))) {
     char sn[24]; snprintf(sn, sizeof sn, "_t%d", t);
     int tp = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tp);
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
     else emit_expr(c, valnode, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_eq(_t%d, ", tp, tp);
+    /* (a Range subclass instance covers, as a Range does) */
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, ", tp,
+               comp_ty_is_rangesub(c, repr_of(c, valnode).as_ty) ? "sp_poly_case_eq" : "sp_poly_rb_equal", tp);
     emit_boxed_text(c, pt, sn, b);
     buf_puts(b, "); })");
   }
@@ -15532,6 +15538,8 @@ void emit_line_directive(Compiler *c, int id, Buf *b) {
   const char *path = nt_file_path(c->nt, fid);
   if (!path) path = c->nt->source_file;
   if (!path || !*path) path = "source.rb";
+  char mapped[SP_OUT_PATH_MAX];
+  path = codegen_out_path(path, mapped, sizeof mapped);
   /* A `#line` directive must start a line. When this statement is emitted
      mid-line (e.g. an inlined block/proc body written after `{ `), break the
      line first so the `#` lands in column 0 rather than as a stray token.
@@ -15552,6 +15560,8 @@ void emit_current_line_directive(Compiler *c, Buf *b) {
   if (!g_line_map) return;
   const char *path = g_lm_last_line > 0 ? nt_file_path(c->nt, g_lm_last_fid) : NULL;
   if (g_lm_last_line > 0 && !path) path = c->nt->source_file;
+  char mapped[SP_OUT_PATH_MAX];
+  path = codegen_out_path(path, mapped, sizeof mapped);
   if (b->len > 0 && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
   if (g_lm_last_line > 0 && path && *path && g_lm_last_depth > 0)
     buf_printf(b, "#line %d \"%s\" /* block %d */\n", g_lm_last_line, path, g_lm_last_depth);
@@ -16045,7 +16055,14 @@ int boxed_writer_holds_handle(Compiler *c, const char *base, int v) {
    arm that allocates beside it: a String wrapped in a new handle, a handle
    read into a new String, a String lifted to its handle. Collected there,
    the value's bytes were freed while the field kept them. */
-static void emit_writer_arm_src_root(TyKind at, const char *src, Buf *b) {
+static void emit_writer_arm_src_root(TyKind at, const char *src, int src_tv, Buf *b) {
+  /* a splat's element arrives as `({ sp_arity_check(...); _tN; })`, whose
+     address the root cannot take: the temp it reads (src_tv) is rooted */
+  char tn[24];
+  int ident = src[0] != '\0';
+  for (const char *p = src; *p; p++)
+    if (!(*p == '_' || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9'))) ident = 0;
+  if (!ident && src_tv >= 0) { snprintf(tn, sizeof tn, "_t%d", src_tv); src = tn; }
   if (at == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s); ", src);
   else if (ty_is_string(at)) buf_printf(b, "SP_GC_ROOT(%s); ", src);
 }
@@ -16298,7 +16315,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
         snprintf(olab, sizeof olab, " case SP_BUILTIN_OBJECT:");
       if (emit_arm_args_text(c, kmi, selfp, &val, 1, &pre, &args, NULL, raise, sizeof raise)) {
         buf_printf(b, " case %d:%s { ", k, olab);
-        if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, b);
+        if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, src_tv, b);
         buf_printf(b, "%s%s(%s%s); break; }", pre.p ? pre.p : "",
                    mc_method(c, arm), selfp, args.p ? args.p : "");
       }
@@ -16344,7 +16361,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     int alloc_store = hwrap || flift ||
                       (at == TY_POLY && wa.ivt_h);
     buf_printf(b, " case %d: %s", k, alloc_store ? "{ " : "");
-    if (alloc_store) emit_writer_arm_src_root(at, src, b);
+    if (alloc_store) emit_writer_arm_src_root(at, src, src_tv, b);
     size_t on = strlen(c->classes[k].c_name) + strlen(objp) + 16;
     char *opn = (char *)sp_xmalloc(on), mk[300];
     snprintf(opn, on, "((sp_%s *)%s)", c->classes[k].c_name, objp);
@@ -19696,11 +19713,21 @@ static int own_mixin_body_reaches_builtin(Compiler *c, int dn) {
    (elab_absent_aliases) makes no method and raises NameError there, with the
    message the record made for the statement. Is id one? Then emit the raise. */
 static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
-  const char *msg = nt_str(c->nt, id, "alias_absent");
-  if (!msg) return 0;
+  const char *failure = nt_str(c->nt, id, "alias_absent");
+  if (!failure) return 0;
   emit_indent(b, indent);
+  const char *cn = nt_str(c->nt, id, "alias_absent_class");
+  if (cn) {
+    int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
+    buf_printf(b, "sp_raise_singleton_alias_absent(%d, \"", owner);
+    emit_c_escaped(b, failure);
+    buf_puts(b, "\", \"");
+    emit_c_escaped(b, cn);
+    buf_puts(b, "\");\n");
+    return 1;
+  }
   buf_puts(b, "sp_raise_cls(\"NameError\", \"");
-  emit_c_escaped(b, msg);
+  emit_c_escaped(b, failure);
   buf_puts(b, "\");\n");
   return 1;
 }

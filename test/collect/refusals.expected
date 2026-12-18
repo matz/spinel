@@ -170,6 +170,10 @@ spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_sent_in_method.rb [promote] rc=1
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
+spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
+== test/reject/alias_kept_shadowed_by_prepend.rb [promote] rc=1
+spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [default] rc=1
 spinel: test/reject/alias_of_extended_super_behind_redef_two_modules.rb:16: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [promote] rc=1
@@ -2762,6 +2766,14 @@ spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/mixin_hook_sclass_assigns_param.rb [default] rc=1
+spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
+== test/reject/mixin_hook_sclass_assigns_param.rb [promote] rc=1
+spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
+== test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb [default] rc=1
+spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
+== test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb [promote] rc=1
+spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/module_function_after_a_block_passed_on_that_redefines.rb [default] rc=1
 spinel: test/reject/module_function_after_a_block_passed_on_that_redefines.rb:13: M.item: a module_function that runs after the load (in a method, a block or a lambda), where more than one def of the method may be live, is not supported
 == test/reject/module_function_after_a_block_passed_on_that_redefines.rb [promote] rc=1

@@ -73,11 +73,16 @@ int is_builtin_toplevel_const(const char *n) {
   if (sp_streq(n, "SocketError") && !sp_feature_required("socket")) return 0;
   return builtin_const_name(n);
 }
+/* A library class may have a method table but no runtime class id.
+   Reflect on its name without turning the lookup into a direct read. */
+static int reflection_root_const(const char *n) {
+  return is_builtin_toplevel_const(n) || is_loaded_stdlib_class(n);
+}
 /* Does `R.const_defined?(N)` see N from every class or module, as a
    top-level constant: one the program writes at the top level, a
    well-known one or a builtin's (is_builtin_toplevel_const)? */
 int const_defined_top_level(Compiler *c, const char *n) {
-  return const_name_resolves_top_level(c, n) || is_builtin_toplevel_const(n);
+  return const_name_resolves_top_level(c, n) || reflection_root_const(n);
 }
 /* The i-th builtin MODULE (Comparable, Enumerable, Kernel, Math, Signal,
    GC, ObjectSpace, Process): its name and runtime class id, 0 for one that
@@ -2550,16 +2555,7 @@ int node_is_empty_container(Compiler *c, int node) {
     nt_arr(nt, node, "elements", &n);
     return n == 0;
   }
-  if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
-  const char *nm = nt_str(nt, node, "name");
-  if (!nm || !sp_streq(nm, "new")) return 0;
-  int r = nt_ref(nt, node, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, r);
-  if (!rn || (!sp_streq(rn, "Array") && !sp_streq(rn, "Hash"))) return 0;
-  int ca = nt_ref(nt, node, "arguments");
-  int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-  return argc == 0 && cplan_const_user(c, node, r, 1).mi < 0;
+  return k == NK_CallNode && an_bare_empty_container(c, node);
 }
 
 /* If `node` (through parentheses) is a plain zero-argument, blockless
@@ -3708,7 +3704,8 @@ int const_set_slot(Compiler *c, int call, const char *n, const char **key) {
   } else if (cn) {
     *key = const_value_owned_key(c, ci, n);
   } else if (elab_const_leaf_collides(c, n)) {
-    return CS_AMBIG;
+    *key = elab_const_sole_key(c, n);
+    if (!*key) return CS_AMBIG;
   } else {
     *key = comp_const(c, n) ? n : NULL;
   }
@@ -3813,6 +3810,29 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
    or NULL with *cls the class, -1 when there is neither. RK is R's class
    (CG_NONE, CG_OBJECT, CG_UNTABLED when it has none, is Object not reopened,
    or is a name the class table lacks). */
+/* A leading :: starts at Object, even when the receiver is unknown.
+   CG_NONE would let a sole nested value stand in for the root. */
+static int const_root_class(Compiler *c) {
+  int k = comp_core_class(c, CORE_OBJECT);
+  return k >= 0 ? k : CG_OBJECT;
+}
+
+/* Once program slots have been checked, a loaded class can still be
+   represented by its builtin name alone. */
+const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit) {
+  if (!path) return NULL;
+  int root = !strncmp(path, "::", 2);
+  const char *name = root ? path + 2 : path;
+  if (!root && rk != const_root_class(c)) {
+    if (!inherit) return NULL;
+    if (!sp_streq(name, "BasicObject") &&
+        (rk >= 0 ? class_below_object(c, rk) : cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") == 0))
+      return NULL;
+  }
+  if (is_builtin_class_name(name) || is_builtin_module_name(name)) return name;
+  return is_loaded_stdlib_class(name) ? name : NULL;
+}
+
 static int g_cgr_superclass_only;   /* const_get_resolve_at's walk of the superclasses alone */
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   *cls = -1;
@@ -3823,7 +3843,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   if (cgn && strstr(cgn, "::")) {
     const char *p = cgn;
     int cur = rk;
-    if (p[0] == ':' && p[1] == ':') { p += 2; cur = CG_NONE; }
+    if (p[0] == ':' && p[1] == ':') { p += 2; cur = const_root_class(c); }
     for (const char *sep; (sep = strstr(p, "::")); p = sep + 2) {
       char seg[256];
       size_t l = (size_t)(sep - p);
@@ -3834,6 +3854,11 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
       cur = k;
     }
     return *p ? const_get_resolve(c, cur, p, cls) : NULL;
+  }
+  if (rk == CG_NONE) {
+    const char *key = elab_const_sole_key(c, cgn);
+    LocalVar *v = key ? comp_const(c, key) : NULL;
+    if (v && v->type != TY_UNKNOWN) return key;
   }
   LocalVar *cv = comp_const(c, cgn);
   /* the common case, one constant of that leaf and no class: no body scan */
@@ -3880,6 +3905,12 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   if (!cv || cv->type == TY_UNKNOWN) return NULL;
   return *cls < 0 ? cgn : NULL;
 }
+/* An unknown owner can see either the program's single nested value or
+   the loaded class. The result needs a boxed slot even for a literal key. */
+int const_get_library_choice(Compiler *c, int rk, const char *name, int inherit) {
+  return rk == CG_NONE && inherit && name && elab_const_sole_key(c, name) != NULL;
+}
+
 /* Does `recv.const_get(:N)`, with recv a class value known only
    at run time, need a check of recv's class before it reads slot KEY? Yes
    when some class of the program does not see N while every class that
@@ -3949,6 +3980,7 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
   int mm = inherit && rk >= 0 && rk < c->nclasses ? class_const_by_may_mixin(c, rk, cgn) : -1;
   const char *key = const_get_resolve_at(c, id, mm >= 0 ? mm : rk, cgn, &kc);
   if (!key && kc >= 0) { *cls = kc; return NULL; }
+  if (key && const_get_library_choice(c, rk, cgn, inherit)) return NULL;
   /* a leaf the receiver does not see is a NameError (cg_flat_seen) */
   if (!key && !cg_flat_seen(c, rk, cgn)) return NULL;
   return comp_const(c, key ? key : cgn);
@@ -3958,9 +3990,10 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
    class R's const_get finds under a qualified key. A named receiver the
    class table lacks still reaches that lookup. */
 int const_defined_known(Compiler *c, int rk, const char *cgn) {
+  if (cgn && !strncmp(cgn, "::", 2) && reflection_root_const(cgn + 2)) return 1;
   if (comp_const(c, cgn) || comp_class_at_ruby_path(c, cgn) >= 0 ||
       ((rk == CG_NONE || cg_is_untabled(rk)) && comp_class_c_name_exists(c, cgn)) ||
-      comp_is_wellknown_const(cgn) || is_builtin_toplevel_const(cgn))
+      comp_is_wellknown_const(cgn) || reflection_root_const(cgn))
     return 1;
   int cls = -1;
   if (rk != CG_NONE) const_get_resolve(c, rk, cgn, &cls);
@@ -4310,7 +4343,7 @@ int const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn) {
    also the builtin top-level names CRuby defines at boot (Struct, Errno). */
 int const_defined_own(Compiler *c, int rk, const char *cgn) {
   if (const_owned_by_class(c, rk, cgn)) return 1;
-  return (rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && is_builtin_toplevel_const(cgn);
+  return (rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && reflection_root_const(cgn);
 }
 int const_defined_from(Compiler *c, int rk, const char *cgn) {
   if (!const_defined_known(c, rk, cgn)) return 0;
@@ -4498,7 +4531,7 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
     if (m >= 0) { cdp_add_cls(c, &p, m); if (own || p.always) return p; } }
   if (own && rk != CG_NONE) {
     if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
-      if (is_builtin_toplevel_const(cgn)) { p.always = 1; return p; }
+      if (reflection_root_const(cgn)) { p.always = 1; return p; }
       int tci = comp_class_at_ruby_path(c, cgn);
       if (tci >= 0) cdp_add_cls(c, &p, tci);
       if (obj_ci >= 0) cdp_add_owner(c, &p, obj_ci, cgn);
@@ -4517,7 +4550,7 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
     cdp_add_chain(c, &p, rk, cgn);
     if (p.always || class_below_object(c, rk)) return p;
   }
-  if (is_builtin_toplevel_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
+  if (reflection_root_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
   for (int i = 0; i < c->ntoplevel_includes && !p.always; i++)
     cdp_add_chain(c, &p, c->toplevel_includes[i], cgn);
   const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL) };
@@ -4649,9 +4682,23 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
     return iv;  /* ivar order == member order */
   }
   if (kk == NK_IntegerNode) {
-    int idx = (int)nt_int(nt, keynode, "value", INT_MIN);
+    long long idx = nt_int(nt, keynode, "value", INT_MIN);
     if (idx < 0) idx += sc->nmembers;   /* negative counts from the last member */
     if (idx >= 0 && idx < sc->nmembers) return idx;
+  }
+  return -1;
+}
+int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count, int *path) {
+  ClassInfo *cur = *owner;
+  for (int i = 0; i < count; i++) {
+    int m = struct_member_idx(c, cur, keys[i]);
+    if (m < 0) return -1;
+    if (path) path[i] = m;
+    if (i + 1 == count) { *owner = cur; return m; }
+    TyKind t = cur->ivar_types[m];
+    if (!ty_is_object(t) || nil_fact_ivar(c, (int)(cur - c->classes), cur->ivars[m])) return -1;
+    cur = &c->classes[ty_object_class(t)];
+    if (!cur->is_struct || cur->is_data || cplan_has_method(c, -1, ty_object_class(t), "dig", 0)) return -1;
   }
   return -1;
 }
@@ -11732,4 +11779,209 @@ int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *ou
   int r = class_reaches_runtime_exc_from(c, k, nm, 0, seen, out, on);
   free(seen);
   return r;
+}
+
+/* Is receiver r self: `self`, or the `__self` parameter that stands for it
+   in a scalar reopening copy? */
+int an_recv_reads_self(const NodeTable *nt, int r) {
+  if (nt_kind(nt, r) == NK_SelfNode) return 1;
+  const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+  return rn && sp_streq(rn, "__self");
+}
+/* Does call id reach a method whatever its visibility: a call on self, a
+   send, a dispatch arm, or one the desugars let through? (A public_send,
+   stamped vis_enforce, is asked by its callers on its own.) */
+int an_call_vis_exempt(const NodeTable *nt, int id, int recv) {
+  return an_recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_str(nt, id, "send_blind") ||
+         nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
+}
+
+/* See analyze.h. */
+int dedit_call_vis_exempt(const NodeTable *nt, int id) {
+  return !nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
+}
+
+/* Literal names belong to the load record. Only visibility accepts
+   an array of names. An empty array keeps its ordinary array result. */
+static int dedit_runtime_names(const NodeTable *nt, const int *av, int an, int vis) {
+  int dynamic = 0;
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode) return vis && an == 1 && nt_ref(nt, av[i], "expression") >= 0;
+    if (k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return 0;
+    if (k == NK_ArrayNode) {
+      if (!vis) return 0;
+      int n;
+      const int *el = nt_arr(nt, av[i], "elements", &n);
+      if (!n) return 0;
+      for (int j = 0; j < n; j++)
+        if (!nt_is_str_or_sym_kind(nt_kind(nt, el[j]))) dynamic = 1;
+    }
+    else if (!nt_is_str_or_sym_kind(k) && k != NK_DefNode) dynamic = 1;
+  }
+  return dynamic;
+}
+
+/* Which edit has a name supplied at run time? Inference asks for the
+   result before the value-origin walk can decide whether the program
+   supports every possible name. */
+int dedit_shape(Compiler *c, int id, const char *cn) {
+  const NodeTable *nt = c->nt;
+  if (!cn) return 0;
+  int kind = is_remove_method_name(cn) ? DEDIT_REMOVE : is_undef_method_name(cn) ? DEDIT_UNDEF
+           : visibility_of_name(cn) > BVIS_MODULE_FUNCTION ? DEDIT_VIS : is_alias_method_name(cn) ? DEDIT_ALIAS
+           : is_define_method_name(cn) ? DEDIT_SDEF : sp_streq(cn, "send") || sp_streq(cn, "__send__") ? DEDIT_VIS : 0;
+  if (!kind) return 0;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (kind == DEDIT_SDEF) {
+    /* (on the class's singleton class, `singleton_class` read on self, with a literal block for the body) */
+    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
+        nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
+      return 0;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  else if (blk >= 0) return 0;
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (an < 1 || !av) return 0;
+  int send = kind == DEDIT_VIS && is_send_family(cn);
+  if ((kind == DEDIT_ALIAS || send) && an != 2) return 0;
+  if (kind == DEDIT_SDEF && an != 1) return 0;
+  if (!dedit_runtime_names(nt, av, an, kind == DEDIT_VIS && !send)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod || s->class_id < 0) return 0;
+  return kind;
+}
+
+static int dedit_vis_values(Compiler *c, int v);
+int dedit_edit_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int kind = dedit_shape(c, id, name);
+  if (!kind || kind == DEDIT_SDEF) return kind;
+  int an;
+  const int *av = nt_call_args(nt, id, &an);
+  /* The edit log supports at most 64 arguments. That implementation
+     limit must not change the inferred Ruby result. */
+  if (an > 64) return 0;
+  if (kind == DEDIT_VIS) {
+    if (!is_send_family(name)) return kind;
+    return !nt_is_str_or_sym_kind(nt_kind(nt, av[0])) && dedit_vis_values(c, av[0]) ? kind : 0;
+  }
+  /* a name no literal of the program spells (an interpolation, a method's
+     result): which methods it may take away is not known at compile time,
+     and the undef is refused as master refuses it (a dynamic send's
+     reading of its name, an_send_name_is_computed). A singleton method's
+     name is read where the code is written (dedit_sdef_unsupported); a
+     visibility edit takes any name, as every site it may close reads the
+     log by the name it calls (dedit_settle). */
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (!nt_is_str_or_sym_kind(k) && an_send_name_is_computed(c, av[i])) return 0;
+  }
+  return kind;
+}
+/* The values node v may hold, each one of the visibility names (public,
+   private, protected): a literal, a conditional among them, a local each
+   write of which in its scope gives them (not a parameter), or the answer
+   of the method the call plan binds a call to, whose body's values and
+   returns give them. */
+static int dedit_vis_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0; /* VPK_NIL / VPK_GAVE_UP -> not a visibility name */
+}
+
+static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SymbolNode || k == NK_StringNode) {
+    const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+    return visibility_of_name(v) > BVIS_MODULE_FUNCTION ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, n, "name");
+    int scope = (n >= 0 && n < c->node_cap && c->nscope) ? c->nscope[n] : -1;
+    if (!vn || scope < 0 || scope >= c->nscopes) return VO_STOP_0;
+    const Scope *sc = &c->scopes[scope];
+    for (int i = 0; i < sc->nparams; i++)
+      if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(scope, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int nw = 0, ok = 1;
+    /* Scan nodes of the scope directly so copied scopes not in c->lvws stay covered,
+       and check c->nscope directly without touching IMEMO_DEP_SCOPE for unrelated scopes. */
+    int lim = nt->count < c->node_cap ? nt->count : c->node_cap;
+    for (int id = 0; id < lim && ok; id++) {
+      if (id == n || c->nscope[id] != scope) continue;
+      NodeKind wk = nt_kind(nt, id);
+      if (wk == NK_LocalVariableReadNode) continue;
+      const char *wn = nt_str(nt, id, "name");
+      if (!wn || !sp_streq(wn, vn)) continue;
+      if (nt_is_param_kind(wk)) { ok = 0; break; }
+      if (!comp_is_local_write(wk)) continue;
+      if (wk != NK_LocalVariableWriteNode) { ok = 0; break; }
+      int val = nt_ref(nt, id, "value");
+      if (val < 0 || !vo_walk_node(w, val, depth + 1)) { ok = 0; break; }
+      nw++;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok && nw > 0) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, n, "receiver");
+    if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || nt_ref(nt, n, "block") >= 0) return VO_STOP_0;
+    const CallPlan p = cplan_user(c, n);
+    if (p.mi < 0 || p.mi >= c->nscopes || c->scopes[p.mi].body < 0) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_method(p.mi), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int ok = vo_walk_node(w, c->scopes[p.mi].body, depth + 1);
+    /* (and every return of the method, a block's too) */
+    if (ok) {
+      NT_FOREACH_KIND(nt, NK_ReturnNode, rn) {
+        if (!c->nscope || rn >= c->node_cap || c->nscope[rn] != p.mi) continue;
+        int ra; const int *rv = nt_call_args(nt, rn, &ra);
+        if (ra != 1 || !rv || rv[0] < 0 || !vo_walk_node(w, rv[0], depth + 1)) { ok = 0; break; }
+      }
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode ||
+      k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_MultiWriteNode) {
+    int val = nt_ref(nt, n, "value");
+    return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_ReturnNode ||
+      k == NK_ParenthesesNode || k == NK_StatementsNode || k == NK_ElseNode ||
+      k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+      k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_AndNode || k == NK_OrNode)
+    return VO_CONT;
+  return VO_STOP_0;
+}
+
+static int dedit_vis_values(Compiler *c, int v) {
+  if (v < 0 || v >= c->nt->count) return 0;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN,
+    .max_depth = 14,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = dedit_vis_node,
+    .on_vp_special = dedit_vis_vp_special
+  };
+  return vo_walk_run(c, &cfg, v, c);
+}
+/* See analyze.h. */
+int dedit_vis_any(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id) == DEDIT_VIS) return 1;
+  return 0;
+}
+int dedit_edit_used(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id)) return 1;
+  return 0;
 }

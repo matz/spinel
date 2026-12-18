@@ -2569,7 +2569,13 @@ static char *dn_key(const char *s, size_t n, const char *sig) {
   /* each name its index by first mention: (offset, length, index) by hash */
   size_t *mp = NULL, mcap = 0, nord = 0;
   for (size_t i = 0; i < n;) {
-    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) { while (i < n && s[i] != '\n') i++; continue; }
+    /* Drop the directive's newline too, as proc_same_key does. Leaving
+       it in the key split identical send switches with line maps. */
+    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) {
+      while (i < n && s[i] != '\n') i++;
+      if (i < n) i++;
+      continue;
+    }
     /* (a string or character literal as it is: a temp-shaped word in one is text, not a temp) */
     if (s[i] == '"' || s[i] == '\'') {
       size_t e = i + 1;
@@ -3544,7 +3550,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
        (emit_struct_new_call); one without has the slot's own nil */
     if (ivar_has_nilbit(c, (int)(cls - c->classes), a)) {
       if (nt_kind(nt, vnode) != NK_NilNode) { buf_puts(mv, "((void)("); emit_expr_for_effect(c, vnode, mv); buf_puts(mv, "), "); }
-      buf_puts(mv, ivt == TY_FLOAT ? "0.0" : "0");
+      buf_puts(mv, ivt == TY_FLOAT ? "SP_FLT(0.0)" : "0");
       if (nt_kind(nt, vnode) != NK_NilNode) buf_puts(mv, ")");
     }
     else emit_expr_slot(c, vnode, ivt, mv);

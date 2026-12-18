@@ -2291,8 +2291,13 @@ const char *c_lit_text(const char *s);
    (emit_assign) and the expression form (`x = v` in value position) share the
    rule; #3303 was the expression form missing it. Returns 1 when it emitted. */
 int emit_poly_rhs_coerced(Compiler *c, TyKind slot, int v, Buf *b);
-/* An empty `[]` / `{}` into a typed slot builds at the slot's representation
-   rather than the literal's default (#4054). Returns 1 when it emitted. */
+/* A deferred constructor. TY_UNKNOWN uses the ordinary call and a
+   container slot uses its layout. Returns 0 when no guard was emitted. */
+int emit_guarded_builtin_new(Compiler *c, int id, TyKind slot, Buf *b);
+/* Build the empty value after any required visibility check. */
+int emit_empty_container_at_slot(Compiler *c, int v, TyKind slot, Buf *b);
+/* An empty value builds at the destination's representation (#4054).
+   This entry point includes the visibility check for a constructor. */
 int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
 /* A frozen literal from its C-escaped bytes: a reference to the one file-scope
    object for that content, whose definition fzl_emit_defs writes. */
@@ -2762,6 +2767,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
@@ -3337,6 +3343,7 @@ int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b);

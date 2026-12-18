@@ -12,7 +12,6 @@
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
-#include "value_origin.h"
 #include "analyze_internal.h"   /* anh_* */
 
 /* The class value of builtin class `name`, as the compiler writes it: the
@@ -1264,6 +1263,64 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
   free(fallback.p);
 }
 
+/* A folded constant needs no lookup, but the call still evaluates its
+   receiver and optional inheritance flag, in that order. The dynamic
+   guard evaluates the receiver itself. The name here is a literal. */
+static int emit_const_get_effects(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  int run = !order_operand_inert(c, id, recv, 0);
+  int flag = argc == 2 && !order_operand_inert(c, id, argv[1], 0);
+  if (!run && !flag) return 0;
+  buf_puts(b, "(");
+  if (run) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
+  if (flag) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
+  return 1;
+}
+
+/* A receiver can see the value, inherit the library class through
+   Object, or see neither. Keep the receiver for a qualified NameError. */
+static void emit_const_get_guard(Compiler *c, int recv, const char *name, const char *key, LocalVar *library_slot, Buf *b) {
+  int root = !key || library_slot;
+  int t = ++g_tmp;
+  TyKind rt1 = repr_as_ty(c, recv);
+  /* (a boxed receiver that holds no class keeps the read: its own
+     NoMethodError is not this check's) */
+  char crv[24]; snprintf(crv, sizeof crv, "_cr%d", t);
+  if (rt1 == TY_POLY) {
+    buf_printf(b, "(({ sp_RbVal _cv%d = ", t); emit_boxed(c, recv, b);
+    buf_printf(b, "; sp_Class _cr%d = _cv%d.tag == SP_TAG_CLASS ? sp_unbox_class(_cv%d) : (sp_Class){SP_CLASS_NIL_ID}; "
+                  "int _ok%d = _cv%d.tag != SP_TAG_CLASS; ", t, t, t, t, t);
+  } else {
+    buf_printf(b, "(({ sp_Class _cr%d = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; int _ok%d = 0; ", t);
+  }
+  if (root)
+    buf_printf(b, "int _root%d = _cr%d.cls_id != %d; ", t, t, builtin_class_id("BasicObject"));
+  buf_puts(b, "switch (");
+  emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    int kc = -1;
+    const char *kk = key && c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
+    int match = kk && sp_streq(kk, key);
+    int isolated = root && class_below_object(c, k);
+    if (!match && !isolated) continue;
+    buf_printf(b, " case %d:", k);
+    if (isolated) buf_printf(b, " _root%d = 0;", t);
+    if (match) buf_printf(b, " _ok%d = 1;", t);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " default: break; } ");
+  if (library_slot && const_has_flag(library_slot)) buf_printf(b, "_ok%d &= cst_%s__set; ", t, key);
+  buf_printf(b, "if (!_ok%d", t);
+  if (root) buf_printf(b, " && !_root%d", t);
+  buf_printf(b, ") { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
+                "sp_exc_stage_recv(sp_box_class(_cr%d)); "
+                "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
+                "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
+             t, t, t, t, name, name, t);
+  if (library_slot) buf_printf(b, "_ok%d; })", t);
+  else buf_puts(b, "}), ");
+}
+
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
@@ -2013,7 +2070,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* const_get(name, false) searches only the receiver's own constants */
     int cg_own = 0;
     int cg_rk = cg_qm ? const_get_recv_class_for(c, id, recv, cg_qm) : CG_NONE;
-    int cg_own_miss = cg_qm && cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm);
+    const char *cg_builtin = const_get_builtin_name(c, cg_rk, cg_qm, 0);
+    int cg_own_miss = cg_qm && !cg_builtin && cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm);
     if (cg_qm && const_get_own_arg(c, recv, argv, argc, cg_qm, cg_rk)) {
       if (cg_own_miss) cg_own = 1;
     }
@@ -2099,41 +2157,24 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
                    cg_rk, cg_mm, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
       }
-      /* a class value receiver reads the one slot only where its class
-         sees it: a class whose chain holds no such constant raises
-         NameError, as CRuby's lookup misses (`[Own, Other].each { |k|
-         k.const_get(:Z) }` with Z Own's alone) */
-      int cg_guard = cg_key ? const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit) : 0;
-      if (cg_guard) {
-        int t = ++g_tmp;
-        TyKind rt1 = repr_as_ty(c, recv);
-        /* (a boxed receiver that holds no class keeps the read: its own
-           NoMethodError is not this check's) */
-        char crv[24]; snprintf(crv, sizeof crv, "_cr%d", t);
-        if (rt1 == TY_POLY) {
-          buf_printf(b, "(({ sp_RbVal _cv%d = ", t); emit_boxed(c, recv, b);
-          buf_printf(b, "; sp_Class _cr%d = _cv%d.tag == SP_TAG_CLASS ? sp_unbox_class(_cv%d) : (sp_Class){SP_CLASS_NIL_ID}; "
-                        "int _ok%d = _cv%d.tag != SP_TAG_CLASS; switch (", t, t, t, t, t);
-        } else {
-          buf_printf(b, "(({ sp_Class _cr%d = ", t); emit_expr(c, recv, b);
-          buf_printf(b, "; int _ok%d = 0; switch (", t);
-        }
-        emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
-        for (int k = 0; k < c->nclasses; k++) {
-          int kc = -1;
-          const char *kk = c->classes[k].name ? const_get_resolve(c, k, cg_qm, &kc) : NULL;
-          if (!kk || !sp_streq(kk, cg_key)) continue;
-          buf_printf(b, " case %d: _ok%d = 1; break;", k, t);
-        }
-        buf_printf(b, " default: break; } if (!_ok%d) { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
-                      "sp_exc_stage_recv(sp_box_class(_cr%d)); "
-                      "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
-                      "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } }), ",
-                   t, t, t, t, t, cg_qm, cg_qm, t);
-      }
       if (cg_key) {
         HolderRef cgh;
         LocalVar *cgv = holder_const(c, -1, cg_key, &cgh) ? cgh.lv : NULL;
+        int library = cgv && const_get_library_choice(c, cg_rk, cg_qm, cg_inherit);
+        int cg_guard = library || const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit);
+        if (cg_guard) emit_const_get_guard(c, recv, cg_qm, cg_key, library ? cgv : NULL, b);
+        else cg_guard = emit_const_get_effects(c, id, recv, argc, argv, b);
+        if (library) {
+          Buf ref = {0};
+          buf_printf(&ref, "cst_%s", cg_key);
+          buf_puts(b, " ? ");
+          emit_boxed_repr(c, cgh.r, ref.p, b);
+          free(ref.p);
+          buf_puts(b, " : sp_box_class(");
+          emit_builtin_class_value(c, cg_qm, b);
+          buf_puts(b, "))");
+          return 1;
+        }
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
@@ -2160,18 +2201,27 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          above knows only VALUE constants, so `Object.const_get(:Foo)` on a
          class the program defines fell through to the NameError below (#3969). */
       if (cg_cls >= 0) {
+        int effects = emit_const_get_effects(c, id, recv, argc, argv, b);
         if (repr_as_ty(c, id) == TY_CLASS) buf_printf(b, "((sp_Class){%d})", cg_cls);
         else buf_printf(b, "sp_box_class((sp_Class){%d})", cg_cls);
+        if (effects) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");
         return 1;
       }
       /* a builtin class or module the receiver's chain does not hold is the top-level one
          (`Model.const_get(:String)`), as Object's constants are looked up last */
-      if (cg_inherit && !(cg_rk >= 0 && class_below_object(c, cg_rk)) &&
-          (is_builtin_class_name(cg_qm) || is_builtin_module_name(cg_qm))) {
+      if (!cg_builtin && cg_inherit) cg_builtin = const_get_builtin_name(c, cg_rk, cg_qm, 1);
+      if (cg_builtin) {
+        /* Even without a competing value slot, a runtime receiver may
+           have no path to Object. An explicit root bypasses the receiver. */
+        int guard = cg_rk == CG_NONE && !strstr(cg_qm, "::") && is_loaded_stdlib_class(cg_builtin) &&
+                    (repr_as_ty(c, recv) == TY_CLASS || repr_as_ty(c, recv) == TY_POLY);
+        if (guard) emit_const_get_guard(c, recv, cg_qm, NULL, NULL, b);
+        else guard = emit_const_get_effects(c, id, recv, argc, argv, b);
         Buf vb = {0};
-        emit_builtin_class_value(c, cg_qm, &vb);
+        emit_builtin_class_value(c, cg_builtin, &vb);
         emit_boxed_text(c, TY_CLASS, vb.p, b);
+        if (guard) buf_puts(b, ")");
         free(vb.p);
         return 1;
       }
@@ -8593,8 +8643,13 @@ static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
   for (int i = 0; i < td->n; i++) {
     if (!td->show[i]) continue;
     n++;
-    /* (the tail: a builtin module's value reaches it too, which has no Object above it) */
-    buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
+    /* (the tail: a builtin module's value reaches it too, which has no Object above it;
+       main's defs are Object's own, so Object answers them without inherit too: yes == 2) */
+    if (yes == 2)
+      buf_printf(rows, "  if ((inherit || k.cls_id == %d) && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"",
+                 builtin_class_id("Object"));
+    else
+      buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
     if (yes) buf_printf(rows, "\")) return (%d & mask) != 0;\n", td->show[i]);
     else buf_puts(rows, "\")) return 0;\n");
@@ -8820,7 +8875,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     free(rows.p);
   }
   buf_puts(b, "  }\n");
-  refl_md_top_def_rows(&td, 1, b);
+  refl_md_top_def_rows(&td, 2, b);
   refl_md_top_def_rows(&kd, 1, b);
   refl_free(&td);
   refl_free(&kd);
@@ -8865,73 +8920,6 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    run picks (`send(visibility, name)`), `alias_method(new, old)` with
    names that are values, and `singleton_class.define_method(name) {...}`
    with a name that is one. */
-static int dedit_vis_values(Compiler *c, int v);
-/* Is node v an Array literal whose elements are each a Symbol or String literal (the names a visibility word
-   takes as one Array, known where the code is written)? */
-static int dedit_lit_names(const NodeTable *nt, int v) {
-  if (v < 0 || nt_kind(nt, v) != NK_ArrayNode) return 0;
-  int n = 0; const int *el = nt_arr(nt, v, "elements", &n);
-  if (n < 1 || !el) return 0;
-  for (int i = 0; i < n; i++)
-    if (nt_kind(nt, el[i]) != NK_SymbolNode && nt_kind(nt, el[i]) != NK_StringNode) return 0;
-  return 1;
-}
-int dedit_edit_call(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
-  const char *cn = nt_str(nt, id, "name");
-  if (!cn) return 0;
-  int kind = is_remove_method_name(cn) ? DEDIT_REMOVE : is_undef_method_name(cn) ? DEDIT_UNDEF
-           : visibility_of_name(cn) > BVIS_MODULE_FUNCTION ? DEDIT_VIS : is_alias_method_name(cn) ? DEDIT_ALIAS
-           : is_define_method_name(cn) ? DEDIT_SDEF : sp_streq(cn, "send") || sp_streq(cn, "__send__") ? DEDIT_VIS : 0;
-  if (!kind) return 0;
-  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-  if (kind == DEDIT_SDEF) {
-    /* (on the class's singleton class, `singleton_class` read on self, with a literal block for the body) */
-    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
-        nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
-      return 0;
-    recv = nt_ref(nt, recv, "receiver");
-  }
-  else if (blk >= 0) return 0;
-  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
-  int an; const int *av = nt_call_args(nt, id, &an);
-  if (an < 1 || an > 64 || !av) return 0;
-  if ((kind == DEDIT_ALIAS && an != 2) || (kind == DEDIT_SDEF && an != 1)) return 0;
-  /* (a send: the visibility is its first argument, a value the run gives, and the name its second) */
-  int send = kind == DEDIT_VIS && is_send_family(cn);
-  if (send && an != 2) return 0;
-  int lit = 1;
-  for (int i = 0; i < an; i++) {
-    NodeKind k = nt_kind(nt, av[i]);
-    /* (a visibility word's one splat: its names are the list's elements) */
-    if (k == NK_SplatNode && kind == DEDIT_VIS && !send && an == 1 && nt_ref(nt, av[i], "expression") >= 0) { lit = 0; continue; }
-    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return 0;
-    if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode && !(kind == DEDIT_VIS && !send && dedit_lit_names(nt, av[i])))
-      lit = 0;
-  }
-  /* (every name a literal, a literal Array of them (`private [:a, :b]`), or a def's own (`private def m`): the load
-     record's versions, or its refusal) */
-  if (lit) return 0;
-  const Scope *s = comp_scope_of(c, id);
-  if (!s || !s->is_cmethod || s->class_id < 0) return 0;
-  if (send) {
-    NodeKind k = nt_kind(nt, av[0]);
-    if (k == NK_SymbolNode || k == NK_StringNode || !dedit_vis_values(c, av[0])) return 0;
-  }
-  /* a name no literal of the program spells (an interpolation, a method's
-     result): which methods it may take away is not known at compile time,
-     and the undef is refused as master refuses it (a dynamic send's
-     reading of its name, an_send_name_is_computed). A singleton method's
-     name is read where the code is written (dedit_sdef_unsupported); a
-     visibility edit takes any name, as every site it may close reads the
-     log by the name it calls (dedit_settle). */
-  for (int i = send; i < an && kind != DEDIT_SDEF && kind != DEDIT_VIS; i++) {
-    NodeKind k = nt_kind(nt, av[i]);
-    if (k != NK_SymbolNode && k != NK_StringNode && an_send_name_is_computed(c, av[i])) return 0;
-  }
-  return kind;
-}
 /* See codegen_call_arms.h. */
 int dedit_sdef_receiver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -8939,109 +8927,6 @@ int dedit_sdef_receiver(Compiler *c, int id) {
   const int *par = codegen_node_parents(c, id);
   int p = par ? par[id] : -1;
   return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
-}
-/* The values node v may hold, each one of the visibility names (public,
-   private, protected): a literal, a conditional among them, a local each
-   write of which in its scope gives them (not a parameter), or the answer
-   of the method the call plan binds a call to, whose body's values and
-   returns give them. */
-static int dedit_vis_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL / VPK_GAVE_UP -> not a visibility name */
-}
-
-static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
-  Compiler *c = ud;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_SymbolNode || k == NK_StringNode) {
-    const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
-    return visibility_of_name(v) > BVIS_MODULE_FUNCTION ? VO_STOP_1 : VO_STOP_0;
-  }
-  if (k == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, n, "name");
-    int scope = (n >= 0 && n < c->node_cap && c->nscope) ? c->nscope[n] : -1;
-    if (!vn || scope < 0 || scope >= c->nscopes) return VO_STOP_0;
-    const Scope *sc = &c->scopes[scope];
-    for (int i = 0; i < sc->nparams; i++)
-      if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return VO_STOP_0;
-    VoFrame fr;
-    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(scope, vn), depth, &fr);
-    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
-    int nw = 0, ok = 1;
-    /* Scan nodes of the scope directly so copied scopes not in c->lvws stay covered,
-       and check c->nscope directly without touching IMEMO_DEP_SCOPE for unrelated scopes. */
-    int lim = nt->count < c->node_cap ? nt->count : c->node_cap;
-    for (int id = 0; id < lim && ok; id++) {
-      if (id == n || c->nscope[id] != scope) continue;
-      NodeKind wk = nt_kind(nt, id);
-      if (wk == NK_LocalVariableReadNode) continue;
-      const char *wn = nt_str(nt, id, "name");
-      if (!wn || !sp_streq(wn, vn)) continue;
-      if (nt_is_param_kind(wk)) { ok = 0; break; }
-      if (!comp_is_local_write(wk)) continue;
-      if (wk != NK_LocalVariableWriteNode) { ok = 0; break; }
-      int val = nt_ref(nt, id, "value");
-      if (val < 0 || !vo_walk_node(w, val, depth + 1)) { ok = 0; break; }
-      nw++;
-    }
-    return vo_pred_leave(vo_walk_memo(w), &fr, ok && nw > 0) ? VO_STOP_1 : VO_STOP_0;
-  }
-  if (k == NK_CallNode) {
-    int r = nt_ref(nt, n, "receiver");
-    if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || nt_ref(nt, n, "block") >= 0) return VO_STOP_0;
-    const CallPlan p = cplan_user(c, n);
-    if (p.mi < 0 || p.mi >= c->nscopes || c->scopes[p.mi].body < 0) return VO_STOP_0;
-    VoFrame fr;
-    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_method(p.mi), depth, &fr);
-    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
-    int ok = vo_walk_node(w, c->scopes[p.mi].body, depth + 1);
-    /* (and every return of the method, a block's too) */
-    if (ok) {
-      NT_FOREACH_KIND(nt, NK_ReturnNode, rn) {
-        if (!c->nscope || rn >= c->node_cap || c->nscope[rn] != p.mi) continue;
-        int ra; const int *rv = nt_call_args(nt, rn, &ra);
-        if (ra != 1 || !rv || rv[0] < 0 || !vo_walk_node(w, rv[0], depth + 1)) { ok = 0; break; }
-      }
-    }
-    return vo_pred_leave(vo_walk_memo(w), &fr, ok) ? VO_STOP_1 : VO_STOP_0;
-  }
-  if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
-      k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode ||
-      k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_MultiWriteNode) {
-    int val = nt_ref(nt, n, "value");
-    return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
-  }
-  if (k == NK_ReturnNode ||
-      k == NK_ParenthesesNode || k == NK_StatementsNode || k == NK_ElseNode ||
-      k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
-      k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_AndNode || k == NK_OrNode)
-    return VO_CONT;
-  return VO_STOP_0;
-}
-
-static int dedit_vis_values(Compiler *c, int v) {
-  if (v < 0 || v >= c->nt->count) return 0;
-  VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN,
-    .max_depth = 14,
-    .is_pred = 1,
-    .absorb = 0,
-    .capped_val = 0,
-    .cycle_val = 0,
-    .on_node = dedit_vis_node,
-    .on_vp_special = dedit_vis_vp_special
-  };
-  return vo_walk_run(c, &cfg, v, c);
-}
-/* See analyze_internal.h. */
-int dedit_vis_any(Compiler *c) {
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id) == DEDIT_VIS) return 1;
-  return 0;
-}
-int dedit_edit_used(Compiler *c) {
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id)) return 1;
-  return 0;
 }
 /* ---- the sites a run-time undef reaches ----
 

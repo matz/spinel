@@ -12,6 +12,11 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Resolve a literal Struct dig to its final member, or -1 for a runtime
+   step. On success owner names the leaf's class. path, if supplied, takes
+   the member index for each of the count keys. */
+int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count, int *path);
+
 /* The item projection in the compiler's Enumerable definition. */
 int an_builtin_enum_item_call(const NodeTable *nt, int id);
 
@@ -367,6 +372,7 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
                            Earlier hooks run before this name's version is written. */
+  int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
@@ -495,10 +501,15 @@ int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
 int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* The extension that supplies the initial constructor visibility, or -1. */
+int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
+/* The visibility cell for a constructor with no singleton definition.
+   Returns -1 if this history cannot be tracked by visibility writes alone. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls);
 /* Does at first capture the record constructor after at most one prior
    def (*prior, or -1), with only repeats and at most one closing
    visibility declaration (*close, or -1) later? */
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close);
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close, int *stop);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -811,6 +822,8 @@ int elab_body_mixin_guarded(Compiler *c, int call);
 int elab_body_extend_guarded(Compiler *c, int call);
 /* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
 int elab_body_alias_scope(Compiler *c, int call);
+/* Ruby name and receiver id for an alias lookup failure. */
+const char *elab_alias_error_owner(Compiler *c, int cls, int *owner);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_method/define_singleton_method in a class method on the class each run is on, its environment kept per class */
 int cplan_dsm_memo(Compiler *c, int id);   /* a define_singleton_method replacing the module method it stands in, run per class (call_plan.c) */
@@ -1106,6 +1119,9 @@ int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int
 /* ...and the versions of cls's own history of `name` alone, numbered as
    there */
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* All versions of one history, for a cell reader with no dispatch arms.
+   The caller frees *out. */
+int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
 /* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
@@ -1508,6 +1524,8 @@ void elab_absent_aliases(Compiler *c);
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
    program method and whose scope is not yet linked; *n of them, caller frees the array. */
+/* Also returns aliases in kept blocks with one possible source. For
+   these entries body is zero and scope identifies the source to copy. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose
@@ -1651,6 +1669,17 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+/* Runtime method edits on self. dedit_shape classifies a call with its
+   written name. dedit_edit_call also checks possible argument values. */
+enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
+int dedit_edit_call(Compiler *c, int id);
+int dedit_edit_used(Compiler *c);
+int dedit_shape(Compiler *c, int id, const char *name);
+int dedit_vis_any(Compiler *c);
+int an_recv_reads_self(const NodeTable *nt, int recv);
+int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
+int dedit_call_vis_exempt(const NodeTable *nt, int id);
+
 /* Is `arg` a read of the name parameter of the method_missing it stands in
    (its first required parameter, which nothing in the method binds again)?
    A send of it forwards the names the method_missing is handed. */

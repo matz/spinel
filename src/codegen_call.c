@@ -3058,7 +3058,7 @@ void emit_float_pair_in_order(Compiler *c, const char *r, int r_oint, const char
   else {
     Repr ar = repr_of(c, arg);
     buf_printf(b, "sp_float _t%d = ", tn);
-    if (ar.as_ty == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, arg, b); buf_puts(b, ")"); }
+    if (ar.as_ty == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, arg, b); buf_puts(b, ")"); }
     else if (ar.big) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, arg, b); buf_puts(b, ")"); }
     else emit_float_operand_in(c, arg, lcls ? lcls : "Float", b);
   }
@@ -3075,7 +3075,7 @@ static int emit_float_op_nil_in_order(Compiler *c, int recv, int arg, TyKind rt,
   if (!r_oint && !(repr_as_ty(c, arg) == TY_FLOAT && cmp_operand_may_be_nil(c, arg))) return 0;
   Buf rb; memset(&rb, 0, sizeof rb);
   if (r_oint) emit_oint_expr(c, recv, TY_FLOAT, &rb);
-  else if (rt == TY_INT) { buf_puts(&rb, "(double)("); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
+  else if (rt == TY_INT) { buf_puts(&rb, "(sp_float)("); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
   else if (rt == TY_BIGINT) { buf_puts(&rb, "sp_bigint_to_double("); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
   else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, what, &rb);
   int tx = ++g_tmp, tn = ++g_tmp;
@@ -3087,7 +3087,7 @@ static int emit_float_op_nil_in_order(Compiler *c, int recv, int arg, TyKind rt,
 }
 /* A float-result operand as the arithmetic arm reads it (emit_scalar_operand). */
 static void emit_float_operand_expr(Compiler *c, int node, Buf *b) {
-  emit_scalar_operand(c, node, "0.0", b);
+  emit_scalar_operand(c, node, "SP_FLT(0.0)", b);
 }
 /* An FFI integer (dbl 0) or double (dbl 1) argument of kind `at`, cast to
    the C type of `spec`. nil is no number there: a boxed nil, an Integer or
@@ -5948,7 +5948,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
 static void emit_float_rationalize_epsilon(Compiler *c, int node, Buf *b) {
   TyKind et = repr_as_ty(c, node);
   if (rationalize_eps_is_number(et)) emit_rationalize_eps_float(c, node, et, b);
-  else { buf_puts(b, "({ "); emit_rationalize_eps_raise(c, node, b); buf_puts(b, " 0.0; })"); }
+  else { buf_puts(b, "({ "); emit_rationalize_eps_raise(c, node, b); buf_puts(b, " SP_FLT(0.0); })"); }
 }
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b) {
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (void)(");
@@ -6990,7 +6990,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       else { buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       /* Rational#fdiv divides by 0.0 for a zero of either sign, so the
          quotient's sign is the receiver's: -0.0 + 0.0 is 0.0 */
-      if (lft_rat && sp_streq(name, "fdiv")) buf_puts(b, " + 0.0");
+      if (lft_rat && sp_streq(name, "fdiv")) buf_puts(b, " + SP_FLT(0.0)");
       buf_puts(b, "))");
       return 1;
     }
@@ -7147,7 +7147,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "sp_Rational _t%d; if (_t%d.nil) { %s(void)(%s); _t%d = sp_rational_new(0, 1); }"
                       " else { %s_t%d = sp_float_rationalize(_t%d.v, %s); } _t%d; })",
                    tr, t, np.p ? np.p : "", nv.p ? nv.p : "0", tr,
-                   fp.p ? fp.p : "", tr, t, fv.p ? fv.p : "0.0", tr);
+                   fp.p ? fp.p : "", tr, t, fv.p ? fv.p : "SP_FLT(0.0)", tr);
         free(np.p); free(nv.p); free(fp.p); free(fv.p);
       }
       else
@@ -7187,8 +7187,8 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     if (crt == TY_FLOAT && argc == 1 && repr_as_ty(c, argv[0]) == TY_RATIONAL &&
         (is_modulo_alias(name))) {
       int tx = ++g_tmp, ty2 = ++g_tmp;
-      buf_printf(b, "({ double _t%d = ", tx); emit_expr(c, recv, b);
-      buf_printf(b, "; double _t%d = sp_rational_to_f(", ty2); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_float _t%d = ", tx); emit_expr(c, recv, b);
+      buf_printf(b, "; sp_float _t%d = sp_rational_to_f(", ty2); emit_expr(c, argv[0], b);
       buf_printf(b, "); sp_fmod(_t%d, _t%d); })", tx, ty2);
       return 1;
     }
@@ -12816,6 +12816,35 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
   return 0;
 }
 
+/* `x == y` of a reopened Integer#== or Float#== where x may be nil: a nil x answers nil's ==, as CRuby's
+   NilClass#== does, where the method's receiver unwrapped the nil and raised. Opens
+   `({ <nil test> ? <nil's answer> : ` ahead of the method's call, which the caller closes with `; })`;
+   the receiver, a read with no effect, is read again. Answers 0, emitting nothing, for any other call. */
+static int core_eq_is_the_programs(Compiler *c, int id, int core);
+static int emit_reopen_nil_eq_open(Compiler *c, int id, int mi, int recv, TyKind rt, const char *name, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  /* (nil's answer in the method's own C type: a bool, or a box) */
+  TyKind mr = c->scopes[mi].ret;
+  if ((rt != TY_INT && rt != TY_FLOAT) || !sp_streq(name, "==") || argc != 1 || recv < 0 ||
+      !repr_has_opt(c, recv) || subtree_has_side_effect(c, recv) || nt_ref(nt, id, "block") >= 0 ||
+      nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_BlockArgumentNode ||
+      (mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[mi]) ||
+      core_eq_is_the_programs(c, id, CORE_NILCLASS))
+    return 0;
+  Repr ir = { .kind = mr == TY_POLY ? RK_BOXED : RK_SCALAR };
+  char ref[24];
+  buf_puts(b, "({ ");
+  emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
+  buf_puts(b, "!(");
+  emit_slot_truthy(rt, ref, b);
+  buf_printf(b, ") ? %s(sp_poly_nil_p(", ir.kind == RK_BOXED ? "sp_box_bool" : "");
+  emit_boxed(c, argv[0], b);
+  buf_puts(b, ")) : ");
+  return 1;
+}
+
 static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int recv, const char *name, Buf *b) {
   /* a yielding one has no function of its own: its proc form, with no
      block (a Float's, Symbol's, Range's or Time's named sp_Float_m, which
@@ -12823,6 +12852,7 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   if ((ci == comp_core_class(c, CORE_STRING) || c->scopes[mi].yields) &&
       emit_reopen_block_call(c, id, recv, mi, NULL, b)) return;
   if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+  int nil_eq = emit_reopen_nil_eq_open(c, id, mi, recv, repr_as_ty(c, recv), name, b);
   int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
                call_handle_read_as_bytes(c, id);
   if (wrap_b) buf_puts(b, "sp_strbuf_read(");
@@ -12834,6 +12864,7 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   emit_callee_block_arg(c, id, &c->scopes[mi], b);
   buf_puts(b, open ? "); })" : ")");
   if (wrap_b) buf_puts(b, ")");
+  if (nil_eq) buf_puts(b, "; })");
 }
 
 /* An implicit call can cross the selected receiver ABI in either direction. */
@@ -13059,7 +13090,18 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
 /* `x == nil` (or `!=`) on a boxed x: an object of a program class that
    defines `==` (or `!=`) answers by it, which need not be a Boolean
    (`def ==(o) = nil`). */
+/* Does the program reopen Integer#== or Float#== (or their !=), which a boxed number's == takes
+   (sp_poly_eq_value asks the hook under the class's id) */
+static int prim_num_eq_is_users(Compiler *c, int id) {
+  const int cores[] = { CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC, CORE_COMPARABLE, -1 };
+  for (int i = 0; cores[i] >= 0; i++) {
+    int k = comp_core_class(c, cores[i]);
+    if (k >= 0 && (call_target(c, id, k, "==", 0, NULL) >= 0 || call_target(c, id, k, "!=", 0, NULL) >= 0)) return 1;
+  }
+  return 0;
+}
 static int poly_nil_eq_is_users(Compiler *c, int id, int eq) {
+  if (prim_num_eq_is_users(c, id)) return 1;
   int md = comp_core_class(c, CORE_MATCHDATA);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
@@ -13084,6 +13126,12 @@ static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int arg, int eq
   if (arg >= 0) {
     buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); (void)(", tv);
     emit_expr_for_effect(c, arg, b); buf_puts(b, "); ");
+  }
+  /* (a number of a reopened Integer#== or Float#== takes it: sp_poly_eq_value, which asks objects too) */
+  if (prim_num_eq_is_users(c, id)) {
+    buf_printf(b, boxed ? "sp_poly_eq_value(_t%d, sp_box_nil(), %d); })" : "sp_poly_truthy(sp_poly_eq_value(_t%d, sp_box_nil(), %d)); })",
+               tv, !eq);
+    return;
   }
   buf_printf(b, "sp_RbVal _t%d; ", tu);
   if (!eq)
@@ -15189,7 +15237,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       else if (rt == TY_BIGINT) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, "the receiver of a Float `**`", b);
       buf_puts(b, ", ");
-      if (at0 == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      if (at0 == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else if (a0r.big) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else emit_float_operand_in(c, argv[0], rt == TY_FLOAT ? "Float" : "Integer", b);
       buf_puts(b, ")");
@@ -15203,7 +15251,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       const char *fmodfn = at0 == TY_INT ? "sp_fmod_intdiv" : "sp_fmod";
       if (emit_float_op_nil_in_order(c, recv, argv[0], rt, "%", fmodfn, "the receiver of a Float `%`", b)) return 1;
       buf_printf(b, "%s(", fmodfn);
-      if (rt == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+      if (rt == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else if (rt == TY_BIGINT) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, "the receiver of a Float `%`", b);
       buf_puts(b, ", ");
@@ -15263,15 +15311,15 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, "%s(", lft9 == TY_INT ? "sp_oint_val" : "sp_ofloat_val");
           emit_oint_expr(c, recv, lft9, b); buf_printf(b, ", \"%s\")", name);
         }
-        else emit_scalar_operand(c, recv, "0.0", b);
+        else emit_scalar_operand(c, recv, "SP_FLT(0.0)", b);
         buf_printf(b, "; %s", ap.p ? ap.p : ""); emit_ctype(c, rgt9, b);
         buf_printf(b, " %s = %s", rv, av.p ? av.p : "0");
         free(ap.p); free(av.p);
         buf_puts(b, "; ");
         buf_printf(b, "%s%s%s %s %s%s%s; })",
-                   lft9 == TY_INT ? "(double)" : lft9 == TY_BIGINT ? "sp_bigint_to_double(" : "", lv,
+                   lft9 == TY_INT ? "(sp_float)" : lft9 == TY_BIGINT ? "sp_bigint_to_double(" : "", lv,
                    lft9 == TY_BIGINT ? ")" : "", name,
-                   rgt9 == TY_INT ? "(double)" : rgt9 == TY_BIGINT ? "sp_bigint_to_double(" : "", rv,
+                   rgt9 == TY_INT ? "(sp_float)" : rgt9 == TY_BIGINT ? "sp_bigint_to_double(" : "", rv,
                    rgt9 == TY_BIGINT ? ")" : "");
         return 1;
       }
@@ -15289,21 +15337,21 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
          receiver with NoMethodError, the operand with the comparison's
          ArgumentError (sp_ofloat_cmp_opnd) */
       buf_puts(b, "(");
-      if (lft9 == TY_INT) buf_puts(b, "(double)(");
+      if (lft9 == TY_INT) buf_puts(b, "(sp_float)(");
       else if (lft9 == TY_BIGINT) buf_puts(b, "sp_bigint_to_double(");
       if (lnf.p) buf_puts(b, lnf.p);
       else if (lfn) { buf_puts(b, "sp_ofloat_val("); emit_oint_expr(c, recv, TY_FLOAT, b); buf_printf(b, ", \"%s\")", name); }
-      else emit_scalar_operand(c, recv, "0.0", b);
+      else emit_scalar_operand(c, recv, "SP_FLT(0.0)", b);
       if (lft9 == TY_INT || lft9 == TY_BIGINT) buf_puts(b, ")");
       buf_printf(b, " %s ", name);
-      if (rgt9 == TY_INT) buf_puts(b, "(double)(");
+      if (rgt9 == TY_INT) buf_puts(b, "(sp_float)(");
       else if (rgt9 == TY_BIGINT) buf_puts(b, "sp_bigint_to_double(");
       if (rnf.p) buf_puts(b, rnf.p);
       /* a nil right operand: a comparison's ArgumentError, an arithmetic's TypeError */
       else if (rfn && is_arith_op(name) && lft9 == TY_INT) { buf_puts(b, "sp_ofloat_opnd_in("); emit_oint_expr(c, argv[0], TY_FLOAT, b); buf_puts(b, ", \"Integer\")"); }
       else if (rfn && is_arith_op(name)) { buf_puts(b, "sp_ofloat_opnd("); emit_oint_expr(c, argv[0], TY_FLOAT, b); buf_puts(b, ")"); }
       else if (rfn) { buf_puts(b, "sp_ofloat_cmp_opnd("); emit_oint_expr(c, argv[0], TY_FLOAT, b); buf_printf(b, ", \"%s\", \"Float\")", name); }
-      else emit_scalar_operand(c, argv[0], "0.0", b);
+      else emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b);
       if (rgt9 == TY_INT || rgt9 == TY_BIGINT) buf_puts(b, ")");
       buf_puts(b, ")");
       free(lnf.p); free(rnf.p);
@@ -15340,7 +15388,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       }
       else if (at == TY_FLOAT) {
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
-        buf_printf(b, "; double _t%d = ", tu); emit_expr(c, argv[0], b);
+        buf_printf(b, "; sp_float _t%d = ", tu); emit_expr(c, argv[0], b);
         if (sp_streq(name, "+"))
           buf_printf(b, "; sp_time_add_f(_t%d, _t%d); })", tt, tu);
         else
@@ -16786,11 +16834,7 @@ int json_to_json_is_builtin(Compiler *c, int id, int recv) {
 static const char *empty_container_class(Compiler *c, int node) {
   node = nt_paren_single(c->nt, node);
   if (!node_is_empty_container(c, node)) return NULL;
-  NodeKind k = nt_kind(c->nt, node);
-  if (k == NK_ArrayNode) return "Array";
-  if (k != NK_CallNode) return "Hash";
-  int r = nt_ref(c->nt, node, "receiver");
-  return nt_name_is(c->nt, r, SYM_ARRAY) ? "Array" : "Hash";
+  return an_empty_container_kind(c, node) == 1 ? "Array" : "Hash";
 }
 
 static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
@@ -18383,6 +18427,17 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   if (!nt_int(c->nt, id, "splat_to_a", 0) || g_splat_to_a_inner == id) return 0;
   int r = nt_ref(c->nt, id, "receiver");
   TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
+  /* (an operand the rewrite saw as an object that settled boxed, the splat
+     of a parameter some callers pass a String or nil: the splat's own
+     conversion, which spreads an Array, makes nil [] and wraps a value with
+     no #to_a, and asks a program object's #to_a through the hook) */
+  if (rt == TY_POLY && nt_int(c->nt, id, "made_to_a", 0) && nt_int(c->nt, id, "splat_to_a", 0) == 1 &&
+      repr_as_ty(c, id) == TY_POLY_ARRAY) {
+    buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array(");
+    emit_boxed(c, r, b);
+    buf_puts(b, "))");
+    return 1;
+  }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt) || repr_as_ty(c, id) != TY_POLY_ARRAY) return 0;
   TyKind t = cplan_splat_conversion(c, id);
   if (t == TY_UNKNOWN || ty_is_array(t)) return 0;
@@ -19577,7 +19632,11 @@ static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *
   if (args.len) buf_printf(b, ", %s", args.p);
   free(args.p);
   buf_puts(b, "); }))");
-  emit_raise_placeholder(c, id, b);
+  /* A destination can supply an empty constructor's only layout. */
+  int core = is_new_name(vnm) && repr_as_ty(c, id) == TY_UNKNOWN
+             ? const_recv_core_class(c, vr->vrecv) : -1;
+  if (core == CORE_ARRAY || core == CORE_HASH) buf_puts(b, ", (void *)0)");
+  else emit_raise_placeholder(c, id, b);
   return 1;
 }
 
@@ -19669,25 +19728,6 @@ void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b) {
     buf_printf(b, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", g->name, vis);
   else
     buf_printf(b, "gv_%s == %dLL", g->name, vis);
-}
-/* Is receiver r self: `self`, or the `__self` parameter that stands for it
-   in a scalar reopening copy? */
-static int recv_reads_self(const NodeTable *nt, int r) {
-  if (nt_kind(nt, r) == NK_SelfNode) return 1;
-  const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-  return rn && sp_streq(rn, "__self");
-}
-/* Does call id reach a method whatever its visibility: a call on self, a
-   send, a dispatch arm, or one the desugars let through? (A public_send,
-   stamped vis_enforce, is asked by its callers on its own.) */
-static int call_vis_exempt(const NodeTable *nt, int id, int recv) {
-  return recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_str(nt, id, "send_blind") ||
-         nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
-}
-
-/* See codegen_call_arms.h. */
-int dedit_call_vis_exempt(const NodeTable *nt, int id) {
-  return !nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
 }
 /* --plan-check: a call refused for its visibility binds no method */
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
@@ -20142,7 +20182,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   /* a value of a reopened builtin class (Integer, String, true, ...) whose
      reopening declares the name private or protected, keyed as the
      dispatch's switch keys it */
-  if (may_refuse && (stamped || (!nt_int(nt, id, "self_call", 0) && !recv_reads_self(nt, vrecv)))) {
+  if (may_refuse && (stamped || (!nt_int(nt, id, "self_call", 0) && !an_recv_reads_self(nt, vrecv)))) {
     int tk = -1;
     for (int k = 0; k < c->nclasses; k++) {
       if (k == comp_core_class(c, CORE_OBJECT) || !class_is_builtin_reopen(c, k) ||
@@ -24129,8 +24169,8 @@ void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Bu
   }
   if (t == TY_INT || t == TY_FLOAT || t == TY_BIGINT || t == TY_POLY || t == TY_UNKNOWN) {
     int td = ++g_tmp;
-    buf_printf(b, "{ double _t%d = ", td); emit_float_expr(c, node, b);
-    buf_printf(b, "; %s = (int64_t)_t%d; %s = (int32_t)((_t%d - (double)(int64_t)_t%d) * 1e9); } ",
+    buf_printf(b, "{ sp_float _t%d = ", td); emit_float_expr(c, node, b);
+    buf_printf(b, "; %s = (int64_t)_t%d; %s = (int32_t)((_t%d - (sp_float)(int64_t)_t%d) * 1e9); } ",
                sv, td, nv, td, td);
     return;
   }
@@ -24589,7 +24629,7 @@ static int bool_side_closed_vis(Compiler *c, int id, int recv, int mi) {
   int ci = c->scopes[mi].class_id;
   if (!nm || ci < 0 || ci >= c->nclasses) return SP_VIS_PUBLIC;
   if (nt_str(nt, id, "vis_enforce")) return cplan_method_vis(c, id, ci, nm, 0, NULL);
-  if (call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
+  if (an_call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
   return method_vis_for_caller(c, id, ci, nm);
 }
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
@@ -25490,13 +25530,77 @@ static int call_ret_narrow_cls(Compiler *c, int id) {
   if (r.kind != RK_PTR || !ty_is_object(r.as_ty) || fr.kind != RK_PTR || !ty_is_object(fr.as_ty) || fr.as_ty == r.as_ty) return -1;
   return ty_object_class(r.as_ty);
 }
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b) {
+  const char *name = class_ruby_name(c, cls);
+  if (!name) name = c->classes[cls].name;
+  buf_puts(b, "if (!(");
+  emit_vis_cell_eq(c, vis, SP_VIS_PUBLIC, b);
+  if (cplan_cmethod_protected_open(c, id, cls)) {
+    buf_puts(b, " || ");
+    emit_vis_cell_eq(c, vis, SP_VIS_PROTECTED, b);
+  }
+  buf_puts(b, ")) sp_raise_cls(\"NoMethodError\", ");
+  emit_vis_cell_eq(c, vis, SP_VIS_PRIVATE, b);
+  buf_printf(b, " ? \"private method 'new' called for class %s\" : \"protected method 'new' called for class %s\"); ", name, name);
+}
+
+/* Both a call and a direct write to a container slot must run the arguments
+   before lookup and the constructor (including its prelude) only after it. */
+int emit_guarded_builtin_new(Compiler *c, int id, TyKind slot, Buf *b) {
+  int cls;
+  if (slot != TY_UNKNOWN) {
+    if (!ty_is_array(slot) && !ty_is_obj_array(slot) && !ty_is_hash(slot)) return 0;
+    id = nt_paren_single(c->nt, id);
+  }
+  if (id == g_cg.fn.hash_cap_inner) return 0;
+  const LocalVar *vis = cplan_builtin_new_guard(c, id, &cls);
+  if (!vis) return 0;
+  /* A failing & conversion precedes lookup. The regular call path
+     already stages the operands and raises the conversion error. */
+  const char *cn;
+  if (nt_call_block_arg(c->nt, id) >= 0 && cplan_block_arg(c, id, &cn) == CB_RAISE) return 0;
+  if (slot != TY_UNKNOWN) {
+    if (nt_ref(c->nt, id, "block") >= 0) return 0;
+    int core = const_recv_core_class(c, nt_ref(c->nt, id, "receiver"));
+    if (core != (ty_is_hash(slot) ? CORE_HASH : CORE_ARRAY)) return 0;
+  }
+  ViewMark args = view_mark();
+  Buf pre = {0}, val = {0};
+  CgPre pp = cg_pre_enter(&pre, 0);
+  int argc;
+  const int *argv = call_args(c->nt, id, &argc);
+  /* A lifted keyword or &expression can rebind an earlier argument.
+     Present them together to the ordinary argument-order analysis. */
+  int cap = nt_ref(c->nt, id, "hash_capacity");
+  int ba = nt_call_block_arg(c->nt, id);
+  int expr = ba >= 0 ? nt_ref(c->nt, ba, "expression") : -1;
+  if (cap >= 0 || expr >= 0) {
+    int *all = sp_xmalloc(sizeof *all * (size_t)(argc + 2));
+    if (argc) memcpy(all, argv, sizeof *all * (size_t)argc);
+    if (cap >= 0) all[argc++] = cap;
+    if (expr >= 0) all[argc++] = expr;
+    emit_args_run(c, all, argc);
+    free(all);
+  } else if (argc) emit_args_run(c, argv, argc);
+  emit_builtin_new_vis_check(c, id, cls, vis, &pre);
+  int ok = 1;
+  if (slot == TY_UNKNOWN) emit_reading_no_value(c, id, emit_call_inner, &val);
+  else ok = emit_empty_container_at_slot(c, id, slot, &val);
+  cg_pre_leave(pp);
+  view_unwind(args);
+  if (ok) buf_printf(b, "({ %s %s; })", pre.p, val.p);
+  free(pre.p);
+  free(val.p);
+  return ok;
+}
+
 static void emit_call_lifted(Compiler *c, int id, Buf *b) {
   int nk = call_ret_narrow_cls(c, id);
   int reads_string = call_lifted_reads_bytes(c, id);
   if (reads_string) buf_puts(b, "sp_strbuf_read(");
   if (nk >= 0) buf_printf(b, "((%s *)(", class_ctype(c, nk));
   int nh = reads_string ? view_push_native_handle(id) : -1;
-  emit_reading_no_value(c, id, emit_call_inner, b);
+  if (!emit_guarded_builtin_new(c, id, TY_UNKNOWN, b)) emit_reading_no_value(c, id, emit_call_inner, b);
   if (nh >= 0) view_pop(c, nh);
   if (nk >= 0) buf_puts(b, "))");
   if (reads_string) buf_puts(b, ")");
@@ -25577,7 +25681,7 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
      answers nil */
   if (sn_guard_pending(c, id)) return 0;
   /* public_send refuses a closed method on self too */
-  if (!nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, recv)) return 0;
+  if (!nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, recv)) return 0;
   int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }

@@ -52074,6 +52074,52 @@ static void an_phase_post_fixpoint(Compiler *c) {
   }
 }
 
+/* The yielding methods that can call themselves through other yielding
+   methods (`a` calls `b`, `b` calls `a`, each on implicit self): spliced,
+   each copy splices the next without end, as a call to itself does. Marked
+   in the returned array (ns entries, caller frees) from the calls cand
+   methods make on implicit or explicit self. */
+static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *cand) {
+  const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *cyc = sp_xcalloc((size_t)ns, 1);
+  int *ehead = sp_xmalloc(sizeof(int) * (size_t)ns);
+  for (int i = 0; i < ns; i++) ehead[i] = -1;
+  typedef struct { int to, next; } Edge;
+  Edge *e = NULL;
+  int ne = 0, ce = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int si = id < c->node_cap ? c->nscope[id] : -1;
+    if (si < 1 || si >= ns || !cand[si]) continue;
+    const Scope *m = &c->scopes[si];
+    int recv = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
+    int to = m->class_id < 0 ? call_target(c, id, -1, nm, CT_TOP, NULL)
+           : m->is_cmethod   ? call_target(c, id, m->class_id, nm, CT_CMETHOD, NULL)
+                             : call_target(c, id, m->class_id, nm, CT_METHODS, NULL);
+    if (to < 1 || to >= ns || !cand[to]) continue;
+    SP_VEC_ENSURE(e, ce, ne + 1, 16);
+    e[ne] = (Edge){ to, ehead[si] };
+    ehead[si] = ne++;
+  }
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)ns);
+  unsigned char *seen = sp_xmalloc((size_t)ns);
+  for (int mi = 1; mi < ns; mi++) {
+    if (!cand[mi] || ehead[mi] < 0) continue;
+    memset(seen, 0, (size_t)ns);
+    int sp = 0;
+    for (int k = ehead[mi]; k >= 0; k = e[k].next) if (!seen[e[k].to]) { seen[e[k].to] = 1; stack[sp++] = e[k].to; }
+    while (sp > 0 && !cyc[mi]) {
+      int v = stack[--sp];
+      if (v == mi) { cyc[mi] = 1; break; }
+      for (int k = ehead[v]; k >= 0; k = e[k].next) if (!seen[e[k].to]) { seen[e[k].to] = 1; stack[sp++] = e[k].to; }
+    }
+  }
+  free(stack); free(seen); free(ehead); free(e);
+  return cyc;
+}
+
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -52116,6 +52162,7 @@ static int an_lower_yielders(Compiler *c) {
     any_cand = 1;
   }
   if (!any_cand) { free(cand); return 0; }
+  unsigned char *ycycle = an_yield_call_cycles(c, cand);
   /* Collect every call whose block holds a `yield` per candidate scope once,
      rather than scanning all CallNodes for every candidate on every pass. */
   typedef struct { int id, next; } YcEntry;
@@ -52153,7 +52200,7 @@ static int an_lower_yielders(Compiler *c) {
        passed to the lowered method), so the recursion form is asked first:
        it carries the block's value back at its real type, which the lifted
        form does not. */
-    int self_rec = scope_calls_itself(c, mi);
+    int self_rec = scope_calls_itself(c, mi) || ycycle[mi];
     int thread_yld = 0;
     if (!self_rec) {
       for (int e = yc_head[mi]; e >= 0; e = yc[e].next)
@@ -52176,6 +52223,7 @@ static int an_lower_yielders(Compiler *c) {
     m->lowered_lifted_yield = thread_yld;
     int ret_untyped = ty_is_unknown_or_void(m->ret);
     m->yields = 0;
+    comp_touch_scope(m->idx);
     /* (its rest is the boxed Array every call packs for a function, where
        the splice packed the element type its calls lay: spliced_rest_join) */
     spliced_rest_poison(c, m);
@@ -52243,7 +52291,7 @@ static int an_lower_yielders(Compiler *c) {
     again_ret = 1;
   }
   }
-  free(cand); free(yc_head); free(yc);
+  free(cand); free(ycycle); free(yc_head); free(yc);
 
   /* A method lowered just above (yields=1 -> a real &block-forwarding function)
      turns any literal block passed to it into a lifted first-class proc. That

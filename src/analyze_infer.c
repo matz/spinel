@@ -174,6 +174,9 @@ static unsigned long g_imemo_edits = 0;
 static unsigned *g_imemo_stamp = NULL;
 static TyKind *g_imemo_val = NULL;
 static int g_imemo_cap = 0;
+/* An answer that hit a recursion guard depends on the active query stack. */
+static unsigned long g_imemo_recursion_cuts;
+void infer_memo_recursion_cut(void) { g_imemo_recursion_cuts++; }
 /* The owners each answer read (compiler.h, comp_touch_*): per node, the edit
    count its inference began at and up to IMEMO_DEPS owners -- a scope by
    its index, a class as -(index + 2), the program as -1; more than fit, or
@@ -16674,6 +16677,7 @@ TyKind infer_type(Compiler *c, int id) {
   }
   /* the record of this inference: what it reads, noted by the lookups */
   unsigned long at0 = comp_ty_edits;
+  unsigned long cuts0 = g_imemo_recursion_cuts;
   int rec_i = -1;
   if (g_imemo_rec_n < IMEMO_REC_MAX) {
     rec_i = g_imemo_rec_n++; g_imemo_rec[rec_i].n = 0; imemo_dep_on = 1;
@@ -16761,7 +16765,7 @@ TyKind infer_type(Compiler *c, int id) {
     if (want && id < c->node_cap) c->norigin[id] = why_node_origin(c, id, t);
   }
   /* (a builtin-only answer, while the tables are those it began with) */
-  if (bo_ok && infer_memo_edits(c) == g_bomemo_edits && bomemo_grow(id, c->nt->count)) {
+  if (bo_ok && cuts0 == g_imemo_recursion_cuts && infer_memo_edits(c) == g_bomemo_edits && bomemo_grow(id, c->nt->count)) {
     g_bomemo_stamp[id] = g_bomemo_gen;
     g_bomemo_recv[id] = an_bo_recv;
     g_bomemo_val[id] = t;
@@ -16796,7 +16800,7 @@ TyKind infer_type(Compiler *c, int id) {
     ImemoDeps *d = &g_imemo_deps[id];
     d->at = at0; d->n = rec.n;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
-    if (g_nt_probe_depth > 0) { d->n = -1; d->at = 0; }
+    if (g_nt_probe_depth > 0 || cuts0 != g_imemo_recursion_cuts) { d->n = -1; d->at = 0; }
   }
   if (kept) {
     g_imemo_shadow_hits++;

@@ -10,5 +10,5 @@
 "c"
 "d"
 "e"
-super_method: NotImplementedError
-dup.super_method: NotImplementedError
+[:parent_f, 1]
+2

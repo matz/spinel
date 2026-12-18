@@ -9779,9 +9779,11 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
       method_obj_target_mi(c, id) >= 0) { *out = TY_METHOD; return 1; }
   /* Method#receiver is the bound receiver (#2701) */
   if (recv >= 0 && rt == TY_METHOD && argc == 0 && sp_streq(name, "receiver")) {
-    int mn = method_recv_node(c, recv);
+    int mn = method_receiver_lookup(c, recv);
     int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
     if (mrecv >= 0) { *out = infer_type(c, mrecv); return 1; }
+    /* (one whose lookup the program does not tell, a loop's `sm = sm.super_method`: the Method's own, boxed) */
+    *out = TY_POLY; return 1;
   }
   /* <poly>.call(args): a boxed Proc publishes its result through the boxed
      return slot, so the value is genuinely dynamic -- type it poly and let

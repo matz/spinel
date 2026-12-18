@@ -1,7 +1,3 @@
-# spinel: not-cruby -- `super_method` of a Method local that may hold more
-# than one method has no one parent to bind, and raises NotImplementedError
-# where CRuby answers.
-#
 # method_capture_boxed_arg.rb is the rule: a boxed argument of `call` or `[]`
 # on a boxed receiver reaches the parameters of the captured methods. The
 # forms here reach them too, so a captured method's String parameter takes

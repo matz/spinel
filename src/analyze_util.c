@@ -8181,6 +8181,16 @@ static int append_method_nodes(Compiler *c, int recv, int **out, int *n, int *ca
   return known && *n > start && !local_takes_unwritten_value(c, sc, vn);
 }
 
+/* The `x.method(:m)` (or public_method) lookup whose receiver a Method expression recv holds as its own receiver:
+   past each super_method, which keeps it; -1 where it comes from another (an unbind, a bind) or none is known. */
+int method_receiver_lookup(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int mn = method_recv_node(c, recv);
+  while (mn >= 0 && is_super_method_name(nt_str(nt, mn, "name"))) mn = method_recv_node(c, nt_ref(nt, mn, "receiver"));
+  if (mn < 0) return -1;
+  const char *nm = nt_str(nt, mn, "name");
+  return nm && (sp_streq(nm, "method") || sp_streq(nm, "public_method")) ? mn : -1;
+}
 /* Every `method(:sym)` node a Method-typed local may hold: one per write
    that names one, where method_recv_node declines a local written to more
    than one method. Each target is called with the call's arguments, so the

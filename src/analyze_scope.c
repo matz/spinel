@@ -6528,6 +6528,16 @@ static void mf_copy_entries(Compiler *c) {
       }
       continue;
     }
+    /* (a copy whose name more than one def may answer where the word runs, one of a mixin that may not have run
+       among them: the copy has no one body, and a run-time choice of it is not followed) */
+    if (src[i] < 0 && a[i].target && a[i].node >= 0 && an_user_defines_method(c, a[i].target) &&
+        elab_method_at(c, a[i].cls, a[i].target, 0, elab_point_of(c, a[i].node), NULL) == ELAB_UNKNOWN) {
+      char msg[512];
+      snprintf(msg, sizeof msg, "%s.%s: a module_function where more than one def of the method may be live (a mixin that may not have run in front of it) is not supported",
+               c->classes[a[i].cls].name, a[i].name);
+      unsupported_feature(c, a[i].node, msg);
+      continue;
+    }
     int dm = a[i].scope > 0 && a[i].node == c->scopes[a[i].scope].def_node && nt_kind(c->nt, a[i].node) != NK_DefNode;
     if (src[i] >= 0 && !dm && c->scopes[src[i]].class_id == a[i].cls && c->scopes[src[i]].name &&
         sp_streq(c->scopes[src[i]].name, a[i].name)) {
@@ -16769,9 +16779,9 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (m >= 0 && f->memo[m].walked) return f->memo[m].set[k];
   return 1;
 }
-/* See analyze_internal.h. */
-/* See analyze.h. */
-int poly_cls_value_reaches(Compiler *c, int call, int k) {
+/* A written call can further restrict the class facts by walking its
+   receiver. A pattern supplies the class value directly (call < 0). */
+static int cls_value_reaches_at(Compiler *c, int recv, int call, int k) {
   if (k < 0 || k >= c->nclasses) return 1;
   /* a method of Class, Module or the classes every class is an instance
      of answers for any class value, a builtin's included: `class Class;
@@ -16788,7 +16798,6 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
      (`list.pluck(*keys) if list.is_a?(Relation)` on an untyped `list`
      holds a Relation, not Base, whose `self.pluck(col)` takes no splat,
      #10939) */
-  int recv = nt_ref(c->nt, call, "receiver");
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   /* (a set holds class v's Class object as member v + cls_fact_ncls, the
      class count the facts were solved with: a class registered after them,
@@ -16804,12 +16813,21 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
     }
     if (!any) return 0;
   }
+  if (call < 0) return 1;
   const char *cvals = poly_recv_class_values(c, call);
   if (!cvals) return 1;
   /* a value of the class or of a class under it (which inherits it) */
   for (int v = 0; v < c->nclasses; v++)
     if (cvals[v] && (v == k || is_descendant(c, v, k))) return 1;
   return 0;
+}
+/* See analyze.h. */
+int cls_value_reaches(Compiler *c, int recv, int k) {
+  return cls_value_reaches_at(c, recv, -1, k);
+}
+/* See analyze.h. */
+int poly_cls_value_reaches(Compiler *c, int call, int k) {
+  return cls_value_reaches_at(c, nt_ref(c->nt, call, "receiver"), call, k);
 }
 /* See analyze.h. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi) {

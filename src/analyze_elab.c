@@ -408,7 +408,7 @@ struct LoadRecord {
   unsigned long ref_asks;    /* outermost lr_class_ref_at lookup depth and ask counter (elab_ref_memo_state) */
   struct { const NodeTable *nt; int node, cnt, kind; unsigned ver; unsigned long edits; } lrbc;   /* lr_body_call single-entry cache */
   struct { const NodeTable *nt; unsigned base_ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
-  struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
+  struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail, param_writable; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
   struct LrFeatDep { int cls, dep, node, append_node; char *iv; unsigned char front, unknown; } *fdep; int nfdep, cfdep;                               /* feature-hook dependency notes (lr_feat_dep_note) */
   struct LrMixHook { int parent, def, mod; } *mhooks; int nmhooks, cmhooks;                                                                            /* spliced non-feature mixin hook chain (lr_fire_mixin) */
   struct {
@@ -11042,7 +11042,15 @@ static const LrDef *lr_alias_origin(Compiler *c, int sg, const LrDef *v) {
   do {
     LoadPoint p = elab_point_of(c, v->node);
     const LrDef *d = NULL;
-    if (!v->target || elab_method_at(c, v->owner, v->target, sg, p, &d) != ELAB_YES || !d) return NULL;
+    int at = v->target ? elab_method_at(c, v->owner, v->target, sg, p, &d) : ELAB_NO;
+    /* (a module's module_function of a name it has no method of copies Object's, as CRuby's rb_mod_modfunc looks
+       there next: a top-level def) */
+    if (at == ELAB_NO && v->target && v->kind == LR_COPY && v->owner >= 0 && v->owner < c->nclasses &&
+        comp_class_is_module(c, &c->classes[v->owner])) {
+      d = NULL;
+      at = elab_method_at(c, LR_MAIN, v->target, 0, p, &d);
+    }
+    if (at != ELAB_YES || !d) return NULL;
     v = d;
   } while (v->kind == LR_ALIAS);
   return v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD ? v : NULL;
@@ -23140,7 +23148,7 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
   if (!ret && k == NK_CallNode && nt_int(nt, node, "eval_def_raise", 0)) return 1;
   if (!ret && nt_is_super_kind(k)) return 1;
   if (!ret && param && nt_is_lvar_kind(k) && k != NK_LocalVariableReadNode && nt_str(nt, node, "name") &&
-      sp_streq(nt_str(nt, node, "name"), param)) return 1;
+      sp_streq(nt_str(nt, node, "name"), param) && !(c->lrec && c->lrec->feat.param_writable)) return 1;
   /* (what the body of a class cannot run yet: a block kept in a value run
      as the class's, `base.class_eval(&blk)`, and a mixin of a module a
      value holds, `base.include(dep)`) */
@@ -23160,6 +23168,27 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
   return 0;
 }
 
+/* The first source position of a write of the hook's parameter in node, and the last of a super, as line << 20 | col
+   (lo, hi kept across the walk) */
+static void lr_feat_param_span(const NodeTable *nt, int node, const char *param, long long *first_w, long long *last_s) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  long long at = nt_int(nt, node, "node_line", 0) << 20 | (nt_int(nt, node, "node_col", 0) & 0xfffff);
+  if (nt_is_lvar_kind(k) && k != NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), param) &&
+      at < *first_w) *first_w = at;
+  if (nt_is_super_kind(k) && at > *last_s) *last_s = at;
+  if (lr_feat_stops(k)) return;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) lr_feat_param_span(nt, ch, param, first_w, last_s);
+}
+/* Does the hook write its parameter only after every super it has (`super; base = x if c; base.class_eval(..)`)?
+   The supers then mix in where the parameter is still the includer, and what follows reads the local the splice
+   makes of it (incl_subst), as an included hook's body does. */
+static int lr_feat_writes_after_supers(const NodeTable *nt, int hb, const char *param) {
+  long long first_w = LLONG_MAX, last_s = -1;
+  lr_feat_param_span(nt, hb, param, &first_w, &last_s);
+  return first_w != LLONG_MAX && last_s < first_w;
+}
 static int lr_feat_list_ok(Compiler *c, int list, const char *param);
 static int lr_feat_cond_ok(Compiler *c, int s, const char *param) {
   const NodeTable *nt = c->nt;
@@ -23573,6 +23602,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     for (int q = 0, m = ps >= 0 ? nt_num_arrs(nt, ps) : 0; q < m; q++) { nt_arr_at(nt, ps, q, &na); total += na; }
     r->feat.mod = v->mod; r->feat.cls = target_cls; r->feat.p = p; r->feat.hdr = hdr;
     r->feat.biv = NULL; r->feat.param = param; r->feat.note = node; r->feat.anc_dirty = 0; r->feat.const_dirty = 0;
+    r->feat.param_writable = hb >= 0 && param && lr_feat_writes_after_supers(nt, hb, param);
     if (mn0 != 1 || (!sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES) ||
         (mxn && lr_defines(c->lrec, mxn)) || (mcn && lr_defines(c->lrec, mcn)) ||
         (ext_hook && v->cls == v->mod) ||
@@ -25544,6 +25574,22 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
   return out;
 }
 
+/* An undef still stops a deferred alias unless the original can
+   be supplied again before the block runs. */
+static int lr_alias_source_stopped(Compiler *c, int cls, const LrDef *alias) {
+  LoadPoint p = elab_point_of(c, alias->node);
+  if (!elab_cmethod_stops_at(c, cls, alias->target, p)) return 0;
+  if (!elab_runs_later(c, alias->node)) return 1;
+  if (lr_unordered_supply(c, cls, 1, alias->target, p, 0)) return 0;
+  const LrHist *src = lr_hist(c->lrec, cls, 1, alias->target, 0);
+  for (int i = 0; src && i < src->n; i++) {
+    const LrDef *v = &src->v[i];
+    if (v->absent || v->kind == LR_UNDEF) continue;
+    if (v->body || v->unplaced || elab_cmp(elab_point_of(c, v->node), p) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
+
 /* An alias or alias_method whose original the class has no method of where
    it runs raises NameError there, and makes no method (`undefined method 'm'
    for class 'K'`, 'module' for a module's, `class '#<Class:K>'` for a
@@ -25569,7 +25615,7 @@ void elab_absent_aliases(Compiler *c) {
       if (v->kind != LR_ALIAS || !v->target || v->unplaced || v->body || v->absent) continue;
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
-      int stopped = h->b && h->a >= 0 && elab_cmethod_stops_at(c, h->a, v->target, elab_point_of(c, v->node));
+      int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
       if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
       /* (a `class Class` reopening is registered as the module Class__reopen) */

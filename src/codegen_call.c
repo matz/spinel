@@ -20570,7 +20570,7 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b) {
   Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
-  if (t > 0) emit_boxed(c, op, &ae); else emit_expr(c, op, &ae);
+  if (t > 0) emit_boxed(c, op, &ae); else emit_expr_for_effect(c, op, &ae);
   g_pre = sv;
   if (ap.p) buf_puts(b, ap.p);
   if (t > 0) {

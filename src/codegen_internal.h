@@ -1529,6 +1529,7 @@ int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 int visible_cls_id(Compiler *c, int k);
+int iof_skip_has(const char *skip, int k);
 int visible_as_target(Compiler *c, int k, int target);
 /* Does the class, an ancestor, or a module one of them includes include
    module mod? class_mixin_set's modules: the load record's includes along the

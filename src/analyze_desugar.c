@@ -45931,9 +45931,17 @@ int desugar_nil_count_arg(Compiler *c) {
 /* The classes a rebound self (ie_rself) that answers no name nm takes to its method_missing: every class of
    the program whose own or inherited hook a run may reach, as no fact tells which object the run binds. Into
    miss from nmiss; -1 past 16. */
-static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cls_cache, int *miss, int nmiss) {
+static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cls_cache, int *miss, int nmiss,
+                           int *ansg, int *nansg) {
   for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
-    if (comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_singleton_of || comp_class_anonymous(c, k)) continue;
+    if (c->classes[k].is_singleton_of) {
+      if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
+        if (*nansg >= 16) return -1;
+        ansg[(*nansg)++] = k;
+      }
+      continue;
+    }
+    if (comp_class_is_module(c, &c->classes[k]) || comp_class_anonymous(c, k)) continue;
     if (mm_user_cached(c, id, k, mm_cls_cache) < 0) continue;
     if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
     if (nmiss >= 16) return -1;
@@ -46308,7 +46316,7 @@ int desugar_missing_method_calls(Compiler *c) {
       } else if (rself && !set && !object_answers && !str_arm) {
         /* (a rebound self, of no fact: any object, an arm for each class whose hook takes the name) */
         others = 1;
-        nmiss = mm_rself_misses(c, id, nm, mm_cls_cache, miss, nmiss);
+        nmiss = mm_rself_misses(c, id, nm, mm_cls_cache, miss, nmiss, ansg, &nansg);
       } else if (!str_arm) continue;
       if (str_arm && nmiss >= 0 && nmiss < 16) {
         miss[nmiss++] = str_class;
@@ -46493,6 +46501,7 @@ int desugar_missing_method_calls(Compiler *c) {
       /* (Kernel's, not a class's own `instance_of?`) */
       nt_mark_builtin_call(nt, q);
       mm_iof_skip_mark(c, nt, q, miss[i], ansg, nansg);
+      if (rself) nt_node_set_int(nt, q, "iof_rebound", miss[i] + 1);
       if (str_arm && miss[i] == str_class) {
         if (str_guard >= 0) {
           int test = fwd_new_node_like(nt, id, "AndNode");

@@ -46,3 +46,14 @@ puts "literal: #{ex.instance_exec(&blocks[0])}"
 def wrap = yield
 wrap { $kept = proc { list.sum } }
 puts "global: #{ex.instance_exec(&$kept)}"
+
+# Only the singleton that answers hi bypasses the class's hook.
+class Solo
+  def method_missing(name, *args) = [:mm, name]
+end
+one = Solo.new
+def one.hi = 5
+two = Solo.new
+def two.other = 42
+it("singleton") { hi }
+[one, two, Solo.new].each { |obj| p obj.instance_exec(&EXAMPLES.last[1]) }

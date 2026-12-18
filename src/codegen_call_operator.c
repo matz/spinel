@@ -1796,12 +1796,23 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (builtin_rt)
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
-    else if (inst_of)
+    else if (inst_of) {
       /* a rescued exception boxes under SP_BUILTIN_EXCEPTION, which names no
          class: its own class name is the one to compare */
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
                     "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : "
-                    "sp_class_eq(sp_poly_get_class(_t%d), _t%d); })", t, t, t, t, k, t, k);
+                    "sp_class_eq(sp_poly_get_class(_t%d), _t%d)", t, t, t, t, k, t, k);
+      /* A boxed receiver keeps its singleton class id. Count it with
+         its visible class unless the singleton itself answers the call. */
+      int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
+      if (target >= 0) {
+        const char *skip = nt_str(nt, id, "iof_skip");
+        for (int ci = 0; ci < c->nclasses; ci++)
+          if (c->classes[ci].is_singleton_of == target + 1 && !iof_skip_has(skip, ci))
+            buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, ci);
+      }
+      buf_puts(b, "; })");
+    }
     else
       buf_printf(b, "sp_poly_is_a(_t%d, _t%d); })", t, k);
     if (boxed_ans) buf_puts(b, ")");

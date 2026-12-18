@@ -7808,7 +7808,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       !nt_safe_nav(nt, recv) && !nt_safe_nav(nt, id)) {
     const char *inner = nt_str(nt, recv, "name");
     if (inner && (sp_streq(inner, "transform_values!") || sp_streq(inner, "transform_keys!")) &&
-        nt_ref(nt, recv, "receiver") >= 0 && !prog_may_own_name(nt, inner, 0) && !prog_may_own_name(nt, nm, 0)) {
+        nt_ref(nt, recv, "receiver") >= 0 && !prog_may_own_name(nt, inner, -1) && !prog_may_own_name(nt, nm, -1)) {
       nm = inner;
       recv = nt_ref(nt, recv, "receiver");
       nt_node_set_str(nt, id, "name", nm);

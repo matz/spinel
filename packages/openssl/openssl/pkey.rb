@@ -89,6 +89,10 @@ module OpenSSL
           raise Error, "EC group order unavailable" if @curve_name.nil?
           BN.new(Native.ec_group_order(@curve_name))
         end
+        def degree
+          raise Error, "EC_GROUP is not initialized" if @curve_name.nil?
+          Native.ec_group_degree(@curve_name)
+        end
         def generator
           bytes = Native.ec_point_mul(@curve_name, "".b, "1")
           raise Error, Native.last_error if bytes.empty?
@@ -97,8 +101,10 @@ module OpenSSL
         def initialize(curve)
           curve = curve.is_a?(Group) ? curve.curve_name : OpenSSL.send(:comparison_string, curve)
           raise ArgumentError, "string contains null byte" if curve.include?("\0")
-          @curve_name = Native.ec_curve_name(curve, 0).b
-          raise Error, "unknown curve name" if @curve_name.empty?
+          curve_name = Native.ec_curve_name(curve, 0).b
+          raise Error, "unknown curve name" if curve_name.empty?
+          @curve_name = curve_name
+          nil
         end
       end
 

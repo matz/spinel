@@ -136,6 +136,7 @@ module OpenSSL
     native_func :ec_check_point, [:string, :string],                  :int,     "sp_ec_check_point"
     native_func :ec_curve_name, [:string, :int], :string, "sp_ec_curve_name"
     native_func :ec_group_order, [:string], :any, "sp_ec_group_order"
+    native_func :ec_group_degree, [:string], :int, "sp_ec_group_degree"
     native_func :bn_integer, [:string, :int], :any, "sp_openssl_bn_integer"
     native_func :bn_string, [:any, :int], :cbinstr, "sp_openssl_bn_string"
     native_func :bn_compare, [:any, :any], :int, "sp_openssl_bn_compare"

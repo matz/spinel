@@ -1,0 +1,16 @@
+1
+nil
+#<NameError: no member 'zz' in struct>
+1
+nil
+nil
+1
+#<IndexError: offset 5 too large for struct(size:2)>
+#<IndexError: offset -3 too small for struct(size:2)>
+#<IndexError: offset 2 too large for struct(size:2)>
+NameError
+IndexError
+4
+#<NameError: no member 'q' in struct>
+#<IndexError: offset 2 too large for struct(size:2)>
+5

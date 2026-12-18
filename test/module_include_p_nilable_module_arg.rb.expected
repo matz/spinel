@@ -1,0 +1,14 @@
+true
+true
+true
+false
+false
+[TypeError, "wrong argument type nil (expected Module)"]
+[TypeError, "wrong argument type Integer (expected Module)"]
+[TypeError, "wrong argument type String (expected Module)"]
+[TypeError, "wrong argument type Class (expected Module)"]
+false
+true
+true
+false
+"wrong argument type nil (expected Module)"

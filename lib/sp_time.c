@@ -1076,6 +1076,13 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
   struct tm tmv;
   int32_t tm_off;
   int64_t tm_year64 = sp_timev_vtm_y(t, &tmv, &tm_off, NULL);
+  /* libc may shift tm_year by one for the ISO week year before adding 1900.
+     Use the same calendar in a safe 400-year cycle, then restore the year. */
+  int64_t year_shift = 0;
+  if (tm_year64 <= INT_MIN + 1900 || tm_year64 >= INT_MAX) {
+    tmv.tm_year = 100 + (int)(tm_year64 % 400);
+    year_shift = tm_year64 - (tmv.tm_year + 1900);
+  }
   /* one buffer per thread: threads run in parallel, and a shared one
      handed a thread another thread's result (#11352) */
   static SP_TLS char out[8192];
@@ -1361,7 +1368,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       if (d == 'G') {
         /* the ISO 8601 week-based year: C computes it, Ruby formats it */
         char gb[32];
-        if (strftime(gb, sizeof gb, "%G", &tmv)) yr = (int64_t)strtoll(gb, NULL, 10);
+        if (strftime(gb, sizeof gb, "%G", &tmv)) yr = (int64_t)strtoll(gb, NULL, 10) + year_shift;
       }
       /* the bare directive pads to four digits; a width, `_` or `-` takes
          the signed number and the padding below sizes it (the sign counts
@@ -1379,7 +1386,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       /* the ISO week-based year's last two digits, rounded as %y is */
       char gb[32];
       int64_t gy = strftime(gb, sizeof gb, "%G", &tmv)
-        ? (int64_t)strtoll(gb, NULL, 10)
+        ? (int64_t)strtoll(gb, NULL, 10) + year_shift
         : tm_year64;
       int64_t gc = gy >= 0 ? gy / 100 : (gy - 99) / 100;
       sp_time_put2(val, (int)(gy - gc * 100));

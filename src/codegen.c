@@ -6810,7 +6810,8 @@ static void note_frame_file(char *sym, int fid, const NodeTable *nt) {
                              sizeof(char *) * (size_t)g_bt_files_cap);
   }
   g_bt_files[g_bt_files_n++] = sym;
-  g_bt_files[g_bt_files_n++] = sp_xstrdup(path);
+  char mapped[SP_OUT_PATH_MAX];
+  g_bt_files[g_bt_files_n++] = sp_xstrdup(codegen_out_path(path, mapped, sizeof mapped));
 }
 static void note_method_file(Compiler *c, Scope *s) {
   if (!g_debug || s->def_node < 0) return;
@@ -31517,7 +31518,8 @@ char *codegen_program(const NodeTable *nt) {
   if (g_opt_debug) {
     buf_puts(body, "    sp_bt_enabled = 1;\n");
     buf_puts(body, "    sp_bt_srcfile = ");
-    emit_str_literal(body, c->nt->source_file ? c->nt->source_file : "source.rb");
+    { char mapped[SP_OUT_PATH_MAX];
+      emit_str_literal(body, c->nt->source_file ? codegen_out_path(c->nt->source_file, mapped, sizeof mapped) : "source.rb"); }
     buf_puts(body, ";\n");
     if (g_bt_files_n) {
       /* symbol, file pairs of the methods written in a required file */

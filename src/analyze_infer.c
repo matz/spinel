@@ -513,7 +513,7 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
    changes (builtin_ignores_block_at). */
 static int builtin_write_ignores_block(const char *nm) {
   static const char *const names[] = { "insert", "pop", "shift", "clear", "compact!", "delete_at", "flatten!",
-    "reverse!", "rotate!", "shuffle!", "slice!", NULL };
+    "reverse!", "rotate!", "shuffle!", "slice!", "store", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }

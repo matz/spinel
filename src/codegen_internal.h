@@ -1108,6 +1108,9 @@ void unit_pragma_reset(Buf *dst);
    path relative to the main file's directory, so the key does not change
    with how the main file was spelled on the command line. */
 void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
+enum { SP_OUT_PATH_MAX = 4352 };   /* the room a mapped path is written into */
+/* a source path as the C writes it: a leading --file-prefix-map OLD made NEW (buf holds the result when one is) */
+const char *codegen_out_path(const char *path, char *buf, size_t sz);
 
 /* Static regex-literal table: each distinct (source, flags) pair compiles
    lazily on first use via a per-literal getter (`g_re.name[i]`), called at

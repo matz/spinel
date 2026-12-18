@@ -27,6 +27,8 @@
 /* ---- output buffer ---- */
 
 typedef struct { char *p; size_t len, cap; } Buf;
+/* A span of a Buf's text: off, len bytes (buf_erase_ranges). */
+typedef struct { size_t off, len; } BufRange;
 
 /* Buffer ops (defined in codegen_util.c). Declared here, before the
    inline emit_indent below uses buf_puts -- otherwise the inline body
@@ -35,6 +37,7 @@ void buf_reserve(Buf *b, size_t extra);
 void buf_putn(Buf *b, const char *s, size_t n);
 void buf_puts(Buf *b, const char *s);
 void buf_erase(Buf *b, size_t off, size_t n);
+void buf_erase_ranges(Buf *b, BufRange *r, int n);
 void buf_insert_at(Buf *b, size_t at, const char *text);   /* text into b at byte offset at */
 void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

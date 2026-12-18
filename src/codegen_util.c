@@ -634,6 +634,27 @@ void buf_erase(Buf *b, size_t off, size_t n) {
   b->len -= n;
   b->p[b->len] = '\0';
 }
+/* Remove the n ranges r (each at most once, in any order; overlapping or
+   repeated ranges count as one span) in one pass: the text between them
+   moves once, however many ranges come before it. */
+static int buf_range_cmp(const void *x, const void *y) {
+  size_t a = ((const BufRange *)x)->off, b = ((const BufRange *)y)->off;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+void buf_erase_ranges(Buf *b, BufRange *r, int n) {
+  if (n <= 0 || !b->p) return;
+  if (n > 1) qsort(r, (size_t)n, sizeof *r, buf_range_cmp);
+  size_t w = r[0].off < b->len ? r[0].off : b->len, rd = w;
+  for (int i = 0; i < n; i++) {
+    size_t lo = r[i].off < b->len ? r[i].off : b->len;
+    size_t hi = r[i].len > b->len - lo ? b->len : lo + r[i].len;
+    if (lo > rd) { memmove(b->p + w, b->p + rd, lo - rd); w += lo - rd; rd = lo; }
+    if (hi > rd) rd = hi;
+  }
+  if (rd < b->len) { memmove(b->p + w, b->p + rd, b->len - rd); w += b->len - rd; }
+  b->len = w;
+  b->p[b->len] = '\0';
+}
 /* Insert `text` into `b` at byte offset `at` (at most its length). */
 void buf_insert_at(Buf *b, size_t at, const char *text) {
   if (!text || !text[0]) return;

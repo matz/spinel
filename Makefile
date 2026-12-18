@@ -1591,6 +1591,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/subdispatch_copy_unrooted.rb -c --no-line-map -o "$$tmp/scu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subdispatch_copy_unrooted: -c)"; ok=0; }; \
 	grep -qE '_gcf\.v\[[0-9]+\] = sp_box_nullable_obj_dyn\(\(void \*\)\(\(lv_a\)->iv_shape\), 0\);' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch's box of a call's answer lost its root)"; ok=0; }; \
 	grep -qE '\(\{ sp_RbVal _t[0-9]+ = _gcf\.v\[[0-9]+\]; sp_int _t[0-9]+ = lv_B[0-9]+_[0-9]+_i; sp_int _t[0-9]+ = 0; switch \(_t[0-9]+\.cls_id\)' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch roots its copy of a box its hold already rooted)"; ok=0; }; \
+	$(SPINEL) test/each_with_index_dead_enum_arm.rb -c --no-line-map -o "$$tmp/ewde.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (each_with_index_dead_enum_arm: -c)"; ok=0; }; \
+	awk '/ sp_weighted\(sp_FloatArray \* lv_a\) \{ *$$/,/^}/' "$$tmp/ewde.c" > "$$tmp/ewde_w.c"; \
+	grep -qE 'lv_s \+= ' "$$tmp/ewde_w.c" && \
+	! grep -qE '_cell[vh]?__y[0-9]+_recv|qeach_with_index_[0-9]+_y\b|SP_GC_ROOT_RBVAL' "$$tmp/ewde_w.c" || { echo "infer-test: FAIL (the block form of each_with_index declares and roots the locals of the Enumerator arm it leaves out)"; ok=0; }; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \

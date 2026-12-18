@@ -27126,15 +27126,16 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
   NodeTable *nt = (NodeTable *)c->nt;
   int list = comp_parent_map(c)[node];
   if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_history_versions(c, cls, 1, target, vs, VER_MAX_ARMS);
+  ElabVersion *vs;
+  int nv = elab_own_versions(c, cls, 1, target, &vs);
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->node != def) continue;
-    ver_need_history_vis(c, cls, 1, target);
+    ver_need_history_guard(c, cls, 1, target);
     int base = nt->count;
     char cell[32];
     ver_cell_name(vs[i].cell, cell);
     DispArm arm = { cell, vs[i].n, NULL, 0 };
+    free(vs);
     /* Runtime lookup raises directly, independent of lexical constants
        and any program-defined raise. */
     int args[] = { ast_int(nt, cls), ast_str(nt, target), ast_str(nt, class_ruby_name(c, cls)) };
@@ -27156,6 +27157,7 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
     }
     return 1;
   }
+  free(vs);
   return 0;
 }
 /* ...and one whose chain version cells a runtime operator/protocol hook tests (VerGuard.chain) */
@@ -28729,10 +28731,17 @@ static int ver_cells_put(Compiler *c) {
     int nv = g->cls < 0 ? elab_chain_versions(c, -1, 1, g->name, vs, VER_MAX_ARMS)
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
-                      : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
-    if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
+                      : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
+    /* A saved singleton alias reads one cell, regardless of how many
+       definitions have written it. A dispatch arm limit cannot truncate
+       those writes, even when a presence reader shares the guard. */
+    ElabVersion *own = NULL;
+    if (g->sg && nv < 0) nv = elab_own_versions(c, g->cls, 1, g->name, &own);
+    const ElabVersion *versions = own ? own : vs;
+    if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, versions, nv, pass);
     for (int j = 0; j < nv; j++)
-      ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);
+      ver_write_version(c, nt, par, &cells, &versions[j], g->vis, pass, &w, &nw, &nh);
+    free(own);
   }
   if (c->nver_vis_reads) ver_guard_writes(c, par, &cells, &w, &nw, &nh, pass);   /* (and a guarded call's, CallPlan.vis_cell) */
   int *rm_tgts = nrm ? sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)) : NULL;

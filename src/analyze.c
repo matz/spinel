@@ -3073,15 +3073,6 @@ static int dyn_path_value_root(Compiler *c, int par) {
   if (!root_value) return 0;
   return guess ? -1 : 1;
 }
-/* The superclass of class k, read from its definition while the passes
-   still place classes (ClassInfo.parent may not be set yet) */
-static int dyn_holder_parent(Compiler *c, int k) {
-  if (c->classes[k].parent >= 0) return c->classes[k].parent;
-  /* (the class its definition names, as resolve_parents reads it: `<
-     Base`, `< Other::Base`, `< Impl` after `Impl = Base`) */
-  int wr = -1, q = class_super_index(c, k, &wr);
-  return q == k || q < 0 ? -1 : q;
-}
 /* The one class or module whose leaf name is nm (-1 for none or two) */
 static int dyn_holder_named(Compiler *c, const char *nm) {
   int found = -1;
@@ -3108,7 +3099,7 @@ static int dyn_holder_reaches(Compiler *c, int a, int b) {
   const NodeTable *nt = c->nt;
   while (top > 0 && !found) {
     int k = work[--top];
-    int p = dyn_holder_parent(c, k);
+    int p = an_class_parent(c, k);
     if (p == b) { found = 1; break; }
     if (p >= 0 && p < c->nclasses && !seen[p]) { seen[p] = 1; work[top++] = p; }
     const ClassInfo *ci = &c->classes[k];
@@ -3200,7 +3191,7 @@ static int dyn_anc_build(Compiler *c, DynAnc *d, int k, int depth) {
   int cap = 256, n = 0, kpos = 0;
   int *L = sp_xmalloc(sizeof(int) * (size_t)cap);
   L[n++] = k;
-  int up = comp_class_is_module(c, &c->classes[k]) ? -1 : dyn_holder_parent(c, k), ok = 1;
+  int up = comp_class_is_module(c, &c->classes[k]) ? -1 : an_class_parent(c, k), ok = 1;
   if (up >= 0 && up != k) {
     int un = dyn_anc_build(c, d, up, depth + 1);
     if (un < 0 || n + un > cap) ok = 0;
@@ -38315,17 +38306,18 @@ static int splat_user_method_rejects(Compiler *c, const char *name, int n) {
 /* Positional bounds for a splat passed to a builtin constructor.
    The constructor row distinguishes an optional default from a size
    and optional fill. */
-static int splat_constructor_arity(const Compiler *c, const NodeTable *nt, int id, const char *name, int *lo) {
+static int splat_constructor_arity(Compiler *c, const NodeTable *nt, int id, const char *name, int *lo) {
   if (lo) *lo = 0;
   if (!is_new_name(name)) return -1;
   int recv = nt_ref(nt, id, "receiver");
-  const char *cn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
-  /* Range.new(first, last, exclude_end = false): each arm is the literal's
-     constructor spelling (desugar_class_literal_ctors) */
-  if (cn && sp_streq(cn, "Range") && sp_streq(name, "new")) {
+  /* Range takes the literal spelling that desugar_class_literal_ctors
+     can turn into a RangeNode. */
+  if (nt_kind(nt, recv) == NK_ConstantReadNode && is_range_class_name(key_name(c, recv)) &&
+      sp_streq(name, "new")) {
     if (lo) *lo = 2;
     return 3;
   }
+  const char *cn = cplan_const_builtin(c, id, recv);
   int sh = cn ? bop_share_named(BOP_CLASS_NEW, cn) : 0;
   if (sh == BSH_NEW_DEFAULT) return 1;
   /* A fill constructor consumes size and fill separately. */
@@ -38337,7 +38329,7 @@ static int splat_constructor_arity(const Compiler *c, const NodeTable *nt, int i
    singleton methods every class inherits)? Such a method never answers
    that call. */
 static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
-  const char *cn = nt_str(c->nt, recv, "name");
+  const char *cn = const_recv_builtin_name(c, recv);
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
   return s->is_cmethod && cn && kn && !sp_streq(kn, cn) && !is_object_root(kn);
 }
@@ -39868,7 +39860,6 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int fixed = argc - 1;
   for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) fixed--;
   int base = nt->count;
-  int encl = c->nscope[id];
   int pre[32];
   int npre = 0;
   char tn[64];
@@ -39890,8 +39881,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   NodeKind rk = nt_kind(nt, recv);
   /* (each arm's receiver holds what the call's did: the classes it can be, cls_fact_same) */
   int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
-  if (recv >= 0 && (!splat_leaf_node(nt, recv) ||
-                    (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk))))) {
+  /* Capacity lowering needs the static Hash receiver on each arm.
+     Check a qualified constant here, before evaluating any arguments,
+     even if dispatch will take the arity error arm. */
+  if (ctor == 1 && rk == NK_ConstantPathNode && blockarg_plain_read(nt, recv) &&
+      nt_argv_kwh(nt, argv, argc) >= 0) {
+    pre[npre++] = recv;
+  }
+  else if (recv >= 0 && (!splat_leaf_node(nt, recv) ||
+                         (last_run >= 0 && nt_is_lvar_or_ivar_read_kind(rk)))) {
     recv = sd_hold(c, nt, comp_scope_of(c, id), id, "splr", -1, recv, pre, &npre);
   }
   int fargs[24];
@@ -40226,7 +40224,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   nt_node_set_ref(nt, id, "receiver", paren);
   nt_node_set_ref(nt, id, "block", -1);
   nt_node_set_ref(nt, id, "arguments", -1);
-  comp_stamp_new_scope(c, base, encl);
+  comp_stamp_nodes_from(c, base, id);
   return 1;
 }
 /* Is the call `recv.m(*rest, &block)` (or with no block), rest the

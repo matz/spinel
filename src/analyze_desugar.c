@@ -18413,11 +18413,10 @@ static int fwd_bam_lambda_count(Compiler *c, int ex) {
    its blockless form. */
 static int fwd_cmethod_runs(Compiler *c, int id, int recv, TyKind *pty) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
+  const char *cls = cplan_const_builtin(c, id, recv);
   int ny = 0;
   const char *ycls = NULL;
-  if (builtin_cmethod_block_use(key_name(c, recv), cplan_call_name(nt, id), &ny, &ycls) != BU_RUNS || ny < 1 || ny > 4) return 0;
-  if (!cplan_builtin_call(c, id) && cplan_const_user(c, id, recv, 1).mi >= 0) return 0;
+  if (!cls || builtin_cmethod_block_use(cls, cplan_call_name(nt, id), &ny, &ycls) != BU_RUNS || ny < 1 || ny > 4) return 0;
   switch (ycls ? builtin_core_class_slot(ycls) : -1) {
     case CORE_INTEGER: pty[0] = TY_INT; break;
     case CORE_FLOAT: pty[0] = TY_FLOAT; break;
@@ -18439,9 +18438,9 @@ static int fwd_cmethod_runs(Compiler *c, int id, int recv, TyKind *pty) {
 static int fwd_order_ignored_block_arg(Compiler *c, int id, int blk, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (ex < 0 || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || nt_int(nt, blk, "fwd_ign_ordered", 0)) return 0;
-  if (builtin_cmethod_block_use(key_name(c, recv), cplan_call_name(nt, id), NULL, NULL) != BU_IGNORES) return 0;
-  if (!cplan_builtin_call(c, id) && cplan_const_user(c, id, recv, 1).mi >= 0) return 0;
+  if (ex < 0 || nt_int(nt, blk, "fwd_ign_ordered", 0)) return 0;
+  const char *cls = cplan_const_builtin(c, id, recv);
+  if (!cls || builtin_cmethod_block_use(cls, cplan_call_name(nt, id), NULL, NULL) != BU_IGNORES) return 0;
   int ac = 0, acts = 0;
   const int *av = call_args(nt, id, &ac);
   for (int k = 0; k < ac; k++) acts |= fwd_call_arg_acts(c, av, ac, k);
@@ -35677,8 +35676,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       if (rlv && rlv->is_param) elem = TY_POLY;
     }
     /* Array.new(n) { } yields the index */
-    if (m == 0 && sp_streq(nm, "new") && argc == 1 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-        nt_name_is(nt, recv, SYM_ARRAY)) {
+    if (m == 0 && sp_streq(nm, "new") && argc == 1 && is_array_class_name(cplan_const_builtin(c, id, recv))) {
       m = 1;
       elem = TY_INT;
     }

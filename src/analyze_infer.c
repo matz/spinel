@@ -13515,16 +13515,15 @@ static int branch_diverges(Compiler *c, int b) {
    node_is_empty_container. */
 static int an_empty_container_new(Compiler *c, int b) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, b, "name");
+  if (!nt_name_is(nt, b, SYM_NEW)) return 0;
   int r = nt_ref(nt, b, "receiver");
-  if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, r);
-  int a = nt_ref(nt, b, "arguments");
-  int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
-  int k = 0;
-  if (rn && sp_streq(rn, "Array")) k = an == 0 && nt_ref(nt, b, "block") < 0 ? 1 : 0;
-  else if (rn && sp_streq(rn, "Hash")) k = an <= 1 ? 2 : 0;
-  return k && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
+  int n;
+  nt_call_args(nt, b, &n);
+  if (n > 1) return 0;
+  if (cplan_hash_new(c, b, 1)) return 2;
+  return !n && nt_ref(nt, b, "block") < 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+         is_array_class_name(key_name(c, r)) &&
+         (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0);
 }
 
 /* An empty `[]` / `{}` carries no element type of its own, so it caches

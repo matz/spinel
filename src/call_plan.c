@@ -3626,15 +3626,11 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
 }
 
-int cplan_hash_new(Compiler *c, int call, int fresh) {
-  const NodeTable *nt = c->nt;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW)) return 0;
-  int recv = nt_ref(nt, call, "receiver");
-  if (const_recv_core_class(c, recv) != CORE_HASH) return 0;
+/* Splitting a constructor on the length of a splat can otherwise raise
+   ArgumentError on a call that must first fail method lookup. */
+static int builtin_new_access(Compiler *c, int call, int recv) {
   int ci = const_node_class_index(c, recv);
   if (ci < 0) return 1;
-  if (cplan_const_user(c, call, recv, fresh).mi >= 0) return 0;
-  if (nt_name_is(nt, recv, SYM_HASH_CLS)) return 1;
   if (cplan_cmethod_undef_at(c, call, ci, "new")) return 0;
   if (!cplan_call_enforces_vis(c, call)) return 1;
   /* Resolve aliases at the call's point. In a deferred body a word
@@ -3651,9 +3647,27 @@ int cplan_hash_new(Compiler *c, int call, int fresh) {
         vis = elab_method_vis_held_from(c, ci, "new", 1, elab_point_of(c, sc->def_node));
     }
     if (framed) elab_plan_leave(c);
-    if (!known || vis >= 0) return vis == SP_VIS_PUBLIC;
+    /* A protected call still depends on the caller's class. */
+    if (vis == SP_VIS_PROTECTED) return cplan_cmethod_protected_open(c, call, ci);
+    if (vis >= 0) return vis == SP_VIS_PUBLIC;
   }
   return cplan_cmethod_visible(c, call, ci, "new");
+}
+
+const char *cplan_const_builtin(Compiler *c, int id, int recv) {
+  const char *cls = const_recv_builtin_name(c, recv);
+  if (!cls || cplan_const_user(c, id, recv, 1).mi >= 0) return NULL;
+  if (nt_name_is(c->nt, id, SYM_NEW) && !builtin_new_access(c, id, recv)) return NULL;
+  return cls;
+}
+
+int cplan_hash_new(Compiler *c, int call, int fresh) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW)) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  return const_recv_core_class(c, recv) == CORE_HASH &&
+         cplan_const_user(c, call, recv, fresh).mi < 0 &&
+         (nt_name_is(nt, recv, SYM_HASH_CLS) || builtin_new_access(c, call, recv));
 }
 
 int cplan_plain_hash_new(Compiler *c, int call, int fresh) {
@@ -22198,6 +22212,19 @@ int cplan_cmethod_list_vis(Compiler *c, int id, int cls, const char *name, int v
   return own ? cplan_method_vis(c, id, cls, name, CPV_CMETHOD, NULL) : vis;
 }
 
+int cplan_cmethod_protected_open(Compiler *c, int id, int owner) {
+  if (nt_str(c->nt, id, "vis_enforce")) return 0;
+  if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
+      nt_int(c->nt, id, "self_call", 0)) return 1;
+  const Scope *cm;
+  int caller = cplan_site_self_class(c, id, &cm);
+  if (owner < 0) return 0;
+  /* Splat lowering can ask before resolve_parents has linked the chain. */
+  for (int n = 0; caller >= 0 && n < c->nclasses; n++, caller = an_class_parent(c, caller))
+    if (caller == owner) return 1;
+  return 0;
+}
+
 /* Whether the boxed class arm calls the method rather than raising for
    its visibility. Explicit self may call private methods too.
    The class-body self stamp identifies the caller of a protected call. */
@@ -22209,13 +22236,7 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
   int vis = cplan_method_vis(c, id, ci, name, CPV_CMETHOD, &owner);
   /* A missing entry cannot take the visibility of a future alias. */
   if (vis != SP_VIS_PUBLIC && name && cls_guarded_miss(c, id, ci, name)) return 1;
-  if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {
-    if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
-        nt_int(c->nt, id, "self_call", 0)) return 1;
-    Scope *s = comp_scope_of(c, id);
-    int caller = s && s->is_cmethod ? s->class_id : -1;
-    if (caller >= 0 && owner >= 0 && is_descendant(c, caller, owner)) return 1;
-  }
+  if (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, owner)) return 1;
   if (vis != SP_VIS_PUBLIC && !nt_str(c->nt, id, "vis_enforce") &&
       (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode || nt_int(c->nt, id, "self_call", 0)) &&
       cplan_has_method_missing(c, id, ci, 1)) return 1;

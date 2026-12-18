@@ -8718,8 +8718,11 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
     /* a Range selects the run it covers, as the typed values_at does: an
        end past the array reads nil, an endless one stops at the last, and a
        start before the front is CRuby's RangeError. It read as the index 0. */
-    if (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].cls_id == SP_BUILTIN_RANGE) {
-      sp_Range r = sp_range_ix(*(sp_Range *)idx->data[i].v.p);
+    /* (a Float Range's ends are offsets as NUM2LONG reads them, sp_frange_ix, as the typed values_at reads it) */
+    if (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].v.p &&
+        (idx->data[i].cls_id == SP_BUILTIN_RANGE || idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE)) {
+      sp_Range r = idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE ? sp_frange_ix(*(sp_FloatRange *)idx->data[i].v.p)
+                                                                 : sp_range_ix(*(sp_Range *)idx->data[i].v.p);
       sp_int f = r.nobeg ? 0 : r.first;
       if (f < 0) f += alen;
       if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
@@ -8730,11 +8733,8 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
       }
       continue;
     }
-    /* a Symbol or true is no offset: it read an element, as a Float Range
-       still does */
-    sp_int k = idx->data[i].tag == SP_TAG_INT ? idx->data[i].v.i
-             : (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE)
-               ? sp_poly_to_i(idx->data[i]) : sp_poly_ary_offset(idx->data[i], alen);
+    /* a Symbol or true is no offset: it read an element */
+    sp_int k = idx->data[i].tag == SP_TAG_INT ? idx->data[i].v.i : sp_poly_ary_offset(idx->data[i], alen);
     if (k < 0) k += alen;
     sp_PolyArray_push(out, (k < 0 || k >= alen) ? sp_box_nil() : sp_poly_arr_get(v, k));
   }

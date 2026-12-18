@@ -1370,11 +1370,28 @@ int np_check_ahead_ok(Compiler *c, int id, int fe) {
   for (int i = 0; i < an; i++) if (!np_operand_pure(c, av[i])) return 0;
   return 1;
 }
+/* Is call id's `&fe`, bound as written (a method_missing or a to_proc of
+   the program's may convert a boxed value), a boxed local no method of the
+   program's takes: every receiver that answers is a builtin reader that
+   leaves the block unused (`o.first(1, &c)` on an Array or a String)?
+   Nothing would convert it, and CRuby converts it ahead of the call (a
+   TypeError for an Integer): the check ahead is its one conversion. */
+static int np_unused_boxed_conv(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  if (blk < 0 || recv < 0 || !name || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int fe = nt_ref(nt, blk, "expression");
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED) return 0;
+  if (repr_of(c, recv).kind != RK_BOXED || !builtin_ignores_block_at(c, id, name)) return 0;
+  return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
   int cb = cplan_block_arg(c, id, &cn);
-  if (cb == CB_BINDS || np_block_node == id) return 0;
+  if (np_block_node == id) return 0;
+  if (cb == CB_BINDS && !np_unused_boxed_conv(c, id)) return 0;
   int fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
   int recv = nt_ref(nt, id, "receiver"), an = 0;
   const int *av = call_args(nt, id, &an);

@@ -438,6 +438,10 @@ class DateTime < Date
     when 3
       ajd, of_r, sg = array
       sg = normalize_start(sg)
+      if of_r < -1 || of_r > 1
+        warn("invalid offset is ignored", uplevel: 1) if $VERBOSE
+        of_r = 0
+      end
       of_sec = (of_r * 86400).to_i
       # Reconstruct local JD and time from AJD
       local_r = ajd + 0.5r + of_r

@@ -35,3 +35,20 @@ end
   rest = [{1 => 3}, {1 => 4}]
   p receiver.merge(*rest) { |_, old, value| rest[1] = {1 => 9}; [old, value] }
 end
+
+# A later splat can run user code even when its operand is a local read.
+class LaterSources
+  def initialize(first)
+    @first = first
+  end
+  def to_a
+    @first.clear
+    [{x: 3}]
+  end
+end
+[Alternate.new, {x: 1}].each do |r|
+  a = [{x: 2}]
+  b = [LaterSources.new(a), 42].first
+  p r.merge(*a, *b) { |_, old, value| [old, value] }
+  p a
+end

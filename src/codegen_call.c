@@ -11907,7 +11907,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
              handed over (`*keys, (keys[0] = 2)`): the arms read the elements
              the splat had when it ran */
           int splat_later = block_pass;
-          for (int z = a + 1; z < argc && !splat_later; z++) splat_later = subtree_has_side_effect(c, argv[z]);
+          /* Expanding even a plain read can call to_a on a boxed object. */
+          for (int z = a + 1; z < argc && !splat_later; z++)
+            splat_later = nt_kind(nt, argv[z]) == NK_SplatNode || subtree_has_side_effect(c, argv[z]);
           emit_root_ptrf(b, "sp_PolyArray", atmp[a], " ", "%s%s%s", splat_later ? "sp_PolyArray_dup(" : "", sval.p ? sval.p : "NULL", splat_later ? ")" : "");
           free(sval.p);
           /* Expanding even a local takes a snapshot here. A later

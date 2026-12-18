@@ -23585,6 +23585,12 @@ static int fwd_enclosing_class(const NodeTable *nt, int def) {
     if (class_def_is_class(nt, id) && fwd_body_holds(nt, id, def)) return id;
   return -1;
 }
+static int fwd_class_value_new(const NodeTable *nt, int call) {
+  if (!nt_name_is(nt, call, SYM_NEW)) return 0;
+  int r = nt_ref(nt, call, "receiver");
+  return r >= 0 && nt_kind(nt, r) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, r));
+}
+
 /* The shape `k.new(...)` reaches when `k` is a class held in a value: the
    one every initialize has, or else every channel some initialize takes,
    and a positional rest when no class defines one. A class-value `new`
@@ -23885,8 +23891,30 @@ static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char
   }
   return 1;
 }
-static int any_call_passes_keywords(const NodeTable *nt, const char *name);
-static int any_call_passes_block(const NodeTable *nt, const char *name);
+/* Which of the requested channels do callers supply? A class value
+   can select a builtin even beside an unrelated initialize. Count
+   positionals after the wrapper's leading parameters in that case,
+   and let another ... supply all three channels. */
+static int fwd_caller_channels(const NodeTable *nt, const char *name, int want, int nlead) {
+  int shape = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int skip;
+    if (!fwd_call_names(nt, id, name, &skip)) continue;
+    if (nt_ref(nt, id, "block") >= 0) shape |= 4;
+    if (want & 3) {
+      int ac;
+      const int *av = nt_call_args(nt, id, &ac);
+      if (ac > skip && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) { shape |= 2; ac--; }
+      if ((want & 1) && ac > skip) {
+        if (nt_kind(nt, av[ac - 1]) == NK_ForwardingArgumentsNode) return want;
+        if (ac - skip > nlead || nt_argv_has_splat(nt, av, ac)) shape |= 1;
+      }
+    }
+    if ((shape & want) == want) break;
+  }
+  return shape & want;
+}
+
 /* a name whose builtin takes any arguments: a proc's call, a send */
 static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
@@ -23904,7 +23932,7 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
       int cls = fwd_enclosing_class(nt, def);
       if (cls >= 0 && cplan_undef_before(fx->c, call, elab_header_class(fx->c, cls, NULL, NULL), name)) {
         const char *dname = nt_str(nt, def, "name");
-        return 1 | (any_call_passes_keywords(nt, dname) ? 2 : 0) | (any_call_passes_block(nt, dname) ? 4 : 0);
+        return 1 | fwd_caller_channels(nt, dname, 6, 0);
       }
     }
     if (!fwd_any_def_named(fx, name) || fwd_same_name_builtin(fx, def, call, name)) return FWD_BUILTIN;
@@ -23915,8 +23943,8 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
        (keywords into `pr.call(...)` were dropped beside json's call) */
     if (sh >= 0 && fwd_takes_anything_name(name)) {
       const char *dname = nt_str(nt, def, "name");
-      if (dname && any_call_passes_keywords(nt, dname)) sh |= 3;
-      if (dname && any_call_passes_block(nt, dname)) sh |= 4;
+      int extra = dname ? fwd_caller_channels(nt, dname, 6, 0) : 0;
+      sh |= extra | ((extra & 2) ? 1 : 0);
     }
     /* every def of the name a `...` forwarder (io-event's Timers::Handle
        `def call(...) = @block.call(...)`, its own name): a name that takes
@@ -23978,14 +24006,6 @@ static int def_exists_by_name(const NodeTable *nt, const char *name) {
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, name)) return 1;
-  }
-  return 0;
-}
-static int any_call_passes_block(const NodeTable *nt, const char *name) {
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int skip;
-    if (fwd_call_names(nt, id, name, &skip) && nt_ref(nt, id, "block") >= 0) return 1;
   }
   return 0;
 }
@@ -25355,17 +25375,6 @@ int desugar_anon_block_param_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
-/* does any call of `name` pass keywords (a trailing `k: v` / `**h`)? */
-static int any_call_passes_keywords(const NodeTable *nt, const char *name) {
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int skip;
-    if (!fwd_call_names(nt, id, name, &skip)) continue;
-    int ac; const int *av = nt_call_args(nt, id, &ac);
-    if (ac >= 1 + skip && av && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) return 1;
-  }
-  return 0;
-}
 /* Does a def of `name` other than `self` still take `...`? */
 static int fwd_def_still_forwards(const NodeTable *nt, const char *name, int self) {
   for (int id = 0; id < nt->count; id++) {
@@ -25550,7 +25559,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
              channel always, keywords when a caller passes them, the block
              when one passes a block). A fixed-arity builtin keeps the
              refusal below. */
-          sh = 1 | (any_call_passes_keywords(nt, dname) ? 2 : 0) | (any_call_passes_block(nt, dname) ? 4 : 0);
+          sh = 1 | fwd_caller_channels(nt, dname, 6, 0);
         }
         /* A forwarder no call names, of a name the runtime calls itself
            in the shape of the builtin it forwards to (fwd_uncalled_rest),
@@ -25562,7 +25571,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
            program's `x.to_json` beside json's `obj.to_json(state)`: the
            builtin takes each count, spread from the rest; keywords keep the
            refusal below) */
-        else if (arity == -2 || (arity == -1 && fwd_uncalled_rest(dname) && !any_call_passes_keywords(nt, dname))) {
+        else if (arity == -2 || (arity == -1 && fwd_uncalled_rest(dname) && !fwd_caller_channels(nt, dname, 2, 0))) {
           if (!fwd_uncalled_rest(dname)) { ok = 0; break; }
           nt_node_set_int(nt, def, "fwd_builtin", 1);
           sh = 1 | (sp_streq(dname, "each") ? 4 : 0);
@@ -25573,26 +25582,24 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
                                        "pass the same number of positional arguments");
         }
       }
-      int recv = is_super ? -1 : nt_ref(nt, id, "receiver");
       /* A class value's `new` passing keywords has no arm for a Struct or
          Data class: the call is refused where it is emitted
          (refuse_prepass_at_emit), so --defer-refusals defers it to the
          method holding it, and the forward is rewritten with both channels
          meanwhile. Refused here, it stopped the build of a program that
          never runs the line (activerecord's Relation.create). */
-      if (is_new && sh == -2 && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
-          nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) {
+      int dyn_new = !is_super && fwd_class_value_new(nt, id);
+      if (dyn_new && sh == -2) {
         nt_node_set_int(nt, id, "fwd_new_class_value", 1);
-        sh = 3 | (any_call_passes_block(nt, dname) ? 4 : 0);
+        sh = 3;
       }
+      if (dyn_new && sh >= 0) sh |= fwd_caller_channels(nt, dname, 7, nlead);
       /* A yielding initialize or parent keeps the __fwd_N model, which
          forwards only a `super(...)` that passes nothing before the `...` */
       if (is_zsuper && nlead < 0) { ok = 0; break; }
       int lead = is_zsuper ? nlead : ac - 1;
       /* A Class value's `new` builds a yielding initialize through its proc
          form, which takes the block as the `&` this rewrite passes. */
-      int dyn_new = is_new && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
-                    nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode;
       if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && fwd_any_def_yields(nt, cn)) {
         ok = 0; break;
       }
@@ -25649,7 +25656,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     /* A pure super forwarder passes its block implicitly. A wrapper
        that also uses the block needs the explicit & for the splice. */
     int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def);
-    int fwd_block = !implicit_block && ((shape & 4) || any_call_passes_block(nt, dname));
+    int fwd_block = !implicit_block && ((shape & 4) || fwd_caller_channels(nt, dname, 4, 0));
     int base = nt->count;
     /* def m(a, ...) -> def m(a, __fwdb_0, __fwdb_1) for the two arguments
        its callers pass on, after any optionals, which they then fill */
@@ -25730,6 +25737,16 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         if (sp < 0) continue;
         nt_node_set_ref(nt, sp, "expression", -1);
         nargs[nn++] = sp;
+        /* A class-value constructor consumes the spread as one array.
+           Fold leading operands into that array before binding keywords. */
+        if (nn > 1 && fwd_class_value_new(nt, call)) {
+          int list = fwd_new_node_like(nt, call, "ArrayNode");
+          nt_node_set_arr(nt, list, "elements", nargs, nn);
+          int all = fwd_new_node_like(nt, call, "SplatNode");
+          nt_node_set_ref(nt, all, "expression", list);
+          nargs[0] = all;
+          nn = 1;
+        }
       }
       if (shape & 2) {
         int kh = fwd_new_node_like(nt, call, "KeywordHashNode");

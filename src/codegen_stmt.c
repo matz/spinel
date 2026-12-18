@@ -14738,7 +14738,8 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
        the slot's own name so the exits below read it unchanged */
     int hconv = has_retval && self->oret_ty == TY_STRING && self->retv_ty == TY_STRING &&
                 self->oret_h != self->retv_h;
-    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty &&
+    /* Not into a funnel with no value: a top level's or a void method's return carries none, and `void _rvo` does not build */
+    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty && !ty_is_nil_or_void(self->oret_ty) &&
                (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);

@@ -14,6 +14,11 @@ def first_or_return(a)
   (a[0] || (return -1)).v
 end
 
+D = Data.define(:x, :y)
+def data_or_return(k)
+  (k > 0 ? D.new(x: k, y: 2) : (return -3)).x
+end
+
 def find(a, k) = a.find { |b| b.v == k }
 def found_or_throw(a, k) = (find(a, k) || throw(:none, :missing)).v
 
@@ -36,3 +41,5 @@ p first_or_return(full)
 p first_or_return(empty)
 p catch(:none) { found_or_throw(full, 8) }
 p catch(:none) { found_or_throw(full, 9) }
+p data_or_return(4)
+p data_or_return(0)

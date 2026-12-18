@@ -2983,7 +2983,9 @@ int ie_caller_class_value(Compiler *c, int id) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
     if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];
-    if (nt_kind(c->nt, call) == NK_CallNode && nt_ref(c->nt, call, "block") == at) {
+    /* Creating a Proc does not invoke its block. For a single-use &pr,
+       the rebound map below identifies the call that supplies self. */
+    if (nt_kind(c->nt, call) == NK_CallNode && nt_ref(c->nt, call, "block") == at && !is_proc_create(c, call)) {
       target = ie_class_block_caller(c, call, at);
       if (target >= -1) return target;
     }

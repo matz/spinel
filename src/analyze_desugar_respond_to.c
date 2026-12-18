@@ -447,9 +447,8 @@ int desugar_respond_to_missing(Compiler *c) {
     NodeKind k0 = nt_kind(nt, argv[0]);
     const char *sym = k0 == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                     : k0 == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
-    /* a name known only at run time (a local, `s.to_sym`) is asked as
-       `respond_to_missing?(name.to_sym, ...)`, the name held as the
-       receiver is: CRuby asks it whatever spelled the name */
+    /* Both the table lookup and respond_to_missing? use the same
+       symbol. Convert once, after evaluating the optional argument. */
     int computed = !sym && !nt_is_nonpos_arg_kind(k0);
     if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id) || rtm_class_own(c, id))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
@@ -468,13 +467,22 @@ int desugar_respond_to_missing(Compiler *c) {
     int itemp = a1 >= 0 ? rtm_hold(c, nt, id, a1, ti, &iw) : 0;
     if (rtemp < 0 || ntemp < 0 || itemp < 0) continue;
     /* the method-table answer: the call as written, on the temps */
+    char ts[64];
+    int sw = -1;
+    if (computed) {
+      snprintf(ts, sizeof ts, "__rtm_s%s", comp_node_tag(c, id));
+      int key = rtm_read(c, nt, id, a0, tn, ntemp);
+      int conv = ast_call_args(nt, -1, "__rtm_method_name", &key, 1);
+      nt_mark_builtin_call(nt, conv);
+      sw = an_temp_node(nt, comp_scope_of(c, id), ts, conv);
+    }
     int keep = c->has_cm_builtin_alias ? an_record_alias_pred(c, id, 1) : -1;
     if (keep < 0) {
       keep = nt_clone_subtree(nt, id);
       nt_node_set_int(nt, keep, "rtm_or", 1);
       if (recv >= 0) nt_node_set_ref(nt, keep, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
       { int ka = nt_new_node(nt, "ArgumentsNode"), kv[2];
-        kv[0] = computed ? rtm_read(c, nt, id, a0, tn, ntemp) : nt_clone_subtree(nt, a0);
+        kv[0] = computed ? an_temp_node(nt, comp_scope_of(c, id), ts, -1) : nt_clone_subtree(nt, a0);
         if (a1 >= 0) kv[1] = rtm_read(c, nt, id, a1, ti, itemp);
         nt_node_set_arr(nt, ka, "arguments", kv, a1 >= 0 ? 2 : 1);
         nt_node_set_ref(nt, keep, "arguments", ka); }
@@ -482,13 +490,7 @@ int desugar_respond_to_missing(Compiler *c) {
     /* respond_to_missing?(:m, include_all as true or false) */
     int rr = recv >= 0 ? rtm_read(c, nt, id, recv, tr, rtemp) : nt_new_node(nt, "SelfNode");
     int sn;
-    if (computed) {
-      sn = nt_new_node(nt, "CallNode");
-      /* Method-name coercion does not send to_sym to a String subclass. */
-      nt_mark_builtin_call(nt, sn);
-      nt_node_set_str(nt, sn, "name", "to_sym");
-      nt_node_set_ref(nt, sn, "receiver", rtm_read(c, nt, id, a0, tn, ntemp));
-    }
+    if (computed) sn = an_temp_node(nt, comp_scope_of(c, id), ts, -1);
     else {
       sn = nt_new_node(nt, "SymbolNode");
       nt_node_set_str(nt, sn, "value", sbuf);
@@ -505,10 +507,11 @@ int desugar_respond_to_missing(Compiler *c) {
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
     nt_node_set_ref(nt, orn, "right", rtm_bool_of(nt, mc));
-    int stm[4], ns = 0;
+    int stm[5], ns = 0;
     if (rw >= 0) stm[ns++] = rw;
     if (nw >= 0) stm[ns++] = nw;
     if (iw >= 0) stm[ns++] = iw;
+    if (sw >= 0) stm[ns++] = sw;
     stm[ns++] = orn;
     int body = ast_stmts(nt, stm, ns);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

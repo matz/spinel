@@ -6050,6 +6050,22 @@ int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc) {
      keep the program's definition in view too */
   return comp_name_answered(c, name, 0) || udm_aliased_name(c, name);
 }
+/* `recv.members` where recv is written `<expr>.class` and its type is a
+   Class value: a program with a Struct or Data class and no `members` method
+   of its own (analyze_infer types it, codegen switches on the class id). */
+int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (rt != TY_CLASS || !c->has_record || nt_kind(nt, recv) != NK_CallNode) return 0;
+  if (!sp_streq(nt_str(nt, recv, "name"), "class") || nt_ref(nt, recv, "arguments") >= 0) return 0;
+  int ncc = 0;
+  comp_cmethod_candidates(c, "members", &ncc);
+  if (ncc > 0 || an_user_defines_method(c, "members")) return 0;
+  /* (a `class << self; attr_reader :members; end` answers the call) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_is_sg_reader(&c->classes[k], "members")) return 0;
+  return 1;
+}
+
 int an_user_defines_method(Compiler *c, const char *name) {
   if (an_builtin_only_p()) return 0;   /* deriving the builtin-only answer (#3459) */
   /* Copied bodies are call-plan targets, not Ruby method names. */

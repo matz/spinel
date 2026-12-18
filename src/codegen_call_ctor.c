@@ -6563,6 +6563,26 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, " _t%d; })", rm);
       return 1;
     }
+    /* `self.class.members` in a Struct subclass's method: the members of
+       the Struct or Data class it holds at run time; another class raises
+       CRuby's NoMethodError */
+    if (mci < 0 && an_struct_members_of_class_value(c, recv, repr_as_ty(c, recv))) {
+      int tk = ++g_tmp, rm = ++g_tmp;
+      buf_printf(b, "({ sp_Class _t%d = ", tk);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d); switch (_t%d.cls_id) {", rm, rm, tk);
+      for (int k = 0; k < c->nclasses; k++) {
+        ClassInfo *kc = &c->classes[k];
+        if (!kc->is_struct) continue;
+        buf_printf(b, " case %d: _t%d = sp_PolyArray_new();", k, rm);
+        for (int i = 0; i < kc->nmembers; i++)
+          buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", rm, comp_sym_intern(c, kc->ivars[i] + 1));
+        buf_puts(b, " break;");
+      }
+      buf_printf(b, " default: sp_raise_nomethod(sp_stage_recv_msg(sp_sprintf(\"undefined method 'members' for class %%s\", sp_class_to_s(_t%d)), sp_box_class(_t%d))); }", tk, tk);
+      buf_printf(b, " _t%d; })", rm);
+      return 1;
+    }
   }
   /* StructClass.keyword_init?, where the call reaches no program one
      (call_target) -> whether the struct was defined keyword_init: true

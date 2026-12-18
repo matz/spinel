@@ -8936,9 +8936,22 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    yields its values; anything else is walked as it is. */
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
-/* Hash#slice's one-key copy, as sp_StrPolyHash_slice_into: one probe, and
-   the matched entry's stored key goes in with its value. */
-static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash*dst,sp_PolyPolyHash*src,sp_RbVal k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT(dst);SP_GC_ROOT(src);SP_GC_ROOT_RBVAL(k);if(k.tag==SP_TAG_OBJ&&k.cls_id==SP_BUILTIN_STRBUF&&k.v.p&&!((sp_gc_hdr*)((char*)k.v.p-sizeof(sp_gc_hdr)))->scan&&!sp_str_is_frozen_val(sp_String_cstr((sp_String*)k.v.p)))k=sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String*)k.v.p)));sp_int idx=sp_PolyPolyHash_find_slot(src,k);if(idx<0)return;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_PolyPolyHash_set(dst,k,v);}
+/* Hash#slice probes with the supplied key. Only an ordinary Hash can
+   snapshot a mutable String before the probe. An identity Hash must
+   look up and insert the original object. */
+static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash *dst, sp_PolyPolyHash *src, sp_RbVal k) {
+  if (SP_UNLIKELY(!src)) sp_nil_recv("slice");
+  SP_GC_ROOT(dst); SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(k);
+  if (!src->ident && k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF && k.v.p &&
+      !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan &&
+      !sp_str_is_frozen_val(sp_String_cstr((sp_String *)k.v.p)))
+    k = sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String *)k.v.p)));
+  sp_int idx = sp_PolyPolyHash_find_slot(src, k);
+  if (idx < 0) return;
+  sp_RbVal v = src->vals[idx];
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyPolyHash_set(dst, k, v);
+}
 /* Marshal.dump/load hash vtable slots (sp_marshal_v.hash_new/hash_set):
    kept here (not moved to lib/sp_cold.c with the rest of the sp_marv_*
    vtable fns) since they'd otherwise force sp_PolyPolyHash_new/set --

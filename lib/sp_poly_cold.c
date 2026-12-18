@@ -1902,109 +1902,41 @@ static inline int sp_poly_is_prim_hash_kind(int cls_id)
          cls_id == SP_BUILTIN_INT_STR_HASH || cls_id == SP_BUILTIN_INT_INT_HASH;
 }
 
-static inline uint64_t sp_rbval_raw_hash(sp_RbVal a)
-{
-  uint64_t x = (uint64_t)(unsigned int)a.tag;
-  switch (a.tag) {
-    case SP_TAG_NIL: break;
-    case SP_TAG_BOOL: x = (x << 1) | (uint64_t)(a.v.b != 0); break;
-    case SP_TAG_INT:
-    case SP_TAG_SYM:
-    case SP_TAG_ENCODING: x ^= (uint64_t)(unsigned long long)a.v.i; break;
-    case SP_TAG_FLT: {
-      uint64_t bits = 0;
-      memcpy(&bits, &a.v.f, sizeof(bits) < sizeof(a.v.f) ? sizeof(bits) : sizeof(a.v.f));
-      x ^= bits;
-      break;
-    }
-    case SP_TAG_BIGINT: x ^= (uint64_t)(uintptr_t)a.v.p; break;
-    case SP_TAG_CLASS:
-      x ^= ((uint64_t)(unsigned int)a.cls_id << 32) ^
-           (a.cls_id == SP_CLASS_BY_NAME ? (uint64_t)(uintptr_t)a.v.s : (uint64_t)(unsigned long long)a.v.i);
-      break;
-    case SP_TAG_OBJ:
-    default:
-      x ^= ((uint64_t)(unsigned int)a.cls_id << 32) ^ (uint64_t)(uintptr_t)a.v.p;
-      break;
-  }
-  x ^= x >> 30;
-  x *= 0xbf58476d1ce4e5b9ULL;
-  x ^= x >> 27;
-  x *= 0x94d049bb133111ebULL;
-  x ^= x >> 31;
-  return x;
+/* Relocate an entry after a Ruby callback without another hash or eql?.
+   The same object can occupy two entries under different cached hashes. */
+static sp_int sp_hash_raw_slot(sp_PolyPolyHash *h, sp_int hash, sp_RbVal key) {
+  for (sp_int i = hash & h->mask; h->occ[i]; i = (i + 1) & h->mask)
+    if (h->hs[i] == hash && sp_rbval_raw_eq(h->keys[i], key)) return i;
+  return -1;
 }
 
 static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v);
 
-int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_RbVal *out_v)
-{
-  if (h.tag != SP_TAG_OBJ || !h.v.p) return 0;
-  if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
-    sp_PolyPolyHash *x = (sp_PolyPolyHash *)h.v.p;
-    if (x->len == 0) return 0;
-    /* Deleting the entry just yielded slides its successor one place
-       left. Probe that slot too before rebuilding the raw-key index. */
-    for (sp_int back = 0; back <= 1; back++) {
-      sp_int cur = ridx->pos - back;
-      if (cur < 0 || cur >= x->len) continue;
-      sp_int oi = x->order[cur];
-      if (!sp_rbval_raw_eq(x->keys[oi], raw_k)) continue;
-      *out_v = x->vals[oi];
-      ridx->pos = cur + 1;
-      return 1;
-    }
-    if (x->len > 16) {
-      if (!ridx->tab || ridx->built_gen != x->mod_gen) {
-        SP_GC_ROOT_RBVAL(h);
-        SP_GC_ROOT_RBVAL(raw_k);
-        sp_int ncap = sp_hash_cap_for(x->len);
-        if (!ridx->tab || ridx->tab->cap < ncap) ridx->tab = sp_IntArray_new_cap(ncap);
-        while (x->len > 0 && sp_hash_cap_for(x->len) > ridx->tab->cap) {
-          ncap = sp_hash_cap_for(x->len);
-          ridx->tab = sp_IntArray_new_cap(ncap);
-        }
-        if (x->len == 0) return 0;
-        ncap = sp_hash_cap_for(x->len);
-        memset(ridx->tab->data, 0, (size_t)ncap * sizeof(sp_int));
-        ridx->tab->len = ncap;
-        ridx->cap = ncap;
-        sp_int mask = ncap - 1;
-        for (sp_int m = 0; m < x->len; m++) {
-          sp_int oi = x->order[m];
-          sp_int b = (sp_int)(sp_rbval_raw_hash(x->keys[oi]) & (uint64_t)mask);
-          while (ridx->tab->data[b]) b = (b + 1) & mask;
-          ridx->tab->data[b] = m + 1;
-        }
-        ridx->built_gen = x->mod_gen;
-      }
-      sp_int mask = ridx->cap - 1;
-      sp_int b = (sp_int)(sp_rbval_raw_hash(raw_k) & (uint64_t)mask);
-      while (ridx->tab->data[b]) {
-        sp_int m = ridx->tab->data[b] - 1;
-        if (m < x->len) {
-          sp_int oi = x->order[m];
-          if (oi < x->cap && x->occ[oi] && sp_rbval_raw_eq(x->keys[oi], raw_k)) {
-            *out_v = x->vals[oi];
-            ridx->pos = m + 1;
-            return 1;
-          }
-        }
-        b = (b + 1) & mask;
-      }
-      return 0;
-    }
-    for (sp_int m = 0; m < x->len; m++) {
-      sp_int oi = x->order[m];
-      if (sp_rbval_raw_eq(x->keys[oi], raw_k)) {
-        *out_v = x->vals[oi];
-        ridx->pos = m + 1;
-        return 1;
-      }
-    }
-    return 0;
+/* Keep each original entry's hash alongside its key. A callback can
+   delete any number of successors, or mutate a key that already occurs
+   twice. No callback or rebuild is needed to look up a survivor. */
+sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor) {
+  SP_GC_ROOT_RBVAL(h);
+  if (h.tag == SP_TAG_OBJ && h.cls_id == SP_BUILTIN_POLY_POLY_HASH && h.v.p) {
+    sp_PolyPolyHash *x = h.v.p;
+    cursor->hashes = sp_IntArray_new_cap(x->len);
+    for (sp_int i = 0; i < x->len; i++) sp_IntArray_push(cursor->hashes, x->hs[x->order[i]]);
   }
-  return sp_poly_hash_find_live_by_raw_key(h, ridx->pos, raw_k, out_v);
+  return sp_poly_hash_snapshot_keys(h);
+}
+
+int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v)
+{
+  sp_int i = cursor->pos++;
+  if (!cursor->hashes) return sp_poly_hash_find_live_by_raw_key(h, i, raw_k, out_v);
+  sp_PolyPolyHash *x = h.v.p;
+  sp_int hash = cursor->hashes->data[i];
+  sp_int slot = i < x->len ? x->order[i] : -1;
+  if (slot < 0 || x->hs[slot] != hash || !sp_rbval_raw_eq(x->keys[slot], raw_k))
+    slot = sp_hash_raw_slot(x, hash, raw_k);
+  if (slot < 0) return 0;
+  *out_v = x->vals[slot];
+  return 1;
 }
 
 static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v)
@@ -2537,8 +2469,8 @@ static void sp_poly_hash_copy_pairs(sp_RbVal dst, sp_RbVal src, int existing_onl
   SP_GC_ROOT_RBVAL(dst); SP_GC_ROOT_RBVAL(src);
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, src.v.p, NULL);
   sp_hash_cursor cursor = {0};
-  SP_GC_ROOT(cursor.tab);
-  sp_PolyArray *ks = sp_poly_hash_snapshot_keys(src);
+  SP_GC_ROOT(cursor.hashes);
+  sp_PolyArray *ks = sp_hash_snapshot_begin(src, &cursor);
   SP_GC_ROOT(ks);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -3032,8 +2964,8 @@ sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b)
     if (hs[h].tag != SP_TAG_OBJ || !hs[h].v.p || !sp_poly_is_hash_kind(hs[h].cls_id)) continue;
     int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, hs[h].v.p, NULL);
     sp_hash_cursor cursor = {0};
-    SP_GC_ROOT(cursor.tab);
-    sp_PolyArray *ks = sp_poly_hash_snapshot_keys(hs[h]);
+    SP_GC_ROOT(cursor.hashes);
+    sp_PolyArray *ks = sp_hash_snapshot_begin(hs[h], &cursor);
     SP_GC_ROOT(ks);
     for (sp_int i = 0; i < ks->len; i++) {
       if (!sp_hash_snapshot_value(hs[h], &cursor, ks->data[i], &v)) continue;
@@ -9340,14 +9272,6 @@ static sp_RbVal sp_hash_merge_yield(sp_RbVal recv, sp_Proc *blk, sp_RbVal k, sp_
   return _sp_proc_poly_ret;
 }
 
-/* Relocate an entry after a Ruby callback without another hash or eql?.
-   The same object can occupy two entries under different cached hashes. */
-static sp_int sp_hash_raw_slot(sp_PolyPolyHash *h, sp_int hash, sp_RbVal key) {
-  for (sp_int i = hash & h->mask; h->occ[i]; i = (i + 1) & h->mask)
-    if (h->hs[i] == hash && sp_rbval_raw_eq(h->keys[i], key)) return i;
-  return -1;
-}
-
 /* Probe only candidates present at the start of this lookup. A comparison
    can replace the whole table, even on a miss. Keep the first candidate
    locally and snapshot any further equal-hash keys before running Ruby.
@@ -9448,20 +9372,12 @@ void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal valu
   h->vals[slot] = value;
 }
 
-/* Match the entry yielded before the callback. A mutable key can now
-   hash to a different bucket, and deletion can shift its position. */
-void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int pos) {
+/* A value transform commits to the yielded entry even when earlier
+   deletions have changed its order position. */
+void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int hash) {
   if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
     sp_PolyPolyHash *x = h.v.p;
-    sp_int slot = pos >= 0 && pos < x->len ? x->order[pos] : x->cap;
-    if (sp_gc_is_frozen(x)) sp_raise_frozen_hash_at(x, h.cls_id);
-    if (slot == x->cap || !sp_rbval_raw_eq(x->keys[slot], key)) {
-      for (pos = 0; pos < x->len && !sp_rbval_raw_eq(x->keys[x->order[pos]], key); pos++) {}
-      if (pos == x->len) return;
-      slot = x->order[pos];
-    }
-    sp_gc_wb(x);
-    x->vals[slot] = value;
+    sp_hash_merge_commit(x, (sp_hash_match){ x->cap, hash, key }, value);
     return;
   }
   if (sp_gc_is_frozen(h.v.p)) sp_raise_frozen_hash_at(h.v.p, h.cls_id);
@@ -9479,8 +9395,8 @@ sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, 
      froze it, the conflict block still runs before the first write. */
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, other.v.p, NULL);
   sp_hash_cursor cursor = {0};
-  SP_GC_ROOT(cursor.tab);
-  sp_PolyArray *ks = sp_poly_hash_snapshot_keys(other);
+  SP_GC_ROOT(cursor.hashes);
+  sp_PolyArray *ks = sp_hash_snapshot_begin(other, &cursor);
   SP_GC_ROOT(ks);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil(), old = sp_box_nil();
   SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(old);
@@ -17033,10 +16949,10 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
       return TRUE;
     }
   }
-  sp_PolyArray *ks = sp_poly_hash_snapshot_keys(a);
-  SP_GC_ROOT(ks);
   sp_hash_cursor raw_idx = {0};
-  SP_GC_ROOT(raw_idx.tab);
+  SP_GC_ROOT(raw_idx.hashes);
+  sp_PolyArray *ks = sp_hash_snapshot_begin(a, &raw_idx);
+  SP_GC_ROOT(ks);
   for (sp_int i = 0; i < ks->len; i++) {
     k = ks->data[i];
     if (!sp_hash_snapshot_value(a, &raw_idx, k, &va)) continue;
@@ -21676,13 +21592,13 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       /* Walk the original keys, reading the value only when reached.
          A deletion in the callback must not reinsert the key. */
       int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL);
-      sp_hash_cursor cur = {0}; SP_GC_ROOT(cur.tab);
-      sp_PolyArray *ks = sp_poly_hash_snapshot_keys(recv); SP_GC_ROOT(ks);
+      sp_hash_cursor cur = {0}; SP_GC_ROOT(cur.hashes);
+      sp_PolyArray *ks = sp_hash_snapshot_begin(recv, &cur); SP_GC_ROOT(ks);
       for (sp_int i = 0; i < ks->len; i++) {
         sp_RbVal k = ks->data[i], v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
         if (!sp_hash_snapshot_value(recv, &cur, k, &v)) continue;
         v = sp_penum_call1(blk, v);
-        sp_hash_transform_store(recv, k, v, cur.pos - 1);
+        sp_hash_transform_store(recv, k, v, cur.hashes ? cur.hashes->data[i] : 0);
       }
       return recv;
     }

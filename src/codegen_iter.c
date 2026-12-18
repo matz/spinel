@@ -5483,6 +5483,20 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
   emit_indent(b, indent + 1); buf_puts(b, "}\n");
 }
 
+/* Save the entry hash alongside the synthetic key binding. Use the
+   local's actual storage, including a capture cell for a lifted block. */
+static void emit_transform_entry(Compiler *c, int block, const char *table, int boxed, int index, Buf *b, int indent) {
+  int hash = nt_ref(c->nt, block, "tf_entry");
+  if (hash < 0) return;
+  emit_indent(b, indent);
+  emit_local_ref(c, hash, nt_str(c->nt, hash, "name"), b);
+  int poly = repr_as_ty(c, hash) == TY_POLY;
+  buf_puts(b, poly ? " = sp_box_int(" : " = ");
+  if (boxed) buf_printf(b, "sp_hash_pair_hash(_t%d, _t%d)", boxed, index);
+  else buf_printf(b, "%s->hs[%s->order[_t%d]]", table, table, index);
+  buf_puts(b, poly ? ");\n" : ";\n");
+}
+
 /* `each { |k, v| }` (each_pair) over the boxed receiver _t<ta>, at index
    _t<ti>: a builtin Hash binds its entry's key and value straight from the
    table (sp_poly_hash_pair), the values sp_poly_each_elem would put in a
@@ -7710,8 +7724,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         buf_puts(b, ";\n");
       }
     }
-    else if (thash)
+    else if (thash) {
       emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, b, indent);
+      emit_transform_entry(c, block, NULL, ta, ti, b, indent + 1);
+    }
     else if (npp_poly >= 2 && !gather) {
       int telem = ++g_tmp;
       emit_indent(b, indent + 1);
@@ -7931,6 +7947,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
                   " \"can't add a new key into hash during iteration\"); ", rb.p, tn0);
     hash_walk_step(rt, rb.p, t, tk0, tn0, b);
     hash_walk_key_note(rt, rb.p, t, tk0, b, indent + 1);
+    if (rt == TY_POLY_POLY_HASH) emit_transform_entry(c, block, rb.p, 0, t, b, indent + 1);
     if (p0 && !p1) {
       /* a SOLO block param receives the boxed [k, v] PAIR (CRuby yields the
          pair as one argument; two params auto-splat it below) */

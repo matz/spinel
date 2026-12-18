@@ -10195,16 +10195,19 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) { v =
 /* A merge block can change the source. Keep its original keys in order
    and read each surviving entry at the time the walk reaches it. */
 sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h);
-/* A positional hint for the next surviving key, with a lazy raw-key
-   index when deletions shift the order. The caller roots tab across yields. */
+/* The caller roots hashes before beginning a walk and across yields. */
 typedef struct {
-  sp_IntArray *tab;
-  sp_int cap;
-  uint32_t built_gen;
+  sp_IntArray *hashes;
   sp_int pos;
 } sp_hash_cursor;
+sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
+static inline sp_int sp_hash_pair_hash(sp_RbVal h, sp_int pos) {
+  if (h.tag != SP_TAG_OBJ || h.cls_id != SP_BUILTIN_POLY_POLY_HASH || !h.v.p) return 0;
+  sp_PolyPolyHash *x = h.v.p;
+  return x->hs[x->order[pos]];
+}
 sp_int sp_hash_pair_advance(sp_RbVal h, sp_int pos, sp_int *length, sp_RbVal key);
-int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_RbVal *out_v);
+int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key
    it cannot represent is skipped rather than mistyped. Backs the splatted
@@ -15284,7 +15287,7 @@ typedef struct { sp_int slot, hash; sp_RbVal key; } sp_hash_match;
 int sp_hash_merge_entry(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old);
 void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal value);
 void sp_hash_transform_remove(sp_RbVal recv, sp_RbVal key);
-void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int pos);
+void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int hash);
 sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name);
 sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name);
 /* A blockless collector's Enumerator (`[1, 2, 3].map`, `a.index`) answers

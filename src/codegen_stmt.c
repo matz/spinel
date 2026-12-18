@@ -4393,15 +4393,20 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
     }
   }
   /* an Array, a Hash or a Bignum subject is matched by the value's ===,
-     which for those is ==, not by the pointers both sides hold; the value
+     which for those is ==, not by the pointers both sides hold; so is a
+     program object on either side, whose == the program may define (an
+     Integer's === asks the object's ==), as a `when` arm asks it. The value
      is rooted across the comparison, whose == may allocate */
-  else if (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BIGINT) {
+  else if (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BIGINT || ty_is_object(pt) ||
+           (repr_of(c, valnode).kind != RK_BOXED && ty_is_object(repr_of(c, valnode).as_ty))) {
     char sn[24]; snprintf(sn, sizeof sn, "_t%d", t);
     int tp = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tp);
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
     else emit_expr(c, valnode, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_eq(_t%d, ", tp, tp);
+    /* (a Range subclass instance covers, as a Range does) */
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, ", tp,
+               comp_ty_is_rangesub(c, repr_of(c, valnode).as_ty) ? "sp_poly_case_eq" : "sp_poly_eq", tp);
     emit_boxed_text(c, pt, sn, b);
     buf_puts(b, "); })");
   }

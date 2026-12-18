@@ -29626,6 +29626,26 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
   buf_puts(b, "  *found = 0; return sp_box_nil();\n}\n");
 }
 
+/* Dispatch a class hook to its zero-argument specialization. Conversion
+   hooks are also needed when an extension supplies its own display hooks. */
+static void emit_class_user_dispatch(Compiler *c, const char *name, const char *suffix, Buf *b) {
+  buf_printf(b, "static sp_RbVal sp_class_user_%s%s(sp_Class c, int *found){*found=1;switch(", name, suffix);
+  emit_class_value_key(c, -1, "c", b); buf_puts(b, "){");
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = cls_user_display_mi(c, -1, k, name);
+    if (mi < 0) continue;
+    Buf self = {0};
+    emit_cmethod_self_cls_arg(c, mi, k, "c", &self);
+    buf_printf(b, "case %d:return ", k);
+    emit_zero_arg_boxed_call(c, mi, self.p, b);
+    buf_puts(b, ";");
+    free(self.p);
+  }
+  buf_puts(b, "default:");
+  emit_builtin_cls_reopen_display(c, name, b);
+  buf_puts(b, "*found=0;return sp_box_nil();}}\n");
+}
+
 /* sp_class_user_to_s / sp_class_user_inspect: a class's own class method
    to_s or inspect (cls_user_display_mi) for the class printed, NULL for any
    other, which prints by its name; sp_class_user_name, its name, for the
@@ -29651,24 +29671,10 @@ static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
                               ? "static const char *sp_hash_user_inspect(sp_RbVal v){return sp_strbuf_read(%s(v));}\n"
                               : "static const char *sp_hash_user_inspect(sp_RbVal v){return %s(v);}\n",
                            mc_method(c, &c->scopes[hmi]));
-  static const char *const nms[] = { "to_s", "inspect", "to_str", "to_hash", "name" };
-  for (int q = 0; q < 5; q++) {
-    if (q < 4 ? !prog_has_cls_user_display(c, nms[q]) : !cls_user_name_hook(c)) continue;
-    buf_printf(b, "static sp_RbVal sp_class_user_%s%s(sp_Class c, int *found){*found=1;switch(", nms[q], q < 4 ? "" : "_run");
-    emit_class_value_key(c, -1, "c", b); buf_puts(b, "){");
-    for (int k = 0; k < c->nclasses; k++) {
-      int mi = cls_user_display_mi(c, -1, k, nms[q]);
-      if (mi < 0) continue;
-      Buf self = {0};
-      emit_cmethod_self_cls_arg(c, mi, k, "c", &self);
-      buf_printf(b, "case %d:return ", k);
-      emit_zero_arg_boxed_call(c, mi, self.p, b);
-      buf_puts(b, ";");
-      free(self.p);
-    }
-    buf_puts(b, "default:");
-    emit_builtin_cls_reopen_display(c, nms[q], b);
-    buf_puts(b, "*found=0;return sp_box_nil();}}\n");
+  static const char *const nms[] = { "to_s", "inspect", "to_str", "name" };
+  for (int q = 0; q < 4; q++) {
+    if (q < 3 ? !prog_has_cls_user_display(c, nms[q]) : !cls_user_name_hook(c)) continue;
+    emit_class_user_dispatch(c, nms[q], q < 3 ? "" : "_run", b);
   }
   /* a raise out of the program's name is caught, as CRuby's rb_protect does: nil, so the inspect answers */
   if (cls_user_name_hook(c))
@@ -31398,6 +31404,7 @@ char *codegen_program(const NodeTable *nt) {
     emit_obj_to_str_bridge(c, &hooks);
     emit_display_overrides(c, &hooks);
   }
+  if (prog_has_cls_user_display(c, "to_hash")) emit_class_user_dispatch(c, "to_hash", "", &hooks);
   if (!g_ext_init_name) emit_cls_user_display_hooks(c, &hooks);
   emit_bivar_nstatic(c, &hooks);
   if (!g_ext_init_name) emit_builtin_display_hook(c, &hooks);

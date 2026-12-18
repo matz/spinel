@@ -3662,6 +3662,24 @@ static int lr_body_ext_version(Compiler *c, const int *par, int n, int d, const 
 }
 enum { LR_RUN_METHOD = 1, LR_RUN_CLASS = 2 };
 static int lr_in_body_run(Compiler *c, int node);
+/* Does word node of cls name a def a reopened Kernel's body hoists (kernel_copy), from a place in that body other
+   than one of its statements (in a block, a lambda)? The copy in Object's reopening, which the reopening places
+   ahead of the statement holding it (kr_inner_word), takes no clone of such a word: the word runs on it as well. */
+static int lr_kernel_word_on_copy(ElabRec *x, int cls, int node, const char *name) {
+  Compiler *c = x->c;
+  const NodeTable *nt = c->nt;
+  if (!name || cls < 0 || cls != lr_core(x->r, CORE_KERNEL)) return 0;
+  int np = 0;
+  const int *par = elab_node_parents(c, &np);
+  if (!par || node < 0 || node >= np) return 0;
+  int up = par[node], mod = up >= 0 ? par[up] : -1;
+  if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode && mod >= 0 && nt_kind(nt, mod) == NK_ModuleNode) return 0;
+  const LrHist *h = lr_hist(x->r, LR_MAIN, 0, name, 0);
+  int hoisted = 0;
+  for (int i = 0; h && i < h->n && !hoisted; i++) hoisted = h->v[i].kind == LR_DEF && nt_int(nt, h->v[i].node, "kernel_copy", 0);
+  if (!hoisted) return 0;
+  return lr_core(x->r, CORE_OBJECT) >= 0;
+}
 static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, LrKind kind, int bvis, int may, const char *target) {
   /* (a class ivar's accessor is the compiler's, no Ruby method: it has no history) */
   if (cls < LR_MAIN || !name || is_class_ivar_accessor_name(name)) return;
@@ -8869,6 +8887,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         }
         x->cut = (unsigned char)past;
         lr_method(x, cls, bvis ? sg : 1, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
+        /* (a word of a Kernel body that is no statement of it, `1.times { private :m }`, which the reopening does not
+           copy into Object's: it runs on the copy of a def the reopening hoists as well, kernel_copy) */
+        if (bvis && !sg && lr_kernel_word_on_copy(x, cls, node, vis_arg_name(nt, ev[k])))
+          lr_method(x, lr_core(x->r, CORE_OBJECT), 0, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
         x->cut = 0;
       }
     else if (attr_r || attr_w) {

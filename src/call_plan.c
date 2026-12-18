@@ -13463,7 +13463,9 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
                   : call_target(c, id, vcid, mn, CT_NOFACE, NULL) >= 0 ||
                         call_attr_target(c, id, vcid, mn, CT_ATTR, NULL) ||
                         (wb[0] && call_attr_target(c, id, vcid, wb, CT_ATTR | CT_WRITER, NULL)) ||
-                        (builtin && class_builtin_has_method(c, vcid, mn)));
+                        (builtin && class_builtin_has_method(c, vcid, mn)) ||
+                        /* (a reopened Kernel's def, which desugar_kernel_reopen hoists out of Kernel's body) */
+                        (vcid >= 0 && vcid == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, mn)));
   memset(out, 0, sizeof *out);
   out->cls = vcid;
   out->ans = found ? PRA_YES : PRA_NO;

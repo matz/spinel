@@ -1264,6 +1264,37 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
   free(fallback.p);
 }
 
+/* Guard a single value slot by the receiver's lookup chain. A miss
+   selects the root library class when one exists, else raises NameError. */
+static void emit_const_get_guard(Compiler *c, int recv, const char *name, const char *key, int library, Buf *b) {
+  int t = ++g_tmp;
+  TyKind rt1 = repr_as_ty(c, recv);
+  /* (a boxed receiver that holds no class keeps the read: its own
+     NoMethodError is not this check's) */
+  char crv[24]; snprintf(crv, sizeof crv, "_cr%d", t);
+  if (rt1 == TY_POLY) {
+    buf_printf(b, "(({ sp_RbVal _cv%d = ", t); emit_boxed(c, recv, b);
+    buf_printf(b, "; sp_Class _cr%d = _cv%d.tag == SP_TAG_CLASS ? sp_unbox_class(_cv%d) : (sp_Class){SP_CLASS_NIL_ID}; "
+                  "int _ok%d = _cv%d.tag != SP_TAG_CLASS; switch (", t, t, t, t, t);
+  } else {
+    buf_printf(b, "(({ sp_Class _cr%d = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; int _ok%d = 0; switch (", t);
+  }
+  emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    int kc = -1;
+    const char *kk = c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
+    if (!kk || !sp_streq(kk, key)) continue;
+    buf_printf(b, " case %d: _ok%d = 1; break;", k, t);
+  }
+  if (library) buf_printf(b, " default: break; } _ok%d; })", t);
+  else buf_printf(b, " default: break; } if (!_ok%d) { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
+                "sp_exc_stage_recv(sp_box_class(_cr%d)); "
+                "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
+                "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } }), ",
+             t, t, t, t, t, name, name, t);
+}
+
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
@@ -2013,7 +2044,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* const_get(name, false) searches only the receiver's own constants */
     int cg_own = 0;
     int cg_rk = cg_qm ? const_get_recv_class_for(c, id, recv, cg_qm) : CG_NONE;
-    int cg_own_miss = cg_qm && cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm);
+    const char *cg_builtin = const_get_builtin_name(c, cg_rk, cg_qm, 0);
+    int cg_own_miss = cg_qm && !cg_builtin && cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm);
     if (cg_qm && const_get_own_arg(c, recv, argv, argc, cg_qm, cg_rk)) {
       if (cg_own_miss) cg_own = 1;
     }
@@ -2099,41 +2131,24 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
                    cg_rk, cg_mm, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
       }
-      /* a class value receiver reads the one slot only where its class
-         sees it: a class whose chain holds no such constant raises
-         NameError, as CRuby's lookup misses (`[Own, Other].each { |k|
-         k.const_get(:Z) }` with Z Own's alone) */
-      int cg_guard = cg_key ? const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit) : 0;
-      if (cg_guard) {
-        int t = ++g_tmp;
-        TyKind rt1 = repr_as_ty(c, recv);
-        /* (a boxed receiver that holds no class keeps the read: its own
-           NoMethodError is not this check's) */
-        char crv[24]; snprintf(crv, sizeof crv, "_cr%d", t);
-        if (rt1 == TY_POLY) {
-          buf_printf(b, "(({ sp_RbVal _cv%d = ", t); emit_boxed(c, recv, b);
-          buf_printf(b, "; sp_Class _cr%d = _cv%d.tag == SP_TAG_CLASS ? sp_unbox_class(_cv%d) : (sp_Class){SP_CLASS_NIL_ID}; "
-                        "int _ok%d = _cv%d.tag != SP_TAG_CLASS; switch (", t, t, t, t, t);
-        } else {
-          buf_printf(b, "(({ sp_Class _cr%d = ", t); emit_expr(c, recv, b);
-          buf_printf(b, "; int _ok%d = 0; switch (", t);
-        }
-        emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
-        for (int k = 0; k < c->nclasses; k++) {
-          int kc = -1;
-          const char *kk = c->classes[k].name ? const_get_resolve(c, k, cg_qm, &kc) : NULL;
-          if (!kk || !sp_streq(kk, cg_key)) continue;
-          buf_printf(b, " case %d: _ok%d = 1; break;", k, t);
-        }
-        buf_printf(b, " default: break; } if (!_ok%d) { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
-                      "sp_exc_stage_recv(sp_box_class(_cr%d)); "
-                      "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
-                      "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } }), ",
-                   t, t, t, t, t, cg_qm, cg_qm, t);
-      }
       if (cg_key) {
         HolderRef cgh;
         LocalVar *cgv = holder_const(c, -1, cg_key, &cgh) ? cgh.lv : NULL;
+        int library = cgv && const_get_library_choice(c, cg_rk, cg_qm, cg_inherit);
+        int cg_guard = library || const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit);
+        if (cg_guard) emit_const_get_guard(c, recv, cg_qm, cg_key, library, b);
+        if (library) {
+          Buf ref = {0};
+          buf_printf(&ref, "cst_%s", cg_key);
+          if (const_has_flag(cgv)) buf_printf(b, " && %s__set", ref.p);
+          buf_puts(b, " ? ");
+          emit_boxed_repr(c, cgh.r, ref.p, b);
+          free(ref.p);
+          buf_puts(b, " : sp_box_class(");
+          emit_builtin_class_value(c, cg_qm, b);
+          buf_puts(b, "))");
+          return 1;
+        }
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
@@ -2167,10 +2182,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       /* a builtin class or module the receiver's chain does not hold is the top-level one
          (`Model.const_get(:String)`), as Object's constants are looked up last */
-      if (cg_inherit && !(cg_rk >= 0 && class_below_object(c, cg_rk)) &&
-          (is_builtin_class_name(cg_qm) || is_builtin_module_name(cg_qm))) {
+      if (!cg_builtin && cg_inherit) cg_builtin = const_get_builtin_name(c, cg_rk, cg_qm, 1);
+      if (cg_builtin) {
         Buf vb = {0};
-        emit_builtin_class_value(c, cg_qm, &vb);
+        emit_builtin_class_value(c, cg_builtin, &vb);
         emit_boxed_text(c, TY_CLASS, vb.p, b);
         free(vb.p);
         return 1;

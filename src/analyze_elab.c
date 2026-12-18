@@ -27644,7 +27644,7 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
        name even without a runtime class id. Give its nested namesake
        a private slot. Local__Addrinfo can itself be a Ruby constant
        or the qualified key of a different entity. */
-    else if (nested && g1 == g0 + 1 && is_stdlib_const_name(h->name) && builtin_table_known(h->name)) {
+    else if (nested && g1 == g0 + 1 && is_loaded_stdlib_class(h->name)) {
       es[i].sole = 1;
       snprintf(key, sizeof key, "__const_%d__%s", es[i].h, h->name);
     }

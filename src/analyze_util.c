@@ -73,11 +73,16 @@ int is_builtin_toplevel_const(const char *n) {
   if (sp_streq(n, "SocketError") && !sp_feature_required("socket")) return 0;
   return builtin_const_name(n);
 }
+/* A library class may have a method table but no runtime class id.
+   Reflect on its name without turning the lookup into a direct read. */
+static int reflection_root_const(const char *n) {
+  return is_builtin_toplevel_const(n) || is_loaded_stdlib_class(n);
+}
 /* Does `R.const_defined?(N)` see N from every class or module, as a
    top-level constant: one the program writes at the top level, a
    well-known one or a builtin's (is_builtin_toplevel_const)? */
 int const_defined_top_level(Compiler *c, const char *n) {
-  return const_name_resolves_top_level(c, n) || is_builtin_toplevel_const(n);
+  return const_name_resolves_top_level(c, n) || reflection_root_const(n);
 }
 /* The i-th builtin MODULE (Comparable, Enumerable, Kernel, Math, Signal,
    GC, ObjectSpace, Process): its name and runtime class id, 0 for one that
@@ -3818,6 +3823,24 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
    or NULL with *cls the class, -1 when there is neither. RK is R's class
    (CG_NONE, CG_OBJECT, CG_UNTABLED when it has none, is Object not reopened,
    or is a name the class table lacks). */
+/* A leading :: starts at Object, even when the receiver is unknown.
+   CG_NONE would let a sole nested value stand in for the root. */
+static int const_root_class(Compiler *c) {
+  int k = comp_core_class(c, CORE_OBJECT);
+  return k >= 0 ? k : CG_OBJECT;
+}
+
+/* Once program slots have been checked, a loaded class can still be
+   represented by its builtin name alone. */
+const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit) {
+  if (!path) return NULL;
+  int root = !strncmp(path, "::", 2);
+  const char *name = root ? path + 2 : path;
+  if (!root && rk != const_root_class(c) && (!inherit || (rk >= 0 && class_below_object(c, rk)))) return NULL;
+  if (is_builtin_class_name(name) || is_builtin_module_name(name)) return name;
+  return is_loaded_stdlib_class(name) ? name : NULL;
+}
+
 static int g_cgr_superclass_only;   /* const_get_resolve_at's walk of the superclasses alone */
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   *cls = -1;
@@ -3828,7 +3851,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   if (cgn && strstr(cgn, "::")) {
     const char *p = cgn;
     int cur = rk;
-    if (p[0] == ':' && p[1] == ':') { p += 2; cur = CG_NONE; }
+    if (p[0] == ':' && p[1] == ':') { p += 2; cur = const_root_class(c); }
     for (const char *sep; (sep = strstr(p, "::")); p = sep + 2) {
       char seg[256];
       size_t l = (size_t)(sep - p);
@@ -3890,6 +3913,12 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   if (!cv || cv->type == TY_UNKNOWN) return NULL;
   return *cls < 0 ? cgn : NULL;
 }
+/* An unknown owner can see either the program's single nested value or
+   the loaded class. The result needs a boxed slot even for a literal key. */
+int const_get_library_choice(Compiler *c, int rk, const char *name, int inherit) {
+  return rk == CG_NONE && inherit && name && elab_const_sole_key(c, name) != NULL;
+}
+
 /* Does `recv.const_get(:N)`, with recv a class value known only
    at run time, need a check of recv's class before it reads slot KEY? Yes
    when some class of the program does not see N while every class that
@@ -3959,6 +3988,7 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
   int mm = inherit && rk >= 0 && rk < c->nclasses ? class_const_by_may_mixin(c, rk, cgn) : -1;
   const char *key = const_get_resolve_at(c, id, mm >= 0 ? mm : rk, cgn, &kc);
   if (!key && kc >= 0) { *cls = kc; return NULL; }
+  if (key && const_get_library_choice(c, rk, cgn, inherit)) return NULL;
   /* a leaf the receiver does not see is a NameError (cg_flat_seen) */
   if (!key && !cg_flat_seen(c, rk, cgn)) return NULL;
   return comp_const(c, key ? key : cgn);
@@ -3968,9 +3998,10 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
    class R's const_get finds under a qualified key. A named receiver the
    class table lacks still reaches that lookup. */
 int const_defined_known(Compiler *c, int rk, const char *cgn) {
+  if (cgn && !strncmp(cgn, "::", 2) && reflection_root_const(cgn + 2)) return 1;
   if (comp_const(c, cgn) || comp_class_at_ruby_path(c, cgn) >= 0 ||
       ((rk == CG_NONE || cg_is_untabled(rk)) && comp_class_c_name_exists(c, cgn)) ||
-      comp_is_wellknown_const(cgn) || is_builtin_toplevel_const(cgn))
+      comp_is_wellknown_const(cgn) || reflection_root_const(cgn))
     return 1;
   int cls = -1;
   if (rk != CG_NONE) const_get_resolve(c, rk, cgn, &cls);
@@ -4320,7 +4351,7 @@ int const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn) {
    also the builtin top-level names CRuby defines at boot (Struct, Errno). */
 int const_defined_own(Compiler *c, int rk, const char *cgn) {
   if (const_owned_by_class(c, rk, cgn)) return 1;
-  return (rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && is_builtin_toplevel_const(cgn);
+  return (rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && reflection_root_const(cgn);
 }
 int const_defined_from(Compiler *c, int rk, const char *cgn) {
   if (!const_defined_known(c, rk, cgn)) return 0;
@@ -4508,7 +4539,7 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
     if (m >= 0) { cdp_add_cls(c, &p, m); if (own || p.always) return p; } }
   if (own && rk != CG_NONE) {
     if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
-      if (is_builtin_toplevel_const(cgn)) { p.always = 1; return p; }
+      if (reflection_root_const(cgn)) { p.always = 1; return p; }
       int tci = comp_class_at_ruby_path(c, cgn);
       if (tci >= 0) cdp_add_cls(c, &p, tci);
       if (obj_ci >= 0) cdp_add_owner(c, &p, obj_ci, cgn);
@@ -4527,7 +4558,7 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
     cdp_add_chain(c, &p, rk, cgn);
     if (p.always || class_below_object(c, rk)) return p;
   }
-  if (is_builtin_toplevel_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
+  if (reflection_root_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
   for (int i = 0; i < c->ntoplevel_includes && !p.always; i++)
     cdp_add_chain(c, &p, c->toplevel_includes[i], cgn);
   const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL) };

@@ -5189,9 +5189,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   int ex = nt_ref(nt, blk, "expression");
   Buf pb; memset(&pb, 0, sizeof pb);
   if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
-  int tp = ++g_tmp;
-  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d) : sp_PolyPolyHash_new(); })",
-             tp, pb.p, tp, tp, tp);
+  buf_printf(b, "sp_PolyPolyHash_new_with_proc(%s)", pb.p);
   free(pb.p);
   return 1;
 }
@@ -6225,10 +6223,9 @@ static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b)
        hash's default calls it through sp_dyn_hash_dproc, the trampoline a
        Hash constructed through a Class value already uses, and marks it
        through dproc_self. */
-    int tp = ++g_tmp;
-    buf_printf(b, "({ sp_Proc *_t%d = ", tp);
+    buf_puts(b, "sp_PolyPolyHash_new_with_proc(");
     emit_proc_literal(c, id, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
+    buf_puts(b, ")");
   }
   else emit_hash_default_function(c, id, b);
   return 1;

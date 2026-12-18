@@ -1963,6 +1963,9 @@ int an_fwd_block_may_be_nil(Compiler *c, int id);
    block_given?`), or the forward is in a branch taken only with it (`blk ?
    a.map(&blk) : x`). */
 int an_fwd_block_never_nil(Compiler *c, int id);
+/* Reading a named block parameter creates its observable Proc. A direct
+   call invokes the handler and &block forwards it to a new frame. */
+int an_block_param_read(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);

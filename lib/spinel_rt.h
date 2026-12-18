@@ -15316,12 +15316,16 @@ static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *bl
    its walk in sp_poly_enum_proc, as sum { } without init does. */
 sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, const sp_PolyModeOps *ops, sp_RbVal (*bsub_add)(sp_RbVal, sp_RbVal));
 static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Proc *blk) { return sp_poly_sum_init_proc_m(recv, init, blk, sp_poly_mode_ops(), sp_poly_bsub_add); }
+/* Hash.new(&proc) and default_proc= store the Proc itself as the callback
+   environment. Each table adapts its own key type. */
+void sp_hash_check_default_proc(sp_Proc *proc);
+sp_PolyPolyHash *sp_PolyPolyHash_new_with_proc(sp_Proc *proc);
+sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self);
+sp_RbVal sp_sym_hash_dproc(sp_SymPolyHash *h, sp_sym key, void *self);
+sp_RbVal sp_str_hash_dproc(sp_StrPolyHash *h, const char *key, void *self);
 /* `new` on a Class value that turns out at run time to be String, Array,
    Hash or Object (`kind` 'S', 'A', 'H', 'O'), with the call's arguments
    boxed: what the constant spelling constructs, boxed. */
-static sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self) {
-  return sp_penum_call2((sp_Proc *)self, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH), key);
-}
 static void sp_dyn_new_arity(sp_int given, sp_int max) {
   sp_arity_check(given, 0, max, NULL);
 }

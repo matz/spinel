@@ -2347,7 +2347,10 @@ void effect_view_close(Compiler *c, int v) {
    `.v` when the slot is an oint read as a plain scalar. */
 static void emit_local_read_face(Compiler *c, int id, const char *name, LocalVar *lv, Buf *b) {
   int want = g_oint_read; g_oint_read = 0;
+  int materialize = lv && lv->type == TY_PROC && an_block_param_read(c, id);
+  if (materialize) buf_puts(b, "sp_proc_materialize(");
   emit_local_ref(c, id, name, b);
+  if (materialize) buf_puts(b, ")");
   if (slot_is_oint(lv) && !want) buf_puts(b, ".v");
 }
 

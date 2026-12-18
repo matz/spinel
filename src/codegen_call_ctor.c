@@ -1520,7 +1520,12 @@ void emit_ctor_block_value(Compiler *c, int id, Buf *b) {
   if (bs && bs->blk_param && bs->blk_param[0]) { buf_printf(b, "lv_%s", rename_local(bs->blk_param)); return; }
   if (bk != NK_BlockArgumentNode) { buf_puts(b, "NULL"); return; }
   int bexpr = nt_ref(nt, blk, "expression");
-  if (nt_kind(nt, bexpr) == NK_NilNode) { buf_puts(b, "NULL"); return; }
+  if (bexpr >= 0 && repr_as_ty(c, bexpr) == TY_NIL) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, bexpr, b);
+    buf_puts(b, "), (sp_Proc *)NULL)");
+    return;
+  }
   /* a proc value threads itself into the stored `&blk`; a boxed one (read
      out of a poly slot) or a Method converts to its sp_Proc * */
   if (bexpr >= 0 && emit_block_arg_proc(c, bexpr, b)) return;
@@ -2997,12 +3002,12 @@ static int struct_kw_splat_ok(Compiler *c, int id, int ci, int initm, int argc, 
 }
 
 /* Both the struct eligibility check and the switch consume *r or
-   *r, **h. For an anonymous rest, the SplatNode names the operand. */
+   *r followed by keywords. An anonymous rest names its own operand. */
 static int class_value_spread(const NodeTable *nt, const int *argv, int argc, int *kw_hash) {
   *kw_hash = -1;
   if (argc < 1 || argc > 2 || nt_kind(nt, argv[0]) != NK_SplatNode) return -1;
   if (argc == 2) {
-    if (nt_kind(nt, argv[1]) != NK_KeywordHashNode || !nt_kwh_splats_only(nt, argv[1])) return -1;
+    if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return -1;
     *kw_hash = argv[1];
   }
   int expr = nt_ref(nt, argv[0], "expression");
@@ -3044,31 +3049,33 @@ static int emit_ctor_arg_vector(Compiler *c, const int *argv, int argc, Buf *b) 
   return args;
 }
 
-/* The fallback appends a keyword slot to its private copy. */
-static int emit_new_rest_copy(Compiler *c, int splat, Buf *b) {
+/* Expand once before dispatch, including on an arm that raises. Only a
+   later argument or an appended keyword slot needs a private array. */
+static int emit_new_rest(Compiler *c, int splat, int snapshot, Buf *b) {
   int t = ++g_tmp;
   Buf rest = {0};
-  emit_splat_operand_array(c, splat, &rest);
-  buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_splat(%s); SP_GC_ROOT(_t%d); ", t, rest.p, t);
+  if (snapshot && nt_kind(c->nt, splat) != NK_SplatNode) {
+    buf_puts(&rest, "sp_poly_to_poly_array(sp_splat_snapshot(");
+    emit_boxed(c, splat, &rest);
+    buf_puts(&rest, "))");
+  }
+  else {
+    if (snapshot) buf_puts(&rest, "sp_PolyArray_splat(");
+    emit_splat_operand_array(c, splat, &rest);
+    if (snapshot) buf_puts(&rest, ")");
+  }
+  emit_root_ptr(b, "sp_PolyArray", t, rest.p, " ");
   free(rest.p);
   return t;
 }
 
 /* The builtin and its subclasses use one argument layout. */
-static int emit_new_spread_vector(Compiler *c, int id, int splat, int kw_hash, int held, Buf *b) {
+static int emit_new_spread_vector(Compiler *c, int splat, int kw_hash, int held, Buf *b) {
   CgPre pp = cg_pre_enter(b, 0);
-  int ta = held >= 0 ? held : emit_new_rest_copy(c, splat, b);
+  int ta = held >= 0 ? held : emit_new_rest(c, splat, kw_hash >= 0, b);
   if (kw_hash >= 0) {
-    int kh = ++g_tmp;
-    buf_printf(b, "sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d); ", kh, kh);
-    int n;
-    const int *el = nt_arr(c->nt, kw_hash, "elements", &n);
-    for (int j = 0; j < n; j++) {
-      Buf v = {0};
-      emit_kwsplat_boxed(c, id, el[j], &v);
-      buf_printf(b, "sp_kw_merge_any(_t%d, %s); ", kh, v.p);
-      free(v.p);
-    }
+    TyKind kind;
+    int kh = emit_ds_hash_merge(c, kw_hash, 1, &kind);
     buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)); ", ta, kh);
   }
   cg_pre_leave(pp);
@@ -3113,15 +3120,15 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     emit_args_run_before(c, argv, argc, block);
     staged = emit_ctor_arg_vector(c, argv, argc, b);
   }
-  else if (kw_splat >= 0 && splat_operand_ok(c, kw_splat)) {
+  else if (spl >= 0 && splat_operand_ok(c, spl)) {
     /* * expands ahead of the keywords, whose expressions or following
        block conversion can mutate the source array. */
-    if (nt_kind(nt, kw_splat) != NK_SplatNode) {
-      held_splat = emit_new_rest_copy(c, kw_splat, b);
-      view_bind_typed_temp(c, kw_splat, held_splat, TY_POLY_ARRAY);
+    if (nt_kind(nt, spl) != NK_SplatNode) {
+      held_splat = emit_new_rest(c, spl, kw_hash >= 0 || nt_call_has_block_arg(nt, id), b);
+      view_bind_typed_temp(c, spl, held_splat, TY_POLY_ARRAY);
     }
-    int n;
-    const int *el = nt_arr(nt, kw_hash, "elements", &n);
+    int n = 0;
+    const int *el = kw_hash >= 0 ? nt_arr(nt, kw_hash, "elements", &n) : NULL;
     for (int j = 0; j < n; j++) emit_kw_arg_first(c, el[j], j + 1 < n || nt_call_has_block_arg(nt, id));
   }
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
@@ -3145,7 +3152,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     const BuiltinNew *base = initm < 0 ? inherited_container(c, id, ci) : NULL;
     if (base && spl >= 0 && splat_operand_ok(c, spl)) {
       Buf pre = {0};
-      int t = emit_new_spread_vector(c, id, spl, kw_hash, held_splat, &pre);
+      int t = emit_new_spread_vector(c, spl, kw_hash, held_splat, &pre);
       char an[32], av[32];
       snprintf(an, sizeof an, "_t%d->len", t);
       snprintf(av, sizeof av, "_t%d->data", t);
@@ -3211,11 +3218,11 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
        message, for an exception class -- as ctor_arity_error says: not for
        an Array subclass, say.) */
     if (initm < 0) {
-      int np = spl >= 0 ? 0 : argc, kwh = spl >= 0 ? kw_hash : -1, kn = 0, plain = 1, lit = 0;
+      int np = spl >= 0 ? 0 : argc, kwh = spl >= 0 ? kw_hash : -1, kn = 0, plain = 1;
       if (np > 0 && nt_kind(nt, argv[np - 1]) == NK_KeywordHashNode) {
         kwh = argv[--np];
-        lit = !kwh_only_spreads(nt, kwh);
       }
+      int lit = kwh >= 0 && !kwh_only_spreads(nt, kwh);
       for (int a = 0; a < np; a++) {
         int ak = nt_kind(nt, argv[a]);
         if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ForwardingArgumentsNode) plain = 0;
@@ -3416,7 +3423,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       snprintf(av, sizeof av, "_t%d", ta);
     }
     else {
-      int ta = emit_new_spread_vector(c, id, kw_splat, kw_hash, held_splat, b);
+      int ta = emit_new_spread_vector(c, kw_splat, kw_hash, held_splat, b);
       snprintf(an, sizeof an, "_t%d->len", ta);
       snprintf(av, sizeof av, "_t%d->data", ta);
     }
@@ -3425,18 +3432,14 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   }
   /* A positional spread without keywords can use its array directly. */
   else if (sole_splat >= 0 && splat_operand_ok(c, sole_splat)) {
-    int tsa = ++g_tmp;
-    Buf pre = {0}, sv = {0};
-    CgPre pp = cg_pre_enter(&pre, 0);
-    emit_splat_operand_array(c, sole_splat, &sv);
-    cg_pre_leave(pp);
-    buf_printf(&pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", tsa, sv.p, tsa);
+    Buf pre = {0};
+    int tsa = emit_new_spread_vector(c, sole_splat, -1, held_splat, &pre);
     char an[32], av[32];
     snprintf(an, sizeof an, "_t%d->len", tsa);
     snprintf(av, sizeof av, "_t%d->data", tsa);
-    emit_builtin_new_arms_text(c, id, pre.p, an, av, rt2, kt, boxed, b);
+    emit_builtin_new_arms_text(c, id, pre.p ? pre.p : "", an, av, rt2, kt, boxed, b);
     buf_printf(b, "} _t%d; })", rt2);
-    free(sv.p); free(pre.p);
+    free(pre.p);
   }
   /* `k.new(a, b) { }` that came here for a class whose initialize the
      block is spliced into (ctor_block_splices): a builtin class takes the

@@ -31174,6 +31174,28 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
   return cplan_enum_helper_hook(c, cid, "__enum_to_a");
 }
 
+/* The program's method_missing a class with no to_a answers a to_a call
+   by (CRuby's rb_check_funcall reaches it), in a shape the hook can call
+   with the name alone: `(name)` or `(name, *args)`, no block. -1 for none. */
+int cplan_to_a_method_missing(Compiler *c, int cid) {
+  MethodLookup ml = { .def_class = -1 };
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (mi < 0 || ml.def_class < 0 || c->classes[ml.def_class].is_value_type) return -1;
+  Scope *m = &c->scopes[mi];
+  if (!scope_written(c, m) || m->is_cmethod || (m->blk_param && m->blk_param[0]) || m->yields ||
+      scope_proc_form_of(c, mi) >= 0 || m->kwrest_idx >= 0) return -1;
+  if (!(m->nparams == 1 && m->rest_idx < 0) && !(m->nparams == 2 && m->rest_idx == 1)) return -1;
+  LocalVar *p0 = m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  if (!p0 || (p0->type != TY_SYMBOL && p0->type != TY_POLY)) return -1;
+  if (m->rest_idx == 1) {
+    LocalVar *p1 = m->pnames[1] ? scope_local(m, m->pnames[1]) : NULL;
+    if (!p1 || p1->type != TY_POLY_ARRAY) return -1;
+  }
+  return mi;
+}
+
 static int dig_nfixed(Compiler *c, const Scope *s) {
   int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nreq = 0, nopt = 0;
   if (pn < 0) return -1;

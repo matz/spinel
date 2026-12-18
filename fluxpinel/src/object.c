@@ -1403,7 +1403,7 @@ static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
      none at the start of the program, when the builtin constants are made */
   const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
   const pm_node_t *at = s && s->depth ? s->tr[s->depth - 1].at : NULL;
-  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, at };
+  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, 0, at };
   return &c->consts[c->nconsts++];
 }
 
@@ -1458,6 +1458,7 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
     free((char *)k->autoload);
     k->autoload = NULL;
     k->loading = 0;
+    k->internal = 0;
     k->value = v;
     return;
   }
@@ -1478,6 +1479,13 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   if (!k) k = fx_const_add(c, name, sp_box_nil());
   free((char *)k->autoload);
   k->autoload = strdup(path);
+  k->internal = 0;
+}
+
+static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
+  fx_autoload_set(c, name, path);
+  FxConst *k = fx_const_own(c, name);
+  if (k && k->autoload) k->internal = 1;
 }
 
 /* The path of the autoload of c for autoload?: NULL for a constant that
@@ -1520,15 +1528,27 @@ static const char *fx_autoload_path(const FxClass *c, sp_sym name, int inherit) 
    not define the constant, or a require loaded it already (a `class Set` in
    the file of Set, which a require runs now), the autoload goes and the
    constant is not defined: NULL. */
+static void fx_autoload_require(const char *path) {
+  SP_GC_SAVE();
+  sp_RbVal arg = fx_new_string((const uint8_t *)path, strlen(path));
+  SP_GC_ROOT_RBVAL(arg);
+  fx_send(L.main, "require", 1, &arg);
+}
+
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   /* a copy: the definition of the constant in the file frees k->autoload,
      and the require reads the path after the file ran */
   char *const path = strdup(k->autoload);
+  const int internal = k->internal;
   k->loading = 1;
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) fx_require(NULL, path, 0);
+    /* a feature that a require provided already runs no require, nor the hook of one */
+    if (!internal) {
+      if (!fx_autoload_provided(path)) fx_autoload_require(path);
+    }
+    else if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) fx_require(NULL, path, 0);
     else fx_require_lib(path);
     sp_exc_top--;
     fx_autoload_ran(path);

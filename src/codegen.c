@@ -15512,6 +15512,19 @@ void emit_pool_fwd_ahead(Compiler *c, int cid) {
   }
 }
 
+/* (the helper's own body: emit_obj_alloc_expr writes the allocation out there) */
+static int g_obj_alloc_inline;
+static void obj_alloc_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  int cid = *(const int *)ud;
+  const char *cn = c->classes[cid].c_name;
+  emit_pool_fwd_ahead(c, cid);
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_%s *sp_pd_%s(void);\n", cn, fname);
+  buf_printf(def, "static sp_%s *sp_pd_%s(void) {\n  return ", cn, fname);
+  g_obj_alloc_inline = 1;
+  emit_obj_alloc_expr(c, cid, NULL, def);
+  g_obj_alloc_inline = 0;
+  buf_puts(def, ";\n}\n");
+}
 /* Emit a statement-expression that allocates an instance of class `cid` with
    its ivars zero/nil-initialized and cls_id stamped, but WITHOUT running
    initialize -- the Class#allocate primitive. Handles both value-type objects
@@ -15572,6 +15585,12 @@ void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b) {
     char lv[32]; snprintf(lv, sizeof lv, "_t%d.", t);
     emit_ivar_nil_inits(c, b, ci, lv, " ", ";");
     buf_printf(b, " _t%d; })", t);
+  }
+  else if (!cplan_rt_site(c, cid) && !g_obj_alloc_inline) {
+    /* Not written out per site: a Class-value `new` switch built each class's blank instance inline, every ivar's nil store in every arm */
+    char key[256]; snprintf(key, sizeof key, "alloc:%s", ci->c_name);
+    const char *fn = pd_helper(c, key, obj_alloc_make, &cid);
+    buf_printf(b, "sp_pd_%s()", fn);
   }
   else {
     emit_pool_fwd(c, cid);

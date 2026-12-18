@@ -15628,6 +15628,13 @@ static int desugar_enum_method_recv(Compiler *c) {
            sp_streq(nm, "partition") || sp_streq(nm, "group_by") || sp_streq(nm, "min_by") ||
            sp_streq(nm, "max_by") || sp_streq(nm, "minmax_by") || sp_streq(nm, "drop_while") || sp_streq(nm, "filter_map"));
 
+      /* the run groupings with a block read their Enumerator receiver as the
+         consumer asks (sp_adjacent_enumerator), so first(n) ends over a
+         generator that never finishes */
+      if (!enum_lazy_driven && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, id, "arguments") < 0 &&
+          is_run_grouping(nm) && !an_chunk_family_to_a(c, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0)
+        enum_lazy_driven = 1;
+
       /* include?/member? stop at the first hit through the same driver (#3756) */
       if (!enum_lazy_driven && blk < 0 &&
           (sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "find_index"))) {

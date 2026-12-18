@@ -36103,9 +36103,12 @@ static int sym_proc_call2(BsB *b, const char *recv, const char *mn, int second) 
    `yield` and every call of the `&b` named `bpn` agree (-1 when none is
    there yet); -2 when two disagree, one spreads a splat, or `b` is read for
    anything but a call. `*calls` counts those calls, `*reads` every read of b,
-   `*sups` each `super` that hands the block on (none of its own, or `&b`). */
+   `*sups` each `super` that hands the block on (none of its own, or `&b`),
+   and `hand` each call of the program's that b is handed on to as `&b`, whose
+   method then passes the values. */
+typedef struct { int *ids; int n, cap; } BvHanded;
 static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n, int *calls, int *reads,
-                           int *sups) {
+                           int *sups, BvHanded *hand) {
   if (node < 0 || node >= nt->count || n == -2) return n;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return n;
@@ -36115,10 +36118,18 @@ static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n
   else if (bpn && k == NK_CallNode) {
     int r = nt_ref(nt, node, "receiver");
     const char *cn = nt_str(nt, node, "name");
+    int hb = nt_ref(nt, node, "block");
+    int he = hb >= 0 && nt_kind(nt, hb) == NK_BlockArgumentNode ? nt_ref(nt, hb, "expression") : -1;
     if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), bpn) &&
         cn && is_call_or_yield(cn)) {
       (*calls)++;
       args = nt_ref(nt, node, "arguments");
+    }
+    /* (`m(&b)`: the read of b under it hands b on, and m's method passes the values) */
+    else if (he >= 0 && nt_kind(nt, he) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, he, "name"), bpn)) {
+      (*calls)++;
+      SP_VEC_ENSURE(hand->ids, hand->cap, hand->n + 1, 4);
+      hand->ids[hand->n++] = node;
     }
   }
   else if (nt_is_super_kind(k)) {
@@ -36136,10 +36147,10 @@ static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n
     if (n >= 0 && n != an) return -2;
     n = an;
   }
-  for (int j = 0, _nr = nt_num_refs(nt, node); j < _nr; j++) n = block_values_in(nt, nt_ref_at(nt, node, j), bpn, n, calls, reads, sups);
+  for (int j = 0, _nr = nt_num_refs(nt, node); j < _nr; j++) n = block_values_in(nt, nt_ref_at(nt, node, j), bpn, n, calls, reads, sups, hand);
   for (int j = 0, _na = nt_num_arrs(nt, node); j < _na; j++) {
     int _an = 0; const int *_ids = nt_arr_at(nt, node, j, &_an);
-    for (int q = 0; q < _an; q++) n = block_values_in(nt, _ids[q], bpn, n, calls, reads, sups);
+    for (int q = 0; q < _an; q++) n = block_values_in(nt, _ids[q], bpn, n, calls, reads, sups, hand);
   }
   return n;
 }
@@ -36153,8 +36164,17 @@ static int method_block_values(Compiler *c, int mi, int depth) {
   const char *bpn = ms->blk_param;
   if (bpn && !*bpn) return -2;   /* an anonymous `&` is only handed on */
   int calls = 0, reads = 0, sups = 0;
+  BvHanded hand = {0};
   int n = block_values_in(nt, ms->def_node >= 0 ? nt_ref(nt, ms->def_node, "body") : -1,
-                          bpn, -1, &calls, &reads, &sups);
+                          bpn, -1, &calls, &reads, &sups, &hand);
+  /* (a method of the program b is handed on to passes what it passes; any other, unknown) */
+  for (int i = 0; i < hand.n && n != -2; i++) {
+    int hm = backprop_call_target(c, hand.ids[i]);
+    int m = hm >= 0 && hm != mi ? method_block_values(c, hm, depth + 1) : -2;
+    if (m == -2 || (n >= 0 && m >= 0 && n != m)) n = -2;
+    else if (m >= 0) n = m;
+  }
+  free(hand.ids);
   if (n == -2 || reads != calls) return -2;
   if (sups > 0) {
     int m = method_block_values(c, cplan_super_target(c, -1, ms, NULL), depth + 1);

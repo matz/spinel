@@ -569,15 +569,6 @@ class Date
       obj
     end
 
-    # Parse offset string like "+09:00", "-07:30", "Z" to seconds.
-    def offset_str_to_sec(str)
-      # Use the full date_zone_to_diff port so named zones (JST, PST, ...),
-      # hour-only forms (+09, +9) and the out-of-range check are handled; an
-      # unrecognized or out-of-range zone yields 0, which the C extension
-      # treats as no offset.
-      sp_zone_to_diff(str) || 0
-    end
-
   end
 
   # ---------------------------------------------------------------------------

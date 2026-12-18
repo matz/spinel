@@ -3041,6 +3041,7 @@ int        const_get_recv_class(Compiler *c, int call, int recv);
 int        const_get_recv_class_for(Compiler *c, int call, int recv, const char *name);   /* ...for a read of leaf name: self in a class method a descendant overrides the leaf in is dynamic (CG_NONE) */
 enum { CS_NONE, CS_SLOT, CS_AMBIG };            /* const_set_slot's answers */
 int        const_set_slot(Compiler *c, int call, const char *n, const char **key);
+const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
@@ -3071,6 +3072,7 @@ const char *const_key_leaf(const char *key);
 int        const_lookup_order(Compiler *c, int k, int *out, int cap);
 const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, int *cls);
 LocalVar  *const_get_literal_const(Compiler *c, int id, int *cls);
+int        const_get_library_choice(Compiler *c, int rk, const char *name, int inherit);
 int        const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const char *key, int inherit);
 int        const_path_value_const(Compiler *c, int k, const char *nm, const int *cands, int ncands); /* what `m::NM` reads for m = class K: K's chain, not Object's (-1: NameError) */
 const LocalVar *const_value_path_top(Compiler *c, const char *nm); /* the top-level NM `Object::NM` reads through a value, or NULL */

@@ -6509,8 +6509,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     { Scope *usc = comp_scope_of(c, block);
       LocalVar *ulv = usc ? scope_local(usc, p0_orig ? p0_orig : p0) : NULL;
       emit_indent(b, indent + 1);
-      int ulh = repr_of_slot(c, ulv).handle;
-      buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ulh), ta, ti, str_handle_face_close(ulh)); }
+      Repr ur = repr_of_slot(c, ulv);
+      /* (a boxed parameter takes the member's String object in a box) */
+      if (ur.kind == RK_BOXED) buf_printf(b, "lv_%s = SP_SEBOX(_t%d->data[_t%d]);\n", p0, ta, ti);
+      else buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ur.handle), ta, ti, str_handle_face_close(ur.handle)); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;
@@ -8985,7 +8987,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent);
     emit_root_ptr_node(c, "sp_TimeRange", recv, tr, "\n", b);
     emit_indent(b, indent);
-    buf_printf(b, "double _t%d = ", ts); emit_float_expr(c, sargv[0], b);
+    buf_printf(b, "sp_float _t%d = ", ts); emit_float_expr(c, sargv[0], b);
     buf_printf(b, "; sp_trange_step_check_blk(_t%d);\n", tr);
     emit_indent(b, indent);
     emit_root_ptrf(b, "sp_Time", tv, "\n", "_t%d->first", tr);
@@ -9227,7 +9229,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tf = ++g_tmp, tb = ++g_tmp, tu = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "if (sp_poly_cmp_ck(_t%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
       emit_indent(b, indent);
-      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : 0.0;\n",
+      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : SP_FLT(0.0);\n",
                  tf, ts, tb, tc, tu, tf, ts);
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = 0; !(_t%d && isinf(_t%d) && _t%d > 0); _t%d++, _t%d = _t%d ? _t%d : sp_poly_add(_t%d, _t%d))",
@@ -9361,7 +9363,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        boxed receiver's Float arm) unboxes, a typed Integer widens, and a
        non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "1.0");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
     buf_puts(b, ";\n");
     /* a nil limit is ruby_float_step's infinite end in the step's direction */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);
@@ -9421,7 +9423,9 @@ void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent,
   if (!nt_int(c->nt, id, "scan_rtcheck", 0)) return;
   int tl = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  emit_expr(c, recv, &rb);
+  /* (a boxed subject, the String arm of a dispatch, is read as its String) */
+  if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);
+  else emit_expr(c, recv, &rb);
   emit_indent(pre, indent);
   buf_printf(pre, "int64_t _t%d = sp_str_byte_len(%s);\n", tl, rb.p ? rb.p : "NULL");
   snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(%s) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",

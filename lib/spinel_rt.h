@@ -6180,7 +6180,9 @@ static int sp_poly_user_cmp(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *ou
   if (!sp_user_binop_hook) return 0;
   /* (an object of the program's subclass of Array or Hash takes its class's
      id first: its own operator answers before Object's) */
-  if (!(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_MATCHDATA) && !sp_poly_is_user_obj(a) &&
+  /* (a Rational, Complex or Regexp is asked too: a reopening's == is Object's guarded method, under the builtin's id) */
+  if (!(a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_MATCHDATA || a.cls_id == SP_BUILTIN_RATIONAL || a.cls_id == SP_BUILTIN_COMPLEX ||
+                                a.cls_id == SP_BUILTIN_REGEX)) && !sp_poly_is_user_obj(a) &&
       !sp_poly_is_user_obj(a = sp_poly_bsub_obj(a)) && !sp_poly_kernel_op_recv(a, op)) return 0;
   sp_bool h = FALSE;
   sp_RbVal r = sp_user_binop_hook(op, a, b, &h);

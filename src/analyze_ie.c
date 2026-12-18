@@ -2926,27 +2926,27 @@ int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
 }
 
-/* A user method that only yields runs the block on its lexical self,
-   which may itself have been rebound. A proc passed by & can have a
-   different lexical parent, so only follow a literal block here. */
-static int ie_direct_class_runner(Compiler *c, int call, int block) {
+/* Before build_ie_map has visited a literal block, use the same
+   forwarding analysis to find a class-side runner. A normal yield
+   leaves self unchanged, even for a method named instance_exec. */
+static int ie_class_block_caller(Compiler *c, int call, int blk) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call, "receiver");
-  int implicit = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  if (implicit && block < 0) return -1;
-  int sci = implicit ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
-  if (sci < 0) return -1;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = ie_class_runner_target(c, call, sci, &ml);
-  if (ml.unsure) return -1;
-  if (mi < 0) return sci;
-  if (block < 0 || nt_ref(nt, call, "block") != block) return -1;
-  int def = c->scopes[mi].def_node;
-  int body = def >= 0 ? nt_ref(nt, def, "body") : -1, n;
-  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return -1;
-  const int *stmts = nt_arr(nt, body, "body", &n);
-  if (n != 1 || nt_kind(nt, stmts[0]) != NK_YieldNode) return -1;
-  return implicit ? sci : ie_caller_class_value(c, call);
+  int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  int sci = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
+  const char *name = nt_str(nt, call, "name");
+  if (sci < 0) return own || is_eval_exec_family(name) ? -1 : -2;
+  if (is_instance_eval_family(name)) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = ie_class_runner_target(c, call, sci, &ml);
+    if (ml.unsure) return -1;
+    if (mi < 0) return sci;
+  }
+  int rb = 0, target = -1;
+  int t = ie_forward_target(c, call, sci, 1, name, recv < 0, &rb);
+  if (t == -1) return own ? sci : -2;
+  ie_fwd_resolve(c, call, t, blk, &rb, &target);
+  return target;
 }
 
 /* A literal can be invoked both by yield and on a known class. Keep
@@ -2976,37 +2976,36 @@ int ie_mixed_class_target(Compiler *c, int id) {
   return -1;
 }
 
-/* Protected singleton access is relative to the effective self. The
-   early alias pass may have rebound marks before the target map is
-   populated. Only a direct class receiver proves the caller then. */
+/* Protected singleton access is relative to the effective self. A
+   resolved target, including an unknown class value, takes precedence. */
 int ie_caller_class_value(Compiler *c, int id) {
   int target = ie_class_eval_target(c, id);
   if (target >= -1) return target;
   if (ie_class_of(c, id) != -1) return -1;
-  if (!ie_rebound_node(c, id)) {
-    const Scope *cm;
-    return cplan_site_self_class(c, id, &cm);
-  }
   int n;
   const int *par = elab_node_parents(c, &n);
   for (int at = id; at >= 0 && at < n; at = par[at]) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
     if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];
-    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) {
-      if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
-      /* A proc passed by & has a different lexical parent. Only the
-         single-use block proven by the rebound analysis can supply self. */
-      static const char *const names[] = { "instance_eval", "instance_exec" };
-      for (int f = 0; f < 2; f++)
-        for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
-          if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at)
-            return ie_direct_class_runner(c, v, -1);
-      return -1;
+    /* Creating a Proc does not invoke its block. For a single-use &pr,
+       the rebound map below identifies the call that supplies self. */
+    if (nt_kind(c->nt, call) == NK_CallNode && nt_ref(c->nt, call, "block") == at && !is_proc_create(c, call)) {
+      target = ie_class_block_caller(c, call, at);
+      if (target >= -1) return target;
     }
-    return ie_direct_class_runner(c, call, at);
+    if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
+    /* A proc passed by & has a different lexical parent. */
+    static const char *const names[] = { "instance_eval", "instance_exec" };
+    for (int f = 0; f < 2; f++)
+      for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
+        if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at) {
+          target = ie_class_block_caller(c, v, at);
+          if (target >= -1) return target;
+        }
   }
-  return -1;
+  const Scope *cm;
+  return cplan_site_self_class(c, id, &cm);
 }
 
 int ie_class_eval_target(Compiler *c, int body) {

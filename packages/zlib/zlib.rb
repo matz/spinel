@@ -23,8 +23,8 @@
 #   the first write as mtime unless one is set.
 # * mem_level and strategy are accepted and ignored: memLevel 8 and the
 #   default strategy, which is what CRuby uses unless told otherwise.
-#   ZStream's #avail_in / #avail_out answer 0 and #data_type UNKNOWN: input
-#   is taken whole, nothing waits.
+# * Inflate's #data_type is 0 before the stream ends and 64 once it has;
+#   libz answers its bit buffer's state in between, and Spinel answers 0.
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
 #   as CRuby's does without #each_entry.
 module Zlib
@@ -47,8 +47,8 @@ module Zlib
   HUFFMAN_ONLY  = 2
   DEFAULT_STRATEGY = 0
 
-  # ZStream#data_type: what zlib guesses the input is. This deflate does not
-  # guess, so it answers UNKNOWN, one of the three zlib can answer.
+  # ZStream#data_type: what zlib guesses the input is, from the first block
+  # Deflate writes (UNKNOWN until then).
   BINARY  = 0
   ASCII   = 1
   TEXT    = 1
@@ -92,6 +92,8 @@ module Zlib
     native_func :deflater_end,   [:any],          :int,    "sp_zlib_deflater_end"
     native_func :deflater_copy,  [:any, :any],    :int,    "sp_zlib_deflater_copy"
     native_func :deflater_info,  [:any, :int],    :any,    "sp_zlib_deflater_info"
+    native_func :deflater_set_avail, [:any, :int], :int,   "sp_zlib_deflater_set_avail"
+    native_func :deflater_take_in, [:any],        :string, "sp_zlib_deflater_take_in"
     native_func :last_code,  [],                    :int,    "sp_zlib_last_code"
     native_func :crc32,      [:string, :any],       :any,    "sp_zlib_crc32_of"
     native_func :adler32,    [:string, :any],       :any,    "sp_zlib_adler32_of"
@@ -163,13 +165,27 @@ module Zlib
         elsif mode.is_a?(Float)
           mode.to_i
         elsif mode.respond_to?(:to_int)
-          mode.to_int
+          i = mode.to_int
+          unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
+            got = Kernel.instance_method(:class).bind_call(i)
+            raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{got})"
+          end
+          i
         else
           raise TypeError, "no implicit conversion of #{mode.class} into Integer"
         end
     raise RangeError, "integer #{m} too big to convert to 'int'" if m > 2147483647
     raise RangeError, "integer #{m} too small to convert to 'int'" if m < -2147483648
     m
+  end
+
+  # ZStream#avail_out='s size, a C int as CRuby takes it. A negative one
+  # overruns CRuby's buffer; here it is refused, as a String's size is.
+  def __avail_size(size)
+    raise TypeError, "no implicit conversion from nil to integer" if size.nil?
+    n = __flush_mode(size, 0)
+    raise ArgumentError, "negative string size (or size too big)" if n < 0
+    n
   end
 
   def __check_code(rc)
@@ -236,6 +252,10 @@ module Zlib
       @total_out = 0
       @closed = false
       @dict_id = nil
+      @ob_live = false
+      @ob_len = 0
+      @ob_cap = 0
+      @ob_avail = 0
     end
 
     # Back to the start of a stream, the input and output not handed over
@@ -253,17 +273,25 @@ module Zlib
       @total_in = 0
       @total_out = 0
       @dict_id = nil
+      @ob_live = false
       nil
     end
 
     def <<(str)
       ready
-      read(str.to_s)
+      s = str.to_s
+      if finished?
+        pass(s)
+      else
+        read(s)
+        pass_rest if finished?
+      end
       self
     end
 
     # What the stream gave so far and was not handed over yet. Past the end
-    # of the stream the input is kept for #finish and nothing is answered.
+    # of the stream the input goes in the output buffer, as CRuby passes it
+    # through, for the next call that answers; this one answers nothing.
     # With a block, the output goes to the block (when there is any) and
     # the call answers nil, as CRuby's does; so does #finish.
     def inflate(str = nil)
@@ -285,19 +313,21 @@ module Zlib
     def inflate_output(str)
       ready
       return finish_output if str.nil?
-      ended = finished?
-      read(str.to_s)
-      return String.new if ended
-      take
+      s = str.to_s
+      if finished?
+        pass(s)
+        return String.new
+      end
+      read(s)
+      out = take
+      pass_rest if finished?
+      out
     end
 
     def finish_output
       ready
       raise BufError, "buffer error" unless finished?
-      out = take
-      out << @buf
-      @buf = String.new
-      out
+      take
     end
     private :inflate_output, :finish_output
 
@@ -319,6 +349,8 @@ module Zlib
 
     def close
       ready
+      @out = String.new   # CRuby's buffer goes with the stream
+      @ob_live = false
       @closed = true
       nil
     end
@@ -327,9 +359,16 @@ module Zlib
       @closed
     end
 
+    alias stream_end? finished?
+    alias ended? closed?
+    alias end close
+
     # After a NeedDict: the dictionary the stream was written with, checked
     # against the id its header names, becomes the window the blocks reach
-    # back into, and the input held since goes on being read.
+    # back into, and the input held since goes on being read. Input past
+    # the end of the stream goes through to the output buffer, as after a
+    # read (CRuby keeps it on some paths and drops it on others; it is
+    # never lost here).
     def set_dictionary(dict)
       ready
       d = dict.to_s.b
@@ -341,6 +380,7 @@ module Zlib
       @stage = :blocks
       blocks
       trailer if @stage == :trailer
+      pass_rest if @stage == :ended
       dict
     end
 
@@ -350,22 +390,52 @@ module Zlib
       @check
     end
 
-    # Input held past the end of the stream, for #finish
+    # libz reads each call's input whole: what it has not decoded yet is
+    # its own state, and input past the end waits for #finish in CRuby's
+    # input buffer, not in libz's
     def avail_in
-      @stage == :ended ? @buf.bytesize : 0
-    end
-
-    def avail_out
       0
     end
 
-    def data_type
-      Zlib::UNKNOWN
+    # The room left in CRuby's output buffer: as it grows, where the output
+    # this side gives matches libz's (it can lag inside a block, whose
+    # input it keeps until the block ends)
+    def avail_out
+      @ob_live ? @ob_avail : 0
     end
 
-    # The output not handed over yet
-    def flush_next_out
+    def avail_out=(size)
       ready
+      n = Zlib.__avail_size(size)
+      if !@ob_live
+        @ob_live = true
+        @ob_len = 0
+        @ob_cap = n
+        @ob_avail = n
+      elsif @ob_avail != n
+        @ob_cap = @ob_len + n if @ob_cap < @ob_len + n
+        @ob_avail = n
+      end
+      size
+    end
+
+    # CRuby's input buffer: always empty here, as #avail_in says
+    def flush_next_in
+      String.new
+    end
+
+    # libz's strm->data_type: 0 before the stream, 64 (its last block
+    # decoded) once it has ended. Between, libz answers its bit buffer's
+    # state, which depends on how the input came in pieces; 0 stands for it.
+    # After #reset it is 0, as zlib 1.4's inflateReset sets it; older libz
+    # leaves the 64 of the stream before.
+    def data_type
+      ready
+      @stage == :ended ? 64 : 0
+    end
+
+    # The output not handed over yet ("" once closed, as CRuby's)
+    def flush_next_out
       take
     end
 
@@ -378,12 +448,14 @@ module Zlib
     def take
       out = @out
       @out = String.new
+      @ob_live = false
       out
     end
 
     def read(str)
       @buf << str
       return if @stage == :ended
+      ob_grow if (!@ob_live || @ob_avail == 0) && !str.empty?   # a run starts with room
       @total_in += str.bytesize
       header if @stage == :header
       blocks if @stage == :blocks
@@ -463,7 +535,67 @@ module Zlib
       @stage = :trailer if ended
     end
 
+    # CRuby's buffer as zlib.c grows it without a block: 1024 bytes first,
+    # then half the length so far (2048 at least, 16384 at most a step)
+    def ob_grow
+      unless @ob_live
+        @ob_live = true
+        @ob_len = 0
+        @ob_cap = 1024
+        @ob_avail = 1024
+        return
+      end
+      if @ob_cap - @ob_len >= 16384
+        @ob_avail = 16384
+        return
+      end
+      inc = @ob_len / 2
+      inc = 2048 if inc < 2048
+      @ob_cap = @ob_len + inc
+      @ob_avail = inc < 16384 ? inc : 16384
+    end
+
+    # Input past the end of the stream, after what the stream gave: CRuby's
+    # zstream_passthrough_input
+    def pass_rest
+      pass(@buf)
+      @buf = String.new
+    end
+
+    # `s` put in CRuby's buffer as it is (zstream_append_buffer), grown to
+    # hold it when it has not the room
+    def pass(s)
+      return if s.empty?
+      n = s.bytesize
+      if !@ob_live
+        @ob_live = true
+        @ob_cap = n
+        @ob_avail = 0
+        @ob_len = 0
+      elsif @ob_cap < @ob_len + n
+        @ob_cap = @ob_len + n
+        @ob_avail = 0
+      else
+        @ob_avail = @ob_avail >= n ? @ob_avail - n : 0
+      end
+      @ob_len += n
+      @out << s
+    end
+
+    def ob_put(n)
+      ob_grow unless @ob_live
+      while n > @ob_avail
+        n -= @ob_avail
+        @ob_len += @ob_avail
+        @ob_avail = 0
+        ob_grow
+      end
+      @ob_len += n
+      @ob_avail -= n
+    end
+
     def written(out)
+      ob_put(out.bytesize)
       @total_out += out.bytesize
       if @gzip
         @check = Zlib.crc32(out, @check)
@@ -523,6 +655,7 @@ module Zlib
       @started = false
       @dict_adler = nil
       @pending = String.new
+      @total_out = 0
     end
 
     # A copy deflates on from where this one is, as deflateCopy leaves it.
@@ -546,6 +679,7 @@ module Zlib
       @started = false
       @dict_adler = nil
       @pending = String.new
+      @total_out = 0
       nil
     end
 
@@ -608,6 +742,7 @@ module Zlib
       ready
       out = Native.deflater_params(@z, level)
       Zlib.__raise_code("stream error") if out.nil?
+      @total_out += out.bytesize
       @pending << out
       @level = level
       nil
@@ -633,17 +768,43 @@ module Zlib
       Native.deflater_info(@z, 2)
     end
 
-    # zlib takes the input of each call whole, so none waits
+    # The input libz has not read: what a call whose block broke out left,
+    # which the next call reads first
     def avail_in
-      0
+      Native.deflater_info(@z, 6)
     end
 
+    # The room left in CRuby's output buffer, which #<< and #params fill and
+    # a call that answers hands over
     def avail_out
-      0
+      Native.deflater_info(@z, 5)
     end
 
+    # Room for `size` more bytes in the buffer: where it fills decides how
+    # the output comes in pieces (with a block) and where libz's flush
+    # markers fall, as in CRuby
+    def avail_out=(size)
+      ready
+      Native.deflater_set_avail(@z, Zlib.__avail_size(size))
+      size
+    end
+
+    # The input libz has not read, taken out of the stream
+    def flush_next_in
+      Native.deflater_take_in(@z)
+    end
+
+    # The output libz has written, the header included; what it still owes
+    # (#params, a block's hand-over) counts once a call hands it over
+    def total_out
+      ready
+      @total_out
+    end
+
+    # libz's guess at the input from the first block it wrote: TEXT or BINARY
     def data_type
-      Zlib::UNKNOWN
+      ready
+      Native.deflater_info(@z, 4)
     end
 
     # Output written and not handed over yet (#<<'s and #params')
@@ -674,10 +835,14 @@ module Zlib
       @closed
     end
 
+    alias stream_end? finished?
+    alias ended? closed?
+    alias end close
+
     private
 
-    # After #close every call but #closed? and #flush_next_out is refused,
-    # as CRuby's.
+    # After #close every call but #closed?, the avail_ counts and the
+    # flush_next_ ones is refused, as CRuby's.
     def ready
       raise Error, "stream is not ready" if @closed
     end
@@ -688,6 +853,7 @@ module Zlib
       prefix = @started ? String.new : header
       out = Native.deflater_run(@z, s, mode, prefix, block ? 1 : 0)
       Zlib.__raise_code(Native.last_error) if out.nil?
+      @total_out += out.bytesize
       @started = true
       @finished = Native.deflater_info(@z, 1) == 1
       out
@@ -1272,14 +1438,20 @@ module Zlib
     # (CRuby drops it, and its member has a hole or no header.)
     # With sync on, the IO is flushed after the write it took; a flush that
     # failed is owed (@flush_owed) and done first next time, the bytes not
-    # sent again.
-    def __write_out
+    # sent again. `pay` false leaves an owed flush to the caller's own.
+    def __write_out(pay = true)
       Native.deflater_detach(@z)
       unless @unsent.empty?
         @io.write(@unsent)
         @unsent = String.new
-        @flush_owed = @sync && @io.respond_to?(:flush)
+        @flush_owed ||= @sync && @io.respond_to?(:flush)   # an owed flush stays owed
       end
+      __pay_flush if pay
+    end
+
+    # An owed IO flush, done before a write takes its input: one that fails
+    # again leaves the input untaken, so a retry does not add it twice.
+    def __pay_flush
       return unless @flush_owed
       @io.flush
       @flush_owed = false
@@ -1289,6 +1461,7 @@ module Zlib
     def write(str)
       __open_check
       s = str.to_s
+      __pay_flush
       @unsent << __header
       __run(@unsent, s, @sync ? Zlib::SYNC_FLUSH : Zlib::NO_FLUSH) if !s.empty? || @sync
       @crc = Zlib.crc32(s, @crc)
@@ -1309,8 +1482,11 @@ module Zlib
       mode = Zlib.__flush_mode(mode, Zlib::SYNC_FLUSH)
       @unsent << __header
       __run(@unsent, String.new, mode) unless mode == Zlib::NO_FLUSH
-      __write_out
-      @io.flush if @io.respond_to?(:flush)
+      __write_out(@sync)   # sync off: the flush below is the owed one too
+      if @io.respond_to?(:flush)
+        @io.flush
+        @flush_owed = false
+      end
       self
     end
 

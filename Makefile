@@ -2350,6 +2350,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	done; \
 	$(SPINEL) test/warn_widen_unreached_method_local.rb --warn-widen -c -o "$$tmp/wur.c" 2> "$$tmp/wur.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_unreached_method_local)"; cat "$$tmp/wur.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/wur.err" || ! grep -q 'sp_int sp_sq(sp_int lv_x)' "$$tmp/wur.c"; then echo "infer-test: FAIL (a call in a method no call reaches does not widen the method it names, and --warn-widen names no slot of a method the C does not hold)"; cat "$$tmp/wur.err"; ok=0; fi; \
+	$(SPINEL) test/abstract_raise_override_ret.rb -c --no-line-map -o "$$tmp/aro.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile abstract_raise_override_ret)"; ok=0; }; \
+	grep -qE '^static inline SP_ALWAYS_INLINE sp_float sp_Shape_area\(sp_Shape \*self\) \{$$' "$$tmp/aro.c" && grep -qE '^static inline SP_ALWAYS_INLINE sp_float sp_area_of\(' "$$tmp/aro.c" || { echo "infer-test: FAIL (an abstract method whose body only raises made its override family's Float return nilable)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 3)"; else exit 1; fi
 infer-test-3: $(SPINEL) $(SP_RT_LIB)

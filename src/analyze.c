@@ -34794,6 +34794,10 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
      the program: an inference that asks depends on the program) */
   IMEMO_DEP_GLOBAL();
   if (nt_kind(nt, v) == NK_NilNode) return 1;
+  /* a call that never completes (`raise`, `exit`) answers no value, nil
+     included: an abstract method whose body only raises made the return of
+     every override beside it nilable */
+  if (nt_kind(nt, v) == NK_CallNode && cplan_diverges(c, v, -1, -1)) return 0;
   /* a while or until answers nil, where no `break v` leaves it (infer_type) */
   if (loop_answers_nil(c, v)) return 1;
   /* A conditional, sequence, begin/rescue, logical operator, or tail jump

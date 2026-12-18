@@ -1412,10 +1412,10 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
       }
       buf_puts(&arg_val, ");");
     }
-    else if (nt_kwh_splats_only(nt, argv[a])) {
-      int tk = ++g_tmp;
-      buf_puts(&arg_val, " "); emit_root_boxed_node(c, argv[a], tk, " ", &arg_val);
-      buf_printf(&arg_val, "if (sp_poly_length(_t%d) != 0) sp_PolyArray_push(_t%d, _t%d);", tk, ta, tk);
+    else if (nt_kind(nt, argv[a]) == NK_KeywordHashNode) {
+      int tk = emit_merged_keyword_hash(c, argv[a]);
+      if (nt_kwh_splats_only(nt, argv[a])) buf_printf(&arg_val, " if (sp_poly_length(_t%d) != 0)", tk);
+      buf_printf(&arg_val, " sp_PolyArray_push(_t%d, _t%d);", ta, tk);
     }
     else {
       buf_printf(&arg_val, " sp_PolyArray_push(_t%d, ", ta);

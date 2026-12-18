@@ -10849,6 +10849,18 @@ void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) {
   free(vals); free(ds);
 }
 
+/* Box the merged keyword arguments into a rooted temporary. */
+int emit_merged_keyword_hash(Compiler *c, int kwh) {
+  TyKind mty; int mh = emit_ds_hash_merge(c, kwh, 1, &mty);
+  char mhn[32]; snprintf(mhn, sizeof mhn, "_t%d", mh);
+  int ht = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_RbVal _t%d = ", ht);
+  emit_boxed_text(c, mty, mhn, g_pre);
+  buf_printf(g_pre, "; SP_GC_ROOT_RBVAL(_t%d);\n", ht);
+  return ht;
+}
+
 /* See codegen_internal.h. */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
   const NodeTable *nt = c->nt;
@@ -10887,9 +10899,10 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
     else if (nt_kind(nt, el[e]) != NK_AssocSplatNode) {
       emit_boxed(c, v, &vb);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, any_key ? "sp_PolyPolyHash_set(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), %s);\n"
-                                : "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"%s\"), %s);\n", mh,
-                 nt_str(nt, key, "value"), vb.p ? vb.p : "sp_box_nil()");
+      buf_printf(g_pre, any_key ? "sp_PolyPolyHash_set(_t%d, sp_box_sym(" : "sp_SymPolyHash_set(_t%d, ", mh);
+      if (nt_kind(nt, key) == NK_SymbolNode) emit_expr(c, key, g_pre);
+      else buf_printf(g_pre, "sp_sym_intern(\"%s\")", c_lit_text(nt_str(nt, key, "value")));
+      buf_printf(g_pre, "%s, %s);\n", any_key ? ")" : "", vb.p ? vb.p : "sp_box_nil()");
     }
     else if (v < 0) {
       const char *akw = anon_kwrest_name(c, el[e]);

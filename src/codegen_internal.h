@@ -2619,6 +2619,7 @@ int kwh_merged(Compiler *c, Scope *m, int kwh);
    as a Data or Struct construction and a `**kwrest` of any key
    (kwrest_any_key) need (TY_POLY_POLY_HASH). */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type);
+int emit_merged_keyword_hash(Compiler *c, int kwh);
 void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
 /* Shared Data#with emitters (codegen_call_recv.c): version-entry copy-update
    and plain-Data poly-hash copy-update; return the allocated result temp id. */

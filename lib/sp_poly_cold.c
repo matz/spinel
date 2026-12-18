@@ -9309,7 +9309,7 @@ int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_mat
   sp_int hs = sp_hash_slot(sp_pph_hash_key(rh, k));
   sp_int idx = 0;
   sp_int hit = -1;
-  int copied = 0;
+  int copied = 0, retries = 0;
   /* Unified validated probe loop: if #eql? mutates rh's layout (deletion
      shifting a colliding key into idx, grow/rehash, or clearing the
      matched slot), restart or relocate cleanly without skipping shifted
@@ -9327,6 +9327,8 @@ int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_mat
       if (rh->hs[idx] == hs) {
         found_k = rh->keys[idx];
         sp_bool eq = sp_pph_eql_key(rh, found_k, k);
+        /* Identity mode changes both the hash and the comparison. */
+        if (rh->ident != ident_before) { restart = 1; break; }
         int slot_valid = (rh->ident == ident_before && idx < rh->cap && rh->occ[idx] &&
                           rh->hs[idx] == hs && sp_rbval_raw_eq(rh->keys[idx], found_k));
         if (eq) {
@@ -9359,7 +9361,10 @@ int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_mat
       }
       idx = (idx + 1) & rh->mask;
     }
-    if (restart) continue;
+    if (restart) {
+      if (++retries >= 64) sp_raise_cls("RuntimeError", "hash modified during merge");
+      continue;
+    }
     if (hit >= 0) break;
     /* Only a completed probe proves a miss. Growing repositions the
        same entries using cached hashes. Find the new empty slot without
@@ -9432,9 +9437,8 @@ sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, 
     return sp_box_nil();
   }
   other = sp_poly_hash_merge_arg(other);
-  /* The caller checks before processing any sources. A conversion can
-     freeze the receiver. An empty source performs no write. */
-  if (sp_poly_length(other)) sp_poly_hash_check_mutable(recv);
+  /* The caller checked the receiver before conversion. If to_hash
+     froze it, the conflict block still runs before the first write. */
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, other.v.p, NULL);
   sp_hash_cursor cursor = {0};
   SP_GC_ROOT(cursor.tab);
@@ -9450,7 +9454,7 @@ sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, 
       sp_hash_match match;
       if (sp_hash_merge_entry(rh, k, v, &match, &old)) {
         SP_GC_ROOT_RBVAL(match.key);
-        v = sp_hash_merge_yield(recv, blk, k, old, v);
+        v = sp_hash_merge_yield(recv, blk, match.key, old, v);
         sp_hash_merge_commit(rh, match, v);
       }
       continue;
@@ -9464,6 +9468,7 @@ sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, 
         if (sp_poly_length(recv) != len && !sp_poly_has_key(recv, k)) continue;
       }
     }
+    sp_poly_hash_check_mutable(recv);
     sp_poly_set_poly(recv, k, v);
   }
   return recv;
@@ -14262,12 +14267,12 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
 
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))) return v;
-  if (sp_poly_is_user_obj(v) || (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) {
+  if (sp_poly_is_user_obj(v) || v.tag == SP_TAG_CLASS) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
     int found = 0;
     if (v.tag == SP_TAG_CLASS) {
-      if (sp_class_user_to_hash_fn) a = sp_class_user_to_hash_fn((sp_Class){v.v.i, NULL}, &found);
+      if (sp_class_user_to_hash_fn) a = sp_class_user_to_hash_fn(sp_unbox_class(v), &found);
     }
     else if (sp_obj_conv_fn) found = sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a);
     if (found) {
@@ -14276,7 +14281,7 @@ sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
       sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)",
                                            cn, cn, sp_poly_class_name(a)));
     }
-    if (user_ok) return v;
+    if (user_ok && sp_poly_is_user_obj(v)) return v;
   }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(v)));
   return v;

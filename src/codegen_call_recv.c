@@ -6663,10 +6663,11 @@ static void emit_boxed_merge_pairs(Compiler *c, int mblk, int tr, int tb, Buf *b
              old, old, match, tr, tk, tv, match, old, match);
   ArmBinding binding = boxed_merge_binding(c, mblk);
   int view = view_push_binding(c, mblk, &binding, mbb, mbn);
-  int args[] = {tk, old, tv};
   char names[3][32];
+  snprintf(names[0], sizeof names[0], "_t%d.key", match);
+  snprintf(names[1], sizeof names[1], "_t%d", old);
+  snprintf(names[2], sizeof names[2], "_t%d", tv);
   for (int i = 0; i < 3; i++) {
-    snprintf(names[i], sizeof names[i], "_t%d", args[i]);
     const char *pn = block_param_name(c, mblk, i);
     if (!pn) continue;
     const char *local = rename_local(pn);
@@ -6822,6 +6823,7 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
     int fits = mk != TY_UNKNOWN && (ty_hash_key(rt) == TY_POLY || ty_hash_key(rt) == ty_hash_key(mk)) &&
                (ty_hash_val(rt) == TY_POLY || ty_hash_val(rt) == ty_hash_val(mk));
     if (mk != TY_UNKNOWN && !fits) { unsupported_feature(c, id, "Hash#merge! with a #to_hash of another layout than the receiver"); return 0; }
+    if (at == TY_CLASS && rt == TY_POLY_POLY_HASH) return 0;  /* the merge arm converts class objects too */
     if (fits || merge_arg_dyn_to_hash(c, argv[i], at)) boxed = 1;
     else if (face_arg_misfit(c, PF_HASH, argv[i]) || ty_is_object(at)) bad = i;
     else if (ar.kind == RK_BOXED || at == TY_UNKNOWN) boxed = 1;
@@ -6985,6 +6987,7 @@ static int emit_merge_bang_boxed_block(Compiler *c, int id, int recv, const int 
      (Compiler.uses_kw_to_hash), as the other merge! arms convert it */
   buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", tr); emit_expr(c, recv, b); buf_printf(b, "; SP_GC_ROOT(_t%d);", tr);
   buf_puts(b, " "); emit_root_boxed_node(c, arg, to, "", b);
+  buf_printf(b, " if (!_t%d) sp_nil_recv(\"%s\");", tr, nt_str(nt, id, "name"));
   buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
   emit_merge_arg_hash_check(c, to, b);
   emit_boxed_merge_pairs(c, blk, tr, to, b);

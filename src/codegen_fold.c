@@ -3771,7 +3771,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     const char *sop = NULL;
     if (sblk >= 0) {
       int ex = nt_ref(nt, sblk, "expression");
-      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) sop = nt_str(nt, ex, "value");
+      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) sop = sym_static_value(c, ex);
     }
     if (sop && (is_bit_set_operator(sop))) {
       const char *sfn = sp_streq(sop, "&") ? "sp_IntArray_intersect"
@@ -3794,11 +3794,11 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     const char *pop = NULL;
     if (pblk >= 0) {
       int ex = nt_ref(nt, pblk, "expression");
-      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) pop = nt_str(nt, ex, "value");
+      if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) pop = sym_static_value(c, ex);
     }
     int pac; const int *pav = nt_call_args(nt, id, &pac);
     int init_node = -1;
-    if (!pop && pac >= 1 && pav) {
+    if (pblk < 0 && pac >= 1 && pav) {
       /* a symbol literal, or a local statically holding one (s = :+) */
       const char *psv = sym_static_value(c, pav[pac - 1]);
       if (psv) {
@@ -3865,11 +3865,11 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
   if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode) {
     int ex = nt_ref(nt, block, "expression");
     if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode)
-      { op = nt_str(nt, ex, "value"); sym_node = ex; }
+      { op = sym_static_value(c, ex); sym_node = ex; }
   }
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (op && sym_node >= 0 && argc == 1) init = argv[0];
-  else if (!op && argc >= 1) {
+  if (sym_node >= 0 && argc == 1) init = argv[0];
+  else if (block < 0 && !op && argc >= 1) {
     int last = argv[argc - 1];
     /* a symbol literal, or a local that statically holds one (s = :+) */
     const char *sv = sym_static_value(c, last);
@@ -3903,7 +3903,8 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
   }
   /* ...or any other operand not known to be a Symbol: a String names the
      operator, and anything else raises CRuby's TypeError (sp_poly_inject_op) */
-  int runtime_sym = (!op && block < 0 && argc >= 1 && repr_of(c, argv[argc - 1]).as_ty != TY_UNKNOWN);
+  int runtime_sym = !op && (sym_node >= 0 || (block < 0 && argc >= 1 &&
+                                             repr_of(c, argv[argc - 1]).as_ty != TY_UNKNOWN));
   int poly_sym_fold = (k && sp_streq(k, "Poly") && block < 0 && argc >= 1 &&
                        repr_as_ty(c, argv[argc - 1]) == TY_SYMBOL);
   /* A seed of a class other than the elements' folds boxed as well. Ruby's
@@ -7558,6 +7559,12 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "else if (_t%d) _t%d = _t%d;\n", ts, tfeed, tv);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else sp_PolyArray_push(_t%d, _t%d ? sp_enum_with_index_copy(_t%d, _t%d) : _t%d);\n", tres, tk, tk, tv, tv);
+    /* (a map! Enumerator's each writes its slot as the block answers, which a later call of the block reads:
+       sp_enum_bang_map_put; the kept answer below writes them all again) */
+    if (an_calls_named_first(c, "map!") >= 0 || an_calls_named_first(c, "collect!") >= 0) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (!_t%d.e && !_t%d) sp_enum_bang_map_put(_t%d, _t%d, _t%d);\n", tw, ts, te, ti, tv);
+    }
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
@@ -8777,17 +8784,9 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         else if (at == TY_POLY && (ty_is_object(pt) || (ptn && ptn[0] && ptn[strlen(ptn) - 1] == '*'))) {
           Buf ub; memset(&ub, 0, sizeof ub);
           emit_expr(c, provided, &ub);
-          Buf uck; memset(&uck, 0, sizeof uck);
           /* a seeded parameter is asserted where the dynamic value becomes a
              static type -- the same place an ivar seed is (#3412) */
-          if (p && p->rbs_seeded)
-            emit_rbs_checked_text_nil(c, pt, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()",
-                                      p->rbs_decl_type == TY_UNKNOWN ? -1 : p->rbs_nilable, &uck);
-          else buf_puts(&uck, ub.p ? ub.p : "sp_box_nil()");
-          /* a seeded Array[untyped] takes an Array of any kind (#8452) */
-          if (p && p->rbs_seeded && pt == TY_POLY_ARRAY) buf_printf(out, "sp_poly_as_poly_array(%s)", uck.p ? uck.p : "");
-          else emit_unbox_text(c, pt, uck.p ? uck.p : "", out);
-          free(uck.p);
+          emit_boxed_param_arg(c, p, pr, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", out);
           free(ub.p);
         }
         /* A string param whose argument is context-typed TY_STRING but whose

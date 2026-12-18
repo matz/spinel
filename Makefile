@@ -115,8 +115,11 @@ SPINEL = bin/spinel
 # (LibreSSL 3.1.5, whose TLS_client_method exists but whose evp.h has no
 # EVP_CTRL_AEAD_SET_IVLEN) used to pass the probe and then stop `make` in the
 # middle with a #error. Compiling the real file rather than a copy of its
-# version guard is what keeps the two from drifting (#4253).
-SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto -o $$d/p >/dev/null 2>&1 && $(CC) $(1) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
+# version guard is what keeps the two from drifting (#4253). It takes the
+# $(SEC_FLAGS) the package's own rule compiles it with: on Windows they carry
+# lib/win32's POSIX headers, without which sp_sched.h's <poll.h> is not found
+# there and the package dropped out with OpenSSL installed.
+SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)
 # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
@@ -4513,6 +4516,20 @@ line-map-check: $(SPINEL) $(LINE_MAP_RBS)
 	rm -rf "$${d:?}"; \
 	[ $$ok -eq 1 ]
 
+.PHONY: doctor-test
+gate-props: doctor-test
+doctor-test: $(SPINEL) bin/spinel-doctor
+	@set -e; \
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-doctor.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
+	tmp="$$d/doctor's files"; mkdir "$$tmp"; \
+	printf 'a = [1, "a"][0]\np a + 2\n' > "$$tmp/a b.rb"; \
+	TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-doctor --only build,behavior,advice "$$tmp/a b.rb" -- -I "$$tmp" > "$$d/report" || \
+	  { cat "$$d/report"; exit 1; }; \
+	grep -Fq "$$tmp/a b.rb:2:" "$$d/report"; \
+	grep -Fq '[ok]   build' "$$d/report"; \
+	if command -v ruby >/dev/null 2>&1; then grep -Fq '[ok]   behavior' "$$d/report"; fi; \
+	echo "doctor-test: pass"
+
 gate-props: bisect-test
 bisect-test: $(SPINEL) bin/spinel-bisect
 	@ok=1; B=test/fixtures/bisect; f=test/gc_root_elided_array_slot.rb; \
@@ -4567,6 +4584,17 @@ bisect-test: $(SPINEL) bin/spinel-bisect
 	out=$$(ls -A "$$TMPDIR"); [ -z "$$out" ] || { rc=0; fail "scratch files left behind"; }; \
 	rm -rf "$$TMPDIR"; \
 	[ $$ok -eq 1 ] && echo "bisect-test: pass" || exit 1
+
+.PHONY: reduce-test
+gate-props: reduce-test
+reduce-test: $(SPINEL) bin/spinel-reduce
+	@set -e; \
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-reduce.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
+	tmp="$$d/reducer's files"; mkdir "$$tmp"; \
+	printf 'puts 42\n' > "$$d/input.rb"; \
+	rc=0; TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-reduce "$$d/input.rb" > "$$d/log" 2>&1 || rc=$$?; \
+	[ $$rc -eq 1 ] && grep -q 'nothing to reduce' "$$d/log" || { cat "$$d/log"; exit 1; }; \
+	echo "reduce-test: pass"
 
 # `spinel diff`, end to end, on the answers the tool has to give: a
 # program both runtimes agree on (exit 0), a documented divergence (exit 1,

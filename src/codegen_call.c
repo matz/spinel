@@ -1370,11 +1370,28 @@ int np_check_ahead_ok(Compiler *c, int id, int fe) {
   for (int i = 0; i < an; i++) if (!np_operand_pure(c, av[i])) return 0;
   return 1;
 }
+/* Is call id's `&fe`, bound as written (a method_missing or a to_proc of
+   the program's may convert a boxed value), a boxed local no method of the
+   program's takes: every receiver that answers is a builtin reader that
+   leaves the block unused (`o.first(1, &c)` on an Array or a String)?
+   Nothing would convert it, and CRuby converts it ahead of the call (a
+   TypeError for an Integer): the check ahead is its one conversion. */
+static int np_unused_boxed_conv(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  if (blk < 0 || recv < 0 || !name || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int fe = nt_ref(nt, blk, "expression");
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED) return 0;
+  if (repr_of(c, recv).kind != RK_BOXED || !builtin_ignores_block_at(c, id, name)) return 0;
+  return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
   int cb = cplan_block_arg(c, id, &cn);
-  if (cb == CB_BINDS || np_block_node == id) return 0;
+  if (np_block_node == id) return 0;
+  if (cb == CB_BINDS && !np_unused_boxed_conv(c, id)) return 0;
   int fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
   int recv = nt_ref(nt, id, "receiver"), an = 0;
   const int *av = call_args(nt, id, &an);
@@ -5271,6 +5288,16 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a name no candidate answers is CRuby's NoMethodError naming the
      receiver ("undefined method 'with' for true"), as a literal send's is;
      a receiver with side effects was read once into its temp above */
+  else if (recv >= 0 && argc == 2 && nt_int(nt, id, "reduce_send", 0)) {
+    /* The generated fold's operands are the two block parameters, already
+       evaluated. Share the boxed fold's missing-operator exception. */
+    int tr = ++g_tmp, te = ++g_tmp;
+    buf_puts(b, "{ ");
+    emit_root_boxed_node(c, recv, tr, " ", b);
+    emit_root_boxed_node(c, argv[1], te, " ", b);
+    buf_printf(b, "sp_raise_nomethod(sp_reduce_missing_op_msg(_t%d, _t%d, _t%d)); "
+                  "_r%d = sp_box_nil(); } } _r%d; })", t, tr, te, t, t);
+  }
   else if (recv >= 0) {
     buf_puts(b, "{ ");
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
@@ -12191,9 +12218,14 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
                                           pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
                                           is_setter_val && !wr_empty, wbase, sizeof wbase);
-      int wr_src = attr_wr ? (wr_kw ? ++g_tmp : atmp[0]) : -1;
-      TyKind wr_ty = wr_kw ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
-      int wr_h = !wr_kw && attr_wr && atmp_h[0];
+      int wr_spl = attr_wr && splat_a == 0;
+      int wr_src = attr_wr ? (wr_kw || wr_spl ? ++g_tmp : atmp[0]) : -1;
+      TyKind wr_ty = wr_kw || wr_spl ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
+      int wr_h = !wr_kw && !wr_spl && attr_wr && atmp_h[0];
+      /* a splat's one element (its count is checked in the attr arm) */
+      int wr_arr = wr_spl ? (stk >= 0 ? stk : atmp[0]) : -1;
+      if (wr_spl)
+        buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, 0); SP_GC_ROOT_RBVAL(_t%d); ", wr_src, wr_arr, wr_src);
       if (attr_wr && wr_kw) {
         buf_printf(b, "sp_RbVal _t%d = ", wr_src); emit_kwh_pos_hash(c, &kw, 1, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", wr_src);
@@ -12246,15 +12278,18 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         unsigned char *skip = NULL;
         if (attr_wr) {
           skip = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-          for (int k = 0; k < c->nclasses; k++) skip[k] = (unsigned char)boxed_writer_attr_wins(c, k, wbase);
+          for (int k = 0; k < c->nclasses; k++) skip[k] = (unsigned char)boxed_writer_attr_wins(c, id, k, wbase);
         }
         U.skip_cls = skip;
         emit_poly_user_arms_n(c, id, name, &U, b);
         free(skip);
       }
       if (attr_wr) {
-        char an[32], objp[32];
-        snprintf(an, sizeof an, "_t%d", wr_src); snprintf(objp, sizeof objp, "_t%d.v.p", tv);
+        char an[96], objp[32];
+        if (wr_spl)
+          snprintf(an, sizeof an, "({ sp_arity_check(_t%d->len, 1, 1, NULL); _t%d; })", wr_arr, wr_src);
+        else snprintf(an, sizeof an, "_t%d", wr_src);
+        snprintf(objp, sizeof objp, "_t%d.v.p", tv);
         emit_boxed_writer_arms_h(c, wbase, name, objp, an, wr_ty, wr_h, wr_kw ? -1 : argv[0], tv, wr_src, 0, 0, -1,
                                  1, wr_empty ? argv[0] : -1, b);
       }
@@ -18415,42 +18450,56 @@ static int range_redefines(Compiler *c, int id, const char *name) {
   return mi >= 0 && (c->scopes[mi].is_prepend_copy || ml.def_class == rci);
 }
 
+/* A native Range cannot retain a Bignum endpoint. A boxed endpoint
+   can hold one too. Both explicit membership calls and case labels
+   compare these bounds directly, without constructing a Range. */
+int range_has_boxed_bound(Compiler *c, int range) {
+  if (nt_kind(c->nt, range) != NK_RangeNode) return 0;
+  for (int i = 0; i < 2; i++) {
+    int end = nt_ref(c->nt, range, i ? "right" : "left");
+    if (end < 0) continue;
+    Repr r = repr_of(c, end);
+    if (r.big || r.as_ty == TY_POLY) return 1;
+  }
+  return 0;
+}
+
+/* A case subject is already held and boxed. A written argument runs
+   after the two bounds and the check that they form a valid Range. */
+void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b) {
+  int lo = ++g_tmp, hi = ++g_tmp;
+  buf_puts(b, "({ ");
+  for (int i = 0; i < 2; i++) {
+    int end = nt_ref(c->nt, range, i ? "right" : "left");
+    int tmp = i ? hi : lo;
+    if (end >= 0) emit_captured_init(c, CE_BOXED, end, "sp_RbVal", tmp, b);
+    else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tmp);
+    buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tmp);
+  }
+  buf_printf(b, "sp_range_poly_check(_t%d, _t%d); ", lo, hi);
+  int tx = ++g_tmp;
+  if (held) buf_printf(b, "sp_RbVal _t%d = %s; ", tx, held);
+  else emit_captured_init(c, CE_BOXED, arg, "sp_RbVal", tx, b);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); sp_range_poly_cover(_t%d, _t%d, %d, _t%d); })",
+             tx, lo, hi, nt_range_excl(c->nt, range), tx);
+}
+
 static int emit_range_literal_cover(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int rr = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
   const char *rn = nt_str(nt, id, "name");
   int rc; const int *rv = nt_call_args(nt, id, &rc);
-  if (rr >= 0 && nt_kind(nt, rr) == NK_RangeNode && rn && is_range_membership(rn) && rc == 1 && rv &&
-      rv[0] >= 0 && !range_redefines(c, id, rn)) {
-    int lo = nt_ref(nt, rr, "left"), hi = nt_ref(nt, rr, "right");
-    /* (a boxed end too, asked about a number: it can hold a Bignum the sp_Range would cut to its low bits) */
-    int big = 0, boxed = 0;
-    for (int e = 0; e < 2; e++) {
-      int end = e ? hi : lo;
-      if (end < 0) continue;
-      Repr er = repr_of(c, end);
-      if (er.big) big = 1;
-      else if (er.as_ty == TY_POLY) boxed = 1;
-    }
-    TyKind at = repr_as_ty(c, rv[0]);
-    int num = ty_is_int_or_float(at) || repr_of(c, rv[0]).big;
-    /* (=== alone for any boxed value: include? walks a String Range, and cover? of a Range is containment) */
-    int any = sp_streq(rn, "===") && at == TY_POLY;
-    if ((big || boxed) && (num || any)) {
-      int tl = ++g_tmp, th = ++g_tmp, tx = ++g_tmp;
-      int boxed_ans = repr_as_ty(c, id) != TY_BOOL;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tl);
-      if (lo >= 0) emit_boxed(c, lo, b); else buf_puts(b, "sp_box_nil()");
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tl, th);
-      if (hi >= 0) emit_boxed(c, hi, b); else buf_puts(b, "sp_box_nil()");
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_range_poly_check(_t%d, _t%d); sp_RbVal _t%d = ", th, tl, th, tx);
-      emit_boxed(c, rv[0], b);
-      buf_printf(b, "; %ssp_range_poly_cover(_t%d, _t%d, %d, _t%d)%s; })", boxed_ans ? "sp_box_bool(" : "", tl, th,
-                 nt_range_excl(nt, rr) ? 1 : 0, tx, boxed_ans ? ")" : "");
-      return 1;
-    }
-  }
-  return 0;
+  if (rr < 0 || !rn || !is_range_membership(rn) || rc != 1 || !rv || rv[0] < 0 ||
+      !range_has_boxed_bound(c, rr) || range_redefines(c, id, rn)) return 0;
+  Repr arg = repr_of(c, rv[0]);
+  /* Only === takes any boxed value here. include? walks a String Range
+     and cover? of a Range asks for containment. */
+  if (!ty_is_int_or_float(arg.as_ty) && !arg.big && !(sp_streq(rn, "===") && arg.as_ty == TY_POLY)) return 0;
+  int boxed_ans = repr_as_ty(c, id) != TY_BOOL;
+  if (boxed_ans) buf_puts(b, "sp_box_bool(");
+  emit_range_bound_cover(c, rr, rv[0], NULL, b);
+  if (boxed_ans) buf_puts(b, ")");
+  return 1;
 }
 
 int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
@@ -22022,6 +22071,37 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if (!name) return 0;
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
       emit_unresolved_self(c, id, recv, name, argc, argv, rt, b)) return 1;
+  /* `m & 1`, `m | x`, `m ^ x` on a typed receiver that may be nil (a String or nil): its class has no such
+     method, and NilClass's answers for nil (false, and the argument's truth), as CRuby's does */
+  if (recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 && rt == TY_STRING &&
+      (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^")) &&
+      !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])) && !an_user_defines_method(c, name)) {
+    Repr cr = repr_of(c, id);
+    if (cr.kind != RK_BOXED && cr.as_ty == TY_BOOL) {
+      int tr = ++g_tmp, ta = ++g_tmp;
+      char op[64];
+      if (name[0] == '&') snprintf(op, sizeof op, "0");
+      else snprintf(op, sizeof op, "sp_poly_truthy(_t%d)", ta);
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? (sp_bool)(%s) : "
+                    "(sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})), (sp_bool)0); })",
+                 ta, tr, op, name, tr, tr, ta);
+      return 1;
+    }
+    if (cr.kind == RK_BOXED || ty_is_untyped(cr.as_ty)) {
+      int tr = ++g_tmp, ta = ++g_tmp;
+      char op[64];
+      if (name[0] == '&') snprintf(op, sizeof op, "0");
+      else snprintf(op, sizeof op, "sp_poly_truthy(_t%d)", ta);
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_bool(%s) : "
+                    "(sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})), sp_box_nil()); })",
+                 ta, tr, op, name, tr, tr, ta);
+      return 1;
+    }
+  }
   if (recv >= 0) {
     Repr grtr = repr_of(c, recv);
     TyKind grt = grtr.as_ty;
@@ -27884,6 +27964,20 @@ void emit_push_arg_list(Compiler *c, const int *argv, int argc, int tpa, Buf *b)
       buf_puts(b, "); ");
     }
   }
+}
+
+/* emit_push_arg_list for a format's arguments: a trailing keyword hash is
+   one positional argument only when it holds a key -- an empty `**kw` is no
+   argument at all, as CRuby passes none (a format of `*args, **{}` would
+   format the `{}`) */
+void emit_push_format_arg_list(Compiler *c, const int *argv, int argc, int tpa, Buf *b) {
+  int kw = argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode;
+  emit_push_arg_list(c, argv, kw ? argc - 1 : argc, tpa, b);
+  if (!kw) return;
+  int tk = ++g_tmp;
+  buf_printf(b, "{ sp_RbVal _t%d = ", tk);
+  emit_boxed(c, argv[argc - 1], b);
+  buf_printf(b, "; if (sp_poly_length(_t%d) > 0) sp_PolyArray_push(_t%d, _t%d); } ", tk, tpa, tk);
 }
 
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name,

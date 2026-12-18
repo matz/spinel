@@ -1333,6 +1333,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  grep -qxF "spinel: warning: --embed-file=$$root2/spare: no whole-file read in a required library names it; it is not embedded" "$$tmp/snapshot2.out" && \
 	  [ "$$(grep -c 'warning:.*embed' "$$tmp/snapshot2.out")" = 2 ] || \
 	  { echo "cli-opts-test: FAIL (--embed-file given several times, or its warnings of an unselected read and an unused file)"; sed -n 1,5p "$$tmp/snapshot2.out"; ok=0; }; \
+	$(SPINEL) -I "$$root2/lib" "$$root2/main.rb" -o "$$tmp/snapshot3" >"$$tmp/snapshot3.out" 2>&1 && \
+	  ! grep -q 'warning:.*embed' "$$tmp/snapshot3.out" || \
+	  { echo "cli-opts-test: FAIL (a build without --embed-file must not warn of the reads it could embed)"; sed -n 1,3p "$$tmp/snapshot3.out"; ok=0; }; \
 	mkdir -p "$$tmp/shadow/openssl"; printf 'module OpenSSL\n  def self.whoami = "project"\nend\n' > "$$tmp/shadow/openssl/openssl.rb"; \
 	printf 'require "openssl"\nputs OpenSSL.whoami\n' > "$$tmp/shadow.rb"; \
 	$(SPINEL) -I "$$tmp/shadow" "$$tmp/shadow.rb" -o "$$tmp/shadowbin" >"$$tmp/shadow.out" 2>&1 && [ "$$("$$tmp/shadowbin")" = "project" ] || \

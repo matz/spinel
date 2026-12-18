@@ -3755,6 +3755,13 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
+/* A builder's Struct or Data superclass is outside the program chain.
+   The arm before the first binding resumes singleton lookup there. */
+static int record_alias_parent(Compiler *c, int cls) {
+  const ClassInfo *k = &c->classes[cls];
+  return k->parent >= 0 ? k->parent : comp_builtin_class_named(c, k->is_data ? "Data" : "Struct");
+}
+
 /* On the owner, following the fallback's alias into a later definition
    of [] would give a missing call a target. */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
@@ -4246,6 +4253,8 @@ static int ver_call_n(Compiler *c, int id, const char *name) {
   NodeKind kind = nt_kind(nt, id);
   int ac; const int *av = nt_call_args(nt, id, &ac);
   int n = kind == NK_CallNode || kind == NK_SuperNode ? call_plain_argc(c, id) : -1;
+  /* (a node's implied call of the name passes the count its row says: a when's or a pattern's === one) */
+  if (n < 0) n = nt_implied_args(nt, id, name);
   const char *cn = kind == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   if (cn && is_send_family(cn) && n > 0 && !(name && sp_streq(cn, name))) n--;
   /* (a zsuper passes its method's parameters: their count, unless one is a rest or a keyword, which pass as the
@@ -5976,6 +5985,15 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
   return tm;
 }
 /* See call_plan.h. */
+int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq) {
+  MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
+  int mi = cplan_implied_target(c, site, op, cls, "===", 0, m);
+  int eq = mi < 0 && m->why != MLW_RECORD;
+  if (eq) mi = cplan_implied_target(c, site, op, cls, "==", 0, m);
+  if (via_eq) *via_eq = eq;
+  return mi;
+}
+/* See call_plan.h. */
 int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcls, int *undef) {
   int host = ic_operand_host(c, site);
   MethodLookup ml = { .def_class = cls };
@@ -6051,11 +6069,19 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
 /* See call_plan.h. */
 int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap) {
   int n = 0, np = 0;
+  /* Hash patterns pass the requested keys at the site. Plain objects'
+     deconstruct_keys methods are independent of the Struct/Data to_h hook. */
+  int keyed = op == NTI_MATCHED && sp_streq(name, "deconstruct_keys");
   const PolyCand *pc = comp_poly_candidates(c, name, &np);
   for (int i = 0; i < np && n < cap; i++) {
     MethodLookup ml = { .def_class = -1 };
     int vi = cplan_implied_target(c, id, op, pc[i].cls, name, 0, &ml);
-    if (vi < 0 || vi == pc[i].mi || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) continue;
+    if (vi < 0) continue;
+    if (!keyed) {
+      if (ml.kind != ML_METHOD && ml.kind != ML_ENTRY) continue;
+      if (vi == pc[i].mi && (op != NTI_MATCHED ||
+          (!c->scopes[vi].yields && ty_is_array(c->scopes[vi].ret)))) continue;
+    }
     out[n] = pc[i].cls;
     mis[n++] = vi;
   }
@@ -10630,6 +10656,12 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   /* (a no-site ask of a reader the call sites share, made while a node's frame is open: its read stays that node's) */
   int open = !((flags & CT_SHARED) && id < 0 && mtab_framed(c));
   if (open) mtab_enter(c);
+  /* Resolve the fallback on the ancestor from the start, so both
+     the table and the version checks consult the same owner. */
+  if ((flags & CT_CMETHOD) && !(flags & CT_OWN) && cplan_before_record_alias(c, id, cls, name)) {
+    int parent = record_alias_parent(c, cls);
+    if (parent >= 0) cls = parent;
+  }
   flags = ct_vis_flags(c, id, name, flags);
   *ml = (MethodLookup){ .def_class = dc0 };
   if (ct_send_shadow(c, id, name) || ((flags & CT_CMETHOD) && cplan_before_record_alias(c, id, cls, name))) {
@@ -12466,7 +12498,8 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
   const int *argv = call_args(c->nt, id, &argc);
   CallPlanArgKinds args = { c, argv };
   if (argcp) *argcp = argc;
-  const BuiltinOp *op = bop_find_stage(fam, name, argc, nt_ref(c->nt, id, "block") >= 0,
+  int blk = fam == BOP_BOXED_FALLBACK ? boxed_row_has_block(c, id, name) : nt_ref(c->nt, id, "block") >= 0;
+  const BuiltinOp *op = bop_find_stage(fam, name, argc, blk,
                                        nt_argv_has_splat(c->nt, argv, argc),
                                        stage >= 0 ? cplan_bop_arg : NULL, &args, stage);
   /* A class-preserving handle result needs the original String. A subclass
@@ -16702,6 +16735,8 @@ static int cls_guarded_miss(Compiler *c, int id, int k, const char *name) {
   int an = cplan_record_index_alias_node(c, k, name);
   LoadPoint at = elab_point_of(c, an_record_alias_start(c, an));
   if (elab_method_at(c, k, name, 1, at, NULL) != ELAB_NO) return 0;
+  int parent = record_alias_parent(c, k);
+  if (parent >= 0 && elab_method_at(c, parent, name, 1, at, NULL) != ELAB_NO) return 0;
   int n = 0;
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
   for (int i = 0; i < n; i++)
@@ -21055,7 +21090,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
                                       is_setter_val, wbase, sizeof wbase);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
-    if (attr_wr && boxed_writer_attr_wins(c, k, wbase)) continue;
+    if (attr_wr && boxed_writer_attr_wins(c, id, k, wbase)) continue;
     if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
       cpoly_add(p, &cap, PA_STRUCT_SET, k, -1, ret, PC_SAME);
       continue;
@@ -26670,6 +26705,17 @@ static void ver_need_guard(Compiler *c, VerNeeds *o, int id, int mi) {
     if (!ver_need_has(c, o, w)) ver_need_add(o, w);
   }
 }
+/* The guard entries call id of `name` asks: of each later prepend's copy gc[] of the name (a send of any) that it
+   may reach, once for the calls of one key (ver_guard_ask_seen) */
+static void ver_need_guards(Compiler *c, VerNeeds *o, int id, const char *name, const int *gc, int ngc) {
+  if (!ngc || ver_guard_ask_seen(c, o, id, name)) return;
+  for (int j = 0; j < ngc; j++) {
+    const Scope *m = &c->scopes[gc[j]];
+    if (!sp_streq(comp_scope_user_name(m), name) && !is_send_family(name)) continue;
+    if (!ver_super_may_reach(c, id, m)) continue;
+    ver_need_guard(c, o, id, gc[j]);
+  }
+}
 static unsigned ver_pre_hash(int k, unsigned flags, const char *nm, int n) {
   return ver_mix(sp_strhash(nm) * 31u + (unsigned)(k + 1) * 131u + flags * 7u + (unsigned)(n + 1));
 }
@@ -27467,6 +27513,14 @@ void ver_entries_build(Compiler *c) {
     }
     list_asks(c, id, list_ver_need, &o);   /* (a class-side list asks the same of each name it may list) */
     ct_implied_classes(c, id, ct_version_named, ver_need, &o);
+    /* (and an implied call's, at the count its row passes, as a call by the name asks them) */
+    if (ngc) {
+      IcCall ib[16];
+      int ni = 0;
+      IcCall *ic = call_node_implied_names(c, id, ib, 16, &ni);
+      for (int i = 0; i < ni; i++) ver_need_guards(c, &o, id, ic[i].name, gc, ngc);
+      if (ic != ib) free(ic);
+    }
     /* a construction (ver_ctor_count) runs the initialize of the class it
        builds, which no name of the call names: where that initialize has
        versions, the entry over them (cplan_hook_target), of each class the
@@ -27487,13 +27541,7 @@ void ver_entries_build(Compiler *c) {
     for (int i = 0, nn = call_node_names(c, id, names); i < nn; i++) {
       if (!names[i]) continue;
       if (ct_version_named(c, names[i])) ct_version_classes(c, id, names[i], ver_need, &o);
-      int asked = ngc && ver_guard_ask_seen(c, &o, id, names[i]);   /* (a call with the same key made its entries) */
-      for (int j = 0; j < ngc && !asked; j++) {
-        const Scope *m = &c->scopes[gc[j]];
-        if (!sp_streq(comp_scope_user_name(m), names[i]) && !is_send_family(names[i])) continue;
-        if (!ver_super_may_reach(c, id, m)) continue;
-        ver_need_guard(c, &o, id, gc[j]);
-      }
+      ver_need_guards(c, &o, id, names[i], gc, ngc);
       for (int j = 0; j < nfl; j++)
         if (sp_streq(comp_scope_user_name(&c->scopes[fl[j]]), names[i]) || is_send_family(names[i])) ver_need_front(c, &o, id, fl[j]);
     }

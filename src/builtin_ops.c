@@ -2307,6 +2307,8 @@ static const BuiltinOp bop_rows[] = {
      before its arms. Any other argument is answered elsewhere, still a
      bool. */
   { TY_CLASS, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Class _cl$T = $r; sp_Class _cl$t = $e0; if (!sp_class_is_module_val(_cl$t)) sp_raise_cls(\"TypeError\", \"wrong argument type Class (expected Module)\"); !sp_class_eq(_cl$T, _cl$t) && sp_class_le(_cl$T, _cl$t); })", BOP_K(TY_CLASS) },
+  /* (a boxed argument, a module that may be nil: a value that is no class is the TypeError naming its class) */
+  { TY_CLASS, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Class _cl$T = $r; sp_RbVal _cv$t = $e0; if (_cv$t.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %s (expected Module)\", sp_convert_src_name(_cv$t))); sp_Class _cl$t = sp_unbox_class(_cv$t); if (!sp_class_is_module_val(_cl$t)) sp_raise_cls(\"TypeError\", \"wrong argument type Class (expected Module)\"); !sp_class_eq(_cl$T, _cl$t) && sp_class_le(_cl$T, _cl$t); })", BOP_K(TY_POLY) },
   { TY_CLASS, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_NONE },
   /* Class#inherited and Module's method_added, singleton_method_added,
      method_undefined and singleton_method_undefined: private no-ops

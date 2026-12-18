@@ -17157,16 +17157,25 @@ sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
 }
 
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v) {
+  return sp_PolyArray_delete_found(a, v, NULL);
+}
+
+/* A removed nil is a hit. Only a miss invokes delete's fallback. */
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched) {
+  if (matched) *matched = 0;
   if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
   /* sp_poly_eq can allocate (bigint promotion) and so trigger a collection
      mid-loop; a and v may be reachable only through the call expression. */
   SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
   if (a->frozen) { sp_poly_frozen_delete_scan(a, v, a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
-  sp_int w = 0; int found = 0;
-  sp_RbVal removed = sp_box_nil(); SP_GC_ROOT_RBVAL(removed);
+  /* Only a final length equal to the write index is a miss. If ==
+     shrinks the array past it without matching, CRuby returns the
+     search argument. An equal element replaces it, even when nil. */
+  sp_int w = 0;
+  sp_RbVal removed = v; SP_GC_ROOT_RBVAL(removed);
   for (sp_int i = 0; i < a->len; i++) {
     sp_RbVal e = a->data[i]; SP_GC_ROOT_RBVAL(e);
-    if (sp_poly_rb_equal(e, v)) { removed = e; found = 1; continue; }
+    if (sp_poly_rb_equal(e, v)) { removed = e; continue; }
     if (w != i) {
       if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
       while (a->len < w) sp_PolyArray_push(a, sp_box_nil());
@@ -17177,7 +17186,8 @@ sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v) {
   if (a->len == w) return sp_box_nil();
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
   if (w < a->len) a->len = w;
-  return found ? removed : v;
+  if (matched) *matched = 1;
+  return removed;
 }
 
 /* A boxed typed array becomes a general Array where it stands: the general

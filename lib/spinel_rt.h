@@ -7160,6 +7160,7 @@ void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v);
    nil. A user == runs the same number of times, in the same order. */
 void sp_poly_frozen_delete_scan(sp_PolyArray *a, sp_RbVal v, void *owner, sp_int cls);
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v);
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched);
 
 /* MatchData -- holds the source string and the per-group byte offsets
    the engine produced. `[]`/captures extract substrings on demand;

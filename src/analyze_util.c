@@ -6712,11 +6712,44 @@ static int at_main_top_level(Compiler *c, int v) {
   }
   return 0;
 }
+/* Does `method(:sym)` at call v certainly find sym on main, so the capture
+   cannot raise? Codegen captures the callable before it evaluates the
+   walk's receiver, where CRuby evaluates the receiver first: a capture
+   that raises NameError would skip the receiver's side effects. sym is a
+   Kernel function or a method every object answers (also when the
+   desugar retargeted the call at the builtin's `__bam_N` wrapper), or a
+   plain `def` of it written directly among the top-level statements,
+   earlier in the same file than v. */
+static int method_target_on_main(Compiler *c, int v, const char *sym) {
+  const NodeTable *nt = c->nt;
+  if (!sym) return 0;
+  if (is_kernel_module_function(sym) || builtin_object_method_known(sym)) return 1;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  int vf = nt_int(nt, v, "node_file", 0), vl = nt_int(nt, v, "node_line", 0), vc = nt_int(nt, v, "node_col", 0);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, sym)) continue;
+    /* (a builtin's Method wrapper the desugar retargeted the call at,
+       `__bam_N`: the builtin it stands for, by the name stamped on it) */
+    const char *orig = nt_str(nt, d, "bam_sym");
+    if (orig) {
+      if (is_kernel_module_function(orig) || builtin_object_method_known(orig)) return 1;
+      continue;
+    }
+    if (nt_ref(nt, d, "receiver") >= 0) continue;
+    int st = par[d], pg = st >= 0 ? par[st] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || pg < 0 || nt_kind(nt, pg) != NK_ProgramNode) continue;
+    int df = nt_int(nt, d, "node_file", 0), dl = nt_int(nt, d, "node_line", 0), dc = nt_int(nt, d, "node_col", 0);
+    if (df == vf && (dl < vl || (dl == vl && dc < vc))) return 1;
+  }
+  return 0;
+}
 /* Is node v a callable written in place? A lambda literal anywhere: it is
    syntax, which no program redefines, and self plays no part. A call
    naming one (`proc { }`, `lambda { }` or `Proc.new { }` with a literal
-   block, or a receiverless `method(:name)`) only among the top-level
-   statements, where self is main and has Kernel: elsewhere self may lack
+   block, or a receiverless `method(:name)` whose name main certainly
+   answers, method_target_on_main) only among the top-level statements, where self is main and has Kernel: elsewhere self may lack
    the method (a class method naming an instance method, a BasicObject
    self), where CRuby raises and these calls still build a callable. Even
    there, a program that defines a method of the name on either side, or
@@ -6736,9 +6769,11 @@ static int fwd_callable_literal(Compiler *c, int v) {
   if (!nm || !at_main_top_level(c, v) || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm) ||
       prog_aliases_to(c, nm)) return 0;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  if (sp_streq(nm, "method"))
-    return recv < 0 && argc == 1 && blk < 0 &&
-           nt_kind(nt, nt_call_args(nt, v, &argc)[0]) == NK_SymbolNode;
+  if (sp_streq(nm, "method")) {
+    if (recv >= 0 || argc != 1 || blk >= 0) return 0;
+    int a0 = nt_call_args(nt, v, &argc)[0];
+    return nt_kind(nt, a0) == NK_SymbolNode && method_target_on_main(c, v, nt_str(nt, a0, "value"));
+  }
   int literal_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && argc == 0;
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return recv < 0 && literal_blk;
   if (sp_streq(nm, "new")) {

@@ -62,3 +62,12 @@ class Bare < BasicObject
   def run = [].map(&->(x) { x })
 end
 p Bare.new.run
+
+# the walk's receiver is evaluated before a method(:name) whose name main
+# lacks raises NameError
+us = []
+begin
+  (puts("receiver"); us).each(&method(:missing_here))
+rescue NameError => e
+  p e.class
+end

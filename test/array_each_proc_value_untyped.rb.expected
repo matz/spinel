@@ -17,3 +17,5 @@ true
 []
 0
 []
+receiver
+NameError

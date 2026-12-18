@@ -43797,7 +43797,9 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, int receiver, int 
   }
   int live = cm_alias_live_call(nt, id), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
-  int prior = cm_alias_inactive_arm(c, id, ci, an, flag, -1, early);
+  /* The alias node supplies the prior binding. The method still
+     executes on the receiver of this specialized call. */
+  int prior = cm_alias_inactive_arm(c, id, receiver, an, flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
   cm_alias_guard(c, id, base, pre, np, ifn);
   /* A class-side method_missing needs the class receiver. Otherwise
@@ -43897,10 +43899,10 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
              "supported; see docs/limitations.md", c->classes[ci].name, nm);
     unsupported_feature(c, id, msg);
   }
-  if (index) {
-    id = cm_alias_access_arm(c, id, ci, nm);
-    if (id < 0) return;
-  }
+  /* Check the visibility of the alias before replacing its name with
+     the public builtin, including non-constructor aliases. */
+  id = cm_alias_access_arm(c, id, ci, nm);
+  if (id < 0) return;
   /* A saved constructor either follows its first capture or has a
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
@@ -44088,7 +44090,17 @@ static int cm_alias_record_send(Compiler *c, int id, int recv) {
   if (nt_int(nt, id, "cm_alias_early", 0) || nt_int(nt, id, "cm_alias_checked", 0) || cplan_builtin_call(c, id)) return 0;
   const char *nm = call_node_own_name(nt, id);
   int ci, an = an_record_send_alias(c, id, recv, nm, &ci);
-  if (an < 0) return 0;
+  if (an < 0) {
+    /* A subclass may have aliased a different builtin under this
+       name. Its specialized copy was made after direct alias lowering. */
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && sc->is_cmethod_copy && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+        ie_class_of(c, id) == -1 && ie_class_eval_target(c, id) == -2) {
+      rewrite_builtin_cm_alias_call_in(c, id, 1);
+      return cplan_builtin_call(c, id);
+    }
+    return 0;
+  }
   int guarded = nt_int(nt, an, "record_alias_stop", 0) || !elab_def_before_call(c, id, an);
   if (guarded) {
     id = cm_alias_wrap_checked(c, id, ci, ci, an, 1);
@@ -44155,7 +44167,10 @@ static void cm_alias_mark(Compiler *c, int *after, int st, int at, const char *f
       int call = at;
       while (nt_kind(nt, call) == NK_LocalVariableWriteNode) call = nt_ref(nt, call, "value");
       const char *word = vis_word_literal(nt, call, &arg);
-      after[st] = class_method_vis_of_name(word) ? cm_alias_class_ref(c, alias->ci) : nt_clone_subtree(nt, arg);
+      /* An assignment already holds the word's result. Reading it back
+         also preserves the identity of a String argument. */
+      if (at != call) after[st] = ast_lvar_read(nt, nt_str(nt, at, "name"));
+      else after[st] = class_method_vis_of_name(word) ? cm_alias_class_ref(c, alias->ci) : nt_clone_subtree(nt, arg);
     }
   }
   comp_stamp_scope_from(c, base, at);

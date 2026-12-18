@@ -3789,6 +3789,7 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
+static int pr_alias(Compiler *c, int cls, unsigned side, const char *name);
 /* An undef on an intervening singleton blocks inheritance. An alias
    owner's own terminal undef is already covered by its activation flag. */
 static int record_alias_blocked(Compiler *c, int cls, const char *name) {
@@ -3809,7 +3810,8 @@ int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name)
   for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
     int an = cplan_record_index_alias_node(c, k, name);
     if (an >= 0) return class_side_undef(c, id, k, name) == 1 ? -1 : an;
-    if (comp_sg_accessor_own(c, k, name) || cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
+    if (comp_sg_accessor_own(c, k, name) || pr_alias(c, k, CT_CMETHOD | CT_OWN, name) ||
+        cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
         record_alias_blocked(c, k, name) || c->classes[k].parent == k) break;
   }
   return -1;
@@ -5297,7 +5299,13 @@ static int ct_pin_for_cls(Compiler *c, int id, const char *name, int cls) {
 static int ct_pin_below(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   int pin = id >= 0 && cls >= 0 ? ct_pin_for_cls(c, id, name, cls) : -1;
   const Scope *s = pin >= 0 ? &c->scopes[pin] : NULL;
-  return s && !s->is_cmethod == !(flags & CT_CMETHOD) && s->class_id >= 0 && is_descendant(c, s->class_id, cls) ? pin : -1;
+  if (!s || !s->is_cmethod != !(flags & CT_CMETHOD) || s->class_id < 0) return -1;
+  /* A singleton alias hides its earlier definition from inherited lookup.
+     Its guard pins that definition even on a specialized subclass call.
+     Own-only queries must still stop at the receiver. */
+  if (s->is_cmethod && !(flags & CT_OWN) && nt_int(c->nt, id, "cm_alias_early", 0) &&
+      is_descendant(c, cls, s->class_id)) return pin;
+  return is_descendant(c, s->class_id, cls) ? pin : -1;
 }
 /* ...a pin of call id, of name, to a method of a class cls is at or below, on the side flags ask: an entry's arm or
    else arm runs its own method, static, for every receiver of that class or a subclass, whether or not the receiver
@@ -5929,7 +5937,6 @@ static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name) {
     if (vs[i].v->kind == LR_UNDEF) return 1;
   return 0;
 }
-static int pr_alias(Compiler *c, int cls, unsigned side, const char *name);
 int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name) {
   for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
     if (k == owner) return 1;

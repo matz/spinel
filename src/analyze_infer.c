@@ -2147,18 +2147,20 @@ static struct {
   int *pool; int npool, poolcap;
   TlvRef *rpool; int nrpool, rpoolcap;
   unsigned nseq, vgen;
+  int *grp; unsigned long *gvat; int ngrp, gcap;   /* (a Tarjan group's members share one verdict: checked once for all) */
   int *vstk, *vidx; int vcap;
 } g_tlv;
 #define TLV_UNCHECKED ULONG_MAX
 static void table_lv_sync(Compiler *c) {
   if (g_tlv.gen == g_narrow_gen && g_tlv.nt == c->nt && g_tlv.cnt == c->nt->count) return;
   if (g_tlv.cap) memset(g_tlv.keys, 0, sizeof *g_tlv.keys * (size_t)g_tlv.cap);
-  g_tlv.n = 0; g_tlv.npool = 0; g_tlv.nrpool = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
+  g_tlv.n = 0; g_tlv.npool = 0; g_tlv.nrpool = 0; g_tlv.ngrp = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
 }
 /* (a state a pass put back, owners' versions with it: infer_memo_forget_since) */
 static void table_lv_forget_since(unsigned long at) {
   for (int h = 0; h < g_tlv.cap; h++)
-    if (g_tlv.keys[h] && g_tlv.stamp[h] >= at) g_tlv.dlen[h] = -1, g_tlv.stamp[h] = 0, g_tlv.vat[h] = TLV_UNCHECKED;
+    if (g_tlv.keys[h] && g_tlv.stamp[h] >= at)
+      g_tlv.dlen[h] = -1, g_tlv.stamp[h] = 0, g_tlv.vat[h] = TLV_UNCHECKED, g_tlv.gvat[g_tlv.grp[h]] = TLV_UNCHECKED;
 }
 static int table_lv_find(const LocalVar *lv) {
   if (!g_tlv.cap) return -1;
@@ -2171,9 +2173,13 @@ static int table_lv_find(const LocalVar *lv) {
    took (and theirs) standing as the put it took? Walked without recursion,
    a chain being as long as the program's; one that stands is not walked
    again until a type moves. */
+/* (checked at edit count e, itself or its group) */
+static int table_lv_checked(int h, unsigned long e) {
+  return g_tlv.vat[h] == e || g_tlv.gvat[g_tlv.grp[h]] == e;
+}
 static int table_lv_stands(int h0) {
   unsigned long e = comp_ty_edits;
-  if (g_tlv.vat[h0] == e) return 1;
+  if (table_lv_checked(h0, e)) return 1;
   unsigned g = ++g_tlv.vgen;
   int n = 0;
   #define TLV_VPUSH(h) do { \
@@ -2194,12 +2200,12 @@ static int table_lv_stands(int h0) {
       const TlvRef *r = &g_tlv.rpool[g_tlv.rofs[t] + g_tlv.vidx[n - 1]++];
       int hr = table_lv_find(r->lv);
       if (hr < 0 || g_tlv.seq[hr] != r->seq) return 0;
-      if (g_tlv.vat[hr] == e) continue;   /* (stands: one two verdicts took, a diamond, checked once) */
+      if (table_lv_checked(hr, e)) continue;   /* (stands: one two verdicts took, a diamond, checked once) */
       if (g_tlv.vis[hr] == g) return 0;   /* (on the walk's stack: a cycle) */
       TLV_VPUSH(hr);
       continue;
     }
-    g_tlv.vat[t] = e; n--;
+    g_tlv.vat[t] = e; g_tlv.gvat[g_tlv.grp[t]] = e; n--;
   }
   #undef TLV_VPUSH
   return 1;
@@ -2220,7 +2226,7 @@ static int table_lv_slot(const LocalVar *lv) {
   if (2 * (g_tlv.n + 1) > g_tlv.cap) {
     int oc = g_tlv.cap; const LocalVar **ok = g_tlv.keys; signed char *ov = g_tlv.vals;
     unsigned long *os = g_tlv.stamp, *ova = g_tlv.vat; unsigned *oq = g_tlv.seq, *ovi = g_tlv.vis;
-    int *oo = g_tlv.dofs, *ol = g_tlv.dlen, *oro = g_tlv.rofs, *orl = g_tlv.rlen;
+    int *oo = g_tlv.dofs, *ol = g_tlv.dlen, *oro = g_tlv.rofs, *orl = g_tlv.rlen, *og = g_tlv.grp;
     g_tlv.cap = oc ? oc * 2 : 64; g_tlv.n = 0;
     g_tlv.keys = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.keys);
     g_tlv.vals = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vals);
@@ -2232,12 +2238,14 @@ static int table_lv_slot(const LocalVar *lv) {
     g_tlv.vis = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vis);
     g_tlv.rofs = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.rofs);
     g_tlv.rlen = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.rlen);
+    g_tlv.grp = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.grp);
     for (int i = 0; i < oc; i++) if (ok[i]) {
       int h = table_lv_slot(ok[i]);
       g_tlv.vals[h] = ov[i]; g_tlv.stamp[h] = os[i]; g_tlv.dofs[h] = oo[i]; g_tlv.dlen[h] = ol[i];
       g_tlv.vat[h] = ova[i]; g_tlv.seq[h] = oq[i]; g_tlv.vis[h] = ovi[i]; g_tlv.rofs[h] = oro[i]; g_tlv.rlen[h] = orl[i];
+      g_tlv.grp[h] = og[i];
     }
-    free(ok); free(ov); free(os); free(oo); free(ol); free(ova); free(oq); free(ovi); free(oro); free(orl);
+    free(ok); free(ov); free(os); free(oo); free(ol); free(ova); free(oq); free(ovi); free(oro); free(orl); free(og);
   }
   unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);
   while (g_tlv.keys[h] && g_tlv.keys[h] != lv) h = (h + 1) & (unsigned)(g_tlv.cap - 1);
@@ -2292,8 +2300,18 @@ static int table_lv_refs(const TlvRef *refs, int n, int *nr_out) {
 }
 /* Keep lv's verdict with its pool slice of scopes and the type edit count
    its walk began at */
-static void table_lv_put(const LocalVar *lv, int v, int ofs, int nd, int rofs, int nr, unsigned long stamp) {
+/* A new group's index, its check not made yet */
+static int table_lv_group(void) {
+  if (g_tlv.ngrp == g_tlv.gcap) {
+    g_tlv.gcap = g_tlv.gcap ? g_tlv.gcap * 2 : 256;
+    g_tlv.gvat = sp_xrealloc(g_tlv.gvat, sizeof *g_tlv.gvat * (size_t)g_tlv.gcap);
+  }
+  g_tlv.gvat[g_tlv.ngrp] = TLV_UNCHECKED;
+  return g_tlv.ngrp++;
+}
+static void table_lv_put(const LocalVar *lv, int v, int ofs, int nd, int rofs, int nr, unsigned long stamp, int grp) {
   int h = table_lv_slot(lv);
+  g_tlv.grp[h] = grp;
   g_tlv.vals[h] = (signed char)v; g_tlv.stamp[h] = stamp;
   g_tlv.dofs[h] = ofs; g_tlv.dlen[h] = nd; g_tlv.rofs[h] = rofs; g_tlv.rlen[h] = nr;
   g_tlv.seq[h] = ++g_tlv.nseq; g_tlv.vat[h] = TLV_UNCHECKED;
@@ -2353,10 +2371,11 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
     int nd = 0, nr = 0;
     int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
     int rofs = ofs >= 0 ? table_lv_refs(tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
+    int grp = ofs >= 0 ? table_lv_group() : -1;
     do {
       m = tw->stk[--tw->nstk];
       *table_walk_slot(tw, m, 0) = -1;
-      if (ofs >= 0) table_lv_put(m, k, ofs, nd, rofs, nr, st0);
+      if (ofs >= 0) table_lv_put(m, k, ofs, nd, rofs, nr, st0, grp);
     } while (m != lv);
     tw->low = INT_MAX;
   }

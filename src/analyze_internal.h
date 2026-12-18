@@ -208,6 +208,7 @@ int basicobject_own_method(const char *n);
    method of the builtin's own, ahead of Object (not Kernel's Array, which every object has) */
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 int builtin_read_ignores_block(const char *nm);
+int builtin_capture_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);

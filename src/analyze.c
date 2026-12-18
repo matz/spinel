@@ -10253,8 +10253,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
        builtin's yield lane. The body branches on it,
        `__bam_b ? __bam_r.m(..., &__bam_b) : __bam_r.m(...)`, so the
        no-block lane stays the plain call it always was. A Kernel
-       function's body above (kfn_else) keeps its own shape. */
-    int bcall = body < 0 ? nt_clone_subtree(nt, call) : -1;
+       function's body above (kfn_else) keeps its own shape.
+       For instance_method the builtin was resolved at capture. If it
+       ignores blocks, the wrapper still accepts the caller's block but
+       needs only the blockless call. */
+    int ignores_block = imcap && builtin_capture_ignores_block(sym);
+    int bcall = body < 0 && !ignores_block ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
       nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
       /* (a call written after desugar_builtins: the block form of an

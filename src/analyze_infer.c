@@ -538,6 +538,13 @@ int builtin_read_ignores_block(const char *nm) {
   return builtin_write_ignores_block(nm);
 }
 
+/* Only for a resolved builtin instance_method. The JSON generator
+   ignores a block, but a regular to_json call can still reach a Ruby
+   override or its super, so it cannot use the name-only rule above. */
+int builtin_capture_ignores_block(const char *nm) {
+  return builtin_read_ignores_block(nm) || (nm && sp_streq(nm, "to_json") && sp_feature_required("json"));
+}
+
 /* Does call id's `&x` hand a Proc or nil: a Symbol, nil, a lambda, a local
    of those types, or the method's own block parameter, written nowhere in
    the method, that each call of the method hands no block, a literal block,

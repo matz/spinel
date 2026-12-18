@@ -15513,12 +15513,13 @@ done:
    an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
    the receiver and the arguments run, `(r = b; args; r.each)`; the call's block runs
    never. The self-call is codegen's (call_misses_enum_each). */
-static int ene_class_ok(Compiler *c, int id, int ci) {
+static int ene_class_ok(Compiler *c, int id, int ci, int exact) {
   if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return 0;
   int ac;
   const int *av = nt_call_args(c->nt, id, &ac);
   return !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
-         cplan_enum_missing_each(c, id, ci) && !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
+         (exact ? cplan_enum_missing_each_exact(c, id, ci) : cplan_enum_missing_each(c, id, ci)) &&
+         !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
 }
 /* The class of call id's receiver when it is one ene_class_ok takes, or -1 */
 int enum_no_each_call_class(Compiler *c, int id) {
@@ -15527,17 +15528,17 @@ int enum_no_each_call_class(Compiler *c, int id) {
   TyKind rt = infer_type(c, recv);
   if (!ty_is_object(rt)) return -1;
   int ci = ty_object_class(rt);
-  return ene_class_ok(c, id, ci) ? ci : -1;
+  return ene_class_ok(c, id, ci, 0) ? ci : -1;
 }
-/* The classes ene_class_ok takes for call id, none a subclass of another, into
+/* Skip subclasses only when their ancestor's guard covers them. Collect into
    q (at most qmax); their count. Only the classes in cand (the program's
    Enumerables with no each, ene_candidates) are asked. */
 static int ene_poly_classes(Compiler *c, int id, const int *cand, int ncand, int *q, int qmax) {
   int nq = 0;
   for (int i = 0; i < ncand && nq < qmax; i++) {
     int ci = cand[i], under = 0;
-    for (int j = 0; j < ncand && !under; j++) under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j]);
-    if (!under && ene_class_ok(c, id, ci)) {
+    for (int j = 0; j < ncand && !under; j++) under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j], 0);
+    if (!under && ene_class_ok(c, id, ci, 1)) {
       /* (a nested class's name is no constant read: such a program keeps the call) */
       if (strchr(class_ruby_name(c, ci), ':')) return 0;
       q[nq++] = ci;
@@ -15750,7 +15751,8 @@ int desugar_enum_no_each_call(Compiler *c) {
       for (int g = 0; g < nq; g++) {
         int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
         int kc = ast_const_read(nt, class_ruby_name(c, q[g]));
-        int t = ast_call_args(nt, rd, "is_a?", &kc, 1);
+        const char *test = cplan_enum_missing_each(c, id, q[g]) ? "is_a?" : "instance_of?";
+        int t = ast_call_args(nt, rd, test, &kc, 1);
         nt_mark_builtin_call(nt, t);
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");
@@ -32279,6 +32281,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0 ||
             ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
+      /* A call on self can lose the outer name before the copy
+         reaches each. Leave that lookup to the guarded self call. */
+      if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&
+          cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
+          cplan_enum_missing_each(c, id, ci)) ok = 0;
       /* a super lowered onto the builtin (lower_builtin_supers) is Enumerable's, past the class's own method */
       if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) && comp_enum_reaches(c, ci)) ok = 1;
       /* a class that answers the name itself keeps the name it was called by */

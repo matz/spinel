@@ -2610,6 +2610,51 @@ static int hook_base_eval_block(Compiler *c, int b) {
    itself. A function of its own, done before walk_scope_in goes down, so that
    its large frame is not kept at each level of a deep tree: a chain of 4600
    calls overflowed an 8 MiB stack on Linux. */
+/* `obj.define_singleton_method(:m) { |a, k: 1| ... }` -> `def obj.m(a, k: 1) ... end`, in place, and a class body's
+   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`. Call sites bind keywords from a DefNode's parameters,
+   which a define_method scope has not: it dropped them, so the body read each as nil. A body's own statement on self is
+   a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def, and is
+   left as it is; so is one on a method's parameter, which no scope is made of (walk_scope_enter). */
+static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int dsm = is_define_singleton_method_name(cn);
+  if (w->dead || (!dsm && !is_define_method_name(cn))) return;
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1, kn = 0;
+  if (pn >= 0) (void)nt_arr(nt, pn, "keywords", &kn);
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (!kn || an != 1) return;
+  const char *name = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                   : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  if (!name) return;
+  if (rk == NK_SelfNode) {
+    if (w->direct < 0) return;
+  }
+  else if (!dsm || recv_is_method_param(c, recv, w->scope) ||
+           !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
+             rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode)) return;
+  /* (a definer of the program's own takes the block as a block) */
+  if (an_user_method_kinds(c, cn) || an_block_captures(nt, blk, 0)) return;
+  char *mname = sp_xstrdup(name);
+  int body = nt_ref(nt, blk, "body");
+  if (dsm && recv < 0) {   /* (the name's node, which the def has no use for: the walk appends none) */
+    recv = av[0];
+    nt_node_reset_keep_loc(nt, recv, "SelfNode");
+  }
+  nt_node_reset_keep_loc(nt, id, "DefNode");
+  nt_node_set_str(nt, id, "name", mname);
+  nt_node_set_ref(nt, id, "receiver", dsm ? recv : -1);
+  nt_node_set_ref(nt, id, "parameters", pn);
+  nt_node_set_ref(nt, id, "body", body);
+  method_body_next_to_return(nt, body);
+  nt_rekey_scope(nt, id, blk, id);   /* the block's own variables are the def's: plain names */
+  nt_node_reset(nt, blk, "NilNode");
+  free(mname);
+}
+
 __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
   WalkCtx w = *wp;
   if (id < 0 || id >= c->nt->count) return 0;
@@ -2623,6 +2668,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   }
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
+  dm_keywords_to_def(c, id, &w);
   int refused_builder = nt_int(c->nt, id, "class_new_capture", 0) || elab_builder_kind(c, id) != EB_NONE;
   if (proc >= 0 && nt_kind(c->nt, id) == NK_CallNode &&
       (refused_builder || is_ivar_access(nt_str(c->nt, id, "name"))))
@@ -11459,6 +11505,8 @@ static void unbound_module_methods_away(Compiler *c) {
    condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int undefs = 0;
+  for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
     if (!k->name || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
@@ -11466,10 +11514,16 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !elab_mixin_anc_late(c, ci, m) || (m->unplaced && !m->body) || m->node < 0 ||
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      /* A prepend can put Enumerable back ahead of an undef even
+         within a class's first opening, after an earlier call. */
+      int late = elab_mixin_anc_late(c, ci, m);
+      if (!late && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
-      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+      int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
+      if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
+                    (!late && !comp_enum_reaches(c, mod)))) continue;
       int list = elab_conditional_mixin_list(c, m), frame = -1;
       if (list < 0 && !m->cond && !m->may && m->applied && (list = elab_stmt_list(c, m->node, &frame)) >= 0 && frame != m->open &&
           (frame >= 0 || nt_is_class_or_mod_kind(nt_kind(nt, m->open)))) list = -1;
@@ -17154,6 +17208,13 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
             TyKind pvt = infer_type(c, sav[1]);
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
+              /* a native class has no slot: a write rewritten from an instance_exec literal's `@x` goes in the
+                 object's table, as a computed write's does, and the class is marked for the reads of the table */
+              if (pk->is_native_class && nt_int(nt, id, "ie_ivar", 0) && poly_ivar_set_reaches(c, id, k) &&
+                  !pk->computed_ivar_set) {
+                pk->computed_ivar_set = 1;
+                changed = 1;
+              }
               if (!poly_ivar_set_class(c, k)) continue;
               /* a class the receiver cannot be keeps its layout; one
                  that already has the slot still takes the value's type,

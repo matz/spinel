@@ -11264,14 +11264,18 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
-/* The generated public_send needs a Symbol on every iteration, but an
-   Array reduction converts its operator once, even on an empty Array.
+/* The generated public_send needs a Symbol on every iteration, but a
+   reduction converts its operator once, even if each yields nothing.
    Stage the conversion after the receiver and any initial value. */
 static int rrs_hold_operator(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   TyKind rt = infer_type(c, recv);
-  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) return 0;
+  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) {
+    if (!ty_is_object(rt)) return 0;
+    int ci = ty_object_class(rt);
+    if (an_enum_reaches(c, ci) != 1 || cplan_enum_may_undef(c, ci, nt_str(nt, id, "name"), 1)) return 0;
+  }
   /* A module's method can be copied between the two passes. Read
      public_send's operator from this copy of the generated block. */
   int body = nt_ref(nt, nt_ref(nt, id, "block"), "body"), n = 0;
@@ -18013,6 +18017,20 @@ static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id) {
   ctx->flags[id] = (unsigned char)((ctx->flags[id] & ~OA_WD_MASK) | OA_WD_NO);
   return 0;
 }
+static int oa_instance_slot(Compiler *c, OaCtx *ctx, int id);
+/* Is `w` a write of an ivar the pass tracks, which step 5 classifies the value of, whose own value is dropped? */
+static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
+  if (!ctx->ivnames.n || nt_kind(c->nt, w) != NK_InstanceVariableWriteNode || (ctx->dead && ctx->dead[w]) || !ctx->par ||
+      w >= ctx->nc)
+    return 0;
+  /* (the write's own value goes nowhere the pass models unless the write is a statement with a statement after
+     it: an argument, a return or block value, an element or the right side of another write is a use) */
+  int p = ctx->par[w], bn = 0;
+  if (p < 0 || p >= ctx->nc || nt_kind(c->nt, p) != NK_StatementsNode) return 0;
+  const int *bl = nt_arr(c->nt, p, "body", &bn);
+  if (bn < 2 || bl[bn - 1] == w) return 0;
+  return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
+}
 static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
   if (id < 0 || id >= ctx->nc) return 0;
   if (ctx->flags[id] & OA_VOK_FORBID) return 0;
@@ -18030,7 +18048,12 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
         if (lv && oa_find(ctx->sl, ctx->n, sidx, lv) >= 0) return 1;
       }
     }
+    if (pk == NK_InstanceVariableWriteNode && nt_ref(nt, p, "value") == id && oa_ivar_write_tracked(c, ctx, p)) return 1;
     return 0;
+  }
+  if (ctx->ivnames.n) {
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w)
+      if (nt_ref(nt, w, "value") == id && oa_ivar_write_tracked(c, ctx, w)) return 1;
   }
   if (ctx->has_lv_slot) {
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {

@@ -2896,6 +2896,13 @@ int class_recv_user_cmethod(Compiler *c, int call, int node, const char *name) {
   return ci >= 0 ? call_target(c, call, ci, name, CT_CMETHOD, NULL) : -1;
 }
 
+/* A static method name is consumed as a C string. Leave symbols with
+   embedded NULs to runtime dispatch, which has the full byte length. */
+static const char *static_symbol_name(const NodeTable *nt, int id) {
+  const char *name = nt_str(nt, id, "value");
+  return name && strlen(name) == nt_str_len(nt, id, "value") ? name : NULL;
+}
+
 /* The literal symbol behind a symbol-typed expression: a SymbolNode itself,
    or a local variable whose only write (in its scope, plain write) is one.
    Lets inject(:op)-style operator selection see through `s = :+; a.inject(s)`.
@@ -2904,7 +2911,7 @@ const char *sym_static_value(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return NULL;
   NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_SymbolNode) return nt_str(nt, node, "value");
+  if (ty_k == NK_SymbolNode) return static_symbol_name(nt, node);
   if (ty_k != NK_LocalVariableReadNode) return NULL;
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return NULL;
@@ -2923,7 +2930,7 @@ const char *sym_static_value(Compiler *c, int node) {
   }
   if (val < 0) return NULL;
   NodeKind vk = nt_kind(nt, val);
-  return (vk == NK_SymbolNode) ? nt_str(nt, val, "value") : NULL;
+  return (vk == NK_SymbolNode) ? static_symbol_name(nt, val) : NULL;
 }
 
 /* A CallNode chain that evaluates to a Lazy (a `.lazy` somewhere in the

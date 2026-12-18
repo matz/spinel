@@ -4981,7 +4981,14 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int dsr = g_pre && nt_int(nt, recv, "dsr_recv", 0);
   Buf *outer_pre = g_pre, rpre, npre, nb;
   memset(&rpre, 0, sizeof rpre); memset(&npre, 0, sizeof npre); memset(&nb, 0, sizeof nb);
-  if (!ty_is_unknown_or_void(rt) && subtree_has_side_effect(c, recv) && g_n_argov < MAX_ARG_OVERRIDE) {
+  /* (held too where several arms read a boxed value or an object by its pointer: the switch then names a
+     temp of its own, not the site's local or capture, and is written once for the sends that switch alike,
+     dsend_share; a value-type object stays where it is, as an arm writes through it) */
+  int share_hold = narm > 1 && !g_incremental &&
+                   (rt == TY_POLY || (ty_is_object(rt) && ty_object_class(rt) < c->nclasses &&
+                                      !c->classes[ty_object_class(rt)].is_value_type));
+  if (!ty_is_unknown_or_void(rt) && (subtree_has_side_effect(c, recv) || share_hold) &&
+      g_n_argov < MAX_ARG_OVERRIDE) {
     int tr = ++g_tmp;
     recv_held = 1;
     Buf hb;
@@ -5115,6 +5122,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a switch over the name's symbol, not an `if ... else if` chain: one arm
      per method name the program defines, and a chain of thousands nested
      each `else` a level deeper, past what clang's parser has stack for */
+  size_t sw_at = b->len + 2;   /* (the switch, which dsend_share writes once) */
   buf_printf(b, "; sp_RbVal _r%d; switch (_t%d) { ", t, t);
   if (sockr.p) {
     /* (its conversions in the case, where the held payload is read: a hold
@@ -5211,6 +5219,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (dt) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
+    dsend_share(c, b, sw_at, t);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
     return 1;
@@ -5321,6 +5330,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
   }
+  dsend_share(c, b, sw_at, t);
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);
   return 1;
@@ -25236,8 +25246,43 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_closed): CRuby's
+   NoMethodError, 'private method 'name' called for' the receiver, after the receiver and the arguments have run. */
+static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
+  if (!cplan_root_word_closed(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  int tv = ++g_tmp, ta = ++g_tmp, plain = 1;
+  const char *bcn;
+  /* (the arguments NoMethodError#args lists, where each is one value) */
+  for (int k = 0; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+  }
+  /* (each operand's own prelude runs just before it: the receiver first, then the arguments in order) */
+  buf_puts(b, "(({ ");
+  emit_missing_operand(c, recv, tv, b);
+  buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", ta, plain ? "sp_PolyArray_new()" : "NULL", ta);
+  if (plain) {
+    for (int k = 0; k < argc; k++) {
+      int tk = ++g_tmp;
+      emit_missing_operand(c, argv[k], tk, b);
+      buf_printf(b, "sp_PolyArray_push(_t%d, _t%d); ", ta, tk);
+    }
+  }
+  else emit_dsend_miss_args(c, id, argv, argc, b);
+  /* (a block operand that is no proc raises its TypeError first) */
+  if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS)) emit_block_arg_operand(c, id, fe, b);
+  buf_printf(b, "sp_raise_private_call(\"%s\", _t%d, _t%d); })", nt_str(nt, id, "name"), tv, ta);
+  emit_raise_placeholder(c, id, b);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_late_mixin_limit(c, id, b)) return;
+  if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);

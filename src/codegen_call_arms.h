@@ -354,6 +354,8 @@ typedef struct SwitchRtId {
                          (emit_ctor_rt_arg), NULL in a program with none */
   char name[24];
   size_t at;          /* where in the switch's buffer its binding goes */
+  size_t start;       /* where the switch's result temp is declared (dnew_share) */
+  int rt;             /* that temp, _t<rt> */
   int kt, read;       /* read: an arm wrote the temp (rtclass_arg_text) */
   int tok;            /* the arm context the switch pushed */
   struct SwitchRtId *up;   /* the switch this one is written inside of */
@@ -363,6 +365,11 @@ void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int box
    sid's temp ahead of the switch where an arm wrote it, so no switch
    declares an id nothing reads */
 void bind_switch_rt_id(Compiler *c, SwitchRtId *sid, Buf *b);
+/* A switch that reads nothing of its site but temporaries declared ahead of
+   it, moved to a static function shared by every switch of its text, its
+   site left calling it (after bind_switch_rt_id, which calls it) */
+void dnew_share(Compiler *c, SwitchRtId *sid, Buf *b);
+void dnew_share_reset(void);
 /* The dispatch key of the class value held in the C name `val` (an
    sp_Class, or a box that holds a Class): what a switch over the program's
    classes takes, for every emitter that dispatches on a class value. recv

@@ -3909,6 +3909,16 @@ int call_targets_yielding_method(Compiler *c, int id) {
   if (g_plan_check && served) cplan_served("yielding-target");
   return it.mi >= 0 && c->scopes[it.mi].yields;
 }
+/* ...one whose proc-form clone is written out, which a call that cannot
+   splice it calls with its block as a proc (emit_dispatch_in), as a version
+   entry's arm calls a yielding version the entry does not splice */
+static int call_yield_target_has_pf(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name) return 0;
+  InlineTarget it;
+  inline_target_plan(c, id, name, nt_ref(c->nt, id, "receiver"), 1, &it);
+  return it.mi >= 0 && c->scopes[it.mi].yields && scope_needs_proc_form(c, it.mi);
+}
 
 static int emit_inline_expr_held(Compiler *c, int id, Buf *b);
 /* ...with the enclosing call's conversion hold suspended: a conversion the
@@ -3945,7 +3955,7 @@ static int emit_inline_expr_held(Compiler *c, int id, Buf *b) {
        non-scalar result) has no standalone function to fall back to: the plain
        call would emit an undefined symbol (invalid C). Fail loud (#2948). */
     if (nt_ref(c->nt, id, "block") >= 0 && call_targets_yielding_method(c, id) &&
-        !block_call_takes_class_dispatch(c, id))
+        !block_call_takes_class_dispatch(c, id) && !call_yield_target_has_pf(c, id))
       unsupported_feature(c, id,
         "a block-driving call to a method that yields could not be inlined "
         "(a yielding method has no standalone function to call)");
@@ -8216,6 +8226,14 @@ int iter_fwd_proc_to_driver(Compiler *c, int id) {
 }
 
 /* The block attached to Kernel#loop breaks out of its own loop. */
+/* The body Kernel#loop's emitters run, a literal block's. A `&x` that desugar_value_callable_forwards left as
+   written has none, and the loop would run with an empty body. */
+int kernel_loop_body(Compiler *c, int id, int blk) {
+  if (nt_kind(c->nt, blk) != NK_BlockNode)
+    unsupported_feature(c, id, "loop with this block-pass value is not supported; write the block out, "
+                               "`loop { value.call }`");
+  return nt_ref(c->nt, blk, "body");
+}
 static void emit_kernel_loop_body(Compiler *c, int body, Buf *b, int indent) {
   const char *saved_serial = g_brk_ser_var, *saved_result = g_loop_break_var;
   g_brk_ser_var = NULL;
@@ -8692,7 +8710,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 
   /* loop { ... } -- infinite loop, exited by break */
   if (cplan_kernel_loop(c, id)) {
-    int lbody = nt_ref(nt, block, "body");
+    int lbody = kernel_loop_body(c, id, block);
     /* a body nothing in which can raise StopIteration is a plain C loop: no
        handler to open, and its locals stay out of memory */
     if (!loop_may_stop(c, id)) {

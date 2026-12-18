@@ -2392,6 +2392,9 @@ void compute_reachable(Compiler *c, int typed) {
       const char *en = nt_str(c->nt, eid, "name");
       if (en && (sp_streq(en, "==") || sp_streq(en, "!=") || sp_streq(en, "eql?"))) { has_eqcall = 1; break; }
     }
+    /* (defined, or named by a Symbol: a reader, alias_method) */
+    if (an_prog_names_method("to_hash")) has_to_hash = 1;
+    if (an_prog_names_method("to_regexp")) has_to_regexp = 1;
     c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv || has_eqcall) && has_to_hash;
     c->uses_to_hash_eq = has_eqcall && has_to_hash;
     c->uses_re_conv = has_tryconv && has_to_regexp;

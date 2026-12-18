@@ -30792,10 +30792,11 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   MethodLookup ml = { .def_class = -1 };
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
   if (tmi < 0) {
-    /* Only a missing method permits a reader. A method that the bridge
+    /* Only a missing method permits a reader, for each conversion the
+       bridge makes, as CRuby calls the reader. A method that the bridge
        cannot call still takes precedence over an inherited reader. */
     MethodLookup attr = { .def_class = -1 };
-    if (reader && is_to_f_name(mname) && call_attr_target(c, -1, i, mname, 0, &attr)) {
+    if (reader && call_attr_target(c, -1, i, mname, 0, &attr)) {
       reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : i;
       reader->name = comp_resolve_alias(c, i, mname);
     }

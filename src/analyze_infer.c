@@ -301,7 +301,9 @@ static unsigned long imemo_owner_ver(int key) {
 static int imemo_deps_hold(int id) {
   const ImemoDeps *d = &g_imemo_deps[id];
   if (d->n < 0) return comp_ty_edits <= d->at;
-  if (comp_global_ver > d->at) return 0;
+  /* (a probe that took a call's block off and put it back moved the program's version, a transient move: an answer
+     from before it stands again after it, but not inside it, and one made inside it is kept for no later tree) */
+  if ((g_nt_probe_depth > 0 ? comp_global_ver : g_cver.global_real_ver) > d->at) return 0;
   for (int i = 0; i < d->n; i++)
     if (imemo_owner_ver(d->dep[i]) > d->at) return 0;
   return 1;
@@ -640,9 +642,9 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
    with nothing else edited between: the tree after one is the tree before
    it. Counted so that a step whose answers stand on the tree (the edits less
    these) is not taken for one over a changed tree. */
-static unsigned long g_nt_transient_edits, g_nt_real_seen = ULONG_MAX;
-static int g_nt_probe_depth;
-unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
+unsigned long g_nt_transient_edits;
+static unsigned long g_nt_real_seen = ULONG_MAX;
+int g_nt_probe_depth;
 /* The call's answer with its block taken off, as a builtin that leaves the
    block unused answers it: the block is put back after. The tree is then
    the tree before, and its edits count as a probe's (g_nt_transient_edits)
@@ -11250,9 +11252,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
     { *out = TY_POLY; return 1; }
   /* find_all is NOT the third spelling of select: Hash#select answers a Hash,
      Hash#find_all the [k, v] pairs as an Array, whatever the receiver turns
-     out to be. */
+     out to be. (Not where a class of the program defines or reads the
+     name: its method's answer is one of the call's, an Integer reader's
+     beside the Array.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && argc == 0 &&
-      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY)
+      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
   /* `poly.each_slice(n) { }` / `each_cons(n) { }` answer the receiver, whatever
      kind it turns out to be -- an Array for an Array, the Hash itself for a
@@ -12928,6 +12932,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
+     Enumerator's walk's result, boxed as the receiver is */
+  if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    return sv ? sv->type : TY_UNKNOWN;
+  }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {
@@ -16830,6 +16840,7 @@ TyKind infer_type(Compiler *c, int id) {
     ImemoDeps *d = &g_imemo_deps[id];
     d->at = at0; d->n = rec.n;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
+    if (g_nt_probe_depth > 0) { d->n = -1; d->at = 0; }
   }
   if (kept) {
     g_imemo_shadow_hits++;

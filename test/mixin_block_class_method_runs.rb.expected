@@ -1,0 +1,38 @@
+included in Yielded
+:greet
+true
+included in Called
+:greet
+true
+included in Child
+:greet
+false
+prepended to Named
+"named!"
+[Loud, Named]
+:none
+false
+included in Taken
+:greet
+:none
+included in Early
+:greet
+included in ByTop
+:greet
+included in ByModule
+:greet
+included in Bundle
+:greet
+true
+:none
+"no"
+:none
+included in Rescued
+:greet
+included in Nested
+:greet
+included in ByHelper
+:greet
+false
+included in BesideKeeper
+:greet

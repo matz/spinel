@@ -1,0 +1,15 @@
+#<struct Row value=1>
+#<struct Row value=2>
+#<struct Row value=3>
+:saved
+:operand
+#<data Entry value=9>
+#<data Entry value=8>
+:operand
+[:saved, [9]]
+#<data Entry value=4>
+[:saved, [7]]
+:saved
+[:saved, [8]]
+#<struct Point value=5>
+[:saved, [7]]

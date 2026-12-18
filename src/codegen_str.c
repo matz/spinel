@@ -102,7 +102,7 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   int lv = !ran && !direct ? logic_value_handle_node(c, v) : -1;
   if (direct) fd = view_push_native_handle(fv);
   else if (lv >= 0) fd = view_push_native_handle(lv);
-  int is_h = ran_h || fd >= 0 || (ran && (g_argov_flag[slot] & ARGOV_HANDLE));
+  int is_h = ran_h || fd >= 0 || (ran && (g_argov.flag[slot] & ARGOV_HANDLE));
   int temp = operand_may_allocate(c, v) ? ++g_tmp : 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
   Buf eb; memset(&eb, 0, sizeof eb);
@@ -132,7 +132,7 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   }
   if (emit_strbuf_local_write_handle(c, v, b)) return;
   if (repr_of(c, v).kind != RK_BOXED) {
-    if (slot >= 0 && repr_var_read_kind(nt_kind(c->nt, g_argov_node[slot]))) {
+    if (slot >= 0 && repr_var_read_kind(nt_kind(c->nt, g_argov.node[slot]))) {
       emit_argov_handle(slot, b);
       return;
     }

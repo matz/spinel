@@ -160,13 +160,13 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
   }
   char key[64];
   snprintf(key, sizeof key, " _hdp_tramp_%s(", hnn);
-  if (!g_procs.p || !strstr(g_procs.p, key)) {
-    if (!g_needs_proc_poly_argslot) {
-      g_needs_proc_poly_argslot = 1;
-      buf_puts(&g_proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
+  if (!g_pbuf.procs.p || !strstr(g_pbuf.procs.p, key)) {
+    if (!g_cgp.needs_proc_poly_argslot) {
+      g_cgp.needs_proc_poly_argslot = 1;
+      buf_puts(&g_pbuf.proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
     }
     const char *kexpr = hdp_v == 0 ? "(sp_sym)sp_poly_to_i(_sp_proc_poly_args[1])" : "_sp_proc_poly_args[1]";
-    buf_printf(&g_procs,
+    buf_printf(&g_pbuf.procs,
       "static sp_int _hdp_tramp_%s(void *cap, sp_int argc, sp_int *args) {\n"
       "  sp_%sHash *src = (sp_%sHash *)cap; (void)args;\n"
       "  sp_%sHash *h = (argc >= 1 && _sp_proc_poly_args[0].tag == SP_TAG_OBJ)"
@@ -214,33 +214,33 @@ int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
   const char *foreign_key = (kt == TY_SYMBOL) ? "_k.tag != SP_TAG_SYM"
                           : (kt == TY_STRING) ? "!sp_rbval_is_string(_k)"
                           : (kt == TY_INT) ? "_k.tag != SP_TAG_INT" : NULL;
-  g_needs_proc_poly_argslot = 1;
-  buf_printf(&g_proc_protos, "static sp_int _hashproc_%s(void *cap, sp_int argc, sp_int *args);\n", pn);
-  buf_printf(&g_procs, "static sp_int _hashproc_%s(void *cap, sp_int argc, sp_int *args) {\n", pn);
+  g_cgp.needs_proc_poly_argslot = 1;
+  buf_printf(&g_pbuf.proc_protos, "static sp_int _hashproc_%s(void *cap, sp_int argc, sp_int *args);\n", pn);
+  buf_printf(&g_pbuf.procs, "static sp_int _hashproc_%s(void *cap, sp_int argc, sp_int *args) {\n", pn);
   /* the hash proc is a lambda: exactly one key, as CRuby's raises --
      the old `argc < 1 -> return 0` left the return slot holding the
      previous call's value */
-  buf_printf(&g_procs, "  if (argc != 1) sp_raise_cls(\"ArgumentError\","
+  buf_printf(&g_pbuf.procs, "  if (argc != 1) sp_raise_cls(\"ArgumentError\","
              " sp_sprintf(\"wrong number of arguments (given %%lld, expected 1)\", (long long)argc));\n");
-  buf_printf(&g_procs, "  sp_%sHash *_h = (sp_%sHash *)cap; (void)args;\n", hn, hn);
-  buf_puts(&g_procs, "  sp_RbVal _k = _sp_proc_poly_args[0];\n");
+  buf_printf(&g_pbuf.procs, "  sp_%sHash *_h = (sp_%sHash *)cap; (void)args;\n", hn, hn);
+  buf_puts(&g_pbuf.procs, "  sp_RbVal _k = _sp_proc_poly_args[0];\n");
   if (foreign_key) {
-    buf_printf(&g_procs, "  if (%s) { _sp_proc_poly_ret = sp_poly_hash_foreign_miss(", foreign_key);
-    emit_boxed_text(c, rt, "_h", &g_procs);
-    buf_puts(&g_procs, ", _k); return 0; }\n");
+    buf_printf(&g_pbuf.procs, "  if (%s) { _sp_proc_poly_ret = sp_poly_hash_foreign_miss(", foreign_key);
+    emit_boxed_text(c, rt, "_h", &g_pbuf.procs);
+    buf_puts(&g_pbuf.procs, ", _k); return 0; }\n");
   }
   /* Universal return ABI: publish the boxed value into _sp_proc_poly_ret
      for every value type; the .call site reads the slot back. */
-  buf_puts(&g_procs, "  _sp_proc_poly_ret = ");
+  buf_puts(&g_pbuf.procs, "  _sp_proc_poly_ret = ");
   { char _ge[256];
     /* an Integer-valued hash answers a miss as its default or nil (oget) */
-    if (vt == TY_INT) buf_printf(&g_procs, "sp_box_oint(sp_%sHash_oget(_h, %s))", hn, keyexpr);
+    if (vt == TY_INT) buf_printf(&g_pbuf.procs, "sp_box_oint(sp_%sHash_oget(_h, %s))", hn, keyexpr);
     else {
       /* (a String value boxed as the Hash holds it, the handle's own box) */
       snprintf(_ge, sizeof _ge, "sp_%sHash_get%s(_h, %s)", hn, typed_elem_store_sfx(rt), keyexpr);
-      emit_held_boxed_text(c, typed_elem_held(rt), _ge, &g_procs);
+      emit_held_boxed_text(c, typed_elem_held(rt), _ge, &g_pbuf.procs);
     } }
-  buf_puts(&g_procs, ";\n  return 0;\n}\n");
+  buf_puts(&g_pbuf.procs, ";\n  return 0;\n}\n");
   buf_printf(b, "sp_proc_new_meta((void *)_hashproc_%s, (void *)(", pn);
   emit_expr(c, recv, b);
   /* CRuby's Hash#to_proc is a lambda: lambda? answers true and a

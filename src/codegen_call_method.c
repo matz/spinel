@@ -455,7 +455,8 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   }
   buf_puts(&d, ")");
   int ln = bo ? 0 : scope_def_line(c, m);
-  if (ln > 0) buf_printf(&d, " %s:%d", scope_def_file(c, m), ln);
+  char mapped[SP_OUT_PATH_MAX];
+  if (ln > 0) buf_printf(&d, " %s:%d", codegen_out_path(scope_def_file(c, m), mapped, sizeof mapped), ln);
   buf_puts(&d, ">");
   emit_str_literal(b, d.p);
   free(d.p);
@@ -723,6 +724,8 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
 }
 /* A #source_location's path: frozen, as CRuby's is */
 static void emit_source_path_literal(Buf *b, const char *file) {
+  char mapped[SP_OUT_PATH_MAX];
+  file = codegen_out_path(file, mapped, sizeof mapped);
   emit_str_literal_n(b, file, strlen(file), 1);
 }
 /* A forwarding wrapper's source is the definition selected when it

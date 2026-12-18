@@ -2397,7 +2397,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* A boxed receiver is included: the generator handles whatever it holds, and
      a user class's own #to_json still wins through the runtime hook. Excluding
      it left `JSON.parse(s).to_json` unresolved (#4385). */
-  if (recv >= 0 && sp_streq(name, "to_json") && nt_ref(nt, id, "block") < 0 &&
+  if (recv >= 0 && sp_streq(name, "to_json") && (nt_ref(nt, id, "block") < 0 || json_to_json_drops_block(c, id)) &&
       sp_feature_required("json") && rt != TY_UNKNOWN &&
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&

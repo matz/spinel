@@ -31314,6 +31314,13 @@ static int slot_arm(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR) return 0;
   int v = leaf->node;
   if (a->call >= 0 && nt_kind(a->c->nt, v) == NK_SelfNode) v = nt_ref(a->c->nt, a->call, "receiver");
+  /* (a Ruby-written builtin's __enum_each_answer is its receiver, __self, the copy's first argument, or an
+     Enumerator's walk's result) */
+  else if (a->call >= 0 && nt_kind(a->c->nt, v) == NK_CallNode && nt_ref(a->c->nt, v, "receiver") < 0 &&
+           nt_str(a->c->nt, v, "name") && sp_streq(nt_str(a->c->nt, v, "name"), "__enum_each_answer")) {
+    int ac = 0; const int *av = nt_call_args(a->c->nt, a->call, &ac);
+    v = ac > 0 ? av[0] : nt_ref(a->c->nt, a->call, "receiver");
+  }
   if (v >= 0) a->r |= elem_slots_d(a->c, v, a->tail, a->depth + 1, a->fn, a->ud);
   return 0;
 }

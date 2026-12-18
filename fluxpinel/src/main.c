@@ -518,6 +518,20 @@ static void fx_start_steps(void) {
 #endif
   fx_fs_init();
   fx_lock_init();
+#ifdef FX_KERNEL_MAIN
+  /* The directories of the build go in $LOAD_PATH here, and not after the
+     top level of the kernel: a call of the API from that top level starts
+     Fluxpinel, and a file that the interpreter runs there requires by
+     these directories. They do not go in before the kernel either: the
+     kernel gives the runtime its own directories first
+     (sp_load_path_seed), and the runtime takes them only when it makes
+     $LOAD_PATH. */
+#ifndef FX_PROGRAM_NAME
+  /* (a binary of `xpin compile` is no ruby command: it reads no RUBYLIB) */
+  fx_load_path_add(getenv("RUBYLIB"), 0);
+#endif
+  fx_gem_load_path();
+#endif
 }
 
 static void fx_body(void) {
@@ -547,11 +561,6 @@ static void fx_body(void) {
   fx_lock();
 
 #ifdef FX_KERNEL_MAIN
-#ifndef FX_PROGRAM_NAME
-  /* (a binary of `xpin compile` is no ruby command: it reads no RUBYLIB) */
-  fx_load_path_add(getenv("RUBYLIB"), 0);
-#endif
-  fx_gem_load_path();
   if (fx_irb) {
     fx_load_main_src(L.path, L.path, strdup(fx_irb_src), sizeof fx_irb_src - 1);
   } else {

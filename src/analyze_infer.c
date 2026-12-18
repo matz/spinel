@@ -11253,9 +11253,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
     { *out = TY_POLY; return 1; }
   /* find_all is NOT the third spelling of select: Hash#select answers a Hash,
      Hash#find_all the [k, v] pairs as an Array, whatever the receiver turns
-     out to be. */
+     out to be. (Not where a class of the program defines or reads the
+     name: its method's answer is one of the call's, an Integer reader's
+     beside the Array.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && argc == 0 &&
-      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY)
+      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
   /* `poly.each_slice(n) { }` / `each_cons(n) { }` answer the receiver, whatever
      kind it turns out to be -- an Array for an Array, the Hash itself for a
@@ -12931,6 +12933,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
+     Enumerator's walk's result, boxed as the receiver is */
+  if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    return sv ? sv->type : TY_UNKNOWN;
+  }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {

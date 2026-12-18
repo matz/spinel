@@ -499,7 +499,8 @@ module Enumerable
         yield x, i
         i += 1
       end
-      self
+      # (an Enumerator's answers what its each answers, Enumerator#each_with_index)
+      __enum_each_answer
     else
       # A fresh `recv`/`j`, not the `if` arm's `self`/`i`: CRuby scopes a
       # method's locals across its whole body, not per `if`/`else` branch, so

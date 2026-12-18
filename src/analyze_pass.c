@@ -7611,6 +7611,22 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           TyKind folded = lv->type;
           int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
           if (fits && folded == lv->type) continue;
+          /* A boxed key or value whose other part fits decides from the
+             settled types, in the re-narrow (pivs_hold_box_store), as an
+             Array parameter's does below: it can be one that only reads
+             boxed until then, and the widening has no way back. A parameter
+             the re-narrow types again from its callers widens again on each
+             round; only its first widening counts as one that moves, or the
+             re-narrow never ended. */
+          if (!is_merge && (kt == TY_POLY || vt == TY_POLY)) {
+            TyKind own = lv->type;
+            TyKind sk = kt == TY_POLY ? ty_hash_key(lv->type) : hkt;
+            TyKind sv = vt == TY_POLY ? ty_hash_val(lv->type) : hvt;
+            if (fold_evidence(&own, 0, 0, sk, sv) && own == lv->type) {
+              if (pivs_hold_box_store(c)) continue;
+              if (!lv->push_widened) pivs_box_store_widened(c);
+            }
+          }
           lv_set_type(lv, TY_POLY_POLY_HASH); lv->push_widened = 1; changed = 1;
           continue;
         }

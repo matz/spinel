@@ -1,0 +1,16 @@
+"undefined method 'foo' for class '#<Class:K>'"
+:foo
+true
+:too_early
+:completed
+:new
+"undefined method 'foo' for class '#<Class:K>'"
+:foo
+true
+:missing
+:new
+"undefined method 'foo' for class '#<Class:K>'"
+:foo
+true
+:too_late
+:new

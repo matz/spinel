@@ -814,6 +814,8 @@ int frozen_literal_id(Compiler *c, int v) {
   }
   else if ((k == NK_StringNode || k == NK_SourceFileNode) && nt_int(nt, v, "fzl", 0)) {
     const char *s = nt_str(nt, v, "content");
+    char mapped[SP_OUT_PATH_MAX];
+    if (k == NK_SourceFileNode) s = codegen_out_path(s, mapped, sizeof mapped);
     size_t len = !s ? 0 : k == NK_StringNode ? nt_str_len(nt, v, "content") : strlen(s);
     id = fzl_intern_raw(s ? s : "", len);
   }
@@ -1132,6 +1134,7 @@ static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const ch
 }
 
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
+static int untyped_boxed_call(Compiler *c, int node);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
 }
@@ -1264,6 +1267,11 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        share), beside a typed sibling or a raise, is unboxed to the result */
     else if (ab.p && repr_of(c, un).kind == RK_BOXED && res != TY_POLY && !ty_is_untyped(res) &&
              res != TY_VOID && (ty_is_array(res) || ty_is_hash(res)))
+      emit_unbox_text(c, res, ab.p, b);
+    /* ...and so is a call over a boxed receiver the inference left untyped, whose dispatch holds its
+       answer boxed (untyped_boxed_call), beside a typed sibling */
+    else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID &&
+             !ty_is_array(res) && !ty_is_hash(res))
       emit_unbox_text(c, res, ab.p, b);
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */
@@ -7415,7 +7423,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   }
   if (ty_k == NK_SourceFileNode) {
     /* __FILE__ is a literal of its file: frozen under that file's pragma. */
-    const char *sc = nt_str(nt, id, "content");
+    char mapped[SP_OUT_PATH_MAX];
+    const char *sc = codegen_out_path(nt_str(nt, id, "content"), mapped, sizeof mapped);
     emit_str_literal_n(b, sc ? sc : "", sc ? strlen(sc) : 0,
                        (int)nt_int(nt, id, "fzl", 0));
     return;

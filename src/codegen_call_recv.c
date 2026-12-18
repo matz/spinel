@@ -11628,78 +11628,41 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
   if (is_dig_name(name) && argc >= 1) {
     if (nt_argv_has_splat(nt, argv, argc))
       { *out = emit_dig_splat(c, recv, argc, argv, b); return 1; }
-    /* literal key resolves a member at compile time */
-    int mi = -1;
-    NodeKind kk = nt_kind(nt, argv[0]);
-    if (nt_is_str_or_sym_kind(kk)) {
-      /* a String names a member too, and inference resolves one: leaving it
-         to the runtime walk answered a boxed value into the member-typed
-         slot the call site declares (#3892) */
-      const char *kv = kk == NK_SymbolNode ? nt_str(nt, argv[0], "value")
-                                                   : nt_str(nt, argv[0], "content");
-      if (kv) { char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kv);
-                mi = comp_member_index(sc, ivn); }
-    }
-    else if (kk == NK_IntegerNode) {
-      int v = (int)nt_int(nt, argv[0], "value", -1);
-      if (v >= 0 && v < sc->nmembers) mi = v;
-    }
+    /* Hold the receiver once. A fully literal path uses the same member
+       read as a single key. Otherwise the remaining keys may run Ruby. */
+    int single, *path = argc == 1 ? &single : sp_xmalloc(sizeof *path * (size_t)argc);
+    ClassInfo *owner = sc;
+    int mi = struct_dig_member(c, &owner, argv, argc, path);
+    int direct = mi >= 0;
+    if (!direct) mi = struct_dig_member(c, &owner, argv, 1, NULL);
     if (mi >= 0) {
-      /* nested struct members resolve the remaining literal keys at compile
-         time: n.dig(:b, :c) walks member structs field by field */
-      {
-        char path[512]; path[0] = 0;
-        ClassInfo *cur = sc; int cmi = mi; int di = 1; int all = 1;
-        while (di < argc) {
-          TyKind mt2 = cur->ivar_types[cmi];
-          if (!ty_is_object(mt2) || !c->classes[ty_object_class(mt2)].is_struct) { all = 0; break; }
-          ClassInfo *nx = &c->classes[ty_object_class(mt2)];
-          NodeKind k2k = nt_kind(nt, argv[di]);
-          int nmi = -1;
-          if (k2k == NK_SymbolNode) {
-            char ivn2[256]; snprintf(ivn2, sizeof ivn2, "@%s", nt_str(nt, argv[di], "value"));
-            nmi = comp_member_index(nx, ivn2);
-          }
-          else if (k2k == NK_IntegerNode) {
-            int v2 = (int)nt_int(nt, argv[di], "value", -1);
-            if (v2 >= 0 && v2 < nx->nmembers) nmi = v2;
-          }
-          if (nmi < 0) { all = 0; break; }
-          size_t pl = strlen(path);
-          snprintf(path + pl, sizeof path - pl, "->iv_%s", iv_c(cur->ivars[cmi] + 1));
-          cur = nx; cmi = nmi; di++;
-        }
-        if (all && di == argc && argc >= 2) {
-          int t2 = ++g_tmp;
-          Buf rb2 = expr_buf(c, recv);
-          buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t2, rb2.p ? rb2.p : "");
-          char leaf[700]; snprintf(leaf, sizeof leaf, "_t%d%s->iv_%s", t2, path, iv_c(cur->ivars[cmi] + 1));
-          if (repr_storage_is_handle(cur->ivar_types[cmi])) emit_strbuf_node_read(c, id, leaf, b);
-          else buf_puts(b, leaf);
-          buf_puts(b, "; })");
-          free(rb2.p);
-          { *out = 1; return 1; }
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, t);
+      if (direct) {
+        emit_expr(c, recv, b); buf_puts(b, "; ");
+        ClassInfo *cur = sc;
+        for (int i = 0; i + 1 < argc; i++) {
+          ClassInfo *next = &c->classes[ty_object_class(cur->ivar_types[path[i]])];
+          int child = ++g_tmp;
+          buf_printf(b, "sp_%s *_t%d = _t%d->iv_%s; ", next->c_name, child, t, iv_c(cur->ivars[path[i]] + 1));
+          cur = next;
+          t = child;
         }
       }
-      int t = ++g_tmp;
-      char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", t, iv_c(sc->ivars[mi] + 1));
-      TyKind mt = sc->ivar_types[mi];
-      /* the receiver is rooted across the later keys, which may allocate;
-         a single key reads the member with nothing emitted in between */
-      buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, t);
-      if (argc == 1) { emit_expr(c, recv, b); buf_puts(b, "; "); }
       else emit_recv_rooted(c, recv, t, rt, b);
-      if (argc == 1 && repr_storage_is_handle(mt)) emit_strbuf_node_read(c, id, fld, b);
-      /* one key on a number member with a nil bit: read with the bit -- the
-         oint where the call's consumer takes one, else unwrapped */
-      else if (argc == 1 && oint_kind(mt) && ivar_has_nilbit(c, (int)(sc - c->classes), mi)) {
+      if (path != &single) free(path);
+      char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", t, iv_c(owner->ivars[mi] + 1));
+      TyKind mt = owner->ivar_types[mi];
+      int cid = (int)(owner - c->classes);
+      if (direct && repr_storage_is_handle(mt)) emit_strbuf_node_read(c, id, fld, b);
+      else if (direct && oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
         char objp[40]; snprintf(objp, sizeof objp, "_t%d->", t);
-        char bit[400]; ivar_nilbit_test(c, (int)(sc - c->classes), mi, objp, bit, sizeof bit);
+        char bit[400]; ivar_nilbit_test(c, cid, mi, objp, bit, sizeof bit);
         if (!repr_opt_producer(c, id)) buf_printf(b, "%s(", oint_arg(mt));
         buf_printf(b, "((%s){ %s, (%s) != 0 })", oint_ctype(mt), fld, bit);
         if (!repr_opt_producer(c, id)) buf_puts(b, ")");
       }
-      else if (argc == 1) buf_puts(b, fld);
+      else if (direct) buf_puts(b, fld);
       else if (ty_is_hash(mt) && argc == 2) {
         const char *hn = ty_hash_cname(mt);
         int oint = ty_hash_val(mt) == TY_INT;   /* a miss answers nil beside the value */
@@ -11734,6 +11697,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_puts(b, "; })");
       { *out = 1; return 1; }
     }
+    if (path != &single) free(path);
     /* a key no literal member matches (a local, an offset, a name) resolves
        at run time; each further key then digs from that value (#3849) */
     if (sc->nmembers > 0) {

@@ -1172,6 +1172,34 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return 1;
 }
 
+/* slice_before and slice_after, with a pattern or a block, on a Hash, a Range with an end or an Enumerator:
+   the prelude's method of the Array of the elements takes them. An Enumerator that has no size (each_line)
+   is read to its end, as the other methods of its kind here. */
+static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out) {
+  if (strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+  sp_RbVal a = recv;
+  /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
+     an empty Array answers it) */
+  if (!fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
+    a = sp_box_poly_array(sp_PolyArray_new());
+    SP_GC_ROOT_RBVAL(a);
+    return fx_prelude_call(a, name, argc, argv, blk, out);
+  }
+  if (fx_is_array(recv)) {
+  } else if (fx_is_range(recv)) {
+    if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
+    a = fx_send(recv, "to_a", 0, NULL);
+  } else if (fx_is_hash(recv) || (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)) {
+    a = fx_send(recv, "to_a", 0, NULL);
+  } else {
+    return 0;
+  }
+  SP_GC_ROOT_RBVAL(a);
+  if (!fx_is_array(a)) return 0;
+  return fx_prelude_call(a, name, argc, argv, blk, out);
+}
+
 /* A method of Enumerable with a block, on a receiver that no builtin of
    Fluxpinel takes it for: the Array of the elements takes it. The receiver
    is a Hash, a Range with an end or an Enumerator of a known finite size;
@@ -1439,6 +1467,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
         return 1;
       }
     }
+    if (fx_slice_via_array(recv, name, argc, argv, blk, out)) return 1;
     if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
     /* a method that does not read its block: the call with no block */
     if (fx_block_unused(recv, name, argc)) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
@@ -1450,6 +1479,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_poly_helper(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
   fx_bop_fn fn = fx_bop_find(recv, name, argc, argv);
   if (fn) { *out = fn(recv, argv); fx_bop_mark(); return 1; }
+  if (fx_slice_via_array(recv, name, argc, argv, NULL, out)) return 1;
   if (fx_enum_via_array(recv, name, argc, argv, out)) return 1;
   return fx_object_core(recv, name, argc, argv, out);
 }

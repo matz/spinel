@@ -266,6 +266,7 @@ typedef struct {
                                a super in m goes on after it; NULL for none */
   sp_sym name;
   const FxClass *klass;   /* unbound: the class or module that gave it */
+  int sing;               /* a class method of klass (def self.name): only klass and its subclasses take it */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
 } FxMethodValue;
 

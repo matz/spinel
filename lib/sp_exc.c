@@ -492,6 +492,7 @@ static sp_Exception *sp_exc_alloc_named(size_t sz, const char *cls_name) {
 /* A method name can already be interned and contain embedded NULs.
    Its numeric id needs no additional GC root. */
 enum { SP_PENDING_SYMBOL_ID = 32 };
+sp_RbVal (*sp_missing_name_fn)(sp_int) = NULL;
 static SP_TLS sp_int sp_pending_exc_name_id;
 void sp_exc_stage_name_id(sp_int id) {
   sp_pending_exc_name_id = id;
@@ -765,7 +766,12 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
   /* NameError#name, staged as its text. A program that never reads a Symbol
      has no interner installed (sp_json_sym_intern_fn stays NULL): nothing in it
      can ask for #name, so the name is left unset there. */
-  if (sp_pending_exc_flags & SP_PENDING_SYMBOL_ID) e->xname = sp_box_sym(sp_pending_exc_name_id);
+  if (sp_pending_exc_flags & SP_PENDING_SYMBOL_ID) {
+    SP_GC_ROOT(e);
+    sp_int id = sp_pending_exc_name_id;
+    e->xname = sp_missing_name_fn ? sp_missing_name_fn(id) : sp_box_sym(id);
+    sp_gc_wb((void *)e);
+  }
   else if (sp_pending_exc_flags & 16) {
     SP_GC_ROOT(e);
     sp_String *name = sp_String_new(sp_pending_exc_name);

@@ -11223,6 +11223,9 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
     nt_node_set_int(nt, id, "rrs_pending", 1);
     int sa[2] = { sr, ast_lvar_read(nt, pb) };
     int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
+    /* This send represents a reduction, whose missing operator is
+       reported differently from a direct public_send of the same symbol. */
+    nt_node_set_int(nt, call, "reduce_send", 1);
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", bparams);
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));

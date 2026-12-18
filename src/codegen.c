@@ -22608,7 +22608,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      `o["a"] = 1` on an OpenStruct interns :a at run time, and without the
      hook `o.to_h` printed {"": 1}. */
   if (g_emit_sym_rt)
-    buf_puts(b, "  sp_sym_name_fn = sp_sym_to_s;\n");
+    buf_puts(b, "  sp_sym_name_fn = sp_sym_to_s;\n  sp_missing_name_fn = sp_sym_missing_name;\n");
   /* ... and the class-name table through sp_class_name_fn: lib/sp_poly_cold.c
      renders boxed classes, and a program with no poly rendering has no
      sp_class_to_s to hand over (SP_TU_NO_POLY_RENDER). */
@@ -29054,6 +29054,10 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
                      "if(id>=%d&&id<%d+sp_ndyn)return sp_dyn_syms[id-%d];"
                      "return sp_str_empty;}\n",
                      ns, ns > 0 ? "sp_sym_names[id]" : "sp_str_empty", ns, ns, ns);
+    /* The final static table sets the boundary. Like CRuby, report a
+       dynamic name without a method ID through Symbol#name's frozen handle. */
+    buf_printf(b, "static sp_RbVal sp_sym_missing_name(sp_int id){return id < %d ? sp_box_sym(id)"
+                  " : sp_box_nullable_obj(sp_sym_name_handle((sp_sym)id), SP_BUILTIN_STRBUF); }\n", ns);
     /* Byte-exact interning: a name may hold a NUL, which strcmp cannot see
        past. The stored entries carry their length (a 0xf1 struct entry in its
        header, a 0xff literal through strlen, a dyn entry through its heap

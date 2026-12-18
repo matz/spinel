@@ -4168,6 +4168,21 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
   return sp_nomethod_msg(m, v);
 }
 
+/* Computed sends and symbol folds can miss a name containing NUL.
+   Keep the symbol ID for #name and the counted spelling for #message. */
+SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg) {
+  const char *name = sp_sym_name_fn ? sp_sym_name_fn(id) : sp_str_empty;
+  if (!memchr(name, 0, sp_str_byte_len(name)))
+    return sp_nomethod_msg_args(name, recv, 1, &arg);
+  sp_exc_stage_recv(recv);
+  sp_stage_args_msg(NULL, 1, &arg);
+  const char *tail = sp_sprintf("' for %s", sp_nomethod_recv_desc(recv));
+  const char *msg = sp_str_concat3(&("\xff" "undefined method '")[1], name, tail);
+  const char *counted = sp_exc_msg_counted(msg, sp_str_byte_len(msg));
+  sp_exc_stage_name_id(id);
+  return counted;
+}
+
 SP_COLD const char *sp_stage_args_msg(const char *msg, sp_int n, sp_RbVal *args) {
   SP_GC_SAVE();   /* the arguments are rooted before the list is allocated, as above */
   for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&args[i] | (uintptr_t)1));

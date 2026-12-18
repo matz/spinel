@@ -5222,6 +5222,7 @@ SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v);
    one); it does not return, so the C compiler takes a nil test's raise as
    leaving and keeps nothing alive across it. */
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
+SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
   abort();
@@ -7406,11 +7407,8 @@ static sp_RbVal sp_poly_binop_sym(sp_RbVal a, sp_sym op, sp_RbVal b) {
   const char *s = sp_sym_name_fn ? sp_sym_name_fn(op) : sp_str_empty;
   /* Interned names carry a byte length. An embedded NUL must not
      dispatch its prefix through a builtin or the C-string fallback. */
-  if (s && memchr(s, 0, sp_str_byte_len(s))) {
-    const char *msg = sp_nomethod_msg_args(s, a, 1, &b);
-    sp_exc_stage_name_id(op);
-    return sp_raise_nomethod(msg);
-  }
+  if (s && memchr(s, 0, sp_str_byte_len(s)))
+    return sp_raise_nomethod(sp_reduce_missing_op_msg(op, a, b));
   if (s && s[0] && !s[1]) {
     switch (s[0]) {
       case '+': return sp_poly_add(a, b);

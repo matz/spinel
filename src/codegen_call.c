@@ -5271,6 +5271,16 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a name no candidate answers is CRuby's NoMethodError naming the
      receiver ("undefined method 'with' for true"), as a literal send's is;
      a receiver with side effects was read once into its temp above */
+  else if (recv >= 0 && argc == 2 && nt_int(nt, id, "reduce_send", 0)) {
+    /* The generated fold's operands are the two block parameters, already
+       evaluated. Share the boxed fold's missing-operator exception. */
+    int tr = ++g_tmp, te = ++g_tmp;
+    buf_puts(b, "{ ");
+    emit_root_boxed_node(c, recv, tr, " ", b);
+    emit_root_boxed_node(c, argv[1], te, " ", b);
+    buf_printf(b, "sp_raise_nomethod(sp_reduce_missing_op_msg(_t%d, _t%d, _t%d)); "
+                  "_r%d = sp_box_nil(); } } _r%d; })", t, tr, te, t, t);
+  }
   else if (recv >= 0) {
     buf_puts(b, "{ ");
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);

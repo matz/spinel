@@ -339,6 +339,29 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     return 1;
   }
   if (!name || rv < 0 || nt_kind(nt, rv) == NK_SelfNode || argc < 0 || nt_ref(nt, call, "block") >= 0) return 0;
+  /* an entry of a Hash local whose Arrays and Hashes a statement left as
+     written may have changed (CtVal.inner): one that is none of them, or
+     its absence, answers as the run knows it */
+  if (argc == 1 && nt_kind(nt, rv) == NK_LocalVariableReadNode && nt_str(nt, rv, "name")) {
+    static const char *const R[] = { "[]", "fetch", "key?", "has_key?", "include?", "member?", NULL };
+    int reader = 0;
+    for (int i = 0; R[i] && !reader; i++) reader = !strcmp(name, R[i]);
+    CtVal *lv = reader && nt_int(nt, rv, "depth", 0) <= e->blk ? ct_lookup(e, nt_str(nt, rv, "name")) : NULL;
+    if (lv && lv->k == CT_VALUE && lv->stale && lv->inner && lv->mv.k == MV_HASH) {
+      Mv key, val;
+      if (!ct_value(nt, e, av[0], &key) || key.k == MV_ARR || key.k == MV_HASH || key.k == MV_UNDEF) return 0;
+      int found = mv_hash_get(lv->mv, key, &val);
+      memset(out, 0, sizeof *out);
+      if (!strcmp(name, "[]") || !strcmp(name, "fetch")) {
+        if (!found) { if (!strcmp(name, "fetch")) return 0; out->mv = mv_nil(); }
+        else if (val.k == MV_ARR || val.k == MV_HASH || val.k == MV_UNDEF || (val.k == MV_STR && !val.frozen)) return 0;
+        else out->mv = val;
+      }
+      else { memset(&out->mv, 0, sizeof out->mv); out->mv.k = found ? MV_TRUE : MV_FALSE; }
+      ct_env_ran(e, "Hash", name);
+      return 1;
+    }
+  }
   if (is_new_name(name)) return ct_class_new(nt, e, call, out);
   Mv r, a0;
   memset(out, 0, sizeof *out);
@@ -794,7 +817,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
      stale as the callee's were) */
   for (int i = 0; i < e->nloc; i++)
     for (int j = 0; j < e->nstale && !e->loc[i].v.stale; j++)
-      if (e->loc[i].v.k == CT_VALUE && mv_shares(e->loc[i].v.mv, e->stale[j])) e->loc[i].v.stale = 1;
+      if (e->loc[i].v.k == CT_VALUE && mv_shares(e->loc[i].v.mv, e->stale[j])) { e->loc[i].v.stale = 1; e->loc[i].v.inner = 0; }
   return ok;
 }
 
@@ -1231,7 +1254,7 @@ static void ct_stale_obj(CtEnv *e, Mv m) {
   for (int i = 0; i < e->nivar; i++)
     if (e->ivar[i].v.k == CT_VALUE && mv_shares(e->ivar[i].v.mv, m)) ct_ivar_forget(e, e->ivar[i].name);
   for (int i = 0; i < e->nloc; i++)
-    if (e->loc[i].v.k == CT_VALUE && mv_shares(e->loc[i].v.mv, m)) e->loc[i].v.stale = 1;
+    if (e->loc[i].v.k == CT_VALUE && mv_shares(e->loc[i].v.mv, m)) { e->loc[i].v.stale = 1; e->loc[i].v.inner = 0; }
   e->stale = ct_grow(e->stale, &e->cstale, e->nstale + 1, sizeof *e->stale);
   e->stale[e->nstale++] = m;
 }
@@ -1464,6 +1487,20 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
       int budget = 4096;
       ct_rstr_add(e, v.mv, 0, &budget);
       if (!mv_holds_container(v.mv)) in.keep = 1;
+      /* a local's Array or Hash, spread into a call that goes nowhere else
+         (`proxy.add(name, **opts)`): the callee's copy holds the same
+         elements, so the Arrays and Hashes among them are stale, but the
+         local's own entries are as they were (CtVal.inner: a read of an
+         entry that is no container still answers) */
+      else if (!x.into && nt_kind(nt, ex) == NK_LocalVariableReadNode && nt_str(nt, ex, "name")) {
+        CtVal *lv = ct_lookup(e, nt_str(nt, ex, "name"));
+        int was = !lv || lv->stale;
+        for (int i = 0, n = (v.mv.k == MV_HASH ? 2 : 1) * v.mv.n; i < n; i++)
+          if (v.mv.a[i].k == MV_ARR || v.mv.a[i].k == MV_HASH) ct_stale_obj(e, v.mv.a[i]);
+        lv = ct_lookup(e, nt_str(nt, ex, "name"));
+        if (lv && !was && lv->k == CT_VALUE) { lv->stale = 1; lv->inner = 1; }
+        return;
+      }
     }
     ct_residual_takes(nt, e, ex, in);
     return;

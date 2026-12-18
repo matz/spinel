@@ -2913,6 +2913,16 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 
 /* ---- builtin methods of a Class or Module value ---- */
 
+/* Whether the lookup of name from k stops at an undef (FX_M_UNDEF) before
+   it finds a method */
+static int fx_undef_hit(const FxClass *k, sp_sym name) {
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
+    FxMethod *m = fx_table_get(fx_entry_table(e), name);
+    if (m) return m->kind == FX_M_UNDEF;
+  }
+  return 0;
+}
+
 /* The frame that holds the default visibility for a def in frame f: a
    block frame shares that of its scope. */
 static FxFrame *fx_vis_frame(FxFrame *f) {
@@ -3689,10 +3699,46 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (argc == 0) { f->singleton_defs = 2; *out = sp_box_nil(); return 1; }
     /* a public copy for the module, and the instance method turns private */
     for (int i = 0; i < argc; i++) {
-      FxMethod *m = fx_table_get(&k->methods, sp_sym_intern(fx_name_arg(argv[i])));
-      if (!m) continue;
+      sp_sym s = sp_sym_intern(fx_name_arg(argv[i]));
+      FxMethod *m = fx_find_method(k, s);
+      /* an undef in the module or its ancestors ends the search */
+      if (!m && fx_undef_hit(k, s))
+        sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
+      if (!m || m->kind == FX_M_UNDEF) {
+        /* a module's ancestors are searched, then Object, so a method of
+           the program on Object or a method of Kernel is found too */
+        const char *mn = sp_sym_to_s(s);
+        FxMethod *om = fx_find_method(L.object, s);
+        if (om && om->kind != FX_M_UNDEF) { m = om; }
+        else if (fx_kernel_private(mn) || fx_object_method_name(mn)) {
+          FxMethod *pub = fx_method_new(FX_M_BUILTIN, s, NULL, 0, k);
+          pub->builtin = s; pub->vis = FX_VIS_PUBLIC;
+          fx_define_method(k, pub, 1);
+          if (!fx_kernel_private(mn)) {
+            FxMethod *priv = fx_method_new(FX_M_BUILTIN, s, NULL, 0, k);
+            priv->builtin = s; priv->vis = FX_VIS_PRIVATE;
+            fx_define_method(k, priv, 0);
+          }
+          continue;
+        }
+      }
+      if (!m || m->kind == FX_M_UNDEF) {
+        /* a method of a builtin module (Kernel) is no entry of the table */
+        int builtin = 0;
+        /* a builtin module that has the name, or one whose methods no row tells */
+        for (const FxEntry *e = fx_anc_next(fx_anc_first(k)); e; e = fx_anc_next(e))
+          if (e->mod->cls_id < 0 && e->mod->is_module) {
+            int d = fx_rs_defined(e->mod, sp_sym_to_s(s), 1);
+            builtin |= d != 0 || fx_rs_private(e->mod->name, sp_sym_to_s(s));
+          }
+        if (builtin) continue;
+        sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
+      }
       fx_define_method(k, fx_method_copy(m, FX_VIS_PUBLIC), 1);
-      m->vis = FX_VIS_PRIVATE;
+      /* the instance method turns private; an inherited one that is not
+         private yet gets a private entry in the module */
+      if (m->owner == k) m->vis = FX_VIS_PRIVATE;
+      else if (m->vis != FX_VIS_PRIVATE) fx_define_method(k, fx_method_copy(m, FX_VIS_PRIVATE), 0);
     }
     *out = fx_vis_answer(argc, argv);
     return 1;

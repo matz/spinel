@@ -1396,6 +1396,7 @@ LowerFn desugar_match_predicate_at, desugar_match_predicate_left;
 LowerFn desugar_sort_by_with_index_at, desugar_sort_by_with_index_left;
 LowerFn desugar_anon_block_param_at, desugar_anon_block_param_left;
 LowerFn desugar_multi_value_jump_at, desugar_multi_value_jump_left;
+int an_block_param_targets(NodeTable *nt, int pn, int mw);
 LowerFn desugar_block_destructure_params_at, desugar_block_destructure_params_left;  /* analyze_pass.c */
 LowerFn desugar_cmp_block_rest_at, desugar_cmp_block_rest_left;  /* analyze_pass.c */
 LowerFn desugar_for_nonlocal_index_at, desugar_for_nonlocal_index_left;

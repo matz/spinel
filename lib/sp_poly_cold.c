@@ -4422,7 +4422,13 @@ SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what) {
   SP_GC_ROOT_RBVAL(v);
   what = sp_frozen_what(v, what);
   SP_GC_ROOT_STR(what);
-  const char *ins = sp_poly_inspect(v);
+  const char *ins = SPL("...");
+  const void *key = v.tag == SP_TAG_OBJ ? v.v.p : NULL;
+  if (!sp_poly_recur_seen(SP_POLY_RECUR_FROZEN, key, NULL)) {
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_FROZEN, key, NULL);
+    ins = sp_poly_inspect(v);
+    sp_poly_recur_pop(mark);
+  }
   SP_GC_ROOT_STR(ins);
   const char *msg = sp_str_concat3(what, (&("\xff" ": ")[1]), ins);
   SP_GC_ROOT_STR(msg);

@@ -19641,21 +19641,21 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
 static int emit_cmethod_vis_refusal(Compiler *c, int id, int cid, int vis, const char *vnm, Buf *b) {
-  const NodeTable *nt = c->nt;
   const char *vrn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   int is_mod = comp_class_is_module(c, &c->classes[cid]);
-  buf_puts(b, "(");
-  { int vac; const int *vav = call_args(nt, id, &vac);
-    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "), "); } }
   /* An empty constructor can get its layout only from the destination.
-     A comma expression ending in integer zero is not a null pointer. */
+     A statement expression ending in integer zero is not a null pointer. */
   TyKind t = repr_as_ty(c, id);
   const char *dead = default_value_from_compiler(c, t);
   if (t == TY_UNKNOWN && is_new_name(vnm)) {
-    int core = const_recv_core_class(c, nt_ref(nt, id, "receiver"));
+    int core = const_recv_core_class(c, nt_ref(c->nt, id, "receiver"));
     if (core == CORE_ARRAY || core == CORE_HASH) dead = "(void *)0";
   }
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])), %s)",
+  /* Each operand's setup belongs with that operand, including a
+     keyword hash or &expression that runs before the visibility error. */
+  buf_puts(b, "({ ");
+  emit_raise_operands(c, id, 0, 0, b);
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); %s; })",
              vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn,
              dead);
   return 1;
@@ -20660,7 +20660,7 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b) {
   Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
-  if (t > 0) emit_boxed(c, op, &ae); else emit_expr(c, op, &ae);
+  if (t > 0) emit_boxed(c, op, &ae); else emit_expr_for_effect(c, op, &ae);
   g_pre = sv;
   if (ap.p) buf_puts(b, ap.p);
   if (t > 0) {

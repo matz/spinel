@@ -2694,6 +2694,18 @@ spinel: 1 refusal, nothing written
 == test/reject/method_of_package_native_func.rb [promote] rc=1
 spinel: test/reject/method_of_package_native_func.rb:8: Base64.method(:strict_decode64) is not supported: a Method object of a package's native function has no compiled function to bind. Call Base64.strict_decode64 directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
+== test/reject/mixin_block_extend_run.rb [default] rc=1
+spinel: test/reject/mixin_block_extend_run.rb:10: extend in a block given to a method of the class; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_extend_run.rb [promote] rc=1
+spinel: test/reject/mixin_block_extend_run.rb:10: extend in a block given to a method of the class; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_handed_on.rb [default] rc=1
+spinel: test/reject/mixin_block_handed_on.rb:11: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_handed_on.rb [promote] rc=1
+spinel: test/reject/mixin_block_handed_on.rb:11: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_other_self.rb [default] rc=1
+spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_other_self.rb [promote] rc=1
+spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
 == test/reject/mixin_class_methods_block_direct_const.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_direct_const.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written

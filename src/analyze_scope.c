@@ -10850,6 +10850,12 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
           !(mx[i].kind == LR_EXTEND && mx[i].body > 0)) continue;
       if (mx[i].kind != LR_EXTEND && rtm_singleton_reach(c)) continue;   /* (master's handling, where a singleton's hook may answer) */
       list = elab_conditional_mixin_list(c, &mx[i]);
+      /* (in a block a method of the class's may run at a time the record does not prove: the class would lack the
+         module where it ran) */
+      if (list < 0 && elab_mixin_block_run(c, &mx[i]) == ELAB_MIXBLK_UNPROVED)
+        unsupported_feature(c, mx[i].node, "include or prepend in a block given to a method of the class whose use of the "
+                                           "block the compiler cannot follow; write it as a statement of the class body "
+                                           "(see docs/limitations.md)");
       if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }
     else if (string_prepend) {
@@ -12725,6 +12731,10 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
     if (!mx[i].applied) {
       /* (a method-body extend, or a class-body one under a condition, `extend M if c`: not one in a loop or a block,
          which may run several times or none, ext_under_branches) */
+      /* (an extend in a block a method of the class's runs, or may run: the class would lack the module's methods) */
+      if (mx[i].kind == LR_EXTEND && mx[i].body <= 0 && elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
+        unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "
+                                           "the class body (see docs/limitations.md)");
       if (mx[i].kind != LR_EXTEND || (mx[i].body <= 0 && !ext_under_branches(c, mx[i].node, fbody))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;

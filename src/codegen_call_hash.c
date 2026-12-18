@@ -95,32 +95,11 @@ int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-/* The dproc that default_proc= installs on a hash of variant hrt, named
-   _sp_hash_dproc_set_<variant>: it calls the Proc held in dproc_self with
-   the hash and the boxed key. There is one per variant, so
-   Hash#default_proc matches a Proc given to default_proc= by the dproc
-   pointer and returns that Proc. */
-void ensure_hash_dproc_set_tramp(TyKind hrt) {
-  const char *hn = ty_hash_cname(hrt);
-  char key[96];
-  snprintf(key, sizeof key, " _sp_hash_dproc_set_%s(", hn);
-  if (g_pbuf.procs.p && strstr(g_pbuf.procs.p, key)) return;
-  TyKind kt = ty_hash_key(hrt);
-  const char *keyct = kt == TY_SYMBOL ? "sp_sym" : kt == TY_STRING ? "const char *" : "sp_RbVal";
-  const char *kbox = kt == TY_SYMBOL ? "sp_box_sym(_key)"
-                   : kt == TY_STRING ? "sp_box_str_new(_key)" : "_key";
-  buf_printf(&g_pbuf.proc_protos,
-    "static sp_RbVal _sp_hash_dproc_set_%s(sp_%sHash *_self_h, %s _key, void *_dproc_self);\n",
-    hn, hn, keyct);
-  buf_printf(&g_pbuf.procs,
-    "static sp_RbVal _sp_hash_dproc_set_%s(sp_%sHash *_self_h, %s _key, void *_dproc_self) {\n"
-    "  SP_GC_ROOT(_self_h);\n"
-    "  SP_GC_ROOT(_dproc_self);\n"
-    "  sp_RbVal _boxed_key = %s;\n"
-    "  SP_GC_ROOT_RBVAL(_boxed_key);\n"
-    "  return sp_penum_call2((sp_Proc *)_dproc_self,"
-    " sp_box_nullable_obj((void *)_self_h, %s), _boxed_key);\n}\n",
-    hn, hn, keyct, kbox, hash_box_cls(hrt));
+/* Shared with the setter so a copied Proc is returned as given. */
+const char *hash_proc_callback(TyKind rt) {
+  if (rt == TY_SYM_POLY_HASH) return "sp_dyn_sym_hash_dproc";
+  if (rt == TY_STR_POLY_HASH) return "sp_dyn_str_hash_dproc";
+  return "sp_dyn_hash_dproc";
 }
 
 typedef enum {
@@ -128,7 +107,6 @@ typedef enum {
   HVM_DEFAULT,
   HVM_DEFAULT_SET,
   HVM_DEFAULT_PROC,
-  HVM_DEFAULT_PROC_SET,
   HVM_VALUES_AT,
   HVM_AREF,
 } HashValMethod;
@@ -143,7 +121,6 @@ static HashValMethod hash_val_method(const char *m) {
     { "default",       HVM_DEFAULT },
     { "default=",      HVM_DEFAULT_SET },
     { "default_proc",  HVM_DEFAULT_PROC },
-    { "default_proc=", HVM_DEFAULT_PROC_SET },
     { "values_at",     HVM_VALUES_AT },
     { "[]",            HVM_AREF },
   };
@@ -151,19 +128,6 @@ static HashValMethod hash_val_method(const char *m) {
   for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
     if (sp_streq(rows[i].m, m)) return rows[i].kind;
   return HVM_NONE;
-}
-
-/* Does the program call default_proc= anywhere? Only then can a hash's
-   dproc be _sp_hash_dproc_set_<variant>. */
-static int prog_calls_default_proc_set(Compiler *c) {
-  static const Compiler *memo_c; static int memo;
-  if (memo_c == c) return memo;
-  memo_c = c; memo = 0;
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-    const char *nm = nt_str(c->nt, id, "name");
-    if (hash_val_method(nm) == HVM_DEFAULT_PROC_SET) { memo = 1; break; }
-  }
-  return memo;
 }
 
 /* Hash#default_proc: wrap the stored Hash.new{} dproc (a raw C fn +
@@ -197,13 +161,6 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
   char key[64];
   snprintf(key, sizeof key, " _hdp_tramp_%s(", hnn);
   if (!g_pbuf.procs.p || !strstr(g_pbuf.procs.p, key)) {
-    int set = prog_calls_default_proc_set(c);
-    char set_check[128] = "";
-    if (set) {
-      ensure_hash_dproc_set_tramp(rt);
-      snprintf(set_check, sizeof set_check,
-               "  if (h->dproc == _sp_hash_dproc_set_%s) return (sp_Proc *)h->dproc_self;\n", hnn);
-    }
     if (!g_cgp.needs_proc_poly_argslot) {
       g_cgp.needs_proc_poly_argslot = 1;
       buf_puts(&g_pbuf.proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
@@ -222,12 +179,12 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
          change a Proc already returned */
       "static sp_Proc *_hdp_%s(sp_%sHash *h) {\n"
       "  if (!h || !h->dproc) return NULL;\n"
-      "%s"
+      "  if (h->dproc == %s) return (sp_Proc *)h->dproc_self;\n"
       "  SP_GC_ROOT(h);\n"
       "  sp_%sHash *snap = sp_%sHash_new(); SP_GC_ROOT(snap);\n"
       "  snap->dproc = h->dproc; snap->dproc_self = h->dproc_self;\n"
       "  return sp_proc_new_meta((void *)_hdp_tramp_%s, snap, sp_bm_cap_scan, 2, FALSE, 0, NULL, NULL);\n}\n",
-      hnn, hnn, hnn, hnn, hnn, kexpr, hnn, hnn, set_check, hnn, hnn, hnn);
+      hnn, hnn, hnn, hnn, hnn, kexpr, hnn, hnn, hash_proc_callback(rt), hnn, hnn, hnn);
   }
   buf_printf(b, "_hdp_%s(", hnn);
   emit_expr(c, recv, b);
@@ -300,6 +257,10 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  /* A single-key dig normally shares the getter. A block pass still
+     runs after the key, as it does for longer paths. */
+  if (sp_streq(x->name, "dig") && nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode)
+    return emit_op_hash_dig(c, x, b);
   Repr arg_ktr = repr_of(c, argv[0]);
   TyKind arg_kt = arg_ktr.as_ty;
   TyKind hash_kt = ty_hash_key(rt);
@@ -313,6 +274,8 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);
+    /* A foreign key misses, but a Ruby default proc still gets the key. */
+    if (vt == TY_POLY) return emit_op_hash_default(c, x, b);
     int t = ++g_tmp;
     /* (a String value is the default as the Hash holds it, the handle) */
     int rd = typed_elem_read_open(rt, x->id, b);
@@ -880,6 +843,35 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Keep the original boxed key for a miss block. An Integer table's
+   optional lookup key alone cannot distinguish nil from another class. */
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b) {
+  if (hash_okey_form(c, key, kt) && repr_of(c, key).kind == RK_BOXED) {
+    int tb = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, key, b);
+    buf_printf(b, "; sp_oint _t%d = sp_poly_okey(_t%d)", tk, tb);
+    return tb;
+  }
+  buf_printf(b, "%s _t%d = ", hash_key_ctype(c, key, kt), tk);
+  emit_hash_key_o(c, key, kt, b);
+  return -1;
+}
+
+/* Both delete forms evaluate the key before testing for a frozen
+   receiver. Keep its hoisted statements after the receiver too. */
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b) {
+  buf_puts(b, "({ ");
+  int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, key), " ", b);
+  Buf value = {0}, *saved = g_pre;
+  g_pre = b;
+  int tb = emit_hash_lookup_key_temp(c, key, ty_hash_key(rt), tk, &value);
+  g_pre = saved;
+  if (boxed) *boxed = tb;
+  buf_drain_to(&value, b);
+  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s)", th, th, hash_box_cls(rt));
+  return th;
+}
+
 /* delete(key): the deleted value (or nil on a miss), then the key is
    removed. The block form, whose value stands in for a missing key, has a
    row of its own, left to the arm after the lookup. */
@@ -891,12 +883,9 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   TyKind vt = ty_hash_val(rt);
-  int th = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
-  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", th, th, hash_box_cls(rt));   /* (#3001) */
-  /* a key no entry matches (hash_okey_miss) goes through the _okey ops */
+  int tk = ++g_tmp, tv = ++g_tmp;
   const char *ks = hash_okey_sfx(c, argv[0], ty_hash_key(rt));
-  buf_printf(b, " %s _t%d = ", hash_key_ctype(c, argv[0], ty_hash_key(rt)), tk); emit_hash_key_o(c, argv[0], ty_hash_key(rt), b);
+  int th = emit_hash_delete_operands(c, recv, argv[0], rt, tk, NULL, b);
   if (rt == TY_STR_POLY_HASH) {
     buf_printf(b, "; sp_StrPolyHash_delete_value(_t%d, _t%d); })", th, tk);
     return 1;

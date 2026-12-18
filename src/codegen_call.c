@@ -4964,7 +4964,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      outermost dispatch, and stop at DSEND_REENTRY_MAX: calls through
      several sites that each lead back would otherwise multiply them at
      every level. */
-  int via = inline_splice_call(), copies = 0, *outer_copies = NULL;
+  int via = inline_splice_call_past_dtb(c), copies = 0, *outer_copies = NULL;
   for (const DsendFrame *f = g_arm.dsend; f; f = f->up) {
     if (f->id != id) continue;
     if (f->via == via) return 0;

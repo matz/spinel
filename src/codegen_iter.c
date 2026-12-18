@@ -183,6 +183,18 @@ static int g_inline_depth = 0;
 static int g_inline_mi[SP_INLINE_DEPTH_MAX], g_inline_id[SP_INLINE_DEPTH_MAX], g_inline_blk[SP_INLINE_DEPTH_MAX];   /* each depth's method, call and block in scope */
 int inline_splice_depth(void) { return g_inline_depth; }
 int inline_splice_call(void) { return g_inline_depth > 0 ? g_inline_id[g_inline_depth - 1] : -1; }
+/* The innermost call spliced in flight that is not one of a run-time-name send's builtin helper (`__dtb send
+   Hash`, desugar_dynamic_send's): the call a send in the helper is reached through, as it was before the send moved
+   there (emit_dynamic_send's re-entry). */
+int inline_splice_call_past_dtb(Compiler *c) {
+  for (int d = g_inline_depth - 1; d >= 0; d--) {
+    int id = g_inline_id[d];
+    const char *nm = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+    if (nm && strncmp(nm, "__dtb ", 6) == 0) continue;
+    return id;
+  }
+  return -1;
+}
 void inline_splice_depth_reset(int d) { g_inline_depth = d; }
 
 /* The block a spliced block's own `yield` reaches, per enclosing inline: a

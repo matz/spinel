@@ -8607,7 +8607,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       const char *cs_qm = NULL;
       if (cs_ak == NK_SymbolNode) cs_qm = nt_str(nt, argv[0], "value");
       else if (cs_ak == NK_StringNode) cs_qm = nt_str(nt, argv[0], "content");
-      LocalVar *cv = cs_qm ? comp_const(c, cs_qm) : NULL;
+      const char *key;
+      LocalVar *cv = const_set_slot(c, id, cs_qm, &key) == CS_SLOT ? comp_const(c, key) : NULL;
       if (cv && cv->type != TY_UNKNOWN) { *out = cv->type; return 1; }
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
@@ -13507,16 +13508,15 @@ static int branch_diverges(Compiler *c, int b) {
    node_is_empty_container. */
 static int an_empty_container_new(Compiler *c, int b) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, b, "name");
+  if (!nt_name_is(nt, b, SYM_NEW)) return 0;
   int r = nt_ref(nt, b, "receiver");
-  if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, r);
-  int a = nt_ref(nt, b, "arguments");
-  int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
+  int n;
+  nt_call_args(nt, b, &n);
   int k = 0;
-  if (rn && sp_streq(rn, "Array")) k = an == 0 && nt_ref(nt, b, "block") < 0 ? 1 : 0;
-  else if (rn && sp_streq(rn, "Hash")) k = an <= 1 ? 2 : 0;
-  return k && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
+  if (!n && nt_ref(nt, b, "block") < 0 && const_recv_core_class(c, r) == CORE_ARRAY) k = 1;
+  else if (n <= 1 && nt_name_is(nt, r, SYM_HASH_CLS)) k = 2;
+  return k && !cplan_builtin_new_closed(c, b, r) && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
 }
 
 /* An empty `[]` / `{}` carries no element type of its own, so it caches
@@ -16628,36 +16628,18 @@ TyKind infer_type(Compiler *c, int id) {
   /* the node table's version too: an edit that bumps only it (a rename
      added without its `edits`, #9179's temporary one) still ends what the
      memo holds */
-  /* A change of the node table is a change of the scopes of the nodes it
-     edited (NodeTable.edited): an answer records its own scope and each it
-     reads through a lookup, and moving every owner for each edit ended
-     every kept answer, most of a large program's misses. A node appended
-     since the last look was in no answer, nor is a tree a probe took apart
-     and put back; an edit past the list, of a node in no scope or from
-     outside the table moves every owner as before. */
+  /* a change of the node table is a change of every owner */
   static unsigned long nt_seen;
-  static int nt_seen_count;
-  NodeTable *ent = (NodeTable *)c->nt;
-  unsigned long nt_now = ent->edits + ent->version;
+  unsigned long nt_now = c->nt->edits + c->nt->version;
   if (nt_now != nt_seen) {
     nt_seen = nt_now;
     /* (a node a probe has taken apart, or the tree it put back as it was:
        every owner moves as for any edit, but the move is a transient one) */
-    unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
+    unsigned long net = c->nt->edits - g_nt_transient_edits + c->nt->version;
     g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
     if (!g_cver.transient) g_nt_real_seen = net;
-    int every = g_cver.transient || ent->edited_over;
-    for (int i = 0; i < ent->nedited && !every; i++) {
-      int x = ent->edited[i];
-      if (x >= nt_seen_count) continue;
-      Scope *sc = comp_scope_of(c, x);
-      if (!sc) every = 1;
-      else comp_touch_scope((int)(sc - c->scopes));
-    }
-    if (every) comp_touch_global_r(2);
+    comp_touch_global_r(2);
     g_cver.transient = 0;
-    nt_edited_reset(ent);
-    nt_seen_count = ent->count;
   }
   unsigned long edits = infer_memo_edits(c);
   if (edits != g_imemo_edits) {

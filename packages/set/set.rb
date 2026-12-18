@@ -438,6 +438,11 @@ class Set
     end
     t = Set.new
     r.each { |v| t.add(v) }
+    # (the members are replaced, which a walk forbids, only after the block
+    # saw them all and the new table is filled, as CRuby's collect! builds
+    # its new set before it replaces: an error from a mapped value's hash
+    # comes first, then the refusal)
+    check_iterating("cannot replace set during iteration")
     @data = []
     @index = nil
     @hashes = []

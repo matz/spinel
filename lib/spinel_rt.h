@@ -15195,6 +15195,12 @@ sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVal dflt)
 sp_RbVal sp_poly_fetch_blk(sp_RbVal recv, sp_RbVal key, sp_Proc *blk);
 /* merge!/update(other) { |k, old, new| } on a boxed Hash */
 sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val);
+/* A merge compares each incoming key before yielding. Keep the actual
+   stored key rooted across the block so a shifted slot can be found
+   without calling hash or eql? again. */
+typedef struct { sp_int slot; sp_RbVal key; } sp_hash_match;
+int sp_hash_merge_entry(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old);
+void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal value);
 sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name);
 /* A blockless collector's Enumerator (`[1, 2, 3].map`, `a.index`) answers
    what the collector answers when `each` is given a block

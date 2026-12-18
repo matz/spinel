@@ -6680,8 +6680,10 @@ static void emit_boxed_merge_pairs(Compiler *c, int mblk, int tr, int tb, Buf *b
                 " sp_RbVal _t%d = _t%d->data[_t%d], _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);"
                 " if (!sp_hash_snapshot_value(_t%d, &_cur%d, _t%d, &_t%d)) continue;",
              ti, ti, tp, ti, tk, tp, ti, tv, tv, tb, ti, tk, tv);
-  buf_printf(b, " sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);"
-                " if (sp_PolyPolyHash_try_get(_t%d, _t%d, &_t%d)) {", old, old, tr, tk, old);
+  int match = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); sp_hash_match _t%d;"
+                " if (sp_hash_merge_entry(_t%d, _t%d, _t%d, &_t%d, &_t%d)) { SP_GC_ROOT_RBVAL(_t%d.key);",
+             old, old, match, tr, tk, tv, match, old, match);
   ArmBinding binding = boxed_merge_binding(c, mblk);
   int view = view_push_binding(c, mblk, &binding, mbb, mbn);
   int args[] = {tk, old, tv};
@@ -6695,8 +6697,11 @@ static void emit_boxed_merge_pairs(Compiler *c, int mblk, int tr, int tb, Buf *b
   }
   emit_merge_rest_param(c, mblk, names[0], names[1], names[2], b);
   emit_block_fresh_locals(c, mblk, b, 0);
-  emit_merge_blk_store(c, mblk, TY_POLY_POLY_HASH, "PolyPoly", 0, tr, tk, b);
-  buf_printf(b, "sp_PolyPolyHash_set(_t%d, _t%d, _t%d); } }", tr, tk, tv);
+  emit_merge_guard(tr, 0, b);
+  int result = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = ", result);
+  emit_blk_value_as(c, mblk, TY_POLY, 0, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_hash_merge_commit(_t%d, _t%d, _t%d); } }", result, tr, match, result);
   if (view >= 0) view_pop(c, view);
 }
 

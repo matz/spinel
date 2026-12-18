@@ -19654,12 +19654,13 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   const char *failure = nt_str(c->nt, id, "alias_absent");
   if (!failure) return 0;
   emit_indent(b, indent);
-  int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
-  if (owner >= 0) {
+  const char *cn = nt_str(c->nt, id, "alias_absent_class");
+  if (cn) {
+    int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
     buf_printf(b, "sp_raise_singleton_alias_absent(%d, \"", owner);
     emit_c_escaped(b, failure);
     buf_puts(b, "\", \"");
-    emit_c_escaped(b, class_ruby_name(c, owner));
+    emit_c_escaped(b, cn);
     buf_puts(b, "\");\n");
     return 1;
   }

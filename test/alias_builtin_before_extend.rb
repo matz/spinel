@@ -12,7 +12,7 @@ p Array.saved_aref(1,2)
 
 Row = Struct.new(:value)
 class << Row
-  extend M
+  include M
   alias saved []
 end
 p Row.saved(42).value

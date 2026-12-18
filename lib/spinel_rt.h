@@ -1582,7 +1582,12 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
 void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
-static void sp_re_mark_globals(void) {
+/* SP_COLD: every program compiles this hook, and it runs once per collection,
+   not once per object. Hot, the sub-markers inline into it at full size: 4,334
+   of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
+   sp_mark_string and sp_mark_rbval out of line (1,312 lines), and cc1 runs ~15%
+   fewer instructions on that program. */
+SP_COLD static void sp_re_mark_globals(void) {
   /* The sub-markers below are static and inline away, so a fault in one of
      them reports as this frame with nothing to distinguish them. Under verify,
      name the group being walked: `phase=globals` alone cannot say whether the
@@ -1979,6 +1984,17 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
   if (sp_class_sclass_p(c))
     sp_raise_cls("NotImplementedError", "spinel: the ancestry of a singleton class is not modeled");
 }
+/* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
+   a strcmp. Out of line, it is compiled once per program instead of at each
+   of the dozens of places sp_class_eq inlines into (the ancestors walk behind
+   is_a?, ===, <= has about a dozen); those keep the id compare, the common
+   case. */
+static SP_NOINLINE sp_bool sp_class_eq_by_name(sp_Class a, sp_Class b) {
+  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
+  const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);
+  const char *bn = sp_class_to_s(b);
+  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+}
 /* Class identity: a name-backed class compares by its (complete) name, so it
    equals the id-backed class of the same name. */
 static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
@@ -1989,10 +2005,7 @@ static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
 #else
   if (!a.name && !b.name) return a.cls_id == b.cls_id;
 #endif
-  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
-  const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);
-  const char *bn = sp_class_to_s(b);
-  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+  return sp_class_eq_by_name(a, b);
 }
 const char *sp_poly_to_s(sp_RbVal v);   /* defined below; used by the user-object arm */
 struct sp_OpenStruct_s;
@@ -11163,12 +11176,15 @@ static SP_UNUSED sp_RbVal sp_thread_name_arg(sp_RbVal v) {
   if (s && memchr(s, 0, sp_str_byte_len(s))) sp_raise_cls("ArgumentError", "string contains null byte");
   return sp_box_str_new(sp_program_name_of(s));
 }
-/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
-static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
-  sp_int n = sp_poly_arg_int_chk(v);
+/* CRuby's NUM2INT on an Integer: a value outside the C int range raises RangeError. */
+static SP_UNUSED int sp_int_to_cint(sp_int n) {
   if (n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
   if (n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
-  return n;
+  return (int)n;
+}
+/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
+static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
+  return sp_int_to_cint(sp_poly_arg_int_chk(v));
 }
 /* The other Thread methods on a boxed receiver (emit_call_poly_builtin_arms),
    each answering a boxed value: another receiver raises NoMethodError with
@@ -14740,8 +14756,11 @@ static void sp_at_exit_begin(void) {
    Each hook reads `$!` as the exception ending the program, or as the last
    hook's that raised or exited, and nil when there is none: it starts with
    that one as the only exception being handled, so a raise in it takes that
-   one as its cause too, as in CRuby. */
-static int sp_at_exit_run(int status) {
+   one as its cause too, as in CRuby.
+
+   SP_COLD: it runs once, at exit, and every program compiles it -- ~2,300 RTL
+   lines at -O2, a quarter of `puts 1`'s; cold, cc optimizes it for size. */
+SP_COLD static int sp_at_exit_run(int status) {
   /* The hooks run at top level. A raise that reached here unhandled, or an exit
      from inside a walk, abandoned whatever walk it was inside; drop the frames
      it left, or the first hook to inspect or compare that same object is told

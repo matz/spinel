@@ -1593,6 +1593,9 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/subdispatch_box_in_call.rb -c --no-line-map -o "$$tmp/sbc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subdispatch_box_in_call: -c)"; ok=0; }; \
 	grep -qE '\(\{ sp_RbVal _t[0-9]+ = sp_box_nullable_obj_dyn\(\(void \*\)\(lv_B[0-9]+_[0-9]+_shape\), 0\); sp_int _t[0-9]+ = lv_B[0-9]+_[0-9]+_i;' "$$tmp/sbc.c" && \
 	! grep -qE '_gcf\.v\[[0-9]+\] = sp_box_nullable_obj_dyn\(\(void \*\)\(lv_B[0-9]+_[0-9]+_(shape|s)\)' "$$tmp/sbc.c" || { echo "infer-test: FAIL (a subclass dispatch's receiver, a local its call leaves bound, is boxed into the frame's roots ahead of the call)"; ok=0; }; \
+	$(SPINEL) test/subdispatch_copy_unrooted.rb -c --no-line-map -o "$$tmp/scu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subdispatch_copy_unrooted: -c)"; ok=0; }; \
+	grep -qE '_gcf\.v\[[0-9]+\] = sp_box_nullable_obj_dyn\(\(void \*\)\(\(lv_a\)->iv_shape\), 0\);' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch's box of a call's answer lost its root)"; ok=0; }; \
+	grep -qE '\(\{ sp_RbVal _t[0-9]+ = _gcf\.v\[[0-9]+\]; sp_int _t[0-9]+ = lv_B[0-9]+_[0-9]+_i; sp_int _t[0-9]+ = 0; switch \(_t[0-9]+\.cls_id\)' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch roots its copy of a box its hold already rooted)"; ok=0; }; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \
@@ -1798,8 +1801,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop the region holds polls at each pass, not once per run: $$f)"; ok=0; }; done; \
 	awk '/^[a-z].* sp_lens\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' && { echo "infer-test: FAIL (a block loop whose pass counts a String's characters runs 1024 of them between polls)"; ok=0; }; \
 	awk '/^[a-z].* sp_(rb_)?fill\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' || { echo "infer-test: FAIL (a times whose block stores into an array has no plain loop, though no store grows its count)"; ok=0; }; \
-	awk '/^[a-z].* sp_copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an each_with_index whose block stores into an array polls at each pass)"; ok=0; }; \
-	awk '/^[a-z].* sp_copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' && { echo "infer-test: FAIL (an each_with_index whose block stores into an array runs a plain loop with no poll, though the store may grow the length it walks)"; ok=0; }; \
+	awk '/^[a-z].* sp_(rb_)?copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an each_with_index whose block stores into an array polls at each pass)"; ok=0; }; \
+	awk '/^[a-z].* sp_(rb_)?copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' && { echo "infer-test: FAIL (an each_with_index whose block stores into an array runs a plain loop with no poll, though the store may grow the length it walks)"; ok=0; }; \
 	awk '/^[a-z].* sp_until_zero\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop whose pass may raise polls at each pass, so a raise mid-run is not tested)"; ok=0; }; \
 	$(SPINEL) test/range_each_chunked_polls.rb -c --no-line-map -o "$$tmp/rcp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (range_each_chunked_polls: -c)"; ok=0; }; \
 	for f in rsum revens rfill runtil_zero; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/rcp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an Integer Range's each in a block loop's region polls at each pass, not once per run: $$f)"; ok=0; }; done; \
@@ -4597,7 +4600,11 @@ diff-test: $(SPINEL) bin/spinel-diff
 	$(SPINEL) diff --emit-issue "$${TMPDIR:-/tmp}/spinel-diff-test.md" test/fixtures/diff/frozen_literal.rb >/dev/null; \
 	grep -q '^spinel diff: exception-diff$$' "$${TMPDIR:-/tmp}/spinel-diff-test.md" || { echo "diff-test: FAIL (--emit-issue wrote no report)"; ok=0; }; \
 	rm -f "$${TMPDIR:-/tmp}/spinel-diff-test.md"; \
-	ls "$${TMPDIR:-/tmp}"/spinel-diff-*.rb.* >/dev/null 2>&1 && { echo "diff-test: FAIL (scratch files left behind)"; ls "$${TMPDIR:-/tmp}"/spinel-diff-*; ok=0; }; \
+	ls "$$TMPDIR"/spinel-diff-* >/dev/null 2>&1 && { echo "diff-test: FAIL (scratch files left behind)"; ok=0; }; \
+	out=$$($(SPINEL) diff test/fixtures/diff/same.rb --keep-tmp) || ok=0; \
+	kept=$$(printf '%s\n' "$$out" | sed -n 's/^  scratch kept under //p'); \
+	$(SPINEL) diff test/fixtures/diff/same.rb >/dev/null && [ -n "$$kept" ] && [ -s "$$kept/same.rb.ref.out" ] || \
+	  { echo "diff-test: FAIL (second run lost the kept output)"; ok=0; }; \
 	$(SPINEL) diff /nonexistent.rb >/dev/null 2>&1; [ $$? -eq 4 ] || { echo "diff-test: FAIL (a missing file is the tool's own error, exit 4)"; ok=0; }; \
 	rm -rf "$$TMPDIR"; \
 	[ $$ok -eq 1 ] && echo "diff-test: pass" || exit 1

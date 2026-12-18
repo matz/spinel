@@ -1,0 +1,7 @@
+[:saved, [3], Row]
+:method_missing
+[:saved, [3]]
+[:saved, [3], Row]
+:replaced
+6
+#<struct Row x=3>

@@ -2122,7 +2122,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   /* `x.to_json` -- CRuby's json defines it on every core class, so the idiom
      `{...}.to_json` inside a user #to_json is ordinary. A user class that
      defines its own to_json keeps the dispatch (this arm declines then). */
-  if (recv >= 0 && sp_streq(name, "to_json") && nt_ref(nt, id, "block") < 0 &&
+  if (recv >= 0 && sp_streq(name, "to_json") && (nt_ref(nt, id, "block") < 0 || json_to_json_drops_block(c, id)) &&
       sp_feature_required("json") && json_to_json_is_builtin(c, id, recv)) {
     /* every builtin's #to_json takes an optional state and nothing more
        (a boxed one, whose class the arity guard cannot name, included) */

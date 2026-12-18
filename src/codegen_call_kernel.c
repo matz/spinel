@@ -1085,7 +1085,8 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     /* a required file's own directory, which the parser stamped (#4839) */
     char dir[1024];
     an_node_dir(nt, id, dir, sizeof dir);
-    emit_str_literal(b, dir);
+    char mapped[SP_OUT_PATH_MAX];
+    emit_str_literal(b, codegen_out_path(dir, mapped, sizeof mapped));
     return 1;
   }
 

@@ -6633,6 +6633,35 @@ int an_fwd_block_is_named_param(Compiler *c, int id) {
   const char *xn = nt_str(nt, ex, "name");
   return s && s->blk_param && xn && sp_streq(s->blk_param, xn);
 }
+/* Does the program define or write a constant whose own name is `name`
+   anywhere: a class or module, a plain, path or multiple-assignment write,
+   or a path that ends in it (`M::Proc`, or the key `M__Proc` a nested
+   class is renamed to)? Any const_set call counts too,
+   since its name may be built at run time. Then a bare `Proc` may resolve
+   to the program's own constant under some namespace. */
+static int prog_names_const(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    const char *n = NULL;
+    switch (nt_kind(nt, id)) {
+    case NK_ClassNode: case NK_ModuleNode: n = class_def_name(nt, id); break;
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathNode:
+    case NK_ConstantPathTargetNode:
+      n = nt_str(nt, id, "name"); break;
+    case NK_CallNode:
+      if (is_const_set_name(nt_str(nt, id, "name"))) return 1;
+      break;
+    default: break;
+    }
+    if (!n) continue;
+    /* (a class nested in a namespace is keyed by its path, `M__Proc`) */
+    size_t ln = strlen(n), lm = strlen(name);
+    if (sp_streq(n, name) || (ln > lm + 2 && sp_streq(n + ln - lm, name) && n[ln - lm - 1] == '_' &&
+                              n[ln - lm - 2] == '_')) return 1;
+  }
+  return 0;
+}
 /* Is node v a callable written in place: a lambda literal, `proc { }`,
    `lambda { }` or `Proc.new { }`, or `method(:name)` with no receiver
    (the only form an_fwd_block_never_nil takes as never nil)? Read from the
@@ -6640,7 +6669,8 @@ int an_fwd_block_is_named_param(Compiler *c, int id) {
    and codegen ask the same question. A method of one of these names the
    program defines on either side denies: an instance one may be the
    Kernel method, a class one `Proc.new` itself or what a receiverless
-   call in a class method reaches. */
+   call in a class method reaches. A constant named Proc the program
+   defines or writes denies `Proc.new`, which may build that one. */
 static int fwd_callable_literal(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
@@ -6659,7 +6689,7 @@ static int fwd_callable_literal(Compiler *c, int v) {
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return recv < 0 && literal_blk;
   if (sp_streq(nm, "new")) {
     const char *cn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-    return cn && sp_streq(cn, "Proc") && literal_blk;
+    return cn && sp_streq(cn, "Proc") && literal_blk && !prog_names_const(c, "Proc");
   }
   return 0;
 }

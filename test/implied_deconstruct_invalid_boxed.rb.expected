@@ -1,0 +1,6 @@
+deconstruct must return Array
+deconstruct_keys must return Hash
+:no
+:no
+keys
+deconstruct_keys must return Hash

@@ -8466,20 +8466,26 @@ static int eqq_default_is_plain(const NodeTable *nt, int node) {
   }
 }
 
-/* The same, only for a method the `when` and `in` arms, grep and a class
-   value can call with the one value: one plain parameter, then only
-   optional ones whose defaults are plain (eqq_default_is_plain). Another
-   one (a keyword, a rest, a default that needs the method's frame) is
-   called only by a written `Klass === x`, through its call plan. */
+/* Can an implied `===` call the method mi, an instance's `===` (or the `==` Kernel#=== runs) or a class's own
+   `self.===`, with the one value: the `when` and `in` arms, a pin, grep and a class value? A first parameter,
+   which takes the value (its default, if any, never runs), then only optional ones whose defaults are plain
+   (eqq_default_is_plain), which the call passes. Another one (an optional before a required one, a keyword, a
+   rest, a default that needs the method's frame) is called only by a written `x === y`, through its call plan. */
+int eqq_takes_one(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  if (s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 || callee_declares_kwargs(c, s) ||
+      opt_before_required(c, s)) return 0;
+  for (int i = 1; i < s->nparams; i++)
+    if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return 0;
+  return 1;
+}
+/* The same, only for a method those can call (eqq_takes_one), as the scope whose function they call:
+   a yielding one's proc-form clone, which they call with no block (block_given? false, as CRuby's call is), -1
+   while it has none (make_yield_proc_forms makes it where a site may run it, pf_implied_version_wanted). */
 int class_own_cmethod_eqq(Compiler *c, int host, int op, int ci) {
   int mi = class_any_cmethod_eqq(c, host, op, ci);
-  if (mi < 0) return -1;
-  const Scope *s = &c->scopes[mi];
-  if (s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->ps_nkw > 0 || s->blk_param || s->yields ||
-      (s->pdefault && s->pdefault[0] >= 0)) return -1;
-  for (int i = 1; i < s->nparams; i++)
-    if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return -1;
-  return mi;
+  if (mi < 0 || !eqq_takes_one(c, mi)) return -1;
+  return c->scopes[mi].yields ? scope_proc_form_of(c, mi) : mi;
 }
 
 /* Does a class method `===` of the program answer a value other than
@@ -10610,6 +10616,11 @@ static int infer_literal_hash_default(Compiler *c, int id, const NodeTable *nt, 
 
 /* A nil receiver, and an array conversion at the end of a chain: cycle.first or take, chunk_while or slice_when .to_a, to_a over an enumerator (infer_call_inner's rules, in their order) */
 static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, TyKind rt, TyKind *out) {
+  /* (and a String that may be nil: String has no `&`, `|` or `^`, so the call answers NilClass's or raises,
+     emit_unresolved_call) */
+  if (recv >= 0 && rt == TY_STRING && nt_ref(nt, id, "block") < 0 && call_plain_argc(c, id) == 1 &&
+      (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^")) && !an_user_defines_method(c, name))
+    { *out = TY_BOOL; return 1; }
   if (recv >= 0 && rt == TY_NIL) {
     if (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^") ||
         sp_streq(name, "===") || sp_streq(name, "equal?") || sp_streq(name, "eql?") ||

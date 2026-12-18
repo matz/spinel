@@ -12949,6 +12949,22 @@ void register_extends(Compiler *c) {
    }
    free(mx);
   }
+  /* A send replaced on Kernel or BasicObject runs with the receiving
+     class as self. Specialize the exact definition selected at the word,
+     just as for a Module reopening. */
+  if (c->has_record) {
+    int *calls, n = an_calls_named_any(c, send_family_names, c->nt->count, &calls);
+    for (int j = 0; j < n; j++) {
+      int mi = nt_int(c->nt, calls[j], "vis_send_source", 0);
+      if (mi <= 0) continue;
+      int cls = nt_int(c->nt, calls[j], "vis_send_class", 0) - 1;
+      int src = c->scopes[mi].class_id;
+      if (src < 0 || cls < 0) continue;
+      specialize_cmethod_for(c, mi, NULL, src, cls, 0, -1);
+      did_clone = 1;
+    }
+    free(calls);
+  }
   /* The cloned bodies introduced new local nodes, and register_locals ran
      before this pass: a local first assigned in the clone had no slot, so
      it was never declared and every read of it answered nil (#4535). The

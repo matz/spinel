@@ -44225,7 +44225,7 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
         cm_alias_class_word(c, v->node, alias->ci, flag, v->vis);
       else cm_alias_mark(c, after, par[stmt], stmt, flag, v->vis, alias);
     }
-    if (a->last_word->may) nt_node_set_int(nt, an, "record_alias_cond", 1);
+    if (a->last_word->may || elab_point_partial(c, a->last_word->node)) nt_node_set_int(nt, an, "record_alias_cond", 1);
     nt_node_set_int(nt, an, "record_alias_word", a->last_word->node + 1);
     nt_node_set_int(nt, an, "record_alias_vis_mask", a->vis_mask);
   }

@@ -8735,7 +8735,7 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
          owner == cls && lr_record_capture(c, cls, v);
 }
 
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard);
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard, int *replacement);
 
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
@@ -8777,11 +8777,15 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   if (cvis && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
     if (lr_record_alias_at(x->c, cls, av[0], p)) {
-      int guard = -1;
-      int word = lr_word_overridden(x->c, cls, nm, p, &guard);
-      int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL) : ELAB_NO;
+      int guard = -1, replacement = -1;
+      int word = lr_word_overridden(x->c, cls, nm, p, &guard, NULL);
+      int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL, &replacement) : ELAB_NO;
       if (word == ELAB_YES || send == ELAB_YES) {
         nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
+        if (send == ELAB_YES && replacement > 0) {
+          nt_node_set_int((NodeTable *)nt, node, "vis_send_source", replacement);
+          nt_node_set_int((NodeTable *)nt, node, "vis_send_class", cls + 1);
+        }
         return;
       }
       if (word == ELAB_UNKNOWN && send == ELAB_NO && guard >= 0) {
@@ -14319,7 +14323,7 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
 
 /* A forwarding definition resumes lookup at the next chain entry,
    which can be an extended module on the very same singleton. */
-typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure, guard; } LrWordWalk;
+typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure, guard, replacement; } LrWordWalk;
 static int lr_word_skip(void *ud, int cls, const LrMixin *m) {
   LrWordWalk *w = ud;
   (void)cls;
@@ -14363,7 +14367,13 @@ static int lr_word_own(void *ud, int cls, int sg) {
   int unsure = 0;
   int o = lr_search_own(w->c, cls, sg, w->name, w->point, 0, 0, &v, &unsure, 0);
   if (unsure || (o != ELAB_YES && o != ELAB_NO)) return LR_W_END;
-  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope, w->name))) return 0;
+  if (o == ELAB_NO) return 0;
+  /* A replacement on the builtin's own table has displaced it.
+     Its super starts after that table, even with exact forwarding. */
+  if (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope, w->name)) {
+    if (comp_replaced_class_core(w->c, &w->c->scopes[v->scope], w->name) < 0) return 0;
+    w->replacement = v->scope;
+  }
   return LR_W_STOP;
 }
 static int lr_word_mixin(void *ud, int cls, int ref) {
@@ -14371,12 +14381,15 @@ static int lr_word_mixin(void *ud, int cls, int ref) {
   (void)cls;
   return lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(w->c, ref), w->name) ? 0 : LR_W_END;
 }
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard) {
-  LrWordWalk x = { c, name, p, 0, -1 };
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard, int *replacement) {
+  LrWordWalk x = { c, name, p, 0, -1, -1 };
+  int end = class_method_vis_of_name(name) ? LR_TAIL_OBJECT :
+            sp_streq(name, "__send__") ? LR_TAIL_N : lr_sg_tail_end(name);
   LrWalker w = { .own = lr_word_own, .mixin = lr_word_mixin, .name = name,
-                 .skip = lr_word_skip, .unsure = lr_word_mixin, .tail_end = class_method_vis_of_name(name) ? LR_TAIL_OBJECT : lr_sg_tail_end(name) };
+                 .skip = lr_word_skip, .unsure = lr_word_mixin, .tail_end = end };
   int rc = lr_walk(c, &w, &x, cls, 1, 0);
   if (x.unsure || rc == LR_W_END || rc < 0) return ELAB_UNKNOWN;
+  if (replacement) *replacement = x.replacement;
   if (rc == LR_W_STOP) return ELAB_YES;
   if (x.guard < 0) return ELAB_NO;
   if (guard) *guard = x.guard;
@@ -15440,7 +15453,10 @@ int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecord
       continue;
     }
     if (out->capture && v->kind == LR_VIS) {
-      if ((v->may && v->may != LR_MAY_IN) || v->body || v->cut || v->gate || elab_point_partial(c, v->node)) return 0;
+      if ((v->may && v->may != LR_MAY_IN) || v->body || v->cut || v->gate) return 0;
+      /* A class word writes the flag in place, even in a protected
+         region. Other words need an unconditional statement boundary. */
+      if (elab_point_partial(c, v->node) && !class_method_vis_of_name(vis_word_literal(c->nt, v->node, NULL))) return 0;
       out->last_word = v;
     } else {
       if (!v->record_ctor || nt_str(c->nt, v->node, "alias_absent")) return 0;

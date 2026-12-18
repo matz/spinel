@@ -20505,7 +20505,7 @@ void emit_missing_operand(Compiler *c, int op, int t, Buf *b) {
    CRuby evaluates it before the method is looked up: its value is taken as a
    proc (a Symbol or a Method is one, anything else answers its TypeError) and
    run for its effect, the prelude of each in front. */
-static void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
+void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
   Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
   const char *cn;

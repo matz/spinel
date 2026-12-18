@@ -1562,6 +1562,7 @@ const char *ctor_rt_id(const char *cls, char *out, size_t n);
 int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an object of it may exist) */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
+void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
 void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
@@ -2193,6 +2194,7 @@ extern CgUnsupState g_unsup;
 #define g_deferred_diags (g_unsup.deferred_diags)
 #define g_stmt_deferrals (g_unsup.stmt_deferrals)
 int defer_refusals(void);
+void unsupported_feature_in_place(Compiler *c, int id, const char *msg);   /* a deferred refusal its emitter raises (codegen_util.c) */
 /* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
 int defer_refusals_at(const Compiler *c, int node);
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);

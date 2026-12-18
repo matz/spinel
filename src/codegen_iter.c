@@ -8275,6 +8275,30 @@ int is_enum_stream_walk(Compiler *c, int id) {
   return er >= 0 && repr_as_ty(c, er) == TY_ENUMERATOR;
 }
 
+/* The Float range Range#step walks in Floats. A literal whose begin
+   arrives boxed is an Integer in one call and a Float in another: walked
+   from its ends as written, it never builds the Integer Range that cannot
+   hold a Float begin (sp_range_lo_bound). A receiver already held in a
+   temp (a break's no-break answer) is that Range. */
+static void emit_step_frange_recv(Compiler *c, int recv, TyKind rt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int rn = rt == TY_RANGE && view_value_slot(c, recv) < 0 ? nt_paren_single(nt, recv) : -1;
+  int rlo = rn >= 0 && nt_kind(nt, rn) == NK_RangeNode ? nt_ref(nt, rn, "left") : -1;
+  if (rlo >= 0 && repr_of(c, rlo).kind == RK_BOXED) {
+    int rhi = nt_ref(nt, rn, "right"), tf = ++g_tmp, tl = ++g_tmp;
+    Buf rpre = {0}, rval = {0};
+    if (rhi >= 0) emit_split_pre(c, rhi, emit_boxed, &rpre, &rval);
+    buf_printf(b, "({ sp_RbVal _t%d = ", tf); emit_boxed(c, rlo, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tf);
+    buf_drain_to(&rpre, b);
+    buf_printf(b, "sp_RbVal _t%d = %s; sp_range_frange_box(_t%d, _t%d, %d); })",
+               tl, rval.p ? rval.p : "sp_box_nil()", tf, tl, nt_range_excl(nt, rn));
+    free(rval.p);
+  }
+  else if (rt == TY_RANGE) { buf_puts(b, "sp_range_frange("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+  else emit_expr(c, recv, b);
+}
+
 static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
@@ -9020,8 +9044,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tr = ++g_tmp, ts2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "sp_FloatRange _t%d = ", tr);
-      if (rt == TY_RANGE) { buf_puts(b, "sp_range_frange("); emit_expr(c, recv, b); buf_puts(b, ")"); }
-      else emit_expr(c, recv, b);
+      emit_step_frange_recv(c, recv, rt, b);
       buf_puts(b, ";\n");
       emit_indent(b, indent);
       buf_printf(b, "sp_float _t%d = ", ts2); emit_range_step_stride(c, sargc, sargv, 1, b); buf_puts(b, ";\n");

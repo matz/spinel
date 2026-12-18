@@ -25,6 +25,7 @@ typedef struct {
   NtiStep step[3];
   unsigned char planned;   /* the row's `planned` (temporary: tools/implied_calls.yml) */
   unsigned char conv;      /* its name's conversion (the yml's `conversions`): nt_implied_conversion_at(conv - 1), 0 for none */
+  unsigned char args;      /* the yml's `args`, plus 1: 0 where the row does not say */
 } NtiRow;
 
 static const NtiRow nti_rows[] = {
@@ -118,6 +119,7 @@ static void nti_emit(NtiSink *s, int operand) {
     s->out[s->n].operand = operand;
     s->out[s->n].side = s->row->side;
     s->out[s->n].planned = s->row->planned;
+    s->out[s->n].args = (signed char)(s->row->args - 1);
     s->out[s->n].target = s->row->conv ? nt_implied_conversion_at(s->row->conv - 1)->target : NULL;
   }
   s->n++;
@@ -193,17 +195,22 @@ int nt_implied_possible(const NodeTable *nt, int id) {
   return nti_kind_has_rows(nt_kind(nt, id)) || nt_implied_super(nt, id);
 }
 
-int nt_implied_calls(const NodeTable *nt, int id, NtImplied *out, int max) {
-  NodeKind k = nt_kind(nt, id);
+/* The first row of kind k (NTI_ROWS for a kind with none) */
+static int nti_first_row(NodeKind k) {
   int lo = 0, hi = NTI_ROWS;
-  if (!nti_kind_has_rows(k)) return 0;
-  while (lo < hi) {   /* the first row of kind k */
+  if (!nti_kind_has_rows(k)) return NTI_ROWS;
+  while (lo < hi) {
     int mid = (lo + hi) / 2;
     if (nti_rows[mid].kind < (int)k) lo = mid + 1;
     else hi = mid;
   }
+  return lo;
+}
+
+int nt_implied_calls(const NodeTable *nt, int id, NtImplied *out, int max) {
+  NodeKind k = nt_kind(nt, id);
   NtiSink s = { out, max, 0, NULL, NULL };
-  for (int i = lo; i < NTI_ROWS && nti_rows[i].kind == (int)k; i++) {
+  for (int i = nti_first_row(k); i < NTI_ROWS && nti_rows[i].kind == (int)k; i++) {
     const NtiRow *r = &nti_rows[i];
     if (!nti_cond(nt, id, r)) continue;
     s.row = r;
@@ -219,6 +226,14 @@ int nt_implied_calls(const NodeTable *nt, int id, NtImplied *out, int max) {
     }
   }
   return s.n;
+}
+
+/* See implied_calls.h. */
+int nt_implied_args(const NodeTable *nt, int id, const char *name) {
+  NodeKind k = nt_kind(nt, id);
+  for (int i = nti_first_row(k); name && i < NTI_ROWS && nti_rows[i].kind == (int)k; i++)
+    if (nti_rows[i].args && nti_rows[i].name && sp_streq(nti_rows[i].name, name)) return nti_rows[i].args - 1;
+  return -1;
 }
 
 /* ---- --dump-implied-calls ---- */

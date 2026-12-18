@@ -7035,7 +7035,15 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
             lv_set_type(rplv, TY_POLY_POLY_HASH);   /* a reset local: the sweep reports */
             wbas_touch();
           }
-          return 0;
+          /* (a local the compiler holds an operand in, `__splr` of a splat send's receiver: the Hash it holds is the
+             held value's, an ivar's or a getter's, widened below as a store into that value is) */
+          int held = (int)nt_int(nt, recv, "hold_of", 0) - 1;
+          NodeKind hk = held >= 0 ? nt_kind(nt, held) : NK_NONE;
+          if (!(hk == NK_InstanceVariableReadNode ||
+                (hk == NK_CallNode && nt_ref(nt, held, "block") < 0 && nt_ref(nt, held, "arguments") < 0 && ty_is_hash(ot))))
+            return 0;
+          recv = held;
+          rpk = hk;
         }
       }
       /* (or a getter that answers an ivar, `def store = (@store ||= {})`,

@@ -39118,7 +39118,10 @@ static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pf
   if (k < 0) snprintf(tn, sizeof tn, "__%s%s", pfx, comp_node_tag(c, id));
   else snprintf(tn, sizeof tn, "__%s%s_%d", pfx, comp_node_tag(c, id), k);
   pre[(*npre)++] = kwb_lv(nt, sc, tn, value);
-  return kwb_lv(nt, NULL, tn, -1);
+  int rd = kwb_lv(nt, NULL, tn, -1);
+  /* (the value it holds, for a store into the read that widens what the value reads: iwcu_classify_write) */
+  if (value >= 0) nt_node_set_int(nt, rd, "hold_of", value + 1);
+  return rd;
 }
 /* Hold the operands of call id that run code in locals, in CRuby's order
    (the arguments, a splat's and a `**`'s conversion, `&`'s to_proc: all
@@ -40525,6 +40528,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, arm, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, arm, "arguments", an);
     nt_node_set_ref(nt, arm, "block", odyn ? (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
+    if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, arm, "block") >= 0) nt_node_set_int(nt, arm, "tf_wait", 1);
     if (cplan_pin_scope(c, id) >= 0) cplan_ver_pin(c, arm, cplan_pin_scope(c, id));
   }
   /* built from the longest count down, each arm the else of the next */
@@ -40567,6 +40571,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || dyn_blk || ctor >= 0) ?
                                      (bxh >= 0 || dyn_blk ? nt_clone_subtree(nt, blk) : blk) : -1);
+    /* (a transform_keys! / transform_values! arm waiting for its receiver's type, desugar_transform_wait: each
+       count's call that keeps the block waits as the arm did) */
+    if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);
     int an = -1;
     if (m > 0) {
       an = nt_new_node(nt, "ArgumentsNode");

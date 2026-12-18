@@ -854,6 +854,10 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k);
 int cplan_as_new(Compiler *c, int id, int k);
 /* Does call `id`, which has no receiver, take the BOP_KERNEL row of its name: an internal row for a call the compiler made, any other where no method of the program's own (a top-level function or the enclosing class's) answers the name? */
 int cplan_kernel_row(Compiler *c, int id, const char *name);
+/* 1 when call id, on a boxed receiver, has the class value's arm of a
+   reflection that answers an Array (ancestors, included_modules,
+   subclasses: poly_class_reflect_arm) */
+int cplan_poly_reflect_array_arm(Compiler *c, int id);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method's
@@ -1351,7 +1355,14 @@ int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t);
    scope the plan answers called directly behind the String kind's test
    (a box of a String carries no class id of the program's) */
 typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND } CtaHow;
-typedef struct CplanToAry { int mi; CtaHow how; } CplanToAry;
+/* live: mi is a conditional def's dispatch, and the arm runs it only
+   where the run time's test finds a version defined (emit_implied_entry_test);
+   elsewhere the value stays itself, as CRuby's has no to_ary to call */
+typedef struct CplanToAry { int mi; CtaHow how; int live; } CplanToAry;
+/* 1 when instance method mi is a conditional def's dispatch whose else arm
+   raises NoMethodError and whose run-time test of a defined version the
+   emitter can make (emit_implied_entry_test) */
+int cplan_conditional_live(Compiler *c, int mi);
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */

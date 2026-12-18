@@ -22670,6 +22670,13 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     /* ... and, where a Class.new class exists, the table that prints it */
     if (c->has_anonymous_classes)
       buf_puts(b, "  sp_class_display_fn = sp_class_display;\n");
+    /* ... and the inspect table, where a keyword_init Struct class prints
+       `K(keyword_init: true)` (sp_class_inspect_name) */
+    for (int i = 0; i < c->nclasses; i++)
+      if (!is_builtin_reopen(c->classes[i].name) && comp_class_kw_init(c, i)) {
+        buf_puts(b, "  sp_class_inspect_name_fn = sp_class_inspect_name;\n");
+        break;
+      }
   }
   if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");
@@ -26994,8 +27001,10 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
 }
 
 /* Does the text call sp_poly_is_a? Its definition and its prototype are
-   not calls. */
+   not calls. A boxed pattern's === (sp_poly_case_eq and its forms) asks it
+   through the runtime's hook, for a class value too. */
 static int calls_poly_is_a(const char *t) {
+  if (t && strstr(t, "sp_poly_case_eq")) return 1;
   for (const char *q = t ? strstr(t, "sp_poly_is_a(") : NULL; q; q = strstr(q + 1, "sp_poly_is_a(")) {
     if (q > t && (q[-1] == '_' || isalnum((unsigned char)q[-1]))) continue;
     if (q - t >= 4 && !strncmp(q - 4, "int ", 4)) continue;

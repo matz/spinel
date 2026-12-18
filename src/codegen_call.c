@@ -14270,7 +14270,15 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
       buf_puts(b, ") ");
     }
     else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "if (%ssp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d) ", guard, v, v, ks[i]);
-    else buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p) ", guard, v, v, ks[i], v);
+    else {
+      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p", guard, v, v, ks[i], v);
+      /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
+      if (vs[i].live) {
+        buf_puts(b, " && ");
+        if (!emit_implied_entry_test(c, vs[i].mi, 0, b)) buf_puts(b, "1");
+      }
+      buf_puts(b, ") ");
+    }
     buf_printf(b, "%s%ssp_poly_ary_answer(%s, ", rooted ? v : open, rooted ? " = " : "", v);
     emit_obj_to_ary_call(c, vs[i].mi, c->scopes[vs[i].mi].class_id, v, b);
     if (rooted) buf_puts(b, ");\n");
@@ -24318,6 +24326,12 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
       "<=", ">=", "<=>", "===", "=~", "[]", "divmod", NULL };
     int op = 0;
     for (int i = 0; nm && ops[i] && !op; i++) op = sp_streq(nm, ops[i]);
+    /* The one-key Hash dig row uses the same lookup as []. A later
+       write to the local must leave that lookup on the original hash. */
+    if (!op && ty_is_hash(t) && nm && sp_streq(nm, "dig")) {
+      const BuiltinOp *row = cplan_builtin_op_row(c, id, t, nm, 0, NULL);
+      op = row && row->emit == BOPE_HASH_AREF;
+    }
     if (!op) return 0;
     if (op_order_visited(c, id) ? !(slot && slot->at == OPA_HOLD && !arg_ran_first(recv, 0)) : !read_rebound_by(c, recv, args))
       return 0;
@@ -25784,6 +25798,22 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
     buf_printf(b, "sp_poly_ary_chk(_t%d, \"at\", 0); ", t);
     view_bind_temp(recv, t);
     at_index_convert(c, id, b);
+    /* (past the check the receiver is an Array, whose element the boxed index read answers: the call held as `[]`
+       would go to the program's own `[]` dispatch, which a class nothing constructs leaves with no arm, and raised) */
+    if (argc == 1 && an_user_defines_or_reads(c, "[]") &&
+        !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) {
+      Buf ib = {0};
+      buf_printf(&ib, "sp_poly_index_poly(_t%d, ", t);
+      emit_boxed(c, argv[0], &ib);
+      buf_puts(&ib, ")");
+      Repr ir = repr_of(c, id);
+      if (ir.kind == RK_BOXED) buf_puts(b, ib.p);
+      else emit_unbox_text(c, ir.as_ty, ib.p, b);
+      free(ib.p);
+      view_unbind(sv_n);
+      buf_puts(b, "; })");
+      return 1;
+    }
     int sv_chk = g_at_chk_id; g_at_chk_id = id;
     emit_at_call_held(c, id, b);
     g_at_chk_id = sv_chk;

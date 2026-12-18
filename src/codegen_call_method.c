@@ -1447,6 +1447,8 @@ static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, 
     const char *wn = nt_str(nt, w, "name");
     if (comp_scope_of(c, w) != sc || !wn || !sp_streq(wn, vn)) continue;
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return -1;
+    /* (a nil holds no Method: its super_method is the NoMethodError the dispatch's last arm raises) */
+    if (nt_kind(nt, nt_ref(nt, w, "value")) == NK_NilNode) { any = 1; continue; }
     int got = boxed_method_held(c, nt_ref(nt, w, "value"), mk + n, mis + n, cap - n, depth + 1);
     if (got < 0) return -1;
     n += got; any = 1;

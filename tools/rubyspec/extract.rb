@@ -402,15 +402,15 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
           out = +""
           out << LITE << "\n"
           out << "scratch_pad = nil\n"
+          conds = stack.filter_map { |b| b[:cond] }
           unless fxs.empty?
-            text = pre.join + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
+            text = pre.join + conds.join("\n") + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
             fxs.each do |fx|
               prune = fx_pruners[fx] ||= fixture_pruner(File.read(fx))
               out << prune.(text) << "\n"
             end
           end
           out << pre.join
-          conds = stack.filter_map { |b| b[:cond] }
           conds.each { |c| out << c << "\n" }
           stack.each { |b| out << b[:befores].join }
           out << example[:body].join
@@ -448,6 +448,10 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
       # each example's code, read by the compiled program.
       cond = "#{$1 == "guard" ? "if" : "unless"} (#{$2.strip})"
       stack << { kind: "guard", desc: nil, befores: [], afters: [], skip: skip, cond: cond }
+    when ->(l) { l.match?(/^guard(_not)?\b.*\bdo\s*$/) && stack.any? { |b| b[:cond] } }
+      # a guard left unread inside one that is read: its own frame, so its
+      # `end` does not close the outer guard and drop that condition
+      stack << { kind: "guard", desc: nil, befores: [], afters: [], skip: skip }
     when /^platform_is_not\b.*do\s*$/
       stack << { kind: "platform", desc: nil, befores: [], afters: [], skip: skip }  # linux: not-guards usually about windows; keep body
     when /^platform_is\b.*do\s*$/

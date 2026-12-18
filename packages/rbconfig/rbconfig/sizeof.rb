@@ -22,9 +22,12 @@ module RbConfig
     i += 1
   end
 
-  # an unsigned max past the Integer's word (2**64 - 1 here, 2**32 - 1 on a
-  # 32-bit target): String#to_i would overflow, a literal is the Bignum
-  __wide = { "4294967295" => 4294967295, "18446744073709551615" => 18446744073709551615 }
+  # a limit past the Integer's word (the unsigned 64-bit max here; on a
+  # 32-bit target also the 64-bit signed extrema and the unsigned 32-bit
+  # max): String#to_i would overflow, a literal is the Bignum
+  __wide = { "4294967295" => 4294967295, "18446744073709551615" => 18446744073709551615,
+             "9223372036854775807" => 9223372036854775807,
+             "-9223372036854775808" => -9223372036854775808 }
   LIMITS = {}
   i = 0
   while (e = SizeofNative.limits_entry(i)) != ""

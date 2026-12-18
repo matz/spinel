@@ -16915,7 +16915,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (box_cls_fb) buf_puts(b, "sp_box_bool(");
         buf_puts(b, "({ sp_RbVal _ep = "); emit_boxed(c, recv, b);
         buf_puts(b, "; sp_poly_coll_chk(_ep, \"empty?\");"
-                    " sp_poly_no_empty(_ep) ? (sp_raise_poly_nomethod(\"empty?\", _ep), 0)"
+                    " sp_poly_no_empty(_ep) ? (sp_raise_poly_nomethod0(\"empty?\", _ep), 0)"
                     " : (sp_poly_length(_ep) == 0); })");
         if (box_cls_fb) buf_puts(b, ")");
       } else if (arm->flag == 1) {
@@ -17028,7 +17028,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (ici >= 0 && call_target(c, id, ici, "ord", CT_OWN, NULL) >= 0) {
         int tg = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tg); emit_expr(c, recv, b);
-        buf_printf(b, "; if (_t%d.tag == SP_TAG_BIGINT) sp_raise_poly_nomethod(\"ord\", _t%d);"
+        buf_printf(b, "; if (_t%d.tag == SP_TAG_BIGINT) sp_raise_poly_nomethod0(\"ord\", _t%d);"
                       " sp_poly_ord(_t%d); })", tg, tg, tg);
         *out = 1; return 1;
       }

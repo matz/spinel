@@ -182,6 +182,7 @@ int is_handler_proc_block(Compiler *c, int id);
 int builtin_class_id(const char *name);
 int md_interp_can_be(const NodeTable *nt, int node, const char *cand);   /* analyze_util.c: can an interpolated String or Symbol spell cand */
 int class_is_prim_reopen(Compiler *c, int k);
+const char *elab_const_sole_key(Compiler *c, const char *leaf);
 int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
 int desugar_builtin_reopen_named_superclass(Compiler *c);

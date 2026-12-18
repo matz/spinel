@@ -3712,7 +3712,8 @@ int const_set_slot(Compiler *c, int call, const char *n, const char **key) {
   } else if (cn) {
     *key = const_value_owned_key(c, ci, n);
   } else if (elab_const_leaf_collides(c, n)) {
-    return CS_AMBIG;
+    *key = elab_const_sole_key(c, n);
+    if (!*key) return CS_AMBIG;
   } else {
     *key = comp_const(c, n) ? n : NULL;
   }
@@ -3838,6 +3839,11 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
       cur = k;
     }
     return *p ? const_get_resolve(c, cur, p, cls) : NULL;
+  }
+  if (rk == CG_NONE) {
+    const char *key = elab_const_sole_key(c, cgn);
+    LocalVar *v = key ? comp_const(c, key) : NULL;
+    if (v && v->type != TY_UNKNOWN) return key;
   }
   LocalVar *cv = comp_const(c, cgn);
   /* the common case, one constant of that leaf and no class: no body scan */

@@ -6407,7 +6407,7 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
 }
 
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
-  if (recv < 0 || !is_hash_constructor(name)) return 0;
+  if (recv < 0 || !is_new_name(name)) return 0;
   NodeKind rk = nt_kind(nt, recv);
   int ci;
   if (rk == NK_LocalVariableReadNode) {

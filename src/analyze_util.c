@@ -977,6 +977,11 @@ const char *const_node_builtin_name(Compiler *c, int id) {
   return NULL;
 }
 
+const char *const_reopen_builtin_name(Compiler *c, int recv) {
+  const char *path = const_path_builtin_name(c, recv);
+  return path ? path : const_node_builtin_name(c, recv);
+}
+
 /* Is RECV the constant Socket::Option (or ::Socket::Option), the runtime's
    option value, where the program declares no Socket of its own? (A class
    or module the program names Socket could hold an Option of its own; an
@@ -1779,6 +1784,9 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
   if (!nt_is_const_ref_kind(pk)) return 0;
+  /* A folded path still reads its qualifiers first. Report the first
+     private segment before considering the leaf or a call's operands. */
+  if (pk == NK_ConstantPathNode && const_path_private(c, par, msg, msg_n)) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
   return const_class_private(c, const_node_class_index(c, par), nm, msg, msg_n);
@@ -3350,19 +3358,17 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
   return -1;
 }
 
-/* `Hash.new(d)` (or the desugared __hash_new_default) as a bare expression:
-   return the default-value argument node, or -1. Lets a literal receiver's
-   .default / [] / fetch fold to the default when the hash type never
-   narrows (no writes ever reach it). */
+/* Only a constructor at this very use can evaluate d here. Following
+   a local's write would replay its effects or read a reassigned value. */
+int hash_new_direct_default_arg(Compiler *c, int recv) {
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? hash_new_default_arg(c, recv) : -1;
+}
+
 static int hash_new_default_arg_compute(Compiler *c, int recv);
 
-/* hash_new_default_arg's result is a pure function of the (static) AST node
-   table plus scope assignments, which are fixed while the scope-index is
-   frozen. The local-variable branch scans every write node in the program, and
-   the function is called for every `x[k]` / `x.default` on an untyped receiver
-   during the inference fixpoint -- O(N) per call, O(N^2) overall. Memoize per
-   receiver node while frozen, discarding the cache when the scope epoch changes
-   (see comp_scope_index_gen); fall back to a direct compute while unfrozen. */
+/* For value-type inference we can also follow a local to its sole
+   constructor. Cache those walks while the scope index is frozen and
+   discard the cache when its epoch changes. */
 int hash_new_default_arg(Compiler *c, int recv) {
   if (recv < 0) return -1;
   if (!comp_scope_index_is_frozen() || recv >= c->node_cap)
@@ -3394,8 +3400,7 @@ int hash_new_default_arg(Compiler *c, int recv) {
 static int hash_new_default_arg_compute(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) == NK_NONE) return -1;
-  /* a local whose every same-scope write is the same Hash.new(d) shape
-     resolves like the literal (`a = Hash.new(7); a.default`) */
+  /* A single matching same-scope write supplies the default type. */
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, recv, "name");
     if (!vn) return -1;
@@ -3412,19 +3417,10 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
     }
     return found;
   }
-  if (nt_kind(nt, recv) != NK_CallNode) return -1;
-  const char *nm = nt_str(nt, recv, "name");
-  if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "__hash_new_default"))) return -1;
-  int cr = nt_ref(nt, recv, "receiver");
-  if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode) return -1;
-  const char *cn = nt_str(nt, cr, "name");
-  if (!cn || !sp_streq(cn, "Hash")) return -1;
-  if (nt_ref(nt, recv, "block") >= 0) return -1;   /* block default: dproc path */
-  int ac; const int *av = nt_call_args(nt, recv, &ac);
-  if (ac != 1 || !av) return -1;
-  NodeKind ak = nt_kind(nt, av[0]);
-  if (ak == NK_KeywordHashNode) return -1;
-  return av[0];
+  if (!cplan_plain_hash_new(c, recv, 1)) return -1;
+  int ac;
+  const int *av = nt_call_args(nt, recv, &ac);
+  return ac == 1 ? av[0] : -1;
 }
 
 /* Ivar `nm` of class `cid`'s instances, for the element marking: the slot

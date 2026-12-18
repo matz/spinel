@@ -444,7 +444,6 @@ const char *typed_array_adapter_op(const char *n); /* [] get, []= set, push: a t
 static inline int is_fill_name(const char *n) { return n && sp_streq(n, "fill"); }        /* fill */
 
 static inline int is_current_method(const char *n) { return n && (sp_streq(n, "__method__") || sp_streq(n, "__callee__")); } /* __callee__ __method__ */
-static inline int is_hash_constructor(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "__hash_new_default")); } /* __hash_new_default new */
 static inline int is_struct_constructor(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "[]")); } /* new [] */
 static inline int is_attr_reader_family(const char *n) { return n && (sp_streq(n, "attr_accessor") || sp_streq(n, "attr_reader")); } /* attr_accessor attr_reader */
 static inline int is_range_bound_reader(const char *n) { return n && (sp_streq(n, "begin") || sp_streq(n, "end")); } /* begin end */

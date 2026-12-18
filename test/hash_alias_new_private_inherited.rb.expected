@@ -1,0 +1,4 @@
+:arg
+private method 'new' called for class Hash
+private method 'new' called for class Errno::EACCES
+Hash

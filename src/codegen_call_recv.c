@@ -12849,6 +12849,19 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else emit_expr(c, argv[0], b);
       buf_printf(b, "; ");
+      /* an exception-subclass instance walks its carried cls_name chain, as
+         for a constant argument above, by the name the class value carries */
+      if (class_is_exc_subclass(c, cid)) {
+        if (sp_streq(name, "instance_of?")) {
+          buf_puts(b, "strcmp(((sp_Exception *)("); emit_expr(c, recv, b);
+          buf_printf(b, "))->cls_name, sp_class_to_s(_t%d)) == 0; })", k);
+        }
+        else {
+          buf_puts(b, "sp_exc_is_a((volatile sp_Exception *)("); emit_expr(c, recv, b);
+          buf_printf(b, "), sp_class_to_s(_t%d)); })", k);
+        }
+        return 1;
+      }
       if (sp_streq(name, "instance_of?")) {
         int rtf = cid >= 0 && cid < c->nclasses && cplan_rt_family(c, cid);
         if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_value_type && (class_has_descendants(c, cid) || rtf)) {

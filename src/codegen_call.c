@@ -15976,6 +15976,13 @@ int class_struct_kind(Compiler *c, int cid) {
    an alias of its own (the call plan's table answer) or a name it carries
    implicitly? Decides whether a boxed receiver
    asks the per-class check or only the builtin surface. */
+/* Does the builtin class above class k's chain (KeyError for `class PKE < KeyError`) have qm as a public method?
+   A `private :key` or an undef in k then hides it from k's values. */
+int class_builtin_ancestor_public(Compiler *c, int k, const char *qm) {
+  int bid = class_builtin_parent(c, k);
+  const char *bn = bid != -116 ? builtin_class_name_of_id(bid) : NULL;
+  return bn && core_method_vis(bn, qm, 1, NULL) == 1;
+}
 int any_class_responds(Compiler *c, const char *qm) {
   if (any_class_defines(c, qm)) return 1;
   int uni = 0;
@@ -15986,6 +15993,8 @@ int any_class_responds(Compiler *c, const char *qm) {
     if (pr.table || pr.implied) return 1;
     /* a name every object answers that a class makes private or protected, or undefines, with no def of its own */
     if (uni && (c->classes[k].instantiated || (c->classes[k].name && is_object_root(c->classes[k].name))) && (pr.undef || pr.vis != SP_VIS_PUBLIC)) return 1;
+    /* ...or a public method of the builtin class above it */
+    if (c->classes[k].instantiated && (pr.undef || pr.vis != SP_VIS_PUBLIC) && class_builtin_ancestor_public(c, k, qm)) return 1;
   }
   return 0;
 }

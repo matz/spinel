@@ -1622,7 +1622,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             /* a universal name the class makes private or protected with no def: its values answer by the
                include_all alone, as a method of its own would */
             int kroot = c->classes[k].name && is_object_root(c->classes[k].name);
-            int hid = uni_hid && (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
+            int hid = (uni_hid || (c->classes[k].instantiated && class_builtin_ancestor_public(c, k, qm))) &&
+                      (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
             if (hid && kroot) root_hid = 1;
             else if (hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
             int nk = comp_native_binding_class(c, k, qm);

@@ -1527,6 +1527,11 @@ int core_class_value_name_any(const char *m) {
    a builtin class above it, answer m with a method of its own (with
    cmeth, a class method)? Every name the facts carry counts, the
    instance-count rows (Exception#message, ...) included */
+/* The name of the builtin class of cls_id id, NULL for none */
+const char *builtin_class_name_of_id(int id) {
+  const BuiltinClass *r = id ? builtin_class_by_id(id) : NULL;
+  return r ? r->name : NULL;
+}
 int builtin_class_id_answers(int id, const char *m, int cmeth) {
   for (int depth = 0; id && m && depth < 16; id = builtin_class_parent_id(id), depth++) {
     const BuiltinClass *r = builtin_class_by_id(id);

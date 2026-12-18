@@ -20389,10 +20389,13 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_order_ignored_block_arg(c, id, blk, ex)) { changed = 1; continue; }
     /* a callable that is nil (`&pr` where every value pr takes is nil): the call without a block, which on
-       a boxed receiver answers the Enumerator where the forward answered an Array of nils */
-    if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode ||
+       a boxed receiver answers the Enumerator where the forward answered an Array of nils. A local's nil
+       is taken once the optimistic stage is over: there a value whose type has not arrived yet (a proc a
+       call chain returns) is no part of the local's type, and the dropped block does not come back */
+    if (ex >= 0 && ((nt_kind(nt, ex) == NK_LocalVariableReadNode && !g_infer_optimistic) ||
                     nt_kind(nt, ex) == NK_NilNode) &&
-        infer_type(c, ex) == TY_NIL && nt_ref(nt, id, "receiver") >= 0) {
+        infer_type(c, ex) == TY_NIL &&
+        (nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop"))) {
       nt_node_set_ref(nt, id, "block", -1);
       changed = 1;
       continue;
@@ -20507,7 +20510,9 @@ int desugar_value_callable_forwards(Compiler *c) {
        form, after a read that acts (`&nil_returning_call`), ahead of the call as the nil test's read is */
     if (ct == TY_NIL) {
       TyKind nil_pty[4];
-      if (fwd_cmethod_runs(c, id, nt_ref(nt, id, "receiver"), nil_pty) > 0) {
+      /* (Kernel#loop's once the optimistic stage is over, as the local's nil above) */
+      if (fwd_cmethod_runs(c, id, nt_ref(nt, id, "receiver"), nil_pty) > 0 ||
+          (!g_infer_optimistic && cplan_kernel_loop(c, id))) {
         nt_node_set_ref(nt, id, "block", -1);
         if (exk != NK_LocalVariableReadNode && subtree_has_side_effect(c, ex)) {
           int stm[2] = { ex, -1 };
@@ -20517,13 +20522,31 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
       continue;
     }
-    if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
+    if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) {
+      /* a value of another kind given to Kernel#loop (true, an Integer in an instance variable, a Class) is
+         converted where the call runs (__blk_conv), which raises CRuby's TypeError. A Symbol, a Hash and a
+         program's object have conversions of their own. */
+      if (ty_is_unknown_or_void(ct) || ct == TY_SYMBOL || ct == TY_CURRY || ty_is_hash(ct) || ty_is_object(ct) ||
+          !cplan_kernel_loop(c, id)) continue;
+      int cbase = nt->count, cv = block_conversion_call(nt, ex);
+      if (cv < 0) continue;
+      nt_node_set_ref(nt, blk, "expression", cv);
+      comp_stamp_scope_from(c, cbase, id);
+      c->uses_blk_conv = 1;
+      changed = 1;
+      continue;
+    }
     }
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) recv = fwd_arysub_self_recv(c, id, name);
-    if (recv < 0) continue;
+    /* Kernel#loop's emitter runs a literal block's body: a callable in a local or another value is called by
+       the block `{ c.call }`, and one that may be nil is tested where the call runs, the blockless loop
+       answering its Enumerator. Left as `&c`, the loop ran no body and never returned. (The method's own block
+       is spliced where the method is inlined.) */
+    int kloop = recv < 0 && cplan_kernel_loop(c, id);
+    if (recv < 0 && !kloop) continue;
     /* Array#fill keeps its `&b` form where the program defines a fill of
        its own that an Array reaches, or a splat gives the arguments
        (`super(*a, &b)` in an Array subclass's fill: the fill emitter reads
@@ -20603,7 +20626,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        fwd_hoist_callable's would be read by the test before its write ran) */
     if (cmp_nilable) hoist = 0;
     int encl = c->nscope[id];
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = kloop ? TY_UNKNOWN : infer_type(c, recv);
     /* an Array or Hash subclass instance's call the builtin answers is the
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
@@ -20641,7 +20664,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                          (nt_int(nt, id, "dyn_arm", 0) &&
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
-                         cm_arity > 0;
+                         cm_arity > 0 || kloop;
     /* (and a builtin written in Ruby, `count(&b)` with a b that may be nil: its copy tells block_given? from the
        call as written, so the blockless call goes apart, as CRuby's `&nil` passes no block) */
     if (!blockless_form && (local_nilable || read_nilable) && !anon &&
@@ -20657,7 +20680,8 @@ int desugar_value_callable_forwards(Compiler *c) {
        overrides the bare-int default). */
     TyKind pty[4];
     int arity, two_pairs = 0;
-    if (sp_streq(name, "each_with_object")) {
+    if (kloop) arity = 0;
+    else if (sp_streq(name, "each_with_object")) {
       /* each_with_object(init) { |elem, memo| }: two params, the element and the
          accumulator. Array receivers only (a `{}` hash memo is unsupported even
          for a literal block). The memo type is recovered from how the callable
@@ -21021,7 +21045,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     int may_hash = !anon && ct == TY_POLY && psb_may_be_hash(c, ex);
     if (hoist)
       fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN, nil_hoist || capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
-                         nil_hoist || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
+                         nil_hoist || kloop || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
     /* (the receiver of a `&.` call, read ahead of the comparator's conversion) */
     const char *cmp_safe_recv = NULL;
     if (((cmp_nilable || (fill_nilable && cmp_name)) && nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)) &&

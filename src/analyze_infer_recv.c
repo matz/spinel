@@ -757,6 +757,12 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
 TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write) {
   int value = nt_ref(c->nt, write, "value");
   TyKind rhs = infer_type(c, value);
+  if (ty_is_object(lhs)) {
+    const char *op = nt_str(c->nt, write, "binary_operator");
+    int mi = op ? call_target(c, write, ty_object_class(lhs), op, 0, NULL) : -1;
+    if (mi >= 0 && c->scopes[mi].ret != TY_UNKNOWN) return (TyKind)c->scopes[mi].ret;
+    return lhs;
+  }
   /* `x **= e` is the power of the local by e: a Rational or boxed value where
      the Integer power is one */
   if (lhs == TY_INT && rhs == TY_INT && is_pow_op(nt_str(c->nt, write, "binary_operator"))) {

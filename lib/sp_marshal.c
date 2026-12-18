@@ -1114,6 +1114,28 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       else { mar_raise("ArgumentError", "unsupported user class in Marshal.load"); v = mk_nil(); }
       r->objs[id] = v; return v;
     }
+    case 'S': {
+      /* a Struct or Data: the class, then each member's name and value; a host
+         that sets sp_marshal_v.records makes the record and sets the members
+         by name (no `@`) */
+      if (!sp_marshal_v.records) mar_raise("ArgumentError", "unsupported type in Marshal.load");
+      int id = sp_mar_reg(r);
+      sp_RbVal clssym = sp_mar_r(r);
+      const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
+      sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
+      int ok = 0;
+      sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
+      if (!ok) mar_raise("ArgumentError", "undefined class/module in Marshal.load");
+      SP_GC_ROOT_RBVAL(v);
+      r->objs[id] = v;
+      long n = sp_mar_rlong(r);
+      for (long i = 0; i < n; i++) {
+        sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* member symbol */
+        sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* member value  */
+      }
+      sp_marshal_v.obj_load(cn, v, iv, &ok);
+      return v;
+    }
     case 'o': {
       /* the object is made and registered first, so an ivar that links back
          to it loads as the object itself; then its ivars are set */

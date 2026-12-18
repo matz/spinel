@@ -569,6 +569,17 @@ int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
   return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
 }
 
+/* json's #to_json of a core value leaves a block unused: `12.to_json { }` is `12.to_json`, a literal
+   block or a `&x` that runs nothing and hands a Proc or nil (a bound Method wrapper's `&__bam_b`). */
+int json_to_json_drops_block(Compiler *c, int id) {
+  if (call_unused_block(c, id) < 0) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  int bx = nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
+  /* (the wrapper's block parameter holds the Method call's block or NULL) */
+  if (bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode && sp_streq(nt_str(c->nt, bx, "name"), "__bam_b")) return 1;
+  return call_block_arg_callable(c, id);
+}
+
 /* Does call id read a boxed receiver's builtin row with a block? A `&b` a
    reader leaves unused (`o.take(1, &b)`) reads the blockless row, as the
    counted first and last do; its operand is converted all the same. */

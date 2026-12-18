@@ -27784,7 +27784,7 @@ void elab_const_keys(Compiler *c) {
   }
   free(rent);
   r->slot_builds = -1;
-  ((NodeTable *)nt)->version++;
+  nt_version_bump_unnoted((NodeTable *)nt);
   free(ent); free(skip);
   elab_names_end(&nx);
   for (int i = 0; i < ne; i++) { free(es[i].path); free(es[i].key); }

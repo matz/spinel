@@ -978,10 +978,10 @@ static const BuiltinOp bop_rows[] = {
   /* rationalize(eps): the simplest rational within eps of self, by the
      Float path (it builds the [self-eps, self+eps] interval) (#3057) */
   { TY_RATIONAL, "rationalize", 1,   1, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE,
-    "sp_rational_rationalize($r, sp_rational_to_f($e0))", BOP_K(TY_RATIONAL) },
+    "sp_rational_rationalize($r, sp_rational_to_f($e0), 1)", BOP_K(TY_RATIONAL) },
   /* a Complex epsilon: refused, as the Float conversion refuses it */
   { TY_RATIONAL, "rationalize", 1,   1, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE,
-    "sp_rational_rationalize($r, $f0)", BOP_K(TY_COMPLEX) },
+    "sp_rational_rationalize($r, $f0, 0)", BOP_K(TY_COMPLEX) },
   /* any other epsilon: Float#rationalize's emitter, which raises the
      NoMethodError for #abs CRuby raises for a value that is no number */
   { TY_RATIONAL, "rationalize", 1,   1, BF_ANY, TY_RATIONAL,   BOPE_FLOAT_RATIONALIZE },

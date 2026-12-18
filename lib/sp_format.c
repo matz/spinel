@@ -1067,12 +1067,16 @@ sp_Rational sp_float_rationalize(sp_float f, sp_float eps) {
   return sp_rational_new_wide(neg ? -n : n, d);
 }
 /* Rational#rationalize(eps) on the Float path: CRuby answers self when the
-   ends are equal, as they are when eps is 0 or (a Float eps) too small to
-   move self's Float value. */
-sp_Rational sp_rational_rationalize(sp_Rational r, sp_float eps) {
-  double x = fabs(sp_rational_to_f(r)), e = fabs((double)eps);
-  if (x - e == x + e) return r;
-  return sp_float_rationalize(sp_rational_to_f(r), eps);
+   ends are equal. A Float eps makes the ends Floats, equal when eps is too
+   small to move self's Float value. An exact eps (Integer, Rational) leaves
+   them equal only at 0; one too small for a Float interval answers the
+   simplest rational with self's Float value, not that Float's exact value. */
+sp_Rational sp_rational_rationalize(sp_Rational r, sp_float eps, int exact_eps) {
+  sp_float f = sp_rational_to_f(r);
+  double x = fabs(f), e = fabs((double)eps);
+  if (exact_eps && e == 0.0) return r;
+  if (x - e == x + e) return exact_eps ? sp_float_rationalize0(f) : r;
+  return sp_float_rationalize(f, eps);
 }
 /* No-arg rationalize: simplest rational that round-trips to this exact double,
    i.e. lying in the half-ulp interval around f. */

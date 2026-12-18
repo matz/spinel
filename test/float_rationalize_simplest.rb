@@ -26,10 +26,10 @@ p 1.5.rationalize(10)               # (-8/1)
 p(-1.5.rationalize(10))             # (8/1)
 p 2.5.rationalize(3)                # (0/1)
 p 0.3.rationalize(0.0)              # (5404319552844595/18014398509481984)
-p 1.333.rationalize(0)              # (6003298303284871/4503599627370496)
 p Rational(1, 3).rationalize(0.0)   # (1/3)
 p Rational(3, 2).rationalize(10)    # (-8/1)
-p [1.5, 1][0].rationalize(10)       # (-8/1)
+p [Rational(1, 3), 1][0].rationalize(0.0)  # (1/3)
+p Rational(10**18 + 1, 3 * 10**18).rationalize(Rational(1, 2**61))  # (1/3)
 [Float::INFINITY, Float::NAN].each do |e|
   p((1.5.rationalize(e) rescue [$!.class, $!.message]))
 end

@@ -10604,6 +10604,7 @@ static sp_RbVal sp_poly_with_m(sp_RbVal v, sp_RbVal ov) {
 sp_RbVal sp_poly_to_r_m_ops(sp_RbVal v, int ov);
 static inline sp_RbVal sp_poly_to_r_m(sp_RbVal v) { return sp_poly_to_r_m_ops(v, SP_OV_MODE); }
 sp_RbVal sp_poly_rationalize_m_ops(sp_RbVal v, int argc, sp_RbVal eps, const sp_PolyModeOps *ops);
+sp_Rational sp_rational_rationalize_v(sp_Rational r, sp_RbVal eps);  /* Rational#rationalize(boxed eps) */
 static inline sp_RbVal sp_poly_rationalize_m(sp_RbVal v, int argc, sp_RbVal eps) { return sp_poly_rationalize_m_ops(v, argc, eps, sp_poly_mode_ops()); }
 sp_RbVal sp_poly_to_c_m(sp_RbVal v);
 /* Array-reduction methods on a boxed array value -- an element of a poly array,

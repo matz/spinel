@@ -1573,10 +1573,20 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
     emit_rationalize_eps_raise(c, arg, b);
     buf_puts(b, " sp_float_rationalize0(0.0); })");
   }
-  else {
-    buf_printf(b, "%s(%s, ", x->rt == TY_RATIONAL ? "sp_rational_rationalize" : "sp_float_rationalize", r);
+  else if (x->rt != TY_RATIONAL) {
+    buf_printf(b, "sp_float_rationalize(%s, ", r);
     emit_rationalize_eps_float(c, arg, et, b);
     buf_puts(b, ")");
+  }
+  else if (ty_is_untyped(et)) {
+    buf_printf(b, "sp_rational_rationalize_v(%s, ", r);
+    emit_boxed(c, arg, b);
+    buf_puts(b, ")");
+  }
+  else {
+    buf_printf(b, "sp_rational_rationalize(%s, ", r);
+    emit_rationalize_eps_float(c, arg, et, b);
+    buf_printf(b, ", %d)", et != TY_FLOAT && et != TY_COMPLEX);
   }
   free(rf.p);
   return 1;

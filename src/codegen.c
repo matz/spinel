@@ -4935,6 +4935,86 @@ static int dsm_memo_host(Compiler *c, int si) {
   int m = dsm_memo_companion(c, si);
   return m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node) && env_per_class(c, &c->scopes[m]) ? m : -1;
 }
+/* Has class method si a version, another def of its name on its class (`def self.show` defined again, or a
+   `class Class` reopening's `def show` copied into a program class)? */
+static int cm_versioned(const Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (!s->is_cmethod || s->class_id < 0 || s->def_node < 0) return 0;
+  const char *dn = nt_str(c->nt, s->def_node, "name");
+  for (int q = 0; dn && q < c->nscopes; q++) {
+    const Scope *o = &c->scopes[q];
+    if (q == si || !o->is_cmethod || o->class_id != s->class_id || o->def_node < 0 || o->def_node == s->def_node) continue;
+    const char *on = nt_str(c->nt, o->def_node, "name");
+    if (on && sp_streq(on, dn)) return 1;
+  }
+  return 0;
+}
+/* The program classes below class d (every program class, for a `class Class` reopening) with a class-level
+   ivar named nm of their own held as d's is (its type and its nil), into out: how many, at most cap. A version of
+   an inherited class method reads the one of the class it runs on (cm_civ_picks) */
+static int cm_civ_family(Compiler *c, int d, const char *nm, int *out, int cap) {
+  const ClassInfo *di = &c->classes[d];
+  int dj = -1, n = 0;
+  for (int j = 0; j < di->nivars && dj < 0; j++) if (comp_ivar_on(di, j, IVS_CLASS) && sp_streq(di->ivars[j], nm)) dj = j;
+  if (dj < 0) return 0;
+  int any = d == comp_core_class(c, CORE_CLASS_REOPEN);
+  for (int k = 0; k < c->nclasses && n < cap; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (k == d || ki->is_builtin_const || ki->is_native_class || comp_class_is_module(c, ki)) continue;
+    int below = any;
+    for (int a = ki->parent, g = 0; !below && a >= 0 && g <= c->nclasses; a = c->classes[a].parent, g++) below = a == d;
+    if (!below) continue;
+    int kj = -1;
+    for (int j = 0; j < ki->nivars && kj < 0; j++) if (comp_ivar_on(ki, j, IVS_CLASS) && sp_streq(ki->ivars[j], nm)) kj = j;
+    if (kj < 0) continue;
+    TyKind dt = di->ivar_types[dj] == TY_UNKNOWN ? TY_INT : di->ivar_types[dj];
+    TyKind kt = ki->ivar_types[kj] == TY_UNKNOWN ? TY_INT : ki->ivar_types[kj];
+    if (dt != kt || civ_is_oint(c, d, dj) != civ_is_oint(c, k, kj)) continue;
+    out[n++] = k;
+  }
+  return n;
+}
+/* Does version si read a class-level ivar some class below its class holds too? */
+static int cm_versioned_civ(Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (!s->is_cmethod || s->class_id < 0) return 0;
+  const ClassInfo *di = &c->classes[s->class_id];
+  int any = 0;
+  for (int j = 0; j < di->nivars && !any; j++) any = comp_ivar_on(di, j, IVS_CLASS);
+  if (!any || !cm_versioned(c, si)) return 0;
+  int fam[1];
+  for (int j = 0; j < di->nivars; j++)
+    if (comp_ivar_on(di, j, IVS_CLASS) && cm_civ_family(c, c->scopes[si].class_id, di->ivars[j], fam, 1)) return 1;
+  return 0;
+}
+/* Around version si's function (cm_versioned_civ): each class-level ivar of its class that a class below holds
+   too names the one of the class the call runs on (_sp_cls), the class's own for any other; pop (after the
+   function) puts the names back */
+void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
+  const Scope *s = &c->scopes[si];
+  if (!cm_self_cls_node(s) || !cmethod_takes_self_cls(c, s) || !cm_versioned_civ(c, si)) return;
+  int d = s->class_id;
+  const ClassInfo *di = &c->classes[d];
+  int *fam = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int j = 0; j < di->nivars; j++) {
+    if (!comp_ivar_on(di, j, IVS_CLASS)) continue;
+    int nf = cm_civ_family(c, d, di->ivars[j], fam, c->nclasses);
+    if (!nf) continue;
+    const char *iv = iv_c(di->ivars[j] + 1);
+    for (int set = 0; set < 2; set++) {
+      if (set && !civ_defined_probed(c, di->ivars[j])) break;
+      const char *sf = set ? "__set" : "";
+      if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s%s\")\n", di->name, iv, sf); continue; }
+      buf_printf(b, "#pragma push_macro(\"civ_%s_%s%s\")\n#undef civ_%s_%s%s\n#define civ_%s_%s%s (*(", di->name, iv, sf,
+                 di->name, iv, sf, di->name, iv, sf);
+      for (int f = 0; f < nf; f++)
+        buf_printf(b, "!_sp_cls.name && _sp_cls.cls_id == %d ? &civ_%s_%s%s : ", fam[f], c->classes[fam[f]].name, iv, sf);
+      if (civ_slot_per_builtin(c, d)) buf_printf(b, "&civ_%s_%s%s__tab[SP_CIV_SLOT(_sp_cls)]))\n", di->name, iv, sf);
+      else buf_printf(b, "&civ_%s_%s%s))\n", di->name, iv, sf);
+    }
+  }
+  free(fam);
+}
 static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   const Scope *s = &c->scopes[si];
   w->ix[si] = w->low[si] = ++w->next;
@@ -4944,7 +5024,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
      method its arms call does: class_reopen_own_cmethod answers the table's method, not the entry) */
   int reopen_entry = s->entry && s->class_id >= 0 &&
                      (s->class_id == comp_core_class(c, CORE_CLASS_REOPEN) || s->class_id == module_reopen_class(c));
-  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0,
+  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0 ||
+            cm_versioned_civ(c, si),
       has_desc = 0;
   /* a descendant some reached code names (comp_new_receiver), off the
      class's descendant list rather than every class (#10546); a site
@@ -16085,10 +16166,17 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
   free(bx.p);
   return 1;
 }
+/* A reopened builtin class (`class Array; def each`): its values are the builtin's, boxed with the builtin's
+   class id, not objects of the program's class i, and its methods take the boxed value, so the hook has no arm
+   for i (an Array.new anywhere made it instantiated, and its arm passed a struct pointer the methods do not take) */
+static int obj_to_a_builtin_reopen(Compiler *c, int i) {
+  return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
+}
 int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
     if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0) return 1;
@@ -16131,6 +16219,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+      if (obj_to_a_builtin_reopen(c, i)) continue;
       char msg[512];
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
       int mi = h.mi, defc = h.def_class;
@@ -30938,7 +31027,9 @@ char *codegen_program(const NodeTable *nt) {
     size_t pm_at = body->len;
     int loop_callee = loop_callees && loop_callees[s];
     if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
+    emit_cm_civ_picks(c, s, 0, body);
     EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
+    emit_cm_civ_picks(c, s, 1, body);
     g_unsup_quiet = 0;
     if (g_ndiags == ndiag0 && poll_pure_wrapped(c, s)) poll_pure_split(c, s, body, pm_at);
     /* An instance method of a class no instance of which is ever built is

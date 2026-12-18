@@ -9602,6 +9602,14 @@ static int bam_priv_rebind(Compiler *c, int id) {
   comp_grow_node_arrays(c);
   return 1;
 }
+/* `to_json` on a core value once json is required: the package's
+   generator answers it (the to_json rules of the inference and the call
+   emitters), with no def of the name for a Method capture to find, and
+   `12.method(:to_json)` raised NameError. Its wrapper's body is the call. */
+static int json_core_to_json(const char *sym) {
+  return sp_streq(sym, "to_json") && sp_feature_required("json");
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -9979,7 +9987,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
          answers sym (sub_bcls) counts on its own) */
       bown = bsm || (bcls && !bool_op && (builtin_method_known(bcls, sym) || sub_bcls ||
              builtin_comparable_owns(bcls, sym) ||
-             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym)));
+             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym) ||
+             json_core_to_json(sym)));
       MethodLookup rml = { .def_class = -1 };
       /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
       int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);

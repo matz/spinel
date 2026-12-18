@@ -9810,6 +9810,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
                    `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
                 builtin_ignores_block_at(c, id, name) ||
+                /* (json's #to_json of a core value, json_to_json_drops_block) */
+                (sp_streq(name, "to_json") && sp_feature_required("json") && json_to_json_drops_block(c, id)) ||
                 /* (and the searches given the value to find, which CRuby
                    reads in place of the block: `x.count(3) { }`) */
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||

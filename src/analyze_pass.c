@@ -16788,15 +16788,18 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
      the Array to pushes: `REG << @items` or `def lists = [@items]` hands it
      where a push of another kind reaches it: ivar_fill_reads_safe. An ivar
      handed directly, `fill(@items)`, keeps the narrowing it had) */
-  if (via_reader && !ivar_fill_reads_safe(c, ivcls, ivname)) return 0;
   /* (and not under --int-overflow=promote, where a nil pushed into a
      filled Integer Array is stored but its block reads take the element
      as a plain Integer, so `e.nil?` answers false; a local filled the same
      way has that bug on master, which a reader's fill should not reach) */
   if (via_reader && g_traits_promote) return 0;
+  fill_check_kind(now);
+  int safe = !via_reader || ivar_fill_reads_safe(c, ivcls, ivname);
   /* (a pushing callee's record holds only where the Array goes nowhere
      else in it: param_fill_reads_safe) */
-  if (m && !param_fill_reads_safe(c, m, pname, provided)) return 0;
+  if (safe && m) safe = param_fill_reads_safe(c, m, pname, provided);
+  fill_check_kind(TY_UNKNOWN);
+  if (!safe) return 0;
   ty_ref_set(c, slot, now);
   return 1;
 }

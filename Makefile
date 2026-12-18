@@ -2505,6 +2505,16 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_IntArray \* iv_elig;' "$$tmp/pfr.c" && grep -q 'sp_PtrArray \* iv_pts;' "$$tmp/pfr.c" || { echo "infer-test: FAIL (push_through_param_fills_reader_ivar: a reader's empty ivar a callee pushes into stayed the general Array)"; ok=0; }; \
 	$(SPINEL) test/array_fill_param_beside_rest.rb -c --no-line-map -o "$$tmp/fbr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_fill_param_beside_rest did not compile)"; ok=0; }; \
 	grep -q 'sp_IntArray \* lv_ys' "$$tmp/fbr.c" && grep -q 'sp_IntArray \* lv_zs' "$$tmp/fbr.c" || { echo "infer-test: FAIL (array_fill_param_beside_rest: an empty [] pushed into through a parameter ahead of a rest parameter stayed the general Array)"; ok=0; }; \
+	$(SPINEL) test/array_fill_through_param_each.rb -c --no-line-map -o "$$tmp/fpe.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_fill_through_param_each did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* lv_xs' "$$tmp/fpe.c" || { echo "infer-test: FAIL (array_fill_through_param_each: an empty [] a callee pushes into and walks with each { } stayed the general Array)"; ok=0; }; \
+	$(SPINEL) test/reader_fill_each_walk.rb -c --no-line-map -o "$$tmp/rfe.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (reader_fill_each_walk did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* iv_items;' "$$tmp/rfe.c" || { echo "infer-test: FAIL (reader_fill_each_walk: a reader's empty ivar a callee pushes into, walked with each { }, stayed the general Array)"; ok=0; }; \
+	$(SPINEL) test/array_fill_answered_read_only.rb -c --no-line-map -o "$$tmp/aro.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_fill_answered_read_only did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* lv_xs' "$$tmp/aro.c" || { echo "infer-test: FAIL (array_fill_answered_read_only: an empty [] a callee pushes into, handed back only to be summed, stayed the general Array)"; ok=0; }; \
+	$(SPINEL) test/array_fill_walk_lambda_block.rb -c --no-line-map -o "$$tmp/wlb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_fill_walk_lambda_block did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* lv_xs' "$$tmp/wlb.c" || { echo "infer-test: FAIL (array_fill_walk_lambda_block: an empty [] a callee pushes into and walks with a lambda block stayed the general Array)"; ok=0; }; \
+	$(SPINEL) test/array_fill_answer_kept_in_local.rb -c --no-line-map -o "$$tmp/akl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_fill_answer_kept_in_local did not compile)"; ok=0; }; \
+	grep -q 'sp_IntArray \* lv_ys' "$$tmp/akl.c" || { echo "infer-test: FAIL (array_fill_answer_kept_in_local: a pusher's answer kept in a local only summed stayed the general Array)"; ok=0; }; \
 	rounds=$$(SP_FIXPOINT_LOG=1 $(SPINEL) test/infer/const_row_table_push_converges.rb -c --no-line-map -o "$$tmp/crp.c" 2>&1 | sed -n 's/^\[fp\] rounds=\([0-9]*\).*/\1/p' | tail -1); \
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for const_row_table_push_converges)"; ok=0;; \
 	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a push into a constant table of Integer or Float rows widened it to the general Array every round: the fixpoint ran to its cap)"; ok=0; };; \

@@ -8217,30 +8217,126 @@ static int param_for_arg_slot(Compiler *c, Scope *m, int pos, int argc) {
   return -1;
 }
 
+/* Is call `call` a walk of the Array that answers it and hands its block
+   only elements (`each { }`, `each_with_index { }`, `reverse_each { }`)?
+   Its builtin row has to say it answers its receiver as it was and yields
+   no receiver, it has to be called with a literal block or lambda, change no
+   container, and be no program method's. Its value is the Array again, so
+   the fill check climbs through it as through a push. */
+/* Does the program define a method `nm` where an Array may find it before
+   its builtin: in a reopened Array or Enumerable, or in a module while it
+   reopens Array (which may include it)? */
+static int array_method_reopened(Compiler *c, const char *nm) {
+  int array_open = 0, in_module = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = c->classes[k].name;
+    if (cn && sp_streq(cn, "Array")) array_open = 1;
+  }
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->def_node < 0 || !s->name || !sp_streq(s->name, nm) || s->class_id < 0) continue;
+    const char *cn = c->classes[s->class_id].name;
+    if (cn && (sp_streq(cn, "Array") || sp_streq(cn, "Enumerable"))) return 1;
+    if (comp_class_is_module(c, &c->classes[s->class_id])) in_module = 1;
+  }
+  return array_open && in_module;
+}
+
+/* The Array kind the fill being checked would give (fill_check_kind):
+   a walk passes only where its elements are scalars. A block may change
+   an element in place (`list.each { |a| a << "s" }`), and an element that
+   is itself an Array (TY_INT_ARRAY_ARRAY) holds the kind the fill typed,
+   where a push into it is no push the fill records. */
+static TyKind fill_kind = TY_UNKNOWN;
+void fill_check_kind(TyKind k) { fill_kind = k; }
+
+static int param_walk_call(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  if (fill_kind != TY_INT_ARRAY && fill_kind != TY_FLOAT_ARRAY && fill_kind != TY_STR_ARRAY) return 0;
+  const char *nm = nt_str(nt, call, "name");
+  int blk = nt_ref(nt, call, "block"), argc = 0;
+  nt_call_args(nt, call, &argc);
+  /* (a literal block, or a literal lambda handed as one: `&->(x) { }`) */
+  int lit = blk >= 0 && (nt_kind(nt, blk) == NK_BlockNode ||
+                         (nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0 &&
+                          nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_LambdaNode));
+  if (!nm || !lit || !bop_row_takes(BOP_ANY_ARRAY, nm, argc, 1) ||
+      bop_name_mutates(nm, BOP_MUT_CONTAINER) || !bop_answers_recv(BOP_ANY_ARRAY, nm, argc, 1) ||
+      cplan_user(c, call).mi >= 0 || array_method_reopened(c, nm)) return 0;
+  /* (its row has to answer the receiver as it was: one that stores the
+     block's values in it, `map!`, `fill { }`, IA_BLOCKVALS_INPLACE, denies) */
+  const IterRow *r = iter_row_of(BOP_ANY_ARRAY, nm, argc);
+  if (!r || r->answer != IA_RECV) return 0;
+  /* (and hand the block only elements and indices: a run of them,
+     `each_slice(1) { |s| s << "x" }`, is an Array of the receiver's kind
+     the block may push into, YS_SUB) */
+  for (int q = 0; q < r->nyield && q < 3; q++)
+    if (r->yield[q] != YS_ELEM && r->yield[q] != YS_INDEX) return 0;
+  return 1;
+}
+
+/* Is node x an argument Kernel's p, pp, print or puts writes out, which
+   keeps nothing? puts and print answer nil, p and pp the argument, so
+   their value has to be thrown away. */
+static int fill_print_arg(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int pc = par[x];
+  if (pc >= 0 && nt_kind(nt, pc) == NK_ArgumentsNode) pc = par[pc];
+  const char *pn = pc >= 0 && nt_kind(nt, pc) == NK_CallNode ? nt_str(nt, pc, "name") : NULL;
+  return pn && is_print_display_name(pn) && nt_ref(nt, pc, "receiver") < 0 && nt_ref(nt, pc, "block") < 0 &&
+         cplan_user(c, pc).mi < 0 && (is_text_print(pn) || an_node_dropped(c, pc));
+}
+
 /* Is read `r` of parameter `name` of method m one that leaves the Array
-   to the method's pushes? Up through the pushes on it, which answer it,
-   the value has to be thrown away (an_node_dropped), be the receiver of a
-   call param_call_keeps_recv takes, or be a value the method answers (the
-   call site decides that one: param_fill_answered). A read passed on in
+   to the method's pushes? Up through the pushes and walks on it, which
+   answer it (param_push_call, param_walk_call), the value has to be
+   thrown away (an_node_dropped), be the receiver of a call
+   param_call_keeps_recv takes, or be a value the method answers (the call
+   site decides that one: param_fill_answered). A read passed on in
    the same place to the method itself (`walk(n - 1, out)`) is read by the
    same check. */
 static int param_answered(Compiler *c, Scope *m, const char *name, int provided);
 static int param_fill_answered(Compiler *c, Scope *m, const char *name, int provided);
+/* (set where param_fill_read_ok took a read through a walk: only that
+   fill, which master refuses, needs caller_local_answered; master's own
+   fills keep master's checks) */
+static int fill_walk_seen;
+/* (set where a push the check took stores a value no literal scalar spells:
+   under --int-overflow=promote that may be a nil, which a filled Integer
+   Array's block reads lose) */
+static int fill_push_nonliteral;
 static int param_fill_read_ok(Compiler *c, Scope *m, const char *name, int r, const int *leaves, int nleaves) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
-  int x = r;
+  int x = r, walked = 0;
   for (;;) {
     VpUp up;
     if (vp_climb(nt, par, x, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
         nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node) {
-      if (param_call_keeps_recv(c, up.parent)) return 1;
-      if (!param_push_call(c, up.parent)) return 0;
+      /* (a call chained on a walk's answer: its value is the walked
+         Array's again, or one built from it, `each_with_object([])`) */
+      if (param_call_keeps_recv(c, up.parent)) return !walked;
+      /* (a push on a walk's answer is no push the fill records) */
+      if (param_walk_call(c, up.parent)) walked = fill_walk_seen = 1;
+      else if (walked || !param_push_call(c, up.parent)) return 0;
+      else {
+        int pc = 0;
+        const int *pv = nt_call_args(nt, up.parent, &pc);
+        for (int q = 0; q < pc; q++) {
+          NodeKind vk = nt_kind(nt, pv[q]);
+          if (vk != NK_IntegerNode && vk != NK_FloatNode && vk != NK_StringNode) fill_push_nonliteral = 1;
+        }
+      }
       x = up.parent;
       continue;
     }
     break;
   }
+  /* (a walk's answer is the Array again, and where it goes, as a value of
+     the method or anywhere else, no check here follows: only one thrown
+     away is safe) */
+  if (walked) return an_node_dropped(c, x);
   if (an_node_dropped(c, x)) return 1;
   for (int i = 0; i < nleaves; i++)
     if (leaves[i] == x) return 1;
@@ -8288,6 +8384,217 @@ static int param_fill_answered(Compiler *c, Scope *m, const char *name, int prov
   for (int i = 0; i < nl; i++)
     if (leaves[i] == call) return 0;
   return 1;
+}
+
+/* Is node x the value of a `return` inside a block or a lambda? It goes
+   to whatever called that, which neither an_node_dropped, the method's
+   leaves nor param_answered's use of the call see:
+   `r = lambda { return add(ys, 2) }.call`. */
+static int returned_from_block(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int ret = 0;
+  for (int u = par[x]; u >= 0 && nt_kind(nt, u) != NK_DefNode; u = par[u]) {
+    NodeKind uk = nt_kind(nt, u);
+    if (uk == NK_ReturnNode) ret = 1;
+    else if (ret && (uk == NK_BlockNode || uk == NK_LambdaNode)) return 1;
+  }
+  return 0;
+}
+
+/* Does the value of call `call`, the Array a method hands back, stay
+   where no push of another kind reaches it? Up through walks of it, it has
+   to be thrown away, be the receiver of a call param_call_keeps_recv takes,
+   be written out by p or puts (fill_print_arg), or, once (depth 0), be a
+   value of the method it stands in whose every call, by name only
+   (cplan_method_value_named_only, no Symbol or String spelling it), is
+   such a value itself (`def mk; ...; dump(xs); end` read as `mk.sum`). */
+static int answered_value_safe(Compiler *c, int call, int depth) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int x = call;
+  for (;;) {
+    VpUp up;
+    if (vp_climb(nt, par, x, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
+        nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node) {
+      if (param_call_keeps_recv(c, up.parent)) return 1;
+      if (!param_walk_call(c, up.parent)) return 0;
+      x = up.parent;
+      continue;
+    }
+    break;
+  }
+  if (returned_from_block(c, x)) return 0;
+  if (an_node_dropped(c, x) || fill_print_arg(c, x)) return 1;
+  if (depth > 0) return 0;
+  /* (a local the value is written to, whose own value is thrown away and
+     each of whose reads is such a value itself: `ys = add(xs, 2); p ys.sum`) */
+  int w = par[x];
+  if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && nt_ref(nt, w, "value") == x) {
+    const char *vn = nt_str(nt, w, "name");
+    if (!vn || !an_node_dropped(c, w)) return 0;
+    int root = w;
+    while (par[root] >= 0 && nt_kind(nt, root) != NK_DefNode) root = par[root];
+    int n = 0, ok = 1;
+    int *ids = nt_subtree_ids((NodeTable *)nt, &root, 1, &n);
+    for (int i = 0; i < n && ok; i++) {
+      NodeKind k = nt_kind(nt, ids[i]);
+      const char *nm = nt_str(nt, ids[i], "name");
+      if (!nm || !sp_streq(nm, vn)) continue;
+      if (k == NK_LocalVariableReadNode) ok = answered_value_safe(c, ids[i], 1);
+      else if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableTargetNode && k != NK_RequiredParameterNode &&
+               k != NK_OptionalParameterNode && k != NK_BlockParameterNode)
+        ok = 0;
+    }
+    free(ids);
+    return ok;
+  }
+  Scope *s = comp_scope_of(c, x);
+  if (!s || s < c->scopes || s >= c->scopes + c->nscopes || s->def_node < 0 || !s->name) return 0;
+  /* (a leaf inside a block or a lambda answers that, not the method:
+     `lambda { return add(ys, 2) }.call` hands the Array to the caller of
+     the lambda, though method_value_leaves_or_nil lists the return) */
+  for (int u = par[x]; u >= 0 && nt_kind(nt, u) != NK_DefNode; u = par[u]) {
+    NodeKind uk = nt_kind(nt, u);
+    if (uk == NK_BlockNode || uk == NK_LambdaNode) return 0;
+  }
+  int mi = (int)(s - c->scopes), leaves[64], hit = 0;
+  int n = method_value_leaves_or_nil(c, mi, leaves, 64);
+  for (int i = 0; i < n && i < 64; i++)
+    if (leaves[i] == x) hit = 1;
+  if (!hit || !cplan_method_value_named_only(c, mi)) return 0;
+  static const NodeKind spells[] = { NK_SymbolNode, NK_StringNode };
+  static const char *const fields[] = { "value", "content" };
+  for (size_t q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, spells[q], id) {
+      const char *v = nt_str(nt, id, fields[q]);
+      if (v && sp_streq(v, s->name)) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, s->name) && !answered_value_safe(c, id, 1)) return 0;
+  }
+  return 1;
+}
+
+/* The local reads under a scope body handed as a call's argument, keyed
+   by their name's hash: one index per body, rebuilt when the node table
+   grows. */
+typedef struct { unsigned h; int id; } ArgRead;
+static int argread_cmp(const void *a, const void *b) {
+  unsigned x = ((const ArgRead *)a)->h, y = ((const ArgRead *)b)->h;
+  return x < y ? -1 : x > y;
+}
+static ArgRead *argread_of(Compiler *c, int root, int *out_n) {
+  static int at_root = -1, at_count = -1, at_n = 0;
+  static ArgRead *at = NULL;
+  const NodeTable *nt = c->nt;
+  if (root != at_root || nt->count != at_count) {
+    const int *par = comp_parent_map(c);
+    int n = 0;
+    int *ids = nt_subtree_ids((NodeTable *)nt, &root, 1, &n);
+    free(at);
+    at = sp_xmalloc(sizeof *at * (size_t)(n > 0 ? n : 1));
+    at_n = 0;
+    for (int i = 0; i < n; i++) {
+      int id = ids[i];
+      NodeKind pk = par[id] >= 0 ? nt_kind(nt, par[id]) : NK_ArgumentsNode;
+      if (nt_kind(nt, id) != NK_LocalVariableReadNode || par[id] < 0 ||
+          (pk != NK_ArgumentsNode && pk != NK_ArrayNode && pk != NK_AssocNode && pk != NK_SplatNode &&
+           pk != NK_KeywordHashNode && pk != NK_HashNode))
+        continue;
+      const char *vn = nt_str(nt, id, "name");
+      if (!vn) continue;
+      at[at_n].h = sp_strhash(vn);
+      at[at_n].id = id;
+      at_n++;
+    }
+    free(ids);
+    qsort(at, (size_t)at_n, sizeof *at, argread_cmp);
+    at_root = root;
+    at_count = nt->count;
+  }
+  *out_n = at_n;
+  return at;
+}
+
+/* Is a call of this name, its method not one the plan names, one that
+   runs a Method's or a Proc's code with its arguments? */
+static int fill_arg_to_callable(const char *cn) {
+  static const char *const names[] = { "call", "()", "===", "yield", "[]", "curry", "send", "public_send",
+                                       "__send__", "instance_exec", "class_exec", "module_exec", "to_proc" };
+  if (!cn) return 1;
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+    if (sp_streq(cn, names[i])) return 1;
+  return 0;
+}
+
+/* Does another read of the caller's local `provided` reads hand its Array
+   to a program method that may answer it (param_answered) where that
+   call's value is not kept safe (answered_value_safe)? `r = add(xs, 2)`
+   or `r = get(xs)` hands the caller the filled Array again, and a push of
+   another kind through `r` is no push the fill records. A read passed with
+   a splat, a block or keywords, or at a position the method has no
+   parameter for, may too. */
+static int caller_local_answered(Compiler *c, int provided, int walk) {
+  const NodeTable *nt = c->nt;
+  if (provided < 0 || nt_kind(nt, provided) != NK_LocalVariableReadNode) return 0;
+  const char *name = nt_str(nt, provided, "name");
+  if (!name) return 1;
+  const int *par = comp_parent_map(c);
+  /* (the providing call itself, returned from a block or a lambda) */
+  int pcall = par[provided];
+  if (pcall >= 0 && nt_kind(nt, pcall) == NK_ArgumentsNode) pcall = par[pcall];
+  if (pcall >= 0 && returned_from_block(c, pcall) && !answered_value_safe(c, pcall, 0)) return 1;
+  /* (the local lives in the enclosing def, or the program's top level: a
+     block or a lambda shares it, so their scopes are not the body to scan) */
+  int root = provided;
+  while (par[root] >= 0 && nt_kind(nt, root) != NK_DefNode) root = par[root];
+  if (nt_kind(nt, root) == NK_DefNode && nt_ref(nt, root, "body") >= 0) root = nt_ref(nt, root, "body");
+  int n = 0;
+  ArgRead *ar = argread_of(c, root, &n);
+  unsigned h = sp_strhash(name);
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (ar[mid].h < h) lo = mid + 1; else hi = mid;
+  }
+  for (int i = lo; i < n && ar[i].h == h; i++) {
+    int id = ar[i].id;
+    const char *vn = nt_str(nt, id, "name");
+    if (id == provided || !vn || !sp_streq(vn, name)) continue;
+    /* (an element of a literal or a splat: a block parameter or a callee
+       may get the Array from there, `[xs].map { |l| add(l, 3) }`) */
+    if (nt_kind(nt, par[id]) != NK_ArgumentsNode) {
+      if (walk) return 1;
+      continue;
+    }
+    int call = par[par[id]];
+    /* (an argument of a `yield` or a `super`, which hands it to code no
+       plan names: `yield xs`) */
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode) {
+      if (walk) return 1;
+      continue;
+    }
+    int mi = cplan_user(c, call).mi;
+    /* (a Method's or a Proc's call, which runs code no plan names:
+       `method(:get).call(xs)`) */
+    if (mi < 0 && walk && fill_arg_to_callable(nt_str(nt, call, "name"))) return 1;
+    if (mi < 0) continue;
+    int argc = 0, pos = -1;
+    const int *av = nt_call_args(nt, call, &argc);
+    for (int k = 0; k < argc; k++)
+      if (av[k] == id) pos = k;
+    if (pos < 0) continue;
+    Scope *m = &c->scopes[mi];
+    /* (the parameter the call binds, not the one at the argument's position) */
+    int pk = param_for_arg_slot(c, m, pos, argc);
+    if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) || pk < 0 ||
+        !m->pnames[pk] ||
+        ((param_answered(c, m, m->pnames[pk], id) || returned_from_block(c, call)) && !answered_value_safe(c, call, 0)))
+      return 1;
+  }
+  return 0;
 }
 
 /* May the empty Array argument `provided` of a call into method m take,
@@ -8431,6 +8738,64 @@ static int rest_param_bars_fill(Compiler *c, Scope *m, const char *name) {
   return 1;
 }
 
+/* For a fill that took a walk, which master refuses: is every other read
+   of the caller's local `provided` reads one that keeps the Array where
+   no push of another kind reaches it unseen? Each has to be a value
+   answered_value_safe keeps (thrown away, written out, the receiver of a
+   call that leaves it alone, a walk, a safe local or method value), or an
+   argument, at a parameter's own position, of a program method whose own
+   fill check holds for it. Anything else (`keep(xs)` storing it, `h.store(:k,
+   xs)`, `arr << xs`, `Thread.new(xs)`, `"#{xs}"`) denies: master's checks
+   never saw this fill. (A check of such a callee does not scan the
+   caller again: the scan in progress covers its reads.) */
+static int walk_fill_scan_depth;
+static int walk_fill_caller_uses_safe(Compiler *c, int provided) {
+  const NodeTable *nt = c->nt;
+  if (provided < 0 || nt_kind(nt, provided) != NK_LocalVariableReadNode) return 1;
+  if (walk_fill_scan_depth > 0) return 1;
+  const char *name = nt_str(nt, provided, "name");
+  if (!name) return 0;
+  const int *par = comp_parent_map(c);
+  int root = provided;
+  while (par[root] >= 0 && nt_kind(nt, root) != NK_DefNode) root = par[root];
+  int pdef = nt_kind(nt, root) == NK_DefNode ? root : -1;
+  if (pdef >= 0 && nt_ref(nt, root, "body") >= 0) root = nt_ref(nt, root, "body");
+  int n = 0, ok = 1;
+  int *ids = nt_subtree_ids((NodeTable *)nt, &root, 1, &n);
+  walk_fill_scan_depth++;
+  int saved = fill_walk_seen, saved_nl = fill_push_nonliteral;
+  for (int i = 0; i < n && ok; i++) {
+    int id = ids[i];
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, name)) continue;
+    /* (a write binds another value, which hands this Array nowhere; a
+       local of the name in another def is another local) */
+    if (k != NK_LocalVariableReadNode || id == provided) continue;
+    int d = par[id];
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+    if (d != pdef) continue;
+    if (answered_value_safe(c, id, 0)) continue;
+    int call = par[id] >= 0 && nt_kind(nt, par[id]) == NK_ArgumentsNode ? par[par[id]] : -1;
+    int mi = call >= 0 && nt_kind(nt, call) == NK_CallNode ? cplan_user(c, call).mi : -1;
+    if (mi < 0) { ok = 0; continue; }
+    int argc = 0, pos = -1;
+    const int *av = nt_call_args(nt, call, &argc);
+    for (int q = 0; q < argc; q++)
+      if (av[q] == id) pos = q;
+    Scope *m2 = &c->scopes[mi];
+    int pk = pos >= 0 ? param_for_arg_slot(c, m2, pos, argc) : -1;
+    if (pk < 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
+        !m2->pnames[pk] || !param_fill_reads_safe(c, m2, m2->pnames[pk], id))
+      ok = 0;
+  }
+  fill_walk_seen = saved;
+  fill_push_nonliteral = saved_nl;
+  walk_fill_scan_depth--;
+  free(ids);
+  return ok;
+}
+
 int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided) {
   const NodeTable *nt = c->nt;
   if (!m || !name || m->body < 0 || m->def_node < 0) return 0;
@@ -8438,6 +8803,7 @@ int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided)
      check here sees: `pick(n).take(xs)` reaching a subclass's `take` that
      keeps it; and a rest parameter's Array is not the argument) */
   if (rest_param_bars_fill(c, m, name) || fill_callee_may_differ(c, m, provided)) return 0;
+  fill_walk_seen = fill_push_nonliteral = 0;
   for (int k = 0; k < m->nparams; k++) {
     int dv = m->pdefault ? m->pdefault[k] : -1;
     if (dv >= 0 && !param_reads_safe(c, dv, name)) return 0;
@@ -8460,26 +8826,41 @@ int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided)
       ok = 0;
   }
   free(ids);
-  return ok && !param_fill_answered(c, m, name, provided);
+  if (!ok || param_fill_answered(c, m, name, provided)) return 0;
+  if (!fill_walk_seen) return 1;
+  /* (a walk fill, which master refuses: the caller's other uses of what it
+     handed have to be checked too. A local's are here; a reader's ivar has
+     every read checked (ivar_fill_reads_safe); anything else, a direct
+     `@items` whose other reads nothing here walks, denies) */
+  int arg = nt_paren_single(c->nt, provided);
+  if (arg < 0 || (g_traits_promote && fill_push_nonliteral)) return 0;
+  NodeKind ak = nt_kind(nt, arg);
+  if (ak == NK_CallNode) return 1;
+  if (ak != NK_LocalVariableReadNode) return 0;
+  return !caller_local_answered(c, arg, 1) && walk_fill_caller_uses_safe(c, arg);
 }
 
 /* Does read `r` of the instance variable a reader answers leave its Array
-   to pushes? Up through the pushes on it, the value has to be thrown away,
-   be the receiver of a call param_call_keeps_recv takes, be a value of the
-   reader `reader` itself (whose calls the alias propagation follows) or
+   to pushes? Up through the pushes and walks on it, the value has to be
+   thrown away, be the receiver of a call param_call_keeps_recv takes, be
+   a value of the reader `reader` itself (whose calls the alias propagation follows) or
    of a method whose value nothing reads (cplan_method_value_read), or
    be handed, at a parameter's own position, to a program method whose
    fill check holds for it (param_fill_reads_safe). */
 static int ivar_fill_read_ok(Compiler *c, int r, const char *reader) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
-  int x = r;
+  int x = r, walked = 0;
   for (;;) {
     VpUp up;
     if (vp_climb(nt, par, x, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
         nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node) {
-      if (param_call_keeps_recv(c, up.parent)) return 1;
-      if (!param_push_call(c, up.parent)) return 0;
+      /* (a call chained on a walk's answer: its value is the walked
+         Array's again, or one built from it, `each_with_object([])`) */
+      if (param_call_keeps_recv(c, up.parent)) return !walked;
+      /* (a push on a walk's answer is no push the fill records) */
+      if (param_walk_call(c, up.parent)) walked = 1;
+      else if (walked || !param_push_call(c, up.parent)) return 0;
       x = up.parent;
       continue;
     }
@@ -8497,17 +8878,8 @@ static int ivar_fill_read_ok(Compiler *c, int r, const char *reader) {
         if (leaves[i] == x) return 1;
     }
   }
-  /* (an argument Kernel's p, pp, print or puts writes out, which keeps
-     nothing: puts and print answer nil, p and pp the argument, so their
-     value has to be thrown away) */
-  {
-    int pc = par[x];
-    if (pc >= 0 && nt_kind(nt, pc) == NK_ArgumentsNode) pc = par[pc];
-    const char *pn = pc >= 0 && nt_kind(nt, pc) == NK_CallNode ? nt_str(nt, pc, "name") : NULL;
-    if (pn && is_print_display_name(pn) && nt_ref(nt, pc, "receiver") < 0 && nt_ref(nt, pc, "block") < 0 &&
-        cplan_user(c, pc).mi < 0 && (is_text_print(pn) || an_node_dropped(c, pc)))
-      return 1;
-  }
+  /* (an argument Kernel's p, pp, print or puts writes out: fill_print_arg) */
+  if (fill_print_arg(c, x)) return 1;
   if (x != r) return 0;
   int call = par[r];
   if (call >= 0 && nt_kind(nt, call) == NK_ArgumentsNode) call = par[call];

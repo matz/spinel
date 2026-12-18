@@ -166,9 +166,13 @@ class DateTime < Date
   end
 
   private def _plus_fraction(r)
-    extra_sec = r * 86400
-    total_r   = Rational(@jd) * 86400 + @hour * 3600 + @min * 60 + @sec + @sec_fraction + extra_sec
-    _from_total_sec_r(total_r)
+    days, day_fraction = r.divmod(1)
+    seconds, fraction = (day_fraction * 86400).divmod(1)
+    carry, fraction = (@sec_fraction + fraction).divmod(1)
+    day_carry, seconds = (@hour * 3600 + @min * 60 + @sec + seconds + carry).divmod(86400)
+    h, seconds = seconds.divmod(3600)
+    m, s = seconds.divmod(60)
+    self.class.__send__(:_new_dt_from_jd_time, @jd + (days + day_carry), h, m, s, fraction, @of, @start)
   end
 
   # call-seq:
@@ -1040,18 +1044,6 @@ class DateTime < Date
     else
       [Integer(second), 0r]
     end
-  end
-
-  def _from_total_sec_r(total_r)
-    jd  = (total_r / 86400).floor
-    rem = total_r - jd * 86400
-    h   = rem.to_i / 3600
-    rem -= h * 3600
-    m   = rem.to_i / 60
-    s_r = rem - m * 60
-    s_i = s_r.floor
-    s_f = s_r - s_i
-    self.class.__send__(:_new_dt_from_jd_time,jd, h, m, s_i, s_f, @of, @start)
   end
 
 end

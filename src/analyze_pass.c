@@ -18427,8 +18427,7 @@ static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
   if (nm && recv >= 0) {
-    if (want_hash && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nm, "new") &&
-        nt_name_is(nt, recv, SYM_HASH_CLS) && cplan_const_user(c, node, recv, 1).mi < 0)
+    if (want_hash && cplan_plain_hash_new(c, node, 1))
       return 1;
     TyKind rt = infer_type(c, recv);
     if ((want_hash ? ty_is_hash(rt) : ty_is_array(rt)) &&

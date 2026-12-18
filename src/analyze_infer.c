@@ -1297,50 +1297,46 @@ int an_live_user_defines_or_reads(Compiler *c, const char *name) {
 
 void sp_narrow_memo_bump(void) { g_narrow_gen++; }
 
-/* Is node `id` the receiver of some call? Asked while typing every
-   `Hash.new` (#3823), it walked every call in the program per ask, per round
-   (rubys/roundhouse#72). A bit per node, rebuilt per fixpoint iteration like
-   the narrow memo above, and when the table grows. */
-static unsigned char *g_recv_used;
-static unsigned g_recv_gen;
-static const NodeTable *g_recv_nt;
-static int g_recv_cnt = -1;
-static int node_is_call_receiver(Compiler *c, int id) {
+/* A Hash used directly as a receiver, argument, optional default or
+   literal element has no local writes to pick a layout (#3823, #3878).
+   Index those uses once per inference round without renaming calls. */
+enum { HASH_VALUE = 1, HASH_ARGUMENT = 2 };
+static unsigned char *g_box_hash_used;
+static unsigned g_box_hash_gen;
+static const NodeTable *g_box_hash_nt;
+static int g_box_hash_cnt = -1;
+static int hash_needs_boxed_layout(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (g_recv_gen != g_narrow_gen || g_recv_nt != nt || g_recv_cnt != nt->count) {
-    free(g_recv_used);
-    g_recv_used = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
+  if (g_box_hash_gen != g_narrow_gen || g_box_hash_nt != nt || g_box_hash_cnt != nt->count) {
+    free(g_box_hash_used);
+    g_box_hash_used = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
     NT_FOREACH_KIND(nt, NK_CallNode, use) {
       int r = nt_ref(nt, use, "receiver");
-      if (r >= 0 && r < nt->count) g_recv_used[r] = 1;
+      if (r >= 0 && r < nt->count) g_box_hash_used[r] |= HASH_VALUE;
+      int n;
+      const int *av = nt_call_args(nt, use, &n);
+      for (int j = 0; j < n; j++)
+        if (av[j] >= 0 && av[j] < nt->count) g_box_hash_used[av[j]] |= HASH_ARGUMENT;
     }
-    g_recv_gen = g_narrow_gen; g_recv_nt = nt; g_recv_cnt = nt->count;
-  }
-  return id >= 0 && id < g_recv_cnt && g_recv_used[id];
-}
-
-/* Whether node `id` is an element of an array literal or a value of a hash
-   literal: a value placed straight into a container, with no local of its
-   own whose uses could narrow it. Cached per node table like the receiver
-   set above. */
-static unsigned char *g_elem_used; static int g_elem_cnt = -1, g_elem_gen = -1;
-static const NodeTable *g_elem_nt;
-static int node_is_container_elem(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (g_elem_gen != g_narrow_gen || g_elem_nt != nt || g_elem_cnt != nt->count) {
-    free(g_elem_used);
-    g_elem_used = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
+    NT_FOREACH_KIND(nt, NK_OptionalParameterNode, a) {
+      int v = nt_ref(nt, a, "value");
+      if (v >= 0 && v < nt->count) g_box_hash_used[v] |= HASH_ARGUMENT;
+    }
     NT_FOREACH_KIND(nt, NK_ArrayNode, a) {
       int en = 0; const int *el = nt_arr(nt, a, "elements", &en);
-      for (int k = 0; k < en; k++) if (el[k] >= 0 && el[k] < nt->count) g_elem_used[el[k]] = 1;
+      for (int k = 0; k < en; k++) if (el[k] >= 0 && el[k] < nt->count) g_box_hash_used[el[k]] |= HASH_VALUE;
     }
     NT_FOREACH_KIND(nt, NK_AssocNode, a) {
       int v = nt_ref(nt, a, "value");
-      if (v >= 0 && v < nt->count) g_elem_used[v] = 1;
+      if (v >= 0 && v < nt->count) g_box_hash_used[v] |= HASH_VALUE;
     }
-    g_elem_gen = g_narrow_gen; g_elem_nt = nt; g_elem_cnt = nt->count;
+    g_box_hash_gen = g_narrow_gen; g_box_hash_nt = nt; g_box_hash_cnt = nt->count;
   }
-  return id >= 0 && id < g_elem_cnt && g_elem_used[id];
+  if (id < 0 || id >= g_box_hash_cnt) return 0;
+  /* An argument can force allocation at the receiving parameter's
+     layout only when this call reaches the builtin constructor. */
+  unsigned use = g_box_hash_used[id];
+  return (use & HASH_VALUE) || ((use & HASH_ARGUMENT) && cplan_hash_new(c, id, 1));
 }
 
 /* ---- A hash whose values are all one class (#4846) ----
@@ -6576,10 +6572,26 @@ static int infer_builder_new(Compiler *c, int id, const char *cn, int argc, TyKi
   *out = TY_CLASS;
   return 1;
 }
+/* A returned Hash can still be narrowed by the caller (#4291, #4304).
+   Wait for that evidence before supplying a fallback for a method tail. */
+static TyKind infer_hash_new(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") >= 0 ||
+      (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH) ||
+      hash_needs_boxed_layout(c, id))
+    return TY_POLY_POLY_HASH;
+  if (g_infer_optimistic) return TY_UNKNOWN;
+  Scope *m = comp_scope_of(c, id);
+  if (!m || m->body < 0 || (ty_is_hash(m->ret) && m->ret != TY_POLY_POLY_HASH)) return TY_UNKNOWN;
+  int n = 0;
+  const int *body = nt_arr(nt, m->body, "body", &n);
+  return n && body[n - 1] == id ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+}
+
 /* A constructor call: a class's .new, and the builtin constructors (infer_call_inner's rules, in their order) */
 static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Class.new(...) -> an instance of that class; built-in .new constructors */
-  if (recv >= 0 && (is_hash_constructor(name))) {
+  if (recv >= 0 && is_new_name(name)) {
     NodeKind rk = nt_kind(nt, recv);
     if (const_recv_is_value(c, recv)) return 0;
     /* a namespaced class (M::Sub) or root-qualified builtin (::Array etc) */
@@ -6613,8 +6625,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; }
       if (cn && (is_object_base_name(cn))) { *out = TY_POLY; return 1; }
       if (cn && sp_streq(cn, "String")) { *out = TY_STRING; return 1; }
-      if (cn && sp_streq(cn, "Hash"))
-        { *out = sp_streq(name, "__hash_new_default") ? TY_POLY_POLY_HASH : TY_UNKNOWN; return 1; }
+      if (cn && sp_streq(cn, "Hash")) { *out = infer_hash_new(c, id); return 1; }
       if (cn && sp_streq(cn, "Regexp")) { *out = TY_REGEX; return 1; }
       if (cn && sp_streq(cn, "Fiber")) { *out = TY_FIBER; return 1; }
       if (cn && sp_streq(cn, "File")) { *out = TY_IO; return 1; }   /* File.new is File.open (#2779) */
@@ -6727,57 +6738,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; } /* Array.new / Array.new(n) */
       if (cn && (is_object_base_name(cn))) { *out = TY_POLY; return 1; }  /* identity sentinel */
       if (cn && sp_streq(cn, "String")) { *out = TY_STRING; return 1; }
-      /* Hash.new { |hash, key| default } : a poly-keyed poly hash with a
-         default-proc (the block computes the missing-key value). A default-block
-         hash is polymorphic by nature (keys are populated dynamically), so the
-         faithful PolyPoly variant boxes each key by value -- inspect then renders
-         symbol keys as `a:`, string keys as `"a"=>`, etc., all correctly. */
-      if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0) { *out = TY_POLY_POLY_HASH; return 1; }
-      if (cn && sp_streq(cn, "Hash")) {
-        /* argument-position Hash.new was renamed: PolyPoly; else key usage decides */
-        if (sp_streq(name, "__hash_new_default")) { *out = TY_POLY_POLY_HASH; return 1; }
-        /* keys of more than one class are written into it (#3927) */
-        if (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH)
-          { *out = TY_POLY_POLY_HASH; return 1; }
-        /* A Hash.new called on DIRECTLY has no key usage to decide it, and
-           staying unknown made every method on it an unresolved call
-           ("undefined method 'fetch' for unknown", #3823). The faithful
-           variant is the one the argument position already uses. */
-        if (node_is_call_receiver(c, id)) { *out = TY_POLY_POLY_HASH; return 1; }
-        /* ...and so does one placed straight into an array or hash literal
-           (`[Hash.new(4), 0]`): left unknown, the array took an Integer
-           element and the build failed */
-        if (node_is_container_elem(c, id)) { *out = TY_POLY_POLY_HASH; return 1; }
-        /* ...and a Hash.new that is a method's VALUE has no receiver use of
-           its own either, so it stayed unknown and the method emitted as
-           void: `def mk = Hash.new(0)` answered nothing, and every call on
-           the result reported Hash.new itself as undefined (#4291). The
-           value position is the same "nothing narrows it" case the receiver
-           scan above covers. */
-        {
-          Scope *hs = comp_scope_of(c, id);
-          if (hs && hs->body >= 0) {
-            int hbn = 0; const int *hbb = nt_arr(nt, hs->body, "body", &hbn);
-            /* ...but only when nothing else settles the method. The CALLERS
-               narrow a returned Hash.new -- `h = str_hash; h["k"] = "v"`
-               gives Hash[String, String] -- and answering the widest variant
-               here overrode that narrowing rather than filling in an unknown,
-               re-emitting every such helper as a poly hash (#4304).
-
-               Both halves below are load-bearing, and neither alone fixes it.
-               The wait: the callers' narrowing happens during the optimistic
-               rounds, so answering there latches the widest variant before
-               there is anything to stand aside for. The concrete test: once
-               the rounds have settled, a return that reached a real variant
-               is not the "nothing narrows it" case, and without this test the
-               final round widens it straight back. */
-            int narrowed = g_infer_optimistic ||
-                           (ty_is_hash(hs->ret) && hs->ret != TY_POLY_POLY_HASH);
-            if (hbb && hbn > 0 && hbb[hbn - 1] == id && !narrowed) { *out = TY_POLY_POLY_HASH; return 1; }
-          }
-        }
-        { *out = TY_UNKNOWN; return 1; }
-      }
+      if (cn && sp_streq(cn, "Hash")) { *out = infer_hash_new(c, id); return 1; }
       if (cn && sp_streq(cn, "Regexp")) { *out = TY_REGEX; return 1; }
       /* Builtin object types */
       if (cn && sp_streq(cn, "Fiber")) { *out = TY_FIBER; return 1; }
@@ -16992,11 +16953,8 @@ void analyze_infer_caches_free(const Compiler *c) {
   udr_n = udr_cap = 0; udr_gen = (unsigned)-1; udr_nscopes = udr_nclasses = -1;
   free(udc_head); free(udc_next); udc_head = udc_next = NULL; udc_buckets = 0;
   free(udn_key); udn_key = NULL; udn_cap = 0;
-  if (g_recv_nt == c->nt) {
-    free(g_recv_used); g_recv_used = NULL; g_recv_nt = NULL; g_recv_cnt = -1; g_recv_gen = 0;
-  }
-  if (g_elem_nt == c->nt) {
-    free(g_elem_used); g_elem_used = NULL; g_elem_nt = NULL; g_elem_cnt = -1; g_elem_gen = -1;
+  if (g_box_hash_nt == c->nt) {
+    free(g_box_hash_used); g_box_hash_used = NULL; g_box_hash_nt = NULL; g_box_hash_cnt = -1; g_box_hash_gen = 0;
   }
   if (g_hv_nt == c->nt) {
     for (int i = 0; i < g_hv_n; i++) free(g_hv[i].name);

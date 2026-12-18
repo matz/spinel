@@ -3141,20 +3141,18 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
      than the boxed value the untyped call would emit (the global write says
      this too). */
   if (vk == NK_CallNode && nt_ref(nt, v, "block") < 0) {
-    const char *cn = nt_str(nt, v, "name");
+    if (!nt_name_is(nt, v, SYM_NEW)) return 0;
     int r = nt_ref(nt, v, "receiver");
-    const char *rn = (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) ? nt_str(nt, r, "name") : NULL;
-    if (!cn || !rn || !sp_streq(cn, "new")) return 0;
-    int a = nt_ref(nt, v, "arguments");
-    int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (sp_streq(rn, "Array") && an == 0) {
+    int an;
+    const int *av = nt_call_args(nt, v, &an);
+    if (an == 0 && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_ARRAY)) {
       if (slot == TY_POLY_ARRAY) { buf_puts(b, "sp_PolyArray_new()"); return 1; }
       if (ty_is_ptr_array(slot)) { buf_puts(b, ptr_array_new_c(slot)); return 1; }
       if (array_kind(slot)) { buf_printf(b, "sp_%sArray_new()", array_kind(slot)); return 1; }
       return 0;
     }
     const char *hcn = ty_is_hash(slot) ? ty_hash_cname(slot) : NULL;
-    if (!hcn || !sp_streq(rn, "Hash") || an > 1) return 0;
+    if (!hcn || an > 1 || !cplan_hash_new(c, v, 0)) return 0;
     /* a `capacity:` value with something to run runs after the Hash is
        built (emit_hash_new_capacity_wrap) */
     int cap = nt_ref(nt, v, "hash_capacity");

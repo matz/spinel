@@ -3354,7 +3354,7 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
   return -1;
 }
 
-/* `Hash.new(d)` (or the desugared __hash_new_default) as a bare expression:
+/* `Hash.new(d)` as a bare expression:
    return the default-value argument node, or -1. Lets a literal receiver's
    .default / [] / fetch fold to the default when the hash type never
    narrows (no writes ever reach it). */
@@ -3418,7 +3418,7 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
   }
   if (nt_kind(nt, recv) != NK_CallNode) return -1;
   const char *nm = nt_str(nt, recv, "name");
-  if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "__hash_new_default"))) return -1;
+  if (!is_new_name(nm)) return -1;
   int cr = nt_ref(nt, recv, "receiver");
   if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode) return -1;
   const char *cn = nt_str(nt, cr, "name");

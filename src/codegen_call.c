@@ -17251,11 +17251,13 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
     if (!builtin_arity_spec_row("Kernel", name, 1, with_block, argc, exp, n) || !exp[0]) return 0;
     *eval_recv = 0;
   }
+  else if (cplan_hash_new(c, id, 0)) {
+    if (!class_arity_spec_row(c, id, "Hash", name, with_block, &argc, kwh, exp, n) || !exp[0]) return 0;
+    *eval_recv = 0;
+  }
   else if (rty2_k == NK_ConstantReadNode) {
     const char *cn = key_name(c, recv);
     if (!cn) return 0;
-    /* the analyzer renames Hash.new-with-default; the spec row is "new" */
-    if (sp_streq(name, "__hash_new_default")) name = "new";
     /* a user class owns the class methods it defines, and a module that
        extends itself its instance methods too; the rest of its surface is
        Class's or Module's own (name, superclass, ancestors) with Object's
@@ -18408,11 +18410,7 @@ int emit_hash_new_capacity_wrap(Compiler *c, int id, Buf *b, int boxed) {
    dropped the default, and answered. */
 static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name || !(is_hash_constructor(name)) || recv < 0 ||
-      nt_kind(nt, recv) != NK_ConstantReadNode || !key_name(c, recv) ||
-      !sp_streq(key_name(c, recv), "Hash")) return 0;
+  if (!cplan_hash_new(c, id, 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int npos = argc;
   char msg[256]; msg[0] = 0;

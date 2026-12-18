@@ -10662,12 +10662,6 @@ static int pad_unsupplied_params(Compiler *c) {
   return changed;
 }
 
-/* An inline `Hash.new` / `Hash.new(default)` in ARGUMENT position has no
-   variable whose key/value usage could pick its hash variant, so it infers
-   TY_UNKNOWN forever and codegen rejects the call -- which breaks the common
-   counting idiom each_with_object(Hash.new(0)). Rename the call to the
-   internal `__hash_new_default`, which infers (stably) as the
-   universally-boxed PolyPoly variant. */
 /* The arguments with a literal `*[a, b]` spread into `a, b` (the first splat
    only, and not one with a splat inside), written to out[0..cap): the new
    count, or -1 when nothing spreads. expand_literal_splat_args rewrites a
@@ -12408,17 +12402,15 @@ static int desugar_hash_new_capacity(Compiler *c) {
   int changed = 0;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    int r = nt_ref(nt, id, "receiver");
-    if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode ||
-        !key_name(c, r) || !sp_streq(key_name(c, r), "Hash")) continue;
+    if (!nt_name_is(nt, id, SYM_NEW)) continue;
     int argsn = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     if (nt_argv_kwh(nt, av, an) < 0) continue;
     /* (a program initialize ahead of Hash's own that takes the keyword as a positional Hash sees it: the plan refuses that
        call with the keyword on it, cplan_builtin_new_form; and where it fills defaults, the fill's rewrite holds the
        keyword's value first, as CRuby runs it ahead of them, and the call is then the builtin's own) */
-    int bnf = cplan_const_user(c, id, r, 1).mi >= 0 ? BNF_REFUSE : cplan_builtin_new_form(c, id);
+    if (!cplan_hash_new(c, id, 1)) continue;
+    int bnf = cplan_builtin_new_form(c, id);
     if (bnf == BNF_REFUSE || bnf == BNF_FILL || bnf == BNF_RAISE) continue;
     int en = 0; const int *el = nt_arr(nt, av[an - 1], "elements", &en);
     /* (a `**h` passes the keyword too: the keywords' keys are checked as Hash#initialize binds them, and its capacity, 0
@@ -12910,28 +12902,6 @@ static int desugar_builtin_new_init_args(Compiler *c) {
     free(pre);
     changed = 1;
   }
-  return changed;
-}
-
-/* An optional parameter's default is hoisted to the call site. Like a
-   direct argument, Hash.new there has no variable whose key usage could
-   select its layout (#3878). Only rewrite the builtin constructor. */
-static int pin_hash_new_argument(Compiler *c, int call) {
-  if (!cplan_plain_hash_new(c, call, 1)) return 0;
-  nt_node_set_str((NodeTable *)c->nt, call, "name", "__hash_new_default");
-  return 1;
-}
-
-static int pin_arg_position_hash_new(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int argc;
-    const int *argv = nt_call_args(nt, id, &argc);
-    for (int j = 0; j < argc; j++) changed |= pin_hash_new_argument(c, argv[j]);
-  }
-  NT_FOREACH_KIND(nt, NK_OptionalParameterNode, id)
-    changed |= pin_hash_new_argument(c, nt_ref(nt, id, "value"));
   return changed;
 }
 
@@ -49988,7 +49958,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_hash_new_capacity", desugar_hash_new_capacity(c));        /* Hash.new(capacity: n) -> Hash.new */
     ch |= AN_PASS("desugar_queue_new_items", desugar_queue_new_items(c));            /* Queue.new(x) -> Queue.new(x.to_a) */
     ch |= AN_PASS("desugar_builtin_new_init_args", desugar_builtin_new_init_args(c));   /* an empty initialize on a builtin: its `new` is the empty value */
-    ch |= AN_PASS("pin_arg_position_hash_new", pin_arg_position_hash_new(c));        /* f(Hash.new(d)) -> PolyPoly variant */
     ch |= AN_PASS("pad_unsupplied_params", pad_unsupplied_params(c));            /* under-supplied call: placeholder param type */
     ch |= AN_PASS("desugar_builtin_super_method", desugar_builtin_super_method(c));  /* m.super_method behind a builtin -> its capture */
     ch |= AN_PASS("desugar_builtin_method_obj", desugar_builtin_method_obj(c));       /* builtin recv.method(:sym) -> wrapper def */

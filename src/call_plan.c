@@ -3626,14 +3626,42 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
 }
 
+int cplan_hash_new(Compiler *c, int call, int fresh) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW)) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  if (const_recv_core_class(c, recv) != CORE_HASH) return 0;
+  int ci = const_node_class_index(c, recv);
+  if (ci < 0) return 1;
+  if (cplan_const_user(c, call, recv, fresh).mi >= 0) return 0;
+  if (nt_name_is(nt, recv, SYM_HASH_CLS)) return 1;
+  if (cplan_cmethod_undef_at(c, call, ci, "new")) return 0;
+  if (!cplan_call_enforces_vis(c, call)) return 1;
+  /* Resolve aliases at the call's point. In a deferred body a word
+     must hold from the method definition onwards. */
+  if (elab_history_vis_word(c, ci, 1, "new")) {
+    int framed = elab_plan_enter(c, call);
+    LoadPoint p = elab_point_of(c, call);
+    int known = p.region >= 0 && !elab_runs_later(c, call) && !elab_in_kept_block(c, call);
+    int vis = -1;
+    if (known) vis = elab_method_vis_at(c, ci, "new", 1, p);
+    else {
+      Scope *sc = comp_scope_of(c, call);
+      if (sc && sc->def_node >= 0)
+        vis = elab_method_vis_held_from(c, ci, "new", 1, elab_point_of(c, sc->def_node));
+    }
+    if (framed) elab_plan_leave(c);
+    if (!known || vis >= 0) return vis == SP_VIS_PUBLIC;
+  }
+  return cplan_cmethod_visible(c, call, ci, "new");
+}
+
 int cplan_plain_hash_new(Compiler *c, int call, int fresh) {
   const NodeTable *nt = c->nt;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW) ||
-      nt_ref(nt, call, "block") >= 0) return 0;
-  int recv = nt_ref(nt, call, "receiver");
-  return recv >= 0 && nt_name_is(nt, recv, SYM_HASH_CLS) &&
-         const_recv_core_class(c, recv) == CORE_HASH &&
-         cplan_const_user(c, call, recv, fresh).mi < 0;
+  if (!cplan_hash_new(c, call, fresh) || nt_ref(nt, call, "block") >= 0) return 0;
+  int ac;
+  const int *av = nt_call_args(nt, call, &ac);
+  return ac <= 1 && !nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
 }
 
 /* Ask the native-block dispatch of the call once into blk (see

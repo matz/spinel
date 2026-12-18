@@ -30,6 +30,10 @@ class Date
   # proleptic Gregorian calendar.
   GREGORIAN = -Float::INFINITY
 
+  # Julian day cycle used by the six-field Marshal format.
+  CM_PERIOD = 213447717
+  private_constant :CM_PERIOD
+
   # === Calendar computation (from core.rb) ===
 
   # Days in month for Gregorian calendar.

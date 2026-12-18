@@ -1558,6 +1558,8 @@ CgEmitState g_cg = {
     .fallback = -1,
     .emitting_class_fallback = -1,
     .emitting_class_fallback2 = -1,
+    .ie_class_fallback = -1,
+    .ie_class_fallback2 = -1,
     .proc_expr = -1,
     .slot_ty = TY_UNKNOWN,
     .slot_ty_fallback = TY_UNKNOWN,
@@ -3555,6 +3557,20 @@ void unsupported_feature_collect(Compiler *c, int id, const char *msg) {
   refuse_at(c, id);
   int ln; const char *file = unsup_pos(c, id, &ln);
   diag_record(file, ln, msg);
+  refuse_observe(msg);
+  if (ln > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, ln, msg);
+  else fprintf(stderr, "spinel: %s\n", msg);
+}
+
+/* A refusal under --defer-refusals whose emitter raises it in place itself (emit_super_unsupported, which runs
+   the call's operands first): reported and counted as unsupported_feature's, without leaving the statement */
+void unsupported_feature_in_place(Compiler *c, int id, const char *msg) {
+  refuse_at(c, id);
+  int ln; const char *file = unsup_pos(c, id, &ln);
+  diag_record(file, ln, msg);
+  /* (a deferral, as defer_rollback counts one: the unit is kept, its statement raising in place) */
+  g_stmt_deferrals++;
+  g_deferred_diags++;
   refuse_observe(msg);
   if (ln > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, ln, msg);
   else fprintf(stderr, "spinel: %s\n", msg);
@@ -7739,19 +7755,28 @@ int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
   return first;
 }
 
+/* A fixed key list stays on the stack. Each key is held from the
+   moment it is evaluated, including across all subsequent lookups. */
+int emit_rooted_key_list(Compiler *c, const int *argv, int argc, Buf *b) {
+  int keys = ++g_tmp;
+  int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
+  emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
+  buf_printf(b, "sp_RbVal _t%d[] = {", keys);
+  for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", ta[i]);
+  if (!argc) buf_puts(b, "sp_box_nil()");
+  buf_puts(b, "}; ");
+  free(ta);
+  return keys;
+}
+
 /* Boxed key-list builtins also hold the receiver before their keys. */
 void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
                           const int *argv, int argc, Buf *b) {
   int tr = ++g_tmp;
   buf_puts(b, "({ ");
   emit_root_rbval(b, tr, recv, " ");
-  int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
-  emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
-  buf_printf(b, "%s(_t%d, %d, (sp_RbVal[]){", fn, tr, argc);
-  for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", ta[i]);
-  if (!argc) buf_puts(b, "sp_box_nil()");
-  buf_puts(b, "}); })");
-  free(ta);
+  int keys = emit_rooted_key_list(c, argv, argc, b);
+  buf_printf(b, "%s(_t%d, %d, _t%d); })", fn, tr, argc, keys);
 }
 
 void emit_main_exit(Buf *b) {

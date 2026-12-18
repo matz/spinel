@@ -1912,6 +1912,9 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+/* the generated inspect table of class values (`K(keyword_init: true)` for a
+   keyword_init Struct class), installed where the program has such a class */
+extern const char *(*sp_class_inspect_name_fn)(sp_Class);
 /* the program's own Array#inspect, for an Array printed boxed (sp_poly_inspect),
    NULL where it has none */
 extern const char *(*sp_array_user_inspect_fn)(sp_RbVal);
@@ -3436,6 +3439,7 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
 }
 /* An ENV argument uses the original String or its implicit conversion. */
 sp_RbVal sp_env_store_arg(sp_RbVal value);
+sp_PolyArray *sp_env_values_at(sp_PolyArray *keys);
 
 /* Convert both operands before borrowing the key's potentially moved bytes.
    The method returns the converted String. Assignment returns its operand. */
@@ -4494,6 +4498,15 @@ static SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v);
 static SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v);
 static SP_UNUSED sp_float sp_poly_frange_bound(sp_RbVal v, sp_float none) { v = sp_range_num_end(v); return v.tag == SP_TAG_NIL ? none : sp_poly_to_f(v); }
 static SP_UNUSED sp_int sp_poly_frange_bits(sp_RbVal v, sp_int nil_bit, sp_int int_bit) { return v.tag == SP_TAG_NIL ? nil_bit : v.tag == SP_TAG_INT ? (int_bit | (int_bit << 2)) : 0; }
+/* A Range stepped in Floats from boxed ends (Range#step over a literal whose
+   begin is an Integer in one call and a Float in another): the Float range
+   sp_range_new_box makes of a Float begin, else the Integer one as written */
+static SP_UNUSED sp_FloatRange sp_range_frange_box(sp_RbVal f, sp_RbVal l, sp_int x) {
+  if (f.tag == SP_TAG_FLT || (f.tag == SP_TAG_NIL && l.tag == SP_TAG_FLT))
+    return sp_frange_new_o(sp_poly_frange_bound(f, -HUGE_VAL), sp_poly_frange_bound(l, HUGE_VAL), x,
+                           sp_poly_frange_bits(f, 1, 4) | sp_poly_frange_bits(l, 2, 8));
+  return sp_range_frange(sp_range_new_pend(sp_range_lo_bound(f), l, x));
+}
 static SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_nomethod(sp_nomethod_msg(m, v)); return sp_poly_to_i(v); }
 /* Time.new / Time.utc / Time.local field `i` read out of a box: a nil month
    or day is 1 and a nil hour, minute or second 0, as CRuby defaults them; a
@@ -7147,6 +7160,7 @@ void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v);
    nil. A user == runs the same number of times, in the same order. */
 void sp_poly_frozen_delete_scan(sp_PolyArray *a, sp_RbVal v, void *owner, sp_int cls);
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v);
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched);
 
 /* MatchData -- holds the source string and the per-group byte offsets
    the engine produced. `[]`/captures extract substrings on demand;
@@ -7588,6 +7602,8 @@ SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m);
    returns its parity, and another value raises NoMethodError, as CRuby's
    Float, Array and String do (sp_poly_recv_i converted them to an Integer). */
 sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd);
+sp_int sp_poly_chr_code(sp_RbVal v, sp_RbVal enc);
+sp_RbVal sp_poly_chr_enc(sp_RbVal v, sp_RbVal enc);
 sp_int sp_poly_int_recv(sp_RbVal v, const char *m);
 /* upto's receiver where the limit is a number of class lim_cls: a String
    has upto too, and a numeric limit is its TypeError, where the Integer
@@ -12893,8 +12909,19 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
+sp_SockOpt *sp_sockopt_make(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal data);
+sp_SockOpt *sp_sockopt_int_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_bool_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_linger_new(sp_RbVal onoff, sp_RbVal secs);
+sp_int sp_sockopt_int(sp_SockOpt *o);
+sp_bool sp_sockopt_bool(sp_SockOpt *o);
+sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o);
+sp_PolyArray *sp_sock_ip_address_list(void);
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
 sp_oint sp_file_size_q(const char *path);   /* File.size?: nil when missing or empty */

@@ -4087,6 +4087,12 @@ static int lr_send_names_nothing(const NodeTable *nt, int n, const int *av, int 
   }
   return 1;
 }
+/* See analyze.h. */
+int elab_send_names_nothing(const NodeTable *nt, int n) {
+  int ac = 0, used = 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  return !call_sent_name(nt, n, &used) && lr_send_names_nothing(nt, n, av, ac, used);
+}
 /* Record the name lr_name just took as made at `node`, in sites v, n:
    an attr form's reader or writer (accs), an alias (als) */
 static void lr_site(LoadRecord *r, LrSite **v, int *n, int *cap, int node) {
@@ -23689,7 +23695,7 @@ enum { LR_UNDEF_RUNTIME = -2 };
 /* Check each name against the history before the statement. A prior
    hook can restore a name. Leave uncertain edits to the usual hook
    handling rather than committing a failure ahead of that call. */
-static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *av, int n) {
+static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *av, int n, int after_hook) {
   SpStrSet seen = {0};
   int i;
   for (i = 0; i < n; i++) {
@@ -23697,18 +23703,22 @@ static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *
     int repeat = !sp_strset_add_ref(&seen, name, 8);
     int presence = lr_undef_presence(c, cls, sg, name, p, repeat);
     if (presence == ELAB_UNKNOWN) { i = LR_UNDEF_RUNTIME; break; }
+    const LrDef *hook = NULL;
+    int live = (i || after_hook) && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), p, &hook);
+    int body = live ? lr_class_method_body(c, hook) : -1;
+    /* A preceding callback can remove an existing name as well as
+       restore an absent one. An unresolved hook proves neither. */
+    if (!sg && body >= 0 && lr_hook_restores(c, body, name)) continue;
+    if (live && (body < 0 || lr_between_redefines_as(c, name, &body, 0, 1, sg, 1))) {
+      i = LR_UNDEF_RUNTIME;
+      break;
+    }
     if (presence == ELAB_YES) continue;
     /* The walk has not installed method-body versions yet. Only fold
        an absence that the pending body effects cannot change. */
     if (!repeat && md_has_pending_body_mutator(c, name, sg ? name : NULL, p, class_ruby_name(c, cls))) {
       i = -1;
       break;
-    }
-    const LrDef *hook = NULL;
-    if (i && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), p, &hook)) {
-      int body = lr_class_method_body(c, hook);
-      if (!sg && body >= 0 && lr_hook_restores(c, body, name)) continue;
-      if (!hook || lr_between_redefines_as(c, name, &body, 0, 1, sg, 1)) i = -1;
     }
     break;
   }
@@ -23760,7 +23770,7 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
     if (sg) nt_node_set_ref(nt, node, "receiver", recv);
     return -1;
   }
-  int count = lr_undef_count(c, cls, sg, before, av, n);
+  int count = lr_undef_count(c, cls, sg, before, av, n, nt_int(nt, node, "undef_tail", 0));
   if (count == LR_UNDEF_RUNTIME) {
     /* The versioned removal plan checks each name before writing
        its cell. A hook must run between checks, so give the walk

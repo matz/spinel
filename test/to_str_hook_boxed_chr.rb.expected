@@ -1,0 +1,10 @@
+TypeError
+:name
+"Ĭ"
+RangeError
+ArgumentError
+NoMethodError
+:bad
+"can't convert Symbol to String (Symbol#to_str gives Integer)"
+RangeError
+TypeError

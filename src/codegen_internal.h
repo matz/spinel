@@ -431,6 +431,8 @@ typedef struct {
   const char *self_fallback2;
   const char *self_deref_fallback2;
   int         emitting_class_fallback2;
+  int         ie_class_fallback;     /* beside emitting_class_fallback: the instance_eval class the block was written under */
+  int         ie_class_fallback2;
   int         lowered_fallback;
   const char *lowered_blk_fallback;
   const char *proc_ref;
@@ -595,6 +597,8 @@ static inline void cg_loop_leave(CgLoopState sv) { g_cg.loop = sv; }
 #define g_yield_self_fallback2             (g_cg.yield.self_fallback2)
 #define g_yield_self_deref_fallback2       (g_cg.yield.self_deref_fallback2)
 #define g_yield_emitting_class_fallback2   (g_cg.yield.emitting_class_fallback2)
+#define g_yield_ie_class_fallback          (g_cg.yield.ie_class_fallback)
+#define g_yield_ie_class_fallback2         (g_cg.yield.ie_class_fallback2)
 #define g_yield_lowered_fallback           (g_cg.yield.lowered_fallback)
 #define g_yield_lowered_blk_fallback       (g_cg.yield.lowered_blk_fallback)
 #define g_yield_proc_ref                   (g_cg.yield.proc_ref)
@@ -1558,6 +1562,7 @@ const char *ctor_rt_id(const char *cls, char *out, size_t n);
 int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an object of it may exist) */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
+void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
 void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
@@ -2189,6 +2194,7 @@ extern CgUnsupState g_unsup;
 #define g_deferred_diags (g_unsup.deferred_diags)
 #define g_stmt_deferrals (g_unsup.stmt_deferrals)
 int defer_refusals(void);
+void unsupported_feature_in_place(Compiler *c, int id, const char *msg);   /* a deferred refusal its emitter raises (codegen_util.c) */
 /* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
 int defer_refusals_at(const Compiler *c, int node);
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
@@ -3082,6 +3088,7 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_includes_module(Compiler *c, int cid, int mod);
+int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
@@ -3556,6 +3563,9 @@ int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b);
@@ -3640,6 +3650,12 @@ int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_dig_n(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_sum1(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_concat(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_block_index(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_each_index(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_prepend(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_index_v(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b);
@@ -3868,6 +3884,7 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
 void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
                       Buf *b, int indent, int as_expr, BiRen *bi);
 int block_binds_gathered(Compiler *c, int blk);
+int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b);
 int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
@@ -4077,6 +4094,7 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b);
    sp_Class struct) is voided and replaced by `zero` ("0" / "0.0"), so the
    raise survives but the struct never reaches an int/float slot. */
 void emit_scalar_operand(Compiler *c, int node, const char *zero, Buf *b);
+int emit_rooted_key_list(Compiler *c, const int *argv, int argc, Buf *b);
 void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
                           const int *argv, int argc, Buf *b);
 /* Each argument form selects its conversion, storage and root together. */

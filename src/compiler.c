@@ -1475,6 +1475,47 @@ static int local_range_held(Compiler *c, int node) {
   return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
+/* The InstanceVariableWriteNodes of one name, in the table's order: an index by name, built again whenever a
+   node is added, a name rewritten or a kind changed (the table's version and kind_retype_ver), so a walk that
+   follows many reads of instance variables reads only each one's writes, not every write of the program */
+typedef struct { const char *name; int id; } IvwEntry;
+static int ivw_entry_cmp(const void *a, const void *b) {
+  const IvwEntry *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : (x->id > y->id) - (x->id < y->id);
+}
+static const IvwEntry *ivar_writes_named(const NodeTable *nt, const char *iv, int *n_out) {
+  static struct { const NodeTable *nt; unsigned ver, kver; int count; IvwEntry *e; int n, cap; } ix;
+  if (ix.nt != nt || ix.ver != nt->version || ix.kver != nt->kind_retype_ver || ix.count != nt->count) {
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    ix.n = 0;
+    for (int i = 0; i < nw; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (!wn) continue;
+      SP_VEC_ENSURE(ix.e, ix.cap, ix.n + 1, 64);
+      ix.e[ix.n].name = wn; ix.e[ix.n].id = ws[i]; ix.n++;
+    }
+    if (ix.n > 1) qsort(ix.e, (size_t)ix.n, sizeof *ix.e, ivw_entry_cmp);
+    ix.nt = nt; ix.ver = nt->version; ix.kver = nt->kind_retype_ver; ix.count = nt->count;
+  }
+  int lo = 0, hi = ix.n;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(ix.e[mid].name, iv) < 0) lo = mid + 1; else hi = mid; }
+  int end = lo;
+  while (end < ix.n && sp_streq(ix.e[end].name, iv)) end++;
+  *n_out = end - lo;
+  return ix.e + lo;
+}
+/* ...their ids, copied (the walk over them may build the index again): free the result */
+static int *ivar_write_ids(const NodeTable *nt, const char *iv, int *n_out) {
+  int n = 0;
+  const IvwEntry *e = ivar_writes_named(nt, iv, &n);
+  int *ids = n ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
+  for (int i = 0; i < n; i++) ids[i] = e[i].id;
+  *n_out = n;
+  return ids;
+}
+
 /* Can the Array (or the Hash) `recv` names hold a Range, by its own sources: a literal
    with an element (a pair's value) that may be one, a local written such a literal in its
    scope, or a rest parameter a call passed one (range_held) -- a builtin's
@@ -1517,11 +1558,9 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
     if (pr != VOR_EXPLORE) return (int)pr;
     int nw = 0, r = 0;
-    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
-    for (int i = 0; i < nw && !r; i++) {
-      const char *wn = nt_str(nt, ws[i], "name");
-      if (wn && sp_streq(wn, iv)) r = array_src_holds_range(w, c, nt_ref(nt, ws[i], "value"), depth + 1);
-    }
+    int *ws = ivar_write_ids(nt, iv, &nw);
+    for (int i = 0; i < nw && !r; i++) r = array_src_holds_range(w, c, nt_ref(nt, ws[i], "value"), depth + 1);
+    free(ws);
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   /* (a call of a program method with no argument: the values it answers,
@@ -1613,11 +1652,10 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
     int nw = 0, res = 0;
-    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
-    for (int i = 0; i < nw && !res; i++) {
-      const char *wn = nt_str(nt, ws[i], "name");
-      if (wn && sp_streq(wn, iv) && vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
-    }
+    int *ws = ivar_write_ids(nt, iv, &nw);
+    for (int i = 0; i < nw && !res; i++)
+      if (vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
+    free(ws);
     return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_CallNode: {

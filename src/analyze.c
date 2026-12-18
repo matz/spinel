@@ -11264,14 +11264,18 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
-/* The generated public_send needs a Symbol on every iteration, but an
-   Array reduction converts its operator once, even on an empty Array.
+/* The generated public_send needs a Symbol on every iteration, but a
+   reduction converts its operator once, even if each yields nothing.
    Stage the conversion after the receiver and any initial value. */
 static int rrs_hold_operator(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   TyKind rt = infer_type(c, recv);
-  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) return 0;
+  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) {
+    if (!ty_is_object(rt)) return 0;
+    int ci = ty_object_class(rt);
+    if (an_enum_reaches(c, ci) != 1 || cplan_enum_may_undef(c, ci, nt_str(nt, id, "name"), 1)) return 0;
+  }
   /* A module's method can be copied between the two passes. Read
      public_send's operator from this copy of the generated block. */
   int body = nt_ref(nt, nt_ref(nt, id, "block"), "body"), n = 0;

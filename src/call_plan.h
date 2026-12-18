@@ -2978,6 +2978,8 @@ int cplan_program_missing(Compiler *c);
 /* The class mixes in Enumerable, and neither it nor a reachable
    subclass supplies the requested method, each or method_missing. */
 int cplan_enum_missing_each(Compiler *c, int id, int ci);
+/* Only valid behind an exact-class guard. A subclass may provide each. */
+int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
@@ -3139,6 +3141,15 @@ int cplan_presence_class(Compiler *c, int id);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* Each step is a version match, optionally gated by the prepend that
+   makes a wrapper visible. The first live step wins. A prepend may
+   activate a wrapper without installing another Enumerable copy. */
+typedef struct { char cell[32], gate[32]; int val, hidden; } CplanEnumStep;
+typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
+/* 1 for a live test (caller frees steps), 0 for no undef, -1 for a
+   mixed history requiring ordinary method dispatch. */
+int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
+int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
 /* One name removed or undefined by a versioned method-body remove_method,
    undef_method or `undef`: its cell presence test (before the action;
    ans==1 means the method is currently defined, else raise NameError),

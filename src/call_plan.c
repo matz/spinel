@@ -9428,11 +9428,14 @@ int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out
 }
 /* Do the cells hold values the run-time test compares (an Integer global: an sp_int, or an sp_RbVal under
    --int-overflow=promote, compared as the entry's arms compare it)? */
+static int version_cell_testable(Compiler *c, const char *cell) {
+  LocalVar *g = comp_gvar(c, cell + 1);
+  ReprKind k = g ? repr_slot_kind(c, g) : RK_NONE;
+  return k == RK_SCALAR || k == RK_BOXED;
+}
 int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
   for (int i = 0; i < cs->n; i++) {
-    LocalVar *g = comp_gvar(c, cs->cell[i] + 1);
-    ReprKind k = g ? repr_slot_kind(c, g) : RK_NONE;
-    if (k != RK_SCALAR && k != RK_BOXED) return 0;
+    if (!version_cell_testable(c, cs->cell[i])) return 0;
     LocalVar *v = cs->vis[i][0] ? comp_gvar(c, cs->vis[i] + 1) : NULL;
     if (cs->vis[i][0] && (!v || (repr_slot_kind(c, v) != RK_SCALAR && repr_slot_kind(c, v) != RK_BOXED) || cplan_cell_dropped(c, v))) return 0;
   }
@@ -10927,7 +10930,7 @@ int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name) {
 }
 
 /* See call_plan.h. */
-int cplan_enum_missing_each(Compiler *c, int id, int ci) {
+static int enum_missing_each(Compiler *c, int id, int ci, int descendants) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name || ci < 0 || ci >= c->nclasses) return 0;
   const ClassInfo *k = &c->classes[ci];
@@ -10937,8 +10940,8 @@ int cplan_enum_missing_each(Compiler *c, int id, int ci) {
      Its each and method_missing must be provably absent. */
   const char *const names[] = { name, "each", "method_missing" };
   LoadPoint lp = elab_point_of(c, id);
-  int nd;
-  const int *ds = comp_descendants(c, ci, &nd);
+  int nd = 0;
+  const int *ds = descendants ? comp_descendants(c, ci, &nd) : NULL;
   for (int i = -1; i < nd; i++) {
     int j = i < 0 ? ci : ds[i];
     if (i >= 0 && c->classes[j].unreferenced) continue;
@@ -10949,6 +10952,13 @@ int cplan_enum_missing_each(Compiler *c, int id, int ci) {
     }
   }
   return 1;
+}
+
+int cplan_enum_missing_each(Compiler *c, int id, int ci) {
+  return enum_missing_each(c, id, ci, 1);
+}
+int cplan_enum_missing_each_exact(Compiler *c, int id, int ci) {
+  return enum_missing_each(c, id, ci, 0);
 }
 
 /* See call_plan.h. */
@@ -27242,6 +27252,105 @@ static void ver_need_chain_guard(Compiler *c, int cls, const char *name) {
   struct VerGuard *g = ver_need_history_guard(c, cls, 0, name);
   if (!g->chain) g->chain = 1, g->cells = 0;
 }
+/* A builtin remains available until an undef runs. A definition or
+   removal needs ordinary version dispatch, not a test for absence. */
+static int undef_versions(Compiler *c, int cls, const char *name, ElabVersion *own) {
+  int n = elab_history_versions(c, cls, 0, name, own, VER_MAX_ARMS);
+  for (int i = 0; i < n; i++) {
+    const LrDef *v = own[i].v;
+    if (v->may == LR_MAY_IN || v->body || v->kind != LR_UNDEF) return -1;
+  }
+  return n;
+}
+
+/* The number of ancestors is independent of the per-method version
+   limit. Keep the lookup in dispatch order, without flattening the
+   entire chain into one bounded method history. */
+static CplanEnumStep *enum_step(CplanEnumUndef *plan) {
+  if (plan->n == plan->cap) {
+    plan->cap = plan->cap ? plan->cap * 2 : 8;
+    plan->steps = sp_xrealloc(plan->steps, sizeof *plan->steps * (size_t)plan->cap);
+  }
+  CplanEnumStep *step = &plan->steps[plan->n++];
+  *step = (CplanEnumStep){0};
+  return step;
+}
+
+static int enum_undef_history(Compiler *c, int k, const char *name, CplanEnumUndef *plan, int gate) {
+  ElabVersion own[VER_MAX_ARMS];
+  int n = undef_versions(c, k, name, own);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) {
+    CplanEnumStep *step = enum_step(plan);
+    ver_cell_name(own[i].cell, step->cell);
+    if (gate) ver_prepend_cell_name(gate, step->gate);
+    step->val = own[i].n;
+    step->hidden = 1;
+  }
+  return 1;
+}
+
+/* Test wrapper undefs before the Enumerable copy the prepends share.
+   Including Enumerable after the prepend does not move that copy. */
+static int enum_prepend_cells(Compiler *c, int k, const char *name, CplanEnumUndef *plan) {
+  int nm, nf = 0, *front = NULL;
+  const LrMixin *mx = elab_class_mixins(c, k, &nm);
+  for (int i = nm - 1; i >= 0; i--) {
+    const LrMixin *m = &mx[i];
+    if (m->kind != LR_PREPEND) continue;
+    int cell = (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0);
+    if (!(m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref)))) {
+      int mod = elab_mixin_module(c, m);
+      if (mod < 0 || !comp_enum_reaches(c, mod)) continue;
+      const LrDef *d = NULL;
+      if (elab_method_at(c, mod, name, 0, (LoadPoint){ -1, -1, -1 }, &d) == ELAB_NO &&
+          d && d->kind == LR_UNDEF && (!cell || !enum_undef_history(c, mod, name, plan, cell))) goto mixed;
+      if (elab_method_at(c, mod, name, 0, elab_point_of(c, m->node), NULL) == ELAB_NO) continue;
+    }
+    if (!cell) goto mixed;
+    if (!front) front = sp_xmalloc((size_t)nm * sizeof *front);
+    front[nf++] = cell;
+  }
+  for (int i = 0; i < nf; i++) {
+    CplanEnumStep *step = enum_step(plan);
+    ver_prepend_cell_name(front[i], step->cell);
+    step->val = 1;
+  }
+  free(front);
+  return 1;
+mixed:
+  free(front);
+  return 0;
+}
+
+int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan) {
+  *plan = (CplanEnumUndef){0};
+  for (int k = cls; k >= 0; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!enum_prepend_cells(c, k, name, plan) ||
+        (name_list_has(ci->undefs, ci->nundefs, name) && !enum_undef_history(c, k, name, plan, 0))) {
+      free(plan->steps);
+      *plan = (CplanEnumUndef){0};
+      return -1;
+    }
+  }
+  /* A trailing success answers the same as the builtin fallback. */
+  while (plan->n && !plan->steps[plan->n - 1].hidden) plan->n--;
+  if (plan->n) return 1;
+  free(plan->steps);
+  *plan = (CplanEnumUndef){0};
+  return 0;
+}
+
+int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan) {
+  for (int i = 0; i < plan->n; i++) {
+    const CplanEnumStep *step = &plan->steps[i];
+    if (!version_cell_testable(c, step->cell) ||
+        (step->gate[0] && !version_cell_testable(c, step->gate))) return 0;
+  }
+  return 1;
+}
+
 /* See call_plan.h. An undef in this class's own history stops lookup
    only when no prepend answers ahead of it. A non-undef in the same
    history can restore a Ruby method or reveal one behind it. */
@@ -27249,13 +27358,11 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   int cls = comp_core_class(c, CORE_STRING);
   if (!builtin_owns_instance_method("String", name)) return -1;
   ElabVersion own[VER_MAX_ARMS], chain[VER_MAX_ARMS];
-  int nv = elab_history_versions(c, cls, 0, name, own, VER_MAX_ARMS);
+  int nv = undef_versions(c, cls, name, own);
   if (nv <= 0) return -1;
   DispArm arm[VER_MAX_ARMS];
   char sel[VER_MAX_ARMS][32];
   for (int i = 0; i < nv; i++) {
-    const LrDef *v = own[i].v;
-    if (v->may == LR_MAY_IN || v->body || v->kind != LR_UNDEF) return -1;
     ver_cell_name(own[i].cell, sel[i]);
     arm[i] = (DispArm){ sel[i], own[i].n, name, own[i].cell + 1, 0 };
   }
@@ -28039,18 +28146,24 @@ int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
 }
 /* A method can be defined in a module long before the prepend runs.
    The module's method cell alone does not establish membership. */
-static int remove_prepend_cells(Compiler *c, int cls, int owner, int *cells) {
+static int remove_mixin_cells(Compiler *c, int cls, int owner, int *cells) {
   if (owner < 0 || cls == owner || !comp_class_is_module(c, &c->classes[owner])) return 0;
-  int n, count = 0;
-  const LrMixin *mix = elab_class_mixins(c, cls, &n);
-  for (int i = 0; i < n; i++) {
-    if (mix[i].kind != LR_PREPEND) continue;
-    int mod = elab_mixin_module(c, &mix[i]);
-    if (mod < 0 || !cplan_mod_reaches(c, mod, owner)) continue;
-    int cell = mix[i].node >= 0 ? (int)nt_int(c->nt, mix[i].node, "mixin_anc_cell", 0) : 0;
-    if (!cell) return 0;   /* unconditional path */
-    if (count == VER_MAX_ARMS) return -1;
-    cells[count++] = cell;
+  int count = 0;
+  /* An include and a prepend can both reach the same definition.
+     Any unconditional path makes the owner present. Collect the
+     alternative gates from the full ancestry otherwise. */
+  for (int k = cls; k >= 0; k = c->classes[k].parent) {
+    int n;
+    const LrMixin *mix = elab_class_mixins(c, k, &n);
+    for (int i = 0; i < n; i++) {
+      if (mix[i].kind != LR_PREPEND && mix[i].kind != LR_INCLUDE) continue;
+      int mod = elab_mixin_module(c, &mix[i]);
+      if (mod < 0 || !cplan_mod_reaches(c, mod, owner)) continue;
+      int cell = mix[i].node >= 0 ? (int)nt_int(c->nt, mix[i].node, "mixin_anc_cell", 0) : 0;
+      if (!cell) return 0;
+      if (count == VER_MAX_ARMS) return -1;
+      cells[count++] = cell;
+    }
   }
   return count;
 }
@@ -28061,7 +28174,10 @@ static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, c
   out->sg = sg;
   out->is_remove = rm;
   out->present.mask = 7;
-  out->present.els = !rm && !sg && ver_object_builtin_name_ok(c, cls, nm) ? 1 : 0;
+  /* Unreopened builtin mixins have no Ruby version cell. An inherited
+     builtin still answers until a live undef stops the lookup. */
+  out->present.els = !rm && !sg && (ver_object_builtin_name_ok(c, cls, nm) ||
+                                     comp_chain_core_answers(c, cls, nm));
   ElabVersion vs[VER_MAX_ARMS];
   int nv = rm ? elab_history_versions(c, cls, sg, nm, vs, VER_MAX_ARMS)
               : elab_chain_versions(c, cls, sg, nm, vs, VER_MAX_ARMS);
@@ -28076,7 +28192,7 @@ static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, c
     /* Several conditional sites can install the same module. Each
        possible installation selects the same method version. */
     int gates[VER_MAX_ARMS];
-    int n = rm || sg ? 0 : remove_prepend_cells(c, cls, elab_version_owner(c, &vs[i]), gates);
+    int n = rm || sg ? 0 : remove_mixin_cells(c, cls, elab_version_owner(c, &vs[i]), gates);
     if (n < 0 || out->present.n + (n ? n : 1) > VER_MAX_ARMS) return 0;
     for (int k = 0; k < (n ? n : 1); k++) {
       int j = out->present.n++;
@@ -28151,6 +28267,27 @@ static void ver_io_edit_cells(Compiler *c, int keep) {
   }
 }
 
+/* Enumerable itself has no Ruby body for the version entry to call.
+   Keep the cells of the classes that can hide one of its methods. */
+static void ver_enum_edit_cells(Compiler *c, int keep) {
+  ElabVersion own[VER_MAX_ARMS];
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->nundefs || !comp_enum_reaches(c, k)) continue;
+    for (int i = 0; i < ci->nundefs; i++) {
+      const char *name = ci->undefs[i];
+      if (!name_is_enumerable_module_method(name) || sp_streq(name, "each") ||
+          undef_versions(c, k, name, own) <= 0) continue;
+      if (keep) {
+        char cell[32];
+        ver_cell_name(own[0].cell, cell);
+        ver_cell_keep(c, cell);
+      }
+      else ver_need_history_guard(c, k, 0, name);
+    }
+  }
+}
+
 /* The entries a Method's maker the C writes captures (cplan_method_call), marked in capt by scope; 1 where one may
    capture any: one of a method the code does not spell, one sent by its name or aliased, or one whose plan names no
    method. Such a maker copies the tests of the entry it captures (cplan_method_arms), so those entries' reads are the
@@ -28215,6 +28352,7 @@ void ver_cells_settle(Compiler *c) {
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
   if (any) ver_io_edit_cells(c, 1);
+  if (any) ver_enum_edit_cells(c, 1);
   /* (the entries a Method's maker captures, ver_maker_entries: their reads count as the C's though no call reaches
      them) */
   unsigned char *capt = any ? sp_xcalloc((size_t)c->nscopes + 1, 1) : NULL;
@@ -28447,6 +28585,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
 static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
   ver_io_edit_cells(c, 0);
+  ver_enum_edit_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);

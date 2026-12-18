@@ -13062,6 +13062,9 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
        still answers; where it cannot tell, the table's undef stands. */
     int und = cplan_undef_at(c, id, cid, name);
     if (und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name))) {
+      /* An explicit self can run the same body before the undef. */
+      if (nt_kind(nt, recv) == NK_SelfNode && call_misses_enum_each(c, id))
+        return emit_unresolved_call(c, id, b);
       TyKind ret_ty = repr_as_ty(c, id);
       {
         char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);

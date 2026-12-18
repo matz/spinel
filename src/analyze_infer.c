@@ -301,7 +301,9 @@ static unsigned long imemo_owner_ver(int key) {
 static int imemo_deps_hold(int id) {
   const ImemoDeps *d = &g_imemo_deps[id];
   if (d->n < 0) return comp_ty_edits <= d->at;
-  if (comp_global_ver > d->at) return 0;
+  /* (a probe that took a call's block off and put it back moved the program's version, a transient move: an answer
+     from before it stands again after it, but not inside it, and one made inside it is kept for no later tree) */
+  if ((g_nt_probe_depth > 0 ? comp_global_ver : g_cver.global_real_ver) > d->at) return 0;
   for (int i = 0; i < d->n; i++)
     if (imemo_owner_ver(d->dep[i]) > d->at) return 0;
   return 1;
@@ -16841,6 +16843,7 @@ TyKind infer_type(Compiler *c, int id) {
     ImemoDeps *d = &g_imemo_deps[id];
     d->at = at0; d->n = rec.n;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
+    if (g_nt_probe_depth > 0) { d->n = -1; d->at = 0; }
   }
   if (kept) {
     g_imemo_shadow_hits++;

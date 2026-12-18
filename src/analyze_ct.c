@@ -1776,6 +1776,10 @@ static int ct_ivars_hold(const CtEnv *e, const char *str) {
     int budget = CT_HOLDS_BUDGET;
     if (e->ivar[i].v.k == CT_VALUE && ct_mv_holds_str(&e->ivar[i].v.mv, str, 0, &budget)) return 1;
   }
+  for (int i = 0; i < e->nlost; i++) {
+    int budget = CT_HOLDS_BUDGET;
+    if (ct_mv_holds_str(&e->lost[i].mv, str, 0, &budget)) return 1;
+  }
   return 0;
 }
 /* Does node id read an instance variable? */
@@ -2116,10 +2120,17 @@ static int ct_str_guarded(CtBind *b, const char *nm, int record) {
   const CtVal *rv = li >= 0 && li < b->fx->nsnap ? &b->fx->snap[li].v : NULL;
   if (!rv || rv->k != CT_VALUE || rv->mv.k != MV_STR) return 0;
   const char *str = rv->mv.s;
+  /* (a define_method after the local is written again names a method by
+     what it holds then, which the guard would not compare) */
+  int rewritten = 0;
   for (int g = at + 1; g < e->nfx; g++) {
     const CtFx *f = &e->fx[g];
+    if (f->k == CT_FX_LOCAL && f->frame == b->fx->frame && sp_streq(f->name, nm)) {
+      rewritten = 1;
+      continue;
+    }
     if (!ct_fx_reads_str(b, f, nm, str, 1)) continue;
-    if (f->k != CT_FX_DEFINE_METHOD || f->frame != b->fx->frame) return 0;
+    if (f->k != CT_FX_DEFINE_METHOD || f->frame != b->fx->frame || rewritten) return 0;
     int da = nt_int(nt, f->site, "define_method_name", 0) == 1 ? (int)nt_int(nt, f->site, "dm_args", -1)
                                                                : nt_ref(nt, f->site, "arguments");
     int an = 0;

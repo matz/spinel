@@ -121,9 +121,17 @@ static CtLocal *ct_ivar(CtEnv *e, const char *name) {
 }
 
 /* instance variable l's value goes: a String it may have held is not seen
-   in e->ivar from here on (CtEnv.ivar_lost) */
+   in e->ivar from here on, but in e->lost (CtEnv.ivar_lost past
+   CT_IVAR_LOST_MAX of them) */
+#define CT_IVAR_LOST_MAX 64
 static void ct_ivar_lose(CtEnv *e, const CtLocal *l) {
-  if (l->v.k == CT_VALUE && (l->v.mv.k == MV_STR || l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH)) e->ivar_lost = 1;
+  if (l->v.k != CT_VALUE || (l->v.mv.k != MV_STR && l->v.mv.k != MV_ARR && l->v.mv.k != MV_HASH)) return;
+  if (e->nlost == CT_IVAR_LOST_MAX) {
+    e->ivar_lost = 1;
+    return;
+  }
+  e->lost = ct_grow(e->lost, &e->clost, e->nlost + 1, sizeof *e->lost);
+  e->lost[e->nlost++] = l->v;
 }
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v) {
   CtLocal *l = ct_ivar(e, name);
@@ -148,7 +156,7 @@ void ct_env_free(CtEnv *e) {
   for (int i = 0; i < e->nran; i++) { free((char *)e->ran[i].cls); free((char *)e->ran[i].meth); }
   for (int i = 0; i < e->nrelied; i++) free(e->relied[i].name);
   for (int i = 0; i < e->nesc; i++) free(e->esc[i].into);
-  free(e->esc); free(e->stale); free(e->rstr);
+  free(e->esc); free(e->stale); free(e->rstr); free(e->lost);
   for (int i = 0; i < e->nframes; i++) {
     for (int j = 0; j < e->frames[i].nloc; j++) free(e->frames[i].loc[j].name);
     free(e->frames[i].loc);

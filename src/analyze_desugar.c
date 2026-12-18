@@ -35176,6 +35176,14 @@ static int iter_name_program_defined(Compiler *c, int id, const char *nm) {
   }
   return 0;
 }
+/* Does a class or module of the program define a class method `nm`? A
+   boxed receiver may be the class, whose method takes what it says. */
+static int iter_name_class_method(Compiler *c, const char *nm) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].is_cmethod && c->scopes[s].class_id >= 0 && c->scopes[s].name && sp_streq(c->scopes[s].name, nm))
+      return 1;
+  return 0;
+}
 int desugar_iter_splat_args(Compiler *c) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
@@ -35185,6 +35193,8 @@ int desugar_iter_splat_args(Compiler *c) {
   int n0 = nt->count;
   int changed = 0;
   int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  signed char cmeth[32];   /* (iter_name_class_method per name, asked once: -1 not yet) */
+  memset(cmeth, -1, sizeof cmeth);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -35192,8 +35202,8 @@ int desugar_iter_splat_args(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     if (recv < 0 || args < 0) continue;
     const char *nm = nt_str(nt, id, "name");
-    int known = 0;
-    for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) known = 1;
+    int known = 0, ni = -1;
+    for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) known = 1, ni = k;
     if (!known || iter_name_program_defined(c, id, nm)) continue;
     int argc = 0; const int *av0 = nt_arr(nt, args, "arguments", &argc);
     if (argc < 1 || argc > 16) continue;
@@ -35217,8 +35227,9 @@ int desugar_iter_splat_args(Compiler *c) {
        one reached no hook from them) */
     int poly = 0;
     if (rt == TY_POLY && (an_user_defines_method(c, "method_missing") || nt_safe_nav(nt, id))) continue;
+    if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
-      poly = an_user_defines_method(c, nm) || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
+      poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
              sp_streq(nm, "reverse_each") || sp_streq(nm, "partition") ? 1 : -1;
     if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;
@@ -35258,8 +35269,39 @@ int desugar_iter_splat_args(Compiler *c) {
       }
       nt_node_set_ref(nt, call, "receiver", bs_read(&b, rn));
       nt_node_set_ref(nt, call, "arguments", -1);
+      /* (an Array, a Hash or a Range among the values takes no argument: it
+         raises as the typed receiver's rewrite below does. The call as
+         written found no iterator of that count, and reached Kernel's
+         private select or another method of the name) */
+      int ctest = -1, own_n = 0, own[12];
+      static const char *const cont[] = { "Array", "Hash", "Range", NULL };
+      for (int k = 0; cont[k]; k++) {
+        int cn = bs_new(&b, "ConstantReadNode");
+        if (cn >= 0) nt_node_set_str(nt, cn, "name", cont[k]);
+        int io = bs_call(&b, bs_read(&b, rn), "instance_of?", &cn, 1);
+        own[own_n++] = io;
+        if (ctest < 0) { ctest = io; continue; }
+        int orn = bs_new(&b, "OrNode");
+        if (orn >= 0) { nt_node_set_ref(nt, orn, "left", ctest); nt_node_set_ref(nt, orn, "right", io); }
+        ctest = orn;
+      }
+      int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+      int tail = nt_new_frozen_str_like(nt, -1, ", expected 0)");
+      if (head < 0 || tail < 0) b.ok = 0;
+      int len = bs_call(&b, bs_read(&b, sn), "length", NULL, 0);
+      int ns = bs_call(&b, len, "to_s", NULL, 0);
+      int m1 = bs_call(&b, head, "+", &ns, 1);
+      int msg = bs_call(&b, m1, "+", &tail, 1);
+      int ecls = bs_new(&b, "ConstantReadNode");
+      if (ecls >= 0) nt_node_set_str(nt, ecls, "name", "ArgumentError");
+      int ra[2] = { ecls, msg };
+      int rz = bs_call(&b, -1, "raise", ra, 2);
+      if (rz >= 0) { nt_node_set_int(nt, rz, "kernel_recv", 1); nt_mark_builtin_call(nt, rz); }   /* (Kernel#raise, whatever the program defines) */
+      own[own_n++] = len; own[own_n++] = ns; own[own_n++] = m1; own[own_n++] = msg;
+      for (int q = 0; q < own_n; q++) if (own[q] >= 0) nt_mark_builtin_call(nt, own[q]);
+      int kept = bs_if(&b, ctest, &rz, 1, &full, 1);
       int gt = bs_len_gt(&b, sn, 0);
-      int sel = bs_if(&b, gt, &full, 1, &call, 1);
+      int sel = bs_if(&b, gt, &kept, 1, &call, 1);
       int body[3] = { wr, ws, sel };
       int st = bs_stmts(&b, body, 3);
       if (!b.ok || st < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }

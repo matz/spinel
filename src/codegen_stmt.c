@@ -22777,6 +22777,11 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         }
         {
           const char *snm = sk == NK_CallNode ? nt_str(nt, stmts[k], "name") : NULL;
+          /* (a const_set left as written is refused there, as in a class body) */
+          if (snm && is_const_set_name(snm) && nt_ref(nt, stmts[k], "receiver") < 0) {
+            emit_stmt_or_defer(c, stmts[k], b, indent);
+            continue;
+          }
           int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&

@@ -3695,13 +3695,13 @@ int desugar_const_set_write_left(Compiler *c, LowerCtx *lc, int id) {
   if (!n || n[0] < 'A' || n[0] > 'Z' || !is_c_ident(n) || vk == NK_SplatNode || vk == NK_KeywordHashNode) return 0;
   int rv = nt_ref(nt, id, "receiver");
   if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
-    /* self is the class where the body runs, not in a method, block or
-       `class << x` body in it, nor in its header */
+    /* self is the class where the body runs (in a `class << x` body, the
+       singleton class), not in a method or block in it, nor in its header */
     const int *par = lower_parents(c, lc);
     for (int p = id, q = par[id]; q >= 0; p = q, q = par[q]) {
       NodeKind k = nt_kind(nt, q);
-      if (nt_is_class_or_mod_kind(k)) return p == nt_ref(nt, q, "body");
-      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 0;
+      if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return p == nt_ref(nt, q, "body");
+      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return 0;
     }
     return 0;
   }

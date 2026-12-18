@@ -9251,6 +9251,10 @@ else if (dk == NK_NilNode) {
      oint form (a plain default is wrapped as never nil) */
   else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
   else if (pt != TY_UNKNOWN && emit_guarded_builtin_new(c, dv, pt, out)) { }
+  /* an empty `[]` / `{}` default is built at the parameter's kind, as the
+     same literal passed is (#3359, above): a table parameter's took the
+     IntArray its own inference gives the literal */
+  else if ((ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) && emit_empty_literal_as(c, dv, pt, out)) {}
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
   default_self_leave(sv_sb_dv);
 }

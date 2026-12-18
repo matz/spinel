@@ -22744,6 +22744,29 @@ static void oa_dynamic_new_kill(Compiler *c, OAS *sl, int n, int id, OaDynInit *
    Instance methods resolve through the class chain now; previously only
    free functions made edges, so an instance method's param narrowed with
    its callers' locals left poly. */
+/* Is every way into M a call the pass classifies (oa_call_edges)? Only
+   then may a call that leaves a parameter to its default take the default
+   as the value it passes. Deny-first: M has a plain identifier name CRuby
+   never calls back (`===` from `case`, `<=>` from Comparable:
+   ic_core_callback), nothing spells it as a Symbol or a String (`send`,
+   `method`, `alias`, `define_method`: an_prog_names_method), the program
+   computes no method names, and no `super` runs in a method of its name.
+   Each entry left out was a way a Method object, a super, or CRuby itself
+   handed the parameter an Array its default alone had narrowed past. */
+static int oa_only_seen_calls(Compiler *c, const Scope *M) {
+  const char *nm = M->name;
+  if (!is_identifier_method_name(nm)) return 0;
+  if (c->names_by_value || elab_runs_unseen(c) || an_prog_names_method(nm) || anh_has(&g_string_names, nm) ||
+      ic_core_callback(nm, M->is_cmethod ? 1 : 0))
+    return 0;
+  const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int ki = 0; ki < 2; ki++)
+    NT_FOREACH_KIND(c->nt, sk[ki], id) {
+      Scope *ss = comp_scope_of(c, id);
+      if (ss && ss->name && sp_streq(ss->name, nm)) return 0;
+    }
+  return 1;
+}
 static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int *argv, int argc) {
   OAS *sl = ctx->sl;
   int n = ctx->n, nc = ctx->nc;
@@ -22789,6 +22812,13 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
       else if (oa_vetted_literal(c, a, !(M->name && strncmp(M->name, "__enum_", 7) == 0))) {
         oa_classify_value(c, sl, n, read_slot, call_ret, claimed, T, a);
         oa_note_src(T, a);
+      }
+      /* no argument reaches it (`m("d")`): its default does, which
+         oa_param_defaults classifies once for every call that leaves it out.
+         Only where every way into the method is such a call
+         (oa_only_seen_calls) */
+      else if (a < 0 && k < L.n && L.from[k] == ARG_DEFAULT && M->pdefault[k] >= 0 &&
+               oa_only_seen_calls(c, M)) {
       }
       else {
         sl[T].alive = 0;   /* unmodeled incoming value for this position */
@@ -23395,7 +23425,7 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
       if (M->pnames[k] && sp_streq(M->pnames[k], plv->name)) { v = M->pdefault[k]; break; }
     if (v < 0 || (dead && dead[v]) || is_empty_array_literal(nt, v, c->node_cap)) continue;
     oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, v);
-    if (nt_kind(nt, v) == NK_ArrayNode) oa_note_src(i, v);
+    if (nt_kind(nt, v) == NK_ArrayNode || oa_built_array_arg(c, v)) oa_note_src(i, v);
   }
 }
 /* The multi-write a target is one of, when its value is a call (`x, y =

@@ -20983,6 +20983,18 @@ int call_misses_enum_each(Compiler *c, int id) {
   if (ms->class_id != ci && class_def_is_class(nt, c->classes[ms->class_id].def_node)) return 0;
   return cplan_enum_missing_each(c, id, ci);
 }
+/* A call on self in the copy of a method for `class X < Struct` itself:
+   CRuby has no allocator for X (TypeError), so the copy never runs. The
+   copies for X.new(:a, ...)'s classes route the call. */
+static int unrouted_in_struct_base_copy(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return 0;
+  int ci = g_cg.self.emitting_class_id;
+  if (ci < 0 || ci >= c->nclasses || c->classes[ci].is_struct) return 0;
+  int bid = class_builtin_superclass(c, ci);
+  return bid == -145 || bid == -146;
+}
+
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
    visibility and count the call has): the NoMethodError or NameError the
@@ -21016,7 +21028,7 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   int gap = cu == CU_GAP;
   if (gap) {
     if (g_plan_check) cplan_served("unrouted");
-    warn_unrouted_call(c, id, own);
+    if (!unrouted_in_struct_base_copy(c, id)) warn_unrouted_call(c, id, own);
     /* the call an arm emits to see whether a builtin answers it: the
        builtin declined it (ArmCtx.gap_watch) */
     if (id == g_arm.gap_watch && g_arm.gap_hit) *g_arm.gap_hit = 1;

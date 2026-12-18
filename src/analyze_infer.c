@@ -11389,6 +11389,8 @@ static int infer_constant_query_call(Compiler *c, int id, const NodeTable *nt, c
   if (recv >= 0 && sp_streq(name, "members") && argc == 0) {
     int mci = record_recv_class(c, recv);
     if (mci >= 0 && call_target(c, id, mci, name, CT_CMETHOD, NULL) < 0) { *out = TY_POLY_ARRAY; return 1; }
+    /* `self.class.members`: codegen switches on the Struct class it holds */
+    if (mci < 0 && an_struct_members_of_class_value(c, recv, infer_type(c, recv))) { *out = TY_POLY_ARRAY; return 1; }
   }
   if (recv >= 0 && sp_streq(name, "keyword_init?") && argc == 0) {
     int kci = record_recv_class(c, recv);

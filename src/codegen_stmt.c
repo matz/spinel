@@ -1249,9 +1249,17 @@ else {
          Symbol or nil reached %s as a raw slot and printed `(null)` or an
          address, and %p / %<name> / %{name} have no C meaning at all. */
       {
-        int tpa = ++g_tmp;
+        int tfp = ++g_tmp, tpa = ++g_tmp;
         emit_indent(b, indent);
-        buf_printf(b, "{ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tpa, tpa);
+        buf_puts(b, "{\n");
+        Buf ffb; memset(&ffb, 0, sizeof ffb);
+        emit_str_expr(c, argv[0], &ffb);
+        emit_indent(b, indent);
+        buf_puts(b, "  ");
+        emit_root_cstr(b, tfp, ffb.p ? ffb.p : "\"\"", "\n");
+        free(ffb.p);
+        emit_indent(b, indent);
+        buf_printf(b, "  sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tpa, tpa);
         for (int k = 1; k < argc; k++) {
           Buf ab; memset(&ab, 0, sizeof ab);
           emit_boxed(c, argv[k], &ab);
@@ -1265,8 +1273,7 @@ else {
           free(ab.p);
         }
         emit_indent(b, indent);
-        buf_printf(b, io_frozen ? "  { const char *_s = %s(" : "  fputs(%s(", str_format_fn(c, argv[0]));
-        emit_str_expr(c, argv[0], b);
+        buf_printf(b, io_frozen ? "  { const char *_s = %s(_t%d" : "  fputs(%s(_t%d", str_format_fn(c, argv[0]), tfp);
         if (io_frozen) buf_printf(b, ", _t%d); if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen(); fputs(_s, stdout); } }\n", tpa);
         else buf_printf(b, ", _t%d), stdout); }\n", tpa);
         return 1;
@@ -22334,6 +22341,35 @@ static void emit_sclass_refusal_or_defer(Compiler *c, int st, const char *why, B
   }
   defer_done(c, &dm);
 }
+/* Does a bare call of `snm` inside singleton class body `sclass_node` reach a
+   program method? Self there is the singleton class (an instance of Class), so
+   lookup checks top-level defs (Object), then Class -> Module -> Object ->
+   Kernel -> BasicObject (and modules mixed into them), plus any singleton
+   definition on the singleton class itself -- not unrelated classes' methods
+   of the same name. */
+static int sclass_body_reaches_user_method(Compiler *c, int sclass_node, const char *snm) {
+  if (!snm) return 0;
+  if (call_target(c, -1, -1, snm, CT_TOP, NULL) >= 0 || comp_object_include_method(c, snm) >= 0) return 1;
+  static const int cores[] = { CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int i = 0; i < 5; i++) {
+    int ci = comp_core_class(c, cores[i]);
+    if (ci >= 0 && call_target(c, -1, ci, snm, 0, NULL) >= 0) return 1;
+  }
+  int body = nt_ref(c->nt, sclass_node, "body"), sn = 0;
+  const int *ss = body >= 0 ? nt_arr(c->nt, body, "body", &sn) : NULL;
+  for (int i = 0; i < sn; i++) {
+    NodeKind k = nt_kind(c->nt, ss[i]);
+    if (k == NK_DefNode && nt_ref(c->nt, ss[i], "receiver") >= 0) {
+      const char *dn = nt_str(c->nt, ss[i], "name");
+      if (dn && sp_streq(dn, snm)) return 1;
+    }
+    if (k == NK_CallNode && nt_ref(c->nt, ss[i], "receiver") < 0) {
+      const char *cn = nt_str(c->nt, ss[i], "name");
+      if (cn && (is_extend_name(cn) || is_define_singleton_method_name(cn))) return 1;
+    }
+  }
+  return 0;
+}
 
 static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -22872,7 +22908,9 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&
                                !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;
           if (sclass_bad_mix) { emit_sclass_refusal_or_defer(c, stmts[k], NULL, b, indent); continue; }
-          if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
+          int bare_call = sk == NK_CallNode &&
+                          (nt_ref(nt, stmts[k], "receiver") < 0 || nt_self_receiver_made(nt, stmts[k]));
+          if (bare_call && !nt_str(nt, stmts[k], "alias_absent") &&
               !body_rm && !prog_sclass_call_executable(c, stmts[k])) {
             /* a declaration the scope analysis read (including a block class_eval/module_eval) is skipped. A Kernel
                function that reads no self runs where it stands. Another call is the singleton class's (a method of
@@ -22880,7 +22918,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
                that class at run time */
             if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
                 class_eval_block(nt, stmts[k]) >= 0) continue;
-            if (!is_class_body_acting_name(snm) || an_user_method_kinds(c, snm)) {
+            if (!is_class_body_acting_name(snm) || sclass_body_reaches_user_method(c, id, snm)) {
               /* (in the words of a documented limit of the name, where it has one) */
               char msg[512];
               int stop = 0;
@@ -24558,7 +24596,7 @@ static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) 
   return ok;
 }
 static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int tail) {
-  if (!defer_refusals_at(c, st) || !g_unsup.armed) {
+  if (!defer_refusals_at(c, st) || !g_unsup.armed || g_unsup.probe || g_unsup.quiet) {
     if (tail) emit_stmt_tail(c, st, b, indent); else emit_stmt(c, st, b, indent);
     return 1;
   }

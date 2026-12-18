@@ -43856,7 +43856,7 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, int receiver, int 
 static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = cm_alias_flag_node(ci, name);
-  int vis = cplan_record_alias_access(c, id, ci, name, an);
+  int bound_open, vis = cplan_record_alias_access(c, id, ci, name, an, &bound_open);
   if (vis < 0) return -1;
   if (vis == SP_VIS_PUBLIC) return id;
   char flag[400];
@@ -43867,6 +43867,11 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
   nt_node_set_int(nt, denied, "record_alias_denied", vis);
   int open = nt_new_node(nt, "TrueNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
+  if (bound_open >= 0) {
+    int bound = sd_bcall(nt, "__rself_bound", -1, NULL, 0);
+    int yes = nt_new_node(nt, "TrueNode");
+    pred = bound_open ? sd_if(nt, bound, yes, pred) : sd_if(nt, bound, pred, yes);
+  }
   cm_alias_guard(c, id, base, pre, np, sd_if(nt, pred, live, denied));
   return live;
 }

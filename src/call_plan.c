@@ -3082,7 +3082,12 @@ static int cplan_display_super_unarmed(Compiler *c, int cls) {
 /* See call_plan.h. */
 int cplan_forwarded_super_error(Compiler *c, int id) {
   const Scope *s = comp_scope_of(c, id);
-  if (!s || !s->is_cmethod_copy || !send_def_just_supers(c, (int)(s - c->scopes))) return FSE_NONE;
+  if (!s || !s->is_cmethod_copy) return FSE_NONE;
+  /* A bare super forwards the original slots even when destructuring
+     has inserted assignments before it. Only explicit arguments need
+     the proof that the wrapper passes its parameters through. */
+  if (nt_kind(c->nt, id) != NK_ForwardingSuperNode &&
+      !send_def_just_supers(c, (int)(s - c->scopes))) return FSE_NONE;
   int core = comp_replaced_class_core(c, s, comp_scope_def_name(c, s));
   if (core < 0) return FSE_NONE;
   /* Only a forwarding-only (...) has the ordinary missing-call text.

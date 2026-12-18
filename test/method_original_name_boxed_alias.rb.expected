@@ -1,0 +1,10 @@
+:x
+:x
+:x
+:z
+[:z, :x]
+[:z, :x]
+[:z, :z]
+[:mz, :mx]
+[:size, :size]
+"undefined method 'original_name' for an instance of Symbol"

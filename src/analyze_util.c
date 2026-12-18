@@ -6772,6 +6772,13 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
   }
   return c->scopes[mi].ret;
 }
+/* Is every call of the method around call_id given a block (bp_method's BP_WITH)? method_call_ret types the
+   `{ |__fwd| yield __fwd }` a forwarded `&b` became by the block arm alone there, and codegen decides the
+   spliced `block_given?` by it too (static_block_given_cond). */
+int an_encl_always_given_block(Compiler *c, int call_id) {
+  Scope *encl = call_id >= 0 ? comp_scope_of(c, call_id) : NULL;
+  return encl && bp_method(c, (int)(encl - c->scopes), NULL) == BP_WITH;
+}
 int is_proc_constant(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);

@@ -3727,8 +3727,18 @@ static int is_bare_super(Compiler *c, int e) {
    count, or -1 when there are more than `max`. */
 static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const char *mname,
                                int *tcls, const char **tiv, int max) {
-  int n = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  int n = 0, nd = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  /* (cid and its descendants, in class order as the walk of every class asking is_descendant took them: a container
+     walk asks this for each getter call it meets, and that walk was most of a large program's analysis) */
+  const int *ds = comp_descendants(c, cid, &nd);
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(nd + 1)), nk = 0;
+  for (int i = 0, put = 0; i <= nd; i++) {
+    if (!put && (i == nd || ds[i] > cid)) { ks[nk++] = cid; put = 1; }
+    if (i < nd && ds[i] != cid) ks[nk++] = ds[i];
+  }
+  for (int ki = 0; ki < nk; ki++) {
+    int k = ks[ki];
     if (k != cid && !is_descendant(c, k, cid)) continue;
     const char *ivs[8];
     int niv = 0, defcls = -1, supered = 0;
@@ -3782,13 +3792,14 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
         for (int j = 0; j < n; j++)
           if (tcls[j] == cc && sp_streq(tiv[j], ivs[i])) seen = 1;
         if (seen) continue;
-        if (n >= max) return -1;
+        if (n >= max) { free(ks); return -1; }
         tcls[n] = cc;
         tiv[n] = dci->ivars[ivx];
         n++;
       }
     }
   }
+  free(ks);
   return n;
 }
 
@@ -6922,7 +6933,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
     }
     else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
              ty_is_array(infer_type(c, argv[0])) &&
-             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0)) {
+             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0 ||
+              (ty_is_array(infer_type(c, recv)) && unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0))) {
       /* replace(other) makes the other's elements the receiver's WHOLE
          contents, which is the same evidence about what it holds -- and a
          local's static type is an upper bound, so the union answers here as
@@ -6935,8 +6947,14 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          argument by its type, and the receiver by having an array written
          into it somewhere. Without the first, `h1.replace(h2)` widened a
          hash local into an array; without the second, `h.replace([1, 2])`
-         did -- and each stopped compiling. */
+         did -- and each stopped compiling. A parameter an Array was bound
+         to is one too: it is the caller's Array, which the binding widens
+         with what the method stores, as it does for a concat, the other
+         Array's boxed elements included (cat_argv: `[2, "s"]`) (838). */
       is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
+      if (!recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
+        cat_argv = argv; cat_an = an;
+      }
     }
     else if (name && sp_streq(name, "default_proc=") && an == 1) {
       /* installing a default proc needs the poly-valued variant (the proc
@@ -16736,8 +16754,9 @@ static int ivar_writes_all_empty_array(Compiler *c, int cls, const char *ivn) {
    a call that needs the element kind (`list.partition { }`) had been left
    without one. An instance variable the re-narrow clears is filled again by
    the next binding. 1 on a change. */
-static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
+static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, const char *pname) {
   const NodeTable *nt = c->nt;
+  int provided = arg;
   arg = nt_paren_single(c->nt, arg);
   TyRef slot = NULL;
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
@@ -16758,6 +16777,9 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
   if (!slot || (*slot != TY_UNKNOWN && !ty_is_array(*slot))) return 0;
   TyKind was = *slot, now = was;
   if (!fold_evidence(&now, 1, 0, TY_UNKNOWN, elem) || !ty_is_array(now) || now == was) return 0;
+  /* (a pushing callee's record holds only where the Array goes nowhere
+     else in it: param_fill_reads_safe) */
+  if (m && !param_fill_reads_safe(c, m, pname, provided)) return 0;
   ty_ref_set(c, slot, now);
   return 1;
 }
@@ -17224,7 +17246,7 @@ static int cext_pin_array_producer(Compiler *c, int v) {
     nt_replace_ref_in_place(nt, parent, v, parens);
     nt_replace_arr_in_place(nt, parent, v, parens);
   }
-  nt->version++;
+  nt_version_bump_unnoted(nt);
   for (int q = 0; q < c->nscopes; q++) {
     Scope *other = &c->scopes[q];
     if (q != si && other->body == scope->body) {
@@ -17574,7 +17596,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
          became the general Array, and the call converted it into a copy of
          the declared kind that took the callee's pushes in its place */
       if (anode >= 0 && ty_is_array(decl) && decl != TY_POLY_ARRAY)
-        changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl));
+        changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl), NULL, NULL);
       /* An untyped one is the boxed parameter the binding gives it anyway,
          and goes on to the reverse binding: the caller's Array the method
          pushes into is that Array, not a copy of it */
@@ -17687,7 +17709,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     if (boxed_unknown && p->type == TY_POLY) p->poly_dispatch_widened = 1;
     /* Reverse binding for an empty `[]` the method fills (fill_empty_array_arg) */
     if (p->push_fill_elem != TY_UNKNOWN)
-      changed |= fill_empty_array_arg(c, anode, p->push_fill_elem);
+      changed |= fill_empty_array_arg(c, anode, p->push_fill_elem, m, m->pnames[i]);
     changed |= bind_empty_hash_arg(c, p->type, anode);
     /* ...and a parameter of the caller handed on as it came, which no call
        site has typed: every one passed an empty `{}`, or nothing settled.

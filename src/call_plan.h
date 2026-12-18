@@ -339,6 +339,7 @@ int cplan_arm_fn(Compiler *c, int t);
 CallPlan cplan_send_arm(Compiler *c, int id);
 CallPlan cplan_exception_render(Compiler *c, int id, int ci);
 CallPlan cplan_user(Compiler *c, int id);
+int cplan_method_value_read(Compiler *c, int mi); /* may anything read def mi's value */
 /* The program's def a builtin's wrapper, method mi, stands for in place of
    the builtin where its Method is made (a reopen's def of the name), -1
    where it stands for the builtin, -2 where the record cannot tell */
@@ -1580,6 +1581,8 @@ typedef struct {
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
+/* Would this call have access to the saved constructor once live? */
+int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
@@ -2479,6 +2482,13 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
    dependencies (a class's method_missing, its chain), so a type that
    rests on its answer is asked again when they move. */
 int cplan_root_closed(Compiler *c, int id, int *vis);
+/* Is call id, on an explicit receiver that enforces visibility, closed by a `private :name` word of an Object or
+   Kernel reopening on a builtin method of Object's or Kernel's that no program method of the name stands before?
+   It raises CRuby's NoMethodError, 'private method ... called for' the receiver (emit_root_word_refusal). */
+int cplan_root_word_closed(Compiler *c, int id);
+/* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that
+   hands the call to it (desugar_missing_method_calls) asks. */
+int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside);
 /* The private arm of a call a visibility cell guards (CallPlan.vis_cell): the def's scope, and
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */
@@ -2980,6 +2990,8 @@ int cplan_program_missing(Compiler *c);
 /* The class mixes in Enumerable, and neither it nor a reachable
    subclass supplies the requested method, each or method_missing. */
 int cplan_enum_missing_each(Compiler *c, int id, int ci);
+/* Only valid behind an exact-class guard. A subclass may provide each. */
+int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
@@ -3141,6 +3153,15 @@ int cplan_presence_class(Compiler *c, int id);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* Each step is a version match, optionally gated by the prepend that
+   makes a wrapper visible. The first live step wins. A prepend may
+   activate a wrapper without installing another Enumerable copy. */
+typedef struct { char cell[32], gate[32]; int val, hidden; } CplanEnumStep;
+typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
+/* 1 for a live test (caller frees steps), 0 for no undef, -1 for a
+   mixed history requiring ordinary method dispatch. */
+int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
+int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
 /* One name removed or undefined by a versioned method-body remove_method,
    undef_method or `undef`: its cell presence test (before the action;
    ans==1 means the method is currently defined, else raise NameError),

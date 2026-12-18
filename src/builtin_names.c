@@ -200,7 +200,7 @@ static void bn_trait_init(void) {
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
     "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
-    "__enum_count_int", "__enum_named");
+    "__enum_count_int", "__enum_named", "__enum_each_answer");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
     "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject", "sort",
@@ -404,7 +404,7 @@ static void bn_trait_init(void) {
   BN_ADD(BN_P_IS_COUNT_ALIAS, "length", "size", "count");
   BN_ADD(BN_P_IS_EACH_WALK, "each", "each_entry", "reverse_each");
   BN_ADD(BN_P_IS_ELEMENT_PICK, "first", "last", "sample");
-  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named");
+  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_each_answer");
   BN_ADD(BN_P_IS_EQUALITY_NAME, "equal?", "eql?", "==");
   BN_ADD(BN_P_IS_EXTREMA_FAMILY, "min", "max", "minmax");
   BN_ADD(BN_P_IS_FALLBACK_BLOCK_CALL, "fetch", "delete", "fetch_values");
@@ -1051,7 +1051,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "minmax", 0 }, { "none?", -1 }, { "one?", -1 }, { "partition", 0 }, { "reduce", -1 }, { "reject", 0 },
   { "reverse_each", -1 }, { "select", 0 }, { "slice_after", -1 }, { "slice_before", -1 }, { "sort", 0 },
   { "sort_by", 0 }, { "sum", -1 }, { "take", 1 }, { "to_a", -1 }, { "to_h", -1 }, { "to_set", -1 }, { "uniq", 0 }, { "zip", -1 },
-  { "chunk_while", 0 }, { "slice_when", 0 },
+  { "chunk_while", 0 }, { "slice_when", 0 }, { "each_with_object", 1 },
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */
@@ -1063,12 +1063,11 @@ int builtin_enumerable_arity(const char *m, int *out) {
 
 /* Enumerable's own methods on a builtin class that includes it and does
    not define the name itself: an Array's inject, group_by and to_set, a
-   Hash's map. The builtin table holds each class's own methods only, so
-   `[1, 2].method(:inject)` found none and raised NameError. (Not a
-   Range's: no Method of a Range's binds yet, its own methods' either.) */
+   Hash's map and a Range's inject. The builtin table holds each class's own methods
+   only, so `[1, 2].method(:inject)` found none and raised NameError. */
 int builtin_enumerable_owns(const char *cls, const char *m) {
   int a;
-  if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash"))) return 0;
+  if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash") || sp_streq(cls, "Range"))) return 0;
   return !builtin_method_known(cls, m) && builtin_enumerable_arity(m, &a);
 }
 

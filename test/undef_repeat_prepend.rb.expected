@@ -1,0 +1,7 @@
+:reduce
+:reduce
+:last_one
+NameError
+"b"
+true
+"undefined method 'b' for module 'Twice'"

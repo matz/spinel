@@ -1,0 +1,12 @@
+Array
+[false, 2]
+:methods
+"s"
+[]
+"Oops"
+"m"
+"1"
+private method 'to_s' called for an instance of Plain
+private method 'frozen?' called for an instance of Float
+TypeError
+NoMethodError

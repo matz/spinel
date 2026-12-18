@@ -23,3 +23,6 @@ class S6; remove_method :from_dep; end
 
 p S1.new.from_dep, S2.new.from_dep, S3.new.from_dep, S4.new.from_dep
 p S5.new.from_dep, S6.new.from_dep, x
+
+class A9; include M; def from_dep = [:a9, super]; send(:remove_method, :from_dep); end
+p A9.new.from_dep

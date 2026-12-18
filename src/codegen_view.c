@@ -97,37 +97,37 @@ CgArgovState g_argov = { argov_node0, argov_temps0, argov_text0, argov_flag0, 0 
 static int g_argov_cap = 2 * MAX_ARG_OVERRIDE;
 /* See codegen_internal.h. */
 void argov_reserve(void) {
-  if (g_n_argov + 1 + MAX_ARG_OVERRIDE <= g_argov_cap) return;
-  int cap = 2 * (g_n_argov + 1 + MAX_ARG_OVERRIDE);
+  if (g_argov.n + 1 + MAX_ARG_OVERRIDE <= g_argov_cap) return;
+  int cap = 2 * (g_argov.n + 1 + MAX_ARG_OVERRIDE);
   int *nodes = sp_xmalloc(sizeof *nodes * (size_t)cap);
   char (*texts)[ARGOV_TEXT_LEN] = sp_xmalloc(sizeof *texts * (size_t)cap);
   if (!nodes || !texts) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  memcpy(nodes, g_argov_node, sizeof *nodes * (size_t)g_n_argov);
-  memcpy(texts, g_argov_text, sizeof *texts * (size_t)g_n_argov);
+  memcpy(nodes, g_argov.node, sizeof *nodes * (size_t)g_argov.n);
+  memcpy(texts, g_argov.text, sizeof *texts * (size_t)g_argov.n);
   unsigned char *flags = sp_xcalloc((size_t)cap, 1);
-  memcpy(flags, g_argov_flag, (size_t)g_n_argov);
+  memcpy(flags, g_argov.flag, (size_t)g_argov.n);
   BoundTemps *temps = sp_xmalloc(sizeof *temps * (size_t)cap);
-  memcpy(temps, g_argov.temps, sizeof *temps * (size_t)g_n_argov);
-  if (g_argov_node != argov_node0) {
-    free(g_argov.temps); free(g_argov_node); free(g_argov_text); free(g_argov_flag);
+  memcpy(temps, g_argov.temps, sizeof *temps * (size_t)g_argov.n);
+  if (g_argov.node != argov_node0) {
+    free(g_argov.temps); free(g_argov.node); free(g_argov.text); free(g_argov.flag);
   }
   g_argov.temps = temps;
-  g_argov_node = nodes; g_argov_text = texts; g_argov_flag = flags; g_argov_cap = cap;
+  g_argov.node = nodes; g_argov.text = texts; g_argov.flag = flags; g_argov_cap = cap;
 }
 
 /* A bound text is what the emitters compare and print: --share-check's
    marks in it would be neither, and could outgrow the slot. `oint`: the
    temp holds an Integer / Float with its nil beside the value. */
 static int view_bind_v(int node, int oint, const char *fmt, va_list ap) {
-  if (g_n_argov + 1 > g_argov_cap) argov_reserve();
-  int slot = g_n_argov++;
-  g_argov_node[slot] = node;
+  if (g_argov.n + 1 > g_argov_cap) argov_reserve();
+  int slot = g_argov.n++;
+  g_argov.node[slot] = node;
   g_argov.temps[slot] = (BoundTemps){ -1, -1, -1 };
-  g_argov_flag[slot] = (unsigned char)(oint ? ARGOV_OINT : 0);
-  int n = vsnprintf(g_argov_text[slot], sizeof g_argov_text[0], fmt, ap);
-  if (n < 0 || (size_t)n >= sizeof g_argov_text[0]) {
+  g_argov.flag[slot] = (unsigned char)(oint ? ARGOV_OINT : 0);
+  int n = vsnprintf(g_argov.text[slot], sizeof g_argov.text[0], fmt, ap);
+  if (n < 0 || (size_t)n >= sizeof g_argov.text[0]) {
     fprintf(stderr, "spinel: internal error: a bound node's text is %d bytes, over the %d a slot holds (ARGOV_TEXT_LEN): %.40s...\n",
-            n, ARGOV_TEXT_LEN - 1, g_argov_text[slot]);
+            n, ARGOV_TEXT_LEN - 1, g_argov.text[slot]);
     abort();
   }
   return slot;
@@ -150,7 +150,7 @@ int view_bind_o(int node, const char *fmt, ...) {
 
 /* See codegen_internal.h. */
 static int view_ran(int slot) {
-  g_argov_flag[slot] |= ARGOV_RAN;
+  g_argov.flag[slot] |= ARGOV_RAN;
   return slot;
 }
 int view_substitute_str_read(int node, int handle) {
@@ -167,7 +167,7 @@ int view_substitute_temp(int node, int t) {
 int view_bind_temp(int node, int t) { return view_ran(view_substitute_temp(node, t)); }
 int view_bind_temp_o(int node, int t) {
   int slot = view_bind_temp(node, t);
-  g_argov_flag[slot] |= ARGOV_OINT;
+  g_argov.flag[slot] |= ARGOV_OINT;
   return slot;
 }
 int view_bind_temp_read(int node, const char *reader, int t) {
@@ -177,15 +177,15 @@ int view_bind_temp_read(int node, const char *reader, int t) {
 /* Keep the handle on the live override itself. A shadowing expression
    must hide the outer handle even when it has none of its own. */
 static BoundTemps bound_temps(int node) {
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return g_argov.temps[i];
+  for (int i = g_argov.n - 1; i >= 0; i--)
+    if (g_argov.node[i] == node) return g_argov.temps[i];
   return (BoundTemps){ -1, -1, -1 };
 }
 int view_rendered_temp(int node, int from, const char *text, char *is_o) {
-  for (int i = g_n_argov - 1; text && i >= from; i--) {
-    if (g_argov_node[i] != node) continue;
-    if (!sp_streq(g_argov_text[i], text)) return -1;
-    if (is_o) *is_o = (char)(g_argov_flag[i] & ARGOV_OINT);
+  for (int i = g_argov.n - 1; text && i >= from; i--) {
+    if (g_argov.node[i] != node) continue;
+    if (!sp_streq(g_argov.text[i], text)) return -1;
+    if (is_o) *is_o = (char)(g_argov.flag[i] & ARGOV_OINT);
     return g_argov.temps[i].value;
   }
   return -1;
@@ -221,7 +221,7 @@ ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
 void view_unbind(int n) {
   /* Each pushed binding initializes its own metadata, so popping or
      shadowing a slot also hides its temporary and String handle. */
-  g_n_argov = n;
+  g_argov.n = n;
 }
 
 /* See codegen_internal.h. A parked binding keeps its slot and its text; its
@@ -231,14 +231,14 @@ void view_unbind(int n) {
 static int view_open_mark(int kind, int node, int v, const void *p);
 int view_bind_park(Compiler *c, const Scope *m, int call) {
   int n = 0;
-  for (int i = 0; i < g_n_argov; i++) {
-    int node = g_argov_node[i], in = 0;
+  for (int i = 0; i < g_argov.n; i++) {
+    int node = g_argov.node[i], in = 0;
     const int *par = node >= 0 ? codegen_node_parents(c, node) : NULL;
     for (int p = node; par && p >= 0 && p < c->nt->count && p != call && !in; p = par[p])
       in = p == m->def_node || p == m->body;
     if (!in) continue;
     view_open_mark(VK_BIND_PARKED, i, node, NULL);
-    g_argov_node[i] = BIND_PARKED(node);
+    g_argov.node[i] = BIND_PARKED(node);
     n++;
   }
   return n;
@@ -249,15 +249,15 @@ void view_bind_unpark(Compiler *c, int n) {
 
 static int view_slot_for(int node) {
   if (node < 0) return -1;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return i;
+  for (int i = g_argov.n - 1; i >= 0; i--)
+    if (g_argov.node[i] == node) return i;
   return -1;
 }
 
 /* The expression's own substitution wins over any binding of its
    parenthesized value. A binding without a handle still shadows one. */
 int view_value_slot(Compiler *c, int v) {
-  if (!g_n_argov || v < 0) return -1;
+  if (!g_argov.n || v < 0) return -1;
   int slot = view_slot_for(v);
   if (slot >= 0) return slot;
   int inner = nt_paren_single(c->nt, v);
@@ -266,45 +266,45 @@ int view_value_slot(Compiler *c, int v) {
 
 static int view_latest_has(int node, unsigned char bit) {
   int slot = view_slot_for(node);
-  return slot >= 0 && (g_argov_flag[slot] & bit) != 0;
+  return slot >= 0 && (g_argov.flag[slot] & bit) != 0;
 }
 /* See codegen_internal.h. */
 int view_ran_first(int node) { return view_latest_has(node, ARGOV_RAN); }
 const char *view_held_text(int node) {
   if (node < 0) return NULL;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return (g_argov_flag[i] & ARGOV_HELD) ? g_argov_text[i] : NULL;
+  for (int i = g_argov.n - 1; i >= 0; i--)
+    if (g_argov.node[i] == node) return (g_argov.flag[i] & ARGOV_HELD) ? g_argov.text[i] : NULL;
   return NULL;
 }
 int view_held(int node) { return view_held_text(node) != NULL; }
 void view_hold(int slot) {
-  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN)) g_argov_flag[slot] |= ARGOV_HELD;
+  if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_RAN)) g_argov.flag[slot] |= ARGOV_HELD;
 }
 void view_hold_handle(int slot) {
   view_hold(slot);
-  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_HELD)) g_argov_flag[slot] |= ARGOV_HANDLE;
+  if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_HELD)) g_argov.flag[slot] |= ARGOV_HANDLE;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
 /* Mark only the visible binding. A writer that resolved a variable's
    own slot directly never comes through this fallback. */
 void emit_recv_lvalue(Compiler *c, int node, Buf *b) {
   int slot = view_value_slot(c, node);
-  if (slot >= 0) g_argov_flag[slot] |= ARGOV_STORE;
+  if (slot >= 0) g_argov.flag[slot] |= ARGOV_STORE;
   emit_expr(c, node, b);
 }
 int view_store_since(int first) {
-  for (int i = first; i < g_n_argov; i++)
-    if (g_argov_flag[i] & ARGOV_STORE) return 1;
+  for (int i = first; i < g_argov.n; i++)
+    if (g_argov.flag[i] & ARGOV_STORE) return 1;
   return 0;
 }
 void view_retain(int slot) {
-  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN))
-    g_argov_flag[slot] |= ARGOV_RETAINED;
+  if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_RAN))
+    g_argov.flag[slot] |= ARGOV_RETAINED;
 }
 int view_retained(int node) {
   if (node < 0) return 0;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node && (g_argov_flag[i] & ARGOV_RETAINED)) return 1;
+  for (int i = g_argov.n - 1; i >= 0; i--)
+    if (g_argov.node[i] == node && (g_argov.flag[i] & ARGOV_RETAINED)) return 1;
   return 0;
 }
 
@@ -372,7 +372,7 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm) {
 
 /* The builtin arm and its own gap watch have one lifetime. */
 void view_push_builtin_probe(int id, int *hit) {
-  view_push_arm(id, g_prbd_skip, 1);
+  view_push_arm(id, g_arm.prbd_skip, 1);
   g_arm.gap_watch = id;
   g_arm.gap_hit = hit;
 }
@@ -538,14 +538,14 @@ int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard) {
   view_stack[tok].c = c;
   view_stack[tok].pre = v;
   view_nodes++;
-  v->node = g_ie_poly_node;
-  v->discard = g_ie_discard_value;
-  v->nil_ivars = g_ie_nil_ivars;
+  v->node = g_cg.arm.ie_poly_node;
+  v->discard = g_cg.self.ie_discard_value;
+  v->nil_ivars = g_cg.self.ie_nil_ivars;
   int fallback = call >= 0 && cls < 0;
   if (call >= 0) {
-    g_ie_poly_node = call;
-    g_ie_discard_value = discard;
-    if (fallback) g_ie_nil_ivars = call + 1;
+    g_cg.arm.ie_poly_node = call;
+    g_cg.self.ie_discard_value = discard;
+    if (fallback) g_cg.self.ie_nil_ivars = call + 1;
   }
   v->body = ie_body_retype(c, body, cls, fallback);
   return tok;
@@ -829,9 +829,9 @@ static void view_close(int tok) {
   if (view_stack[tok].kind == VK_IE_BODY) {
     IeView *v = (IeView *)view_stack[tok].pre;
     ie_body_restore(view_stack[tok].c, v->body);
-    g_ie_poly_node = v->node;
-    g_ie_discard_value = v->discard;
-    g_ie_nil_ivars = v->nil_ivars;
+    g_cg.arm.ie_poly_node = v->node;
+    g_cg.self.ie_discard_value = v->discard;
+    g_cg.self.ie_nil_ivars = v->nil_ivars;
     free(v);
     view_nodes--;
     return;
@@ -846,7 +846,7 @@ static void view_close(int tok) {
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }
   if (view_stack[tok].kind == VK_BIND_PARKED) {
     /* (a refusal may have dropped the binding itself: its slot is then free, or another's) */
-    if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
+    if (g_argov.node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov.node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
   if (view_stack[tok].kind == VK_IO_BUILTIN) {
@@ -897,7 +897,7 @@ int view_depth_beside(const Compiler *c, int id) {
 
 /* the stack's position and the bindings' fill, for view_unwind: every
    entry opened since, the arm context's too, and every binding */
-ViewMark view_mark(void) { return (ViewMark){ view_sp, g_n_argov }; }
+ViewMark view_mark(void) { return (ViewMark){ view_sp, g_argov.n }; }
 
 /* A refusal longjmps out of an emission past its view_pop. The recovery
    point saved the depth before it and puts back every view opened since,
@@ -907,7 +907,7 @@ void view_unwind(ViewMark mark) {
     view_sp--;
     view_close(view_sp);
   }
-  if (g_n_argov > mark.bindings) view_unbind(mark.bindings);
+  if (g_argov.n > mark.bindings) view_unbind(mark.bindings);
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

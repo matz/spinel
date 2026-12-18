@@ -1,0 +1,7 @@
+3
+[10, 20, 30]
+3
+"many"
+[:@size, :@free, :@done]
+[:@size, :@made]
+5

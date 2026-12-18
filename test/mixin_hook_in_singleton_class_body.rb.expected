@@ -23,3 +23,5 @@ true
 "#<Class:Source>"
 "#<Class:Outer::Inner>"
 "#<Class:Source>"
+"#<Class:Outer::Compact>"
+"#<Class:Outer::Opened>"

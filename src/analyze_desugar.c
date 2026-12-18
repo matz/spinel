@@ -39728,16 +39728,16 @@ void incl_give_sclass_self(NodeTable *nt, int node, const char *cls) { sc_walk(n
    block that runs with another self (`base.define_method(:m) { base }`, a
    class_eval block), a read of the parameter `param` is still the singleton
    class, which the self that incl_subst gives it is not there:
-   `cls.singleton_class`. Run before incl_subst. */
-void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, const char *cls, int in_blk) {
+   `<cls>.singleton_class`, `cls` the node naming the class (a constant or a
+   constant path, copied for each read). Run before incl_subst. */
+void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, int cls, int in_blk) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || class_def_opens_frame(nt, node)) return;
   if (k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, node, "name");
     if (!in_blk || !nm || !sp_streq(nm, param)) return;
-    int recv = fwd_new_node_like(nt, node, "ConstantReadNode");
-    nt_node_set_str(nt, recv, "name", cls);
+    int recv = nt_clone_subtree(nt, cls);
     nt_node_reset_keep_loc(nt, node, "CallNode");
     nt_node_set_str(nt, node, "name", "singleton_class");
     nt_node_set_ref(nt, node, "receiver", recv);

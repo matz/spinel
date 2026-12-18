@@ -23603,7 +23603,10 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   lr_mark_hook_cref(nt, clone, ds ? ds->frame : -1);
   InclSubst is = { param, v->arg, v->mod, wrap_splice, wrap_splice ? wrap_path : body_cls_node, p };
   const char *sclass_of = is_sclass ? lr_sclass_owner_name(c, frame) : NULL;
-  if (sclass_of && param) incl_sclass_blk_base(nt, clone, param, sclass_of, 0);
+  /* (the constant the singleton class's class is written under, a path or a
+     builder's too: lr_hook_recv) */
+  int sclass_node = is_sclass && param ? lr_hook_recv(c, frame) : -1;
+  if (sclass_node >= 0) incl_sclass_blk_base(nt, clone, param, sclass_node, 0);
   incl_self_ivar_calls(c, nt, clone, &is);
   incl_subst(c, nt, clone, &is, 1);
   if (feat) {

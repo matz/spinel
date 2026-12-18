@@ -120,3 +120,15 @@ module Outer
 end
 class Derived < Source; end
 p Source.origin, Outer::Inner.origin, Derived.origin
+
+# the class written as a constant path
+class Outer::Compact
+  class << self
+    include Origin
+  end
+end
+class Outer::Opened; end
+class << Outer::Opened
+  include Origin
+end
+p Outer::Compact.origin, Outer::Opened.origin

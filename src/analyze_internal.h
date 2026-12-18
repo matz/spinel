@@ -1112,7 +1112,7 @@ int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
 void incl_give_sclass_self(NodeTable *nt, int node, const char *cls);
-void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, const char *cls, int in_blk);
+void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, int cls, int in_blk);
 int cb_walk_give_self(Compiler *c, int frame);
 int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p);

@@ -154,6 +154,11 @@ class DateTime < Date
     Rational(@jd) + day_fraction - offset - 0.5r
   end
 
+  private def utc_parts
+    days, seconds = (@hour * 3600 + @min * 60 + @sec - @of).divmod(86400)
+    [@jd + days, seconds, @sec_fraction]
+  end
+
   # ---------------------------------------------------------------------------
   # Arithmetic (override for fractional day support)
   # ---------------------------------------------------------------------------
@@ -403,14 +408,6 @@ class DateTime < Date
     nano_s = nano.denominator == 1 ? nano.numerator.to_s : "(#{nano.numerator}/#{nano.denominator})"
     of_s = @of < 0 ? "-#{-@of}" : "+#{@of}"
     "#<DateTime: #{to_s} ((#{utc_jd}j,#{utc_sec}s,#{nano_s}n),#{of_s}s,#{inspect_sg}j)>"
-  end
-
-  def hash
-    if @hour == 0 && @min == 0 && @sec == 0
-      [@jd, @start].hash
-    else
-      [@jd, @hour, @min, @sec, @start].hash
-    end
   end
 
   # ---------------------------------------------------------------------------

@@ -170,6 +170,10 @@ spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_sent_in_method.rb [promote] rc=1
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
+spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
+== test/reject/alias_kept_shadowed_by_prepend.rb [promote] rc=1
+spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [default] rc=1
 spinel: test/reject/alias_of_extended_super_behind_redef_two_modules.rb:16: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [promote] rc=1

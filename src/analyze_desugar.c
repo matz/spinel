@@ -43639,11 +43639,14 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
      unless an undef_method of the name stands on the chain: then method_missing takes it) */
   if (mm_builtin_above_answers(c, k, nm, 0)) {
     /* (a builtin the class makes private or protected answers no public_send or call on another receiver: method_missing does) */
-    if ((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) return 1;
+    if (((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) &&
+        !(!any_vis && cplan_root_word_closed_x(c, id, 1))) return 1;
   }
   /* (an Object method the class makes private or protected, `private :to_s`, answers no public_send or call on
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
+  /* (nor one a `private :name` word of an Object or Kernel reopening closed to this call, cplan_root_word_closed) */
+  if (!any_vis && cplan_root_word_closed_x(c, id, 1)) return 0;
   /* (a blank slate, a class under BasicObject, that has no Kernel answers only BasicObject's own methods; one
      that has Kernel answers Kernel's, and the roots, below, answer it nothing) */
   if (!cplan_self_reaches_object(c, k) && cplan_class_kernel(c, k) == KERN_LACKS) return basicobject_own_method(nm);
@@ -45970,6 +45973,9 @@ int desugar_missing_method_calls(Compiler *c) {
        Kernel there, so method_missing takes it, as CRuby's lookup misses; the lowerings' own raise and new keep
        Kernel's, written after the parse) */
     if (object_answers && bare && !reaches_obj && id < c->parsed_nodes) object_answers = 0;
+    /* (a `private :name` word of an Object or Kernel reopening closes the name to this call: the receivers whose class
+       has a method_missing take it there, as CRuby sends a private call, cplan_root_word_closed) */
+    if (object_answers && !bare && mm_any && cplan_root_word_closed_x(c, id, 1)) object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;

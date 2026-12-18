@@ -905,6 +905,7 @@ void comp_free(Compiler *c) {
   free(c->mih.first);
   free(c->mih.nodes);
   free(c->mih.calls);
+  free(c->mih.bound);
   free_lv_vec(c->consts, c->nconsts);
   const_writes_free(c);
   free(c->toplevel_includes);

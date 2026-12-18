@@ -6812,6 +6812,9 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
     }
     else if (i != bad && ty_is_object(at) && (obj_container_conv(c, argv[i], at, "to_hash", &def) != TY_UNKNOWN || merge_arg_dyn_to_hash(c, argv[i], at)))
       buf_printf(b, "_t%d = sp_kw_splat_conv(_t%d, 0); ", t0 + i, t0 + i);
+    /* (a boxed one may hold a program object, which converts through its #to_hash found at run time) */
+    else if (i != bad && !ty_is_object(at) && c->uses_kw_to_hash)
+      buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) _t%d = sp_kw_splat_conv(_t%d, 0); ", t0 + i, t0 + i, t0 + i);
     buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
                   " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Hash\", sp_convert_src_name(_t%d))); ",
                t0 + i, t0 + i, t0 + i);
@@ -7745,10 +7748,8 @@ else {
           if (hash_lit_empty(nt, argv[ai])) continue;
           int to = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
           buf_puts(b, " "); emit_root_boxed_node(c, argv[ai], to, "", b);
-          if (repr_of(c, argv[ai]).kind == RK_BOXED)
-            buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
-                          " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Hash\", sp_convert_src_name(_t%d)));",
-                       to, to, to);
+          /* (a boxed argument converts as merge's does: a program object through its #to_hash) */
+          if (repr_of(c, argv[ai]).kind == RK_BOXED) emit_merge_arg_hash_check(c, to, b);
           if (tb >= 0) {
             int tk = ++g_tmp, tv = ++g_tmp;
             buf_printf(b, " sp_int _t%d = sp_poly_arr_len_ex(_t%d);"
@@ -16605,6 +16606,11 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_bind_temp_read(recv, "sp_poly_unbox_s", tvb);
   view_push(c, recv, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
+  /* gsub!/sub! answer nil only where nothing matched, which the text comparison below cannot tell from a match
+     that wrote the same bytes: the runtime's matched flag says, cleared ahead of the transform (a block form's
+     loop is hoisted into the prelude) */
+  int subm = sp_streq(bang, "gsub!") || sp_streq(bang, "sub!");
+  if (subm && nil_nc) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_re_sub_matched = 0;\n"); }
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
   /* the transform read the receiver's bytes and sp_poly_str_become hands the
@@ -16630,7 +16636,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   if (nil_nc) {
     tchg = ++g_tmp;
     buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
-               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
+               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : subm ? " || sp_re_sub_matched" : "");
   }
   /* The box's String takes the new contents in place (sp_poly_str_become
      answers the box it was given), and the box is the answer, below. The
@@ -19707,8 +19713,11 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   Buf nb; memset(&nb, 0, sizeof nb);
   buf_puts(&nb, "({ ");
   ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &nb);
-  buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, ", tmi, ta);
+  /* (the argument runs ahead of the receiver's check, as the call's operands do) */
+  int targ = ++g_tmp;
+  buf_printf(&nb, "sp_RbVal _t%d = ", targ);
   emit_boxed(c, arg, &nb);
+  buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", ta, tmi, ta, targ);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
   else buf_printf(&nb, "); (sp_bool)_t%d.nil; })", tmi);
   if (sp_streq(name, "!~") && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, nb.p, b);

@@ -546,7 +546,14 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
       buf_printf(b, "({ sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", ak, t, ak, t);
-      if (at == TY_STRING) {
+      if (at == TY_STRING && node_may_be_null_nil(c, av[0])) {
+        /* a String that may be nil (a NULL handle): Array(nil) is [] */
+        int ts = ++g_tmp;
+        buf_printf(b, "sp_String *_t%d = ", ts); emit_strbuf_handle_of(c, av[0], b);
+        buf_printf(b, "; if (_t%d) ", ts);
+        emit_array_entry(b, ak, "push"); buf_printf(b, "(_t%d, _t%d)", t, ts);
+      }
+      else if (at == TY_STRING) {
         emit_array_entry(b, ak, "push"); buf_printf(b, "(_t%d, ", t);
         emit_strbuf_handle_of(c, av[0], b);
         buf_puts(b, ")");
@@ -671,6 +678,16 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
     TyKind ft = repr_as_ty(c, id);
     if (ft == TY_UNKNOWN || ft == TY_VOID) ft = TY_STRING;
     buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"too few arguments\"), %s)", default_value_from_compiler(c, ft));
+    return 1;
+  }
+  /* `format(*args)`: the format is the splat's first element (as printf's, codegen_stmt.c) */
+  if (nt_kind(c->nt, av[0]) == NK_SplatNode) {
+    int tpa = ++g_tmp, tfv = ++g_tmp;
+    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
+    emit_push_format_arg_list(c, av, ac, tpa, b);
+    buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); ", tpa);
+    buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tfv, tpa, tfv);
+    buf_printf(b, "sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d); })", tfv, tpa);
     return 1;
   }
   /* format(fmt, *args) -> sp_str_format_polyarr(fmt, poly_arr) */

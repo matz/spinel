@@ -2515,6 +2515,66 @@ static sp_RbVal fx_hook_obj_inspect(int cls_id, void *p, int *found) {
   return fx_hook_obj_text(cls_id, p, "inspect", found);
 }
 
+/* JSON.generate and JSON.dump: the #to_json of the program on an object of
+   the program or a Symbol, called with a JSON::State as json calls it, or
+   NULL for a class with none (sp_obj_to_json_fn, packages/json/sp_json.c).
+   The State is made at the first call of the walk w, kept in the walk, at
+   the depth of the value, with max_nesting 0 and allow_nan true in a dump. */
+extern void *sp_json_walk_state(void *);
+extern void sp_json_walk_keep(void *, void *);
+extern int sp_json_walk_depth(void *);
+extern int sp_json_walk_dump(void *);
+extern const char *sp_json_user_answer(sp_RbVal);
+/* A #to_json of lib/fluxpinel/json.rb, which the hook leaves to the walk:
+   the method calls the walk of the package, which would come back to the
+   hook for an instance of a subclass of Hash, Array or String. */
+static int fx_json_shim_method(const FxMethod *m) {
+  static const char tail[] = "/lib/fluxpinel/json.rb";
+  if (m->kind != FX_M_DEF || !m->def) return 0;
+  const char *path = fx_source_of((const pm_node_t *)m->def)->path;
+  size_t n = path ? strlen(path) : 0, t = sizeof tail - 1;
+  return n >= t && !strcmp(path + n - t, tail);
+}
+static const char *fx_obj_to_json(sp_RbVal v, void *w) {
+  SP_GC_ROOT_RBVAL(v);
+  FxClass *k = v.tag == SP_TAG_SYM ? fx_builtin("Symbol") : v.tag == SP_TAG_OBJ && v.v.p ? fx_lookup_class(v) : NULL;
+  FxMethod *m = k ? fx_find_method(k, sp_sym_intern("to_json")) : NULL;
+  if (!m || fx_json_shim_method(m)) return NULL;
+  /* (a String, Array or Hash of the runtime, which json writes itself) */
+  if (!fx_is_fx_object(v) && v.tag == SP_TAG_OBJ && (sp_rbval_is_string(v) || fx_is_array_class(k) || fx_is_hash_class(k)))
+    return NULL;
+  /* (an instance of a subclass of Array, Hash or String, which the walk
+     hands over under the id of its class: the method takes it under the
+     id of the builtin, as fx_bsub_text does) */
+  if (fx_is_fx_object(v) && fx_is_bsub_class(k))
+    v = sp_box_obj(v.v.p, fx_is_array_class(k) ? SP_BUILTIN_POLY_ARRAY
+                          : fx_is_hash_class(k) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF);
+  sp_RbVal json, scls;
+  if (!fx_const_scoped_peek(L.object, sp_sym_intern("JSON"), &json) || json.tag != SP_TAG_CLASS ||
+      !fx_const_scoped_peek(fx_class_value(json), sp_sym_intern("State"), &scls) || scls.tag != SP_TAG_CLASS)
+    return NULL;
+  FxObject *so = (FxObject *)sp_json_walk_state(w);
+  sp_RbVal st = so ? sp_box_obj(so, (int)so->cls_id) : fx_send(scls, "new", 0, NULL);
+  SP_GC_ROOT_RBVAL(st);
+  if (!so) {
+    sp_json_walk_keep(w, st.v.p);
+    if (sp_json_walk_dump(w)) {
+      sp_RbVal a = sp_box_int(0), t = sp_box_bool(1);
+      fx_send(st, "max_nesting=", 1, &a);
+      fx_send(st, "allow_nan=", 1, &t);
+    }
+  }
+  sp_RbVal d = sp_box_int(sp_json_walk_depth(w));
+  fx_send(st, "depth=", 1, &d);
+  return sp_json_user_answer(fx_invoke(m, v, 1, &st));
+}
+
+static const char *fx_hook_obj_to_json(sp_RbVal v, void *w) {
+  const char *r;
+  FX_HOOKED(r = fx_obj_to_json(v, w));
+  return r;
+}
+
 /* The runtime asks a user object for an operator (==, <=>, + ...) through
    this hook, for example inside Array#include? or Array#sort. */
 static __attribute__((noreturn)) void fx_cmp_failed(sp_RbVal a, sp_RbVal b) {
@@ -2704,6 +2764,7 @@ static void fx_object_init(void) {
   sp_obj_cls_name_fn = fx_hook_obj_cls_name;
   sp_bsub_cls_fn = fx_hook_bsub_cls;
   sp_obj_to_s_fn = fx_hook_obj_to_s;
+  sp_obj_to_json_fn = fx_hook_obj_to_json;
   sp_obj_inspect_fn = fx_hook_obj_inspect;
   sp_class_is_module_fn = fx_hook_class_is_module;
   sp_class_kind_of_name_fn = fx_hook_class_kind_of_name;

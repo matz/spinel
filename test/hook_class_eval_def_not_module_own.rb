@@ -62,9 +62,9 @@ end
 p Router.new.url_options
 p UrlFor.method_defined?(:default_url_options)
 
-# The same hook fired both ways: copied into a class body's include, and
-# run as a call where the include is in a `class << self` (whose block
-# the module's own def then stands for, as before).
+# The same hook fired by a class body's include and by one in a
+# `class << self`: each includer gets the block's method, the class's
+# instances or the class itself.
 module BothWays
   def self.included(base)
     base.class_eval do
@@ -86,9 +86,8 @@ end
 p InBody.new.both_ways
 p InSingleton.both_ways
 
-# A module included through a constant aliasing it, in a `class << self`
-# (run as a call): the hook's block stays the module's, as for the module's
-# own name, and both includers get the method.
+# The same with the module included through a constant aliasing it in the
+# `class << self`.
 module ViaAlias
   def self.included(base)
     base.class_eval do

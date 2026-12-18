@@ -1,0 +1,9 @@
+"P"
+#<data P x=1, y=2>
+P
+"S"
+#<struct S a=1>
+"Ns::T"
+#<struct Ns::T b=2>
+nil
+"#<struct c=3>"

@@ -2761,6 +2761,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);

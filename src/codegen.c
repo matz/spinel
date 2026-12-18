@@ -22092,6 +22092,16 @@ static int class_takes_object_spaceship(Compiler *c, int k) {
    each operator it defines, called with the operand unboxed as its
    parameter takes it. bcase names the builtin a reopening is for, bself
    its receiver as the method takes it. */
+/* The operators a Rational, Complex or Regexp reopening's def moves onto Object's guarded method that a boxed
+   value of the builtin reaches through the operator table: == and the comparisons */
+static const char *const *guard_cmp_ops(void) {
+  static const char *const ops[] = { "==", "<", ">", "<=", ">=", "<=>", NULL };
+  return ops;
+}
+static int root_guard_any_op(Compiler *c) {
+  for (const char *const *op = guard_cmp_ops(); *op; op++) if (root_guard_marked(c, *op)) return 1;
+  return 0;
+}
 static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uops,
                                const char *bcase, const char *bself, int str_reopen, int prim) {
   for (int u = 0; uops[u]; u++) {
@@ -22278,14 +22288,18 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
   /* A Rational, Complex or Regexp reopening's == is Object's guarded method
      (desugar_builtin_reopen_methods), which takes self boxed: the boxed
      value of each guard class reaches it under the builtin's own id */
+  /* ...and so are its comparisons (`<`, `>=`, `<=>`), which a boxed value's compare asks (sp_poly_user_cmp) */
   { int oc = comp_core_class(c, CORE_OBJECT), ko = object_reopen_class(c);
-    static const char *const geq[] = { "==", NULL };
     static const char *const gcls[][2] = { { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
                                            { "Regexp", "SP_BUILTIN_REGEX" } };
-    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3 && root_guard_marked(c, "=="); g++) {
-      if (!root_guard_admits(c, oc, "==", gcls[g][0])) continue;
+    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3; g++) {
+      const char *gops[8]; int ng = 0;
+      for (const char *const *op = guard_cmp_ops(); *op; op++)
+        if (root_guard_marked(c, *op) && root_guard_admits(c, oc, *op, gcls[g][0])) gops[ng++] = *op;
+      gops[ng] = NULL;
+      if (!ng) continue;
       buf_printf(b, "    case %s: {\n", gcls[g][1]);
-      emit_class_op_arms(c, b, ko, geq, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      emit_class_op_arms(c, b, ko, gops, "SP_BUILTIN_OBJECT", "a", 0, 0);
       buf_puts(b, "      break;\n    }\n");
     } }
   buf_puts(b, "    default: break;\n  }\n");
@@ -30794,7 +30808,7 @@ static int class_has_user_binop(Compiler *c, int k) {
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
-  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_marked(c, "==");
+  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_any_op(c);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;

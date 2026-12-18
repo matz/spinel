@@ -1,0 +1,12 @@
+:f
+:rat_eq
+false
+:rat_lt
+true
+:rat_eq
+:rat_lt
+:cpx_eq
+false
+true
+true
+false

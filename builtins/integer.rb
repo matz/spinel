@@ -316,7 +316,15 @@ class Integer
       # Keep the Integer component (including exact zero) when it
       # fits. Larger values enter floating-point division as Floats.
       numerator = Complex.rect(bit_length > 62 ? to_f : self, 0)
-      numerator.fdiv(other).to_f
+      # A reopened Complex can return a different object. Implicit
+      # conversion accepts its to_f protocol but never parses text.
+      quotient = numerator.fdiv(other)
+      if quotient.is_a?(String)
+        raise TypeError, "no implicit conversion to float from string"
+      elsif quotient.nil? || quotient.is_a?(TrueClass) || quotient.is_a?(FalseClass)
+        raise TypeError, "no implicit conversion to float from #{quotient.inspect}"
+      end
+      Float(quotient)
     elsif other.nil? || other == true || other == false || other.is_a?(Symbol) ||
           other.is_a?(String) || other.is_a?(Array) || other.is_a?(Hash)
       # Reject these before Float division so the error names Integer.

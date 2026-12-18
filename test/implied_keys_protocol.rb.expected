@@ -1,0 +1,6 @@
+missing
+[:a]
+1
+missing
+[:a]
+deconstruct_keys must return Hash

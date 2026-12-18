@@ -402,6 +402,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
       if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
+      /* A known earlier call has no guard to mark its fallback. Preserve
+         that proof when the local becomes a constant. A prior def or a
+         nil guard already kept the original class-value route above. */
+      else if (order == PROG_AFTER) nt_node_set_int(nt, id, "record_alias_else", id + 1);
       changed = 1;
     }
   }
@@ -15510,31 +15514,12 @@ done:
    an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
    the receiver and the arguments run, `(r = b; args; r.each)`; the call's block runs
    never. The self-call is codegen's (call_misses_enum_each). */
-/* Is ci a class that mixes Enumerable in where neither it nor a subclass
-   has an each, a method_missing or a method of call id's name (the call is
-   Enumerable's, on an object with no each)? */
 static int ene_class_ok(Compiler *c, int id, int ci) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm || ci < 0 || ci >= c->nclasses) return 0;
-  const ClassInfo *k = &c->classes[ci];
-  if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
-      ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) return 0;
-  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
-  static const char *const takes[] = { "each", "method_missing", NULL };
-  LoadPoint lp = elab_point_of(c, id);
-  for (int j = 0; j < c->nclasses; j++) {
-    if (j != ci && !is_descendant(c, j, ci)) continue;
-    for (int t = -1; t < 0 || takes[t]; t++) {
-      const char *mn = t < 0 ? nm : takes[t];
-      /* (the called name is Enumerable's to the load record, which answers unknown for it: only a
-         method of the program's own of the name counts) */
-      int el = elab_method_at(c, j, mn, 0, lp, NULL);
-      if (call_target(c, id, j, mn, 0, NULL) >= 0 || (t < 0 ? el == ELAB_YES : el != ELAB_NO)) return 0;
-    }
-  }
-  return 1;
+  if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return 0;
+  int ac;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  return !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
+         cplan_enum_missing_each(c, id, ci) && !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
 }
 /* The class of call id's receiver when it is one ene_class_ok takes, or -1 */
 int enum_no_each_call_class(Compiler *c, int id) {
@@ -15605,7 +15590,8 @@ int desugar_enum_no_each_call(Compiler *c) {
       int dac = 0; const int *dav = nt_call_args(nt, id, &dac);
       dyn_count = dac == 1 && nt_kind(nt, dav[0]) != NK_IntegerNode && ene_int_count(c, dav[0], 0);
     }
-    int lazy_enum = form == ENE_GEN || form == ENE_LAZY || (form == ENE_ARGERR && nt_ref(nt, id, "block") < 0) ||
+    int lazy_enum = form == ENE_GEN || form == ENE_LAZY ||
+                    (form == ENE_ARGERR && !is_reduce_alias(nm) && nt_ref(nt, id, "block") < 0) ||
                     (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
     if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
@@ -15615,7 +15601,8 @@ int desugar_enum_no_each_call(Compiler *c) {
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, its arguments pure (they are
        left out of K's answer and kept in the call) */
     int q[8], nq = 0;
-    if (enum_no_each_call_class(c, id) < 0) {
+    int ci = enum_no_each_call_class(c, id);
+    if (ci < 0) {
       /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
          left to it, and so is a library's) */
       if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
@@ -15637,14 +15624,33 @@ int desugar_enum_no_each_call(Compiler *c) {
       nq = ene_poly_classes(c, id, cand, ncand, q, 8);
       if (nq == 0) continue;
     }
+    /* The receiver can also be a subclass that no longer has the
+       reduction. Leave the call in place when its lookup can vary. */
+    if (form == ENE_ARGERR && is_reduce_alias(nm)) {
+      /* A literal Class#new constructs that class. A program's own
+         constructor or a class-valued receiver may return a subclass. */
+      int own = 0;
+      int exact = ci >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_NEW) &&
+                  nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))) &&
+                  cplan_new_class(c, recv, &own) == ci && !own && !cplan_has_method(c, recv, ci, "new", CT_CMETHOD);
+      int varies = ci >= 0 && cplan_enum_may_undef(c, ci, nm, !exact);
+      for (int j = 0; j < nq && !varies; j++)
+        varies = cplan_enum_may_undef(c, q[j], nm, 1);
+      if (varies) continue;
+    }
     /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
     if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;
     /* (a call that answers what it answers: the each goes into its receiver,
        `(t = recv; a = arg; t.each; t).member?(a)`, and the call stays, with its block,
        typed as it is without the rewrite, never reached) */
-    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0 && ac <= 8;
+    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0;
     int base = nt->count, sc = c->nscope[id];
-    int body[8], nb = 0;
+    /* One effect per argument, a count check, the dispatch and up to
+       two receiver operations. zip accepts an arbitrary argument list. */
+    size_t slots = (size_t)ac + 4;
+    int *body = sp_xmalloc(3 * slots * sizeof *body);
+    int *abody = body + slots, *cargs = abody + slots;
+    int nb = 0, na = 0;
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
@@ -15656,11 +15662,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     /* (an argument with no effect is left out: it changes nothing, and the
        value of a raise the paren ends in is typed when it stands alone) */
-    int abody[8], na = 0;
-    int cargs[8];
-    for (int i = 0; i < ac && i < 8; i++) cargs[i] = av[i];
+    for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
-      int a = i < 8 ? cargs[i] : av[i];
+      int a = cargs[i];
       if (!subtree_has_side_effect(c, a)) continue;
       if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
@@ -15670,6 +15674,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       abody[na++] = aw;
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);
+    }
+    /* The rewrite discards the fold, but not the operator conversion
+       that precedes each. Only run it on the missing-each branch. */
+    if (blk < 0 && ac == 1 && is_reduce_alias(nm)) {
+      int op = nt_clone_subtree(nt, cargs[0]);
+      int check = ast_call_args(nt, -1, "__reduce_operator", &op, 1);
+      nt_mark_builtin_call(nt, check);
+      abody[na++] = check;
     }
     int each = -1;
     if (form == ENE_EMPTY) {
@@ -15683,7 +15695,10 @@ int desugar_enum_no_each_call(Compiler *c) {
       if (form == ENE_ARGERR) {
         /* (each_slice(0): the count's ArgumentError before each runs) */
         int ra[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, emsg) };
-        abody[na++] = ast_call_args(nt, -1, "raise", ra, 2);
+        int err = ast_call_args(nt, -1, "raise", ra, 2);
+        nt_node_set_int(nt, err, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, err);
+        abody[na++] = err;
       }
       else if (dyn_count) {
         /* (...and a count the run knows: `raise ArgumentError, ... if n <= 0`) */
@@ -15737,6 +15752,7 @@ int desugar_enum_no_each_call(Compiler *c) {
         int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
         int kc = ast_const_read(nt, class_ruby_name(c, q[g]));
         int t = ast_call_args(nt, rd, "is_a?", &kc, 1);
+        nt_mark_builtin_call(nt, t);
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");
         nt_node_set_ref(nt, or, "left", guard);
@@ -15782,6 +15798,7 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_ref(nt, id, "body", stmts);
       }
     }
+    free(body);
     comp_grow_node_arrays(c);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     for (int j = base; j < nt->count; j++) {
@@ -26204,6 +26221,14 @@ static int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int
 static int disp_raise_with(Compiler *c, const char *name, int em, int ar, int vcall) {
   return disp_raise_parts(c, name, em, -1, -1, ar, vcall);
 }
+/* A nil receiver fails after evaluating its arguments, before any
+   protocol conversion owned by the method. */
+int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char msg[256];
+  snprintf(msg, sizeof msg, "undefined method '%s' for nil", name);
+  return disp_raise_parts(c, name, ast_str(nt, msg), nt_new_node(nt, "NilNode"), ast_array(nt, args, n), 0, 0);
+}
 /* CRuby reports the spelling of an unsuccessful undef as a String,
    even when the argument was a Symbol. Its receiver is the owner. */
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name) {
@@ -30668,6 +30693,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
       } else own = spl_has_yield(nt, blk);
     }
     TyKind rt = tnew ? TY_CLASS : infer_type(c, recv);
+    /* (not on a type the optimistic rounds gave: a parameter an Array call typed may widen to a boxed value of a
+       class of the program's own `last(*a)`, `ls(id(Ends).new, 1, 2)`, and the arms made now are not revisited) */
+    if (g_infer_optimistic && !tnew) continue;
     /* (a Time subclass instance's builtin call, its `super` into Time
        included, is Time's) */
     const char *cls = tnew ? NULL : ty_is_array(rt) || ty_is_obj_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
@@ -37245,6 +37273,96 @@ int desugar_send_aliases(Compiler *c) {
       if (fd < 0) continue;
       /* the forwarder in the alias's place (st is read again: the new nodes may
          have moved the table's arrays) */
+      st = nt_arr(nt, body, "body", &n);
+      int *out = malloc(sizeof(int) * (size_t)n);
+      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memcpy(out, st, sizeof(int) * (size_t)n);
+      out[k] = fd;
+      nt_node_set_arr(nt, body, "body", out, n);
+      free(out);
+      st = nt_arr(nt, body, "body", &n);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* `alias orig respond_to?` (or alias_method) in a class of the program, of an Object / Kernel method no class of
+   the program defines: the class answers orig with the builtin's method, and a typed receiver's call reaches it, but
+   a value of more than one type reaches it only by the dispatch on its class, which has no method of the name and
+   raised NoMethodError. Where every call of the alias hands the same count of positionals the builtin takes, and
+   no other code names the alias (a send, a method object), the alias becomes `def orig(a0, &b) = respond_to?(a0,
+   &b)`: with no method of the old name in the program, the forwarder's call is the builtin's, as the alias's is. */
+static int oma_arity(const char *od, int *lo, int *hi) {
+  static const struct { const char *n; int lo, hi; } t[] = {
+    {"dup", 0, 0}, {"clone", 0, 0}, {"inspect", 0, 0}, {"to_s", 0, 0}, {"hash", 0, 0}, {"freeze", 0, 0},
+    {"frozen?", 0, 0}, {"object_id", 0, 0}, {"itself", 0, 0}, {"==", 1, 1}, {"!=", 1, 1}, {"eql?", 1, 1},
+    {"equal?", 1, 1}, {"is_a?", 1, 1}, {"kind_of?", 1, 1}, {"instance_of?", 1, 1}, {"respond_to?", 1, 2} };
+  for (size_t i = 0; od && i < sizeof t / sizeof t[0]; i++)
+    if (sp_streq(od, t[i].n)) { *lo = t[i].lo; *hi = t[i].hi; return 1; }
+  return 0;
+}
+/* Does the program name method nm other than by statement `skip`: a def, an alias to it, a symbol of it (a send,
+   define_method, method(:nm))? */
+static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, int n0, int syms, const char *same_od) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) { const char *dn = nt_str(nt, id, "name"); if (dn && sp_streq(dn, nm)) return 1; }
+    else if (id != skip && (k == NK_AliasMethodNode || (k == NK_CallNode && nt_str(nt, id, "name") &&
+                                                       sp_streq(nt_str(nt, id, "name"), "alias_method")))) {
+      const char *a = NULL, *b = NULL;
+      alias_pair_names(nt, id, &a, &b);
+      /* (another class's alias of the name to the same Object method is one of these too) */
+      if (a && sp_streq(a, nm) && !(same_od && b && sp_streq(b, same_od))) return 1;
+    }
+    else if (syms && k == NK_SymbolNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (v && sp_streq(v, nm)) {
+        /* (the alias statement's own names) */
+        int own = 0;
+        if (nt_kind(nt, skip) == NK_AliasMethodNode) own = nt_ref(nt, skip, "new_name") == id || nt_ref(nt, skip, "old_name") == id;
+        else { int an = 0; const int *av = nt_call_args(nt, skip, &an); for (int i = 0; i < an; i++) own |= av[i] == id; }
+        if (!own) return 1;
+      }
+    }
+  }
+  return 0;
+}
+int desugar_object_method_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m) || !class_def_is_class(nt, m)) continue;
+    const char *cls = class_def_key(c, m);
+    if (!cls || builtin_class_id(cls)) continue;
+    int body = class_def_body(nt, m);
+    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      int s = st[k], lo = 0, hi = 0;
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, s, &nw, &od);
+      if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#') || !oma_arity(od, &lo, &hi)) continue;
+      if (oma_named_elsewhere(nt, od, s, n0, 0, NULL) || oma_named_elsewhere(nt, nw, s, n0, 1, od)) continue;
+      int argc = -1, ok = 1;
+      for (int id = 0; id < n0 && ok; id++) {
+        if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
+        int an = 0; const int *av = nt_call_args(nt, id, &an);
+        if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+            (argc >= 0 && an != argc)) ok = 0;
+        argc = an;
+      }
+      if (!ok || argc < lo || argc > hi) continue;
+      char nwc[256], odc[256];
+      snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
+      int fd = alias_forwarder_like(nt, s, nwc, odc, argc);
+      if (fd < 0) continue;
+      /* (an operator's call has self for its receiver: `self == a0`) */
+      if (!isalpha((unsigned char)odc[0]) && odc[0] != '_') {
+        int fb = nt_ref(nt, fd, "body"), fbn = 0;
+        const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
+        if (fbn == 1) { int sf = fwd_new_node_like(nt, s, "SelfNode"); nt_node_set_ref(nt, fbb[0], "receiver", sf); }
+      }
       st = nt_arr(nt, body, "body", &n);
       int *out = malloc(sizeof(int) * (size_t)n);
       if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }

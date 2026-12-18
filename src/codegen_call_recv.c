@@ -19749,8 +19749,11 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   Buf nb; memset(&nb, 0, sizeof nb);
   buf_puts(&nb, "({ ");
   ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &nb);
-  buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, ", tmi, ta);
+  /* (the argument runs ahead of the receiver's check, as the call's operands do) */
+  int targ = ++g_tmp;
+  buf_printf(&nb, "sp_RbVal _t%d = ", targ);
   emit_boxed(c, arg, &nb);
+  buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", ta, tmi, ta, targ);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
   else buf_printf(&nb, "); (sp_bool)_t%d.nil; })", tmi);
   if (sp_streq(name, "!~") && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, nb.p, b);

@@ -32,3 +32,11 @@ y = 3.0
 p(case x; in ^y then :eq; else :ne; end)
 p(case y; in ^x then :eq; else :ne; end)
 p(case a; in [1, 2] then :a; in ^f then :f; else :ne; end)
+
+# An Integer past 2**53 must not round onto the Float endpoint.
+p(case 9007199254740993; in 0.0..9007199254740992.0 then :hit; else :miss; end)
+p(case [9007199254740993]; in [*, 0.0..9007199254740992.0, *] then :hit; else :miss; end)
+
+# A bound past the native Integer range compares in place.
+p(case 1.5; in 0..9223372036854775808 then :hit; else :miss; end)
+p(case [nil, "x", 1.5]; in [*, 0..9223372036854775808, *] then :hit; else :miss; end)

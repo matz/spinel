@@ -31462,7 +31462,7 @@ int cplan_poly_reflect_array_arm(Compiler *c, int id) {
 /* A generator may cross definitions or run before the first one.
    A fixed map walk already has its own receiver-bound generator. */
 static int range_each_defer_history(Compiler *c, int id, const ElabVersion *vs, int n) {
-  if (!n) return 0;
+  if (n <= 0) return 0;
   for (int i = 0; i < n; i++) {
     const LrDef *v = vs[i].v;
     if (v->body || vs[i].hist != vs[0].hist ||

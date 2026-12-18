@@ -125,10 +125,23 @@ void imemo_dep_global(void);
    the program (more than fit, or a reader of every owner). */
 int imemo_step_open(int scope);
 int imemo_step_close(int rec, int *dep);
+/* A record of the owners one computation reads, opened and closed around
+   it whether or not an inference is open (a memo beside infer_type's keeps
+   them with its answer): close answers their count, up to IMEMO_DEPS_MAX,
+   -1 for the program, and they join the record open beneath it, as a
+   nested inference's do. A kept answer's owners join the record open now
+   through imemo_deps_join (n < 0: the program). */
+int imemo_sub_open(void);
+int imemo_sub_close(int rec, int *dep);
+void imemo_deps_join(const int *dep, int n);
 /* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
 int imemo_owners_stand(const int *dep, int n, unsigned long at);
-/* the node table's edits less those of the probes that put the tree back as it was */
-unsigned long an_nt_net_edits(const NodeTable *nt);
+/* the node table's edits less those of the probes that put the tree back as it was, and whether one is under way
+   (analyze_infer.c, infer_call_without_block) */
+extern unsigned long g_nt_transient_edits;
+extern int g_nt_probe_depth;
+static inline unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
+static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
@@ -220,8 +233,11 @@ typedef struct {
    name does not see; the loop read hc_index_in_range proves in range asks
    it (repr elem_nil_reach) before it reads the element untested. NIE_STORED:
    such a nil can be stored THROUGH this name, so the names it was assigned
-   or bound from reach it too (mark_elem_slot). */
-enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4 };
+   or bound from reach it too (mark_elem_slot). NIE_GAP: the nil stored
+   through this name is shown (a nil-able value, a write past the end
+   index_write_gaps shows), so those names are typed for it too
+   (nie_alias_bits). */
+enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4, NIE_GAP = 8 };
 /* The literal indices of a rest's elements whose stores are kept apart
    (LocalVar.rest_elem_at): the first REST_ELEM_HEAD and the last
    REST_ELEM_TAIL. ELEM_ANY: an index not known, or past them. */
@@ -2850,6 +2866,7 @@ int const_recv_core_class(Compiler *c, int recv);
 int file_open_answer_block(Compiler *c, int call);
 const char *const_node_builtin_name(Compiler *c, int id);
 const char *const_recv_builtin_name(Compiler *c, int recv);
+int is_socket_option_const(const NodeTable *nt, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);

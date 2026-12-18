@@ -24,12 +24,14 @@ typedef struct {
   sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
   const char *meth;
   int kw;                /* to_enum: the last of args is the keywords of the call */
+  FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
 } FxFiberData;
 
 static void fx_fiber_data_scan(void *p) {
   FxFiberData *d = (FxFiberData *)p;
   if (d->proc) sp_gc_mark(d->proc);
   if (d->args) sp_gc_mark(d->args);
+  if (d->size) sp_gc_mark(d->size);
   sp_mark_rbval(d->recv);
   if (d->meth) sp_mark_string(d->meth);
 }
@@ -204,7 +206,25 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   return 1;
 }
 
-static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
+/* Enumerator#size of an Enumerator of to_enum with a size block: the
+   block called with the arguments of the call, at each size. */
+static int fx_toenum_size(sp_RbVal r, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  if (d->kind != FX_FIB_TOENUM || !d->size) return 0;
+  SP_GC_ROOT(d);
+  sp_PolyArray *args = sp_PolyArray_new();
+  SP_GC_ROOT(args);
+  for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(args, d->args->data[i]);
+  if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
+  *out = fx_yield_x(&d->size->b, (int)args->len, args->data, 1);
+  L.kwhash = NULL;
+  return 1;
+}
+
+static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(recv);
   /* a String of the heap: the scan of d marks it */
   const char *meth = sp_sprintf("%s", argc ? fx_name_arg(argv[0]) : "each");
@@ -219,11 +239,15 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   d->recv = recv;
   d->meth = meth;
   d->kw = kw;
+  d->size = NULL;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 1; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  FxProc *sz = blk ? fx_fiber_proc(blk) : NULL;
+  SP_GC_ROOT(sz);
   sp_gc_wb(d);
   d->args = a;
+  d->size = sz;
   const char *label = meth;
   SP_GC_ROOT_STR(label);
   if (argc > 1) {
@@ -241,6 +265,10 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   SP_GC_ROOT(e);
   sp_enum_with_src(e, recv, label);
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+}
+
+static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
+  return fx_to_enum_b(recv, argc, argv, NULL);
 }
 
 /* ---- the class methods ---- */

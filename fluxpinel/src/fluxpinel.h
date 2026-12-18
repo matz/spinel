@@ -266,6 +266,7 @@ typedef struct {
                                a super in m goes on after it; NULL for none */
   sp_sym name;
   const FxClass *klass;   /* unbound: the class or module that gave it */
+  int sing;               /* a class method of klass (def self.name): only klass and its subclasses take it */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
 } FxMethodValue;
 
@@ -344,8 +345,10 @@ typedef struct {
   pm_node_t *root;
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
-  uint8_t loaded;            /* a require ran it, or runs it now: a require of the same real path
-                                answers false (fx_load_once). A file that raised is not loaded. */
+  uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
+                                while $LOADED_FEATURES names its real path (fx_source_held).
+                                3: a library CRuby has before the program, loaded while the list
+                                was frozen. A file that raised is not loaded. */
   struct {                   /* the refinements that `using` made active in this
                                 file, newest last: a call at a byte in
                                 [from, to) sees r */
@@ -690,6 +693,8 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            sp_RbVal *out);
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
+static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static void fx_sched_end(void);
 static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Process.fork */

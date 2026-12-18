@@ -1051,7 +1051,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "minmax", 0 }, { "none?", -1 }, { "one?", -1 }, { "partition", 0 }, { "reduce", -1 }, { "reject", 0 },
   { "reverse_each", -1 }, { "select", 0 }, { "slice_after", -1 }, { "slice_before", -1 }, { "sort", 0 },
   { "sort_by", 0 }, { "sum", -1 }, { "take", 1 }, { "to_a", -1 }, { "to_h", -1 }, { "to_set", -1 }, { "uniq", 0 }, { "zip", -1 },
-  { "chunk_while", 0 }, { "slice_when", 0 },
+  { "chunk_while", 0 }, { "slice_when", 0 }, { "each_with_object", 1 },
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */
@@ -1063,12 +1063,11 @@ int builtin_enumerable_arity(const char *m, int *out) {
 
 /* Enumerable's own methods on a builtin class that includes it and does
    not define the name itself: an Array's inject, group_by and to_set, a
-   Hash's map. The builtin table holds each class's own methods only, so
-   `[1, 2].method(:inject)` found none and raised NameError. (Not a
-   Range's: no Method of a Range's binds yet, its own methods' either.) */
+   Hash's map and a Range's inject. The builtin table holds each class's own methods
+   only, so `[1, 2].method(:inject)` found none and raised NameError. */
 int builtin_enumerable_owns(const char *cls, const char *m) {
   int a;
-  if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash"))) return 0;
+  if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash") || sp_streq(cls, "Range"))) return 0;
   return !builtin_method_known(cls, m) && builtin_enumerable_arity(m, &a);
 }
 

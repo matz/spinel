@@ -12,4 +12,6 @@
 "a"
 "a"
 "a"
-["a", "b"]
+"can't copy execution context"
+#<Enumerator: #<Enumerator: "a".."c":each>:with_index>
+#<Enumerator: #<Enumerator: "a".."c":each>:each_slice(2)>

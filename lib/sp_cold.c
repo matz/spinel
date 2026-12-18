@@ -5407,6 +5407,7 @@ sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
+int sp_srange_each_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -5435,13 +5436,13 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
    ended starts over */
 sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
-  if (!e->gen_finished && sp_Fiber_alive(e->fib)) sp_raise_cls("TypeError", "can't copy execution context");
+  if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
   d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
 }
-/* Public dup clears frozen state; clone and internal walkers keep raw copies. */
+/* Public dup clears frozen state; internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an arithmetic sequence has no allocator in CRuby: its dup raises */
   if (e && e->is_aseq) sp_raise_cls("TypeError", "allocator undefined for Enumerator::ArithmeticSequence");
@@ -5913,6 +5914,7 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
+  if (sp_srange_each_p(e)) sp_enum_set_insp(r, r->source, m, 0, sp_box_nil());
   return r;
 }
 
@@ -5933,6 +5935,9 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   if (e && (e->gen || e->endless)) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
+    /* (one on a String Range's walk inspects nested in it, as before that
+       walk was a generator) */
+    if (sp_srange_each_p(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
   sp_PolyArray *src = e ? e->items : NULL;

@@ -39,4 +39,11 @@ p g.dup.next, g.next
 # (one whose walk has ended copies as a fresh walk)
 loop { g.next }
 p g.dup.next
-p ("a"..).map.first(2)
+n = Enumerator.new { |y| y << 1; y << 2 }
+n.next
+begin
+  n.dup
+rescue TypeError => x
+  p x.message
+end
+p r.each.with_index, r.each.each_slice(2)

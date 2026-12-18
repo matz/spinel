@@ -18743,6 +18743,7 @@ sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e) {
   if (e && (e->gen || e->endless || sp_enum_live(e))) {
     sp_Enumerator *r = sp_Enumerator_with_index(e, 0);
     r->meth = SPL("each_with_index");
+    if (r->insp_meth) r->insp_meth = r->meth;
     return r;
   }
   SP_GC_ROOT(e);
@@ -20433,13 +20434,21 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons) {
    so `e = s.upto("e")` walked after `s << "a"` counts from "aa" */
 typedef struct { sp_RbVal box; } sp_srange_each_cap;
 static void sp_srange_each_cap_scan(void *p) { sp_mark_rbval(((sp_srange_each_cap *)p)->box); }
+static int sp_srange_each_yield(const char *m, void *arg) {
+  sp_Fiber_yield(sp_srange_box_end(*(sp_StrRange *)arg, m));
+  return 0;
+}
 static void sp_srange_each_gen(sp_Fiber *f) {
   sp_srange_each_cap *cap = (sp_srange_each_cap *)f->user_data;
-  sp_PolyArray *items = sp_srange_items_poly(sp_srange_value(cap->box.v.p));
-  SP_GC_ROOT(items);
-  for (sp_int i = 0; i < items->len; i++) sp_Fiber_yield(items->data[i]);
+  sp_StrRange r = sp_srange_value(cap->box.v.p);
+  SP_GC_ROOT_SRANGE(r);
+  /* one member at a time, as String#upto steps (a #first or #next does
+     not make the rest) */
+  sp_str_upto_each(sp_srange_first(r), sp_srange_last(r), r.excl, sp_srange_each_yield, &r);
   f->yielded_value = cap->box;   /* the walk answers the Range */
 }
+/* Is e a bounded String Range's walk (sp_srange_each)? */
+int sp_srange_each_p(const sp_Enumerator *e) { return e && e->gen == sp_srange_each_gen; }
 sp_Enumerator *sp_srange_each(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);

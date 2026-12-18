@@ -5385,13 +5385,15 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
      key -- so `h[0]` on `{a: 1}` came back as whatever symbol 0 happens to be
      rather than nil (#3509). Those storages cannot hold an Integer key at all,
      so the answer is the Hash's default; the two that can look it up. */
-  if (idx.tag == SP_TAG_INT && recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+  /* A boxed Bignum can still fit the table, notably INTPTR_MIN. */
+  if ((idx.tag == SP_TAG_INT || idx.tag == SP_TAG_BIGINT) &&
+      recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
     /* a miss answers the hash's default, nil for a plain hash (#5544) */
     if (recv.cls_id == SP_BUILTIN_INT_INT_HASH) {
-      return sp_box_oint(sp_IntIntHash_oget((sp_IntIntHash *)recv.v.p, i));
+      return sp_box_oint(sp_IntIntHash_oget_okey((sp_IntIntHash *)recv.v.p, sp_poly_okey(idx)));
     }
     if (recv.cls_id == SP_BUILTIN_INT_STR_HASH)
-      return SP_SEBOX(sp_IntStrHash_get_e((sp_IntStrHash *)recv.v.p, i));
+      return SP_SEBOX(sp_IntStrHash_get_okey_e((sp_IntStrHash *)recv.v.p, sp_poly_okey(idx)));
     return sp_poly_hash_foreign_miss(recv, idx);
   }
   /* Integer#[]: one bit of the receiver, a Bignum's included (#4665) */
@@ -8629,6 +8631,10 @@ void sp_MatchData_values_at_push(sp_PolyArray *out, sp_MatchData *m, sp_RbVal k)
 }
 
 sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
+  /* The caller stages a private key list. ENV converts each name at
+     its live lookup, just as on a statically known ENV receiver. */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENV)
+    return sp_box_poly_array(sp_env_values_at(idx));
   /* MatchData#values_at: each group by index or name (it took the Array
      path, which reads no MatchData, and answered nils) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) {
@@ -12875,6 +12881,19 @@ sp_RbVal sp_env_store_arg(sp_RbVal value) {
   return sp_box_nil();
 }
 
+/* The caller supplies a private array of evaluated operands. A name's
+   to_str can change ENV, so read each value immediately after conversion. */
+sp_PolyArray *sp_env_values_at(sp_PolyArray *keys) {
+  SP_GC_ROOT(keys);
+  for (sp_int i = 0; i < keys->len; i++) {
+    sp_RbVal name = sp_env_store_arg(keys->data[i]);
+    SP_GC_ROOT_RBVAL(name);
+    const char *value = getenv(sp_env_chk(sp_strface_b_box(name), 0));
+    sp_PolyArray_set(keys, i, sp_box_nullable_str_new(sp_env_str(value)));
+  }
+  return keys;
+}
+
 sp_RbVal sp_env_aset(sp_RbVal key, sp_RbVal value, int assignment) {
   SP_GC_ROOT_RBVAL(key);
   SP_GC_ROOT_RBVAL(value);
@@ -13923,7 +13942,7 @@ sp_RbVal sp_poly_values_at_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) { re
   for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&keys[i] | (uintptr_t)1));
   /* an Array selects by offset, a Range the run it covers (sp_poly_arr_values_at):
      read as `[]`, a Range answered the slice inside the result */
-  if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
+  if (recv.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(recv.cls_id) || recv.cls_id == SP_BUILTIN_ENV)) {
     sp_PolyArray *ix = sp_PolyArray_new(); SP_GC_ROOT(ix);
     for (sp_int i = 0; i < n; i++) sp_PolyArray_push(ix, keys[i]);
     return sp_poly_arr_values_at(recv, ix);
@@ -18217,16 +18236,18 @@ sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found) {
     }
     case SP_BUILTIN_INT_STR_HASH: {
       sp_IntStrHash *x = (sp_IntStrHash *)h.v.p;
-      if (k.tag != SP_TAG_INT) return sp_box_nil();
-      sp_int idx = sp_IntStrHash_find_slot(x, k.v.i);
+      sp_oint key = sp_poly_okey(k);
+      if (key.nil) return sp_box_nil();
+      sp_int idx = sp_IntStrHash_find_slot(x, key.v);
       if (idx < 0) return sp_box_nil();
       *found = TRUE;
       return SP_SEBOX(x->vals[idx]);
     }
     case SP_BUILTIN_INT_INT_HASH: {
       sp_IntIntHash *x = (sp_IntIntHash *)h.v.p;
-      if (k.tag != SP_TAG_INT) return sp_box_nil();
-      sp_int idx = sp_IntIntHash_find_slot(x, k.v.i);
+      sp_oint key = sp_poly_okey(k);
+      if (key.nil) return sp_box_nil();
+      sp_int idx = sp_IntIntHash_find_slot(x, key.v);
       if (idx < 0) return sp_box_nil();
       *found = TRUE;
       return (SP_UNLIKELY(x->vnil != NULL) && sp_nilbit_get(x->vnil, idx))

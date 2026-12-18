@@ -1135,6 +1135,18 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
 }
+/* The value an arm that gives none (a raise, a throw, a return) leaves the
+   result: its nil. A pointer's NULL is spelled at the result's type: after a
+   comma or as a statement expression's value it is no null pointer constant,
+   and beside an object arm it made the whole `?:` a `void *`
+   (`(a[0] || throw(:x)).v`). */
+static void emit_arm_no_value(Compiler *c, TyKind res, int res_o, Buf *b) {
+  const char *nv = res_o && oint_kind(res) ? oint_nil(res) : raise_tail_value_c(c, res);
+  if (!sp_streq(nv, "NULL") || (!ty_is_object(res) && !c_type_name(res))) { buf_puts(b, nv); return; }
+  buf_puts(b, "(");
+  emit_ctype(c, res, b);
+  buf_puts(b, ")NULL");
+}
 /* `res_o`: the result slot is an sp_oint / sp_ofloat (cond_res_oint): the
    arm is its oint form, a nil arm its nil */
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b) {
@@ -1144,7 +1156,9 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
   if (node_diverges(c, nt_paren_single(nt, nd))) {
     buf_puts(b, "((void)(");
     emit_expr_for_effect(c, nd, b);
-    buf_printf(b, "), %s)", res_o && oint_kind(res) ? oint_nil(res) : raise_tail_value_c(c, res));
+    buf_puts(b, "), ");
+    emit_arm_no_value(c, res, res_o, b);
+    buf_puts(b, ")");
     return;
   }
   /* A return or a redo as an arm gives no value either: it is written as
@@ -1155,7 +1169,9 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     if (jk == NK_ReturnNode || jk == NK_RedoNode) {
       buf_puts(b, "({ ");
       emit_stmt(c, nt_paren_single(nt, nd), b, 0);
-      buf_printf(b, " %s; })", res_o && oint_kind(res) ? oint_nil(res) : raise_tail_value_c(c, res));
+      buf_puts(b, " ");
+      emit_arm_no_value(c, res, res_o, b);
+      buf_puts(b, "; })");
       return;
     } }
   if (node_is_empty_container(c, nd)) nd = nt_paren_single(c->nt, nd);   /* `([])` is `[]` */

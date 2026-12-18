@@ -39726,12 +39726,18 @@ void incl_give_sclass_self(NodeTable *nt, int node, const char *cls) { sc_walk(n
 
 /* Does the hook body at `node` assign to its parameter `param` (`base = v`,
    `base ||= v`, a target of a multiple write, a rescue or a for)? Not in a
-   def or a class or module body, which are scopes of their own; a block
+   def or a class or module body, which are scopes of their own, but in what
+   the hook's scope evaluates of them: a def's receiver (`def (base =
+   Object).m`), a header's path, superclass or `class << x` operand. A block
    parameter or block-local of that name was renamed before. */
 int incl_writes_param(NodeTable *nt, int node, const char *param) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_DefNode || class_def_opens_frame(nt, node)) return 0;
+  if (k == NK_DefNode) return incl_writes_param(nt, nt_ref(nt, node, "receiver"), param);
+  if (class_def_opens_frame(nt, node) || k == NK_SingletonClassNode)
+    return incl_writes_param(nt, nt_ref(nt, node, "constant_path"), param) ||
+           incl_writes_param(nt, nt_ref(nt, node, "superclass"), param) ||
+           incl_writes_param(nt, nt_ref(nt, node, "expression"), param);
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
       k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode) {
     const char *nm = nt_str(nt, node, "name");

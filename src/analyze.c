@@ -21873,7 +21873,7 @@ static int ur_read_implied(Compiler *c, ANameHash *read) {
   IcCall buf[64], *calls = buf;
   for (int id = 0; id < nt->count; id++) {
     int k = ic_node_calls(c, id, buf, 64);
-    if (k == 0 || (nt_kind(nt, id) == NK_CallNode && ic_runs_program_method(c, id))) continue;
+    if (k == 0) continue;
     if (k == IC_ANY) return 1;
     if (k > 64) {
       calls = sp_xmalloc(sizeof *calls * (size_t)k);

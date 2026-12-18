@@ -30812,7 +30812,7 @@ int elem_block_params(Compiler *c, int call, int *recv_out) {
 
 /* What array mutation `call` (`<<`, push, append, unshift, prepend,
    insert, `[]=`, fill, concat) stores: -1 when it is none of them, 1 when
-   it can leave a nil gap, else 0 with the operands it stores in
+   it can leave a nil gap, else 0. Both writes store the operands in
    [*from, *to) -- each an Array whose elements land when *elems (concat, a
    slice's `[]=` given an Array), each one value otherwise. A splice, a
    range write, insert and fill pad a gap before a start past the end with
@@ -30827,10 +30827,11 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
   const char *nm = nt_str(nt, call, "name");
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+  int gap = 0;
   *from = 0; *to = an; *elems = 0;
   if (!nm || !av || (!self_mutator_call(nm) && !is_index_assign(nm))) return -1;
   if (sp_streq(nm, "insert")) {
-    if (!index_write_in_range(c, call, av[0])) return 1;
+    gap = !index_write_in_range(c, call, av[0]);
     *from = 1;
   }
   else if (is_index_assign(nm)) {
@@ -30839,10 +30840,9 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
        whatever the value is, and so does the typed splice. */
     int rng = an == 2 && an_range_index(c, av[0]);
     if (an == 3 || rng) {
-      if (!index_write_in_range(c, call, rng ? range_write_start(c, av[0]) : av[0])) return 1;
+      gap = !index_write_in_range(c, call, rng ? range_write_start(c, av[0]) : av[0]);
     }
-    else if (an == 2 && (strict ? !index_write_in_range(c, call, av[0]) : index_write_gaps(c, call, av[0])))
-      return 1;
+    else if (an == 2) gap = strict ? !index_write_in_range(c, call, av[0]) : index_write_gaps(c, call, av[0]);
     TyKind vt = infer_type(c, av[an - 1]);
     *elems = ty_is_array(vt) || ty_is_obj_array(vt);
     *from = an - 1;
@@ -30855,12 +30855,11 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
     int blk = nt_ref(nt, call, "block") >= 0;
     int fa = 1 - blk, fx = an > fa ? av[fa] : -1;
     int frng = an_range_index(c, fx);
-    if ((frng || an > fa + 1) && !index_write_in_range(c, call, frng ? range_write_start(c, fx) : fx))
-      return 1;
+    gap = (frng || an > fa + 1) && !index_write_in_range(c, call, frng ? range_write_start(c, fx) : fx);
     *to = blk ? 0 : 1;
   }
   else if (is_concat_name(nm)) *elems = 1;
-  return 0;
+  return gap;
 }
 
 /* An array mutation that can leave a nil in its receiver: `<<`,

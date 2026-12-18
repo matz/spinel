@@ -26,3 +26,21 @@ other = rows
 other << another
 p rows[1].merge!({1 => 3}, {1 => 4}) { |_, old, value| [old, value] }
 p another
+
+# A gap adds nil slots without losing the source of the final element.
+gap = {"k" => 1}
+slots = [0]
+slots[2] = gap
+slots[2].merge!({"k" => 2}) { |_, old, value| [old, value] }
+p slots[1], gap
+
+# A splat hands the Proc the same mutable Hash as a direct call.
+f = ->(t) { t.merge!({"k" => 2}) { |_, old, value| [old, value] } }
+first = {"k" => 1}
+args = [first]
+f.call(*args)
+p first
+second = {"k" => 3}
+args[0] = second
+f.call(*args)
+p second

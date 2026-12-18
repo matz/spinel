@@ -14348,7 +14348,7 @@ static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind h
     const VkStore *s = &vk_stores.v[i];
     if (s->depth || !vk_store_matches(c, s, kind, key, name)) continue;
     int call = s->node, from, to, elems, argc;
-    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems)) continue;
+    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems) < 0) continue;
     const int *args = nt_call_args(nt, call, &argc);
     for (int j = from; j < to && j < argc; j++) {
       int arg = args[j];
@@ -15096,6 +15096,25 @@ static int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int 
   free(hv);
   return ch;
 }
+/* A splat delivers the elements of its operand, and destructuring may
+   take those apart once more. Both Array and Hash bindings use this walk. */
+static int wbp_elements(Compiler *c, int v, int how, BlockValueVisit visit, void *ctx) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  ContainerLiterals lits = {0};
+  container_literals(c, v, &lits, 0);
+  for (int q = 0; q < lits.count; q++) {
+    int en = 0; const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
+    for (int e = 0; e < en; e++) {
+      int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
+      if (el < 0 || nt_kind(nt, el) == NK_AssocSplatNode) continue;
+      if (nt_kind(nt, el) == NK_SplatNode) ch |= visit(c, nt_ref(nt, el, "expression"), how, ctx);
+      else ch |= visit(c, el, how == BV_ELEM2 ? BV_ELEM : BV_WHOLE, ctx);
+    }
+  }
+  free_container_literals(&lits);
+  return ch;
+}
 /* The arrays among what binds block parameter nm, widened where they are
    built: a value itself, or its elements or theirs (BV_*), the arrays
    among a value's elements (wbp_elem) one level down. */
@@ -15117,7 +15136,12 @@ static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKi
 typedef struct { TyKind hk, hv; int depth; } WbhCtx;
 static int wbp_hash(Compiler *c, int v, int how, void *ctx) {
   const WbhCtx *x = ctx;
-  return how == BV_WHOLE ? widen_hash_arg_for_store_at(c, v, x->hk, x->hv, x->depth + 1) : 0;
+  if (how == BV_WHOLE) return widen_hash_arg_for_store_at(c, v, x->hk, x->hv, x->depth + 1);
+  if (x->depth > 6) return 0;
+  WbhCtx sx = { x->hk, x->hv, x->depth + 1 };
+  int ch = wbp_elements(c, v, how, wbp_hash, &sx);
+  if (how == BV_ELEM) ch |= widen_hash_elems_of_stores(c, v, x->hk, x->hv, x->depth + 1);
+  return ch;
 }
 /* The Hashes an element iterator takes apart over block parameters binds to parameter nm of scope sc
    (`t.each { |h, w| h[k] = v }` over `[[{ "a" => "b" }, 1]]`): the hash among the k-th elements of the rows
@@ -15661,23 +15685,8 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
 static int wbp_elem(Compiler *c, int v, int how, void *ctx) {
   const WbpCtx *x = ctx;
   if (how == BV_WHOLE) return widen_boxed_elem_sources(c, v, x->elem, x->depth + 1);
-  if (x->depth > 6) return 0;
-  const NodeTable *nt = c->nt;
-  int ch = 0;
   WbpCtx sx = { x->elem, x->depth + 1 };
-  ContainerLiterals lits = {0};
-  container_literals(c, v, &lits, 0);
-  for (int q = 0; q < lits.count; q++) {
-    int en = 0; const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
-    for (int e = 0; e < en; e++) {
-      int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
-      if (el < 0 || nt_kind(nt, el) == NK_AssocSplatNode) continue;
-      if (nt_kind(nt, el) == NK_SplatNode) ch |= wbp_elem(c, nt_ref(nt, el, "expression"), how, &sx);
-      else ch |= wbp_elem(c, el, how == BV_ELEM2 ? BV_ELEM : BV_WHOLE, &sx);
-    }
-  }
-  free_container_literals(&lits);
-  return ch;
+  return x->depth > 6 ? 0 : wbp_elements(c, v, how, wbp_elem, &sx);
 }
 /* The arrays that are elements of what a parameter `r` reads, followed
    back through its binding: for a block's or a proc literal's parameter,

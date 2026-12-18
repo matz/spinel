@@ -27872,10 +27872,29 @@ static int lr_class_by_written_path_at(Compiler *c, ElabNames *nx, int p, int re
    class's ancestors and Object's, the first history of the name with any
    write, sure or not. A scoped read (`A::X`) looks in A and its
    superclasses. NULL where none is. */
-static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const char *name) {
+/* The history of `name` a module class cls mixes in holds, the latest
+   mixin first as CRuby's lookup meets them; *cmod the module (a class
+   index) when the mixin is a conditional one (`include M if flag`), which
+   the run may not have made, else -1. NULL where none holds it. */
+static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name, int *cmod) {
+  LoadRecord *r = c->lrec;
+  LrClass *k = cls >= LR_MAIN ? lr_class(r, cls) : NULL;
+  for (int i = k ? k->nmix - 1 : -1; i >= 0; i--) {
+    LrMixin *m = &k->mix[i];
+    if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) continue;
+    int mm = lr_mixin_class(c, m);
+    if (mm < 0 || mm == cls) continue;
+    const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(mm), name, 0);
+    if (h && h->n) { *cmod = m->cond ? mm : -1; return h; }
+  }
+  return NULL;
+}
+
+static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const char *name, int *cmod, int *ccls) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
   const LrHist *h;
+  *cmod = *ccls = -1;
   if (!name) return NULL;
   if (nt_kind(nt, node) == NK_ConstantPathNode && !lr_root_read(nt, node)) {
     int par = nt_ref(nt, node, "parent"), pc = par >= 0 ? lr_class_ref_at(c, par, NULL) : LR_MAIN;
@@ -27903,9 +27922,29 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
       if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(ci), name, 0)) && h->n) return h;
     }
   }
-  for (int cls = first == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, first), d = 0; cls >= 0 && d < 64; cls = lr_super(c, cls), d++)
+  /* (the innermost class's ancestors: its mixins, then each superclass and
+     its mixins, then Object's. A conditional mixin's (`include M if flag`)
+     is the read's only where nothing after it in the lookup has the name:
+     the read then asks at run time whether the class holds the module,
+     *cmod; with a later one, that one is read, as before) */
+  const LrHist *ch = NULL;
+  int cm = -1, m;
+  if (first != LR_MAIN && (h = lr_const_cand_mixins(c, first, name, &m))) {
+    if (m < 0) return h;
+    ch = h; cm = m;
+  }
+  for (int cls = first == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, first), d = 0; cls >= 0 && d < 64; cls = lr_super(c, cls), d++) {
     if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0)) && h->n) return h;
-  return (h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n ? h : NULL;
+    if ((h = lr_const_cand_mixins(c, cls, name, &m))) {
+      if (m < 0 || ch) return h;
+      ch = h; cm = m;
+    }
+  }
+  if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n) return h;
+  if ((h = lr_const_cand_mixins(c, LR_MAIN, name, &m)) && (m < 0 || ch)) return h;
+  if (!ch && h) { ch = h; cm = m; }
+  if (ch && first != LR_MAIN) { *cmod = cm; *ccls = first; }
+  return ch;
 }
 
 /* The record's constant entities, sorted by leaf and then owner path, each
@@ -28053,9 +28092,18 @@ void elab_const_keys(Compiler *c) {
       if (o != ELAB_YES || !d) {
         /* a read the record cannot bind yet names the entity the lookup
            meets first (lr_const_cand) */
-        const LrHist *ch = lr_const_cand(c, &nx, id, nm);
+        int cmod = -1, ccls = -1;
+        const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls);
         int hi = ch ? hist_to_ent[(int)(ch - r->hist)] - 1 : -1;
-        if (hi >= 0 && !es[hi].cls_ent && es[hi].key) rent[id] = hi + 1;
+        if (hi >= 0 && !es[hi].cls_ent && es[hi].key) {
+          rent[id] = hi + 1;
+          /* (a module a conditional include or prepend brings: the read
+             asks at run time whether the class holds it, emit_constant_expr) */
+          if (cmod >= 0 && k == NK_ConstantReadNode) {
+            nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
+            nt_node_set_int((NodeTable *)nt, id, "cmx_cls", ccls >= 0 ? ccls + 1 : 0);
+          }
+        }
         continue;
       }
       int ei = d->node >= 0 && d->node < nt->count ? ent[d->node] - 1 : -1;

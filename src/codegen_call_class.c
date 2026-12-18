@@ -577,6 +577,18 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   snprintf(all, sizeof all, "_a%d", tv);
   if (hides) snprintf(fallback, sizeof fallback, "!_h%d && sp_poly_responds_builtin(_t%d, _n%d)", tv, tv, tv);
   else snprintf(fallback, sizeof fallback, "sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
+  /* a reopened builtin's class method the program made private or protected (`private_class_method :cbrt` in
+     a `module Math`): the builtin's own answer for the class value is the include_all one */
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->is_builtin_const) continue;
+    for (int v = 0; v < ki->ncm_vis; v++) {
+      if (ki->cm_vis_kinds[v] == SP_VIS_PUBLIC) continue;
+      buf_printf(b, "(!_a%d && _t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d && !strcmp(_n%d, \"", tv, tv, tv, k, tv);
+      emit_c_escaped(b, ki->cm_vis_names[v]);
+      buf_puts(b, "\")) ? 0 : ");
+    }
+  }
   /* Ask the same selector as a literal query when the name matches. */
   SpNameList names = {0};
   cplan_io_names(c, &names);

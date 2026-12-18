@@ -7164,7 +7164,7 @@ static int emit_hash_update(Compiler *c, int id, int recv, TyKind rt, const char
   if (rt == TY_POLY_POLY_HASH && block < 0) {
     for (int i = 0; i < argc; i++) {
       TyKind at = repr_as_ty(c, argv[i]);
-      if (!ty_is_hash(at) && at != TY_POLY && !hash_lit_empty(nt, argv[i])) return 0;
+      if (!ty_is_hash(at) && at != TY_POLY && at != TY_CLASS && !hash_lit_empty(nt, argv[i])) return 0;
     }
     return emit_hash_merge_sources(c, id, recv, rt, b);
   }
@@ -7584,7 +7584,7 @@ static int emit_hash_merge(Compiler *c, int id, int recv, int arg, TyKind rt, co
       return 1;
     }
   }
-  else if (nt_kind(nt, arg) == NK_SplatNode)
+  else if (nt_kind(nt, arg) == NK_SplatNode || repr_as_ty(c, arg) == TY_CLASS)
     return emit_hash_merge_sources(c, id, recv, rt, b);
   return emit_hash_merge_plain(c, id, recv, arg, rt, hn, b);
 }

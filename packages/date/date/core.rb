@@ -1439,6 +1439,7 @@ class Date
     @year          = other.copied_year
     @month         = other.copied_month
     @day           = other.copied_day
+    internal_civil
   end
 
   protected

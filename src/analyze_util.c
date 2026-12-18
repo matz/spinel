@@ -3362,19 +3362,17 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
   return -1;
 }
 
-/* `Hash.new(d)` as a bare expression:
-   return the default-value argument node, or -1. Lets a literal receiver's
-   .default / [] / fetch fold to the default when the hash type never
-   narrows (no writes ever reach it). */
+/* Only a constructor at this very use can evaluate d here. Following
+   a local's write would replay its effects or read a reassigned value. */
+int hash_new_direct_default_arg(Compiler *c, int recv) {
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? hash_new_default_arg(c, recv) : -1;
+}
+
 static int hash_new_default_arg_compute(Compiler *c, int recv);
 
-/* hash_new_default_arg's result is a pure function of the (static) AST node
-   table plus scope assignments, which are fixed while the scope-index is
-   frozen. The local-variable branch scans every write node in the program, and
-   the function is called for every `x[k]` / `x.default` on an untyped receiver
-   during the inference fixpoint -- O(N) per call, O(N^2) overall. Memoize per
-   receiver node while frozen, discarding the cache when the scope epoch changes
-   (see comp_scope_index_gen); fall back to a direct compute while unfrozen. */
+/* For value-type inference we can also follow a local to its sole
+   constructor. Cache those walks while the scope index is frozen and
+   discard the cache when its epoch changes. */
 int hash_new_default_arg(Compiler *c, int recv) {
   if (recv < 0) return -1;
   if (!comp_scope_index_is_frozen() || recv >= c->node_cap)
@@ -3406,8 +3404,7 @@ int hash_new_default_arg(Compiler *c, int recv) {
 static int hash_new_default_arg_compute(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) == NK_NONE) return -1;
-  /* a local whose every same-scope write is the same Hash.new(d) shape
-     resolves like the literal (`a = Hash.new(7); a.default`) */
+  /* A single matching same-scope write supplies the default type. */
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, recv, "name");
     if (!vn) return -1;

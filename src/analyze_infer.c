@@ -13255,18 +13255,18 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   /* hash receiver methods */
   { TyKind r; if (infer_literal_hash_default(c, id, nt, name, recv, argc, &r)) return r; }
-  /* a literal (or single-assignment variable) Hash.new(d) receiver that
+  /* a direct Hash.new(d) receiver that
      never narrowed: .default and [] both yield the default (no write can
-     have reached it). The variable form widens to poly, hence both gates. */
+     have reached it). A stored hash carries its own default. */
   if (recv >= 0 && (ty_is_untyped(rt)) &&
       ((sp_streq(name, "default") && argc <= 1) ||
        (sp_streq(name, "[]") && argc == 1))) {
-    int dn = hash_new_default_arg(c, recv);
+    int dn = hash_new_direct_default_arg(c, recv);
     if (dn >= 0) return infer_type(c, dn);
   }
   if (recv >= 0 && (ty_is_untyped(rt)) &&
       sp_streq(name, "values_at") && argc >= 1 &&
-      hash_new_default_arg(c, recv) >= 0) return TY_POLY_ARRAY;  /* (#2408) */
+      hash_new_direct_default_arg(c, recv) >= 0) return TY_POLY_ARRAY;  /* (#2408) */
   /* h.default = v as a value: the assigned value. A Hash receiver's row states
      it (BOPR_ARG0); an untyped {} literal has no Hash kind for a row to
      cover, so it answers here. */

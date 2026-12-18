@@ -1630,6 +1630,7 @@ typedef struct {
      there (ct_str_guarded) */
   struct { int fx; const char *as, *bytes; } *guard; int nguard, cguard;
   int blocks;   /* the `&` arguments that pass the call's block (ct_bind_read): one at most */
+  int loops;    /* enclosing While / Until / For depth under b->root (ct_bind_read) */
 } CtBind;
 
 /* is nm a local of some frame of e's, or the name a promoted local is
@@ -2220,7 +2221,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
      block literal makes. Not inside a block of the macro's, where the block
      would stand a level down; and only a block that reads none of the
      body's locals, which the statements' own scope does not hold) */
-  if (v && v->v.k == CT_BLOCK && lv == 0 && b->residual && nt_kind(nt, par) == NK_BlockArgumentNode &&
+  if (v && v->v.k == CT_BLOCK && lv == 0 && !b->loops && b->residual && nt_kind(nt, par) == NK_BlockArgumentNode &&
       nt_kind(nt, gpar) == NK_CallNode && nt_ref(nt, gpar, "block") == par) {
     if (!ct_block_closed(nt, v->v.node, 0)) return 0;
     if (b->apply) {   /* (the block itself, moved: the call leaves the program) */
@@ -2233,7 +2234,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   /* (the macro's block parameter read as a value, `@procs[name] = block`: the Proc the call's block literal
      makes, written as `proc { ... }` of that block where the statement stands, under the conditions of the `&`
      argument above; Kernel's proc is the program's to redefine) */
-  if (v && v->v.k == CT_BLOCK && lv == 0 && b->residual && nt_kind(nt, par) != NK_DefinedNode &&
+  if (v && v->v.k == CT_BLOCK && lv == 0 && !b->loops && b->residual && nt_kind(nt, par) != NK_DefinedNode &&
       nt_kind(nt, par) != NK_BlockArgumentNode) {
     if (!ct_block_closed(nt, v->v.node, 0) || an_user_method_kinds(b->c, "proc")) return 0;
     if (b->apply) {
@@ -2445,16 +2446,20 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   default: break;
   }
   if (nt_is_block_kind(k)) lv++;
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
-    if (!ct_bind(b, nt_ref_at(nt, id, i), lv, id, par)) return 0;
-  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++)
-    for (int j = 0;; j++) {
+  int loop = k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode;
+  if (loop) b->loops++;
+  int ok = 1;
+  for (int i = 0, nr = nt_num_refs(nt, id); ok && i < nr; i++)
+    ok = ct_bind(b, nt_ref_at(nt, id, i), lv, id, par);
+  for (int i = 0, na = nt_num_arrs(nt, id); ok && i < na; i++)
+    for (int j = 0; ok; j++) {
       int n = 0;
       const int *v = nt_arr_at(nt, id, i, &n);
       if (j >= n) break;
-      if (!ct_bind(b, v[j], lv, id, par)) return 0;
+      ok = ct_bind(b, v[j], lv, id, par);
     }
-  return 1;
+  if (loop) b->loops--;
+  return ok;
 }
 
 static void ct_bind_free(CtBind *b) {
@@ -2742,10 +2747,20 @@ static int ct_text_const_lit(const NodeTable *nt, int v) {
   default: return 0;
   }
 }
-/* Does node k of a text name `name`: a Symbol or String literal of it, or a read of a local of the macro's
-   (a bare name in the text, which the eval's binding answers) that holds a Symbol or String of it where the
-   text ran? */
-static int ct_text_names(const NodeTable *nt, const CtFx *f, int k, const char *name) {
+/* Is unfrozen String pointer s one a residual of e's may have mutated? */
+static int ct_str_exposed(const CtEnv *e, const char *s) {
+  if (!e) return 0;
+  if (e->rstr_all) return 1;
+  for (int i = 0; i < e->nrstr; i++) if (e->rstr[i] == s) return 1;
+  return 0;
+}
+static int ct_remove_hook_name(const char *dn) {
+  return dn && (is_remove_method_name(dn) || sp_streq(dn, "method_defined?") || sp_streq(dn, "method_removed"));
+}
+/* Does node k of a text name `name`: a Symbol or String literal of it, or a read of a local of
+   the macro's (a bare name in the text, which the eval's binding answers) that holds a Symbol or unmutated String
+   of it where the text ran? */
+static int ct_text_names(const NodeTable *nt, const CtEnv *e, const CtFx *f, int k, const char *name) {
   const char *lit = k >= 0 ? vis_arg_name(nt, k) : NULL;
   if (lit) return ct_eq(lit, name);
   /* (parsed with no frame, the macro's local is a bare variable call `key`, not `key()`;
@@ -2756,7 +2771,33 @@ static int ct_text_names(const NodeTable *nt, const CtFx *f, int k, const char *
   for (int i = 0; ln && i < f->nsnap; i++) {
     const CtLocal *l = &f->snap[i];
     if (!ct_eq(l->name, ln)) continue;
-    return l->v.k == CT_VALUE && (l->v.mv.k == MV_SYM || l->v.mv.k == MV_STR) && l->v.mv.s && ct_eq(l->v.mv.s, name);
+    if (l->v.k != CT_VALUE || l->v.stale || !l->v.mv.s) return 0;
+    if (l->v.mv.k == MV_SYM) return ct_eq(l->v.mv.s, name);
+    if (l->v.mv.k == MV_STR) return (l->v.mv.frozen || !ct_str_exposed(e, l->v.mv.s)) && ct_eq(l->v.mv.s, name);
+    return 0;
+  }
+  return 0;
+}
+/* Did an earlier effect of the same macro call define remove_method, method_defined?, or method_removed? */
+static int ct_prior_redefines_remove(Compiler *c, NodeTable *nt, const CtEnv *e, int *const *tid, const int *tn, int fx_idx) {
+  for (int g = 0; g < fx_idx; g++) {
+    const CtFx *x = &e->fx[g];
+    if (x->k == CT_FX_EVAL) {
+      int nn = 0;
+      int *all = tn[g] > 0 ? nt_subtree_ids(nt, tid[g], tn[g], &nn) : NULL;
+      for (int i = 0; i < nn; i++)
+        if (nt_kind(nt, all[i]) == NK_DefNode && ct_remove_hook_name(nt_str(nt, all[i], "name"))) { free(all); return 1; }
+      free(all);
+    } else if (x->k == CT_FX_DEFINE_METHOD) {
+      if (ct_remove_hook_name(x->name)) return 1;
+    } else if (x->k == CT_FX_ATTR && x->sg) {
+      for (int i = 0; i < x->nattrs; i++) if (ct_remove_hook_name(x->attrs[i])) return 1;
+    } else if (x->k == CT_FX_RESIDUAL) {
+      if (elab_stmt_may_redefine(c, "remove_method", x->site) ||
+          elab_stmt_may_redefine(c, "method_defined?", x->site) ||
+          elab_stmt_may_redefine(c, "method_removed", x->site))
+        return 1;
+    }
   }
   return 0;
 }
@@ -2764,7 +2805,7 @@ static int ct_text_names(const NodeTable *nt, const CtFx *f, int k, const char *
    form only) ahead of next, a `def name` of self's? The pair defines the method as the def alone does: the
    class's own method of the name, where it has one, is removed and made again. It differs only for a
    method_removed hook, and where the class gives remove_method or method_defined? a method of its own. */
-static int ct_text_remove_then_def(Compiler *c, const NodeTable *nt, const CtFx *f, int cls, LoadPoint p, int d, int next) {
+static int ct_text_remove_then_def(Compiler *c, const NodeTable *nt, const CtEnv *e, const CtFx *f, int cls, LoadPoint p, int d, int next) {
   const char *dn = nt_kind(nt, next) == NK_DefNode && nt_ref(nt, next, "receiver") < 0 ? nt_str(nt, next, "name") : NULL;
   if (!dn || nt_kind(nt, d) != NK_IfNode || nt_ref(nt, d, "subsequent") >= 0) return 0;
   int pr = nt_ref(nt, d, "predicate"), body = nt_ref(nt, d, "statements"), bn = 0, an = 0;
@@ -2775,9 +2816,9 @@ static int ct_text_remove_then_def(Compiler *c, const NodeTable *nt, const CtFx 
       nt_ref(nt, pr, "receiver") >= 0 || nt_ref(nt, bb[0], "receiver") >= 0 ||
       nt_ref(nt, pr, "block") >= 0 || nt_ref(nt, bb[0], "block") >= 0) return 0;
   const int *av = nt_call_args(nt, pr, &an);
-  if (an != 2 || nt_kind(nt, av[1]) != NK_FalseNode || !ct_text_names(nt, f, av[0], dn)) return 0;
+  if (an != 2 || nt_kind(nt, av[1]) != NK_FalseNode || !ct_text_names(nt, e, f, av[0], dn)) return 0;
   av = nt_call_args(nt, bb[0], &an);
-  if (an != 1 || !ct_text_names(nt, f, av[0], dn)) return 0;
+  if (an != 1 || !ct_text_names(nt, e, f, av[0], dn)) return 0;
   return elab_method_at(c, cls, "method_removed", 1, p, NULL) == ELAB_NO &&
          elab_method_at(c, cls, "remove_method", 1, p, NULL) == ELAB_NO &&
          elab_method_at(c, cls, "method_defined?", 1, p, NULL) == ELAB_NO;
@@ -2785,8 +2826,10 @@ static int ct_text_remove_then_def(Compiler *c, const NodeTable *nt, const CtFx 
 /* Text effect f's text with each such line blanked, the lines after it where they were: NULL where it has
    none. The text is parsed with no frame, as the graft parses it, so a local of the macro's reads as a bare
    name. Only a statement that is the whole of its line is taken out. */
-static char *ct_text_without_remove(Compiler *c, const CtFx *f, int cls, LoadPoint p) {
+static char *ct_text_without_remove(Compiler *c, const CtEnv *e, int *const *tid, const int *tn, int fx_idx, int cls, LoadPoint p) {
+  const CtFx *f = &e->fx[fx_idx];
   if (!f->name || !strstr(f->name, "remove_method")) return NULL;
+  if (ct_prior_redefines_remove(c, (NodeTable *)c->nt, e, tid, tn, fx_idx)) return NULL;
   SnipFrame sf = { NULL, 0, 1, NULL, 0, -1 };
   NodeTable *t = sp_parse_snippet_in(f->name, &sf);
   if (!t) return NULL;
@@ -2794,17 +2837,14 @@ static char *ct_text_without_remove(Compiler *c, const CtFx *f, int cls, LoadPoi
   const int *ss = stmts >= 0 ? nt_arr(t, stmts, "body", &sn) : NULL;
   /* (a def of method_defined?, remove_method, or method_removed in the same text is not in the call point's record) */
   for (int id = 0; id < t->count; id++) {
-    if (nt_kind(t, id) == NK_DefNode) {
-      const char *dn = nt_str(t, id, "name");
-      if (dn && (is_remove_method_name(dn) || sp_streq(dn, "method_defined?") || sp_streq(dn, "method_removed"))) {
-        nt_free(t);
-        return NULL;
-      }
+    if (nt_kind(t, id) == NK_DefNode && ct_remove_hook_name(nt_str(t, id, "name"))) {
+      nt_free(t);
+      return NULL;
     }
   }
   char *out = NULL;
   for (int i = 0; i + 1 < sn; i++) {
-    if (!ct_text_remove_then_def(c, t, f, cls, p, ss[i], ss[i + 1])) continue;
+    if (!ct_text_remove_then_def(c, t, e, f, cls, p, ss[i], ss[i + 1])) continue;
     long long line = nt_int(t, ss[i], "node_line", 0);
     int nn = 0, one = line >= 1 && nt_int(t, ss[i + 1], "node_line", 0) > line;
     int *all = one ? nt_subtree_ids(t, &ss[i], 1, &nn) : NULL;
@@ -2825,10 +2865,11 @@ static char *ct_text_without_remove(Compiler *c, const CtFx *f, int cls, LoadPoi
   nt_free(t);
   return out;
 }
-static int ct_text_stmts(Compiler *c, HostStep *h, int frame, int cls, LoadPoint p, const CtFx *f, int **ids, int *n) {
+static int ct_text_stmts(Compiler *c, HostStep *h, int frame, int cls, LoadPoint p, const CtEnv *e, int *const *tid, const int *tn, int fx_idx, int **ids, int *n) {
   NodeTable *nt = (NodeTable *)c->nt;
+  const CtFx *f = &e->fx[fx_idx];
   *ids = NULL; *n = 0;
-  char *text = ct_text_without_remove(c, f, cls, p);
+  char *text = ct_text_without_remove(c, e, tid, tn, fx_idx, cls, p);
   if (!(class_def_is_class(nt, frame) || nt_kind(nt, frame) == NK_ModuleNode) || sce_graft_text(c, h, frame, text ? text : f->name, f->site, p, ids, n) < 0) { free(text); return 0; }
   free(text);
   int ok = 1, nn = 0;
@@ -3387,7 +3428,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   for (int f = 0; f < e.nfx && ok; f++) {
     CtFxKind k = e.fx[f].k;
     tn[f] = k != CT_FX_EVAL;
-    if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e.fx[f], &tid[f], &tn[f]);
+    if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e, tid, tn, f, &tid[f], &tn[f]);
     defs += k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET;
     ok = ok && (k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));

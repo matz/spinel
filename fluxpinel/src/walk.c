@@ -2253,8 +2253,18 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
   if (fx_is_fx_object(f->self)) {
+    /* a Struct's or a Data's own method (each, to_a, select, ...) reads the members; the names of Enumerable alone
+       go over the each of the object */
+    /* (a Data that includes Enumerable answers to_h from Enumerable, which comes before Data's own) */
+    const FxClass *rk = fx_record_of(fx_class_of(f->self));
+    int data_enum_to_h = rk && rk->record == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(f->self, fx_builtin("Enumerable"));
+    if (rk && !data_enum_to_h && (!fx_record_enum(name) || !strcmp(name, "select") || !strcmp(name, "filter")) &&
+        fx_record_core(f->self, name, argc, argv, blk, &out))
+      return out;
     /* a method of Enumerable, over the each of the object */
     if (fx_enum_core(f->self, name, argc, argv, blk, &out)) return out;
+    /* (a record whose class has no each of the program: the members) */
+    if (rk && !data_enum_to_h && fx_record_core(f->self, name, argc, argv, blk, &out)) return out;
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
     if (blk) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;

@@ -198,13 +198,14 @@ between updates but the IV and how far into it they are.
 `OpenSSL::PKey.read` reads EC keys, private (SEC1 or PKCS#8) or public, from
 PEM or DER into a `PKey::EC`, and RSA keys (PKCS#1 or PKCS#8) into a
 `PKey::RSA`, which signs with `sign` and `sign_pss` when it has its private
-half and has no `n`, `d` or other BN readers, and Ed25519 keys, private
-(PKCS#8) or public (SubjectPublicKeyInfo), into a `PKey`; any other kind of
-key raises `PKeyError` naming EC, RSA and Ed25519 as the kinds it reads, where
-CRuby answers a DSA or DH object.
+half and has the `n`, `e`, `d`, `p`, `q`, `dmp1`, `dmq1` and `iqmp` BN
+readers, and Ed25519 keys, private (PKCS#8) or public (SubjectPublicKeyInfo),
+into a `PKey`; any other kind of key raises `PKeyError` naming EC, RSA and
+Ed25519 as the kinds it reads, where CRuby answers a DSA or DH object.
 `PKey::RSA.new` reads the same RSA keys from PEM or DER, and a bare PKCS#1
-public key too; it takes no passphrase, and `RSA.new(bits)` does not generate
-a key.
+public key too, and takes no passphrase. `RSA.new(bits[, exponent])` and
+`RSA.generate(bits[, exponent])` generate a key; the BN readers answer `nil`
+for a private parameter of a public key.
 EC keys expose `group.curve_name`, SPKI `public_to_der`, PKCS#8
 `private_to_der` / `private_to_pem`, and `dsa_sign_asn1` / `dsa_verify_asn1`
 over an already-computed digest with DER signatures. `sign` / `verify` take the

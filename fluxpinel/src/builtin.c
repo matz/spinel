@@ -680,7 +680,12 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       *out = fn ? fn(r, argv) : sp_box_int(sp_rbval_hash_key(r));
       return 1;
     }
-    if (!strcmp(name, "-@") && !fx_is_string(r)) { *out = sp_poly_neg(r); return 1; }
+    /* (a value of another kind has no -@: the lookup raises NoMethodError) */
+    if (!strcmp(name, "-@") && (fx_is_integer(r) || r.tag == SP_TAG_FLT || sp_poly_is_rat_kind(r) ||
+                                (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_COMPLEX))) {
+      *out = sp_poly_neg(r);
+      return 1;
+    }
     if (!strcmp(name, "~") && fx_is_integer(r)) {
       *out = r.tag == SP_TAG_INT ? sp_box_int(~r.v.i) : sp_box_bigint(sp_bigint_not((sp_Bigint *)r.v.p));
       return 1;

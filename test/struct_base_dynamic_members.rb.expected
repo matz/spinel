@@ -1,0 +1,16 @@
+[:timeout]
+[5, nil]
+true
+[:timeout, :proxy]
+[:timeout, 7]
+[:proxy, "p"]
+[true, "ca.pem", 3]
+[:verify, :ca_file, :depth]
+[:verify, :ca_file, :depth]
+NameError
+"no member 'nope' in struct"
+[:x, :y]
+[:w, :h]
+NoMethodError
+"undefined method 'members' for class Plain"
+Plain

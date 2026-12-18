@@ -1,0 +1,18 @@
+[1, 2, 3]
+[[0, nil], [1, nil]]
+:spread
+:block
+[0, 2, 4]
+:spread
+[4, 4]
+:spread
+7
+:spread
+4
+:spread
+:missing
+:spread
+"wrong number of arguments (given 2, expected 0..1)"
+NameError
+:spread
+3

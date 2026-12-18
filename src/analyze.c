@@ -39994,6 +39994,18 @@ static int desugar_splat_view_scalars(Compiler *c) {
   return changed;
 }
 
+/* Does call id hand on its method's own `&b`, written nowhere in the method, that no call of the method gives
+   (an_fwd_block_always_nil)? Its arm with the block never runs: the site's copy of an Enumerable method is typed
+   by the blockless answer, and the block's arm beside it, a test the run made, spliced the block's form the C
+   could not store */
+static int an_own_fwd_block_never_given(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return bx >= 0 && an_call_blk_is_own_param(c, id) && an_fwd_block_always_nil(c, id) &&
+         !an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name"));
+}
+
 /* `recv.m(pre, *a, post)` where a's length is only known at run time and m
    is a builtin taking lo..hi arguments. Expanding to the required count
    dropped every optional argument (`h.fetch(*[:k, 0])` ran fetch(:k) and
@@ -40598,9 +40610,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       int bx = nt_ref(nt, blk, "expression");
       /* (the method's own `&b`, written nowhere in it, is the caller's block or nil, never false: it is
          tested as an anonymous one is, by block_given?, which a method no call hands a block answers
-         once for all, where the block's arm of a `b` never given was refused for its yield) */
-      if (bx >= 0 && an_call_blk_is_own_param(c, id) && an_fwd_block_always_nil(c, id) &&
-          !an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name"))) bx = -1;
+         once for all, where the block's arm of a `b` never given was refused for its yield. A `b` no
+         call gives is the blockless arm alone: the block's arm took the site's copy of the Enumerable
+         method, typed by its blockless answer, beside a block it spliced in) */
+      int nil_blk = an_own_fwd_block_never_given(c, id);
+      if (nil_blk) bx = -1;
       int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_call(nt, "block_given?", -1, NULL, 0);
       int bare = nt_new_node(nt, "CallNode");
       nt_node_set_str(nt, bare, "name", cnm);
@@ -40623,13 +40637,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         bare = nt_new_node(nt, "ParenthesesNode");
         nt_node_set_ref(nt, bare, "body", st);
       }
-      cl = sd_if(nt, test, cl, bare);
+      cl = nil_blk ? bare : sd_if(nt, test, cl, bare);
     }
     else if (own_blk && nt_ref(nt, cl, "block") >= 0) {
       int bare = nt_clone_subtree(nt, cl);
       nt_node_set_ref(nt, bare, "block", -1);
       an_blockless_arm_name(nt, bare, id);
-      cl = sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+      /* (a `&b` no call gives: the blockless arm alone, as above) */
+      cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
     }
     int ard = splat_operand_read(c, nt, anm, adepth, aview);
     int alen = ast_call(nt, ard, "length", -1);
@@ -40820,7 +40835,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
       int bare = nt_clone_subtree(nt, cl);
       nt_node_set_ref(nt, bare, "block", -1);
       an_blockless_arm_name(nt, bare, id);
-      cl = sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+      cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
     }
     arms[k] = cl;
   }

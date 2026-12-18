@@ -653,6 +653,7 @@ const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
+const char *(*sp_class_inspect_name_fn)(sp_Class);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
 const char *(*sp_str_user_inspect_fn)(sp_RbVal);
 const char *(*sp_hash_user_inspect_fn)(sp_RbVal);
@@ -1317,7 +1318,12 @@ const char *sp_poly_inspect(sp_RbVal v)
     case SP_TAG_SYM:  return sp_sym_inspect((sp_sym)v.v.i);
     case SP_TAG_ENCODING: return sp_encoding_inspect_name(v.v.s ? v.v.s : "");
     /* (the class's own self.inspect runs as outside a pp: SP_PP_USER) */
-    case SP_TAG_CLASS: return SP_PP_USER(sp_class_val_user(v, sp_class_user_inspect_fn));
+    case SP_TAG_CLASS:
+      /* a keyword_init Struct class inspects with its suffix, as the typed
+         class value does (a class's own self.inspect is asked first) */
+      if (sp_class_inspect_name_fn && !sp_class_user_inspect_fn && v.cls_id != SP_CLASS_BY_NAME)
+        return sp_class_inspect_name_fn((sp_Class){v.v.i, NULL});
+      return SP_PP_USER(sp_class_val_user(v, sp_class_user_inspect_fn));
     case SP_TAG_BIGINT: return sp_bigint_to_s((sp_Bigint *)v.v.p);
     case SP_TAG_OBJ:
       /* an Array of any kind, where the program reopens Array#inspect */

@@ -3620,7 +3620,7 @@ int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const cha
 typedef enum {
   CVR_NONE = 0,
   CVR_INSTANCE, /* refuse instance or top-level main call: vis, vcid, at_main */
-  CVR_CMETHOD,  /* refuse class-method call: vis, vcid */
+  CVR_CMETHOD,  /* refuse class-method call: vis, vcid, optional receiver cname */
   CVR_ROOT      /* refuse root/Object-reopening call: vis, mi, vcid, boxed, named, any_class, cname */
 } CplanVisRefusalKind;
 

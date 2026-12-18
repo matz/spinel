@@ -3620,7 +3620,7 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   /* A builtin can inherit a program's Class#new without a class
      entry of its own. Its aliases share that lookup. */
   int inherited = nt_name_is(nt, id, SYM_NEW) && comp_core_class(c, CORE_CLASS_REOPEN) >= 0 &&
-                  (const_node_builtin_name(c, recv) || const_path_builtin_name(c, recv));
+                  const_reopen_builtin_name(c, recv);
   if (!inherited && ci < 0) return none;
   if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
       (c->n_native_funcs == 0 || comp_native_find(c, cn, nt_str(nt, id, "name")) < 0) &&
@@ -3639,15 +3639,15 @@ static int builtin_new_access(Compiler *c, int call, int recv) {
   return !cplan_call_enforces_vis(c, call) || cplan_cmethod_visible(c, call, ci, "new");
 }
 
-static int builtin_new_visibility(Compiler *c, int call, int ci) {
+static int builtin_new_visibility(Compiler *c, int call, int ci, int inherited) {
   /* Resolve aliases at the call's point. In a deferred body a word
      must hold from the method definition onwards. */
-  if (elab_history_vis_word(c, ci, 1, "new")) {
+  if (ci >= 0 && elab_history_vis_word(c, ci, 1, "new")) {
     int framed = elab_plan_enter(c, call);
     LoadPoint p = elab_point_of(c, call);
     int known = p.region >= 0 && !elab_runs_later(c, call) && !elab_in_kept_block(c, call);
     int vis = -1;
-    if (known) vis = elab_builtin_new_vis_at(c, ci, p);
+    if (known) vis = inherited ? elab_method_vis_at(c, ci, "new", 1, p) : elab_builtin_new_vis_at(c, ci, p);
     else {
       Scope *sc = comp_scope_of(c, call);
       if (sc && sc->def_node >= 0)
@@ -22173,7 +22173,7 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   if (sg && ci >= 0 && id >= 0 && name && sp_streq(name, "new") &&
       const_node_builtin_name(c, nt_ref(c->nt, id, "receiver")) &&
       ci == const_node_class_index(c, nt_ref(c->nt, id, "receiver"))) {
-    int v = builtin_new_visibility(c, id, ci);
+    int v = builtin_new_visibility(c, id, ci, 0);
     if (v >= 0) {
       if (at) *at = ci;
       return v;
@@ -29791,6 +29791,23 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
           if (ds[i] != k && cplan_cmethod_visible(c, id, ds[i], vnm)) { opened = 1; break; }
       }
       if (!opened) cid = k;
+    }
+  }
+  /* An inherited Class#new keeps the visibility of the instance method
+     until the receiver changes it. The original builtin's public default
+     cannot describe that method, even before a later private_class_method. */
+  int cls = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (cls >= 0 && vrecv >= 0 && vnm && sp_streq(vnm, "new")) {
+    const CallPlan p = cplan_const_user(c, id, vrecv, 0);
+    if (p.mi >= 0 && p.owner_ci == cls && cid != cls) {
+      int vis = builtin_new_visibility(c, id, cid, 1);
+      if (vis < 0) vis = cplan_method_vis(c, id, cls, vnm, 0, NULL);
+      if (vis == SP_VIS_PUBLIC || (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, cls))) return;
+      out->kind = CVR_CMETHOD;
+      out->vcid = cls;
+      out->cname = const_reopen_builtin_name(c, vrecv);
+      out->vis = vis;
+      return;
     }
   }
   if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {

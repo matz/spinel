@@ -19539,9 +19539,12 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
    never-taken comma value keeps the expression's static type. */
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
-static int emit_cmethod_vis_refusal(Compiler *c, int id, int cid, int vis, const char *vnm, Buf *b) {
-  const char *vrn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
-  int is_mod = comp_class_is_module(c, &c->classes[cid]);
+static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, Buf *b) {
+  int cid = vr->vcid, vis = vr->vis;
+  const char *vnm = vr->vnm;
+  const char *vrn = vr->cname ? vr->cname : class_ruby_name(c, cid);
+  if (!vrn) vrn = c->classes[cid].name;
+  int is_mod = vr->cname ? is_builtin_module_name(vr->cname) : comp_class_is_module(c, &c->classes[cid]);
   /* Each operand's setup belongs with that operand, including a
      keyword hash or &expression that runs before the visibility error. */
   buf_puts(b, "({ ");
@@ -19720,7 +19723,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   if (vr.kind == CVR_NONE) return 0;
   if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
-  if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, vr.vcid, vr.vis, vr.vnm, b);
+  if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, &vr, b);
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
   const char *vnm = vr.vnm;
   const char *vrn = at_main ? "main" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;

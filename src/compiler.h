@@ -2865,6 +2865,9 @@ int const_node_core_class(Compiler *c, int id);
 int const_recv_core_class(Compiler *c, int recv);
 int file_open_answer_block(Compiler *c, int call);
 const char *const_node_builtin_name(Compiler *c, int id);
+/* The builtin class value receiving a method inherited from Class or
+   Module, including qualified exceptions and aliases to them. */
+const char *const_reopen_builtin_name(Compiler *c, int recv);
 const char *const_recv_builtin_name(Compiler *c, int recv);
 int is_socket_option_const(const NodeTable *nt, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);

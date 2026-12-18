@@ -3714,8 +3714,8 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (a class body's self is its class, as the constant would be) */
     int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
     const char *rname = bci >= 0 ? c->classes[bci].name : key_name(c, recv);
-    /* (a path naming a builtin whole: `Errno::ENOENT`) */
-    if (bci < 0 && const_path_builtin_name(c, recv)) rname = const_path_builtin_name(c, recv);
+    const char *builtin = bci < 0 ? const_reopen_builtin_name(c, recv) : NULL;
+    if (builtin) rname = builtin;
     if (nt_is_const_ref_kind(rk) || bci >= 0) {
       int ci = bci >= 0 ? bci : const_node_class_index(c, recv);
       int defcls = -1, mi = -1, named = 0;
@@ -3738,7 +3738,7 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            time: its value is the receiving class) */
         Buf rv; memset(&rv, 0, sizeof rv);
         /* (a builtin with no id of its own, on a method the program adds to Class or Module: its named value) */
-        if (named && rname && (builtin_class_known(rname) || const_path_builtin_name(c, recv))) {
+        if (named && rname && (builtin || builtin_class_known(rname))) {
           emit_builtin_class_value(c, rname, &rv);
           ci = -2;
         }

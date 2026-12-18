@@ -972,6 +972,11 @@ const char *const_node_builtin_name(Compiler *c, int id) {
   return NULL;
 }
 
+const char *const_reopen_builtin_name(Compiler *c, int recv) {
+  const char *path = const_path_builtin_name(c, recv);
+  return path ? path : const_node_builtin_name(c, recv);
+}
+
 /* Is RECV the constant Socket::Option (or ::Socket::Option), the runtime's
    option value, where the program declares no Socket of its own? (A class
    or module the program names Socket could hold an Option of its own; an

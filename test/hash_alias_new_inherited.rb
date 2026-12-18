@@ -3,7 +3,7 @@ module Store
 end
 H = Store::Lookup
 class Class
-  def new(*) = :inherited
+  def new(*) = self
 end
 p H.new(8)
 p Store::Lookup.new(8)

@@ -4168,6 +4168,12 @@ void emit_rat_arith_operand(Compiler *c, int node, Buf *b) {
 }
 void emit_rat_coerce(Compiler *c, int node, Buf *b) {
   if (repr_as_ty(c, node) == TY_RATIONAL) { emit_expr(c, node, b); return; }
+  /* a Time is its exact value (Time#to_r), where its pointer was read as
+     the integer */
+  if (repr_as_ty(c, node) == TY_TIME && repr_of(c, node).kind != RK_BOXED) {
+    buf_puts(b, "sp_time_to_r_v("); emit_expr(c, node, b); buf_puts(b, ")");
+    return;
+  }
   if (repr_as_ty(c, node) == TY_FLOAT) {
     /* the exact rational value of the double, not a truncating int cast */
     buf_puts(b, "sp_float_to_rational("); emit_expr(c, node, b); buf_puts(b, ")");
@@ -6484,6 +6490,11 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       emit_expr(c, argv[0], b);
       return 1;
     }
+    /* Rational(Time) is its exact value, Time#to_r's (emit_rat_coerce) */
+    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_TIME && repr_of(c, argv[0]).kind != RK_BOXED) {
+      emit_rat_coerce(c, argv[0], b);
+      return 1;
+    }
     /* One argument that has no conversion to Rational (sp_poly_no_rational),
        typed or boxed: the TypeError CRuby raises, where a typed one was cast
        to an integer. Not in a program that may answer to_r or to_int itself
@@ -6575,6 +6586,8 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     if (argc == 2 && (repr_as_ty(c, argv[0]) == TY_FLOAT || repr_as_ty(c, argv[1]) == TY_FLOAT ||
                       repr_as_ty(c, argv[0]) == TY_RATIONAL || repr_as_ty(c, argv[1]) == TY_RATIONAL ||
                       repr_as_ty(c, argv[0]) == TY_POLY || repr_as_ty(c, argv[1]) == TY_POLY ||
+                      /* (a Time, through its exact value: emit_rat_coerce) */
+                      repr_as_ty(c, argv[0]) == TY_TIME || repr_as_ty(c, argv[1]) == TY_TIME ||
                       /* (a program's object, through its #to_r or #to_int: emit_rat_kernel_arg) */
                       rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1]))) {
       /* (the two converted in order, the first before the second, which a

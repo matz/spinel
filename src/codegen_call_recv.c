@@ -16987,9 +16987,9 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, "; })");
         free(cb.p);
       }
-      else {
+      else if (!user_defines_or_reads(c, name)) {
         buf_puts(b, "sp_poly_freeze("); emit_expr(c, recv, b); buf_puts(b, ")");
-      }
+      } else break;
       *out = 1; return 1;
     }
     break;

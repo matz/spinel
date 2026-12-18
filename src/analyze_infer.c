@@ -2328,10 +2328,16 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   }
   tw->stk[tw->nstk++] = lv;
   tw->low = INT_MAX; tw->depth++;
-  int sc = (int)(s - c->scopes), k = 2, any = 0;
-  for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0 && k; w = comp_lvw_next_sc(c, w)) {
+  /* (every write that assigns this local: its scope's, a block's, or a
+     define_method block's that closes over it, Scope.env_host, found by
+     name as ibx_local_never_nil finds them) */
+  int sc = lv->owner >= 0 && lv->owner < c->nscopes ? lv->owner : (int)(s - c->scopes), k = 2, any = 0;
+  int by_name = lv->is_cell || s->env_host > 0 || c->scopes[sc].has_env_child;
+  for (int w = by_name ? comp_lvw_first(c, nm) : comp_lvw_first_sc(c, sc, nm); w >= 0 && k;
+       w = by_name ? comp_lvw_next(c, w) : comp_lvw_next_sc(c, w)) {
     const char *wn = nt_str(nt, w, "name");
-    if (comp_scope_of(c, w) != s || !wn || !sp_streq(wn, nm)) continue;
+    Scope *ws = comp_scope_of(c, w);
+    if (!wn || !sp_streq(wn, nm) || !ws || scope_local(ws, nm) != lv) continue;
     if (--tw->budget < 0) { k = 0; break; }
     int wk = nt_kind(nt, w) == NK_LocalVariableWriteNode ? table_elem_int_returning_d(c, nt_ref(nt, w, "value"), tw) : 0;
     if (wk == 0) k = 0;

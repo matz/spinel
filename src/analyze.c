@@ -23434,8 +23434,8 @@ static void oa_call_value_uses(Compiler *c, OaCtx *ctx, const unsigned char *dea
    passes `[Info.new]` narrowed to the object array while its `= [Info.new]`
    default stayed the poly array: infer_default_param_types joined the two
    to the poly scalar, the write pass put the pin back, and the fixpoint ran
-   to its cap. An empty `[]` default is infer_default_param_types' own to
-   build at the parameter's kind. */
+   to its cap. An empty `[]` default adds no value: a call that leaves it out
+   builds it at the parameter's kind (emit_empty_literal_as). */
 static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot, const int *call_ret,
                               char *claimed, const unsigned char *dead) {
   const NodeTable *nt = c->nt;

@@ -9355,12 +9355,13 @@ static sp_int sp_hash_merge_probe(sp_PolyPolyHash *h, sp_int hash, sp_RbVal key)
   }
   if (first < 0) return -1;
   sp_bool ident = h->ident;
+  uint32_t generation = h->mod_gen;
   sp_RbVal stored = h->keys[first];
   SP_GC_ROOT_RBVAL(stored);
   for (sp_int j = -1; j < (more ? more->len : 0); j++) {
     if (j >= 0) {
       stored = more->data[j];
-      if (sp_hash_raw_slot(h, hash, stored) < 0) continue;
+      if (generation != h->mod_gen && sp_hash_raw_slot(h, hash, stored) < 0) continue;
     }
     sp_bool eq = sp_pph_eql_key(h, stored, key);
     if (ident != h->ident) return -1;
@@ -9376,15 +9377,13 @@ static sp_int sp_hash_merge_probe(sp_PolyPolyHash *h, sp_int hash, sp_RbVal key)
    Both inlined blocks and held Procs use the same validated probe. */
 int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old) {
   SP_GC_ROOT(rh); SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
-  sp_int hs = sp_hash_slot(sp_pph_hash_key(rh, k));
   int copied = 0;
   for (;;) {
     sp_bool ident = rh->ident;
+    sp_int hs = sp_hash_slot(sp_pph_hash_key(rh, k));
+    if (ident != rh->ident) continue;
     sp_int hit = sp_hash_merge_probe(rh, hs, k);
-    if (ident != rh->ident) {
-      hs = sp_hash_slot(sp_pph_hash_key(rh, k));
-      continue;
-    }
+    if (ident != rh->ident) continue;
     /* A comparison may itself have inserted the incoming object. */
     if (hit < 0) hit = sp_hash_raw_slot(rh, hs, k);
     if (hit >= 0) {
@@ -9410,7 +9409,6 @@ int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_mat
       const char *bytes = sp_rbval_string_bytes(k);
       if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) {
         k = sp_box_str_new(sp_hash_key_str(bytes));
-        hs = sp_hash_slot(sp_pph_hash_key(rh, k));
         copied = 1;
         continue;
       }

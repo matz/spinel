@@ -3361,8 +3361,9 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        if c`) is its value, as the statement form is nothing */
     if (cplan_cell_write_dropped(c, id)) {
       int rv = nt_ref(nt, id, "value");
-      LocalVar *cg = comp_gvar(c, nm + 1);
-      if (rv >= 0 && cg) emit_coerce(c, rv, cg->type, CO_HOLD, "a version cell's write", b);
+      HolderRef gh;
+      if (rv >= 0 && nm && nm[0] && holder_gvar(c, nm + 1, &gh))
+        emit_coerce(c, rv, gh.lv->type, CO_HOLD, "a version cell's write", b);
       else buf_puts(b, "0");
       return 1;
     }

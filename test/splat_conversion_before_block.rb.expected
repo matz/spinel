@@ -1,0 +1,22 @@
+:first
+:to_a
+:second
+:to_hash
+:third
+:to_proc
+[1]
+{x: 2}
+3
+:value
+:to_a
+:to_hash
+:to_proc
+[1]
+{x: 2}
+:to_a
+:to_hash
+:to_proc
+:hidden
+:to_a
+:broken
+"stop"

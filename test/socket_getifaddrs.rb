@@ -46,3 +46,4 @@ p((Socket::Ifaddr.new rescue $!))
 p Socket::Ifaddr.instance_methods(false).sort
 p Socket::Ifaddr.constants, Socket::Ifaddr.superclass
 p lo.respond_to?(:initialize), lo.respond_to?(:ifindex), lo.public_methods(false).sort == Socket::Ifaddr.instance_methods(false).sort
+p lo.instance_variables

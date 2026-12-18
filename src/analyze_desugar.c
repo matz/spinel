@@ -35632,6 +35632,15 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int bad = 0;
     int argc; const int *av = nt_call_args(nt, id, &argc);
     if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
+    /* a send of a literal name (`a.__send__(:then) { |x, y| }`) is that call, which a later pass makes of it: its
+       block takes the shape now, before a round binds the parameters the call's yield would not spread */
+    if (is_send_family(nm) && argc >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) {
+      const char *ln = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : nt_str(nt, av[0], "content");
+      if (!ln || !*ln || is_send_family(ln) || send_family_user_answers(c, id, recv, nm)) continue;
+      nm = ln;
+      av++;
+      argc--;
+    }
     TyKind rt = infer_type(c, recv);
     if (nt_argv_has_splat(nt, av, argc)) {
       const IterRow *r = iter_row(BOP_ANY_ARRAY, nm, argc, IRF_GAP_SHAPE);

@@ -23424,11 +23424,14 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
     for (int k = 0; k < M->nparams; k++)
       if (M->pnames[k] && sp_streq(M->pnames[k], plv->name)) { v = M->pdefault[k]; break; }
     if (v < 0 || (dead && dead[v]) || is_empty_array_literal(nt, v, c->node_cap)) continue;
-    /* an `Array.new` the program defines builds what its own body says,
-       not what the builtin's block would (oa_built_array_arg asks the same) */
+    /* an `Array.new` default the pass builds is the block form after an
+       Integer size or none (oa_built_array_arg). Any other keeps the
+       parameter boxed: one the program defines builds what its own body
+       says, a copy (`Array.new(xs) { ... }` drops the block) holds what xs
+       holds, a fill (`Array.new(n, v)`) is not built at the narrowed kind. */
     int vr = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
     if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, v, "name")) && cplan_const_user(c, v, vr, 1).mi >= 0) {
+        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, v, "name")) && !oa_built_array_arg(c, v)) {
       sl[i].alive = 0;
       continue;
     }

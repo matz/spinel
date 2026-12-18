@@ -86,6 +86,16 @@ class Holder
   end
 end
 
+# Array.new builds its elements from the block only after an Integer size or
+# none. A copy (`Array.new(xs) { ... }` drops the block) holds what xs holds,
+# and a fill holds its one value: such a default keeps the parameter boxed.
+class Copies
+  def copy(xs = Array.new([Other.new]) { W.new(3) }) = xs.sum { |a| a.n }
+  def same(xs = Array.new([W.new(5)]) { W.new(3) }) = xs.sum { |a| a.n }
+  def plain(xs = Array.new([Other.new])) = xs.sum { |a| a.n }
+  def fill(xs = Array.new(2, W.new(4))) = xs.sum { |a| a.n }
+end
+
 puts M.node("a", [W.new(3)])
 puts M.node("bc")
 puts M.lit([W.new(4)])
@@ -110,3 +120,6 @@ puts M.via
 puts M.method(:via).call([W.new(12)])
 puts Base.new.via
 puts Derived.new.via
+c = Copies.new
+puts c.copy, c.copy([W.new(2)]), c.same, c.same([W.new(2)])
+puts c.plain, c.plain([W.new(2)]), c.fill, c.fill([W.new(2)])

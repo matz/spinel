@@ -7391,12 +7391,15 @@ static void unused_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off)
   if (fn_off >= b->len) return;
   GcRootAt *at = NULL; int nat = 0, cap = 0;
   char rn[300];
+  /* the locals already scanned: a cell's value and handle are two root lines
+     of one local, which is scanned, and decided, once */
+  SpOwnedStrList seen = {0};
   for (size_t o = fn_off; o < b->len; ) {
     const char *lp = b->p + o, *lnl = memchr(lp, '\n', b->len - o);
     const char *le = lnl ? lnl : b->p + b->len;
     size_t next = (size_t)(le - b->p) + 1;
-    if (!root_line_local(lp, le, rn, sizeof rn) ||
-        (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), rn))) { o = next; continue; }
+    if (!root_line_local(lp, le, rn, sizeof rn)) { o = next; continue; }
+    if (!sp_owned_strlist_add_copy(&seen, rn, 8)) { o = next; continue; }
     /* every line that names the slot or its cell: each hit of the name */
     int n0 = nat, used = 0;
     size_t last_line = (size_t)-1;
@@ -7415,9 +7418,12 @@ static void unused_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off)
       SP_VEC_ENSURE(at, cap, nat + 1, 16);
       at[nat].off = off; at[nat].len = (size_t)(e - p) + (*e == '\n' ? 1 : 0); nat++;
     }
-    if (used) nat = n0;
+    /* the decision is asked only for a local the scan found unused, as one
+       about to be taken back (decide.c) */
+    if (used || (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), rn))) nat = n0;
     o = next;
   }
+  sp_owned_strlist_free(&seen);
   /* each line once, the last first: an erasure moves only the text after it */
   if (nat > 1) qsort(at, (size_t)nat, sizeof *at, gc_root_at_cmp_desc);
   for (int i = 0; i < nat; i++) {

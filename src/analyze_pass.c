@@ -6470,7 +6470,9 @@ static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw,
     const char *wnm = nt_str(nt, wi, "name");
     Scope *ws = comp_scope_of(c, wi);
     int wc = ws && ws->class_id >= 0 ? ws->class_id : cls;
-    if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode ||
+    /* (an or-write's value too: `@h ||= {a: 1}`) */
+    if (!wnm || !sp_streq(wnm, inm) ||
+        (nt_kind(nt, wi) != NK_InstanceVariableWriteNode && nt_kind(nt, wi) != NK_InstanceVariableOrWriteNode) ||
         !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
     int wl[16];
     int nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
@@ -6971,6 +6973,19 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind want2 = kt2 == TY_SYMBOL ? TY_SYM_POLY_HASH
                      : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
         if (dplv->type != want2) { lv_set_type(dplv, want2); *changed = 1; }
+        /* and a Hash literal the local is assigned is built as that Hash: the
+           write re-derives the local from it each round, and a String-keyed
+           literal of Integer values took the local back to its own variant */
+        if (c->hash_want) {
+          NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+            if (!sp_streq(nt_str(nt, w, "name"), dpnm) || comp_scope_of(c, w) != dpsc) continue;
+            int lit = nt_paren_single(nt, nt_ref(nt, w, "value"));
+            if (lit < 0 || lit >= c->node_cap || nt_kind(nt, lit) != NK_HashNode || c->hash_want[lit] == want2) continue;
+            if (ty_is_hash(c->hash_want[lit]) && c->hash_want[lit] != want2) want2 = TY_POLY_POLY_HASH;
+            comp_set_hash_want(c, lit, want2);
+            *changed = 1;
+          }
+        }
       }
       return 0;
     }
@@ -7023,7 +7038,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           return 0;
         }
       }
-      else if (rpk != NK_InstanceVariableReadNode) return 0;
+      /* (or a getter that answers an ivar, `def store = (@store ||= {})`,
+         whose ivar the store loop's getter branch finds) */
+      else if (rpk != NK_InstanceVariableReadNode &&
+               !(rpk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0 &&
+                 ty_is_hash(ot)))
+        return 0;
       /* into a parameter, a boxed other that is a parameter too is checked
          at the binding, as a merge!'s is */
       if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
@@ -7034,7 +7054,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          other's keys and values are the evidence a merge! of it is, and
          the fold below widens the Hash where it is built (a boxed other
          is of kinds nothing here knows) */
-      if (!ty_is_hash(infer_type(c, recv))) return 0;
+      if (rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
       is_idx_write = 1; is_merge = 1;
       kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
       vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;
@@ -7437,7 +7457,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int id = iwcu_cache.ids[ci];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
+    /* (a send's arm stores nothing of its own, but a transform_keys! or
+       transform_values! arm lowered to its replace splice, whose Hash the
+       receiver must be able to hold, as the call written does) */
+    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id) && !nt_str(nt, id, "bang_splice"))) continue;
     IwcuStore st;
     if (!iwcu_classify_write(c, nt, &ivw_ix, id, ty_k, &st, &changed)) continue;
     int recv = st.recv, kt = st.kt, vt = st.vt;
@@ -29717,6 +29740,9 @@ int infer_block_params(Compiler *c) {
     int inner = nt_ref(nt, pn, "parameters");
     int pnode = inner >= 0 ? inner : pn;
     int rnp = 0; const int *reqs = nt_arr(nt, pnode, "requireds", &rnp);
+    /* (a block of more than one parameter takes self apart, as a yield of one value to it does: `[1, 2].then
+       { |a, b| }` binds 1 and 2, not self each) */
+    if (yields_self && rnp >= 2) intern_only = 1;
     for (int k = 0; k < rnp; k++) {
       const char *p = nt_str(nt, reqs[k], "name");
       if (!p) continue;
@@ -29975,6 +30001,8 @@ int infer_block_params(Compiler *c) {
 
     /* then / yield_self: block param receives the receiver value */
     if ((is_then_alias(name)) && p0) {
+      /* (a block of two parameters or more takes the value apart, as the tap rule above leaves it) */
+      if (block_param_name(c, block, 1)) continue;
       /* (a program's method the plan binds yields it: its yield types it) */
       const CallPlan rp = cplan_user_fresh(c, id);
       if (user_tap_plan(c, id, &rp)) continue;

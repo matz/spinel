@@ -3420,8 +3420,11 @@ static int cf_user_target(CF *f, int v, int mi, const int *argv, int argc, int b
     Scope *ps = &f->c->scopes[mi];
     int k = ps->class_id;
     /* (a class supplied whole keeps state of its own, ThreadGroup's
-       @threads; a reopening of a runtime class or module declares none) */
-    int whole = k >= 0 && k < f->c->nclasses && !f->mod[k] && (!cf_open_self(f, k) || f->c->classes[k].nivars > 0);
+       @threads; a reopening of a runtime class or module declares none. A
+       class method the compiler gives a runtime class, Socket.getifaddrs,
+       runs for that class alone: its body's value is the call's) */
+    int whole = k >= 0 && k < f->c->nclasses && !f->mod[k] &&
+                (!cf_open_self(f, k) || f->c->classes[k].nivars > 0 || ps->is_cmethod);
     if (whole) {
       if (v >= 0) cf_flow(f, f->ret_el[mi], v);
       cf_bind_args(f, mi, argv, argc);

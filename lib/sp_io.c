@@ -4582,9 +4582,73 @@ const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a) {SP_GC_ROOT(a);
     sp_str_mark_binary(r);
     return r;
   }
+  if (a->raw) return a->raw;
   if (a->afname && strcmp(a->afname, "AF_UNIX") == 0)
     return sp_sock_pack_sockaddr_un(a->ip);
   return sp_sock_pack_sockaddr_in(a->port, a->ip);
+}
+sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+/* #ip_address and #ip_port: an address of no IP family raises, as CRuby's */
+static void sp_addrinfo_need_ip(sp_Addrinfo *a) {
+  if (!a || !a->afname || (strcmp(a->afname, "AF_INET") != 0 && strcmp(a->afname, "AF_INET6") != 0))
+    sp_raise_cls("SocketError", "need IPv4 or IPv6 address");
+}
+const char *sp_addrinfo_ip_address(sp_Addrinfo *a) { sp_addrinfo_need_ip(a); return a->ip; }
+sp_int sp_addrinfo_ip_port(sp_Addrinfo *a) { sp_addrinfo_need_ip(a); return a->port; }
+/* #unix_path: an address of another family raises, as CRuby's */
+const char *sp_addrinfo_unix_path(sp_Addrinfo *a) {
+  if (!a || !a->afname || strcmp(a->afname, "AF_UNIX") != 0) sp_raise_cls("SocketError", "need AF_UNIX address");
+  return a->ip;
+}
+/* An interface's address of a family with no IP or path (sp_net_ifaddr):
+   its sockaddr's bytes, shown as `text` */
+static sp_Addrinfo *sp_addrinfo_raw(int family, const char *text, const void *raw, int rawlen) {
+  sp_Addrinfo *a = sp_addrinfo_new(text, 0, 0, 0);
+  SP_GC_ROOT(a);
+  const char *fn = sp_sprintf("%s", family == AF_UNIX ? "AF_UNIX" :
+#ifdef AF_PACKET
+                                     family == AF_PACKET ? "AF_PACKET" :
+#endif
+#ifdef AF_LINK
+                                     family == AF_LINK ? "AF_LINK" :
+#endif
+                                     "AF_UNSPEC");
+  sp_gc_wb((void *)a); a->afname = sp_str_retained(fn);
+  a->afamily = a->pfamily = family;
+  char *r = (char *)sp_str_from_bytes((const char *)raw, (size_t)rawlen);
+  sp_str_mark_binary(r);
+  sp_gc_wb((void *)a); a->raw = sp_str_retained(r);
+  return a;
+}
+/* Socket.getifaddrs's rows, one per entry getifaddrs(3) reports:
+   [name, ifindex, flags, addr, netmask, broadaddr, dstaddr, flag text], each
+   address an Addrinfo or nil, the flag text as #inspect shows the flags. builtins/socket_ifaddr.rb makes the Socket::Ifaddr of each. */
+sp_PolyArray *sp_sock_ifaddr_rows(void) {
+  sp_net_ifaddr *rows = NULL;
+  int n = sp_net_ifaddrs(&rows);
+  if (n < 0) sp_sock_raise_errno("getifaddrs");
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  for (int i = 0; i < n; i++) {
+    sp_net_ifaddr *e = &rows[i];
+    sp_PolyArray *row = sp_PolyArray_new();
+    SP_GC_ROOT(row);
+    sp_PolyArray_push(out, sp_box_poly_array(row));
+    sp_PolyArray_push(row, sp_box_str_new(sp_str_from_bytes(e->name, strlen(e->name))));
+    sp_PolyArray_push(row, sp_box_int((sp_int)e->ifindex));
+    sp_PolyArray_push(row, sp_box_int((sp_int)e->flags));
+    for (int k = 0; k < 4; k++) {
+      sp_net_ifaddr_addr *x = &e->a[k];
+      if (!x->family) { sp_PolyArray_push(row, sp_box_nil()); continue; }
+      const char *t = sp_str_from_bytes(x->text, strlen(x->text));
+      SP_GC_ROOT_STR(t);
+      sp_Addrinfo *ai = x->rawlen ? sp_addrinfo_raw(x->family, t, x->raw, x->rawlen) : sp_addrinfo_new(t, 0, 0, 0);
+      sp_PolyArray_push(row, sp_box_addrinfo(ai));
+    }
+    sp_PolyArray_push(row, sp_box_str_new(sp_str_from_bytes(e->flag_text, strlen(e->flag_text))));
+  }
+  free(rows);
+  return out;
 }
 
 /* Socket.unpack_sockaddr_in -> [port, host]. The inverse, and what makes a

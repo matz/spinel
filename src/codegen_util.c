@@ -3201,7 +3201,10 @@ static int emit_empty_container_value(Compiler *c, int v, TyKind slot, Buf *b) {
       return 0;
     }
     const char *hcn = ty_is_hash(slot) ? ty_hash_cname(slot) : NULL;
-    if (!hcn || an > 1 || !cplan_hash_new(c, v, 0)) return 0;
+    if (!hcn) return 0;
+    if (!cplan_hash_new(c, v, 0))
+      return const_recv_core_class(c, r) == CORE_HASH && emit_constructor_refusal(c, v, slot, b);
+    if (an > 1) return 0;
     /* a `capacity:` value with something to run runs after the Hash is
        built (emit_hash_new_capacity_wrap) */
     int cap = nt_ref(nt, v, "hash_capacity");

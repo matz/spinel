@@ -3636,7 +3636,10 @@ static int builtin_new_access(Compiler *c, int call, int recv) {
   int ci = const_node_class_index(c, recv);
   if (ci < 0) return 1;
   if (cplan_cmethod_undef_at(c, call, ci, "new")) return 0;
-  if (!cplan_call_enforces_vis(c, call)) return 1;
+  return !cplan_call_enforces_vis(c, call) || cplan_cmethod_visible(c, call, ci, "new");
+}
+
+static int builtin_new_visibility(Compiler *c, int call, int ci) {
   /* Resolve aliases at the call's point. In a deferred body a word
      must hold from the method definition onwards. */
   if (elab_history_vis_word(c, ci, 1, "new")) {
@@ -3644,18 +3647,16 @@ static int builtin_new_access(Compiler *c, int call, int recv) {
     LoadPoint p = elab_point_of(c, call);
     int known = p.region >= 0 && !elab_runs_later(c, call) && !elab_in_kept_block(c, call);
     int vis = -1;
-    if (known) vis = elab_method_vis_at(c, ci, "new", 1, p);
+    if (known) vis = elab_builtin_new_vis_at(c, ci, p);
     else {
       Scope *sc = comp_scope_of(c, call);
       if (sc && sc->def_node >= 0)
         vis = elab_method_vis_held_from(c, ci, "new", 1, elab_point_of(c, sc->def_node));
     }
     if (framed) elab_plan_leave(c);
-    /* A protected call still depends on the caller's class. */
-    if (vis == SP_VIS_PROTECTED) return cplan_cmethod_protected_open(c, call, ci);
-    if (vis >= 0) return vis == SP_VIS_PUBLIC;
+    return vis;
   }
-  return cplan_cmethod_visible(c, call, ci, "new");
+  return -1;
 }
 
 const char *cplan_const_builtin(Compiler *c, int id, int recv) {
@@ -3671,7 +3672,7 @@ int cplan_hash_new(Compiler *c, int call, int fresh) {
   int recv = nt_ref(nt, call, "receiver");
   return const_recv_core_class(c, recv) == CORE_HASH &&
          cplan_const_user(c, call, recv, fresh).mi < 0 &&
-         (nt_name_is(nt, recv, SYM_HASH_CLS) || builtin_new_access(c, call, recv));
+         builtin_new_access(c, call, recv);
 }
 
 int cplan_plain_hash_new(Compiler *c, int call, int fresh) {
@@ -22167,6 +22168,17 @@ int cplan_module_call_on_class(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, int *at) {
   int sg = (flags & CPV_CMETHOD) != 0, root = (flags & CPV_ROOT) != 0, here = -1, asked = 0;
+  /* Constructor classification and a visibility refusal must see the
+     same entry, including calls before the first visibility change. */
+  if (sg && ci >= 0 && id >= 0 && name && sp_streq(name, "new") &&
+      const_node_builtin_name(c, nt_ref(c->nt, id, "receiver")) &&
+      ci == const_node_class_index(c, nt_ref(c->nt, id, "receiver"))) {
+    int v = builtin_new_visibility(c, id, ci);
+    if (v >= 0) {
+      if (at) *at = ci;
+      return v;
+    }
+  }
   /* The pinned arm calls the definition just before the alias. Its
      visibility is the one at that point, even when [] is later hidden. */
   if (sg && c->has_cm_builtin_alias && name && id >= 0 && nt_int(c->nt, id, "cm_alias_early", 0)) {

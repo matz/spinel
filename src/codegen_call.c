@@ -19540,13 +19540,13 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
 static int emit_cmethod_vis_refusal(Compiler *c, int id, int cid, int vis, const char *vnm, Buf *b) {
-  const NodeTable *nt = c->nt;
   const char *vrn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   int is_mod = comp_class_is_module(c, &c->classes[cid]);
-  buf_puts(b, "(");
-  { int vac; const int *vav = call_args(nt, id, &vac);
-    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "), "); } }
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])), %s)",
+  /* Each operand's setup belongs with that operand, including a
+     keyword hash or &expression that runs before the visibility error. */
+  buf_puts(b, "({ ");
+  emit_raise_operands(c, id, 0, 0, b);
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); %s; })",
              vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn,
              default_value_from_compiler(c, repr_as_ty(c, id)));
   return 1;
@@ -20848,6 +20848,14 @@ static int emit_missing_call(Compiler *c, int id, Buf *b) {
   if (kind == CM_NONE) return 0;
   emit_missing_raise(c, id, kind, NULL, self, -1, anon, NULL, id, b);
   return 1;
+}
+/* A constructor rejected at lookup still evaluates its operands. Its
+   unreachable result must have the type of the destination slot. */
+int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b) {
+  int face = view_push_typed_face(c, id, slot, 0);
+  int raised = emit_missing_call(c, id, b) || emit_vis_refusal(c, id, b);
+  view_pop(c, face);
+  return raised;
 }
 /* A call that runs into one finding no method in its operands, in CRuby's
    order (missing_call_raised: `1 / n + zz`, `-zz`, `{a: 1}[zz]`): it

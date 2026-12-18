@@ -13394,7 +13394,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bself >= 0) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
     /* Binding#receiver observes the same receiver as a normal invocation. */
-    if (receiver.bound_fallback) buf_printf(b, "_capv_%s->__rself_dflt", pid);
+    if (receiver.bound_fallback) buf_printf(b, "%s->__rself_dflt", cv);
     else if (sv_rself_on) buf_puts(b, "_sp_rself");
     else if (receiver.ie_rb) buf_puts(b, sv_self);
     else {

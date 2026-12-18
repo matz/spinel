@@ -2021,6 +2021,13 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
 
 /* See call_plan.h. */
 int cplan_diverges(Compiler *c, int id, int iec, int emc) {
+  /* The closed side of an alias guard only raises unless a hook
+     answers the call. Its placeholder is never an arm's value. */
+  if (c->has_cm_builtin_alias && id >= 0 && nt_int(c->nt, id, "record_alias_denied", 0)) {
+    CplanVisRefusal vr;
+    cplan_call_vis(c, id, 0, &vr);
+    if (vr.kind == CVR_CMETHOD) return 1;
+  }
   if (cplan_kernel_diverges(c, id, iec, emc)) return 1;
   if (cplan_call_raises_for_literal(c, kernel_value_call(c->nt, id))) return 1;
   int v = kernel_value_call(c->nt, id);
@@ -22291,14 +22298,18 @@ int cplan_cmethod_list_vis(Compiler *c, int id, int cls, const char *name, int v
   return own ? cplan_method_vis(c, id, cls, name, CPV_CMETHOD, NULL) : vis;
 }
 
-int cplan_cmethod_protected_open(Compiler *c, int id, int owner) {
-  if (nt_str(c->nt, id, "vis_enforce")) return 0;
-  if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
-      nt_int(c->nt, id, "self_call", 0)) return 1;
-  int caller = ie_caller_class_value(c, id);
+static int protected_class_caller(Compiler *c, int caller, int owner) {
   for (int d = 0; owner >= 0 && caller >= 0 && d < c->nclasses; d++, caller = other_super(c, caller))
     if (caller == owner) return 1;
   return 0;
+}
+
+int cplan_cmethod_protected_open(Compiler *c, int id, int owner) {
+  if (c->has_cm_builtin_alias && nt_int(c->nt, id, "record_alias_denied", 0)) return 0;
+  if (nt_str(c->nt, id, "vis_enforce")) return 0;
+  if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
+      nt_int(c->nt, id, "self_call", 0)) return 1;
+  return protected_class_caller(c, ie_caller_class_value(c, id), owner);
 }
 
 static int cmethod_visible_as(Compiler *c, int id, int ci, int owner, int vis) {
@@ -22326,11 +22337,25 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
 /* One call may run on either side of a visibility change. The same
    access rule applies throughout, including protected access from a
    descendant. A literal send reaches the constructor in either state. */
-int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an) {
+int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open) {
+  *bound_open = -1;
   if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
   int word = an >= 0 ? nt_int(c->nt, an, "record_alias_word", 0) - 1 : -1;
-  if (word < 0 || elab_def_before_call(c, id, word))
+  int settled = word < 0 || elab_def_before_call(c, id, word);
+  /* Only the protected arm can differ between a lexical yield and a
+     rebind. public_send must still enforce public visibility on both. */
+  int prot = settled ? cplan_method_vis(c, id, ci, name, CPV_CMETHOD, NULL) == SP_VIS_PROTECTED
+                     : nt_int(c->nt, an, "record_alias_hidden", 0) == SP_VIS_PROTECTED;
+  if (prot && !nt_str(c->nt, id, "vis_enforce") && !is_public_send(nt_str(c->nt, id, "name"))) {
+    int target = ie_mixed_class_target(c, id);
+    if (target >= 0) {
+      int open = protected_class_caller(c, target, ci);
+      if (open != cplan_cmethod_protected_open(c, id, ci)) *bound_open = open;
+    }
+  }
+  if (settled && *bound_open < 0)
     return cplan_cmethod_visible(c, id, ci, name) ? SP_VIS_PUBLIC : -1;
+  if (*bound_open >= 0) return SP_VIS_PROTECTED;
   int hidden = nt_int(c->nt, an, "record_alias_hidden", 0);
   return cmethod_visible_as(c, id, ci, ci, hidden) ? SP_VIS_PUBLIC : hidden;
 }

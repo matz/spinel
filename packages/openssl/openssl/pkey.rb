@@ -84,7 +84,11 @@ module OpenSSL
       class Group
         class Error < OpenSSLError; end
         def curve_name = @curve_name.dup
-        def order = BN.new(Native.ec_group_order(@curve_name))
+        # (a Group that was allocated and not initialized has no curve)
+        def order
+          raise Error, "EC group order unavailable" if @curve_name.nil?
+          BN.new(Native.ec_group_order(@curve_name))
+        end
         def generator
           bytes = Native.ec_point_mul(@curve_name, "".b, "1")
           raise Error, Native.last_error if bytes.empty?
@@ -149,6 +153,10 @@ module OpenSSL
           bytes = Native.ec_point_octets(@curve_name, @bytes, code).b
           raise Error, Native.last_error if bytes.empty?
           bytes
+        end
+
+        def to_bn(form = :uncompressed)
+          BN.new(to_octet_string(form), 2)
         end
       end
 
@@ -512,13 +520,20 @@ module OpenSSL
         key
       end
 
-      # CRuby's: a key read from PEM or DER -- SubjectPublicKeyInfo, PKCS#1
-      # (RSA PUBLIC KEY or RSA PRIVATE KEY) or PKCS#8. A bare PKCS#1 public
-      # key is read here rather than by PKey.read, which takes its DER for a
-      # DH parameter set, as CRuby's does. Another kind of key, or bytes that
-      # are no key, raise PKeyError with CRuby's messages. CRuby's
-      # RSA.new(bits), which generates a key, is not supported.
-      def initialize(source)
+      # CRuby's: RSA.new(bits[, exponent]) generates a key, as RSA.generate
+      # does. Otherwise a key read from PEM or DER -- SubjectPublicKeyInfo,
+      # PKCS#1 (RSA PUBLIC KEY or RSA PRIVATE KEY) or PKCS#8. A bare PKCS#1
+      # public key is read here rather than by PKey.read, which takes its DER
+      # for a DH parameter set, as CRuby's does. Another kind of key, or
+      # bytes that are no key, raise PKeyError with CRuby's messages.
+      def initialize(source, *rest)
+        raise ArgumentError, "wrong number of arguments (given #{rest.size + 1}, expected 1..2)" if rest.size > 1
+        if source.is_a?(Integer)
+          key = rest.empty? ? RSA.generate(source) : RSA.generate(source, rest[0])
+          components!(key.n_bytes, key.e_bytes, key.to_der)
+          return
+        end
+        raise ArgumentError, "wrong number of arguments (given 2, expected 1)" unless rest.empty?
         source = OpenSSL.send(:comparison_string, source)
         blob = Native.pkey_read(source)
         if blob.empty?
@@ -531,6 +546,22 @@ module OpenSSL
           key = RSA.from_read(blob)
         end
         components!(key.n_bytes, key.e_bytes, key.private? ? key.to_der : "")
+      end
+
+      # CRuby's: a new private key of the given size, over the public
+      # exponent 65537 unless another is given. PKeyError for a size or an
+      # exponent OpenSSL refuses.
+      def self.generate(bits, exponent = 65537)
+        raise TypeError, "no implicit conversion of #{bits.class} into Integer" unless bits.is_a?(Integer)
+        unless exponent.is_a?(Integer)
+          raise TypeError, "no implicit conversion of #{exponent.class} into Integer" if exponent.is_a?(Float) || exponent.is_a?(String)
+          raise PKeyError, "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_pubexp\", \"#{exponent}\")"
+        end
+        der = Native.rsa_generate(bits, exponent.to_s)
+        raise PKeyError, Native.last_error if der.empty?
+        read = Native.pkey_read(der)
+        raise PKeyError, Native.last_error if read.empty?
+        from_read(read)
       end
 
       # Not CRuby's: an RSAPublicKey SEQUENCE { modulus, publicExponent }
@@ -558,6 +589,17 @@ module OpenSSL
         @private_der = private_der
       end
       private :components!
+
+      # CRuby's readers, each an OpenSSL::BN. A public key holds the modulus
+      # and the exponent; the others are nil.
+      def n = BN.new(@n_bytes, 2)
+      def e = BN.new(@e_bytes, 2)
+      def d = private_component(3)
+      def p = private_component(4)
+      def q = private_component(5)
+      def dmp1 = private_component(6)
+      def dmq1 = private_component(7)
+      def iqmp = private_component(8)
 
       def public?
         true
@@ -627,6 +669,13 @@ module OpenSSL
       end
 
       private
+
+      # The i-th INTEGER of the PKCS#1 RSAPrivateKey the key holds (1 n, 2 e,
+      # 3 d, 4 p, 5 q, 6 dmp1, 7 dmq1, 8 iqmp), or nil for a public key.
+      def private_component(i)
+        return nil unless private?
+        BN.new(ASN1.decode(@private_der).value[i].value)
+      end
 
       # CRuby takes the algorithm as its name or as an OpenSSL::Digest.
       def digest_name(digest)

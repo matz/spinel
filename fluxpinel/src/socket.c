@@ -184,10 +184,11 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
 /* The methods of a socket handle, from fx_io_core. */
 static int fx_sock_core(sp_File *f, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   int kw = argc > 0 && fx_is_kwargs(argv[argc - 1]);
+  /* (a Socket's accept answers [Socket, Addrinfo]: sp_sock_accept_answer) */
   if (FX_IS("accept") && argc == 0) {
     sp_File *c;
     FX_UNLOCKED_ROOT(c = sp_sock_accept(f), SP_GC_ROOT(c));
-    *out = sp_box_obj(c, SP_BUILTIN_IO);
+    *out = sp_sock_accept_answer(f, c);
     return 1;
   }
   /* accept_nonblock(exception: false) answers :wait_readable when no
@@ -195,7 +196,7 @@ static int fx_sock_core(sp_File *f, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("accept_nonblock") && argc == kw) {
     int exc = kw ? fx_kw_exception(argv[0]) : 1;
     sp_File *c = sp_sock_accept_nb(f, exc);
-    *out = c ? sp_box_obj(c, SP_BUILTIN_IO) : sp_box_sym(sp_sym_intern("wait_readable"));
+    *out = c ? sp_sock_accept_answer(f, c) : sp_box_sym(sp_sym_intern("wait_readable"));
     return 1;
   }
   if ((FX_IS("addr") || FX_IS("peeraddr")) && argc <= 1 && !kw) {

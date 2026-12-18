@@ -159,6 +159,9 @@ module OpenSSL
                 :cbinstr, "sp_rsa_sign"
     # A public key's to_der: n and e in, the SubjectPublicKeyInfo DER out.
     native_func :rsa_public_der, [:string, :string], :cbinstr, "sp_rsa_public_der"
+    # A new private key: bits and the public exponent as decimal digits in, its
+    # PKCS#1 DER out; "" with the reason in last_error.
+    native_func :rsa_generate, [:int, :string], :cbinstr, "sp_rsa_generate"
 
     # X509::Certificate: PEM or DER in, DER out, and "" with the reason in
     # last_error. x509_load answers each certificate as a 4-byte big-endian
@@ -178,6 +181,7 @@ module OpenSSL
     native_func :x509_name_oneline, [:string], :cbinstr, "sp_x509_name_oneline"
     native_func :x509_name_entries, [:string], :cbinstr, "sp_x509_name_entries"
     native_func :x509_name_cmp,     [:string, :string], :int, "sp_x509_name_cmp"
+    native_func :x509_name_hash,    [:string, :int], :int, "sp_x509_name_hash"
     # X509::Store#add_cert: the store, and the certificate's DER.
     native_func :x509_store_add, [:any, :string], :int, "sp_x509_store_add"
 

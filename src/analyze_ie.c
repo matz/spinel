@@ -2997,10 +2997,8 @@ int ie_caller_class_value(Compiler *c, int id) {
           if (target >= -1) return target;
         }
   }
-  int body = self_class_body(c, id);
-  if (body >= 0) return body;
-  Scope *s = comp_scope_of(c, id);
-  return s && s->is_cmethod ? s->class_id : -1;
+  const Scope *cm;
+  return cplan_site_self_class(c, id, &cm);
 }
 
 int ie_class_eval_target(Compiler *c, int body) {

@@ -1270,7 +1270,8 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       emit_unbox_text(c, res, ab.p, b);
     /* ...and so is a call over a boxed receiver the inference left untyped, whose dispatch holds its
        answer boxed (untyped_boxed_call), beside a typed sibling */
-    else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID)
+    else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID &&
+             !ty_is_array(res) && !ty_is_hash(res))
       emit_unbox_text(c, res, ab.p, b);
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */

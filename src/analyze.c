@@ -42363,7 +42363,12 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (!plain) { if (!s->spec) s->dyn = 1; continue; }
     /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`; a dyn found through one would send every Symbol by name. */
     int rv = nt_ref(nt, call, "receiver");
-    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode;
+    int is_new = is_init && sp_streq(cnm, "new"), nk[4];
+    /* Not every `new`: counting one on a receiver of unknown class as no guess filled the table for net/http beside json (psb_full_table_net_http_json) */
+    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
+                   !(is_new && new_recv_classes(c, rv, nk, 4) > 0);
+    /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program; a `new` stays, as `k.new(:abs)` of a local class is how the Symbol gets there */
+    if (on_guess && s->spec && !is_new) continue;
     s->spec += on_guess;
     psb_collect(c, av[pos], elems, s, depth + 1);
     s->spec -= on_guess;

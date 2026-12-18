@@ -367,6 +367,7 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
                            Earlier hooks run before this name's version is written. */
+  int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
@@ -1492,6 +1493,8 @@ void elab_absent_aliases(Compiler *c);
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
    program method and whose scope is not yet linked; *n of them, caller frees the array. */
+/* Also returns aliases in kept blocks with one possible source. For
+   these entries body is zero and scope identifies the source to copy. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose

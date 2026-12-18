@@ -8877,6 +8877,22 @@ int an_send_name_is_computed(Compiler *c, int arg) {
     if (node_is_container_read(nt, arg)) return container_read_holds_computed(c, arg);
     if (node_builds_unnamed_object(c, arg)) return 0;
     return 1;
+  case NK_LocalVariableReadNode: {
+    /* the Symbol a `to_proc` split holds (sym_to_proc_poly_split), where only
+       the program's literals reach it: one of those, as a local's literal is */
+    const char *vn = nt_str(nt, arg, "name");
+    if (vn && strncmp(vn, "__svq_", 6) == 0) {
+      int any = 0, lit = 1;
+      for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+        const char *wn = nt_str(nt, w, "name");
+        if (!wn || !sp_streq(wn, vn)) continue;
+        any = 1;
+        if (!nt_int(nt, w, "svq_literal_names", 0)) lit = 0;
+      }
+      if (any && lit) return 0;
+    }
+    break;
+  }
   default:
     break;
   }

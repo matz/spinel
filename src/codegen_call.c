@@ -5288,6 +5288,16 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a name no candidate answers is CRuby's NoMethodError naming the
      receiver ("undefined method 'with' for true"), as a literal send's is;
      a receiver with side effects was read once into its temp above */
+  else if (recv >= 0 && argc == 2 && nt_int(nt, id, "reduce_send", 0)) {
+    /* The generated fold's operands are the two block parameters, already
+       evaluated. Share the boxed fold's missing-operator exception. */
+    int tr = ++g_tmp, te = ++g_tmp;
+    buf_puts(b, "{ ");
+    emit_root_boxed_node(c, recv, tr, " ", b);
+    emit_root_boxed_node(c, argv[1], te, " ", b);
+    buf_printf(b, "sp_raise_nomethod(sp_reduce_missing_op_msg(_t%d, _t%d, _t%d)); "
+                  "_r%d = sp_box_nil(); } } _r%d; })", t, tr, te, t, t);
+  }
   else if (recv >= 0) {
     buf_puts(b, "{ ");
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
@@ -20774,6 +20784,13 @@ int call_misses_self_method(Compiler *c, int id) {
          g_emitting_class_id >= 0 && call_target(c, id, g_emitting_class_id, name, 0, NULL) < 0 &&
          an_user_defines_method(c, name);
 }
+/* A blockless call can fail validation before looking up each. */
+static const char *enum_self_arg_error(const NodeTable *nt, int id) {
+  const char *msg = NULL;
+  if (nt_ref(nt, id, "block") < 0 && enum_call_no_each_form(nt, id, &msg) == ENE_ARGERR) return msg;
+  return NULL;
+}
+
 /* A self-call of `each`, or of one of Enumerable's own methods that runs
    each, in a method of a class that mixes Enumerable in, where neither the
    class nor a subclass has an `each`: CRuby's NoMethodError for `each` at
@@ -20789,31 +20806,13 @@ int call_misses_enum_each(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), ci = g_emitting_class_id;
   if (!name || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || ci < 0 || ci >= c->nclasses) return 0;
-  if (!sp_streq(name, "each") && !enum_call_runs_each_first(nt, id)) return 0;
-  const ClassInfo *k = &c->classes[ci];
-  if (k->is_native_class || is_builtin_reopen(k->name) || ci == c->toplevel_class || comp_ary_root(c, ci) >= 0) return 0;
+  if (!sp_streq(name, "each") && !enum_call_runs_each_first(nt, id) && !enum_self_arg_error(nt, id)) return 0;
   Scope *ms = comp_scope_of(c, id);
   /* (the class's own method or its copy of a module's, or the module's
      method spliced for an instance of the class) */
   if (!ms || ms->is_cmethod || ms->class_id < 0) return 0;
   if (ms->class_id != ci && class_def_is_class(nt, c->classes[ms->class_id].def_node)) return 0;
-  if (!comp_enum_reaches(c, ci)) return 0;
-  /* (a subclass's instance runs the method too; the load record proves the
-     three names absent, an attr form, an alias or a define_method among
-     its entries) */
-  static const char *const takes[] = { "each", "method_missing", NULL };
-  LoadPoint lp = elab_point_of(c, id);
-  int nd;
-  const int *ds = comp_descendants(c, ci, &nd);
-  for (int i = -1; i < nd; i++) {
-    int j = i < 0 ? ci : ds[i];
-    if (i >= 0 && c->classes[j].unreferenced) continue;
-    for (int t = -1; t < 0 || takes[t]; t++) {
-      const char *nm = t < 0 ? name : takes[t];
-      if (call_target(c, id, j, nm, 0, NULL) >= 0 || elab_method_at(c, j, nm, 0, lp, NULL) != ELAB_NO) return 0;
-    }
-  }
-  return 1;
+  return cplan_enum_missing_each(c, id, ci);
 }
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
@@ -21573,9 +21572,70 @@ static void emit_raise_arg_effects(Compiler *c, int argc, const int *argv, Buf *
   }
 }
 
-/* Enumerable runs each before a bare name could give a NameError. */
-static void emit_missing_each(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+/* Keep any prelude in the arm that actually runs the arguments. */
+static void emit_enum_miss_args(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *out) {
+  Buf pre = {0}, body = {0};
+  Buf *saved = cg_pre_capture(&pre);
+  Buf *b = &body;
+  /* The outer arguments and &expr run first, but the missing call
+     is Enumerable's each, with no positional arguments. */
   const NodeTable *nt = c->nt;
+  if (is_reduce_alias(name) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      !cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) {
+    buf_puts(b, "(void)sp_poly_inject_op(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, "); ");
+  }
+  else for (int k = 0; k < argc; k++) {
+    buf_puts(b, "(void)(");
+    emit_expr_for_effect(c, argv[k], b);
+    buf_puts(b, "); ");
+  }
+  int blk = nt_call_block_arg(nt, id);
+  int fe = blk >= 0 ? nt_ref(nt, blk, "expression") : -1;
+  const char *bcn;
+  if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS))
+    emit_block_arg_operand(c, id, fe, b);
+  cg_pre_restore(saved);
+  buf_drain_to(&pre, out);
+  buf_drain_to(&body, out);
+}
+
+/* A subclass can undefine an Enumerable method used inside an
+   inherited method. It then misses the written name, before either
+   argument validation or the inner call to each. */
+static void emit_enum_undef_guard(Compiler *c, int id, const char *name, int ts, Buf *b) {
+  int nd, any = 0;
+  const int *ds = comp_descendants(c, g_emitting_class_id, &nd);
+  for (int i = 0; i < nd; i++) {
+    int k = ds[i];
+    /* An inherited call with no single load point uses the same
+       final-table fallback as an ordinary subclass miss. */
+    if (c->classes[k].unreferenced || !cplan_undefined(c, k, 0, name)) continue;
+    buf_printf(b, "%s_t%d.cls_id == %d", any ? " || " : "if (", ts, k);
+    any = 1;
+  }
+  if (!any) return;
+  buf_puts(b, ") { ");
+  Buf pre = {0}, body = {0};
+  CgPre prev = cg_pre_enter(&pre, 0);
+  if (nt_vcall(c->nt, id)) {
+    emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, &body);
+    buf_puts(&body, ";");
+  }
+  else emit_held_receiver_nomethod(c, id, name, 0, ts, &body);
+  cg_pre_leave(prev);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&body, b);
+  buf_puts(b, " } ");
+}
+
+static void emit_missing_each(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b) {
+  int direct = sp_streq(name, "each") || cplan_enum_undefined(c, id, g_emitting_class_id, name);
+  if (direct && nt_vcall(c->nt, id)) {
+    emit_missing_raise(c, id, CM_NAMEERROR, NULL, NULL, -1, -1, NULL, id, b);
+    return;
+  }
   int ts = ++g_tmp;
   Scope *es = comp_scope_of(c, id);
   buf_printf(b, "({ sp_RbVal _t%d = ", ts);
@@ -21583,14 +21643,16 @@ static void emit_missing_each(Compiler *c, int id, int argc, const int *argv, Bu
   if (es && es->class_id != g_emitting_class_id && g_self) emit_obj_self_box(c, g_emitting_class_id, g_self, b);
   else emit_call_self_boxed(c, id, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
-  for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
-  /* (the `&expr` runs and converts before the method is looked up) */
-  int eblk = nt_ref(nt, id, "block");
-  int efe = eblk >= 0 && nt_kind(nt, eblk) == NK_BlockArgumentNode ? nt_ref(nt, eblk, "expression") : -1;
-  const char *ebcn;
-  if (efe >= 0 && (!order_operand_inert(c, id, efe, 0) || cplan_block_arg(c, id, &ebcn) != CB_BINDS))
-    emit_block_arg_operand(c, id, efe, b);
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_nomethod_msg(\"each\", _t%d)); %s; })", ts, raise_slot_value(c, id, repr_as_ty(c, id)));
+  if (!direct) emit_enum_undef_guard(c, id, name, ts, b);
+  const char *msg = direct ? NULL : enum_self_arg_error(c->nt, id);
+  if (msg && cplan_enum_may_undef(c, g_emitting_class_id, name, 0)) msg = NULL;
+  if (direct) emit_held_receiver_nomethod(c, id, name, 0, ts, b);
+  else if (msg) buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
+  else {
+    emit_enum_miss_args(c, id, name, argc, argv, b);
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"each\", _t%d, 0, NULL));", ts);
+  }
+  buf_printf(b, " %s; })", raise_slot_value(c, id, repr_as_ty(c, id)));
 }
 
 /* A class method's implicit Module reader takes no arguments. A block
@@ -21637,7 +21699,7 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
                   hsc->class_id == comp_core_class(c, CORE_HASH);
   if (!hash_self && emit_unrouted_gap(c, id, b)) return 1;
   if (call_misses_enum_each(c, id)) {
-    emit_missing_each(c, id, argc, argv, b);
+    emit_missing_each(c, id, name, argc, argv, b);
     return 1;
   }
   if (nt_ref(nt, id, "block") >= 0 && !cplan_bare_raises_at(c, id, g_ie_class_id)) return 0;

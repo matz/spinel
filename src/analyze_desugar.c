@@ -15510,31 +15510,12 @@ done:
    an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
    the receiver and the arguments run, `(r = b; args; r.each)`; the call's block runs
    never. The self-call is codegen's (call_misses_enum_each). */
-/* Is ci a class that mixes Enumerable in where neither it nor a subclass
-   has an each, a method_missing or a method of call id's name (the call is
-   Enumerable's, on an object with no each)? */
 static int ene_class_ok(Compiler *c, int id, int ci) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm || ci < 0 || ci >= c->nclasses) return 0;
-  const ClassInfo *k = &c->classes[ci];
-  if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
-      ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) return 0;
-  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
-  static const char *const takes[] = { "each", "method_missing", NULL };
-  LoadPoint lp = elab_point_of(c, id);
-  for (int j = 0; j < c->nclasses; j++) {
-    if (j != ci && !is_descendant(c, j, ci)) continue;
-    for (int t = -1; t < 0 || takes[t]; t++) {
-      const char *mn = t < 0 ? nm : takes[t];
-      /* (the called name is Enumerable's to the load record, which answers unknown for it: only a
-         method of the program's own of the name counts) */
-      int el = elab_method_at(c, j, mn, 0, lp, NULL);
-      if (call_target(c, id, j, mn, 0, NULL) >= 0 || (t < 0 ? el == ELAB_YES : el != ELAB_NO)) return 0;
-    }
-  }
-  return 1;
+  if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return 0;
+  int ac;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  return !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
+         cplan_enum_missing_each(c, id, ci) && !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
 }
 /* The class of call id's receiver when it is one ene_class_ok takes, or -1 */
 int enum_no_each_call_class(Compiler *c, int id) {
@@ -15605,7 +15586,8 @@ int desugar_enum_no_each_call(Compiler *c) {
       int dac = 0; const int *dav = nt_call_args(nt, id, &dac);
       dyn_count = dac == 1 && nt_kind(nt, dav[0]) != NK_IntegerNode && ene_int_count(c, dav[0], 0);
     }
-    int lazy_enum = form == ENE_GEN || form == ENE_LAZY || (form == ENE_ARGERR && nt_ref(nt, id, "block") < 0) ||
+    int lazy_enum = form == ENE_GEN || form == ENE_LAZY ||
+                    (form == ENE_ARGERR && !is_reduce_alias(nm) && nt_ref(nt, id, "block") < 0) ||
                     (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
     if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
@@ -15615,7 +15597,8 @@ int desugar_enum_no_each_call(Compiler *c) {
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, its arguments pure (they are
        left out of K's answer and kept in the call) */
     int q[8], nq = 0;
-    if (enum_no_each_call_class(c, id) < 0) {
+    int ci = enum_no_each_call_class(c, id);
+    if (ci < 0) {
       /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
          left to it, and so is a library's) */
       if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
@@ -15637,14 +15620,33 @@ int desugar_enum_no_each_call(Compiler *c) {
       nq = ene_poly_classes(c, id, cand, ncand, q, 8);
       if (nq == 0) continue;
     }
+    /* The receiver can also be a subclass that no longer has the
+       reduction. Leave the call in place when its lookup can vary. */
+    if (form == ENE_ARGERR && is_reduce_alias(nm)) {
+      /* A literal Class#new constructs that class. A program's own
+         constructor or a class-valued receiver may return a subclass. */
+      int own = 0;
+      int exact = ci >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_NEW) &&
+                  nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))) &&
+                  cplan_new_class(c, recv, &own) == ci && !own && !cplan_has_method(c, recv, ci, "new", CT_CMETHOD);
+      int varies = ci >= 0 && cplan_enum_may_undef(c, ci, nm, !exact);
+      for (int j = 0; j < nq && !varies; j++)
+        varies = cplan_enum_may_undef(c, q[j], nm, 1);
+      if (varies) continue;
+    }
     /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
     if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;
     /* (a call that answers what it answers: the each goes into its receiver,
        `(t = recv; a = arg; t.each; t).member?(a)`, and the call stays, with its block,
        typed as it is without the rewrite, never reached) */
-    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0 && ac <= 8;
+    int in_recv = form == ENE_NONE && !lazy_enum && nq == 0;
     int base = nt->count, sc = c->nscope[id];
-    int body[8], nb = 0;
+    /* One effect per argument, a count check, the dispatch and up to
+       two receiver operations. zip accepts an arbitrary argument list. */
+    size_t slots = (size_t)ac + 4;
+    int *body = sp_xmalloc(3 * slots * sizeof *body);
+    int *abody = body + slots, *cargs = abody + slots;
+    int nb = 0, na = 0;
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
@@ -15656,11 +15658,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     /* (an argument with no effect is left out: it changes nothing, and the
        value of a raise the paren ends in is typed when it stands alone) */
-    int abody[8], na = 0;
-    int cargs[8];
-    for (int i = 0; i < ac && i < 8; i++) cargs[i] = av[i];
+    for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
-      int a = i < 8 ? cargs[i] : av[i];
+      int a = cargs[i];
       if (!subtree_has_side_effect(c, a)) continue;
       if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
@@ -15670,6 +15670,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       abody[na++] = aw;
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);
+    }
+    /* The rewrite discards the fold, but not the operator conversion
+       that precedes each. Only run it on the missing-each branch. */
+    if (blk < 0 && ac == 1 && is_reduce_alias(nm)) {
+      int op = nt_clone_subtree(nt, cargs[0]);
+      int check = ast_call_args(nt, -1, "__reduce_operator", &op, 1);
+      nt_mark_builtin_call(nt, check);
+      abody[na++] = check;
     }
     int each = -1;
     if (form == ENE_EMPTY) {
@@ -15683,7 +15691,10 @@ int desugar_enum_no_each_call(Compiler *c) {
       if (form == ENE_ARGERR) {
         /* (each_slice(0): the count's ArgumentError before each runs) */
         int ra[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, emsg) };
-        abody[na++] = ast_call_args(nt, -1, "raise", ra, 2);
+        int err = ast_call_args(nt, -1, "raise", ra, 2);
+        nt_node_set_int(nt, err, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, err);
+        abody[na++] = err;
       }
       else if (dyn_count) {
         /* (...and a count the run knows: `raise ArgumentError, ... if n <= 0`) */
@@ -15737,6 +15748,7 @@ int desugar_enum_no_each_call(Compiler *c) {
         int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
         int kc = ast_const_read(nt, class_ruby_name(c, q[g]));
         int t = ast_call_args(nt, rd, "is_a?", &kc, 1);
+        nt_mark_builtin_call(nt, t);
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");
         nt_node_set_ref(nt, or, "left", guard);
@@ -15782,6 +15794,7 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_ref(nt, id, "body", stmts);
       }
     }
+    free(body);
     comp_grow_node_arrays(c);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     for (int j = base; j < nt->count; j++) {
@@ -26203,6 +26216,14 @@ static int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int
 }
 static int disp_raise_with(Compiler *c, const char *name, int em, int ar, int vcall) {
   return disp_raise_parts(c, name, em, -1, -1, ar, vcall);
+}
+/* A nil receiver fails after evaluating its arguments, before any
+   protocol conversion owned by the method. */
+int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char msg[256];
+  snprintf(msg, sizeof msg, "undefined method '%s' for nil", name);
+  return disp_raise_parts(c, name, ast_str(nt, msg), nt_new_node(nt, "NilNode"), ast_array(nt, args, n), 0, 0);
 }
 /* CRuby reports the spelling of an unsuccessful undef as a String,
    even when the argument was a Symbol. Its receiver is the owner. */

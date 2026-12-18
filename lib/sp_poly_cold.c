@@ -4168,6 +4168,21 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
   return sp_nomethod_msg(m, v);
 }
 
+/* Computed sends and symbol folds can miss a name containing NUL.
+   Keep the symbol ID for #name and the counted spelling for #message. */
+SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg) {
+  const char *name = sp_sym_name_fn ? sp_sym_name_fn(id) : sp_str_empty;
+  if (!memchr(name, 0, sp_str_byte_len(name)))
+    return sp_nomethod_msg_args(name, recv, 1, &arg);
+  sp_exc_stage_recv(recv);
+  sp_stage_args_msg(NULL, 1, &arg);
+  const char *tail = sp_sprintf("' for %s", sp_nomethod_recv_desc(recv));
+  const char *msg = sp_str_concat3(&("\xff" "undefined method '")[1], name, tail);
+  const char *counted = sp_exc_msg_counted(msg, sp_str_byte_len(msg));
+  sp_exc_stage_name_id(id);
+  return counted;
+}
+
 SP_COLD const char *sp_stage_args_msg(const char *msg, sp_int n, sp_RbVal *args) {
   SP_GC_SAVE();   /* the arguments are rooted before the list is allocated, as above */
   for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&args[i] | (uintptr_t)1));
@@ -23093,50 +23108,25 @@ sp_RbVal sp_poly_binop_apply_m(const char *op, sp_RbVal a, sp_RbVal b, const sp_
 }
 
 static sp_RbVal sp_poly_inject_run(sp_PolyArray *a, sp_RbVal acc, sp_int start, sp_sym op,
-                                   const sp_PolyModeOps *ops,
-                                   sp_RbVal (*shl)(sp_RbVal, sp_RbVal),
-                                   sp_RbVal (*shr)(sp_RbVal, sp_RbVal)) {
+                                   sp_InjectOp apply) {
   SP_GC_ROOT(a);
   SP_GC_ROOT_RBVAL(acc);
-  const char *nm = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
-  int is_pow = !strcmp(nm, "**");
-  sp_RbVal (*fn)(sp_RbVal, sp_RbVal) = NULL;
-  if (!is_pow) {
-    if (!strcmp(nm, "+")) fn = ops->add;
-    else if (!strcmp(nm, "-")) fn = ops->sub;
-    else if (!strcmp(nm, "*")) fn = ops->mul;
-    else if (!strcmp(nm, "/")) fn = ops->div;
-    else if (!strcmp(nm, "%")) fn = ops->mod;
-    else if (!strcmp(nm, "&")) fn = sp_poly_band;
-    else if (!strcmp(nm, "|")) fn = sp_poly_bor;
-    else if (!strcmp(nm, "^")) fn = sp_poly_bxor;
-    else if (!strcmp(nm, "<<")) fn = shl;
-    else if (!strcmp(nm, ">>")) fn = shr;
-  }
-  for (sp_int i = start; i < a->len; i++) {
-    sp_RbVal e = sp_PolyArray_get(a, i);
-    if (is_pow) acc = sp_poly_pow_m(acc, e, ops->ov_mode);
-    else if (fn) acc = fn(acc, e);
-    else sp_raise_nomethod(sp_nomethod_msg(nm, acc));
-  }
+  for (sp_int i = start; i < a->len; i++)
+    acc = apply(acc, op, sp_PolyArray_get(a, i));
   return acc;
 }
 
-sp_RbVal sp_poly_inject_sym_m(sp_RbVal v, sp_sym op, const sp_PolyModeOps *ops,
-                              sp_RbVal (*shl)(sp_RbVal, sp_RbVal),
-                              sp_RbVal (*shr)(sp_RbVal, sp_RbVal)) {
+sp_RbVal sp_poly_inject_sym_m(sp_RbVal v, sp_sym op, sp_InjectOp apply) {
   sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
   if (!a || a->len == 0) return sp_box_nil();
-  return sp_poly_inject_run(a, sp_PolyArray_get(a, 0), 1, op, ops, shl, shr);
+  return sp_poly_inject_run(a, sp_PolyArray_get(a, 0), 1, op, apply);
 }
 
-sp_RbVal sp_poly_inject_init_sym_m(sp_RbVal v, sp_RbVal init, sp_sym op, const sp_PolyModeOps *ops,
-                                   sp_RbVal (*shl)(sp_RbVal, sp_RbVal),
-                                   sp_RbVal (*shr)(sp_RbVal, sp_RbVal)) {
+sp_RbVal sp_poly_inject_init_sym_m(sp_RbVal v, sp_RbVal init, sp_sym op, sp_InjectOp apply) {
   SP_GC_ROOT_RBVAL(init);
   sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
   if (!a) return init;
-  return sp_poly_inject_run(a, init, 0, op, ops, shl, shr);
+  return sp_poly_inject_run(a, init, 0, op, apply);
 }
 
 sp_RbVal sp_poly_to_r_m_ops(sp_RbVal v, int ov) {

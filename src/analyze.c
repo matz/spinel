@@ -11225,8 +11225,12 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
     nt_node_set_ref(nt, bparams, "parameters", params);
     int sr = ast_lvar_read(nt, vn);
     nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
+    nt_node_set_int(nt, id, "rrs_pending", 1);
     int sa[2] = { sr, ast_lvar_read(nt, pb) };
     int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
+    /* This send represents a reduction, whose missing operator is
+       reported differently from a direct public_send of the same symbol. */
+    nt_node_set_int(nt, call, "reduce_send", 1);
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", bparams);
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
@@ -11237,6 +11241,69 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+/* The generated public_send needs a Symbol on every iteration, but an
+   Array reduction converts its operator once, even on an empty Array.
+   Stage the conversion after the receiver and any initial value. */
+static int rrs_hold_operator(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  TyKind rt = infer_type(c, recv);
+  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) return 0;
+  /* A module's method can be copied between the two passes. Read
+     public_send's operator from this copy of the generated block. */
+  int body = nt_ref(nt, nt_ref(nt, id, "block"), "body"), n = 0;
+  const int *stmts = nt_arr(nt, body, "body", &n);
+  if (n != 1 || !nt_name_is(nt, stmts[0], SYM_PUBLIC_SEND)) return 0;
+  const int *args = nt_call_args(nt, stmts[0], &n);
+  if (n != 2) return 0;
+  int read = args[0];
+  const int *av = nt_call_args(nt, id, &ac);
+  int value = ac ? av[0] : recv, base = nt->count;
+  /* Capture lowering can already have moved the operator into a
+     global. Moving the read out of the block changes only local depth. */
+  int op = nt_clone_subtree(nt, read);
+  if (nt_kind(nt, op) == NK_LocalVariableReadNode)
+    nt_node_set_int(nt, op, "depth", nt_int(nt, read, "depth", 1) - 1);
+  int check = ast_call_args(nt, -1, "__reduce_operator", &op, 1);
+  nt_mark_builtin_call(nt, check);
+  Scope *sc = comp_scope_of(c, id);
+  char val[64], sym[64];
+  snprintf(val, sizeof val, "__rrs_val_%s", comp_node_tag(c, id));
+  snprintf(sym, sizeof sym, "__rrs_op_%s", comp_node_tag(c, id));
+  scope_local_intern(sc, val);
+  scope_local_intern(sc, sym);
+  int seq[] = { ast_lvar_write(nt, val, value), ast_lvar_write(nt, sym, check), ast_lvar_read(nt, val) };
+  /* A seed is evaluated after the receiver. Hold that receiver across
+     the seed so a failing send never attempts operator conversion. */
+  int safe = nt_safe_nav(nt, id);
+  if (!ac || !safe) {
+    char obj[64];
+    snprintf(obj, sizeof obj, "__rrs_recv_%s", comp_node_tag(c, id));
+    if (ac) {
+      scope_local_intern(sc, obj);
+      int hold[] = { ast_lvar_write(nt, obj, recv), ast_lvar_read(nt, obj) };
+      nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, hold, 2)));
+    }
+    int miss = nt_new_node(nt, "NilNode");
+    if (!safe) {
+      int raw[2] = { ac ? ast_lvar_read(nt, val) : -1, nt_clone_subtree(nt, op) };
+      miss = disp_raise_nil_call(c, nt_str(nt, id, "name"), raw + !ac, ac + 1);
+    }
+    seq[1] = disp_choose(nt, ast_lvar_read(nt, ac ? obj : val), seq[1], miss);
+  }
+  int staged = ast_paren(nt, ast_stmts(nt, seq, 3));
+  if (ac) nt_node_set_ref(nt, id, "arguments", ast_args(nt, &staged, 1));
+  else nt_node_set_ref(nt, id, "receiver", staged);
+  /* The converted Symbol belongs to the fold's scope, independently
+     of the storage used for the original operand. */
+  nt_node_reset_keep_loc(nt, read, "LocalVariableReadNode");
+  nt_node_set_str(nt, read, "name", sym);
+  nt_node_set_int(nt, read, "depth", 1);
+  nt_node_set_int(nt, id, "rrs_pending", 0);
+  comp_grow_node_arrays(c);
+  for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
+  return 1;
 }
 static int desugar_reduce_method_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -11253,6 +11320,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_reduce_alias(nm))) continue;
+    if (nt_int(nt, id, "rrs_pending", 0)) { changed |= rrs_hold_operator(c, id); continue; }
     if (nt_ref(nt, id, "block") >= 0) continue;
     int argn = nt_ref(nt, id, "arguments");
     int an = 0;

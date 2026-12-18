@@ -3305,6 +3305,9 @@ static SP_NOINLINE sp_RbVal sp_poly_check_str_obj(sp_RbVal v) {
    A comparison or a native argument borrows its bytes at the read. */
 static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
   if (sp_rbval_is_string(v) || sp_strface_b_box(v)) return v;
+  /* A boxed builtin subclass carries its storage id. Ask the Ruby
+     class for to_str only after accepting String values as themselves. */
+  v = sp_poly_bsub_obj(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
     return sp_poly_check_str_obj(v);
   return sp_box_nil();
@@ -3324,9 +3327,7 @@ static inline sp_RbVal sp_kernel_string(sp_RbVal v) {
 }
 static SP_INLINE const char *sp_poly_check_str(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
-    return sp_strface_b_box(sp_poly_check_str_obj(v));
-  return NULL;
+  return sp_strface_b_box(sp_poly_check_str_box(v));
 }
 /* The ANSWER of a #to_str the analysis could pin no further than poly, on its
    way into a String comparison. CRuby's rb_check_string_type checks the answer
@@ -5228,6 +5229,7 @@ SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v);
    one); it does not return, so the C compiler takes a nil test's raise as
    leaving and keeps nothing alive across it. */
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
+SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
   abort();
@@ -7409,7 +7411,11 @@ SP_POLY_BSUB_FN(band, "&") SP_POLY_BSUB_FN(bor, "|") SP_POLY_BSUB_FN(bxor, "^")
    bitwise, and shift operators on the boxed operands. An unknown operator is a
    NoMethodError, like sending it. */
 static sp_RbVal sp_poly_binop_sym(sp_RbVal a, sp_sym op, sp_RbVal b) {
-  const char *s = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
+  const char *s = sp_sym_name_fn ? sp_sym_name_fn(op) : sp_str_empty;
+  /* Interned names carry a byte length. An embedded NUL must not
+     dispatch its prefix through a builtin or the C-string fallback. */
+  if (s && memchr(s, 0, sp_str_byte_len(s)))
+    return sp_raise_nomethod(sp_reduce_missing_op_msg(op, a, b));
   if (s && s[0] && !s[1]) {
     switch (s[0]) {
       case '+': return sp_poly_add(a, b);
@@ -7662,15 +7668,17 @@ void sp_poly_arr_live_grow(sp_RbVal a, sp_int n);
 static inline int sp_poly_face_enum_ok(sp_RbVal v) { return v.tag == SP_TAG_OBJ; }
 sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m);
 
-/* inject/reduce with a symbol op over a poly iterable (a container-read row
-   or a to_a-bearing user object like Set, #3234): fold through the numeric-
-   tower poly ops: the arithmetic operators, `%`, `**`, and the bitwise
-   `&`, `|`, `^`, `<<`, `>>`. Anything else raises like an unresolved
-   method. */
-sp_RbVal sp_poly_inject_sym_m(sp_RbVal v, sp_sym op, const sp_PolyModeOps *ops, sp_RbVal (*shl)(sp_RbVal, sp_RbVal), sp_RbVal (*shr)(sp_RbVal, sp_RbVal));
-static inline sp_RbVal sp_poly_inject_sym(sp_RbVal v, sp_sym op) { return sp_poly_inject_sym_m(v, op, sp_poly_mode_ops(), sp_poly_shl, sp_poly_shr); }
-sp_RbVal sp_poly_inject_init_sym_m(sp_RbVal v, sp_RbVal init, sp_sym op, const sp_PolyModeOps *ops, sp_RbVal (*shl)(sp_RbVal, sp_RbVal), sp_RbVal (*shr)(sp_RbVal, sp_RbVal));
-static inline sp_RbVal sp_poly_inject_init_sym(sp_RbVal v, sp_RbVal init, sp_sym op) { return sp_poly_inject_init_sym_m(v, init, op, sp_poly_mode_ops(), sp_poly_shl, sp_poly_shr); }
+/* Keep the fold in the runtime. Use the caller's symbol dispatch so both
+   forms share operator lookup and the caller's integer overflow mode. */
+typedef sp_RbVal (*sp_InjectOp)(sp_RbVal, sp_sym, sp_RbVal);
+sp_RbVal sp_poly_inject_sym_m(sp_RbVal v, sp_sym op, sp_InjectOp apply);
+static inline sp_RbVal sp_poly_inject_sym(sp_RbVal v, sp_sym op) {
+  return sp_poly_inject_sym_m(v, op, sp_poly_binop_sym);
+}
+sp_RbVal sp_poly_inject_init_sym_m(sp_RbVal v, sp_RbVal init, sp_sym op, sp_InjectOp apply);
+static inline sp_RbVal sp_poly_inject_init_sym(sp_RbVal v, sp_RbVal init, sp_sym op) {
+  return sp_poly_inject_init_sym_m(v, init, op, sp_poly_binop_sym);
+}
 /* The argument vector for `format`/`String#%` from a single poly right-hand
    side: an Array value is spread across the directives, any other value formats
    as a one-element list. Used when the `%` RHS is statically poly so the array
@@ -10787,12 +10795,15 @@ static sp_sym sp_thread_local_key(sp_RbVal k) {
    keys are judged once the hash is whole, where sp_kw_splat_check names
    the members and spells the rest (sp_obj_with). */
 void sp_poly_with_kw_merge(sp_PolyPolyHash *h, sp_RbVal s);
-/* The operator inject / reduce is given when it is known only at run time:
-   a Symbol, or a String naming one; anything else is CRuby's TypeError. */
+/* A reduction checks its operator before it calls each. Try to_str
+   once, retaining the converted String while interning its bytes. */
 static sp_sym sp_poly_inject_op(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_SYM) return (sp_sym)v.v.i;
-  if (sp_rbval_is_string(v)) return sp_sym_intern_n(sp_rbval_string_bytes(v), sp_str_byte_len(sp_rbval_string_bytes(v)));
+  sp_RbVal str = sp_poly_check_str_box(v);
+  SP_GC_ROOT_RBVAL(str);
+  const char *name = sp_strface_b_box(str);
+  if (name) return sp_sym_intern_n(name, sp_str_byte_len(name));
   sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
   return (sp_sym)0;
 }

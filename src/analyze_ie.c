@@ -403,6 +403,11 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
 #define IE_FWD_AMBIG (-2)
 static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_POLY - (v | (rb ? 1 : 0)); }
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
+/* A method supplied by the program can yield without rebinding self.
+   Its body, not the spelling of the call, determines the target. */
+static int ie_builtin_class_runner(Compiler *c, int id, int sci) {
+  return sci < 0 || call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, NULL) < 0;
+}
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
 
@@ -1357,7 +1362,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && (sci < 0 || call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0)) {
+    if (is_instance_eval_family(nm) && ie_builtin_class_runner(c, id, sci)) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -2800,6 +2805,54 @@ int ie_class_of(Compiler *c, int node) {
 /* The class a block body's own instance_eval/exec runs it on, or -1. */
 int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
+}
+
+static int ie_direct_class_runner(Compiler *c, int call) {
+  int recv = nt_ref(c->nt, call, "receiver");
+  int sci = recv >= 0 ? class_recv_static_ci(c, recv) : -1;
+  return ie_builtin_class_runner(c, call, sci) ? sci : -1;
+}
+
+/* Protected singleton access is relative to the effective self. The
+   early alias pass may have rebound marks before the target map is
+   populated. Only a direct class receiver proves the caller then. */
+int ie_caller_class_value(Compiler *c, int id) {
+  int target = ie_class_eval_target(c, id);
+  if (target >= -1) return target;
+  if (ie_class_of(c, id) != -1) return -1;
+  if (!ie_rebound_node(c, id)) {
+    int body = self_class_body(c, id);
+    if (body >= 0) return body;
+    Scope *s = comp_scope_of(c, id);
+    return s && s->is_cmethod ? s->class_id : -1;
+  }
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int at = id; at >= 0 && at < n; at = par[at]) {
+    if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
+    if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
+    int call = par[at];
+    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) {
+      if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
+      /* A proc passed by & has a different lexical parent. Only the
+         single-use block proven by the rebound analysis can supply self. */
+      static const char *const names[] = { "instance_eval", "instance_exec" };
+      for (int f = 0; f < 2; f++)
+        for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
+          if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at)
+            return ie_direct_class_runner(c, v);
+      return -1;
+    }
+    /* A receiverless runner keeps the enclosing effective self. Look
+       outside this block, then rule out a user implementation there. */
+    int recv = nt_ref(c->nt, call, "receiver");
+    if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+      int outer = ie_caller_class_value(c, call);
+      return ie_builtin_class_runner(c, call, outer) ? outer : -1;
+    }
+    return ie_direct_class_runner(c, call);
+  }
+  return -1;
 }
 
 int ie_class_eval_target(Compiler *c, int body) {

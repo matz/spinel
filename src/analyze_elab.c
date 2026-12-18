@@ -8728,18 +8728,7 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
          owner == cls && lr_record_capture(c, cls, v);
 }
 
-/* Follow a forwarding override as ordinary send dispatch does. */
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
-  for (int d = 0; cls >= 0 && d < c->nclasses; d++) {
-    const LrDef *v = NULL;
-    int owner = -1;
-    if (lr_sg_chain_find(c, cls, name, p, &v, &owner) != ELAB_YES) return 0;
-    if (!v || v->kind != LR_DEF || v->scope <= 0 || !send_def_just_supers(c, v->scope)) return 1;
-    if (owner < 0) break;
-    cls = lr_super(c, owner);
-  }
-  return 0;
-}
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p);
 
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
@@ -8778,12 +8767,16 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode, st = self ? *vs : BVIS_PUBLIC;
   /* A class may supply the send or the visibility method itself.
      Neither case installs a visibility word for the named method. */
-  if (cvis && self && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
+  if (cvis && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
-    if (lr_record_alias_at(x->c, cls, av[0], p) && (lr_word_overridden(x->c, cls, nm, p) ||
-        (sent && lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p)))) {
-      nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
-      return;
+    if (lr_record_alias_at(x->c, cls, av[0], p)) {
+      int word = lr_word_overridden(x->c, cls, nm, p);
+      int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p) : ELAB_NO;
+      if (word == ELAB_YES || send == ELAB_YES) {
+        nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
+        return;
+      }
+      if (word == ELAB_UNKNOWN || send == ELAB_UNKNOWN) may = 1;
     }
   }
   if (lr_form_never_runs(x, node, fc, fs)) {
@@ -14312,6 +14305,53 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
   int rc = lr_walk_m(c, w, ud, cls, sg, depth, &seen);
   lr_memo_free(&seen);
   return rc;
+}
+/* A forwarding definition resumes lookup at the next chain entry,
+   which can be an extended module on the very same singleton. */
+typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure; } LrWordWalk;
+static int lr_word_skip(void *ud, int cls, const LrMixin *m) {
+  LrWordWalk *w = ud;
+  (void)cls;
+  int before = lr_mixed_before(w->c, m, w->point, 0, m->cond || m->unplaced || elab_mixin_may(w->c, m));
+  if (before == ELAB_UNKNOWN) w->unsure = 1;
+  return before != ELAB_YES;
+}
+/* A bare super can still reject the argument list or run defaults.
+   Only an unrestricted forwarder is transparent to a visibility word. */
+static int lr_word_forwards(Compiler *c, int scope) {
+  if (!send_def_just_supers(c, scope)) return 0;
+  const NodeTable *nt = c->nt;
+  int p = nt_ref(nt, c->scopes[scope].def_node, "parameters");
+  if (p < 0) return 0;
+  int nr, no, nk, np;
+  nt_arr(nt, p, "requireds", &nr);
+  nt_arr(nt, p, "optionals", &no);
+  nt_arr(nt, p, "keywords", &nk);
+  nt_arr(nt, p, "posts", &np);
+  return !(nr || no || nk || np) && (nt_ref(nt, p, "rest") >= 0 ||
+         nt_kind(nt, nt_ref(nt, p, "keyword_rest")) == NK_ForwardingParameterNode);
+}
+static int lr_word_own(void *ud, int cls, int sg) {
+  LrWordWalk *w = ud;
+  const LrDef *v = NULL;
+  int unsure = 0;
+  int o = lr_search_own(w->c, cls, sg, w->name, w->point, 0, 0, &v, &unsure, 0);
+  if (unsure || (o != ELAB_YES && o != ELAB_NO)) return LR_W_END;
+  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope))) return 0;
+  return LR_W_STOP;
+}
+static int lr_word_mixin(void *ud, int cls, int ref) {
+  LrWordWalk *w = ud;
+  (void)cls;
+  return lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(w->c, ref), w->name) ? 0 : LR_W_END;
+}
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
+  LrWordWalk x = { c, name, p, 0 };
+  LrWalker w = { .own = lr_word_own, .mixin = lr_word_mixin, .name = name,
+                 .skip = lr_word_skip, .unsure = lr_word_mixin, .tail_end = class_method_vis_of_name(name) ? LR_TAIL_OBJECT : lr_sg_tail_end(name) };
+  int rc = lr_walk(c, &w, &x, cls, 1, 0);
+  if (x.unsure || rc == LR_W_END || rc < 0) return ELAB_UNKNOWN;
+  return rc == LR_W_STOP ? ELAB_YES : ELAB_NO;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
 typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; } LrVers_;

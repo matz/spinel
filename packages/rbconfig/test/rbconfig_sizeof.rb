@@ -1,3 +1,4 @@
+# spinel: int64
 # RbConfig::SIZEOF and RbConfig::LIMITS (rbconfig/sizeof), compared through
 # what they mean rather than one machine's numbers: each is the target C
 # compiler's value.
@@ -22,4 +23,4 @@ p RbConfig::LIMITS["UINT64_MAX"].class, RbConfig::LIMITS["DBL_MIN"].class
 p RbConfig::CONFIG.values_at("MAJOR", "MINOR", "TEENY") == RUBY_VERSION.split(".")
 p RbConfig::CONFIG["PATCHLEVEL"] == RUBY_PATCHLEVEL.to_s
 p RbConfig::CONFIG.values_at("UNICODE_VERSION", "UNICODE_EMOJI_VERSION")
-p RbConfig::TOPDIR
+p RbConfig::TOPDIR.nil? || RbConfig::TOPDIR == RbConfig::CONFIG["prefix"]

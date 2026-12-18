@@ -8,15 +8,19 @@
 # allocator, so `Socket::Ifaddr.new` raises its TypeError.
 class Socket
   class Ifaddr
-    attr_reader :name, :ifindex, :flags, :addr, :netmask, :broadaddr, :dstaddr
+    attr_reader :name, :flags, :addr, :netmask, :broadaddr, :dstaddr
 
-    # (the key Socket.getifaddrs makes each with: any other `new` is
-    # CRuby's TypeError, as its Ifaddr has no allocator)
-    SP_KEY = Object.new
-
+    # (Socket.getifaddrs makes each with the key: any other `new` is CRuby's
+    # TypeError, as its Ifaddr has no allocator)
     def initialize(row = nil, key = nil)
-      raise TypeError, "allocator undefined for Socket::Ifaddr" unless key.equal?(SP_KEY)
+      raise TypeError, "allocator undefined for Socket::Ifaddr" unless key == :__sp_ifaddr
       @name, @ifindex, @flags, @addr, @netmask, @broadaddr, @dstaddr, @flag_text = row
+    end
+
+    # (if_nametoindex(3) of the name, which knows no interface of it: CRuby's ArgumentError)
+    def ifindex
+      raise ArgumentError, "invalid interface name: #{@name}" if @ifindex == 0
+      @ifindex
     end
 
     def inspect
@@ -29,5 +33,5 @@ class Socket
     end
   end
 
-  def self.getifaddrs = Socket.__sp_ifaddr_rows.map { |r| Ifaddr.new(r, Ifaddr::SP_KEY) }
+  def self.getifaddrs = Socket.__sp_ifaddr_rows.map { |r| Ifaddr.new(r, :__sp_ifaddr) }
 end

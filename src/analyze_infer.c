@@ -14018,7 +14018,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   /* Socket::<CONST> is an Integer flag; the runtime resolves its value, so
      an unknown name raises NameError there rather than typing here. */
   if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm &&
-      !is_socket_option_const(c->nt, id))
+      !is_socket_option_const(c->nt, id) && const_node_class_index(c, id) < 0)
     { *out = TY_INT; return 1; }
   if (nm && const_node_class_index(c, id) >= 0) { *out = TY_CLASS; return 1; }
   /* (a module of the program that includes Errno or Math: the runtime's

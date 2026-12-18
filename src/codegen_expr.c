@@ -4286,7 +4286,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     /* Socket::<CONST>: the value is platform-dependent, so the runtime (where
        the system headers are in scope) resolves it by name. */
     if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket") &&
-        !is_socket_option_const(c->nt, id)) {
+        !is_socket_option_const(c->nt, id) && const_node_class_index(c, id) < 0) {
       buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
       return 1;
     }

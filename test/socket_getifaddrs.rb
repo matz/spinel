@@ -41,3 +41,8 @@ end
 u = Addrinfo.unix("/tmp/sock")
 p((u.ip_address rescue $!.message), (lo.addr.unix_path rescue $!.message))
 p((Socket::Ifaddr.new rescue $!))
+
+# the class's surface is CRuby's: its readers and inspect, no constants
+p Socket::Ifaddr.instance_methods(false).sort
+p Socket::Ifaddr.constants, Socket::Ifaddr.superclass
+p lo.respond_to?(:initialize), lo.respond_to?(:ifindex), lo.public_methods(false).sort == Socket::Ifaddr.instance_methods(false).sort

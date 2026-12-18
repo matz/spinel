@@ -17,3 +17,9 @@ SocketError
 "need IPv4 or IPv6 address"
 "need AF_UNIX address"
 #<TypeError: allocator undefined for Socket::Ifaddr>
+[:addr, :broadaddr, :dstaddr, :flags, :ifindex, :inspect, :name, :netmask]
+[]
+Object
+false
+true
+true

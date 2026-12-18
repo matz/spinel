@@ -60,7 +60,7 @@ static const char *fx_rec_names(sp_PolyArray *names, int colon) {
 /* ---- the record classes ---- */
 
 /* Struct.new(:a, :b, keyword_init: true) { body } and Data.define(:a, :b). */
-static FxClass *fx_record_define(FxFrame *f, int kind, int argc, sp_RbVal *argv, const FxBlock *blk) {
+static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc, sp_RbVal *argv, const FxBlock *blk) {
   int kw_init = 0;
   if (argc > 0 && fx_is_kwhash(argv[argc - 1])) {
     sp_RbVal key = sp_box_sym(sp_sym_intern("keyword_init"));
@@ -81,7 +81,11 @@ static FxClass *fx_record_define(FxFrame *f, int kind, int argc, sp_RbVal *argv,
       if (members[j] == members[i])
         sp_raise_cls("ArgumentError", sp_sprintf("duplicate member: %s", sp_sym_to_s(members[i])));
   }
-  FxClass *k = fx_class_anon(0, fx_builtin(kind == FX_REC_DATA ? "Data" : "Struct"), f ? f->cref : L.object);
+  FxClass *k = fx_class_anon(0, super, f ? f->cref : L.object);
+  sp_RbVal kv = fx_class_box(k);
+  SP_GC_ROOT_RBVAL(kv);
+  FxMethod *hook = super->cls_id >= 0 ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
+  if (hook) fx_invoke(hook, fx_class_box(super), 1, &kv);
   k->record = kind;
   k->keyword_init = kw_init;
   k->members = members;
@@ -247,6 +251,15 @@ static int fx_const_path_p(const char *s) {
   }
 }
 
+/* Whether k is a class of the program below Struct and not a record class
+   itself: its builtin ancestor is Struct. */
+static int fx_struct_sub_p(const FxClass *k) {
+  if (k->cls_id < 0) return 0;
+  const FxClass *s = k->super;
+  while (s && s->cls_id >= 0 && !s->record) s = s->super;
+  return s && s->cls_id < 0 && !strcmp(s->name, "Struct");
+}
+
 /* Class.new, Module.new, Struct.new, Data.define, and new, [] and members
    of a record class. */
 static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv,
@@ -302,13 +315,20 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
       return 1;
     }
     if ((!strcmp(k->name, "Struct") && FX_IS("new")) || (!strcmp(k->name, "Data") && FX_IS("define"))) {
-      FxClass *c = fx_record_define(f, k->name[0] == 'D' ? FX_REC_DATA : FX_REC_STRUCT, argc, argv, blk);
+      FxClass *c = fx_record_define(f, k->name[0] == 'D' ? FX_REC_DATA : FX_REC_STRUCT, k, argc, argv, blk);
       *out = fx_class_box(c);
       return 1;
     }
     return 0;
   }
   const FxClass *rk = fx_record_of(k);
+  /* Opts.new(:a, :b) of a class Opts < Struct defines a record class
+     whose superclass is Opts */
+  if (!rk && FX_IS("new") && !k->is_module && fx_struct_sub_p(k)) {
+    FxClass *c = fx_record_define(f, FX_REC_STRUCT, k, argc, argv, blk);
+    *out = fx_class_box(c);
+    return 1;
+  }
   if (!rk) return 0;
   if (FX_IS("new") || FX_IS("[]")) { *out = fx_record_new(k, argc, argv, blk); return 1; }
   if (FX_IS("members") && argc == 0) {

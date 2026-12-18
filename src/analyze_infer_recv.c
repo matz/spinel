@@ -1863,6 +1863,15 @@ int poly_blockless_enum_name(const char *name) {
   return is_map_alias(name) || sp_streq(name, "select") ||
          sp_streq(name, "filter") || sp_streq(name, "find_all") || sp_streq(name, "reject");
 }
+/* The other block-taking Enumerable calls whose blockless form on a boxed
+   collection is an Enumerator over its items, named after the call
+   (`h.max_by` in an arm of a send by a run-time name, which reached no
+   Enumerable copy and raised NoMethodError) */
+int poly_blockless_walk_enum_name(const char *name) {
+  return sp_streq(name, "sort_by") || sp_streq(name, "group_by") || sp_streq(name, "min_by") ||
+         sp_streq(name, "max_by") || sp_streq(name, "minmax_by") || sp_streq(name, "partition") ||
+         sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") || sp_streq(name, "filter_map");
+}
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */
 /* Add the value yielded by a boxed String iterator to its block slot.
@@ -2317,7 +2326,8 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       (is_each_walk(name) ||
        /* `v&.select` keeps the boxed answer, which holds the nil a nil
           receiver gives: an Enumerator slot reads it back as one */
-       ((poly_blockless_enum_name(name) || (an_blockless_bang_enum_name(name) && an_bang_enum_consumed(c, id))) &&
+       ((poly_blockless_enum_name(name) || poly_blockless_walk_enum_name(name) ||
+         (an_blockless_bang_enum_name(name) && an_bang_enum_consumed(c, id))) &&
         !nt_safe_nav(nt, id))) &&
       !an_user_defines_or_reads(c, name))
     { *out = TY_ENUMERATOR; return 1; }

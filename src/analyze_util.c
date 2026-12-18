@@ -2542,16 +2542,7 @@ int node_is_empty_container(Compiler *c, int node) {
     nt_arr(nt, node, "elements", &n);
     return n == 0;
   }
-  if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
-  const char *nm = nt_str(nt, node, "name");
-  if (!nm || !sp_streq(nm, "new")) return 0;
-  int r = nt_ref(nt, node, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, r);
-  if (!rn || (!sp_streq(rn, "Array") && !sp_streq(rn, "Hash"))) return 0;
-  int ca = nt_ref(nt, node, "arguments");
-  int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-  return argc == 0 && !cplan_builtin_new_closed(c, node, r) && cplan_const_user(c, node, r, 1).mi < 0;
+  return k == NK_CallNode && an_bare_empty_container(c, node);
 }
 
 /* If `node` (through parentheses) is a plain zero-argument, blockless

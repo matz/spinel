@@ -495,6 +495,9 @@ int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
 int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* The visibility cell for the original constructor, initially public.
+   Returns -1 if this history cannot be tracked by visibility writes alone. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls);
 /* Does at first capture the record constructor after at most one prior
    def (*prior, or -1), with only repeats and at most one closing
    visibility declaration (*close, or -1) later? */

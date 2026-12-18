@@ -2220,7 +2220,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     int hr = nt_ref(c->nt, v, "receiver");
     NodeKind hrk = nt_kind(c->nt, hr);
     if (nt_is_const_ref_kind(hrk) && const_recv_core_class(c, hr) == CORE_HASH &&
-        !cplan_builtin_new_closed(c, v, hr) && cplan_const_user(c, v, hr, 0).mi < 0) {
+        cplan_builtin_new_fast(c, v, hr) && cplan_const_user(c, v, hr, 0).mi < 0) {
       is_hash_new = 1;
       int hac; const int *hav = nt_call_args(c->nt, v, &hac);
       /* `Hash.new(capacity: n)` has no default: the hash is its keywords */
@@ -2241,6 +2241,8 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
   else if (repr_of_slot(c, lv).handle) {
     emit_strbuf_value(c, v, b);
   }
+  else if (vk == NK_CallNode && lv && (ty_is_array(lv->type) || ty_is_hash(lv->type)) &&
+           emit_guarded_builtin_new(c, v, lv->type, b)) { }
   else if (is_empty_array && lv && array_kind(lv->type)) {
     /* `a = []` -> a new array of the variable's resolved element type */
     if (empty_array_frozen) {
@@ -21344,7 +21346,9 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
       if (nt_ref(nt, v, "hash_capacity") >= 0) { v_hash_cap = 1; v_empty_hash = 0; }
     }
   }
-  if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
+  if (vk == NK_CallNode && (ty_is_array(lv->type) || ty_is_hash(lv->type)) &&
+      emit_guarded_builtin_new(c, v, lv->type, b)) { }
+  else if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
     if (v_lit_frozen) { int _ft = ++g_tmp;
       buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); _t%d->frozen = 1; _t%d; })", _ft, _ft, _ft); }
     else buf_puts(b, "sp_PolyArray_new()");

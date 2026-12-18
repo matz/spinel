@@ -15365,6 +15365,15 @@ int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p)
   return elab_original_cmethod_at(c, cls, name, p) && elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
 }
 
+int elab_builtin_new_vis_cell(Compiler *c, int cls) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, "new", 0) : NULL;
+  if (!h || !h->n || lr_table_twin(c, h)) return -1;
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].kind != LR_VIS || h->v[j].absent) return -1;
+  return lr_vis_cellable(c, h, NULL) ? (int)(h - r->hist) : -1;
+}
+
 int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p) {
   if (!elab_builtin_cmethod_at(c, cls, "new", p)) return -1;
   const LrHist *h = lr_hist(c->lrec, cls, 1, "new", 0);

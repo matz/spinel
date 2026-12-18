@@ -543,6 +543,15 @@ int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
   return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
 }
 
+/* Does call id read a boxed receiver's builtin row with a block? A `&b` a
+   reader leaves unused (`o.take(1, &b)`) reads the blockless row, as the
+   counted first and last do; its operand is converted all the same. */
+int boxed_row_has_block(Compiler *c, int id, const char *nm) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0) return 0;
+  return !(nt_kind(c->nt, blk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, nm));
+}
+
 /* `recv.take(n, &b)`: the call hands on a block the builtin leaves unused.
    JSON::ParserError#line and #column, json's attr_readers, leave any block
    unused: `e.line { }` on a rescued exception, beside a class of the
@@ -639,10 +648,16 @@ static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   /* a block handed on as `&b` to a builtin that leaves it unused
      (`def take(*a, &b) = to_a.take(*a, &b)`): the builtin's answer is the
      call's without it, which the rows know */
+  /* (a block's break leaves the call through its wrapper, which holds the
+     break's value: the builtin answers what it returns, as the wrapper asks
+     of the call's own type) */
+  int was_ig = c->an.infer_ignore_brk;
+  c->an.infer_ignore_brk = 1;
   TyKind t;
   if (omit_block || an_block_unused_by_builtin(c, id)) {
     t = infer_call_without_block(c, id);
   } else t = infer_call(c, id);
+  c->an.infer_ignore_brk = was_ig;
   an_builtin_only = was;
   an_bo_recv = was_recv;
   return t;
@@ -3552,7 +3567,7 @@ int an_program_names_name_error(Compiler *c) {
     if (!binds && !nt_is_const_ref_kind(k)) continue;
     int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
     const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-    if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
+    if (sc && sc->def_node >= 0 && sc->name && !scope_written(c, sc)) continue;
     if (binds) { memo = 1; break; }
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
@@ -3900,13 +3915,38 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
    body's tail, a return's value, through an if, a case or an `||`)? An Array's to_ary answers the Array, and
    Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
    chain held in a local, has its own emitter.) */
+/* (is local rn of method scope sc a parameter, or one every write of which is a parameter's read or nil: `x = o;
+   x = nil if c`?) */
+static int an_local_holds_param(Compiler *c, int sc, const char *rn) {
+  const NodeTable *nt = c->nt;
+  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
+  if (!lv) return 0;
+  if (lv->is_param) return 1;
+  int any = 0;
+  for (int w = comp_lvw_first_sc(c, sc, rn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (comp_scope_of(c, w) != &c->scopes[sc] || !wn || !sp_streq(wn, rn)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    int v = nt_ref(nt, w, "value");
+    if (nt_kind(nt, v) == NK_NilNode) continue;
+    if (nt_kind(nt, v) != NK_LocalVariableReadNode || comp_scope_of(c, v) != &c->scopes[sc]) return 0;
+    LocalVar *pv = scope_local(&c->scopes[sc], nt_str(nt, v, "name"));
+    if (!pv || !pv->is_param) return 0;
+    any = 1;
+  }
+  return any;
+}
 static int an_to_a_result_returned(Compiler *c, int id) {
   int sc = id < c->nt->count ? c->nscope[id] : -1, recv = nt_ref(c->nt, id, "receiver");
   if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
+  /* (a parenthesized sequence's value is its last statement's: `(x = o; x = nil if c; x).to_ary`) */
+  for (int d = 0; d < 8 && recv >= 0 && nt_kind(c->nt, recv) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(c->nt, recv, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &bn) : NULL;
+    recv = bb && bn > 0 ? bb[bn - 1] : body;
+  }
   if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
-  const char *rn = nt_str(c->nt, recv, "name");
-  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
-  if (!lv || !lv->is_param) return 0;
+  if (!an_local_holds_param(c, sc, nt_str(c->nt, recv, "name"))) return 0;
   return method_returns_node(c, sc, id);
 }
 /* The answer the poly-receiver section reaches, filtered through the question
@@ -5388,7 +5428,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
            row, as the dispatch's builtin default reads it) */
         if (an_bop_records(c, id) && !c->bop_inf[id]) {
           int blk = nt_ref(nt, id, "block") >= 0;
-          if (!an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, blk)) an_bop_find(c, id, TY_POLY, name, argc, blk);
+          if (!an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, boxed_row_has_block(c, id, name))) an_bop_find(c, id, TY_POLY, name, argc, blk);
         }
         *out = bt; return 1;
       }
@@ -5770,7 +5810,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (argc == 1 && sp_streq(name, "getbyte")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* After the random: forms, read the same boxed fallback as emission. */
   {
-    const BuiltinOp *op = bop_find_stage(BOP_BOXED_FALLBACK, name, argc, has_blk,
+    const BuiltinOp *op = bop_find_stage(BOP_BOXED_FALLBACK, name, argc, boxed_row_has_block(c, id, name),
                                          nt_argv_has_splat(nt, argv, argc), NULL, NULL, 0);
     if (op && !cplan_boxed_own_arm(c, name, argc)) {
       if (an_bop_records(c, id)) c->bop_inf[id] = op;
@@ -6514,6 +6554,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
   /* Class.new(...) -> an instance of that class; built-in .new constructors */
   if (recv >= 0 && (is_hash_constructor(name))) {
     NodeKind rk = nt_kind(nt, recv);
+    if (const_recv_is_value(c, recv)) return 0;
     /* a namespaced class (M::Sub) or root-qualified builtin (::Array etc) */
     if (rk == NK_ConstantPathNode) {
       const char *cn = const_recv_builtin_name(c, recv);
@@ -6948,6 +6989,9 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
   if (recv >= 0) {
     const char *rty = nt_type(nt, recv);
     NodeKind rk = nt_kind(nt, recv);
+    /* The named rows below also fall back to the spelling of a constant.
+       A value slot takes instance dispatch even when named Thread or Fiber. */
+    if (const_recv_is_value(c, recv)) return 0;
     int bcore = const_recv_core_class(c, recv);
     const char *bcn = const_recv_builtin_name(c, recv);
     int has_blk = nt_ref(nt, id, "block") >= 0;
@@ -9688,6 +9732,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY &&
       sp_streq(name, "owner") && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY; return 1; }
+  /* (and #original_name, a Symbol; a value that is no Method raises) */
+  if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY &&
+      sp_streq(name, "original_name") && !an_user_defines_or_reads(c, name))
+    { *out = TY_SYMBOL; return 1; }
   /* proc << / >> a Proc read out of a container: a composed Proc (#3655) */
   if (recv >= 0 && argc == 1 && (is_shift_op(name))) {
     TyKind crt = infer_type(c, recv), cat = infer_type(c, argv[0]);

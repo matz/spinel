@@ -1,3 +1,4 @@
+# spinel: int64
 # Integer / and % by a literal power of two floor as every other divisor
 # does. The runtime answers % by one the C compiler can see with a mask
 # (a & (b - 1), exact for negatives too); these pin the answers of both

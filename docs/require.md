@@ -272,8 +272,9 @@ exactly as an absolute literal or resolve to it through
 and reads with a length or offset still run normally.
 Without the option all reads take place at runtime.
 
-The build tells you about both sides. Each such read whose file was not
-selected is warned once, with the option that would embed it:
+When the option is given at least once, the build tells you about both
+sides. Each such read whose file was not selected is warned once, with the
+option that would embed it:
 
 ```
 spinel: warning: /path/lib/example.rb:3 reads /path/VERSION at run time; --embed-file=/path/VERSION would embed it

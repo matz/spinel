@@ -9,8 +9,8 @@ add_spec__002	PASS
 add_spec__003	PASS
 add_spec__004	PASS
 add_spec__005	PASS
-add_spec__006	FAIL
-append_spec__001	FAIL
+add_spec__006	PASS
+append_spec__001	PASS
 case_compare_spec__001	PASS
 classify_spec__001	PASS
 classify_spec__002	PASS
@@ -57,10 +57,10 @@ disjoint_spec__003	PASS
 disjoint_spec__004	PASS
 divide_spec__001	PASS
 divide_spec__002	PASS
-divide_spec__003	ERROR
+divide_spec__003	PASS
 divide_spec__004	PASS
-divide_spec__005	FAIL
-divide_spec__006	ERROR
+divide_spec__005	PASS
+divide_spec__006	PASS
 divide_spec__007	PASS
 divide_spec__008	PASS
 each_spec__001	PASS
@@ -86,7 +86,7 @@ gt_spec__001	PASS
 gte_spec__001	PASS
 hash_spec__001	PASS
 include_spec__001	PASS
-include_spec__002	FAIL
+include_spec__002	PASS
 include_spec__003	HARNESS-SKEW
 initialize_clone_spec__001	PASS
 initialize_spec__001	PASS
@@ -127,7 +127,7 @@ member_spec__001	PASS
 merge_spec__001	PASS
 merge_spec__002	PASS
 merge_spec__003	PASS
-merge_spec__004	FAIL
+merge_spec__004	PASS
 merge_spec__005	PASS
 minus_spec__001	PASS
 minus_spec__002	PASS
@@ -143,7 +143,7 @@ reject_spec__003	PASS
 reject_spec__004	PASS
 reject_spec__005	PASS
 replace_spec__001	PASS
-replace_spec__002	FAIL
+replace_spec__002	PASS
 replace_spec__003	PASS
 select_spec__001	PASS
 select_spec__002	PASS

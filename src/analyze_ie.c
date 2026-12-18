@@ -2843,6 +2843,13 @@ int ie_caller_class_value(Compiler *c, int id) {
             return ie_direct_class_runner(c, v);
       return -1;
     }
+    /* A receiverless runner keeps the enclosing effective self. Look
+       outside this block, then rule out a user implementation there. */
+    int recv = nt_ref(c->nt, call, "receiver");
+    if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+      int outer = ie_caller_class_value(c, call);
+      return ie_builtin_class_runner(c, call, outer) ? outer : -1;
+    }
     return ie_direct_class_runner(c, call);
   }
   return -1;

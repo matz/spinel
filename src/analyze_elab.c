@@ -14331,13 +14331,32 @@ static int lr_word_skip(void *ud, int cls, const LrMixin *m) {
   }
   return before != ELAB_YES;
 }
+/* A bare super can still reject the argument list or run defaults.
+   Check the number of literal arguments that this word forwards. */
+static int lr_word_forwards(Compiler *c, int scope, const char *name) {
+  if (!send_def_just_supers(c, scope)) return 0;
+  const NodeTable *nt = c->nt;
+  int p = nt_ref(nt, c->scopes[scope].def_node, "parameters");
+  if (p < 0) return 0;
+  int nr, no, nk, np;
+  const int *args = nt_arr(nt, p, "requireds", &nr);
+  nt_arr(nt, p, "optionals", &no);
+  nt_arr(nt, p, "keywords", &nk);
+  nt_arr(nt, p, "posts", &np);
+  if (no || nk || np) return 0;
+  for (int i = 0; i < nr; i++)
+    if (nt_kind(nt, args[i]) != NK_RequiredParameterNode) return 0;
+  int argc = is_send_family(name) ? 2 : 1;
+  return nr == argc || (nr < argc && (nt_ref(nt, p, "rest") >= 0 ||
+         nt_kind(nt, nt_ref(nt, p, "keyword_rest")) == NK_ForwardingParameterNode));
+}
 static int lr_word_own(void *ud, int cls, int sg) {
   LrWordWalk *w = ud;
   const LrDef *v = NULL;
   int unsure = 0;
   int o = lr_search_own(w->c, cls, sg, w->name, w->point, 0, 0, &v, &unsure, 0);
   if (unsure || (o != ELAB_YES && o != ELAB_NO)) return LR_W_END;
-  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && send_def_just_supers(w->c, v->scope))) return 0;
+  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope, w->name))) return 0;
   return LR_W_STOP;
 }
 static int lr_word_mixin(void *ud, int cls, int ref) {
@@ -14348,7 +14367,7 @@ static int lr_word_mixin(void *ud, int cls, int ref) {
 static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard) {
   LrWordWalk x = { c, name, p, 0, -1 };
   LrWalker w = { .own = lr_word_own, .mixin = lr_word_mixin, .name = name,
-                 .skip = lr_word_skip, .unsure = lr_word_mixin };
+                 .skip = lr_word_skip, .unsure = lr_word_mixin, .tail_end = class_method_vis_of_name(name) ? LR_TAIL_OBJECT : lr_sg_tail_end(name) };
   int rc = lr_walk(c, &w, &x, cls, 1, 0);
   if (x.unsure || rc == LR_W_END || rc < 0) return ELAB_UNKNOWN;
   if (rc == LR_W_STOP) return ELAB_YES;

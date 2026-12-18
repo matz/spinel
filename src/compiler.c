@@ -1508,6 +1508,39 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
+  /* (an instance variable: what its writes store, `@h = h` read back by a
+     reader `def h = @h`) */
+  if (rk == NK_InstanceVariableReadNode) {
+    const char *iv = nt_str(nt, recv, "name");
+    if (!iv) return 0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int nw = 0, r = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw && !r; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (wn && sp_streq(wn, iv)) r = array_src_holds_range(w, c, nt_ref(nt, ws[i], "value"), depth + 1);
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  /* (a call of a program method with no argument: the values it answers,
+     a reader's instance variable) */
+  if (rk == NK_CallNode && nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0) {
+    const char *nm = nt_str(nt, recv, "name");
+    int rr = nt_ref(nt, recv, "receiver"), mi = -1;
+    if (!nm) return 0;
+    if (rr < 0 || nt_kind(nt, rr) == NK_SelfNode) mi = comp_self_call_mi(c, recv, nm);
+    else if (ty_is_object(comp_ntype(c, rr))) mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nm, 0, NULL);
+    if (mi < 0 || mi >= c->nscopes) return 0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_method(mi), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int lv[16], nl = method_value_leaves(c, mi, lv, 16), r = 0;
+    if (nl > 16) nl = 16;
+    for (int i = 0; i < nl && !r; i++) r = array_src_holds_range(w, c, lv[i], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
   if (rk == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, recv, "name");
     Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
@@ -1516,6 +1549,27 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
       if (bam_is_wrapper(c, sc->idx) || local_slot_range_held(c, sc, vn)) return 1;
     }
     int si = (int)(sc - c->scopes);
+    /* (a positional parameter of a method: the arguments its calls pass,
+       an initialize's those of `new`) */
+    int pi = -1;
+    LocalVar *plv = scope_local(sc, vn);
+    if (plv && plv->is_param && sc->name && sc->def_node >= 0)
+      for (int k = 0; k < sc->nparams; k++)
+        if (sc->pnames[k] && sp_streq(sc->pnames[k], vn)) { pi = k; break; }
+    if (pi >= 0 && !(sc->rest_idx >= 0 && pi >= sc->rest_idx) && !(sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) {
+      VoFrame pfr;
+      VoProbe pp = vo_pred_enter(vo_walk_memo(w), vo_key_param(si, pi), depth, &pfr);
+      if (pp != VOR_EXPLORE) return (int)pp;
+      int r = 0;
+      const char *cnames[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+      for (int ci = 0; ci < 2 && cnames[ci] && !r; ci++)
+        for (int id = an_calls_named_first(c, cnames[ci]); id >= 0 && !r; id = an_calls_named_next(id)) {
+          int an = 0; const int *av = nt_call_args(nt, id, &an);
+          if (pi >= an || nt_is_nonpos_arg_kind(nt_kind(nt, av[pi]))) continue;
+          r = array_src_holds_range(w, c, av[pi], depth + 1);
+        }
+      return vo_pred_leave(vo_walk_memo(w), &pfr, r);
+    }
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return (int)pr;
@@ -1550,6 +1604,22 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     return local_range_held(c, node) ? VO_STOP_1 : VO_STOP_0;
   case NK_RangeNode:
     return VO_STOP_1;
+  case NK_InstanceVariableReadNode: {
+    /* an instance variable holds what its writes store (`@v = v` in
+       initialize, read back by a reader `def v = @v`) */
+    const char *iv = nt_str(nt, node, "name");
+    if (!iv) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int nw = 0, res = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw && !res; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (wn && sp_streq(wn, iv) && vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
+  }
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), mi = -1;
@@ -1598,7 +1668,7 @@ int value_may_be_range(Compiler *c, int node) {
   case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode:
   case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_NilNode: case NK_TrueNode:
   case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: case NK_SelfNode:
-  case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_InstanceVariableReadNode:
+  case NK_ConstantReadNode: case NK_ConstantPathNode:
   case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
     return 0;
   default:

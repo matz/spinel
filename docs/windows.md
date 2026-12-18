@@ -15,6 +15,8 @@ not fixed promptly, a maintainer can remove it cheaply.
 pacman -S --needed make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc
 # MSYS2 only (the Devkit has RubyInstaller's): the build runs Ruby generators
 pacman -S --needed mingw-w64-ucrt-x86_64-ruby
+# for `require "openssl"` (MSYS2's ruby already brings it)
+pacman -S --needed mingw-w64-ucrt-x86_64-openssl
 make deps && make
 bin/spinel app.rb          # -> app.exe
 ./app.exe

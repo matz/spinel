@@ -392,6 +392,8 @@ static const BuiltinOp bop_rows[] = {
   /* is the value an OpenStruct with a member of the Symbol's name (desugar_ostruct_member_shadow) */
   { BOP_KERNEL, "__ostruct_member_p", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_ostruct_member_p($b0, $b1)", 0, 0, BOPF_INTERNAL },
   /* the implicit conversions of a call's operands, run ahead of the call (split_kwsplat_calls): a `**` operand's to_hash, a `&` operand's whole conversion (a kind that is already what the call converts stays what it is, typed; any other is converted at run time) */
+  { BOP_KERNEL, "__reduce_operator", 1, 1, BF_NONE, TY_SYMBOL, BOPE_TEMPLATE,
+    "sp_poly_inject_op($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__kw_hash",   1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_kw_splat_conv", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, BOPR_ARG0, BOPE_TEMPLATE, "$e0",
     BOP_K(TY_NIL) | BOP_K(TY_SYMBOL) | BOP_K(TY_PROC) | BOP_K(TY_CURRY) | BOP_K(TY_METHOD) |
@@ -2305,6 +2307,8 @@ static const BuiltinOp bop_rows[] = {
      before its arms. Any other argument is answered elsewhere, still a
      bool. */
   { TY_CLASS, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Class _cl$T = $r; sp_Class _cl$t = $e0; if (!sp_class_is_module_val(_cl$t)) sp_raise_cls(\"TypeError\", \"wrong argument type Class (expected Module)\"); !sp_class_eq(_cl$T, _cl$t) && sp_class_le(_cl$T, _cl$t); })", BOP_K(TY_CLASS) },
+  /* (a boxed argument, a module that may be nil: a value that is no class is the TypeError naming its class) */
+  { TY_CLASS, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Class _cl$T = $r; sp_RbVal _cv$t = $e0; if (_cv$t.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %s (expected Module)\", sp_convert_src_name(_cv$t))); sp_Class _cl$t = sp_unbox_class(_cv$t); if (!sp_class_is_module_val(_cl$t)) sp_raise_cls(\"TypeError\", \"wrong argument type Class (expected Module)\"); !sp_class_eq(_cl$T, _cl$t) && sp_class_le(_cl$T, _cl$t); })", BOP_K(TY_POLY) },
   { TY_CLASS, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_NONE },
   /* Class#inherited and Module's method_added, singleton_method_added,
      method_undefined and singleton_method_undefined: private no-ops

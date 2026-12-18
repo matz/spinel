@@ -2410,7 +2410,15 @@ void compute_reachable(Compiler *c, int typed) {
     if (has_dkey || has_kenc) MARK_CONV("to_str");
     if (has_kcap) MARK_CONV("to_int");
     if (has_kflt || has_unum) MARK_CONV("to_f");
-    if (c->uses_kw_to_hash) MARK_CONV("to_hash");
+    if (c->uses_kw_to_hash) {
+      MARK_CONV("to_hash");
+      /* The class conversion dispatcher calls the no-block function. */
+      for (int t = SN_FIRST("to_hash"); t >= 0; t = sn_link[t]) {
+        if (!c->scopes[t].is_cmethod || !c->scopes[t].yields || c->scopes[t].replaced) continue;
+        int fn = cplan_arm_fn(c, t);
+        if (fn >= 0 && !c->scopes[fn].reachable) cr_live_reach(&lv, fn);
+      }
+    }
     if (c->uses_blk_conv) MARK_CONV("to_proc");
     if (c->uses_re_conv) MARK_CONV("to_regexp");
     if (c->uses_rat_conv) { MARK_CONV("to_r"); MARK_CONV("to_int"); }
@@ -30377,6 +30385,8 @@ int make_yield_proc_forms(Compiler *c) {
        emit_obj_to_ary_dispatch): a `def to_a = super.reverse` yields, as its super passes the block on */
     int conv = src->class_id >= 0 && !src->is_cmethod && src->nparams == 0 &&
                (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary"));
+    /* Class-valued Hash operands are converted without the merge block. */
+    if (src->is_cmethod && sp_streq(src->name, "to_hash")) conv = 1;
     /* Exception text also runs through a runtime hook with no block. */
     int exc_text = src->class_id >= 0 && !src->is_cmethod && is_exception_message(src->name) &&
                    (class_is_exc_subclass(c, src->class_id) || class_is_exc_reopen(c, src->class_id));

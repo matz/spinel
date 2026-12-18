@@ -694,7 +694,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (ty_is_hash(at) && at != rt) { *out = TY_POLY_POLY_HASH; return 1; }
       /* a BOXED argument holds whichever variant the value really is, which the
          receiver's layout cannot be assumed to match: the same fold (#3975) */
-      if (at == TY_POLY) { *out = TY_POLY_POLY_HASH; return 1; }
+      if (at == TY_POLY || at == TY_CLASS) { *out = TY_POLY_POLY_HASH; return 1; }
       { *out = rt; return 1; }
     }
     if (sp_streq(name, "merge")) { *out = rt; return 1; }

@@ -47,3 +47,55 @@ puts Keep.new([W.new(3)]).total
 puts Bag.new([W.new(2), W.new(3)]).total
 puts Twice.new.via([W.new(4)])
 puts Other.new.via([W.new(6)])
+
+# A `new` that supers runs Class#new, which hands its arguments to the first
+# initialize up the receiver's chain. That initialize stops it: the
+# ancestor's above keeps its narrowing where the stop is sure to be in
+# effect before the `new` can run.
+class Pin
+  def initialize(x) = @x = x
+  def x = @x
+end
+class Root1
+  def initialize(xs) = @rx = xs
+  def rs = @rx.map { |q| q.x }.sum
+end
+class Leaf1 < Root1
+  def self.new(xs) = super(xs.dup)
+  def initialize(xs) = @lx = xs
+  def ls = @lx.size
+end
+class Root3
+  def initialize(xs) = @rx = xs
+  def rs = @rx.map { |q| q.x }.sum
+end
+class Leaf3 < Root3
+  def initialize(xs) = @lx = xs
+  def self.new(xs) = super(xs.dup)
+  def ls = @lx.size
+end
+class Root4
+  def initialize(xs) = @rx = xs
+  def rs = @rx.map { |q| q.x }.sum
+end
+class Leaf4 < Root4
+  class << self
+    def new(xs) = super(xs.dup)
+  end
+  def initialize(xs) = @lx = xs
+  def ls = @lx.size
+end
+class Root5
+  def initialize(xs) = @rx = xs
+  def rs = @rx.map { |q| q.x }.sum
+end
+class Leaf5 < Root5
+  def self.new(xs) = super(xs.dup)
+  attr_reader :lx
+  private
+  def initialize(xs) = @lx = xs
+end
+puts Root1.new([Pin.new(1), Pin.new(2)]).rs + Leaf1.new([Pin.new(3)]).ls
+puts Root3.new([Pin.new(4)]).rs + Leaf3.new([Pin.new(5)]).ls
+puts Root4.new([Pin.new(6)]).rs + Leaf4.new([Pin.new(7)]).ls
+puts Root5.new([Pin.new(8)]).rs + Leaf5.new([Pin.new(9)]).lx.size

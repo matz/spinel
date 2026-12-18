@@ -270,3 +270,19 @@ class D20 < C20
 end
 p D20.new([W.new(2)]).cls
 p D20.new([W.new(1)]).cls
+
+# selfnew_late_init
+class P21
+  def initialize(xs); @names = xs.map { |a| a.class.name }; end
+  def names = @names
+end
+class A21 < P21
+  def self.new(xs) = super(xs + [Other.new])
+end
+first = A21.new([W.new(1)]).names
+class A21
+  def initialize(xs); @names = ["A21"]; end
+end
+p first
+p A21.new([W.new(1)]).names
+p P21.new([W.new(1)]).names

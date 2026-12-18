@@ -24228,25 +24228,33 @@ static void oa_return_sources(Compiler *c, OaCtx *ctx) {
    runs in a class method (its lookup climbs the singleton classes), and
    whether it keeps its own class's method of the name too (own), and
    whether it reaches the method in the classes below its class as well
-   (down: Class#new run from an inherited `self.new`). */
-typedef struct { const char **name; int *cls; unsigned char *cm, *own, *down; int n, cap; } OaSupers;
-static void oa_supers_add(OaSupers *su, const char *name, int cls, int cm, int own, int down) {
+   (down: Class#new run from an inherited `self.new`), and the earliest
+   written of its supers (at; -2 when they are written in different files,
+   so none is surely the first). */
+typedef struct { const char **name; int *cls, *at; unsigned char *cm, *own, *down; int n, cap; } OaSupers;
+static void oa_supers_add(OaSupers *su, const NodeTable *nt, const char *name, int cls, int cm, int own, int down, int at) {
   for (int i = 0; i < su->n; i++)
     if (su->cls[i] == cls && su->cm[i] == cm &&
         (su->name[i] == name || (su->name[i] && name && sp_streq(su->name[i], name)))) {
       su->own[i] |= (unsigned char)own;
       su->down[i] |= (unsigned char)down;
+      if (su->at[i] != at && su->at[i] != -2) {
+        if (at < 0 || su->at[i] < 0 ||
+            nt_int(nt, at, "node_file", 0) != nt_int(nt, su->at[i], "node_file", 0)) su->at[i] = -2;
+        else if (qc_written_before(nt, at, su->at[i])) su->at[i] = at;
+      }
       return;
     }
   if (su->n == su->cap) {
     su->cap = su->cap ? su->cap * 2 : 8;
     su->name = sp_xrealloc(su->name, sizeof *su->name * (size_t)su->cap);
     su->cls = sp_xrealloc(su->cls, sizeof *su->cls * (size_t)su->cap);
+    su->at = sp_xrealloc(su->at, sizeof *su->at * (size_t)su->cap);
     su->cm = sp_xrealloc(su->cm, sizeof *su->cm * (size_t)su->cap);
     su->own = sp_xrealloc(su->own, sizeof *su->own * (size_t)su->cap);
     su->down = sp_xrealloc(su->down, sizeof *su->down * (size_t)su->cap);
   }
-  su->name[su->n] = name; su->cls[su->n] = cls; su->cm[su->n] = (unsigned char)cm;
+  su->name[su->n] = name; su->cls[su->n] = cls; su->at[su->n] = at; su->cm[su->n] = (unsigned char)cm;
   su->own[su->n] = (unsigned char)own; su->down[su->n] = (unsigned char)down; su->n++;
 }
 /* The name a `super` runs under: its def's, or the Symbol or String of
@@ -24328,11 +24336,13 @@ static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
          `super(ys = xs)` is read by the write, not by the super). */
       int own = !(sk[ki] == NK_SuperNode && init_by_new && !cm && sn && sp_streq(sn, "initialize") &&
                   !oa_subtree_writes(nt, id));
-      oa_supers_add(&su, sn, ss ? ss->class_id : -1, cm, own, 0);
+      oa_supers_add(&su, nt, sn, ss ? ss->class_id : -1, cm, own, 0, id);
       /* a class method `new` that supers runs Class#new, which hands its
          arguments on to `initialize` in the receiver's chain: the class's
-         own, an ancestor's, or a subclass's that inherits the `new` */
-      if (cm && sn && sp_streq(sn, "new")) oa_supers_add(&su, "initialize", ss ? ss->class_id : -1, 0, 1, 1);
+         own, an ancestor's, or a subclass's that inherits the `new`. A
+         class method super of a name the pass cannot tell may be `new`. */
+      if (cm && (!sn || sp_streq(sn, "new")))
+        oa_supers_add(&su, nt, "initialize", ss ? ss->class_id : -1, 0, 1, 1, id);
     }
   /* An alias's two names are one body. A super in a method an alias
      names looks up the name the alias copies (`alias_method :via, :orig`;
@@ -24351,7 +24361,7 @@ static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
           const char *other = sp_streq(su.name[i], nw) ? old : sp_streq(su.name[i], old) ? nw : NULL;
           if (!other) continue;
           int before = su.n;
-          oa_supers_add(&su, other, su.cls[i], su.cm[i], su.own[i], su.down[i]);
+          oa_supers_add(&su, nt, other, su.cls[i], su.cm[i], su.own[i], su.down[i], su.at[i]);
           if (su.n > before) grew = 1;
         }
   }
@@ -24421,12 +24431,75 @@ static int oa_name_may_be_removed(Compiler *c, const char *sn) {
   }
   return 0;
 }
+/* Does statement st of a class body define methods and run none of the
+   program's code: a def on no receiver or on self, a `class << self` of
+   such defs, a bare `private` / `protected` / `public`, or an `attr_*` of
+   Symbols? */
+static int oa_stmt_defines_only(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) {
+    int r = nt_ref(nt, st, "receiver");
+    return r < 0 || nt_kind(nt, r) == NK_SelfNode;
+  }
+  if (k == NK_SingletonClassNode) {
+    int e = nt_ref(nt, st, "expression"), body = nt_ref(nt, st, "body"), n = 0;
+    if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return 0;
+    if (body < 0) return 1;
+    if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+    const int *b = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++)
+      if (!oa_stmt_defines_only(nt, b[i])) return 0;
+    return 1;
+  }
+  if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  if (nm && (sp_streq(nm, "private") || sp_streq(nm, "protected") || sp_streq(nm, "public"))) return an == 0;
+  if (!nm || !(sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor"))) return 0;
+  for (int i = 0; i < an; i++)
+    if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
+  return 1;
+}
+/* Is def d a later statement of the class body that holds node a, with
+   only statements that define methods between a's statement and d (so no
+   code of the program runs in between)? Not where a method_added hook may
+   run code at each def. */
+static int oa_defs_only_between(Compiler *c, const int *par, int a, int d) {
+  const NodeTable *nt = c->nt;
+  for (int si = 0; si < c->nscopes; si++) {
+    const char *sn = c->scopes[si].name;
+    if (sn && (sp_streq(sn, "method_added") || sp_streq(sn, "singleton_method_added"))) return 0;
+  }
+  int list = par[d];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  int sa = a;
+  while (sa >= 0 && par[sa] != list) sa = par[sa];
+  if (sa < 0) return 0;
+  int n = 0, ia = -1, id = -1;
+  const int *st = nt_arr(nt, list, "body", &n);
+  for (int k = 0; k < n; k++) {
+    if (st[k] == sa) ia = k;
+    if (st[k] == d) id = k;
+  }
+  if (ia < 0 || id <= ia) return 0;
+  for (int k = ia + 1; k < id; k++)
+    if (!oa_stmt_defines_only(nt, st[k])) return 0;
+  /* the super's own statement: the def of `new`, or a `class << self`
+     holding it */
+  return oa_stmt_defines_only(nt, sa) && nt_kind(nt, sa) != NK_CallNode;
+}
 /* Does class x define an instance (cm 0) or class (cm 1) method named sn
-   itself, with a def that is surely in effect: written in a class body,
-   not inside another method's (which may never run), and no
-   remove_method or undef in the program may take the name away. */
-static int oa_class_defines(Compiler *c, int x, const char *sn, int cm) {
-  if (!sn || x < 0 || oa_name_may_be_removed(c, sn)) return 0;
+   itself, with a def surely in effect wherever the super written at node
+   `before` runs: a statement of a class body whose every enclosing node up
+   to the file's top level is a class or module body (nothing that may run
+   it late or not at all: a method, a block, a condition), written before
+   that super in the same file, so it has run by the time the code holding
+   the super can -- or written after the statement holding the super in
+   the same class body with only defs between them, where no code runs
+   before it; and no remove_method or undef in the program may take the
+   name away. */
+static int oa_class_defines(Compiler *c, int x, const char *sn, int cm, int before) {
+  if (!sn || x < 0 || before < 0 || oa_name_may_be_removed(c, sn)) return 0;
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   for (int si = 0; si < c->nscopes; si++) {
@@ -24434,11 +24507,15 @@ static int oa_class_defines(Compiler *c, int x, const char *sn, int cm) {
     if (sc->class_id != x || sc->def_node < 0 || !sc->name || (sc->is_cmethod != 0) != (cm != 0) ||
         !sp_streq(sc->name, sn))
       continue;
-    int nested = !par;
-    for (int q = par && sc->def_node < nt->count ? par[sc->def_node] : -1; q >= 0 && !nested; q = par[q]) {
+    int d = sc->def_node;
+    if (!par || d >= nt->count || before >= nt->count || nt_int(nt, d, "node_line", 0) <= 0 ||
+        nt_int(nt, before, "node_line", 0) <= 0)
+      continue;
+    if (!qc_written_before(nt, d, before) && !oa_defs_only_between(c, par, before, d)) continue;
+    int nested = 0;
+    for (int q = par[d]; q >= 0 && par[q] >= 0 && !nested; q = par[q]) {
       NodeKind k = nt_kind(nt, q);
-      if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) break;
-      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) nested = 1;
+      if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode) nested = 1;
     }
     if (!nested) return 1;
   }
@@ -24450,12 +24527,12 @@ static int oa_class_defines(Compiler *c, int x, const char *sn, int cm) {
    class method's at a class method of the name. A
    module mixed in anywhere along the way may define it, and may super on,
    so that chain reaches. */
-static int oa_super_may_reach_object(Compiler *c, int rc, const char *sn, int cm) {
+static int oa_super_may_reach_object(Compiler *c, int rc, const char *sn, int cm, int at) {
   if (!sn || comp_class_is_module(c, &c->classes[rc])) return 1;
   for (int x = rc; x >= 0; x = c->classes[x].parent) {
     const ClassInfo *cx = &c->classes[x];
     if (cx->nincluded_mods || cx->nprepended_mods) return 1;
-    if (x != rc && oa_class_defines(c, x, sn, cm)) return 0;
+    if (x != rc && oa_class_defines(c, x, sn, cm, at)) return 0;
   }
   return 1;
 }
@@ -24475,7 +24552,7 @@ static int oa_super_may_reach(Compiler *c, const OaSupers *su, const Scope *m) {
     int rc = su->cls[i], mc = m->class_id;
     if (rc < 0 || comp_class_is_module(c, &c->classes[mc < 0 ? rc : mc])) return 1;
     if (mc < 0) {
-      if (oa_super_may_reach_object(c, rc, sn, su->cm[i])) return 1;
+      if (oa_super_may_reach_object(c, rc, sn, su->cm[i], su->at[i])) return 1;
       continue;
     }
     if (comp_class_is_module(c, &c->classes[rc])) {
@@ -24486,7 +24563,7 @@ static int oa_super_may_reach(Compiler *c, const OaSupers *su, const Scope *m) {
       if (x == mc) return 1;
       /* Class#new runs the first initialize up the receiver's chain; a
          super in that one is a super of its own */
-      if (su->down[i] && oa_class_defines(c, x, sn, 0)) break;
+      if (su->down[i] && oa_class_defines(c, x, sn, 0, su->at[i])) break;
     }
     if (su->down[i])
       for (int x = mc; x >= 0; x = c->classes[x].parent)
@@ -24543,7 +24620,7 @@ static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls) {
         Scope *m = &c->scopes[sl[i].sidx];
         if (oa_lv_is_param(m, sl[i].lv) && oa_super_may_reach(c, &su, m)) sl[i].alive = 0;
       }
-    free(su.name); free(su.cls); free(su.cm); free(su.own); free(su.down);
+    free(su.name); free(su.cls); free(su.at); free(su.cm); free(su.own); free(su.down);
   }
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */

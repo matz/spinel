@@ -9750,7 +9750,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
     int mi = p.dispatch == CP_SWITCH ? -1 : p.mi;
     if (mi >= 0) {
       if (g_plan_check) an_user_call_record(c, id, mi, p.via, p.owner_ci);
-      *out = c->scopes[mi].ret == TY_UNKNOWN ? TY_INT : c->scopes[mi].ret; return 1;
+      /* (a target whose answer has not settled answers nothing yet: an
+         Integer guessed here stayed in a global the write typed from it,
+         where the method came to answer an Array) */
+      *out = c->scopes[mi].ret; return 1;
     }
     /* Unresolved target -- a Method that arrived through a parameter or a
        slot, or a typed-array adapter (`<array>.method(:op)`) with no target

@@ -21,7 +21,7 @@ static const char *emit_ffi_cb_trampoline(Compiler *c, int cbidx, int mi) {
   FfiCallback *k = &c->ffi_callbacks[cbidx];
   Scope *ts = &c->scopes[mi];
   const char *tid = uid_new();
-  Buf *pb = &g_procs;
+  Buf *pb = &g_pbuf.procs;
   int bracket = ffi_declares_blocking(c);
   buf_printf(pb, "static %s __sp_ffi_cb_%s(", ffi_c_type(k->ret_spec), tid);
   for (int i = 0; i < k->nargs; i++) {

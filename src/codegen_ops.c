@@ -137,7 +137,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* the plain form of a sub! / gsub! named in g_sub_bang_id enters the
      runtime through its wrapper (sub_bang_reenters) */
-  if (g_sub_bang_id == x->id) {
+  if (g_sub_bang.id == x->id) {
     if (sp_streq(tmpl, "sp_str_sub($r, $s0, $s1)")) tmpl = "sp_str_sub_own($r, $s0, $s1)";
     else if (sp_streq(tmpl, "sp_str_gsub($r, $s0, $s1)")) tmpl = "sp_str_gsub_own($r, $s0, $s1)";
   }
@@ -653,6 +653,12 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_ARRAY_DIG_N] = emit_op_array_dig_n,
   [BOPE_ARRAY_SUM1] = emit_op_array_sum1,
   [BOPE_ARRAY_CONCAT] = emit_op_array_concat,
+  [BOPE_ARRAY_BLOCK_INDEX] = emit_op_array_block_index,
+  [BOPE_ARRAY_DELETE] = emit_op_array_delete,
+  [BOPE_ARRAY_EACH_INDEX] = emit_op_array_each_index,
+  [BOPE_ARRAY_EXTREME] = emit_op_array_extreme,
+  [BOPE_ARRAY_FIND] = emit_op_array_find,
+  [BOPE_ARRAY_PREPEND] = emit_op_array_prepend,
   [BOPE_ARRAY_INDEX_V] = emit_op_array_index_v,
   [BOPE_ARRAY_CYCLE_ENDLESS] = emit_op_array_cycle_endless,
   [BOPE_ARRAY_SLICE_GROUPS] = emit_op_array_slice_groups,
@@ -747,8 +753,8 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
      the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
   if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) &&
-      (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) ||
-       cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)))
+      (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
+       cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)))
     return 0;
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */

@@ -2435,6 +2435,10 @@ static int reader_ivar_set_outside(Compiler *c, int cls, const char *ivn) {
 typedef struct {
   int meth[8], meth_sidx[8];
   int is_hash, has_seed;
+  /* a parameter the walk meets is not followed (no_params): widened, its
+     callers' Arrays widen after it, and one that cannot (an RBS seed's) is
+     refused at the call */
+  int no_params;
   VoKey seed_key;
   VoFrame seed_fr;
   VoMemo check_memo; /* apply == 0: universal predicate (max_depth=6, absorb=0, capped=0, cycle=1) */
@@ -2484,6 +2488,7 @@ static int src_walk_meth_active(SrcWalk *st, int mi, int depth, int apply) {
 static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth);
 static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth);
 static int ivar_writes_fresh(Compiler *c, int cls, const char *ivn, int apply, int *ch, SrcWalk *st, int depth);
+static int struct_member_widens_no_params(Compiler *c, int cls, int iv, const char *ivn);
 /* 1 when ivar iv of class cls is a member of a Struct with no initialize of
    its own: the constructor's arguments set it, and they widen with it
    (struct_new_types_members_at) or, where they cannot, keep it boxed. */
@@ -7636,6 +7641,22 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           TyKind folded = lv->type;
           int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
           if (fits && folded == lv->type) continue;
+          /* A boxed key or value whose other part fits decides from the
+             settled types, in the re-narrow (pivs_hold_box_store), as an
+             Array parameter's does below: it can be one that only reads
+             boxed until then, and the widening has no way back. A parameter
+             the re-narrow types again from its callers widens again on each
+             round; only its first widening counts as one that moves, or the
+             re-narrow never ended. */
+          if (!is_merge && (kt == TY_POLY || vt == TY_POLY)) {
+            TyKind own = lv->type;
+            TyKind sk = kt == TY_POLY ? ty_hash_key(lv->type) : hkt;
+            TyKind sv = vt == TY_POLY ? ty_hash_val(lv->type) : hvt;
+            if (fold_evidence(&own, 0, 0, sk, sv) && own == lv->type) {
+              if (pivs_hold_box_store(c)) continue;
+              if (!lv->push_widened) pivs_box_store_widened(c);
+            }
+          }
           lv_set_type(lv, TY_POLY_POLY_HASH); lv->push_widened = 1; changed = 1;
           continue;
         }
@@ -9183,6 +9204,44 @@ static int iwt_paren_temps(Compiler *c, PinShadow *pins, int paren, int depth) {
   }
   return changed;
 }
+/* The local writes a write's value holds in its own expression (`x = (k = K; k).new`), not in a block, a def or
+   a class body of its own, into *out: they run before it does */
+static int iwt_is_local_write(NodeKind k) {
+  return k == NK_MatchWriteNode || k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode;
+}
+static void iwt_inner_writes(const NodeTable *nt, int node, int **out, int *n, int *cap) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) iwt_inner_writes(nt, ch, out, n, cap);
+  if (iwt_is_local_write(k)) { SP_VEC_ENSURE(*out, *cap, *n + 1, 8); (*out)[(*n)++] = node; }
+}
+/* The writes in the order their values are known: one a write's value holds comes before it (the reset below
+   types every local afresh each round, and the outer write read the inner local before its write was seen) */
+static void iwt_order_inner_first(const NodeTable *nt, int *ids, int n) {
+  int *in = NULL, nin = 0, cin = 0;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if (k != NK_LocalVariableWriteNode) continue;
+    int v = nt_ref(nt, ids[i], "value");
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode) continue;
+    nin = 0;
+    iwt_inner_writes(nt, nt_ref(nt, v, "receiver"), &in, &nin, &cin);
+    if (!nin) continue;
+    /* (each inner write moved, in its order, to just before the outer) */
+    for (int q = 0; q < nin; q++) {
+      int at = -1;
+      for (int j = i + 1; j < n && at < 0; j++) if (ids[j] == in[q]) at = j;
+      if (at < 0) continue;
+      memmove(ids + i + 1, ids + i, sizeof(int) * (size_t)(at - i));
+      ids[i] = in[q];
+      i++;
+    }
+  }
+  free(in);
+}
 int infer_write_types(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -9270,6 +9329,7 @@ int infer_write_types(Compiler *c) {
       SP_VEC_ENSURE(iwt_cache.ids, iwt_cache.cap, iwt_cache.n + 1, 256);
       iwt_cache.ids[iwt_cache.n++] = id;
     }
+    iwt_order_inner_first(nt, iwt_cache.ids, iwt_cache.n);
     iwt_cache.nt = nt;
     iwt_cache.st = nt_stamp(nt);
     iwt_cache.count = nt->count;
@@ -11422,7 +11482,7 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     if (!hit || r < 0) return;
     out->typed = 1;
     TyKind rt = infer_type(c, r);
-    if ((!ty_is_array(rt) && !ty_is_hash(rt)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
+    if ((!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_POLY) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
     int indexed = sp_streq(cn, "each_with_index") || sp_streq(cn, "each_with_object");
     if (ty_is_hash(rt)) {
       if (sp_streq(cn, "each_value")) {
@@ -11489,12 +11549,16 @@ typedef struct {
 } ClKept;
 struct ContainerMemo {
   ClStamp at; ClKept *e; int cap, used;
+  /* (the table a probe that took a call's block off asks, swapped in while it runs: its tree is not the one the
+     answers outside rest on, and the edits it puts back do not count against those, an_nt_net_edits) */
+  struct { ClStamp at; ClKept *e; int cap, used; } other;
+  int probe_tab;
   int walking;     /* (the walks under way: an ask inside one goes on in its list) */
   int shadow, shadowing; unsigned long shadow_hits, shadow_bad;   /* SPINEL_CONTAINER_MEMO_SHADOW=1 */
 };
 static ClStamp cl_stamp(Compiler *c) {
   const NodeTable *nt = c->nt;
-  return (ClStamp){ nt, nt->edits, nt->version, comp_scope_index_gen(), c->scope_edit_gen, comp_table_gen,
+  return (ClStamp){ nt, an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt), nt->version, comp_scope_index_gen(), c->scope_edit_gen, comp_table_gen,
                     comp_vis_gen, comp_instantiated_gen, comp_class_shape_gen(), c->mixin_gen, cplan_targets_drops(),
                     nt->count, c->nscopes, c->nclasses, elab_const_keys_gen(c), c->ver_built };
 }
@@ -11514,7 +11578,8 @@ void container_memo_free(Compiler *c) {
   if (!m) return;
   if (m->shadow) fprintf(stderr, "container-memo-shadow: %lu kept answers, %lu differ\n", m->shadow_hits, m->shadow_bad);
   for (int i = 0; i < m->cap; i++) cl_kept_clear(&m->e[i]);
-  free(m->e); free(m);
+  for (int i = 0; i < m->other.cap; i++) cl_kept_clear(&m->other.e[i]);
+  free(m->e); free(m->other.e); free(m);
   c->container_memo = NULL;
 }
 /* The table, emptied when what its answers rest on moved */
@@ -11523,6 +11588,13 @@ static struct ContainerMemo *cl_memo(Compiler *c) {
   if (!m) {
     m = c->container_memo = sp_xcalloc(1, sizeof *m);
     m->shadow = getenv("SPINEL_CONTAINER_MEMO_SHADOW") != NULL;
+  }
+  int probe = an_nt_in_probe();
+  if (probe != m->probe_tab) {
+    ClStamp at = m->at; ClKept *e = m->e; int cap = m->cap, used = m->used;
+    m->at = m->other.at; m->e = m->other.e; m->cap = m->other.cap; m->used = m->other.used;
+    m->other.at = at; m->other.e = e; m->other.cap = cap; m->other.used = used;
+    m->probe_tab = probe;
   }
   ClStamp now = cl_stamp(c);
   if (!cl_stamp_eq(&m->at, &now)) {
@@ -11547,8 +11619,8 @@ static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int l
   }
 }
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
-static const ClKept *cl_kept_find(Compiler *c, VoKey key, int depth, const ContainerLiterals *out, int levels) {
-  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls, out->or_writes);
+static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, int depth, const ContainerLiterals *out, int levels) {
+  const ClKept *e = cl_kept_slot(m, key, depth, levels, out->builders, out->calls, out->or_writes);
   if (!e || !e->key.kind) return NULL;
   unsigned gen = wbas_shared_gen();
   return !e->typed || (gen && e->gen == gen) ? e : NULL;
@@ -11647,7 +11719,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
     m->walking--;
     return;
   }
-  const ClKept *e = cl_kept_find(c, key, depth, out, out->levels);
+  const ClKept *e = cl_kept_find(m, key, depth, out, out->levels);
   if (e && m->shadow && !m->shadowing) {
     cl_kept_shadow(c, e, out, depth, step, arg);
     return;
@@ -11711,6 +11783,42 @@ static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const v
   const ClSlot *x = arg;
   ClWrites w = { out, depth };
   slot_writes_each(c, x->fam, x->key, x->cls, container_write_literals, &w);
+}
+/* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
+   those its ivar is written with (getter_ivar_targets) */
+static void container_getter_literals(Compiler *c, int n, const char *nm, int r, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  int gcid = -1, cside = 0;
+  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) {
+    gcid = const_node_class_index(c, r);
+    cside = 1;
+  }
+  else if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+    out->typed = 1;   /* (the receiver's inferred type picks the classes) */
+    TyKind rt = infer_type(c, r);
+    gcid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  }
+  else {
+    Scope *cs = comp_scope_of(c, n);
+    gcid = cs ? cs->class_id : -1;
+    cside = cs ? cs->is_cmethod : 0;
+  }
+  int nc = 0;
+  const PolyCand *pc = NULL;
+  if (!(gcid >= 0 && gcid < c->nclasses) && !cside && r >= 0 && ty_is_untyped(infer_type(c, r)))
+    pc = comp_poly_candidates_at(c, n, nm, &nc);   /* a receiver of several classes: each that has the getter */
+  int *cands = sp_xmalloc(sizeof(int) * (size_t)(nc + 1)), ncand = 0;
+  if (gcid >= 0 && gcid < c->nclasses) cands[ncand++] = gcid;
+  for (int i = 0; i < nc; i++) if (pc[i].cls >= 0 && pc[i].cls < c->nclasses) cands[ncand++] = pc[i].cls;
+  for (int q = 0; q < ncand; q++) {
+    int tcls[16]; const char *tiv[16];
+    int nv = getter_ivar_targets(c, n, cands[q], cside, nm, tcls, tiv, 16);
+    for (int i = 0; i < nv; i++) {
+      ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
+      container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);
+    }
+  }
+  free(cands);
 }
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
@@ -11805,6 +11913,11 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
         container_call_answers(c, n, targets, ntg, out, depth);
         return;
       }
+    }
+    /* an attr_reader's or getter's call: the writes of the ivar it reads (`w.box[:a][0] = v`) */
+    if (out->builders && an == 0 && nt_ref(nt, n, "block") < 0 && !elem_read) {
+      container_getter_literals(c, n, nm, r, out, depth);
+      return;
     }
     if (!elem_read || nt_ref(nt, n, "block") >= 0) return;
     /* (`pair[1]` of the pair a Hash's iterator binds is a value of the Hash) */
@@ -12787,6 +12900,7 @@ static int slot_value_walk(Compiler *c, Scope *ws, int v, AttrArgWalk *w) {
     if (nt_kind(nt, a) == NK_NilNode) continue;
     w->n++;
     if (ws && unassigned_param_read(c, ws, a) >= 0) {
+      if (w->st->no_params) return 1;
       LocalVar *pl = scope_local(ws, nt_str(nt, a, "name"));
       if (is_hash) {
         if (!pl || pl->rbs_seeded || !(ty_is_hash(pl->type) || pl->type == TY_UNKNOWN)) return 1;
@@ -13067,11 +13181,17 @@ struct SlotWriteIndex {
   const NodeTable *nt; unsigned version; int count, kgen;
   ANameHash names[NS_IVAR + 1];
   int *first[NS_IVAR + 1], cap[NS_IVAR + 1], *next;
+  /* an ivar's writes by the topmost class above the class each is of
+     (slot_ivar_by_root), built for a name when one is first asked for */
+  struct IvarByRoot { int ncls, nscopes, n; unsigned shape, sgen; int *root, *w; } *byroot;
+  int nbyroot;
 };
 void slot_write_index_free(Compiler *c) {
   struct SlotWriteIndex *x = c->slot_write_index;
   if (!x) return;
   for (int f = 0; f <= NS_IVAR; f++) { anh_free(&x->names[f]); free(x->first[f]); }
+  for (int i = 0; i < x->nbyroot; i++) { free(x->byroot[i].root); free(x->byroot[i].w); }
+  free(x->byroot);
   free(x->next); free(x);
   c->slot_write_index = NULL;
 }
@@ -13111,12 +13231,67 @@ static int slot_write_first(Compiler *c, int fam, const char *key) {
   int k = key && fam > NS_NONE && fam <= NS_IVAR ? anh_find(&x->names[fam], key) : -1;
   return k >= 0 ? x->first[fam][k] : -1;
 }
+static int class_root(Compiler *c, int k) {
+  while (k >= 0 && c->classes[k].parent >= 0) k = c->classes[k].parent;
+  return k;
+}
+/* The writes of ivar `key` of a class under root class rt, in the order
+   of its write chain (slot_write_first): *out, their count answered. The
+   writes of each name are kept sorted by root, so a class of a slot many
+   classes write reads only those of the classes it can share it with. */
+static int slot_ivar_by_root(Compiler *c, const char *key, int rt, const int **out) {
+  *out = NULL;
+  int w0 = slot_write_first(c, NS_IVAR, key);
+  struct SlotWriteIndex *x = c->slot_write_index;
+  int k = w0 >= 0 && rt >= 0 ? anh_find(&x->names[NS_IVAR], key) : -1;
+  if (k < 0) return 0;
+  if (k >= x->nbyroot) {
+    int n = x->names[NS_IVAR].n;
+    x->byroot = sp_xrealloc(x->byroot, sizeof *x->byroot * (size_t)n);
+    memset(x->byroot + x->nbyroot, 0, sizeof *x->byroot * (size_t)(n - x->nbyroot));
+    x->nbyroot = n;
+  }
+  struct IvarByRoot *b = &x->byroot[k];
+  if (!b->root || b->ncls != c->nclasses || b->nscopes != c->nscopes || b->shape != comp_class_shape_gen() ||
+      b->sgen != comp_scope_index_gen()) {
+    int n = 0;
+    for (int w = w0; w >= 0; w = x->next[w]) n++;
+    b->root = sp_xrealloc(b->root, sizeof(int) * (size_t)(n ? n : 1));
+    b->w = sp_xrealloc(b->w, sizeof(int) * (size_t)(n ? n : 1));
+    b->n = 0; b->ncls = c->nclasses; b->nscopes = c->nscopes; b->shape = comp_class_shape_gen(); b->sgen = comp_scope_index_gen();
+    for (int w = w0; w >= 0; w = x->next[w]) {
+      int r = class_root(c, ivar_node_class(c, w));
+      if (r < 0) continue;
+      /* (insertion keeps the chain's order within a root) */
+      int i = b->n++;
+      while (i > 0 && b->root[i - 1] > r) { b->root[i] = b->root[i - 1]; b->w[i] = b->w[i - 1]; i--; }
+      b->root[i] = r; b->w[i] = w;
+    }
+  }
+  int lo = 0, hi = b->n;
+  while (lo < hi) { int m = (lo + hi) / 2; if (b->root[m] < rt) lo = m + 1; else hi = m; }
+  int e = lo;
+  while (e < b->n && b->root[e] == rt) e++;
+  *out = b->w + lo;
+  return e - lo;
+}
 /* Hands fn each write of the slot of family fam named key (a constant's
    key, named_slot_name), of class cls where the family is a class's: a
    class variable whose owner is cls (holder_cvar_owner), an ivar of cls or
    of a class above or below it (ivar_node_class); cls -1 takes every
    write of the name. Stops where fn answers nonzero, and answers that. */
 static int slot_writes_each(Compiler *c, int fam, const char *key, int cls, int (*fn)(Compiler *, int, void *), void *ctx) {
+  if (cls >= 0 && fam == NS_IVAR) {
+    const int *ws;
+    int n = slot_ivar_by_root(c, key, class_root(c, cls), &ws);
+    for (int i = 0; i < n; i++) {
+      int wc = ivar_node_class(c, ws[i]);
+      if (wc < 0 || (wc != cls && !is_descendant(c, wc, cls) && !is_descendant(c, cls, wc))) continue;
+      int r = fn(c, ws[i], ctx);
+      if (r) return r;
+    }
+    return 0;
+  }
   for (int w = slot_write_first(c, fam, key); w >= 0; w = c->slot_write_index->next[w]) {
     if (cls >= 0 && fam == NS_CVAR && holder_cvar_owner(c, w, key, holder_cbody(c, w)) != cls) continue;
     if (cls >= 0 && fam == NS_IVAR) {
@@ -13209,7 +13384,7 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
   }
   const char *ivk = ci->ivars[ivi];
   VoKey skey = vo_key_slot(VOK_IVAR, icls, ivk);
-  IvWalkEntry *m = !is_hash && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
+  IvWalkEntry *m = !is_hash && !st->no_params && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
   /* A Struct member the constructor sets widens now, as the alias step
      widens it (alias_side): the constructions' arguments widen with it
      in the rounds that follow (struct_new_types_members_at), or keep it
@@ -13227,7 +13402,10 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
       if (m->hit_cap) st->check_memo.cur_hit_cap = 1;
       return vo_pred_leave(&st->check_memo, &sfr, m->check);
     }
-    int fresh = member ? 1 : ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth);
+    /* (one the walk reaches with no parameter followed, through another
+       class's write `@items = s.items` too, only where it may widen) */
+    int fresh = !member ? ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth)
+              : st->no_params && !struct_member_widens_no_params(c, icls, ivi, ivn) ? -1 : 1;
     AttrArgWalk aw = { st, depth, 0, 0, 0 };
     int writer = fresh >= 0 && call_answers(c, -1, icls, ivn + 1, CT_WRITER, NULL);
     int ok = fresh >= 0 && !attr_writer_calls(c, icls, ivn, slot_write_walk, &aw) &&
@@ -13616,7 +13794,7 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->is_block_param) return 0;
     if (lv->is_param) {
-      if (lv->rbs_seeded) return 0;
+      if (lv->rbs_seeded || st->no_params) return 0;
       if (!apply) return 1;
       lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
       return 1;
@@ -15325,6 +15503,172 @@ static int array_preserves_recv_kind(Compiler *c, const char *nm, const int *av,
   return array_answers_receiver_name(nm) || sp_streq(nm, "clear") || sp_streq(nm, "uniq!") ||
          sp_streq(nm, "compact!") || sp_streq(nm, "flatten!");
 }
+/* Is class k this class cls or one it shares a slot with? */
+static int class_related(Compiler *c, int k, int cls) {
+  return k == cls || is_descendant(c, k, cls) || is_descendant(c, cls, k);
+}
+/* The constructions of classes (`new` and `[]` calls) by receiver,
+   resolved once a round: a constant naming a class, or self in one, under
+   the topmost class above it (a class reads only the ones on classes it
+   shares a slot with, class_related); a receiver new_recv_classes names
+   classes for, or a class value no analysis names (whose class-value facts
+   a class then asks, cls_fact_excludes_class_value), on the loose list
+   every class reads; an object's own `new`, an index read on a value, and a
+   builtin's constant on none. */
+typedef struct { int id, rc, nk, ks[8], next, recv; } SmaCall;
+static struct {
+  const NodeTable *nt; unsigned version, shape, sgen; int count, kgen, round, ncls;
+  int n, cap, loose, *head;
+  SmaCall *e;
+} sma_index;
+static void sma_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (sma_index.nt == nt && sma_index.version == nt->version && sma_index.count == nt->count &&
+      sma_index.kgen == elab_const_keys_gen(c) && sma_index.round == g_infer_round && sma_index.ncls == c->nclasses &&
+      sma_index.shape == comp_class_shape_gen() && sma_index.sgen == comp_scope_index_gen())
+    return;
+  sma_index.shape = comp_class_shape_gen(); sma_index.sgen = comp_scope_index_gen();
+  sma_index.nt = nt; sma_index.version = nt->version; sma_index.count = nt->count;
+  sma_index.kgen = elab_const_keys_gen(c); sma_index.round = g_infer_round; sma_index.ncls = c->nclasses;
+  sma_index.n = 0; sma_index.loose = -1;
+  sma_index.head = sp_xrealloc(sma_index.head, sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  for (int k = 0; k < c->nclasses; k++) sma_index.head[k] = -1;
+  static const char *const NM[] = { "new", "[]" };
+  for (int q = 0; q < 2; q++)
+    for (int id = an_calls_named_first(c, NM[q]); id >= 0; id = an_calls_named_next(id)) {
+      int r = nt_ref(nt, id, "receiver");
+      NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_SelfNode;
+      SmaCall e = { id, -2, 0, {0}, -1, -1 };
+      if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+        e.rc = const_node_class_index(c, r);
+        /* (one naming a builtin, `Struct.new(:a)`: no class of the program) */
+        if (e.rc < 0 && infer_type(c, r) != TY_POLY) continue;
+      }
+      else if (rk == NK_SelfNode) { Scope *sc = comp_scope_of(c, id); e.rc = sc ? sc->class_id : -1; }
+      else {
+        /* (on any other receiver, one that can be a class value: the classes
+           new_recv_classes names, else one a class value or a value of
+           several kinds can be, `$k[a]`, whose facts each class asks) */
+        e.nk = new_recv_classes(c, r, e.ks, 8);
+        TyKind rt = e.nk > 0 ? TY_CLASS : infer_type(c, r);
+        if (rt != TY_CLASS && rt != TY_POLY) continue;
+        e.rc = -1;
+        e.recv = r;
+      }
+      if (sma_index.n == sma_index.cap) {
+        sma_index.cap = sma_index.cap ? 2 * sma_index.cap : 64;
+        sma_index.e = sp_xrealloc(sma_index.e, sizeof(SmaCall) * (size_t)sma_index.cap);
+      }
+      int rt = e.rc >= 0 ? class_root(c, e.rc) : -1;
+      int *hp = rt >= 0 ? &sma_index.head[rt] : &sma_index.loose;
+      e.next = *hp;
+      *hp = sma_index.n;
+      sma_index.e[sma_index.n++] = e;
+    }
+}
+/* Does every construction of Struct class cls (`S.new(...)`, `S[...]`,
+   sma_build's) pass member iv a new Array literal, or leave it out? A
+   member the walk widens directly (ivar_src_walk's member step) widens
+   those arguments in the rounds after it, a parameter among them with its
+   callers, which no_params does not follow. */
+static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
+  const NodeTable *nt = c->nt;
+  sma_build(c);
+  int rt = class_root(c, cls);
+  for (int pass = 0; pass < 2; pass++)
+    for (int x = pass ? sma_index.loose : (rt >= 0 ? sma_index.head[rt] : -1); x >= 0; x = sma_index.e[x].next) {
+      const SmaCall *e = &sma_index.e[x];
+      if (e->rc >= 0 && !class_related(c, e->rc, cls)) continue;
+      if (e->nk > 0) {
+        int rel = 0;
+        for (int i = 0; i < e->nk && !rel; i++) rel = class_related(c, e->ks[i], cls);
+        if (!rel) continue;
+      }
+      /* (a class value no analysis names: one whose facts rule out every
+         class sharing the slot builds none of them) */
+      else if (e->recv >= 0) {
+        int may = 0;
+        for (int k = 0; k < c->nclasses && !may; k++)
+          may = class_related(c, k, cls) && !cls_fact_excludes_class_value(c, e->recv, k);
+        if (!may) continue;
+      }
+      int an = 0, kh = -1;
+      const int *av = nt_call_args(nt, e->id, &an);
+      for (int k = 0; k < an; k++) {
+        NodeKind ak = nt_kind(nt, av[k]);
+        if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) return 0;
+        if (ak == NK_KeywordHashNode) kh = av[k];
+      }
+      /* (keywords, `S.new(tag: 0, items: a)`: the member's value is the
+         one its name keys; a `**` splat may hold it, as may keywords
+         beside positional arguments) */
+      int a = -1;
+      if (kh >= 0) {
+        if (an > 1) return 0;
+        const char *mname = c->classes[cls].ivars[iv] + 1;
+        int kn = 0;
+        const int *ke = nt_arr(nt, kh, "elements", &kn);
+        for (int q = 0; q < kn; q++) {
+          if (nt_kind(nt, ke[q]) != NK_AssocNode) return 0;
+          int key = nt_ref(nt, ke[q], "key");
+          const char *kv = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+          if (!kv) return 0;
+          /* (a repeated key: the binder takes the first value, Ruby the
+             last; every one has to be new) */
+          if (sp_streq(kv, mname)) {
+            int kvv = value_node_or_self(nt, nt_ref(nt, ke[q], "value"));
+            if (kvv < 0 || nt_kind(nt, kvv) != NK_ArrayNode || !is_fresh_array(c, kvv)) return 0;
+            a = kvv;
+          }
+        }
+        if (a < 0) continue;
+      }
+      else {
+        if (iv >= an) continue;
+        a = av[iv];
+      }
+      a = value_node_or_self(nt, a);
+      if (a < 0 || nt_kind(nt, a) != NK_ArrayNode || !is_fresh_array(c, a)) return 0;
+    }
+  return 1;
+}
+/* May Struct class cls's member iv (ivar ivn) widen in a walk that
+   follows no parameter (no_params)? Every construction passes it a new
+   Array (struct_member_args_fresh), and its other writes, `@items = x` in
+   the Struct's block or `s.items = x`, are the constructor's terms: every
+   one followed with no parameter, and no setter from outside. The walk
+   asks it whichever way it reaches the member: from a boxed read of it, or
+   through another class's write (`@items = s.items`). */
+static int struct_member_widens_no_params(Compiler *c, int cls, int iv, const char *ivn) {
+  if (!struct_member_args_fresh(c, cls, iv)) return 0;
+  /* (each nested ask starts a walk of its own, so members whose writes
+     read each other, `@a = @b` and `@b = @a`, would ask without end: a
+     member already being asked about answers that it does not widen) */
+  enum { SMW_MAX = 32 };
+  static struct { int cls, iv; } busy[SMW_MAX];
+  static int nbusy;
+  for (int i = 0; i < nbusy; i++)
+    if (busy[i].cls == cls && busy[i].iv == iv) return 0;
+  if (nbusy >= SMW_MAX) return 0;
+  busy[nbusy].cls = cls; busy[nbusy].iv = iv; nbusy++;
+  SrcWalk ws;
+  src_walk_init(&ws, 0);
+  ws.no_params = 1;
+  int wf = ivar_writes_fresh(c, cls, ivn, 0, NULL, &ws, 0);
+  src_walk_free(&ws);
+  nbusy--;
+  return wf >= 0 && !reader_ivar_set_outside(c, cls, ivn);
+}
+/* A plain write `ivn = ...` that class cls itself makes (ivar_node_class),
+   else -1: a node of that one class's slot, where a read of the ivar may
+   reach several classes. */
+static int ivar_own_write_node(Compiler *c, int cls, const char *ivn) {
+  const int *ws;
+  int n = slot_ivar_by_root(c, ivn, class_root(c, cls), &ws);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(c->nt, ws[i]) == NK_InstanceVariableWriteNode && ivar_node_class(c, ws[i]) == cls) return ws[i];
+  return -1;
+}
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -15419,7 +15763,36 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
         int icls = isl.cls[q];
         ClassInfo *ci = &c->classes[icls];
         int ivi = comp_ivar_index(ci, ivn);
-        if (ivi < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_types[ivi] != TY_POLY) continue;
+        if (ivi < 0 || class_ivar_pinned(ci, ivn)) continue;
+        /* (#818) a class whose slot is a typed Array that cannot hold the
+           element: the read is boxed because the receiver is of several
+           classes (`o.items` over A and B), and the store through the box
+           lands in this class's Array as it is. It widens as a typed read
+           of it would (ivar_src_walk, array_src_walk's step for one class
+           of such a read), where every write of it can be the general
+           Array; the other classes' slots keep their kinds. */
+        TyKind it = ci->ivar_types[ivi];
+        if (ty_is_array(it) && it != TY_POLY_ARRAY && !ty_is_ptr_array(it) && ty_array_elem(it) != elem) {
+          /* (the walk marks the read it is given for the slot's widening
+             after the fixpoint, which widens every class that read reaches:
+             given this one class's own write of the slot instead, it widens
+             this class's alone. A Struct member's slot widens directly and
+             marks nothing; a slot with no write of its own is left.) */
+          int mem = struct_member_set_by_new(c, icls, ivi);
+          if (mem && !struct_member_widens_no_params(c, icls, ivi, ivn)) continue;
+          int rd = mem ? v : ivar_own_write_node(c, icls, ivn);
+          if (rd < 0) continue;
+          /* (and only where no parameter feeds the slot, no_params: one a
+             caller passes a declared Array cannot widen, and the push may
+             never reach this class) */
+          SrcWalk st;
+          src_walk_init(&st, 0);
+          st.no_params = 1;
+          if (ivar_src_walk(c, rd, icls, ivn, 0, &st, 0) == 1) ch |= ivar_src_walk(c, rd, icls, ivn, 1, &st, 0);
+          src_walk_free(&st);
+          continue;
+        }
+        if (it != TY_POLY) continue;
         if (struct_member_set_by_new(c, icls, ivi) && !ci->ivar_alias_wide[ivi]) {
           ci->ivar_alias_wide[ivi] = 1;
           ch = 1;
@@ -23409,50 +23782,65 @@ static int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rc
   }
   return 1;
 }
-static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
+
+static int ie_receiver_read(Compiler *c, int root, const char *tmp) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (root < 0 || root >= nt->count || depth > 200) return;
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  if (rd < 0) return -1;
+  nt_node_set_str(nt, rd, "name", tmp);
+  comp_grow_node_arrays(c);
+  c->nscope[rd] = c->nscope[root];
+  return rd;
+}
+
+/* Return the rewritten root as well: a parameter default may be the
+   self read itself, with no parent inside the subtree to replace it. */
+static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (root < 0 || root >= nt->count || depth > 200) return root;
   NodeKind k = nt_kind(nt, root);
-  if (nt_is_class_mod_def_kind(k)) return;
+  if (nt_is_class_mod_def_kind(k)) return root;
+  if (k == NK_SelfNode) return ie_receiver_read(c, root, tmp);
+  /* A nested Proc uses the temporary only for its ordinary-call
+     fallback. Keep its self reads dynamic so instance_exec can supply
+     a different receiver at invocation time. */
+  if (nt_is_block_kind(k) && nt_int(nt, nt_ref(nt, root, "body"), "ie_rself_lit", 0) == 1) {
+    int rd = ie_receiver_read(c, root, tmp);
+    if (rd < 0) return root;
+    nt_node_set_ref(nt, root, "ie_fallback", rd);
+    return root;
+  }
+  int skip = -1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
+    /* A nested instance_exec evaluates its receiver and arguments here,
+       but its literal block has a receiver of its own. */
+    if (elab_ie_runs_block_now(c, nm)) {
+      int block = nt_ref(nt, root, "block");
+      if (nt_kind(nt, block) == NK_BlockNode) skip = block;
+    }
     if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm) && !ie_bare_top_def(c, root, nm, rcls)) {
-      int rd = nt_new_node(nt, "LocalVariableReadNode");
-      if (rd < 0) return;
-      nt_node_set_str(nt, rd, "name", tmp);
-      comp_grow_node_arrays(c);
-      c->nscope[rd] = c->nscope[root];
+      int rd = ie_receiver_read(c, root, tmp);
+      if (rd < 0) return root;
       nt_node_set_ref(nt, root, "receiver", rd);
       nt_set_vcall(nt, root, 0);   /* no longer a bare identifier */
     }
   }
   for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++) {
     int ch = nt_ref_at(nt, root, i);
-    if (ch >= 0 && nt_kind(nt, ch) == NK_SelfNode) {
-      int rd = nt_new_node(nt, "LocalVariableReadNode");
-      if (rd < 0) return;
-      nt_node_set_str(nt, rd, "name", tmp);
-      comp_grow_node_arrays(c);
-      c->nscope[rd] = c->nscope[root];
-      nt_set_ref_at(nt, root, i, rd);
-    }
-    else ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+    if (ch == skip) continue;
+    int rd = ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+    if (rd >= 0 && rd != ch) nt_set_ref_at(nt, root, i, rd);
   }
   for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
     int an = 0; nt_arr_at(nt, root, i, &an);
     for (int j = 0; j < an; j++) {
       int ch = nt_arr_at(nt, root, i, &an)[j];
-      if (ch >= 0 && nt_kind(nt, ch) == NK_SelfNode) {
-        int rd = nt_new_node(nt, "LocalVariableReadNode");
-        if (rd < 0) return;
-        nt_node_set_str(nt, rd, "name", tmp);
-        comp_grow_node_arrays(c);
-        c->nscope[rd] = c->nscope[root];
-        nt_set_arr_elem_at(nt, root, i, j, rd);
-      }
-      else ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+      int rd = ie_subtree_retarget(c, ch, tmp, rcls, depth + 1);
+      if (rd >= 0 && rd != ch) nt_set_arr_elem_at(nt, root, i, j, rd);
     }
   }
+  return root;
 }
 
 /* Give each receiverless call in an instance_eval/exec body (other than a
@@ -24071,9 +24459,9 @@ int desugar_instance_eval_builtin(Compiler *c) {
          would strand every user at UNKNOWN forever (#2723) */
       lv->rbs_seeded = 1;
     }
-    ie_subtree_retarget(c, body, tmp, ie_rcls, 0);
+    body = ie_subtree_retarget(c, body, tmp, ie_rcls, 0);
     for (int k = 0; k < np; k++)
-      if (pdef[k]) ie_subtree_retarget(c, pvals[k], tmp, ie_rcls, 0);
+      if (pdef[k]) pvals[k] = ie_subtree_retarget(c, pvals[k], tmp, ie_rcls, 0);
 
     int base = nt->count;
     int items[16 + 66]; int ni = 0;

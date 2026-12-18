@@ -301,7 +301,7 @@ void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent) {
    go ahead of the hold and read the temp undeclared (#10017). */
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b) {
   int grecv = -1;
-  if (id == g_ivar_nil_guarded_id || !nil_recv_guard(c, id, &grecv)) return 0;
+  if (id == g_cg.fn.ivar_nil_guarded_id || !nil_recv_guard(c, id, &grecv)) return 0;
   char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
   buf_printf(b, " if (SP_UNLIKELY(!_t%d)) %s;", th, nr);
   return 1;
@@ -312,12 +312,12 @@ int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b) {
 int emit_ivar_nil_guarded(Compiler *c, int id, Buf *b, int indent,
                           int (*fn)(Compiler *, int, Buf *, int)) {
   int grecv = -1;
-  if (id == g_ivar_nil_guarded_id || !ivar_nil_recv_guard(c, id, &grecv))
+  if (id == g_cg.fn.ivar_nil_guarded_id || !ivar_nil_recv_guard(c, id, &grecv))
     return fn(c, id, b, indent);
   Buf mb; memset(&mb, 0, sizeof mb);
-  int sv = g_ivar_nil_guarded_id; g_ivar_nil_guarded_id = id;
+  int sv = g_cg.fn.ivar_nil_guarded_id; g_cg.fn.ivar_nil_guarded_id = id;
   int r = fn(c, id, &mb, indent);
-  g_ivar_nil_guarded_id = sv;
+  g_cg.fn.ivar_nil_guarded_id = sv;
   if (r) emit_ivar_nil_guard(c, id, grecv, b, indent);
   buf_drain_to(&mb, b);
   return r;
@@ -587,7 +587,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   TyKind *ty = ops.ty;
   int r = nt_ref(nt, id, "receiver");
   char rtext[32] = "";
-  *mark = g_n_argov;
+  *mark = g_argov.n;
   /* A temp is rooted when something that runs after it may allocate: an
      argument, or a block the call runs. The test does not allocate, and a
      runtime method roots the receiver it is handed (as the String arms'
@@ -890,7 +890,7 @@ static int nil_target_runs_in_call(Compiler *c, int id) {
   nil_operands_free(&o);
   if (vars || n < 1 || c->args_in_call_trial) return 0;
   size_t pre0 = g_pre ? g_pre->len : 0;
-  int tmp0 = g_tmp, ov0 = g_n_argov;
+  int tmp0 = g_tmp, ov0 = g_argov.n;
   Buf tb; memset(&tb, 0, sizeof tb);
   c->args_in_call = -1;
   c->args_in_call_trial++;
@@ -1430,7 +1430,7 @@ int emit_nil_target_stmt(Compiler *c, int id, Buf *b, int indent) {
 int nil_recv_guard(Compiler *c, int id, int *recv_out) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || id == g_ivar_nil_guarded_id) return 0;
+  if (recv < 0 || id == g_cg.fn.ivar_nil_guarded_id) return 0;
   if (nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || nil_answers_call(nm)) return 0;

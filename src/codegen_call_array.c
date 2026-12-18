@@ -84,7 +84,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   int ta = hold_operand(c, x->recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
   int tf = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
   int tb = ++g_tmp, tr = ++g_tmp;
-  int kh = -1, kwmark = g_n_argov;
+  int kh = -1, kwmark = g_argov.n;
   if (ob < 0 || en != 1) {
     kh = ++g_tmp;
     if (en == 1 && nt_kind(c->nt, el[0]) == NK_AssocSplatNode) {
@@ -193,8 +193,8 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
 
   const char *bp = block_param_name(c, block, 0);
   if (bp) bp = rename_local(bp);
-  int live = rt == TY_POLY_ARRAY && g_face_live_recv == recv && g_face_live_box;
-  int trecv = live ? g_face_live_box : ++g_tmp;
+  int live = rt == TY_POLY_ARRAY && g_face_live.recv == recv && g_face_live.box;
+  int trecv = live ? g_face_live.box : ++g_tmp;
   int lo = ++g_tmp, hi = ++g_tmp, mid = ++g_tmp, sat = ++g_tmp;
   if (!live) {
     Buf rb = expr_buf(c, recv);
@@ -316,6 +316,11 @@ int emit_op_array_cycle_n(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (rt == TY_POLY_ARRAY) {
+    if (repr_as_ty(c, x->id) == TY_ENUMERATOR) {
+      buf_puts(b, "sp_Enumerator_new_cycle("); emit_boxed(c, recv, b);
+      buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
     int t = ++g_tmp, tn2 = ++g_tmp, tr2 = ++g_tmp, tj = ++g_tmp, ti2 = ++g_tmp;
     buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, t, " ", b);
     buf_printf(b, "sp_int _t%d = ", tn2); emit_int_expr(c, argv[0], b);
@@ -763,7 +768,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
     Buf pre; memset(&pre, 0, sizeof pre);
     buf_puts(&pre, "({ "); emit_root_ptr_kind(&pre, k, "Array", tr, rx.p ? rx.p : "", " ");
     free(rx.p);
-    int sv = g_n_argov;
+    int sv = g_argov.n;
     view_bind_temp(recv, tr);
     for (int j = 0; j < argc; j++) {
       Repr ar = repr_of(c, argv[j]);
@@ -3400,7 +3405,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     /* a method a reopening of String adds (keep): self is the instance,
        as in CRuby; the copy made it another String, so `equal?(self)` was
        false and an ivar it kept was written under the copy and lost */
-    if (keep) { ran_first_bind_read(n, t); return g_n_argov - 1; }
+    if (keep) { ran_first_bind_read(n, t); return g_argov.n - 1; }
     /* (one representation: the read face is the payload itself, which a
        String slot takes back to the instance; the copy is made here, or
        `m.to_s` answered m). The copy is rooted from here: the call may make
@@ -3414,7 +3419,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
      instance says (sp_box_obj), so the call is a boxed Range's */
   if (comp_ary_is_range(c, cid)) {
     /* (an argument that is a variable is boxed where the call reads it) */
-    if (!held && !keep && (nk == NK_LocalVariableReadNode || nk == NK_SelfNode) && rb.len + 64 < sizeof g_argov_text[0]) {
+    if (!held && !keep && (nk == NK_LocalVariableReadNode || nk == NK_SelfNode) && rb.len + 64 < sizeof g_argov.text[0]) {
       int slot = view_bind(n, "sp_box_nullable_obj((void *)(%s), SP_BUILTIN_RANGE_SUB)", rb.p ? rb.p : "NULL");
       free(rb.p);
       return slot;
@@ -3439,7 +3444,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
   int slot;
   Buf cast; memset(&cast, 0, sizeof cast);
   buf_printf(&cast, "((%s *)(%s))", at, rb.p ? rb.p : "NULL");
-  if ((nk == NK_LocalVariableReadNode || nk == NK_SelfNode) && cast.len < sizeof g_argov_text[0])
+  if ((nk == NK_LocalVariableReadNode || nk == NK_SelfNode) && cast.len < sizeof g_argov.text[0])
     slot = view_bind(n, "%s", cast.p);
   else {
     int t = ++g_tmp;
@@ -3456,7 +3461,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
    bound into g_pre by arysub_view_open, when order_plan marks it AHEAD/HOLD
    (or unvisited code). Returns its binding slot, or -1 if left unbound. */
 static int arysub_order_hold_before(Compiler *c, int id, int node) {
-  if (node < 0 || g_n_argov >= MAX_ARG_OVERRIDE || view_held(node) || arg_ran_first(node, 0)) return -1;
+  if (node < 0 || g_argov.n >= MAX_ARG_OVERRIDE || view_held(node) || arg_ran_first(node, 0)) return -1;
   const OpSlot *s = op_slot_of(c, id, node);
   if (s ? !(s->at == OPA_AHEAD || s->at == OPA_HOLD)
         : (op_order_visited(c, id) || !order_runs_code(c, node)))
@@ -3471,7 +3476,7 @@ static int arysub_order_hold_before(Compiler *c, int id, int node) {
     return slot;
   }
   hold_and_bind_pre(c, node, 1);
-  return g_n_argov - 1;
+  return g_argov.n - 1;
 }
 
 /* Bind and retype the receiver of call `id` when the call is Array's on an
@@ -3484,13 +3489,13 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   TyKind rt0 = rt;
   v->bound = -1; v->vr = v->vi = -1; v->nv = 0; v->nat = TY_UNKNOWN; v->copy = 0; v->copy_class = 0;
   v->string_receiver = -1; v->range_receiver = 0;
-  v->trecv = g_timesub_view_recv; v->tcls = g_timesub_view_cls;
+  v->trecv = g_timesub_view.recv; v->tcls = g_timesub_view.cls;
   int str = recv >= 0 && ty_is_object(rt) && comp_ary_is_str(c, ty_object_class(rt));
   int tim = recv >= 0 && ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt));
   int rng = recv >= 0 && ty_is_object(rt) && comp_ary_is_range(c, ty_object_class(rt));
   if (comp_arysub_call(c, id, rt, &k) && (array_new_copies(k) || ty_is_hash(k) || str || tim || rng)) {
     int hash = rng ? 4 : tim ? 3 : str ? 2 : ty_is_hash(k) ? 1 : 0;
-    if (tim) { g_timesub_view_recv = recv; g_timesub_view_cls = ty_object_class(rt); }
+    if (tim) { g_timesub_view.recv = recv; g_timesub_view.cls = ty_object_class(rt); }
     /* (a method of a String reopening the call reaches, by inheritance from
        the subclass) */
     CallPlan up = str ? cplan_user(c, id) : (CallPlan){ .mi = -1 };
@@ -3556,7 +3561,7 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   return v->bound >= 0;
 }
 static void arysub_view_close(Compiler *c, ArysubView *v) {
-  g_timesub_view_recv = v->trecv; g_timesub_view_cls = v->tcls;
+  g_timesub_view.recv = v->trecv; g_timesub_view.cls = v->tcls;
   for (int i = v->nv - 1; i >= 0; i--) view_pop(c, v->views[i]);
   if (v->vi >= 0) view_pop(c, v->vi);
   if (v->vr >= 0) view_pop(c, v->vr);
@@ -3640,7 +3645,7 @@ static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
 
 int emit_arysub_call(Compiler *c, int id, Buf *b) {
   if (!c->has_arysub) return 0;
-  if (id != g_brk_skip_id && call_breaks(c, id)) return 0;
+  if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) return 0;
   int ka = comp_arysub_kernel_array(c, id);
   if (ka >= 0 && comp_ty_arysub_array(c, repr_as_ty(c, ka))) { emit_expr(c, ka, b); return 1; }
   int recv = nt_ref(c->nt, id, "receiver");
@@ -3659,7 +3664,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
      Array's read takes it and answers the plain value, with the unwrap's
      own error for nil, so it is not unwrapped again */
   Buf *ob = b, side; memset(&side, 0, sizeof side);
-  int offered = inner_o && g_ck_node == id && !g_ck_done;
+  int offered = inner_o && g_ck.node == id && !g_ck.done;
   if (offered) ob = &side;
   else if (inner_o) buf_printf(b, "%s(", oint_arg(repr_as_ty(c, id)));
   if (v.vi >= 0 && v.range_receiver && v.string_receiver >= 0) {
@@ -3695,7 +3700,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
     buf_printf(ob, "({ sp_Time *_t%d = ", t);
     emit_call(c, id, ob);
     buf_printf(ob, "; SP_GC_ROOT(_t%d); (sp_%s *)sp_timesub_copy(sp_bsub_cls_of(sp_box_obj((void *)(%s), SP_BUILTIN_TIME)), _t%d); })",
-               t, cn, g_argov_text[v.bound], t);
+               t, cn, g_argov.text[v.bound], t);
   }
   else if (v.copy_class) {
     const char *at = arysub_array_ctype(c, ty_object_class(rt));
@@ -3704,7 +3709,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
     emit_call(c, id, ob);
     buf_printf(ob, "; SP_GC_ROOT(_t%d); sp_%s *_t%d = (sp_%s *)sp_%s__dup((void *)%s, 0); SP_GC_ROOT(_t%d); "
                   "%s_replace(&_t%d->ary, _t%d); _t%d; })",
-               t, cn, d, cn, cn, g_argov_text[v.bound], d, at, d, t, d);
+               t, cn, d, cn, cn, g_argov.text[v.bound], d, at, d, t, d);
   }
   else {
     if (v.vi >= 0) buf_printf(ob, "((sp_%s *)(", cn);
@@ -3712,7 +3717,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
     if (v.vi >= 0) buf_puts(ob, "))");
   }
   if (offered) {
-    if (g_ck_done) buf_puts(b, side.p ? side.p : "0");
+    if (g_ck.done) buf_puts(b, side.p ? side.p : "0");
     else buf_printf(b, "%s(%s)", oint_arg(repr_as_ty(c, id)), side.p ? side.p : "0");
     free(side.p);
   }

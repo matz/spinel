@@ -27,6 +27,8 @@
 /* ---- output buffer ---- */
 
 typedef struct { char *p; size_t len, cap; } Buf;
+/* A span of a Buf's text: off, len bytes (buf_erase_ranges). */
+typedef struct { size_t off, len; } BufRange;
 
 /* Buffer ops (defined in codegen_util.c). Declared here, before the
    inline emit_indent below uses buf_puts -- otherwise the inline body
@@ -35,8 +37,8 @@ void buf_reserve(Buf *b, size_t extra);
 void buf_putn(Buf *b, const char *s, size_t n);
 void buf_puts(Buf *b, const char *s);
 void buf_erase(Buf *b, size_t off, size_t n);
+void buf_erase_ranges(Buf *b, BufRange *r, int n);
 void buf_insert_at(Buf *b, size_t at, const char *text);   /* text into b at byte offset at */
-#define g_orw_store_guard (g_cg.fn.orw_store_guard)
 void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_vsetf(Buf *b, const char *fmt, va_list ap);
@@ -135,10 +137,6 @@ static inline void buf_drain_to(Buf *src, Buf *dst) {
   if (src->p) { buf_puts(dst, src->p); free(src->p); src->p = NULL; src->len = src->cap = 0; }
 }
 extern int  g_tmp;
-/* a raise's explicit cause temp (codegen_call_exception.c) */
-#define g_raise_cz (g_cg.fn.raise_cz)
-/* the program reopens a builtin exception with an initialize, so the runtime builds its own errors through it (sp_user_exc_reinit) */
-#define g_exc_reinit_hook (g_cgp.exc_reinit_hook)
 const char *raise_fn(const char *fn);
 
 /* Inlining a yielding method: method-local names are renamed (to avoid
@@ -152,9 +150,6 @@ typedef struct {
   int n;
 } CgRenames;
 extern CgRenames g_ren;
-#define g_ren_from (g_ren.from)
-#define g_ren_to   (g_ren.to)
-#define g_nren     (g_ren.n)
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Entries copied aside while the table is cut back below them. */
 typedef struct { char **f, **t; int n; } RenCopy;
@@ -349,7 +344,6 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b);
    "%ssp_StrArray_get%s(" with these two. */
 #define ONE_SA_BOXO ("SP_SEBOX(")
 #define ONE_SA_GE ("_e")
-#define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
@@ -360,14 +354,9 @@ static inline const char *str_face_conv_open(int src_h, int dst_h) {
   return src_h == dst_h ? "" : dst_h ? "sp_strface_h_bytes(" : "sp_strbuf_read(";
 }
 static inline const char *str_face_conv_close(int src_h, int dst_h) { return src_h == dst_h ? "" : ")"; }
-/* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
-   classes it marks: a caller that has already tested the receiver's cls_id
-   (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
-#define g_poly_new_only (g_cg.fn.poly_new_only)
-#define g_poly_new_only_id (g_cg.fn.poly_new_only_id)
-/* Return g_poly_new_only only when it applies to this exact call node id,
+/* Return g_cg.fn.poly_new_only only when it applies to this exact call node id,
    so nested calls inside arguments or operand-order hoists never inherit it. */
-#define poly_new_only_for(id) ((g_poly_new_only && g_poly_new_only_id == (id)) ? g_poly_new_only : NULL)
+#define poly_new_only_for(id) ((g_cg.fn.poly_new_only && g_cg.fn.poly_new_only_id == (id)) ? g_cg.fn.poly_new_only : NULL)
 /* A set of local names (borrowed pointers into the node table). */
 #include "sp_strlist.h"
 typedef SpNameList NameSet;
@@ -431,6 +420,8 @@ typedef struct {
   const char *self_fallback2;
   const char *self_deref_fallback2;
   int         emitting_class_fallback2;
+  int         ie_class_fallback;     /* beside emitting_class_fallback: the instance_eval class the block was written under */
+  int         ie_class_fallback2;
   int         lowered_fallback;
   const char *lowered_blk_fallback;
   const char *proc_ref;
@@ -505,21 +496,21 @@ typedef struct {
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
   const char   *orw_store_guard;
-  int           raise_cz;
-  const unsigned char *poly_new_only;
+  int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
+  const unsigned char *poly_new_only; /* classes admitted for boxed `new` arms (emit_call_new_arms) */
   int           poly_new_only_id;
-  int           setter_stmt_id;
+  int           setter_stmt_id;    /* setter call (`obj.x = v`) whose value emit_stmt discards */
   int           cls_tag_skip;
   int           hc_cob_off;
   int           expr_depth;
-  int           in_file_top;
-  int           yblk_celled;
+  int           in_file_top;       /* emitting a required file's top level (emit_file_tops) */
+  int           yblk_celled;       /* self-recursive lowered yield method (forwards block param) */
   int           stmt_cur;
   int           stmt_prev;
   int           open_defaults;
   int           ivar_nil_guarded_id;
   int           hash_cap_inner;
-  int           value_discarded;
+  int           value_discarded;   /* value emitted only for effects: nil read is no unwrap */
   const char   *native_into;
   CgCtorBlock   ctor_block;
 } CgFnState;
@@ -543,29 +534,6 @@ typedef struct {
 
 extern CgEmitState g_cg;
 
-#define g_ie_poly_node                     (g_cg.arm.ie_poly_node)
-#define g_setter_value_inner               (g_cg.arm.setter_value_inner)
-#define g_cls_value_recv                   (g_cg.arm.cls_value_recv)
-#define g_sn_proc_node                     (g_cg.arm.sn_proc_node)
-
-#define g_loop_exc_base                    (g_cg.loop.exc_base)
-#define g_loop_rescue_base                 (g_cg.loop.rescue_base)
-#define g_loop_ensure_base                 (g_cg.loop.ensure_base)
-#define g_c_loop_depth                     (g_cg.loop.c_depth)
-#define g_loop_sig_latch                   (g_cg.loop.sig_latch)
-#define g_ie_next_var                      (g_cg.loop.next_var)
-#define g_ie_next_ty                       (g_cg.loop.next_ty)
-#define g_ie_next_handle                   (g_cg.loop.next_handle)
-#define g_ie_next_oint                     (g_cg.loop.next_oint)
-#define g_ie_res_poly                      (g_cg.loop.res_poly)
-#define g_loop_break_var                   (g_cg.loop.break_var)
-#define g_loop_break_ty                    (g_cg.loop.break_ty)
-#define g_brk_ser_var                      (g_cg.loop.brk_ser_var)
-#define g_brk_ensure_base                  (g_cg.loop.brk_ensure_base)
-#define g_brk_exc_base                     (g_cg.loop.brk_exc_base)
-#define g_brk_rescue_base                  (g_cg.loop.brk_rescue_base)
-#define g_brk_skip_id                      (g_cg.loop.brk_skip_id)
-
 static inline CgLoopState cg_loop_enter(void) {
   CgLoopState sv = g_cg.loop;
   g_cg.loop.c_depth++;
@@ -576,130 +544,42 @@ static inline CgLoopState cg_loop_enter(void) {
 }
 static inline void cg_loop_leave(CgLoopState sv) { g_cg.loop = sv; }
 
-#define g_block_id                         (g_cg.yield.block_id)
-#define g_block_nren                       (g_cg.yield.block_nren)
-#define g_block_param_name                 (g_cg.yield.block_param_name)
-#define g_block_owner_param_name           (g_cg.yield.block_owner_param_name)
-#define g_yield_block_fallback             (g_cg.yield.fallback)
-#define g_yield_block_fallback_nren        (g_cg.yield.fallback_nren)
-#define g_yield_block_fallback_param_name  (g_cg.yield.fallback_param_name)
-#define g_block_brk_var                    (g_cg.yield.block_brk_var)
-#define g_yield_blk_brk_fallback           (g_cg.yield.blk_brk_fallback)
-#define g_block_brk_ebase                  (g_cg.yield.block_brk_ebase)
-#define g_yield_blk_brk_efallback          (g_cg.yield.blk_brk_efallback)
-#define g_block_brk_exc_base               (g_cg.yield.block_brk_exc_base)
-#define g_block_brk_rescue_base            (g_cg.yield.block_brk_rescue_base)
-#define g_yield_self_fallback              (g_cg.yield.self_fallback)
-#define g_yield_self_deref_fallback        (g_cg.yield.self_deref_fallback)
-#define g_yield_emitting_class_fallback    (g_cg.yield.emitting_class_fallback)
-#define g_yield_self_fallback2             (g_cg.yield.self_fallback2)
-#define g_yield_self_deref_fallback2       (g_cg.yield.self_deref_fallback2)
-#define g_yield_emitting_class_fallback2   (g_cg.yield.emitting_class_fallback2)
-#define g_yield_lowered_fallback           (g_cg.yield.lowered_fallback)
-#define g_yield_lowered_blk_fallback       (g_cg.yield.lowered_blk_fallback)
-#define g_yield_proc_ref                   (g_cg.yield.proc_ref)
-#define g_yield_proc_expr                  (g_cg.yield.proc_expr)
-#define g_yield_proc_expr_ref              (g_cg.yield.proc_expr_ref)
-#define g_yield_slot_ty                    (g_cg.yield.slot_ty)
-#define g_yield_slot_handle                (g_cg.yield.slot_handle)
-#define g_yield_proc_ref_fallback          (g_cg.yield.proc_ref_fallback)
-#define g_yield_slot_ty_fallback           (g_cg.yield.slot_ty_fallback)
-#define g_yield_slot_handle_fallback       (g_cg.yield.slot_handle_fallback)
-#define g_yield_proc_ref_fallback2         (g_cg.yield.proc_ref_fallback2)
-#define g_yield_slot_ty_fallback2          (g_cg.yield.slot_ty_fallback2)
-#define g_yield_slot_handle_fallback2      (g_cg.yield.slot_handle_fallback2)
-
-#define g_self                             (g_cg.self.self)
-#define g_self_deref                       (g_cg.self.self_deref)
-#define g_emitting_class_id                (g_cg.self.emitting_class_id)
 typedef struct { const char *self, *deref; int cls; } CgSelfBind;
 static inline CgSelfBind cg_self_bind(const char *self, const char *deref, int cls) {
-  CgSelfBind s = { g_self, g_self_deref, g_emitting_class_id };
-  g_self = self; g_self_deref = deref; g_emitting_class_id = cls;
+  CgSelfBind s = { g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id };
+  g_cg.self.self = self; g_cg.self.self_deref = deref; g_cg.self.emitting_class_id = cls;
   return s;
 }
 static inline void cg_self_unbind(CgSelfBind s) {
-  g_self = s.self; g_self_deref = s.deref; g_emitting_class_id = s.cls;
+  g_cg.self.self = s.self; g_cg.self.self_deref = s.deref; g_cg.self.emitting_class_id = s.cls;
 }
-#define g_class_body_id                    (g_cg.self.class_body_id)
-#define g_ie_class_id                      (g_cg.self.ie_class_id)
-#define g_ie_rself_on                      (g_cg.self.ie_rself_on)
-#define g_ie_discard_value                 (g_cg.self.ie_discard_value)
-#define g_ie_nil_ivars                     (g_cg.self.ie_nil_ivars)
 typedef struct {
   const char *self, *deref;
   int class_body_id, ie_class_id, ie_nil_ivars, ie_rself_on;
 } CgIeGuard;
 static inline CgIeGuard cg_ie_enter(const char *self, const char *deref, int ie_cls, int nil_ivars) {
-  CgIeGuard s = { g_self, g_self_deref, g_class_body_id, g_ie_class_id, g_ie_nil_ivars, g_ie_rself_on };
-  if (self) g_self = self;
-  if (deref) g_self_deref = deref;
-  g_ie_class_id = ie_cls;
-  g_ie_nil_ivars = nil_ivars;
+  CgIeGuard s = { g_cg.self.self, g_cg.self.self_deref, g_cg.self.class_body_id, g_cg.self.ie_class_id, g_cg.self.ie_nil_ivars, g_cg.self.ie_rself_on };
+  if (self) g_cg.self.self = self;
+  if (deref) g_cg.self.self_deref = deref;
+  g_cg.self.ie_class_id = ie_cls;
+  g_cg.self.ie_nil_ivars = nil_ivars;
   return s;
 }
 static inline CgIeGuard cg_ie_suspend_for_class_body(int ci) {
-  CgIeGuard s = { g_self, g_self_deref, g_class_body_id, g_ie_class_id, g_ie_nil_ivars, g_ie_rself_on };
-  g_class_body_id = ci;
-  g_ie_class_id = -1;
-  g_ie_nil_ivars = 0;
-  g_ie_rself_on = 0;
+  CgIeGuard s = { g_cg.self.self, g_cg.self.self_deref, g_cg.self.class_body_id, g_cg.self.ie_class_id, g_cg.self.ie_nil_ivars, g_cg.self.ie_rself_on };
+  g_cg.self.class_body_id = ci;
+  g_cg.self.ie_class_id = -1;
+  g_cg.self.ie_nil_ivars = 0;
+  g_cg.self.ie_rself_on = 0;
   return s;
 }
 static inline void cg_ie_leave(CgIeGuard s) {
-  g_self = s.self; g_self_deref = s.deref;
-  g_class_body_id = s.class_body_id;
-  g_ie_class_id = s.ie_class_id;
-  g_ie_nil_ivars = s.ie_nil_ivars;
-  g_ie_rself_on = s.ie_rself_on;
+  g_cg.self.self = s.self; g_cg.self.self_deref = s.deref;
+  g_cg.self.class_body_id = s.class_body_id;
+  g_cg.self.ie_class_id = s.ie_class_id;
+  g_cg.self.ie_nil_ivars = s.ie_nil_ivars;
+  g_cg.self.ie_rself_on = s.ie_rself_on;
 }
-#define g_inline_recv_expr                 (g_cg.self.inline_recv_expr)
-#define g_inline_recv_class                (g_cg.self.inline_recv_class)
-#define g_ctor_self                        (g_cg.self.ctor_self)
-#define g_ctor_self_deref                  (g_cg.self.ctor_self_deref)
-
-#define g_ret_type                         (g_cg.fn.ret_type)
-#define g_ret_handle                       (g_cg.fn.ret_handle)
-#define g_ret_oint                         (g_cg.fn.ret_oint)
-#define g_ret_seeded                       (g_cg.fn.ret_seeded)
-#define g_c_ret_void                       (g_cg.fn.c_ret_void)
-#define g_in_proc_body                     (g_cg.fn.in_proc_body)
-#define g_fiber_body                       (g_cg.fn.fiber_body)
-#define g_proc_body_kind                   (g_cg.fn.proc_body_kind)
-#define g_proc_brk_home                    (g_cg.fn.proc_brk_home)
-#define g_proc_return_home                 (g_cg.fn.proc_return_home)
-#define g_proc_toplevel_return             (g_cg.fn.proc_toplevel_return)
-#define g_proc_as_lambda                   (g_cg.fn.proc_as_lambda)
-#define g_proc_lost_yield_scope            (g_cg.fn.proc_lost_yield_scope)
-#define g_current_scope_is_lowered         (g_cg.fn.current_scope_is_lowered)
-#define g_lowered_blk_name                 (g_cg.fn.lowered_blk_name)
-#define g_yielder_name                     (g_cg.fn.yielder_name)
-#define g_result_var                       (g_cg.fn.res.var)
-#define g_result_poly                      (g_cg.fn.res.poly)
-#define g_result_ty                        (g_cg.fn.res.ty)
-#define g_result_handle                    (g_cg.fn.res.handle)
-#define g_result_oint                      (g_cg.fn.res.oint)
-#define g_method_pr_label                  (g_cg.fn.method_pr_label)
-#define g_method_pr_var                    (g_cg.fn.method_pr_var)
-#define g_method_pr_exc_depth              (g_cg.fn.method_pr_exc_depth)
-#define g_method_pr_rescue_depth           (g_cg.fn.method_pr_rescue_depth)
-#define g_method_pr_ensure_depth           (g_cg.fn.method_pr_ensure_depth)
-#define g_fn_pr_label                      (g_cg.fn.fn_pr_label)
-#define g_fn_pr_var                        (g_cg.fn.fn_pr_var)
-#define g_fn_ret_type                      (g_cg.fn.fn_ret_type)
-#define g_fn_ret_handle                    (g_cg.fn.fn_ret_handle)
-#define g_fn_ret_oint                      (g_cg.fn.fn_ret_oint)
-#define g_cap_struct                       (g_cg.fn.cap_struct)
-#define g_cap_names                        (g_cg.fn.cap_names)
-#define g_exc_frame_depth                  (g_cg.fn.exc_frame_depth)
-#define g_rescue_save_depth                (g_cg.fn.rescue_save_depth)
-#define g_ensure_depth                     (g_cg.fn.ensure_depth)
-#define g_redo_depth                       (g_cg.fn.redo_depth)
-#define g_rescue_cls                       (g_cg.fn.rescue_cls)
-#define g_rescue_msg                       (g_cg.fn.rescue_msg)
-#define g_retry_label                      (g_cg.fn.retry_label)
-#define g_hoist_len_var                    (g_cg.fn.hoist_len_var)
-#define g_hoist_len_recv                   (g_cg.fn.hoist_len_recv)
 
 /* hide the renames from base up and put them back (codegen_util.c) */
 typedef struct { int base, top; RenCopy k; } RenHide;
@@ -761,21 +641,12 @@ typedef struct {
   int n;
 } CgArgovState;
 extern CgArgovState g_argov;
-#define g_argov_node (g_argov.node)
-#define g_argov_text (g_argov.text)
-#define g_argov_flag (g_argov.flag)
-#define g_n_argov    (g_argov.n)
 int view_bind_o(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Room for one more override whatever the fill, for a site that must run
    every argument of a call ahead of it, however many there are
    (emit_args_run and its kin): the table grows, keeping
    MAX_ARG_OVERRIDE entries free past the fill for the sites that check. */
 void argov_reserve(void);
-/* The setter call (`obj.x = v`) emit_stmt is lowering: nothing reads its value,
-   so emit_object_call leaves the value temp out (see setter_value_open). */
-#define g_setter_stmt_id (g_cg.fn.setter_stmt_id)
-#define g_sn_skip (g_cg.arm.sn_skip)   /* safe-nav re-entry marker (see codegen_util.c) */
-#define g_cls_tag_skip (g_cg.fn.cls_tag_skip)   /* poly-dispatch builtin-arm re-entry marker */
 /* Ask subtree_may_allocate before leaving something unrooted across `id`:
    its "no" is a keyed decision (src/decide.c). subtree_allocates is the
    bare fact, for a caller whose answer licenses no such omission. */
@@ -890,7 +761,6 @@ int hc_cob_entry_of(Compiler *c, int recv, char *d, size_t cap);
    block's parameter, or an instance variable it does not write? */
 int hcv_node_stable(Compiler *c, int body, int blk, int n);
 void hc_cob_mark(Buf *b, int part);
-#define g_hc_cob_off (g_cg.fn.hc_cob_off)
 /* ...and that state, saved and put back around a unit a refusal may abandon
    (EmitUnitState, codegen.c) */
 typedef struct { void *hc, *hcv; int cob_off, loop_quiet, nalias; } HcState;
@@ -1047,9 +917,6 @@ typedef struct {
   int pending;
 } CgRedoState;
 extern CgRedoState g_redo;
-#define g_redo_stack   (g_redo.stack)
-#define g_redo_owner   (g_redo.owner)
-#define g_redo_pending (g_redo.pending)
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
 int block_of_body(Compiler *c, int body);
@@ -1063,9 +930,6 @@ int block_param_rebind_len(const NodeTable *nt, int body);
    back from the poly copy. */
 typedef struct { int recv, box, used; } CgFaceLive;
 extern CgFaceLive g_face_live;
-#define g_face_live_recv (g_face_live.recv)
-#define g_face_live_box  (g_face_live.box)
-#define g_face_live_used (g_face_live.used)
 /* When set, tail positions assign to this var instead of `return`ing
    (used to give a begin/rescue a value). */
 /* When g_result_var is set, whether that result slot is poly (so a scalar
@@ -1107,7 +971,6 @@ void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` *
 /* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
    in module `mod` is gated by method-body `extend` link cells. */
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
-#define g_expr_depth (g_cg.fn.expr_depth)
 typedef struct {
   const char *self;
   const Scope *scope;
@@ -1115,12 +978,9 @@ typedef struct {
   const char *proc_ref;  /* materialized block, including a known absent block */
 } ArmDflt;
 extern ArmDflt g_arm_dflt;
-#define g_arm_self  (g_arm_dflt.self)
-#define g_arm_scope (g_arm_dflt.scope)
-#define g_arm_depth (g_arm_dflt.depth)
 static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
   ArmDflt sv = g_arm_dflt;
-  g_arm_dflt = (ArmDflt){ self, scope, g_expr_depth, NULL };
+  g_arm_dflt = (ArmDflt){ self, scope, g_cg.fn.expr_depth, NULL };
   return sv;
 }
 static inline ArmDflt arm_dflt_proc_enter(const char *self, const Scope *scope, const char *ref) {
@@ -1131,35 +991,13 @@ static inline ArmDflt arm_dflt_proc_enter(const char *self, const Scope *scope, 
 static inline void arm_dflt_leave(ArmDflt sv) { g_arm_dflt = sv; }
 typedef struct { const Scope *scope; int nren, cls, depth; const char *self, *deref; } InlDflt;
 extern InlDflt g_inl_dflt;
-#define g_inl_dflt_scope (g_inl_dflt.scope)
-#define g_inl_dflt_nren  (g_inl_dflt.nren)
-#define g_inl_dflt_self  (g_inl_dflt.self)
-#define g_inl_dflt_deref (g_inl_dflt.deref)
-#define g_inl_dflt_class (g_inl_dflt.cls)
-#define g_inl_dflt_depth (g_inl_dflt.depth)
 static inline InlDflt inl_dflt_enter(const Scope *m, int nren, const char *self, const char *deref, int cls) {
   InlDflt sv = g_inl_dflt;
-  g_inl_dflt = (InlDflt){ m, nren, cls, g_expr_depth, self, deref };
+  g_inl_dflt = (InlDflt){ m, nren, cls, g_cg.fn.expr_depth, self, deref };
   return sv;
 }
 static inline void inl_dflt_leave(InlDflt sv) { g_inl_dflt = sv; }
-/* emitting a required file's top level (emit_file_tops): a return there ends the file's load, and main's exit,
-   with the `_sp_main_rc` main's body declares, is not in reach */
-#define g_in_file_top (g_cg.fn.in_file_top)
 const char *proc_ret_slot(void);
-/* Set while emitting a self-recursive yield method (is_lowered_yield=1).
-   Persists into inner proc literal bodies so { yield } forwards the block
-   param (g_lowered_blk_name, or the synthetic __yblk__). */
-#define g_yblk_celled (g_cg.fn.yblk_celled)
-/* the enclosing inline's forwarded proc block (g_yield_proc_ref) and its
-   slot type, parked for the spliced caller block the same way */
-/* the forwarded proc one level further out still, the same pairing
-   g_yield_self_fallback2 keeps for self: a literal block (B) handed to an
-   inlined callee (M1) that itself hands B on into a second inlined callee
-   (M2, `{ |x| yield x }`) needs B's OWN g_yield_proc_ref (the proc M1 was
-   given, if M1 forwards ITS block by name via `.call`) to survive M2's own
-   entry, which otherwise overwrites g_yield_proc_ref_fallback with M1's
-   (irrelevant) value before B's body is ever spliced. */
 
 /* When set (--line-map / --debug), emit `#line N "file"` directives
    at statement boundaries so a C compile error is reported against the
@@ -1211,8 +1049,6 @@ typedef struct {
   RescueSave rescue_save[MAX_ENSURE_DEPTH];
 } CgEnsureStacks;
 extern CgEnsureStacks g_eh;
-#define g_ensure_stack      (g_eh.ensure)
-#define g_rescue_save_stack (g_eh.rescue_save)
 /* Emit the pop that leaves the exception frames above pop_base AND pops the
    sp_rescue_sp handler for each rescue body crossed. Replaces the bare
    `sp_exc_top -= N;` emission at every non-local-exit site. When guard != NULL
@@ -1241,10 +1077,6 @@ typedef struct {
   Buf pd_defs;
 } CgProcBufs;
 extern CgProcBufs g_pbuf;
-#define g_procs       (g_pbuf.procs)
-#define g_proc_protos (g_pbuf.proc_protos)
-#define g_pd_protos   (g_pbuf.pd_protos)
-#define g_pd_defs     (g_pbuf.pd_defs)
 void pd_emit_used(const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 /* The unit a function being emitted belongs to: its temps restart at _t1
    (unit_begin resets g_tmp), and a file-scope symbol a method makes while it
@@ -1282,10 +1114,6 @@ void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
    use sites as `re_pat_name(i)`. */
 typedef struct { char **src; int *flg; char **name; char **call; int count, cap; } CgRegexTable;
 extern CgRegexTable g_re;
-#define g_re_src   (g_re.src)
-#define g_re_flg   (g_re.flg)
-#define g_re_count (g_re.count)
-#define g_re_cap   (g_re.cap)
 
 
 /* A set of local names (borrowed pointers into the node table). */
@@ -1299,8 +1127,6 @@ int stmts_diverge(Compiler *c, int stmts);
 /* Distinct out-of-int64 integer literals, shared per TU (see codegen_util.c). */
 typedef struct { char **val; int n, cap; } CgBiglTable;
 extern CgBiglTable g_bigl;
-#define g_bigl_val (g_bigl.val)
-#define g_bigl_n   (g_bigl.n)
 int bigl_intern(const char *v);
 /* the slot of a literal already interned, -1 when none (an emitter asks this
    after the table is written, so it never adds one) */
@@ -1331,7 +1157,7 @@ typedef struct {
   int has_dyn_syms, obj_range_used, iter_collect_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
-  int re_init_needed, exc_reinit_hook;
+  int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
 } CgProgFlags;
@@ -1342,48 +1168,6 @@ static inline void cg_prog_flags_reset(void) {
   memset(&g_cgp, 0, sizeof g_cgp);
   g_cgp.tu_poly_values = 1;
 }
-#define g_uses_symbols            (g_cgp.uses_symbols)
-#define g_uses_marshal            (g_cgp.uses_marshal)
-#define g_uses_program_name       (g_cgp.uses_program_name)
-#define g_uses_ors                (g_cgp.uses_ors)
-#define g_uses_regex              (g_cgp.uses_regex)
-#define g_uses_argv               (g_cgp.uses_argv)
-#define g_writes_rs               (g_cgp.writes_rs)   /* the program assigns $/ (sp_rs) */
-#define g_uses_threads            (g_cgp.uses_threads)
-#define g_uses_thread_current     (g_cgp.uses_thread_current)
-#define g_uses_finalizers         (g_cgp.uses_finalizers)
-#define g_uses_traps              (g_cgp.uses_traps)
-#define g_uses_ensure             (g_cgp.uses_ensure)
-#define g_reads_match_regs        (g_cgp.reads_match_regs)
-#define g_emit_sym_rt             (g_cgp.emit_sym_rt)
-#define g_tu_poly_values          (g_cgp.tu_poly_values)
-#define g_emit_class_names        (g_cgp.emit_class_names)
-#define g_emit_obj_dispatch       (g_cgp.emit_obj_dispatch)
-#define g_needs_proc_poly_argslot (g_cgp.needs_proc_poly_argslot)
-#define g_needs_at_exit           (g_cgp.needs_at_exit)
-#define g_needs_class_machinery   (g_cgp.needs_class_machinery)
-#define g_has_user_global_marks   (g_cgp.has_user_global_marks)
-#define g_has_user_cmp            (g_cgp.has_user_cmp)
-#define g_has_user_binop          (g_cgp.has_user_binop)
-#define g_has_user_aset           (g_cgp.has_user_aset)
-#define g_has_user_coerce         (g_cgp.has_user_coerce)
-#define g_has_user_to_io          (g_cgp.has_user_to_io)
-#define g_has_user_write          (g_cgp.has_user_write)
-#define g_has_user_init_copy      (g_cgp.has_user_init_copy)
-#define g_has_user_succ           (g_cgp.has_user_succ)
-#define g_has_dyn_syms            (g_cgp.has_dyn_syms)
-#define g_obj_range_used          (g_cgp.obj_range_used)
-#define g_iter_collect_emitted    (g_cgp.iter_collect_emitted)
-#define g_obj_deconstruct_pm_proto (g_cgp.obj_deconstruct_pm_proto)
-#define g_gen_obj_hash            (g_cgp.gen_obj_hash)
-#define g_gen_obj_to_json         (g_cgp.gen_obj_to_json)
-#define g_gen_obj_to_h            (g_cgp.gen_obj_to_h)
-#define g_gen_obj_struct_values   (g_cgp.gen_obj_struct_values)
-#define g_gen_cls_answers         (g_cgp.gen_cls_answers)
-#define g_gen_obj_with            (g_cgp.gen_obj_with)
-#define g_gen_obj_hashkey         (g_cgp.gen_obj_hashkey)
-#define g_gen_obj_valeq           (g_cgp.gen_obj_valeq)
-#define g_re_init_needed          (g_cgp.re_init_needed)
 
 /* A sub! / gsub! beside which, or in whose receiver, argument or block, a
    sub of another call may run (sub_bang_reenters): the bang arm names its
@@ -1392,19 +1176,15 @@ static inline void cg_prog_flags_reset(void) {
    says whether its loop found a match. */
 typedef struct { int id, tm, chk_id, tsb, tob, tsml; } CgSubBang;
 extern CgSubBang g_sub_bang;
-#define g_sub_bang_id (g_sub_bang.id)
-#define g_sub_bang_tm (g_sub_bang.tm)
-#define g_stmt_cur (g_cg.fn.stmt_cur)
-#define g_stmt_prev (g_cg.fn.stmt_prev)         /* codegen_stmt.c: the statement being emitted */
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
    function encloses): one that sets a trap runs the trap's proc there
    (sp_sig_run_pending), one with no thread raises the default SIGINT or
    SIGTERM there (sp_sig_poll_raise, which returns while sp_sig_default_pending[0] and
    sp_sig_default_pending[1] are 0) */
-static inline int sig_polls(void) { return g_uses_traps || !g_uses_threads; }
+static inline int sig_polls(void) { return g_cgp.uses_traps || !g_cgp.uses_threads; }
 static inline const char *sig_poll_stmt(void) {
-  return g_uses_traps ? "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending()"
+  return g_cgp.uses_traps ? "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending()"
                       : "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_poll_raise()";
 }
 int poll_scope_on_cycle(Compiler *c, int si);
@@ -1525,6 +1305,7 @@ int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 int visible_cls_id(Compiler *c, int k);
+int iof_skip_has(const char *skip, int k);
 int visible_as_target(Compiler *c, int k, int target);
 /* Does the class, an ancestor, or a module one of them includes include
    module mod? class_mixin_set's modules: the load record's includes along the
@@ -1558,6 +1339,7 @@ const char *ctor_rt_id(const char *cls, char *out, size_t n);
 int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an object of it may exist) */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
+void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
 void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
@@ -2052,7 +1834,7 @@ int str_literal_ascii(const NodeTable *nt, int id);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);
 int nameset_has(NameSet *s, const char *nm);
 static inline int cg_is_captured(const char *nm) {
-  return g_cap_struct && g_cap_names && nm && nameset_has(g_cap_names, nm);
+  return g_cg.fn.cap_struct && g_cg.fn.cap_names && nm && nameset_has(g_cg.fn.cap_names, nm);
 }
 int builtin_display_any(Compiler *c);
 int builtin_display_has_to_s(Compiler *c, const char *cls);
@@ -2135,11 +1917,6 @@ typedef struct {
   int call_id;
 } CgNdState;
 extern CgNdState g_nd;
-#define g_ndecide      (g_nd.decide)
-#define g_ndecide_cap  (g_nd.decide_cap)
-#define g_ndtarget     (g_nd.target)
-#define g_ndtarget_cap (g_nd.target_cap)
-#define g_nd_call_id   (g_nd.call_id)
 void nd_stamp(int id, int kind);
 void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add);
 int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm);
@@ -2171,8 +1948,6 @@ extern CgDiagList g_diag;
    printed again while a deferral tries its statement in a finer form
    (defer_retry_finer) */
 extern int g_unsup_mute_lo, g_unsup_mute_hi;
-#define g_diags  (g_diag.items)
-#define g_ndiags (g_diag.n)
 typedef struct {
   jmp_buf recover;     /* per-unit recovery point, armed by the driver */
   int armed;           /* nonzero while a recovery point is live */
@@ -2182,13 +1957,8 @@ typedef struct {
   int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
 } CgUnsupState;
 extern CgUnsupState g_unsup;
-#define g_unsup_recover  (g_unsup.recover)
-#define g_unsup_armed    (g_unsup.armed)
-#define g_unsup_quiet    (g_unsup.quiet)
-#define g_unsup_probe    (g_unsup.probe)
-#define g_deferred_diags (g_unsup.deferred_diags)
-#define g_stmt_deferrals (g_unsup.stmt_deferrals)
 int defer_refusals(void);
+void unsupported_feature_in_place(Compiler *c, int id, const char *msg);   /* a deferred refusal its emitter raises (codegen_util.c) */
 /* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
 int defer_refusals_at(const Compiler *c, int node);
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
@@ -2196,7 +1966,6 @@ int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
    that method as its body (codegen.c), or NULL */
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
-#define g_open_defaults (g_cg.fn.open_defaults)        /* parameter defaults being emitted, innermost last */
 /* The compiled conversion method a statically-typed user object reaches at a
    typed slot (CRuby's implicit conversion protocol), or -1: `conv` is "to_str"
    or "to_int" and `want` the slot's type, which the method's declared return
@@ -2434,7 +2203,6 @@ char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags writ
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int cvar_removed_somewhere(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
-#define g_ivar_nil_guarded_id (g_cg.fn.ivar_nil_guarded_id)
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 /* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
 int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
@@ -2767,12 +2535,21 @@ void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf 
 void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b);
 void emit_struct_members_ctor_name(Compiler *c, int cid, Buf *b);
 void emit_pool_fwd(Compiler *c, int cid);
+void emit_pool_fwd_ahead(Compiler *c, int cid);
+/* A run-time-name send's switch over the name, from b[start] (`sp_RbVal _r<t>; switch (_t<t>) {`) to
+   the end of b, written once as a function that each send of the same switch calls (switch_share). */
+void dsend_share(Compiler *c, Buf *b, size_t start, int t);
+/* A block's function `body`, about to go at the end of procs after its parameter
+   tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
+   same but for its id and temps (those then blanked, the body not to be written), else NULL. */
+const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);
 void ahead_body_leave(Compiler *c);
 void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b);
 void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at);
+void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt);
 int declare_default_locals(Compiler *c, Scope *m, int dnode);
 int arg_wants_root(Compiler *c, TyKind pt, int provided);
 int boxed_arg_wants_root(Compiler *c, int node);   /* codegen_call_class.c */
@@ -3082,6 +2859,7 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_includes_module(Compiler *c, int cid, int mod);
+int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
@@ -3320,16 +3098,12 @@ typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, e
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
                  int blank_slate_id; int native_handle_node; } ArmCtx;
 extern ArmCtx g_arm;
-#define g_pd_skip (g_arm.pd_skip)
-#define g_prbd_skip (g_arm.prbd_skip)
-#define g_poly_builtin_arm (g_arm.builtin_arm)
-#define g_native_handle_node (g_arm.native_handle_node)
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
-static inline int view_builtin_arm_call(int id) { return g_poly_builtin_arm && g_pd_skip == id; }
+static inline int view_builtin_arm_call(int id) { return g_arm.builtin_arm && g_arm.pd_skip == id; }
 static inline int native_handle_wanted(const Compiler *c, int id) {
   if (id < 0) return 0;
-  return g_native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
+  return g_arm.native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
 }
 /* Whether emit_call_lifted wraps call `id`'s handle result in sp_strbuf_read(...). */
 static inline int call_lifted_reads_bytes(Compiler *c, int id) {
@@ -3417,8 +3191,8 @@ const char *view_held_text(int node);
 void view_hold(int slot);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
 static inline void emit_argov_handle(int slot, Buf *b) {
-  const char *t = g_argov_text[slot];
-  if (g_argov_flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
+  const char *t = g_argov.text[slot];
+  if (g_argov.flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
   int ht = g_argov.temps[slot].read_handle;
   if (ht >= 0) { buf_printf(b, "_t%d", ht); return; }
   if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
@@ -3649,6 +3423,12 @@ int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_dig_n(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_sum1(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_concat(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_block_index(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_each_index(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_prepend(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_index_v(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b);
@@ -3715,7 +3495,6 @@ int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b);
 int emit_hash_new_arg_guard_boxed(Compiler *c, int id, Buf *b);
 int emit_hash_new_capacity_wrap(Compiler *c, int id, Buf *b, int boxed);
 void emit_hash_new_capacity_check(Compiler *c, int cap, Buf *b);
-#define g_hash_cap_inner (g_cg.fn.hash_cap_inner)
 int emit_blockless_enumerator(Compiler *c, int id, Buf *b);
 int emit_string_line_operands(Compiler *c, int recv, int argc, const int *argv,
                              int *receiver, int *separator, int *keywords, int *count, Buf *b);
@@ -3900,6 +3679,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
    whose target is Kernel's function (emit_kernel_fn, cplan_send_kernel_fn); 0 for any other receiver */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
+int kernel_loop_body(Compiler *c, int id, int blk);   /* Kernel#loop's block body; refuses a `&x` left as written */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);
 int int_value_plain(Compiler *c, int node);   /* an Integer that can never be nil */
 int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b, int indent);
@@ -4037,8 +3817,6 @@ typedef struct {
   unsigned emitted;  /* implicit conversions emitted so far; read as a delta */
 } CgConvState;
 extern CgConvState g_conv;
-#define g_conv_hold    (g_conv.hold)
-#define g_conv_emitted (g_conv.emitted)
 /* What a refusal deferred under --defer-refusals rolls back: the text
    written since defer_mark, g_pre's, the conversion hold, the unit state.
    The caller arms g_unsup_recover with its own setjmp in between. */
@@ -4213,8 +3991,6 @@ int ivar_node_slot(Compiler *c, int node, int *cid, int *iv);
 int ivar_read_slot_is_oint(Compiler *c, int node);
 /* an Integer literal as a C constant (INT64_MIN spelled as an expression) */
 void emit_int_lit(Buf *b, long long v);
-/* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
-#define g_value_discarded (g_cg.fn.value_discarded)
 /* can a `next` (kind VJ_NEXT) or a `break` (VJ_BREAK) that leaves this
    block body hand the slot a nil: a bare one, one of nil, a value that can be
    nil (codegen_call.c) */
@@ -4226,7 +4002,6 @@ typedef struct { int node; const char *type; } CgNsubCast;
 extern CgNsubCast g_nsub_cast;
 void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *argv, Buf *b);
 void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b); /* the handle form of a keeps binding a super reaches (#9258) */
-#define g_native_into (g_cg.fn.native_into)
 /* member i of class ci read as `expr` through `objprefix` ("_t3->"), boxed
    with its nil: an Integer / Float member by its nil bit (codegen.c) */
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b);
@@ -4266,9 +4041,6 @@ void emit_float_pair_in_order(Compiler *c, const char *r, int r_oint, const char
 int poly_ivar_unset_marked(Compiler *c, int cid, int iv);
 typedef struct { int node; const char *op; int done; } CgCheckOp;
 extern CgCheckOp g_ck;
-#define g_ck_node (g_ck.node)
-#define g_ck_op   (g_ck.op)
-#define g_ck_done (g_ck.done)
 extern const char g_ck_opnd[];
 /* the leaf slot read emit_expr is rendering is wanted as its own oint
    (codegen_expr.c) */
@@ -4343,12 +4115,8 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 void emit_cext_dispatch(Compiler *c, Buf *b);
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
-#define g_face_oint_id  (g_face_oint.id)
-#define g_face_oint_got (g_face_oint.got)
 typedef struct { int recv, cls; } CgTimesubView;
 extern CgTimesubView g_timesub_view;
-#define g_timesub_view_recv (g_timesub_view.recv)
-#define g_timesub_view_cls  (g_timesub_view.cls)
 /* codegen_call.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
    `sp_pd_`; on the first ask make fills its prototype and definition */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);

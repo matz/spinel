@@ -3996,6 +3996,21 @@ const char *sp_str_cmp_conv(sp_RbVal r, sp_RbVal obj) {
   return NULL;
 }
 
+/* Keep the converted String itself for callers such as ENV that need its
+   encoding as well as its bytes. Ask the singleton method just once. */
+static sp_RbVal sp_class_arg_string(sp_RbVal v) {
+  if (v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_str_fn) {
+    int found;
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal r = sp_class_user_to_str_fn((sp_Class){v.v.i, NULL}, &found);
+    if (found) {
+      (void)sp_obj_to_str_answer(r, sp_poly_class_name(v));
+      return r;
+    }
+  }
+  sp_raise_no_str_conversion(v);
+}
+
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   if (v.tag == SP_TAG_NIL)
@@ -4012,20 +4027,8 @@ const char *sp_poly_arg_str_chk_slow(sp_RbVal v) {
     sp_raise_cls("TypeError", "no implicit conversion of Float into String");
   if (v.tag == SP_TAG_SYM)
     sp_raise_cls("TypeError", "no implicit conversion of Symbol into String");
-  /* A class with a singleton to_str converts through it; the rest of the builtin objects have none. */
-  if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_str_fn) {
-    int found;
-    SP_GC_ROOT_RBVAL(v);
-    sp_RbVal r = sp_class_user_to_str_fn((sp_Class){v.v.i, NULL}, &found);
-    if (found) {
-      const char *bytes = sp_strface_b_box(r);
-      if (bytes) return bytes;
-      (void)sp_obj_to_str_answer(r, sp_poly_class_name(v));
-    }
-  }
-  if ((v.tag == SP_TAG_OBJ && v.cls_id < 0) || v.tag == SP_TAG_CLASS)
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                         sp_poly_class_name(v)));
+  if (v.tag == SP_TAG_CLASS) return sp_strface_b_box(sp_class_arg_string(v));
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0) sp_raise_no_str_conversion(v);
   return sp_poly_arg_str_slow(v);
 }
 
@@ -12851,7 +12854,8 @@ sp_RbVal sp_env_store_arg(sp_RbVal value) {
     }
     sp_raise_no_str_conversion(value);
   }
-  if (value.tag == SP_TAG_ENCODING || value.tag == SP_TAG_CLASS) sp_raise_no_str_conversion(value);
+  if (value.tag == SP_TAG_CLASS) return sp_class_arg_string(value);
+  if (value.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(value);
   (void)sp_poly_arg_str_chk_slow(value);
   return sp_box_nil();
 }

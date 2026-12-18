@@ -24223,6 +24223,273 @@ static void oa_return_sources(Compiler *c, OaCtx *ctx) {
   }
 }
 
+/* The supers of the program, for oa_reflective_uses: each one's method
+   name (NULL: any name), the class it runs in (-1: any class), whether it
+   runs in a class method (its lookup climbs the singleton classes), and
+   whether it keeps its own class's method of the name too (own), and
+   whether it reaches the method in the classes below its class as well
+   (down: Class#new run from an inherited `self.new`). */
+typedef struct { const char **name; int *cls; unsigned char *cm, *own, *down; int n, cap; } OaSupers;
+static void oa_supers_add(OaSupers *su, const char *name, int cls, int cm, int own, int down) {
+  for (int i = 0; i < su->n; i++)
+    if (su->cls[i] == cls && su->cm[i] == cm &&
+        (su->name[i] == name || (su->name[i] && name && sp_streq(su->name[i], name)))) {
+      su->own[i] |= (unsigned char)own;
+      su->down[i] |= (unsigned char)down;
+      return;
+    }
+  if (su->n == su->cap) {
+    su->cap = su->cap ? su->cap * 2 : 8;
+    su->name = sp_xrealloc(su->name, sizeof *su->name * (size_t)su->cap);
+    su->cls = sp_xrealloc(su->cls, sizeof *su->cls * (size_t)su->cap);
+    su->cm = sp_xrealloc(su->cm, sizeof *su->cm * (size_t)su->cap);
+    su->own = sp_xrealloc(su->own, sizeof *su->own * (size_t)su->cap);
+    su->down = sp_xrealloc(su->down, sizeof *su->down * (size_t)su->cap);
+  }
+  su->name[su->n] = name; su->cls[su->n] = cls; su->cm[su->n] = (unsigned char)cm;
+  su->own[su->n] = (unsigned char)own; su->down[su->n] = (unsigned char)down; su->n++;
+}
+/* The name a `super` runs under: its def's, or the Symbol of the
+   define_method whose block holds it. Where the parent map reaches neither
+   (a node a later round put in, or no map), the method scope it sits in
+   names it; NULL (any) when nothing does, the define_method's name is
+   computed, or the super is in a block while some define_method takes its
+   body by value (dm_any). */
+static const char *oa_super_method_name(Compiler *c, const int *par, int nc, int id, const Scope *ss, int dm_any) {
+  const NodeTable *nt = c->nt;
+  const char *fallback = ss && ss->def_node >= 0 ? ss->name : NULL;
+  if (!par || id >= nc) return fallback;
+  for (int q = par[id]; q >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode) return nt_str(nt, q, "name");
+    /* a block or lambda a define_method may take as its body by value
+       (`define_method(:via, &blk)`, `define_method(:via, l)`) runs its
+       super under that method's name, not the def it was written in */
+    if (dm_any && (k == NK_BlockNode || k == NK_LambdaNode)) return NULL;
+    if (k == NK_BlockNode && par[q] >= 0 && nt_kind(nt, par[q]) == NK_CallNode) {
+      int call = par[q];
+      const char *cn = nt_str(nt, call, "name");
+      if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method"))) {
+        int args = nt_ref(nt, call, "arguments"), argc = 0;
+        const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+        return argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
+      }
+    }
+  }
+  return fallback;
+}
+/* Does the subtree write anything (an assignment, an operator write, a
+   multiple-assignment target)? A value passed through a write
+   (`super(ys = xs)`) is no plain read of what it passes. */
+static int oa_subtree_writes(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  const char *t = nt_type(nt, node);
+  if (t && (strstr(t, "Write") || strstr(t, "Target"))) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch);)
+    if (oa_subtree_writes(nt, ch)) return 1;
+  return 0;
+}
+static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
+  const NodeTable *nt = c->nt;
+  OaSupers su; memset(&su, 0, sizeof su);
+  /* does some define_method take its body other than as a literal block? */
+  int dm_any = 0;
+  const char *dms[2] = { "define_method", "define_singleton_method" };
+  for (int di = 0; di < 2 && !dm_any; di++)
+    for (int call = an_calls_named_first(c, dms[di]); call >= 0 && !dm_any; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int args = nt_ref(nt, call, "arguments"), argc = 0, blk = nt_ref(nt, call, "block");
+      if (args >= 0) nt_arr(nt, args, "arguments", &argc);
+      if (argc >= 2 || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) dm_any = 1;
+    }
+  const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  /* an instance `initialize` only `new` calls: no call names it, and no
+     name is computed. Its calls are per class, never one shared by an
+     override and the method it overrides. */
+  int init_by_new = !c->names_by_value && !elab_runs_unseen(c);
+  for (int call = an_calls_named_first(c, "initialize"); call >= 0 && init_by_new; call = an_calls_named_next(call))
+    if (nt_kind(nt, call) == NK_CallNode) init_by_new = 0;
+  for (int ki = 0; ki < 2; ki++)
+    NT_FOREACH_KIND(nt, sk[ki], id) {
+      Scope *ss = comp_scope_of(c, id);
+      const char *sn = oa_super_method_name(c, par, nc, id, ss, dm_any);
+      int cm = ss ? ss->is_cmethod : 0;
+      /* The override's own parameters stay boxed with the method it
+         overrides: a call on a receiver of either class passes its one
+         argument to both, and a bare `super` passes them on. Not for an
+         `initialize` that `new` alone calls with `super(...)`: its
+         arguments are reads the pass sees, which kill what they read --
+         where none of them writes (a value passed through
+         `super(ys = xs)` is read by the write, not by the super). */
+      int own = !(sk[ki] == NK_SuperNode && init_by_new && !cm && sn && sp_streq(sn, "initialize") &&
+                  !oa_subtree_writes(nt, id));
+      oa_supers_add(&su, sn, ss ? ss->class_id : -1, cm, own, 0);
+      /* a class method `new` that supers runs Class#new, which hands its
+         arguments on to `initialize` in the receiver's chain: the class's
+         own, an ancestor's, or a subclass's that inherits the `new` */
+      if (cm && sn && sp_streq(sn, "new")) oa_supers_add(&su, "initialize", ss ? ss->class_id : -1, 0, 1, 1);
+    }
+  /* An alias's two names are one body. A super in a method an alias
+     names looks up the name the alias copies (`alias_method :via, :orig`;
+     a subclass's `via` supers into `orig`'s body), and a method holding a
+     super that an alias names is the alias's method as well: a call of
+     the alias name on a receiver of its class or the parent's passes the
+     one argument to both, so the parent's method of that name keeps the
+     same representation. Both ways, along chains of aliases. */
+  for (int grew = 1; grew;) {
+    grew = 0;
+    for (int ci = 0; ci < c->nclasses; ci++)
+      for (int a = 0; a < c->classes[ci].naliases; a++)
+        for (int i = 0, n0 = su.n; i < n0; i++) {
+          const char *nw = c->classes[ci].alias_new[a], *old = c->classes[ci].alias_old[a];
+          if (!su.name[i] || !nw || !old) continue;
+          const char *other = sp_streq(su.name[i], nw) ? old : sp_streq(su.name[i], old) ? nw : NULL;
+          if (!other) continue;
+          int before = su.n;
+          oa_supers_add(&su, other, su.cls[i], su.cm[i], su.own[i], su.down[i]);
+          if (su.n > before) grew = 1;
+        }
+  }
+  return su;
+}
+/* Is class mc in the ancestry of a class that mixes in module mod, or of
+   one mixing in a module that mixes mod in? A super in a module's method
+   runs in each of those classes. A module mixed in where the program
+   cannot follow (a top-level include, a computed or unseen one) may sit
+   in any class's ancestry. */
+static int oa_module_super_reaches(Compiler *c, int mod, int mc) {
+  if (c->names_by_value || elab_runs_unseen(c)) return 1;
+  for (int t = 0; t < c->ntoplevel_includes; t++)
+    if (c->toplevel_includes[t] == mod) return 1;
+  int nc = c->nclasses;
+  unsigned char *in = sp_xmalloc((size_t)(nc > 0 ? nc : 1));
+  memset(in, 0, (size_t)(nc > 0 ? nc : 1));
+  in[mod] = 1;
+  /* every module and class that mixes mod in, directly or through
+     another module */
+  for (int grew = 1; grew;) {
+    grew = 0;
+    for (int k = 0; k < nc; k++) {
+      if (in[k]) continue;
+      const ClassInfo *ck = &c->classes[k];
+      for (int j = 0; j < ck->nincluded_mods && !in[k]; j++)
+        if (ck->included_mods[j] >= 0 && ck->included_mods[j] < nc && in[ck->included_mods[j]]) in[k] = 1;
+      for (int j = 0; j < ck->nprepended_mods && !in[k]; j++)
+        if (ck->prepended_mods[j] >= 0 && ck->prepended_mods[j] < nc && in[ck->prepended_mods[j]]) in[k] = 1;
+      if (in[k]) grew = 1;
+    }
+  }
+  int hit = 0;
+  for (int k = 0; k < nc && !hit; k++) {
+    if (!in[k] || k == mod) continue;
+    for (int x = k; x >= 0 && !hit; x = c->classes[x].parent)
+      if (x == mc) hit = 1;
+  }
+  free(in);
+  return hit;
+}
+/* May the program take a method named sn away (remove_method,
+   undef_method, `undef`), by that name or a computed one? */
+static int oa_name_may_be_removed(Compiler *c, const char *sn) {
+  const NodeTable *nt = c->nt;
+  const char *rm[2] = { "remove_method", "undef_method" };
+  for (int ri = 0; ri < 2; ri++)
+    for (int call = an_calls_named_first(c, rm[ri]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int args = nt_ref(nt, call, "arguments"), argc = 0;
+      const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+      if (argc == 0) return 1;
+      for (int k = 0; k < argc; k++) {
+        NodeKind ak = nt_kind(nt, argv[k]);
+        const char *v = ak == NK_SymbolNode ? nt_str(nt, argv[k], "value")
+                      : ak == NK_StringNode ? nt_str(nt, argv[k], "content") : NULL;
+        if (!v || sp_streq(v, sn)) return 1;
+      }
+    }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int nn = 0;
+    const int *names = nt_arr(nt, u, "names", &nn);
+    for (int k = 0; k < nn; k++) {
+      const char *v = nt_kind(nt, names[k]) == NK_SymbolNode ? nt_str(nt, names[k], "value") : NULL;
+      if (!v || sp_streq(v, sn)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does class x define an instance (cm 0) or class (cm 1) method named sn
+   itself, with a def that is surely in effect: written in a class body,
+   not inside another method's (which may never run), and no
+   remove_method or undef in the program may take the name away. */
+static int oa_class_defines(Compiler *c, int x, const char *sn, int cm) {
+  if (!sn || x < 0 || oa_name_may_be_removed(c, sn)) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != x || sc->def_node < 0 || !sc->name || (sc->is_cmethod != 0) != (cm != 0) ||
+        !sp_streq(sc->name, sn))
+      continue;
+    int nested = !par;
+    for (int q = par && sc->def_node < nt->count ? par[sc->def_node] : -1; q >= 0 && !nested; q = par[q]) {
+      NodeKind k = nt_kind(nt, q);
+      if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) break;
+      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) nested = 1;
+    }
+    if (!nested) return 1;
+  }
+  return 0;
+}
+/* Can a super named sn in class rc run on up to Object, where a
+   top-level def lives? Not when a class above rc defines sn itself: the
+   super stops there (a super in that method is a super of its own), a
+   class method's at a class method of the name. A
+   module mixed in anywhere along the way may define it, and may super on,
+   so that chain reaches. */
+static int oa_super_may_reach_object(Compiler *c, int rc, const char *sn, int cm) {
+  if (!sn || comp_class_is_module(c, &c->classes[rc])) return 1;
+  for (int x = rc; x >= 0; x = c->classes[x].parent) {
+    const ClassInfo *cx = &c->classes[x];
+    if (cx->nincluded_mods || cx->nprepended_mods) return 1;
+    if (x != rc && oa_class_defines(c, x, sn, cm)) return 0;
+  }
+  return 1;
+}
+/* May one of the supers reach method m? Its name (or the name m is an
+   alias copy of) is the super's, and m's class is the super's class or an
+   ancestor of it. The override's own method too: a call on a receiver of
+   either class passes the one argument to both, so their parameters keep
+   one representation (and a bare `super` passes the override's on). A
+   module's method may be anywhere in an ancestry; a super in a module's
+   method reaches the classes mixing it in (oa_module_super_reaches); a
+   top-level def, only a super that runs on up to Object
+   (oa_super_may_reach_object). */
+static int oa_super_may_reach(Compiler *c, const OaSupers *su, const Scope *m) {
+  for (int i = 0; i < su->n; i++) {
+    const char *sn = su->name[i];
+    if (sn && !(m->name && sp_streq(m->name, sn)) && !(m->alias_of && sp_streq(m->alias_of, sn))) continue;
+    int rc = su->cls[i], mc = m->class_id;
+    if (rc < 0 || comp_class_is_module(c, &c->classes[mc < 0 ? rc : mc])) return 1;
+    if (mc < 0) {
+      if (oa_super_may_reach_object(c, rc, sn, su->cm[i])) return 1;
+      continue;
+    }
+    if (comp_class_is_module(c, &c->classes[rc])) {
+      if (oa_module_super_reaches(c, rc, mc)) return 1;
+      continue;
+    }
+    for (int x = su->own[i] ? rc : c->classes[rc].parent; x >= 0; x = c->classes[x].parent) {
+      if (x == mc) return 1;
+      /* Class#new runs the first initialize up the receiver's chain; a
+         super in that one is a super of its own */
+      if (su->down[i] && oa_class_defines(c, x, sn, 0)) break;
+    }
+    if (su->down[i])
+      for (int x = mc; x >= 0; x = c->classes[x].parent)
+        if (x == rc) return 1;
+  }
+  return 0;
+}
 static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls) {
   const NodeTable *nt = c->nt;
   OAS *sl = ctx->sl;
@@ -24257,6 +24524,23 @@ static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls) {
       if (mn && anh_has(&spelled, mn) && (anh_has(&supered, mn) || an_name_run_spelled(c, mn))) sl[i].alive = 0;
     }
   anh_free(&spelled); anh_free(&supered);
+  /* 5d. `super` hands the method it overrides arguments no call edge
+         carries: `super(ys)` its own values, a bare `super` the override's
+         parameters. Narrowed from its direct callers alone, the overridden
+         method's parameter was handed another class's Array through
+         `super` (TypeError, README 858). So a parameter stays boxed where a
+         `super` may reach its method (oa_super_may_reach): one of the name
+         the `super` runs under, in its class or an ancestor. */
+  {
+    OaSupers su = oa_collect_supers(c, ctx->par, ctx->nc);
+    if (su.n)
+      for (int i = 0; i < n; i++) {
+        if (sl[i].ici >= 0 || !sl[i].lv || sl[i].sidx < 0) continue;
+        Scope *m = &c->scopes[sl[i].sidx];
+        if (oa_lv_is_param(m, sl[i].lv) && oa_super_may_reach(c, &su, m)) sl[i].alive = 0;
+      }
+    free(su.name); free(su.cls); free(su.cm); free(su.own); free(su.down);
+  }
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
   if (ctx->has_const_slot) {

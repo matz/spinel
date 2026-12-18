@@ -7794,6 +7794,18 @@ int comp_scope_may_run(Compiler *c, int s) {
   return c->scopes[s].reachable && !comp_scope_copied_away(c, s);
 }
 
+/* Is scope s reached only by calls that pass it a count of arguments it
+   cannot take? Each raises ArgumentError before the body runs (the call's
+   arm or its emission checks the count first, poly_arm_count), so the body
+   never runs, though the method is emitted for those calls to name. A
+   0-argument `rule.attribute` on a receiver of no known class lists a
+   class's 2-parameter `attribute` macro among its targets: the macro's
+   define_method of a parameter's name was refused. */
+int comp_scope_only_miscalled(const Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  return sc->reachable && sc->reach_miscalled && !sc->reach_called;
+}
+
 /* Is `name` the name of a hidden copy of the given kind? A SHADOW_PREP name is
    generated apart from every method the program names (comp_shadow_name), so
    a scope of that name is a copy or none is. A SHADOW_INC name is not checked,

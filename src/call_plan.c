@@ -18401,12 +18401,20 @@ static int cplan_user_names(Compiler *c, const char *name) {
    walk_scope assigns every node -- including those inside blocks -- the
    enclosing method's scope, and the emit loop emits a scope's body only when
    it may run as itself (comp_scope_may_run) */
-static int cplan_reachable(Compiler *c, int id) {
+static int cplan_written_out(Compiler *c, int id) {
   if (nt_int(c->nt, id, "refusal_dead", 0)) return 0;
   int proc = nt_int(c->nt, id, "refusal_proc", -1);
   if (proc >= 0 && proc_literal_uncalled(c, proc)) return 0;
   int sc = c->nscope[id];
   return sc >= 0 && sc < c->nscopes && comp_scope_may_run(c, sc);
+}
+/* ...and some call may run it: where every call passes a count of arguments
+   the method cannot take, each raises ArgumentError first
+   (comp_scope_only_miscalled). Not asked for a call that has no C of its own
+   (a send or a const_get of a run-time name): its body is written out all the
+   same, and the call is refused there without saying why. */
+static int cplan_reachable(Compiler *c, int id) {
+  return cplan_written_out(c, id) && !comp_scope_only_miscalled(c, c->nscope[id]);
 }
 
 int g_dedit_send_refusal = -1;
@@ -18440,7 +18448,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
      does not cover. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
     if (dn > 0 && (!an_send_name_is_computed(c, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
-  if (!cplan_reachable(c, id)) return NULL;
+  if (!cplan_written_out(c, id)) return NULL;
   /* user-defined: leave to normal dispatch */
   if (cplan_user_names(c, "send") || cplan_user_names(c, "__send__") || cplan_user_names(c, "public_send"))
     return NULL;
@@ -18457,7 +18465,7 @@ static const char *cplan_runtime_const_get_what(Compiler *c, int id) {
   NodeKind k = nt_kind(nt, av[0]);
   if (nt_is_str_or_sym_kind(k)) return NULL;
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return NULL; }
-  if (!cplan_reachable(c, id)) return NULL;
+  if (!cplan_written_out(c, id)) return NULL;
   if (cplan_user_names(c, "const_get")) return NULL;   /* user-defined: normal dispatch */
   return "const_get with a name known only at run time and no class or module "
          "receiver (an instance has no const_get; constants are resolved at compile time)";

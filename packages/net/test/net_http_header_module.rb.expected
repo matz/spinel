@@ -1,0 +1,68 @@
+"1"
+"2"
+2
+2
+"a, b"
+["a", "b"]
+["a", "b", "c"]
+true
+false
+false
+["2"]
+nil
+"a, b, c"
+"dflt"
+"blk nope"
+"key not found: \"nope\""
+["Accept", "My-Custom-Header"]
+Accept=a, b, c;My-Custom-Header=v;
+Accept;My-Custom-Header;
+accept=a, b, c;my-custom-header=v;
+[["accept", "a, b, c"], ["my-custom-header", "v"]]
+["accept", "my-custom-header"]
+["a, b, c", "v"]
+{"accept" => ["a", "b", "c"], "my-custom-header" => ["v"]}
+"header field value cannot include CR/LF"
+"header x has field value \"a\\nb\", this cannot include CR/LF"
+"bytes=10-200"
+[10..200]
+"bytes=1-4"
+"bytes=-5"
+"bytes=1-"
+"bytes=0-9"
+"bytes=-10"
+5...15
+"bytes=5-14"
+[0..9]
+[0..1, 5..-1]
+nil
+"invalid syntax for byte-ranges-specifier: 'items=1-2'"
+nil
+"42"
+42
+"wrong Content-Length format"
+0..499
+500
+"text/html; charset=utf-8"
+"text/html"
+"text"
+"html"
+{"charset" => "utf-8"}
+"application/json"
+false
+true
+true
+false
+true
+"Basic dXNlcjpwYXNz"
+"Basic dTpw"
+"a=1&b=x+y"
+"application/x-www-form-urlencoded"
+"a=1;b=2"
+true
+"1"
+X-A;Accept-Encoding;Accept;User-Agent;
+true
+"a=1, b=2"
+["a=1", "b=2"]
+{"set-cookie" => ["a=1", "b=2"]}

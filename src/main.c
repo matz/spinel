@@ -513,6 +513,9 @@ static void usage(void) {
     "              for constant-branch pruning before require resolution and inference\n"
     "  --embed-file=PATH  Compile a library's whole-file reads of an absolute path into the\n"
     "              binary (may be given more than once)\n"
+    "  --file-prefix-map OLD=NEW  Write a source path that begins with OLD into the C\n"
+    "              as NEW instead (raise frames, Proc and Method locations, __FILE__,\n"
+    "              __dir__, #line); may be given more than once, the last match wins\n"
     "  --strict-require  Refuse an unresolvable require instead of warning\n"
     "  --emit-rbs  Dump inferred type signatures as RBS (-> app.rbs), no binary\n"
     "  --emit-types Dump per-position inferred types + diagnostics as JSON\n"
@@ -1435,6 +1438,14 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--ext-entry")) { g_ext_entries = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext-class")) { g_ext_classes = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext") && i + 1 < argc) { g_ext_target = argv[i + 1]; i += 2; }
+    else if (!strncmp(a, "--file-prefix-map=", 18) || (sp_streq(a, "--file-prefix-map") && i + 1 < argc)) {
+      const char *spec = a[17] == '=' ? a + 18 : argv[i + 1];
+      if (!codegen_file_prefix_map(spec)) {
+        fprintf(stderr, "spinel: --file-prefix-map %s: needs OLD=NEW\n", spec);
+        *exit_code = 1; return 1;
+      }
+      i += a[17] == '=' ? 1 : 2;
+    }
     else if (!strncmp(a, "--embed-file=", 13)) {
       if (!codegen_embed_file(a + 13)) {
         fprintf(stderr, "spinel: --embed-file=%s: needs a readable regular file (absolute path, at most 1 MiB)\n", a + 13);

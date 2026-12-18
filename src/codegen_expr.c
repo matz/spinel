@@ -814,6 +814,8 @@ int frozen_literal_id(Compiler *c, int v) {
   }
   else if ((k == NK_StringNode || k == NK_SourceFileNode) && nt_int(nt, v, "fzl", 0)) {
     const char *s = nt_str(nt, v, "content");
+    char mapped[SP_OUT_PATH_MAX];
+    if (k == NK_SourceFileNode) s = codegen_out_path(s, mapped, sizeof mapped);
     size_t len = !s ? 0 : k == NK_StringNode ? nt_str_len(nt, v, "content") : strlen(s);
     id = fzl_intern_raw(s ? s : "", len);
   }
@@ -1132,6 +1134,7 @@ static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const ch
 }
 
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
+static int untyped_boxed_call(Compiler *c, int node);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
 }
@@ -1264,6 +1267,11 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        share), beside a typed sibling or a raise, is unboxed to the result */
     else if (ab.p && repr_of(c, un).kind == RK_BOXED && res != TY_POLY && !ty_is_untyped(res) &&
              res != TY_VOID && (ty_is_array(res) || ty_is_hash(res)))
+      emit_unbox_text(c, res, ab.p, b);
+    /* ...and so is a call over a boxed receiver the inference left untyped, whose dispatch holds its
+       answer boxed (untyped_boxed_call), beside a typed sibling */
+    else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID &&
+             !ty_is_array(res) && !ty_is_hash(res))
       emit_unbox_text(c, res, ab.p, b);
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */
@@ -3146,8 +3154,8 @@ static int emit_backref_gvar(const char *s, Buf *b) {
 
 static int emit_math_const(const char *s, Buf *b) {
   static const BuiltinScopedConstRow rows[] = {
-    {"PI", "M_PI", SC_RAW},
-    {"E",  "M_E",  SC_RAW},
+    {"PI", "SP_FLT_PI", SC_RAW},
+    {"E",  "SP_FLT_E",  SC_RAW},
   };
   return EMIT_SCOPED_CONST(rows, s, b);
 }
@@ -3681,19 +3689,19 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   }
   if (par_nm && sp_streq(par_nm, "Float")) {
     static const BuiltinScopedConstRow rows[] = {
-      {"MAX",        "DBL_MAX",                 SC_RAW},
-      {"MIN",        "DBL_MIN",                 SC_RAW},
-      {"EPSILON",    "DBL_EPSILON",             SC_RAW},
-      {"INFINITY",   "(1.0/0.0)",               SC_RAW},
+      {"MAX",        "SP_FLT_MAX",                 SC_RAW},
+      {"MIN",        "SP_FLT_MIN",                 SC_RAW},
+      {"EPSILON",    "SP_FLT_EPSILON",             SC_RAW},
+      {"INFINITY",   "SP_FLT_INFINITY",       SC_RAW},
       {"NAN",        "((sp_float)NAN)",         SC_RAW}, /* the quiet NaN, sign bit clear (0.0/0.0 sets it on x86) */
       /* DIG/MANT_DIG/RADIX and the exponent limits are Integer constants */
-      {"DIG",        "((sp_int)DBL_DIG)",       SC_RAW},
-      {"MANT_DIG",   "((sp_int)DBL_MANT_DIG)",  SC_RAW},
+      {"DIG",        "((sp_int)SP_FLT_DIG)",       SC_RAW},
+      {"MANT_DIG",   "((sp_int)SP_FLT_MANT_DIG)",  SC_RAW},
       {"RADIX",      "((sp_int)FLT_RADIX)",     SC_RAW},
-      {"MAX_EXP",    "((sp_int)DBL_MAX_EXP)",   SC_RAW},
-      {"MIN_EXP",    "((sp_int)DBL_MIN_EXP)",   SC_RAW},
-      {"MAX_10_EXP", "((sp_int)DBL_MAX_10_EXP)", SC_RAW},
-      {"MIN_10_EXP", "((sp_int)DBL_MIN_10_EXP)", SC_RAW},
+      {"MAX_EXP",    "((sp_int)SP_FLT_MAX_EXP)",   SC_RAW},
+      {"MIN_EXP",    "((sp_int)SP_FLT_MIN_EXP)",   SC_RAW},
+      {"MAX_10_EXP", "((sp_int)SP_FLT_MAX_10_EXP)", SC_RAW},
+      {"MIN_10_EXP", "((sp_int)SP_FLT_MIN_10_EXP)", SC_RAW},
     };
     if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
@@ -3703,7 +3711,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   /* Complex::I is Complex(0, 1), both components Integer-classed */
   if (par_nm && sp_streq(par_nm, "Complex")) {
     static const BuiltinScopedConstRow rows[] = {
-      {"I", "((sp_Complex){0.0, 1.0, 0})", SC_RAW},
+      {"I", "((sp_Complex){SP_FLT(0.0), SP_FLT(1.0), 0})", SC_RAW},
     };
     if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
@@ -6889,14 +6897,14 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
         buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tl);
       }
       else if (left >= 0 && lnil) buf_printf(b, "(void)(%s); ", (lb.p && lb.p[0]) ? lb.p : "0");
-      else if (left >= 0) buf_printf(b, "sp_float _t%d = %s; ", tl, (lb.p && lb.p[0]) ? lb.p : "0.0");
+      else if (left >= 0) buf_printf(b, "sp_float _t%d = %s; ", tl, (lb.p && lb.p[0]) ? lb.p : "SP_FLT(0.0)");
       buf_drain_to(&rpre, b);
       if (rpoly) {
         buf_printf(b, "sp_RbVal _t%d = %s; ", tr, (rb.p && rb.p[0]) ? rb.p : "sp_box_nil()");
         if (lpoly) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
       }
       else if (right >= 0 && rnil) buf_printf(b, "(void)(%s); ", (rb.p && rb.p[0]) ? rb.p : "0");
-      else if (right >= 0) buf_printf(b, "sp_float _t%d = %s; ", tr, (rb.p && rb.p[0]) ? rb.p : "0.0");
+      else if (right >= 0) buf_printf(b, "sp_float _t%d = %s; ", tr, (rb.p && rb.p[0]) ? rb.p : "SP_FLT(0.0)");
     }
     buf_printf(b, "sp_frange_new%s(", (om || lpoly || rpoly) ? "_o" : "");
     if (lpoly) buf_printf(b, "sp_poly_frange_bound(_t%d, -HUGE_VAL)", tl);
@@ -6906,7 +6914,7 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     }
     else if (left >= 0) {
       if (seq) buf_printf(b, "_t%d", tl);
-      else buf_puts(b, (lb.p && lb.p[0]) ? lb.p : "0.0");
+      else buf_puts(b, (lb.p && lb.p[0]) ? lb.p : "SP_FLT(0.0)");
     }
     else buf_puts(b, "(-HUGE_VAL)");
     buf_puts(b, ", ");
@@ -6917,7 +6925,7 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     }
     else if (right >= 0) {
       if (seq) buf_printf(b, "_t%d", tr);
-      else buf_puts(b, (rb.p && rb.p[0]) ? rb.p : "0.0");
+      else buf_puts(b, (rb.p && rb.p[0]) ? rb.p : "SP_FLT(0.0)");
     }
     else buf_puts(b, "HUGE_VAL");
     buf_printf(b, ", %d", excl);
@@ -7376,11 +7384,19 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
     emit_int_lit(b, nt_int(nt, id, "value", 0)); return;
   }
-  if (ty_k == NK_FloatNode) { const char *v = nt_content(nt, id); buf_puts(b, v ? v : "0.0"); return; }
+  if (ty_k == NK_FloatNode) {
+    /* SP_FLT(x): the runtime decides the type of a Float literal, as it does sp_float's
+       (INFINITY and NAN, which the parser gives for those, are left as they are) */
+    const char *v = nt_content(nt, id);
+    if (!v) v = "SP_FLT(0.0)";
+    if (isdigit((unsigned char)v[0]) || (v[0] == '-' && isdigit((unsigned char)v[1]))) buf_printf(b, "SP_FLT(%s)", v);
+    else buf_puts(b, v);
+    return;
+  }
   if (ty_k == NK_ImaginaryNode) {
     int num = nt_ref(nt, id, "numeric");
     NodeKind numk = nt_kind(nt, num);
-    buf_puts(b, "sp_complex_new(0.0, (sp_float)(");
+    buf_puts(b, "sp_complex_new(SP_FLT(0.0), (sp_float)(");
     if (num >= 0) emit_expr(c, num, b);
     else buf_puts(b, "0");
     /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
@@ -7415,7 +7431,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   }
   if (ty_k == NK_SourceFileNode) {
     /* __FILE__ is a literal of its file: frozen under that file's pragma. */
-    const char *sc = nt_str(nt, id, "content");
+    char mapped[SP_OUT_PATH_MAX];
+    const char *sc = codegen_out_path(nt_str(nt, id, "content"), mapped, sizeof mapped);
     emit_str_literal_n(b, sc ? sc : "", sc ? strlen(sc) : 0,
                        (int)nt_int(nt, id, "fzl", 0));
     return;

@@ -92,7 +92,7 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
    (a hook's own `base.class_eval` block, hook_base_eval_block)?
    analyze_scope.c */
 int scope_is_detached(const Scope *s);
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close);
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close, int *stop);
 /* lr_fire_mixin's choice to copy a hook's body, shared with the scope
    walk (analyze_elab.c): the mixin site's half, the hook's half, and
    whether the hook's body holds a super */
@@ -119,6 +119,7 @@ int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name);
 int method_call_param_shift(Compiler *c, int mn, int mi);
 void mark_path_builders(Compiler *c);   /* analyze_desugar.c */
+void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 
 /* The local whose write's value infer_write_types is typing, or NULL: a read
    of it there is the write reading itself (`t = t.alias(n)`). analyze.c */
@@ -182,6 +183,7 @@ int is_handler_proc_block(Compiler *c, int id);
 int builtin_class_id(const char *name);
 int md_interp_can_be(const NodeTable *nt, int node, const char *cand);   /* analyze_util.c: can an interpolated String or Symbol spell cand */
 int class_is_prim_reopen(Compiler *c, int k);
+const char *elab_const_sole_key(Compiler *c, const char *leaf);
 int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
 int desugar_builtin_reopen_named_superclass(Compiler *c);
@@ -211,6 +213,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
@@ -1112,6 +1115,9 @@ int desugar_io_nonblock_block(Compiler *c);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
+void incl_give_sclass_self(NodeTable *nt, int node, const char *cls);
+void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, int cls, int in_blk);
+int incl_writes_param(NodeTable *nt, int node, const char *param);
 int cb_walk_give_self(Compiler *c, int frame);
 int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -1505,6 +1511,7 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
    `&` of a leaf stays on the call */
 enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
+void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
@@ -1536,10 +1543,6 @@ int disp_super_call(NodeTable *nt, int ar, int blk);
    lib/sp_exc_ctx.h): a call that found no method, a variable-like call's (NameError), a super's. The faces' raise
    kinds are the same (call_plan.c, ver_face_raise) */
 enum { MM_WHY_NONE, MM_WHY_VCALL, MM_WHY_SUPER };
-/* Has the program a visibility edit by a name the run gives (codegen_call_class.c's dedit_edit_call), and is call id
-   one CRuby lets reach a private or protected method (self's, a send's: codegen_call.c)? */
-int dedit_vis_any(Compiler *c);
-int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* `method_missing(:name, <the forward's arguments>, &blk)`, marked with why (desugar_method_missing_why) */
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why);
 /* BasicObject#method_missing's fallback raise for a version entry of method_missing (VK_BASIC_MM):

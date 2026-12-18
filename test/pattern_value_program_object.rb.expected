@@ -1,0 +1,25 @@
+Num== 1
+one
+Num== 1
+Num== 2
+two or three
+Num== 1
+Num== 2
+Num== 3
+none
+Ref== 1
+Ref== 2
+r2
+Num== 1
+true
+Ref== 1
+Ref== 2
+false
+Num== 7
+pinned hit
+ver 3
+span covers
+same object
+same array
+Num== 9
+NoMatchingPatternError: Num(8): 9 === Num(8) does not return true

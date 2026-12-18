@@ -1930,7 +1930,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
   }
   Buf tmp; memset(&tmp, 0, sizeof tmp);
   emit_expr(c, node, &tmp);
-  if (!coerce_const_raise(tmp.p ? tmp.p : "", "0.0", b)) {
+  if (!coerce_const_raise(tmp.p ? tmp.p : "", "SP_FLT(0.0)", b)) {
     buf_puts(b, "(sp_float)(");
     emit_coerce_text(c, node, store_value_kind(c, node), TY_FLOAT, CO_CONVERT, tmp.p ? tmp.p : "",
                      "a Float operand", b);
@@ -1968,7 +1968,7 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b) {
   if (t == TY_SYMBOL) {
     buf_puts(b, "({ sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into Float\", sp_sym_inspect(");
     emit_expr(c, node, b);
-    buf_puts(b, "))); 0.0; })");
+    buf_puts(b, "))); SP_FLT(0.0); })");
     return;
   }
   const char *cn = conv_cls_name_of(c, t);
@@ -3066,6 +3066,15 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
      box an empty PolyPolyHash carrying the default (it used to fall to the
      constant path and raise "uninitialized constant Hash"). */
+  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode) {
+    Buf h = {0};
+    if (emit_guarded_builtin_new(c, node, TY_POLY_POLY_HASH, &h)) {
+      buf_printf(b, "sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH)", h.p);
+      free(h.p);
+      RC(RF_SPECIAL, RW_LITERAL);
+      return;
+    }
+  }
   if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
     int han;
     const int *hav = nt_call_args(c->nt, node, &han);
@@ -3443,7 +3452,7 @@ void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, in
   switch (t) {
     case TY_INT:    buf_puts(&cty, oint ? "sp_oint" : "sp_int"); init = oint ? "sp_oint_of(0)" : "0"; break;
     case TY_BIGINT: buf_puts(&cty, "sp_Bigint *"); init = "NULL"; ptr = 1; break;
-    case TY_FLOAT:  buf_puts(&cty, oint ? "sp_ofloat" : "sp_float"); init = oint ? "sp_ofloat_of(0.0)" : "0.0"; break;
+    case TY_FLOAT:  buf_puts(&cty, oint ? "sp_ofloat" : "sp_float"); init = oint ? "sp_ofloat_of(SP_FLT(0.0))" : "SP_FLT(0.0)"; break;
     case TY_BOOL:   buf_puts(&cty, "sp_bool"); init = "0"; break;
     case TY_SYMBOL: buf_puts(&cty, "sp_sym"); init = "((sp_sym)-1)"; break;
     case TY_RANGE:  buf_puts(&cty, "sp_Range"); init = "{0}"; break;
@@ -3939,7 +3948,7 @@ static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
         buf_printf(b, "    sp_float *_cell_%s = (sp_float *)sp_gc_alloc(sizeof(sp_float), NULL, NULL);\n", lv->name);
         buf_printf(b, "    SP_GC_ROOT(_cell_%s);\n", lv->name);
         if (lv->is_param) buf_printf(b, "    *_cell_%s = lv_%s;\n", lv->name, lv->name);
-        else buf_printf(b, "    *_cell_%s = 0.0;\n", lv->name);
+        else buf_printf(b, "    *_cell_%s = SP_FLT(0.0);\n", lv->name);
         return;
       }
       /* A class value is a small struct of a cls_id and a rodata name -- no
@@ -4095,7 +4104,7 @@ static void cdefer_decl_named(Compiler *c, LocalVar *lv, const char *nm, int par
   buf_printf(b, "    %s _cellv_%s = ", ty, nm);
   if (param) buf_printf(b, "lv_%s", nm);
   else if (slot_is_oint(lv)) buf_puts(b, inl && oint_kind(lv->type) ? oint_nil(lv->type) : local_init_value(c, lv));
-  else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
+  else if (lv->type == TY_FLOAT) buf_puts(b, "SP_FLT(0.0)");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
   else buf_puts(b, "0");
@@ -6810,7 +6819,8 @@ static void note_frame_file(char *sym, int fid, const NodeTable *nt) {
                              sizeof(char *) * (size_t)g_bt_files_cap);
   }
   g_bt_files[g_bt_files_n++] = sym;
-  g_bt_files[g_bt_files_n++] = sp_xstrdup(path);
+  char mapped[SP_OUT_PATH_MAX];
+  g_bt_files[g_bt_files_n++] = sp_xstrdup(codegen_out_path(path, mapped, sizeof mapped));
 }
 static void note_method_file(Compiler *c, Scope *s) {
   if (!g_debug || s->def_node < 0) return;
@@ -6944,7 +6954,7 @@ static void emit_self_ctype_for_kind(Compiler *c, ScopeSelfKind sk, int cls_id, 
     case SA_SELF_STRBUF:    buf_puts(b, "sp_String *"); break;
     case SA_SELF_STR_BYTES: buf_puts(b, "const char *"); break;
     case SA_SELF_INT:       buf_puts(b, "sp_int "); break;
-    case SA_SELF_FLOAT:     buf_puts(b, "double "); break;
+    case SA_SELF_FLOAT:     buf_puts(b, "sp_float "); break;
     case SA_SELF_SYM:       buf_puts(b, "sp_int "); break;
     case SA_SELF_NIL:
     case SA_SELF_BOOL:      buf_puts(b, "int "); break;
@@ -7250,7 +7260,9 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int st
     "sp_IntArray_length", "sp_PolyArray_length",
     /* the write barrier touches the remembered set and nothing else: it cannot
        allocate, and it cannot reach Ruby code */
-    "sp_gc_wb", "SP_WBO", NULL };
+    "sp_gc_wb", "SP_WBO",
+    /* a Float literal as the runtime spells it (lib/sp_types.h): a constant */
+    "SP_FLT", NULL };
   for (int i = 0; KW[i]; i++) if (strlen(KW[i]) == n && !strncmp(id, KW[i], n)) return 1;
   if (strict && ((n > 8 && !strncmp(id, "sp_poly_", 8)) || (n > 9 && !strncmp(id, "sp_unbox_", 9)))) return 0;
   for (int i = 0; SAFE[i]; i++) if (strlen(SAFE[i]) == n && !strncmp(id, SAFE[i], n)) return 1;
@@ -7449,9 +7461,9 @@ static int line_only_declares_local(const char *start, const char *p, const char
   const char *v = eq + 3;
   size_t vn = (size_t)(e - v);
   /* the first values a local is declared with (local_init_value, oint_nil) */
-  static const char *const INIT[] = { "NULL", "0", "0LL", "0.0", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
+  static const char *const INIT[] = { "NULL", "0", "0LL", "SP_FLT(0.0)", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
                                       "((sp_StrRange){0})", "sp_box_nil()", "sp_oint_nil()", "sp_ofloat_nil()",
-                                      "sp_oint_of(0)", "sp_ofloat_of(0.0)", NULL };
+                                      "sp_oint_of(0)", "sp_ofloat_of(SP_FLT(0.0))", NULL };
   for (int i = 0; INIT[i]; i++) if (vn == strlen(INIT[i]) && !strncmp(v, INIT[i], vn)) return 1;
   if (vn > 1 && v[0] == '&') return local_c_ident(v + 1, vn - 1, rn);
   return 0;
@@ -11980,7 +11992,7 @@ static void emit_cell_alloc(Compiler *c, LocalVar *lv, const char *nm, Buf *b) {
   else buf_puts(b, "NULL");
   buf_printf(b, "); SP_GC_ROOT(_cell_%s); *_cell_%s = ", nm, nm);
   if (oint_kind(lv->type) && slot_is_oint(lv)) buf_puts(b, oint_nil(lv->type));   /* a cell of the oint */
-  else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
+  else if (lv->type == TY_FLOAT) buf_puts(b, "SP_FLT(0.0)");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (vs) buf_puts(b, cell_value_struct_empty(lv->type));
   else if (lv->type != TY_PROC && cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
@@ -13038,7 +13050,7 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     switch (repr_self_kind_for(c, scls, smi)) {
       case SA_SELF_INT:
       case SA_SELF_SYM:   self_sc = "sp_int"; break;
-      case SA_SELF_FLOAT: self_sc = "double"; break;
+      case SA_SELF_FLOAT: self_sc = "sp_float"; break;
       case SA_SELF_NIL:
       case SA_SELF_BOOL:  self_sc = "int"; break;
       case SA_SELF_RANGE: self_sc = "sp_Range"; break;
@@ -22220,6 +22232,19 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     }
     buf_puts(b, "      break;\n    }\n");
   }
+  /* A Rational, Complex or Regexp reopening's == is Object's guarded method
+     (desugar_builtin_reopen_methods), which takes self boxed: the boxed
+     value of each guard class reaches it under the builtin's own id */
+  { int oc = comp_core_class(c, CORE_OBJECT), ko = object_reopen_class(c);
+    static const char *const geq[] = { "==", NULL };
+    static const char *const gcls[][2] = { { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
+                                           { "Regexp", "SP_BUILTIN_REGEX" } };
+    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3 && root_guard_marked(c, "=="); g++) {
+      if (!root_guard_admits(c, oc, "==", gcls[g][0])) continue;
+      buf_printf(b, "    case %s: {\n", gcls[g][1]);
+      emit_class_op_arms(c, b, ko, geq, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      buf_puts(b, "      break;\n    }\n");
+    } }
   buf_puts(b, "    default: break;\n  }\n");
   if (karms.p) buf_printf(b, "  if (a.tag == SP_TAG_OBJ && sp_poly_kernel_op_recv(a, op)) {\n%s  }\n", karms.p);
   free(karms.p);
@@ -30726,7 +30751,7 @@ static int class_has_user_binop(Compiler *c, int k) {
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
-  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k);
+  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_marked(c, "==");
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;
@@ -31517,7 +31542,8 @@ char *codegen_program(const NodeTable *nt) {
   if (g_opt_debug) {
     buf_puts(body, "    sp_bt_enabled = 1;\n");
     buf_puts(body, "    sp_bt_srcfile = ");
-    emit_str_literal(body, c->nt->source_file ? c->nt->source_file : "source.rb");
+    { char mapped[SP_OUT_PATH_MAX];
+      emit_str_literal(body, c->nt->source_file ? codegen_out_path(c->nt->source_file, mapped, sizeof mapped) : "source.rb"); }
     buf_puts(body, ";\n");
     if (g_bt_files_n) {
       /* symbol, file pairs of the methods written in a required file */

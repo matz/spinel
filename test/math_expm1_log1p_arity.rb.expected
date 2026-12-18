@@ -1,0 +1,7 @@
+expm1 2 args: ArgumentError: wrong number of arguments (given 2, expected 1)
+log1p 2 args: ArgumentError: wrong number of arguments (given 2, expected 1)
+expm1 0 args: ArgumentError: wrong number of arguments (given 0, expected 1)
+log1p 0 args: ArgumentError: wrong number of arguments (given 0, expected 1)
+0.0
+0.0
+1.0

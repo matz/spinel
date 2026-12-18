@@ -16540,6 +16540,8 @@ static int desugar_file_stat_new(Compiler *c) {
   return changed;
 }
 
+static int sd_safe_nav(NodeTable *nt, int recv, const int *body, int n);
+
 static int desugar_string_upto(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16562,12 +16564,39 @@ static int desugar_string_upto(Compiler *c) {
                      comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name")))) continue;
     }
     if (infer_type(c, recv) != TY_STRING || infer_type(c, av[0]) != TY_STRING) continue;
+    /* (an upto the program defines on String is its own) */
+    if (cplan_user(c, id).mi >= 0) continue;
     /* the second argument is the exclusive flag, which is the range's own */
     int excl = 0;
     if (ac == 2) {
       NodeKind ek = nt_kind(nt, av[1]);
       if (ek == NK_TrueNode) excl = 1;
       else if (!(ek == NK_FalseNode)) continue;
+    }
+    /* `s&.upto(t) { }` answers nil for a nil s, which the Range walk would
+       not see: the receiver is held, tested, and the walk is the call in the
+       other arm, `(h = s; h.nil? ? nil : (h..t).each { })` */
+    if (nt_safe_nav(nt, id)) {
+      int base = nt->count, *pre = NULL;
+      int np = sd_hold_call_all(c, id, &pre);
+      if (np < 0) { free(pre); continue; }
+      nt_set_safe_nav(nt, id, 0);
+      int live = bo_shallow_copy(nt, id);
+      nt_pass_flag_clear(nt, live, NT_PF_NODE_IN_PLACE);
+      pre[np] = live;
+      /* (sd_hold_call_all holds the receiver first; only it runs before
+         the test) */
+      int head = np > 0;
+      int guard = sd_safe_nav(nt, nt_ref(nt, live, "receiver"), pre + head, np + 1 - head);
+      pre[head] = guard;
+      int body = ast_stmts(nt, pre, head + 1);
+      free(pre);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      comp_stamp_scope_from(c, base, id);
+      id = live;
+      recv = nt_ref(nt, id, "receiver");
+      av = nt_call_args(nt, id, &ac);
     }
     int rng = nt_new_node(nt, "RangeNode");
     if (rng < 0) continue;
@@ -40285,30 +40314,37 @@ static void refuse_deferred_splat_forwards(Compiler *c) {
     unsupported_feature(c, id, "splat whose length is not known at compile time, into a fixed-arity builtin");
   }
 }
-/* Kernel#printf with a splat among its arguments (`printf(*args)`, a
+/* Kernel#printf or IO#printf with a splat among its arguments (`printf(*args)`, a
    Method's wrapper `printf(*__bam_r)`) takes any count, which its emitter
    reads one by one: the Array went to the format slot as a value. It is
    printf("%s", Kernel.format(*args)), the text Kernel#format makes of the
    same list; a list that may be empty (the splat first) prints nothing,
-   where format would raise for the missing format. */
+   where format would raise for the missing format. IO#printf raises for
+   it, as format does. */
+/* Is r, the receiver of a printf, an IO whose printf is the builtin's (no
+   reopening of IO's family defines one)? IO#printf takes the list
+   Kernel#printf does, and writes it to the receiver. */
+static int splat_printf_io(Compiler *c, int id, int r) {
+  return infer_type(c, r) == TY_IO && io_reopen_class(c, id, "printf") < 0;
+}
 static void splat_printf_as_format(Compiler *c, int id, const int *argv, int argc, int sp_at) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (nt_ref(nt, id, "block") >= 0) return;
   /* (the builtin's: not a top-level printf of the program's, nor another receiver's) */
-  if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0
-            : !(nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL))) return;
+  int io = r >= 0 && !(nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL));
+  if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0 : io && !splat_printf_io(c, id, r)) return;
   for (int k = 0; k < argc; k++)
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode || nt_kind(nt, argv[k]) == NK_BlockArgumentNode) return;
   int ex = nt_ref(nt, argv[sp_at], "expression");
-  if (sp_at == 0 && (ex < 0 || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)))) return;
+  if (sp_at == 0 && !io && (ex < 0 || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)))) return;
   int base = nt->count;
   int kr = ast_const_read(nt, "Kernel");
   int fargs = ast_args(nt, argv, argc);
   int fmt = ast_call(nt, kr, "format", fargs);
   nt_mark_builtin_call(nt, fmt);
   int text = fmt;
-  if (sp_at == 0) {
+  if (sp_at == 0 && !io) {
     int empty = ast_call(nt, nt_clone_subtree(nt, ex), "empty?", -1);
     int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
     int blank = ast_str(nt, "");
@@ -46121,6 +46157,25 @@ static int share_block_returns(const Compiler *c, int blk) {
 
 /* Can the scan's subject be trusted, and through which locals' Strings
    (*nm, each the route's `sole` once)? */
+/* Does local read l's String keep no other name: is every other read of
+   the local, in its scope, the receiver of a String method that answers a
+   new value and takes no block (bop_share's BSH_PURE: `s.size`, `s.dup`)?
+   A read assigned, passed or stored (`t = s`) names the String again, and
+   the block then changes the subject through that name. */
+static int scan_local_reads_unaliased(Compiler *c, int l, int at, const int *par) {
+  const NodeTable *nt = c->nt;
+  if (at < 0) return 1;
+  NodeKind k = nt_kind(nt, at);
+  if (nt_is_scope_owner_kind(k)) return 1;
+  if (k == NK_LocalVariableReadNode && at != l && sp_streq(nt_str(nt, at, "name"), nt_str(nt, l, "name"))) {
+    int pc = par ? par[at] : -1;
+    const char *pn = pc >= 0 && nt_kind(nt, pc) == NK_CallNode ? nt_str(nt, pc, "name") : NULL;
+    if (!pn || nt_ref(nt, pc, "receiver") != at || nt_ref(nt, pc, "block") >= 0 || bop_share_named(TY_STRING, pn) != BSH_PURE)
+      return 0;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, at); nt_child_next(nt, &ci, &ch); ) if (!scan_local_reads_unaliased(c, l, ch, par)) return 0; }
+  return 1;
+}
 static int scan_subject_trusted(Compiler *c, int blk, int subj, ScanNamed *nm) {
   const NodeTable *nt = c->nt;
   /* CRuby checks the subject only when the block returns to the scan, and
@@ -46135,8 +46190,15 @@ static int scan_subject_trusted(Compiler *c, int blk, int subj, ScanNamed *nm) {
   ANameSet used = {0};
   if (returns) a_collect_used(c, nt_ref(nt, blk, "body"), &used);
   int ok = 1;
-  for (int i = 0; returns && ok && i < nm->n; i++)
-    ok = !aname_has(&used, nt_str(nt, nm->v[i], "name")) && scan_local_named_fresh(c, nm->v[i], NULL);
+  const int *par = returns && nm->n ? nt_parents((NodeTable *)nt) : NULL;
+  for (int i = 0; returns && ok && i < nm->n; i++) {
+    Scope *ls = comp_scope_of(c, nm->v[i]);
+    int root = ls ? (ls->body >= 0 ? ls->body : nt->root_id) : -1;
+    /* (a parameter's String is the caller's, which has its own names) */
+    LocalVar *lv = ls ? scope_local(ls, nt_str(nt, nm->v[i], "name")) : NULL;
+    ok = !aname_has(&used, nt_str(nt, nm->v[i], "name")) && scan_local_named_fresh(c, nm->v[i], NULL) &&
+         lv && !lv->is_param && !lv->is_block_param && root >= 0 && scan_local_reads_unaliased(c, nm->v[i], root, par);
+  }
   free(used.v);
   return ok;
 }
@@ -46157,7 +46219,7 @@ static void mark_scan_rtchecks(Compiler *c) {
       for (int k = 0; k < 4; k++) {
         const char *bp = block_param_name(c, blk, k);
         LocalVar *bv = bp ? scope_local(comp_scope_of(c, blk), bp) : NULL;
-        if (bv && (repr_of_slot(c, bv).handle || (bv->type == TY_POLY && strbuf_any_str_mut(c, bp, comp_scope_of(c, blk))))) {
+        if (bv && (repr_of_slot(c, bv).handle || bv->type == TY_POLY)) {
           /* The matches are new Strings, each held by the parameter alone.
              A block that grows or clears a String in place may grow or
              clear the subject under the scan, which CRuby notices at the
@@ -56150,6 +56212,7 @@ void analyze_program(Compiler *c) {
   g_an_src_nodes = c->nt->count;
   an_note_written_names(c);
   AN_STEP_V("mark_path_builders", mark_path_builders(c));       /* while the names are as written */
+  AN_STEP_V("mark_builtin_nil_tests", mark_builtin_nil_tests(c));   /* before a pass copies a builtin's body */
   elab_note_const_writes(c);   /* before any pass drops or rewrites one (lr_const_seen) */
   AN_PHASE("desugar_register", an_phase_desugar_register(c));
   AN_PHASE("class_structure", an_phase_class_structure(c));

@@ -499,6 +499,13 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* The extension that supplies the initial constructor visibility, or -1. */
+int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
+/* The visibility cell for a constructor with no singleton definition.
+   Returns -1 if this history cannot be tracked by visibility writes alone. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls);
 /* A first capture of the record constructor, optionally replacing one
    prior scope. An optional terminal undef is recorded in stop.
    Through last_word the history holds only repeats of the

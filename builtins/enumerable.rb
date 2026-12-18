@@ -32,7 +32,7 @@ module Enumerable
   end
 
   def tally(hash = nil)
-    __no_false(hash, "Hash")
+    __no_false(hash, "Hash") unless nil.equal?(hash)
     if hash
       each { |x| hash[x] = hash.fetch(x, 0) + 1 }
       hash
@@ -51,7 +51,7 @@ module Enumerable
     if block_given?
       forever = true
       rounds = 0
-      __no_false(n, "Integer")
+      __no_false(n, "Integer") unless nil.equal?(n)
       if n
         raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer) || n.is_a?(Float)
         forever = false
@@ -109,7 +109,7 @@ module Enumerable
 
   def min_by(n = nil)
     if block_given?
-      __no_false(n, "Integer")
+      __no_false(n, "Integer") unless nil.equal?(n)
       if n
         # the count's walk is its own method (__nmin_by), so a call without one
         # runs only the walk below
@@ -145,7 +145,7 @@ module Enumerable
 
   def max_by(n = nil)
     if block_given?
-      __no_false(n, "Integer")
+      __no_false(n, "Integer") unless nil.equal?(n)
       if n
         # the count's walk is its own method (__nmin_by), so a call without one
         # runs only the walk below
@@ -428,8 +428,8 @@ module Enumerable
           break
         end
       end
-      if !hit && !nil.equal?(ifnone)
-        found = ifnone.call
+      unless nil.equal?(ifnone)
+        found = ifnone.call unless hit
       end
       found
     else

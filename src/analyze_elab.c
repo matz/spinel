@@ -23651,16 +23651,20 @@ static int lr_event_repeats(const LoadRecord *r, int first, int i, int e) {
   return 0;
 }
 
+/* A singleton's own undef cannot hide a method in a prepend. */
+static int lr_prepend_presence(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
+  int unsure = 0;
+  int o = lr_search_one(c, cls, sg, name, -1, p, 0, 0, NULL, 0, &unsure, LR_PREPENDS_ONLY | LR_MIXIN_STOPS);
+  return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
+}
+
 /* Is the name present before this removal? Unlike a normal call through a
    copied method table, undef stops at a mixin's undef. A previous name
    in this list has cut off the owner's own table and everything behind
    it, but a prepended module can still answer. */
 static int lr_undef_presence(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int repeat) {
+  if (repeat) return lr_prepend_presence(c, cls, sg, name, p);
   int unsure = 0;
-  if (repeat) {
-    int o = lr_search_one(c, cls, sg, name, -1, p, 0, 0, NULL, 0, &unsure, LR_PREPENDS_ONLY | LR_MIXIN_STOPS);
-    return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
-  }
   const LrDef *d = NULL;
   int o = lr_search_found(c, cls, sg, name, -1, p, 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
   if (unsure || o == ELAB_UNKNOWN) return ELAB_UNKNOWN;
@@ -25520,9 +25524,10 @@ void elab_absent_aliases(Compiler *c) {
          where it runs, even if the source exists at the end of load. */
       int guarded = 0;
       if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+        if (lr_prepend_presence(c, h->a, 1, v->target, elab_point_of(c, v->node)) == ELAB_YES) continue;
         const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
         for (int k = 0; src && k < src->n; k++)
-          if (src->v[k].kind == LR_UNDEF && !src->v[k].absent) { guarded = 1; break; }
+          if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k])) { guarded = 1; break; }
       }
       if (!guarded && !stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;

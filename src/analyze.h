@@ -436,6 +436,14 @@ static inline const char *const_key_at(Compiler *c, int node) {
    or NULL for none registered: the analysis readers ask by node (#10787
    PR 3a), so a slot can later be the entity's instead of a name's */
 LocalVar *comp_const_at(Compiler *c, int node);
+/* A constant can hold an ordinary receiver, even one named like a
+   builtin class. Its new is a method call. Keep class aliases on the
+   constructor path and missing constants on the lookup-error path. */
+static inline int const_recv_is_value(Compiler *c, int recv) {
+  return nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
+         const_node_class_ref(c, recv) == CLASS_REF_NONE &&
+         comp_const_at(c, recv) && !comp_const_undefined(c, recv);
+}
 /* The constant writes (`NAME = v`, `NAME ||= v`, ...) of the slot key
    `key` (const_key_at), newest first: const_writes_head gives the first or
    -1, const_writes_next the one after a write or -1. The chain holds until
@@ -1971,6 +1979,7 @@ int an_program_names_name_error(Compiler *c);   /* the program names NameError o
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
+const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
 int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */

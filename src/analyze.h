@@ -1640,6 +1640,17 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+/* Runtime method edits on self. dedit_shape classifies a call with its
+   written name. dedit_edit_call also checks possible argument values. */
+enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
+int dedit_edit_call(Compiler *c, int id);
+int dedit_edit_used(Compiler *c);
+int dedit_shape(Compiler *c, int id, const char *name);
+int dedit_vis_any(Compiler *c);
+int an_recv_reads_self(const NodeTable *nt, int recv);
+int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
+int dedit_call_vis_exempt(const NodeTable *nt, int id);
+
 /* Is `arg` a read of the name parameter of the method_missing it stands in
    (its first required parameter, which nothing in the method binds again)?
    A send of it forwards the names the method_missing is handed. */

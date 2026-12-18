@@ -19300,6 +19300,16 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
                name, is_select_reject(name), te, name, te);
     return 1;
   }
+  /* (sort_by, max_by and the other walks: the items under the call's name; a value that is no collection is the
+     call's NoMethodError, sp_poly_enum_chk) */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      repr_of(c, recv).kind == RK_BOXED && repr_as_ty(c, id) == TY_ENUMERATOR &&
+      poly_blockless_walk_enum_name(name)) {
+    buf_puts(b, "sp_enum_named(sp_poly_each_enum(");
+    emit_boxed(c, recv, b);
+    buf_printf(b, ", \"%s\"), SPL(\"%s\"))", name, name);
+    return 1;
+  }
   if (recv >= 0 && argc <= sp_streq(name, "find") && nt_ref(nt, id, "block") < 0 &&
       (ty_is_array(repr_as_ty(c, recv)) ||
        /* a bare [] literal types UNKNOWN until pushes promote it */

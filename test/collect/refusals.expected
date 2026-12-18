@@ -1660,6 +1660,24 @@ spinel: 1 refusal, nothing written
 == test/reject/complex_bignum_component.rb [promote] rc=1
 spinel: test/reject/complex_bignum_component.rb:7: a Complex component given an Integer past 64 bits, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_method_missing.rb [default] rc=1
+spinel: test/reject/complex_to_c_method_missing.rb:6: Kernel#Complex of an object whose #to_c would be answered by method_missing: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_method_missing.rb [promote] rc=1
+spinel: test/reject/complex_to_c_method_missing.rb:6: Kernel#Complex of an object whose #to_c would be answered by method_missing: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_reader.rb [default] rc=1
+spinel: test/reject/complex_to_c_reader.rb:7: Kernel#Complex of an object whose #to_c is an attribute reader: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_reader.rb [promote] rc=1
+spinel: test/reject/complex_to_c_reader.rb:7: Kernel#Complex of an object whose #to_c is an attribute reader: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_takes_args.rb [default] rc=1
+spinel: test/reject/complex_to_c_takes_args.rb:6: Kernel#Complex of an object whose #to_c takes arguments, a rest parameter, or a default the conversion cannot evaluate: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_takes_args.rb [promote] rc=1
+spinel: test/reject/complex_to_c_takes_args.rb:6: Kernel#Complex of an object whose #to_c takes arguments, a rest parameter, or a default the conversion cannot evaluate: the conversion has no call of it
+spinel: 1 refusal, nothing written
 == test/reject/computed_ivar_set_poly_user_method.rb [default] rc=1
 spinel: test/reject/computed_ivar_set_poly_user_method.rb:13: Object#instance_variable_set with a non-literal name on a receiver that may be an instance of a class defining its own instance_variable_set is not supported (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2392,6 +2410,14 @@ spinel: 1 refusal, nothing written
 == test/reject/initialize_entry_raise_yielding.rb [promote] rc=1
 spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
 spinel: 1 refusal, nothing written
+== test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb [default] rc=1
+spinel: test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb:20: a general Array is passed to `take`'s parameter `kinds`, declared Array[Integer], which the method mutates: the argument would be copied into an Array[Integer], so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or declare the parameter as Array[untyped].
+spinel: 1 refusal, nothing written
+== test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb [promote] rc=0
+== test/reject/inline_rbs_poly_arm_array_arg_mutated.rb [default] rc=1
+spinel: test/reject/inline_rbs_poly_arm_array_arg_mutated.rb:19: a general Array is passed to `take`'s parameter `kinds`, declared Array[Integer], which the method mutates: the argument would be copied into an Array[Integer], so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or declare the parameter as Array[untyped].
+spinel: 1 refusal, nothing written
+== test/reject/inline_rbs_poly_arm_array_arg_mutated.rb [promote] rc=0
 == test/reject/instance_eval_def_shadowed_path.rb [default] rc=1
 spinel: test/reject/instance_eval_def_shadowed_path.rb:10: a method defined in an instance_eval block on a receiver other than a class or module the program names is not supported: name the receiver (`def Klass.m`) instead
 == test/reject/instance_eval_def_shadowed_path.rb [promote] rc=1
@@ -2694,6 +2720,18 @@ spinel: 1 refusal, nothing written
 == test/reject/method_of_package_native_func.rb [promote] rc=1
 spinel: test/reject/method_of_package_native_func.rb:8: Base64.method(:strict_decode64) is not supported: a Method object of a package's native function has no compiled function to bind. Call Base64.strict_decode64 directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
+== test/reject/mixin_block_extend_run.rb [default] rc=1
+spinel: test/reject/mixin_block_extend_run.rb:10: extend in a block given to a method of the class; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_extend_run.rb [promote] rc=1
+spinel: test/reject/mixin_block_extend_run.rb:10: extend in a block given to a method of the class; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_handed_on.rb [default] rc=1
+spinel: test/reject/mixin_block_handed_on.rb:11: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_handed_on.rb [promote] rc=1
+spinel: test/reject/mixin_block_handed_on.rb:11: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_other_self.rb [default] rc=1
+spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_block_other_self.rb [promote] rc=1
+spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
 == test/reject/mixin_class_methods_block_direct_const.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_direct_const.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written

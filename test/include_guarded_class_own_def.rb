@@ -61,3 +61,10 @@ begin
 rescue NoMethodError
   p :undef
 end
+
+class C6
+  include M
+  def from_dep = :c6_own
+  alias_method :aliased, :from_dep
+end
+p C6.new.from_dep, C6.new.aliased

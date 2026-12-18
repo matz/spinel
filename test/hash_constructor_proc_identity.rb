@@ -135,3 +135,24 @@ def discarded(&block)
   p Hash.new(&block).default_proc.equal?(block)
 end
 discarded { |_, key| key }
+
+# A known miss can skip the probe, but Ruby still evaluates the key.
+def read_key(&block)
+  h = {"x" => 1}
+  p h[block]
+  p Hash.new(&block).default_proc.equal?(block)
+end
+def query_key(&block)
+  h = {"x" => 1}
+  h.key?(block)
+  p Hash.new(&block).default_proc.equal?(block)
+end
+read_key { |_, k| k }
+query_key { |_, k| k }
+
+# The iterator ignores the result after the block has returned it.
+def iterator_result(&block)
+  [1].each { block }
+  p Hash.new(&block).default_proc.equal?(block)
+end
+iterator_result { |_, k| k }

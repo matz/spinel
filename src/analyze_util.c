@@ -7042,19 +7042,6 @@ static int hash_new_in_def(Compiler *c, int id) {
   }
   return in_def[id];
 }
-int an_block_param_read(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  Scope *scope = comp_scope_of(c, id);
-  if (!scope || !scope->blk_param || !scope->blk_param[0]) return 0;
-  const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(scope->blk_param, name)) return 0;
-  const int *parents = comp_parent_map(c);
-  int parent = parents ? parents[id] : -1;
-  if (nt_kind(nt, parent) == NK_BlockArgumentNode) return 0;
-  if (nt_kind(nt, parent) == NK_CallNode && nt_ref(nt, parent, "receiver") == id &&
-      sp_streq(cplan_call_name(nt, parent), "call")) return 0;
-  return 1;
-}
 
 /* A `Hash.new { |h, k| ... }` block that is lowered to a real sp_Proc, which
    the hash's default calls through sp_dyn_hash_dproc. The bare function

@@ -12498,10 +12498,17 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
    is emitted in place, as it always was. `boxed`: the method takes its
    self boxed, through `box_fn` when given (an Array's kind), else by its
    type. */
+/* Is recv a local holding an Integer or Float that may be nil (an sp_oint or sp_ofloat slot)? */
+static int reopen_recv_nilable_num(Compiler *c, int recv) {
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_LocalVariableReadNode && ty_is_int_or_float(repr_as_ty(c, recv)) &&
+         repr_opt_producer(c, recv);
+}
 static void emit_reopen_recv(Compiler *c, int mi, int recv, int boxed, const char *box_fn, Buf *b) {
   if (repr_self_handle(c, mi)) emit_strbuf_handle_of(c, recv, b);
   else if (box_fn) { buf_printf(b, "%s(", box_fn); emit_expr(c, recv, b); buf_puts(b, ")"); }
   else if (boxed) emit_boxed(c, recv, b);
+  /* (an Integer or Float that may be nil: nil has no such method, the NoMethodError of the call) */
+  else if (reopen_recv_nilable_num(c, recv)) emit_oint_unwrap_ck(c, recv, repr_as_ty(c, recv), c->scopes[mi].name, b);
   else emit_expr(c, recv, b);
 }
 /* Does CRuby make a new String for the interpolation `n`? Proved where a

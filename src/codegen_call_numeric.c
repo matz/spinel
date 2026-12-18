@@ -1419,7 +1419,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      receiver range (Ruby returns self) (#2415) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && is_step_call(name) &&
       (repr_of(c, recv).range == TY_INT || repr_of(c, recv).range == TY_FLOAT)) {
-    int slot = g_n_argov, bound = iter_recv_bind_once(c, recv);
+    int slot = g_argov.n, bound = iter_recv_bind_once(c, recv);
     buf_puts(b, "({ ");
     emit_iteration_stmt(c, id, b, 0);
     emit_expr(c, recv, b); buf_puts(b, "; })");
@@ -1439,7 +1439,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
          repr_of(c, recv).big || an_rat_value(c, recv))))) {
     /* the receiver is read twice, by the loop and as the answer: one that
        acts (`next_n.times { }`) is bound once */
-    int slot = g_n_argov, bound = iter_recv_bind_once(c, recv);
+    int slot = g_argov.n, bound = iter_recv_bind_once(c, recv);
     buf_puts(b, "({ ");
     emit_iteration_stmt(c, id, b, 0);
     emit_expr(c, recv, b); buf_puts(b, "; })");
@@ -1644,7 +1644,7 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   memset(pa, 0, sizeof *pa);
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || nt_call_has_block_arg(nt, id) || g_n_argov + 8 > MAX_ARG_OVERRIDE) return 0;
+  if (!name || recv < 0 || nt_call_has_block_arg(nt, id) || g_argov.n + 8 > MAX_ARG_OVERRIDE) return 0;
   int argc; const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0, any = 0;
@@ -1658,7 +1658,7 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   Buf ab; memset(&ab, 0, sizeof ab);
   for (int i = 0; i < ns; i++) {
     argov_reserve();
-    int slot = g_n_argov;
+    int slot = g_argov.n;
     view_bind(recv, S[i].fmt, tv);
     int fv = view_push_typed_face(c, recv, S[i].k, 0);
     size_t pre = g_pre->len;

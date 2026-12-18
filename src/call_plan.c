@@ -383,7 +383,7 @@ int cplan_builtin_call(const Compiler *c, int id) {
 static char **pnuc_key; static unsigned char *pnuc_ans; static int pnuc_cap, pnuc_n;
 static unsigned pnuc_gen, pnuc_shape; static int pnuc_nscopes = -1, pnuc_nclasses = -1;
 int cplan_boxed_own_arm(Compiler *c, const char *name, int argc) {
-  if (an_builtin_only_p() || g_poly_builtin_arm) return 0;
+  if (an_builtin_only_p() || g_arm.builtin_arm) return 0;
   if (!name || !comp_scope_index_is_frozen()) return comp_poly_arm_reader_any(c, name, argc);
   if (pnuc_gen != comp_scope_index_gen() || pnuc_shape != comp_class_shape_gen() ||
       pnuc_nscopes != c->nscopes || pnuc_nclasses != c->nclasses) {
@@ -3802,8 +3802,8 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
 
 /* the node is read as itself: nothing re-types or re-scopes it */
 static int cplan_plain_ctx_views(int views) {
-  return views == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
-         !g_ie_nil_ivars && inline_splice_depth() == 0 && g_dedit_open < 0;
+  return views == 0 && comp_scope_move_depth() == 0 && g_cg.self.ie_class_id < 0 &&
+         !g_cg.self.ie_nil_ivars && inline_splice_depth() == 0 && g_dedit_open < 0;
 }
 int cplan_plain_ctx(void) { return cplan_plain_ctx_views(view_depth()); }
 
@@ -11655,7 +11655,7 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
     /* Analysis asks under the Class face of that same builtin arm,
        before the dispatch has a temp to hold its receiver. */
     int bound = an_builtin_reading(recv) && face_of(recv) == TY_CLASS;
-    for (int i = 0; i < g_n_argov && !bound; i++) bound = g_argov_node[i] == recv;
+    for (int i = 0; i < g_argov.n && !bound; i++) bound = g_argov.node[i] == recv;
     for (int k = 0; !bound && k < c->nclasses; k++)
       if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
   }
@@ -17420,7 +17420,7 @@ int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name) {
    chains compete with a builtin on an explicit receiver. In the builtin
    arm of a poly dispatch the user objects have already been handled. */
 static int recv_user_defines_at(Compiler *c, int id, const char *name) {
-  if (g_poly_builtin_arm || comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
+  if (g_arm.builtin_arm || comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
   if (comp_name_answered(c, name, 0)) return 1;
   return comp_name_answered(c, name, 1) && (id < 0 || cplan_boxed_cmethod(c, id, name));
 }
@@ -20829,7 +20829,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
        per-class dispatch answers, the each_pair one over the member hash
        the to_h hook answers, so it yields [name, value] pairs. Not for a
        Data class, which has neither name in CRuby. */
-    if (mi >= 0 && c->classes[k].is_struct && !c->classes[k].is_data && g_gen_obj_struct_values &&
+    if (mi >= 0 && c->classes[k].is_struct && !c->classes[k].is_data && g_cgp.gen_obj_struct_values &&
         ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 &&
         nt_str(c->nt, c->scopes[mi].def_node, "synth") &&
         (is_each_or_pair(name))) {
@@ -21433,7 +21433,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
 static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                                PolyPlan *p, int *cap) {
   int blk = nt_ref(c->nt, id, "block");
-  int live_blk = blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || g_yield_proc_ref);
+  int live_blk = blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || g_cg.yield.proc_ref);
   if (live_blk && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
   if (live_blk && sp_streq(name, "each_index")) cpoly_family(p, cap, PB_ENUM_PROC);
   if (live_blk && sp_streq(name, "times")) cpoly_family(p, cap, PB_ENUM_PROC);
@@ -30021,7 +30021,7 @@ int cplan_respond_to_user_defined(Compiler *c, int id, int recv) {
   int obj = comp_core_class(c, CORE_OBJECT);
   int obj_own = obj >= 0 && call_target(c, id, obj, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0;
   if (!any && !any_cm && !obj_own) return 0;
-  if (g_poly_builtin_arm && recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
+  if (g_arm.builtin_arm && recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
   int k = -1;
   if (recv < 0) {
     Scope *s = comp_scope_of(c, id);
@@ -30055,7 +30055,7 @@ int cplan_respond_to_user_defined(Compiler *c, int id, int recv) {
 }
 
 int cplan_respond_to_runtime_reaches(Compiler *c, int id, TyKind rt) {
-  return !any_class_defines(c, "respond_to?") || g_poly_builtin_arm || cplan_builtin_call(c, id) ||
+  return !any_class_defines(c, "respond_to?") || g_arm.builtin_arm || cplan_builtin_call(c, id) ||
          !(rt == TY_POLY ||
            (ty_is_object(rt) && call_target(c, -1, ty_object_class(rt), RESPOND_TO_NAME, CT_METHODS, NULL) >= 0));
 }

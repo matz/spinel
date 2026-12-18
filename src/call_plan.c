@@ -27870,14 +27870,18 @@ static int conditional_arm_guard(Compiler *c, int scope, const char *name) {
   const char *selector = cplan_conditional_entry_selector(c, scope);
   if (selector) {
     const NodeTable *nt = c->nt;
-    int def = c->scopes[scope].def_node, n = 0;
-    DispArm arms[VER_MAX_ARMS];
+    int def = c->scopes[scope].def_node, n = 0, cap = 0;
+    /* The dispatcher links all arms, independent of the bound on
+       distinct method versions. An inactive dispatcher is still absent. */
+    DispArm *arms = NULL;
     for (int a = nt_int(nt, def, "cond_first_arm", 0); a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) {
-      if (n == VER_MAX_ARMS) return -1;
+      SP_VEC_ENSURE(arms, cap, n + 1, 8);
       arms[n] = (DispArm){ selector, n + 1, name, 0, 0 };
       n++;
     }
-    return n ? disp_cell_any((NodeTable *)nt, arms, n) : -1;
+    int guard = n ? disp_cell_any((NodeTable *)nt, arms, n) : -1;
+    free(arms);
+    return guard;
   }
   return -1;
 }
@@ -31529,23 +31533,9 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
   /* Either losing each or restoring it can depend on a run-time
      condition. The call span alone cannot select the live version. */
   int conditional = 0;
-  int all_conditional = nv > 0;
-  for (int i = 0; i < nv; i++) {
-    conditional |= vs[i].v->may;
-    if (!vs[i].v->may) all_conditional = 0;
-  }
-  if (!undef && nv == 1 && vs[0].v->arm1) {
-    int owner = -1;
-    int mi = ct_def_version(c, ci, "each", 0, vs[0].v, &owner);
-    int active = conditional_arm_guard(c, mi, "each");
-    if (active >= 0) {
-      NodeTable *nt = (NodeTable *)c->nt;
-      *native = disp_choose(nt, active, nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
-      *live = RANGE_EACH_RUBY;
-    }
-    return -1;
-  }
-  if (!undef && !all_conditional) return -1;
+  for (int i = 0; i < nv; i++)
+    conditional |= vs[i].v->may || vs[i].v->arm1;
+  if (!undef && !conditional) return -1;
   /* A generator created while each is missing can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
   if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
@@ -31569,12 +31559,26 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
     arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };
     n++;
   }
-  /* With only conditional definitions, version zero still selects
-     Range's native operation. No missing-method arm is needed. */
-  if (!n && all_conditional) {
+  /* Version zero still selects the native iterator before any
+     definition runs, even if a later definition is unconditional. */
+  if (!n && conditional) {
     ver_cell_name(vs[0].cell, sel[0]);
     DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
-    *native = disp_cell_any((NodeTable *)c->nt, &zero, 1);
+    NodeTable *nt = (NodeTable *)c->nt;
+    *native = disp_cell_any(nt, &zero, 1);
+    /* A group of conditional definitions installs its dispatcher even
+       when no body ran. In that version the arm selector decides
+       whether the native iterator is still live. */
+    if (vs[0].v->arm1) {
+      int owner = -1;
+      int mi = ct_def_version(c, ci, "each", 0, vs[0].v, &owner);
+      int active = conditional_arm_guard(c, mi, "each");
+      if (active >= 0) {
+        int absent = disp_choose(nt, active, nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
+        DispArm group = { sel[0], vs[0].n, "each", vs[0].cell + 1, 0 };
+        *native = disp_choose(nt, disp_cell_any(nt, &group, 1), absent, *native);
+      }
+    }
     *live = RANGE_EACH_RUBY;
     ver_need_history_guard(c, ci, 0, "each");
     return -1;

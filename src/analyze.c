@@ -5523,17 +5523,21 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   RangeEachPlan live = RANGE_EACH_NATIVE;
   int cond = test == EG_RANGE_EACH ? cplan_range_each_guards(c, id, 0, &native, &live) : -1;
   if (test == EG_RANGE_EACH && cond < 0 && native < 0) return -1;
+  /* Dispatch sees the iterator after receiver and argument evaluation.
+     A count argument can itself install or remove Range#each. */
+  int *pre = NULL, np = test == EG_RANGE_EACH ? sd_hold_call_operands(c, id, &pre, 0) : 0;
+  if (np < 0) { free(pre); return -1; }
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
   int seed = (test == EG_RANGE_SUM || test == EG_SUM_SEED) && ac == 1 && infer_type(c, av[0]) == TY_POLY ? av[0] : -1;
   int seed_write = -1;
   NodeKind rk = nt_kind(nt, recv);
-  int held = seed >= 0 || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
+  int held = np > 0 || seed >= 0 || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
   char hn[48];
   snprintf(hn, sizeof hn, "__enum_guard_%d", id);
   if (held && sc >= 0 && sc < c->nscopes) scope_local_intern(&c->scopes[sc], hn);
   int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
-  if (lowered < 0 || kept < 0) return -1;
+  if (lowered < 0 || kept < 0) { free(pre); return -1; }
   if (test == EG_RANGE_SUM || test == EG_MIXIN) nt_node_set_int(nt, kept, "enum_guard_skip", 1);
   int write = -1;
   if (held) {
@@ -5592,10 +5596,15 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   int branch = id;
   if (held && test != EG_MIXIN) {
     branch = nt_new_node(nt, "IfNode");
-    int seq[] = { write, seed_write >= 0 ? seed_write : branch, branch };
+    pre = sp_xrealloc(pre, sizeof(int) * (size_t)(np + 3));
+    if (np) memmove(pre + 1, pre, sizeof(int) * (size_t)np);
+    pre[0] = write;
+    if (seed_write >= 0) pre[++np] = seed_write;
+    pre[++np] = branch;
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", ast_stmts(nt, seq, seed_write >= 0 ? 3 : 2));
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, pre, np + 1));
   } else nt_node_reset_keep_loc(nt, id, "IfNode");
+  free(pre);
   nt_node_set_ref(nt, branch, "predicate", cond);
   nt_node_set_ref(nt, branch, "statements", then);
   nt_node_set_ref(nt, branch, "subsequent", els);

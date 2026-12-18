@@ -7769,6 +7769,17 @@ int an_class_owns_send(Compiler *c, int id, int ci, const char *name) {
   return send_top_answers(c, id, name) || send_own_in_chain(c, id, ci, name, 1);
 }
 
+/* A send can only be split into owner and builtin arms for a literal
+   target with no block. A nested send still has another lookup to do. */
+static const char *send_split_target(const NodeTable *nt, int id) {
+  if (nt_ref(nt, id, "block") >= 0) return NULL;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc < 1 || argc > 65) return NULL;
+  const char *name = an_literal_name(nt, av[0]);
+  return name && *name && !is_send_family(name) ? name : NULL;
+}
+
 static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
   if (send_top_answers(c, id, name)) return 1;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
@@ -7785,7 +7796,18 @@ static int send_family_user_answers(Compiler *c, int id, int recv, const char *n
   /* a class or module the program names: its singleton chain's send */
   if (rt == TY_CLASS) {
     int ci = class_recv_static_ci(c, recv);
-    return ci >= 0 && send_own_in_chain(c, id, ci, name, 1);
+    if (ci >= 0) return send_own_in_chain(c, id, ci, name, 1);
+    if (nt_int(c->nt, id, "user_send_split", 0)) return 1;
+    /* Before rewriting a saved constructor, account for other class
+       values whose own send must receive the alias name unchanged. */
+    if (!c->has_cm_builtin_alias || !c->has_record) return 0;
+    const char *target = send_split_target(c->nt, id);
+    const ClsSet *rc = target ? cls_fact_node(c, recv) : NULL;
+    if (!rc || rc->all || rc->bc) return 0;
+    for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m))
+      if (cplan_record_index_alias_node(c, m - c->cls_fact_ncls, target) >= 0)
+        return send_poly_user_answers(c, id, recv, name);
+    return 0;
   }
   if (ty_is_untyped(rt)) return send_poly_user_answers(c, id, recv, name);
   /* a builtin receiver: the program's only through a reopening of its class */
@@ -8012,14 +8034,11 @@ int reduce_sym_split_by_owner(Compiler *c, int id, const char *nm) {
 static int send_split_by_owner(Compiler *c, int id, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || send_top_answers(c, id, nm)) return 0;
+  const char *mname = send_split_target(nt, id);
+  if (recv < 0 || !mname || send_top_answers(c, id, nm)) return 0;
   TyKind rt = infer_type(c, recv);
-  if (!ty_is_untyped(rt)) return 0;
+  if (!ty_is_untyped(rt) && (rt != TY_CLASS || class_recv_static_ci(c, recv) >= 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (argc < 1 || argc > 65) return 0;
-  NodeKind a0k = nt_kind(nt, argv[0]);
-  const char *mname = a0k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : a0k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
-  if (!mname || !*mname || is_send_family(mname)) return 0;
   /* every owner, however many: one left out would run the named method, and
      left unsplit the call would take an owner's send for any value */
   int nown = 0;
@@ -8048,11 +8067,18 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
   for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
   /* the owner's arm: the send as written, on the local */
   int keep = nt_clone_subtree(nt, id);
-  int tr1 = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr1, "depth", 0);
+  /* When the test identifies one exact class, let the ordinary class
+     call enforce its override's visibility and method_missing. */
+  int fixed = rt == TY_CLASS && !nown && ncown == 1 && !class_has_subclass(c, cowners[0]);
+  int tr1 = fixed ? sus_class_const(c, cowners[0]) : ast_lvar_read(nt, tname);
+  if (tr1 < 0) { free(owners); free(cowners); return 0; }
+  if (!fixed) nt_node_set_int(nt, tr1, "depth", 0);
   nt_node_set_ref(nt, keep, "receiver", tr1);
   nt_node_set_int(nt, keep, "user_send_split", 1);
   /* everyone else's: the named method */
   int tr2 = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr2, "depth", 0);
+  /* The temporary is new. Its source carries the original class facts. */
+  if (rt == TY_CLASS) nt_node_set_int(nt, tr2, "send_receiver", recv + 1);
   int direct = fwd_new_call(nt, tr2, mbuf, -1);
   if (nrest > 0) {
     int na = nt_new_node(nt, "ArgumentsNode");
@@ -8105,6 +8131,7 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
     if (cond < 0) cond = test;
     else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
   }
+  if (fixed) { comp_grow_node_arrays(c); comp_node_set_class(c, tr1, cowners[0]); }
   free(cowners);
   int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
   int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
@@ -8880,6 +8907,8 @@ int desugar_public_send_recv(Compiler *c) {
        dynamic send's arm does; a written one has its site's already */
     enum_send_copy_take(nt, id);
     if (is_pub && !m_is_send) {
+      /* send(:public_send, :m) grants access to public_send alone. */
+      if (nt_str(nt, id, "send_blind")) nt_node_restore_str(nt, id, "send_blind", NULL);
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
     }
@@ -20401,10 +20430,13 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_order_ignored_block_arg(c, id, blk, ex)) { changed = 1; continue; }
     /* a callable that is nil (`&pr` where every value pr takes is nil): the call without a block, which on
-       a boxed receiver answers the Enumerator where the forward answered an Array of nils */
-    if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode ||
+       a boxed receiver answers the Enumerator where the forward answered an Array of nils. A local's nil
+       is taken once the optimistic stage is over: there a value whose type has not arrived yet (a proc a
+       call chain returns) is no part of the local's type, and the dropped block does not come back */
+    if (ex >= 0 && ((nt_kind(nt, ex) == NK_LocalVariableReadNode && !g_infer_optimistic) ||
                     nt_kind(nt, ex) == NK_NilNode) &&
-        infer_type(c, ex) == TY_NIL && nt_ref(nt, id, "receiver") >= 0) {
+        infer_type(c, ex) == TY_NIL &&
+        (nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop"))) {
       nt_node_set_ref(nt, id, "block", -1);
       changed = 1;
       continue;
@@ -20519,7 +20551,9 @@ int desugar_value_callable_forwards(Compiler *c) {
        form, after a read that acts (`&nil_returning_call`), ahead of the call as the nil test's read is */
     if (ct == TY_NIL) {
       TyKind nil_pty[4];
-      if (fwd_cmethod_runs(c, id, nt_ref(nt, id, "receiver"), nil_pty) > 0) {
+      /* (Kernel#loop's once the optimistic stage is over, as the local's nil above) */
+      if (fwd_cmethod_runs(c, id, nt_ref(nt, id, "receiver"), nil_pty) > 0 ||
+          (!g_infer_optimistic && cplan_kernel_loop(c, id))) {
         nt_node_set_ref(nt, id, "block", -1);
         if (exk != NK_LocalVariableReadNode && subtree_has_side_effect(c, ex)) {
           int stm[2] = { ex, -1 };
@@ -20529,13 +20563,31 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
       continue;
     }
-    if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
+    if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) {
+      /* a value of another kind given to Kernel#loop (true, an Integer in an instance variable, a Class) is
+         converted where the call runs (__blk_conv), which raises CRuby's TypeError. A Symbol, a Hash and a
+         program's object have conversions of their own. */
+      if (ty_is_unknown_or_void(ct) || ct == TY_SYMBOL || ct == TY_CURRY || ty_is_hash(ct) || ty_is_object(ct) ||
+          !cplan_kernel_loop(c, id)) continue;
+      int cbase = nt->count, cv = block_conversion_call(nt, ex);
+      if (cv < 0) continue;
+      nt_node_set_ref(nt, blk, "expression", cv);
+      comp_stamp_scope_from(c, cbase, id);
+      c->uses_blk_conv = 1;
+      changed = 1;
+      continue;
+    }
     }
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) recv = fwd_arysub_self_recv(c, id, name);
-    if (recv < 0) continue;
+    /* Kernel#loop's emitter runs a literal block's body: a callable in a local or another value is called by
+       the block `{ c.call }`, and one that may be nil is tested where the call runs, the blockless loop
+       answering its Enumerator. Left as `&c`, the loop ran no body and never returned. (The method's own block
+       is spliced where the method is inlined.) */
+    int kloop = recv < 0 && cplan_kernel_loop(c, id);
+    if (recv < 0 && !kloop) continue;
     /* Array#fill keeps its `&b` form where the program defines a fill of
        its own that an Array reaches, or a splat gives the arguments
        (`super(*a, &b)` in an Array subclass's fill: the fill emitter reads
@@ -20615,7 +20667,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        fwd_hoist_callable's would be read by the test before its write ran) */
     if (cmp_nilable) hoist = 0;
     int encl = c->nscope[id];
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = kloop ? TY_UNKNOWN : infer_type(c, recv);
     /* an Array or Hash subclass instance's call the builtin answers is the
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
@@ -20653,7 +20705,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                          (nt_int(nt, id, "dyn_arm", 0) &&
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
-                         cm_arity > 0;
+                         cm_arity > 0 || kloop;
     /* (and a builtin written in Ruby, `count(&b)` with a b that may be nil: its copy tells block_given? from the
        call as written, so the blockless call goes apart, as CRuby's `&nil` passes no block) */
     if (!blockless_form && (local_nilable || read_nilable) && !anon &&
@@ -20669,7 +20721,8 @@ int desugar_value_callable_forwards(Compiler *c) {
        overrides the bare-int default). */
     TyKind pty[4];
     int arity, two_pairs = 0;
-    if (sp_streq(name, "each_with_object")) {
+    if (kloop) arity = 0;
+    else if (sp_streq(name, "each_with_object")) {
       /* each_with_object(init) { |elem, memo| }: two params, the element and the
          accumulator. Array receivers only (a `{}` hash memo is unsupported even
          for a literal block). The memo type is recovered from how the callable
@@ -21033,7 +21086,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     int may_hash = !anon && ct == TY_POLY && psb_may_be_hash(c, ex);
     if (hoist)
       fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN, nil_hoist || capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
-                         nil_hoist || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
+                         nil_hoist || kloop || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
     /* (the receiver of a `&.` call, read ahead of the comparator's conversion) */
     const char *cmp_safe_recv = NULL;
     if (((cmp_nilable || (fill_nilable && cmp_name)) && nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)) &&
@@ -43651,11 +43704,14 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
      unless an undef_method of the name stands on the chain: then method_missing takes it) */
   if (mm_builtin_above_answers(c, k, nm, 0)) {
     /* (a builtin the class makes private or protected answers no public_send or call on another receiver: method_missing does) */
-    if ((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) return 1;
+    if (((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) &&
+        !(!any_vis && cplan_root_word_closed_x(c, id, 1))) return 1;
   }
   /* (an Object method the class makes private or protected, `private :to_s`, answers no public_send or call on
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
+  /* (nor one a `private :name` word of an Object or Kernel reopening closed to this call, cplan_root_word_closed) */
+  if (!any_vis && cplan_root_word_closed_x(c, id, 1)) return 0;
   /* (a blank slate, a class under BasicObject, that has no Kernel answers only BasicObject's own methods; one
      that has Kernel answers Kernel's, and the roots, below, answer it nothing) */
   if (!cplan_self_reaches_object(c, k) && cplan_class_kernel(c, k) == KERN_LACKS) return basicobject_own_method(nm);
@@ -45982,6 +46038,9 @@ int desugar_missing_method_calls(Compiler *c) {
        Kernel there, so method_missing takes it, as CRuby's lookup misses; the lowerings' own raise and new keep
        Kernel's, written after the parse) */
     if (object_answers && bare && !reaches_obj && id < c->parsed_nodes) object_answers = 0;
+    /* (a `private :name` word of an Object or Kernel reopening closes the name to this call: the receivers whose class
+       has a method_missing take it there, as CRuby sends a private call, cplan_root_word_closed) */
+    if (object_answers && !bare && mm_any && cplan_root_word_closed_x(c, id, 1)) object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
@@ -46718,6 +46777,10 @@ int desugar_missing_cvalue_calls(Compiler *c) {
     for (int m = cls_set_next(rs, -1); ok && m >= 0; m = cls_set_next(rs, m)) {
       int k = m - nc;
       if (k < 0 || k >= nc || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) { ok = 0; break; }
+      /* A saved constructor may still be waiting for its receiver type.
+         Only its fallback can be missing on that class. */
+      if (comp_ntype(c, r) != TY_POLY && nt_ref(nt, id, "block") < 0 && !nt_int(nt, id, "record_alias_else", 0) &&
+          cplan_record_index_alias_node(c, k, nm) >= 0) { ok = 0; break; }
       MethodLookup ml; memset(&ml, 0, sizeof ml);
       if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) ok = 0;
       else if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) hook = 1;

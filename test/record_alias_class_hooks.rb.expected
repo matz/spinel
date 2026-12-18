@@ -1,0 +1,8 @@
+[:row, :saved, [3]]
+[:row, :saved, [4]]
+#<struct Row value=3>
+#<struct Row value=4>
+[:other, :saved, [3]]
+[:other, :saved, [4]]
+[:missing, :saved, [3]]
+[:custom, :saved, [4]]

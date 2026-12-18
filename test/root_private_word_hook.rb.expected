@@ -1,0 +1,17 @@
+[:mm, :methods, [], nil]
+[:mm, :methods, [1, :a], nil]
+[:mm, :methods, [false], 7]
+[:super_raised, NoMethodError, :methods, [3]]
+[:mm, :methods, [false], nil]
+[:super_raised, NoMethodError, :methods, [false]]
+"private method 'methods' called for an instance of Plain"
+"private method 'methods' called for an instance of String"
+[:mm, :methods, [false], nil]
+"private method 'methods' called for an instance of Plain"
+[:super_raised, NoMethodError, :methods, [false]]
+"private method 'methods' called for an instance of Symbol"
+[:imm, :frozen?, [], nil]
+[:imm, :frozen?, [false], 4]
+[:imm, :frozen?, [:x], nil]
+"private method 'frozen?' called for an instance of Plain"
+"private method 'frozen?' called for an instance of String"

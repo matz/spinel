@@ -1626,6 +1626,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } of an Enumerator of to_enum calls the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);

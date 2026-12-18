@@ -1486,7 +1486,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
       g_loop_break_var = lb_buf;
       g_loop_break_ty = bt;
-      int lbody = nt_ref(nt, blk, "body");
+      int lbody = kernel_loop_body(c, id, blk);
       emit_stmts(c, lbody, g_pre, ind + 1);
       if (frame) g_exc_frame_depth--;
       cg_loop_leave(sv_loop);

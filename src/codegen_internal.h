@@ -2773,6 +2773,14 @@ void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf 
 void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b);
 void emit_struct_members_ctor_name(Compiler *c, int cid, Buf *b);
 void emit_pool_fwd(Compiler *c, int cid);
+void emit_pool_fwd_ahead(Compiler *c, int cid);
+/* A run-time-name send's switch over the name, from b[start] (`sp_RbVal _r<t>; switch (_t<t>) {`) to
+   the end of b, written once as a function that each send of the same switch calls (switch_share). */
+void dsend_share(Compiler *c, Buf *b, size_t start, int t);
+/* A block's function `body`, about to go at the end of procs after its parameter
+   tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
+   same but for its id and temps (those then blanked, the body not to be written), else NULL. */
+const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);
 void ahead_body_leave(Compiler *c);
@@ -3907,6 +3915,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
    whose target is Kernel's function (emit_kernel_fn, cplan_send_kernel_fn); 0 for any other receiver */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
+int kernel_loop_body(Compiler *c, int id, int blk);   /* Kernel#loop's block body; refuses a `&x` left as written */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);
 int int_value_plain(Compiler *c, int node);   /* an Integer that can never be nil */
 int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const int *argv, Buf *b, int indent);

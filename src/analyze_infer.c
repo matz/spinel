@@ -2187,7 +2187,7 @@ static int table_lv_stands(int h0) {
   while (n) {
     int t = g_tlv.vstk[n - 1];
     if (g_tlv.vidx[n - 1] < 0) {
-      if (!imemo_owners_stand(g_tlv.pool + g_tlv.dofs[t], g_tlv.dlen[t], g_tlv.stamp[t])) return 0;
+      if (!imemo_owners_stand(g_tlv.dlen[t] > 0 ? g_tlv.pool + g_tlv.dofs[t] : NULL, g_tlv.dlen[t], g_tlv.stamp[t])) return 0;
       g_tlv.vidx[n - 1] = 0;
     }
     if (g_tlv.vidx[n - 1] < g_tlv.rlen[t]) {
@@ -2252,6 +2252,8 @@ static int table_dep_cmp(const void *a, const void *b) {
    slice of the pool: its length in *nd (-1: TLV_ANY among them), its
    offset returned */
 static int table_lv_deps(const int *deps, int n, int *nd_out) {
+  *nd_out = 0;
+  if (n <= 0) return g_tlv.npool;
   if (g_tlv.npool + n > g_tlv.poolcap) {
     while (g_tlv.npool + n > g_tlv.poolcap) g_tlv.poolcap = g_tlv.poolcap ? g_tlv.poolcap * 2 : 1024;
     g_tlv.pool = sp_xrealloc(g_tlv.pool, sizeof *g_tlv.pool * (size_t)g_tlv.poolcap);
@@ -2273,13 +2275,15 @@ static int table_ref_cmp(const void *a, const void *b) {
 /* The verdicts a walk took (refs[0..n), repeats allowed), each once, as a
    slice of the ref pool: its length in *nr, its offset returned */
 static int table_lv_refs(const TlvRef *refs, int n, int *nr_out) {
+  *nr_out = 0;
+  if (n <= 0) return g_tlv.nrpool;
   if (g_tlv.nrpool + n > g_tlv.rpoolcap) {
     while (g_tlv.nrpool + n > g_tlv.rpoolcap) g_tlv.rpoolcap = g_tlv.rpoolcap ? g_tlv.rpoolcap * 2 : 256;
     g_tlv.rpool = sp_xrealloc(g_tlv.rpool, sizeof *g_tlv.rpool * (size_t)g_tlv.rpoolcap);
   }
   TlvRef *r = g_tlv.rpool + g_tlv.nrpool;
   int nr = 0;
-  if (n) memcpy(r, refs, sizeof *r * (size_t)n);
+  memcpy(r, refs, sizeof *r * (size_t)n);
   qsort(r, (size_t)n, sizeof *r, table_ref_cmp);
   for (int i = 0; i < n; i++) if (!nr || r[nr - 1].lv != r[i].lv || r[nr - 1].seq != r[i].seq) r[nr++] = r[i];
   int ofs = g_tlv.nrpool;
@@ -2340,8 +2344,9 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
      out of budget holds only for this walk) */
   if (tw->low >= me) {
     const LocalVar *m;
-    int nd = 0, nr = 0, ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tw->deps + d0, tw->ndeps - d0, &nd) : -1;
-    int rofs = ofs >= 0 ? table_lv_refs(tw->refs + r0, tw->nrefs - r0, &nr) : -1;
+    int nd = 0, nr = 0;
+    int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
+    int rofs = ofs >= 0 ? table_lv_refs(tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
     do {
       m = tw->stk[--tw->nstk];
       *table_walk_slot(tw, m, 0) = -1;

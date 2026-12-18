@@ -19666,11 +19666,21 @@ static int own_mixin_body_reaches_builtin(Compiler *c, int dn) {
    (elab_absent_aliases) makes no method and raises NameError there, with the
    message the record made for the statement. Is id one? Then emit the raise. */
 static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
-  const char *msg = nt_str(c->nt, id, "alias_absent");
-  if (!msg) return 0;
+  const char *failure = nt_str(c->nt, id, "alias_absent");
+  if (!failure) return 0;
   emit_indent(b, indent);
+  const char *cn = nt_str(c->nt, id, "alias_absent_class");
+  if (cn) {
+    int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
+    buf_printf(b, "sp_raise_singleton_alias_absent(%d, \"", owner);
+    emit_c_escaped(b, failure);
+    buf_puts(b, "\", \"");
+    emit_c_escaped(b, cn);
+    buf_puts(b, "\");\n");
+    return 1;
+  }
   buf_puts(b, "sp_raise_cls(\"NameError\", \"");
-  emit_c_escaped(b, msg);
+  emit_c_escaped(b, failure);
   buf_puts(b, "\");\n");
   return 1;
 }

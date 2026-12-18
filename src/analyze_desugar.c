@@ -376,7 +376,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv)) continue;
       /* Folding a local to its class can bind an alias that has not run.
          Use the constructor directly only when the alias is live. */
-      int anode = cplan_record_index_alias_node(c, t.fact_ci[l], nt_str(nt, id, "name"));
+      int anode = cplan_record_index_alias_node(c, t.fact_ci[l], call_node_own_name(nt, id));
       int order = anode >= 0 ? elab_cmp(elab_point_of(c, anode), elab_point_of(c, id)) : PROG_UNKNOWN;
       if (anode >= 0 && nt_int(nt, anode, "record_alias_stop", 0)) continue;
       if (order == PROG_AFTER && nt_int(nt, anode, "record_alias_prior", 0)) continue;
@@ -8059,27 +8059,17 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
       if (class_ruby_name(c, k) && send_own_in_chain(c, id, k, nm, 1)) cowners[ncown++] = k;
     } }
   if (nown == 0 && ncown == 0) { free(owners); free(cowners); return 0; }
-  char mbuf[256], tname[64];
-  snprintf(mbuf, sizeof mbuf, "%s", mname);
+  char tname[64];
+  SpSymId target = nt_sym_intern(nt, mname, strlen(mname));
   snprintf(tname, sizeof tname, "__sus_%s", comp_node_tag(c, id));
   int base = nt->count;
   int rest[64], nrest = argc - 1;
   for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
-  /* the owner's arm: the send as written, on the local */
-  int keep = nt_clone_subtree(nt, id);
-  /* When the test identifies one exact class, let the ordinary class
-     call enforce its override's visibility and method_missing. */
-  int fixed = rt == TY_CLASS && !nown && ncown == 1 && !class_has_subclass(c, cowners[0]);
-  int tr1 = fixed ? sus_class_const(c, cowners[0]) : ast_lvar_read(nt, tname);
-  if (tr1 < 0) { free(owners); free(cowners); return 0; }
-  if (!fixed) nt_node_set_int(nt, tr1, "depth", 0);
-  nt_node_set_ref(nt, keep, "receiver", tr1);
-  nt_node_set_int(nt, keep, "user_send_split", 1);
   /* everyone else's: the named method */
   int tr2 = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr2, "depth", 0);
   /* The temporary is new. Its source carries the original class facts. */
   if (rt == TY_CLASS) nt_node_set_int(nt, tr2, "send_receiver", recv + 1);
-  int direct = fwd_new_call(nt, tr2, mbuf, -1);
+  int direct = fwd_new_call(nt, tr2, nt_sym_cstr(nt, target), -1);
   if (nrest > 0) {
     int na = nt_new_node(nt, "ArgumentsNode");
     int cl[64];
@@ -8099,6 +8089,10 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
   }
   /* `r&.send(:m)` answers nil for a nil receiver on either arm */
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, direct, 1);
+  /* A singleton test that proves an exact receiver can use the normal
+     class call, including visibility and method_missing. Keep each such
+     test separate, ahead of any wider superclass or instance test. */
+  int exact = -1, last = -1;
   int cond = -1;
   for (int i = 0; i < nown + ncown; i++) {
     int tr = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr, "depth", 0);
@@ -8128,19 +8122,53 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
       nt_node_set_ref(nt, an, "left", isc); nt_node_set_ref(nt, an, "right", same);
       test = an;
     }
+    if (rt == TY_CLASS && i >= nown) {
+      /* A class with descendants still has its own visibility and hook.
+         Keep the broad test for inherited calls on the actual subclass,
+         but dispatch the owner itself through an exact class arm first. */
+      if (class_has_subclass(c, cls)) {
+        if (cond < 0) cond = test;
+        else {
+          int either = nt_new_node(nt, "OrNode");
+          nt_node_set_ref(nt, either, "left", cond);
+          nt_node_set_ref(nt, either, "right", test);
+          cond = either;
+        }
+        test = fwd_new_call(nt, ast_lvar_read(nt, tname), "equal?", sus_class_const(c, cls));
+        nt_mark_builtin_call(nt, test);
+      }
+      int owner = sus_class_const(c, cls);
+      if (owner < 0) { free(owners); free(cowners); return 0; }
+      int call = nt_clone_subtree(nt, id);
+      nt_node_set_ref(nt, call, "receiver", owner);
+      nt_node_set_int(nt, call, "user_send_split", 1);
+      comp_grow_node_arrays(c);
+      comp_node_set_class(c, owner, cls);
+      int arm = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, arm, "predicate", test);
+      nt_node_set_ref(nt, arm, "statements", ast_stmts(nt, &call, 1));
+      if (last < 0) exact = arm;
+      else nt_node_set_ref(nt, last, "subsequent", arm);
+      last = arm;
+      continue;
+    }
     if (cond < 0) cond = test;
     else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
   }
-  if (fixed) { comp_grow_node_arrays(c); comp_node_set_class(c, tr1, cowners[0]); }
   free(cowners);
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &keep, 1);
-  nt_node_set_arr(nt, ns, "body", &direct, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", cond);
-  nt_node_set_ref(nt, ifn, "statements", ys);
-  nt_node_set_ref(nt, ifn, "subsequent", el);
+  int ifn = direct;
+  if (cond >= 0) {
+    int keep = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, tname));
+    nt_node_set_int(nt, keep, "user_send_split", 1);
+    ifn = disp_choose(nt, cond, keep, direct);
+  }
+  if (last >= 0) {
+    int el = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &ifn, 1));
+    nt_node_set_ref(nt, last, "subsequent", el);
+    ifn = exact;
+  }
   int tw = nt_new_node(nt, "LocalVariableWriteNode");
   nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
   nt_node_set_ref(nt, tw, "value", recv);

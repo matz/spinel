@@ -6,6 +6,7 @@
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "analyze_internal.h"
+#include "ast_build.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "repr.h"
@@ -27557,6 +27558,49 @@ static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, con
 static void ver_need_history_vis(Compiler *c, int cls, int sg, const char *name) {
   ver_need_history_guard(c, cls, sg, name)->vis = 1;
 }
+/* A kept block can run on either side of the definition or its undef.
+   Test the original's version before publishing the alias's own cell. */
+int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, int def) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int list = comp_parent_map(c)[node];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  ElabVersion *vs;
+  int nv = elab_own_versions(c, cls, 1, target, &vs);
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->node != def) continue;
+    ver_need_history_guard(c, cls, 1, target);
+    int base = nt->count;
+    char cell[32];
+    ver_cell_name(vs[i].cell, cell);
+    DispArm arm = { cell, vs[i].n, NULL, 0 };
+    free(vs);
+    /* Runtime lookup raises directly, independent of lexical constants
+       and any program-defined raise. */
+    int owner;
+    const char *name = elab_alias_error_owner(c, cls, &owner);
+    if (!name) return 0;
+    int args[] = { ast_int(nt, owner), ast_str(nt, target), ast_str(nt, name) };
+    int err = ast_call_args(nt, -1, "__singleton_alias_missing", args, 3);
+    nt_mark_builtin_call(nt, err);
+    int guard = disp_choose(nt, disp_cell_any(nt, &arm, 1), nt_new_node(nt, "NilNode"), err);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[node];
+    ver_list_put(nt, list, node, 0, guard);
+    /* A final alias is a statement with a nil result, even in a block
+       whose caller consumes its value. */
+    int count = 0;
+    const int *body = nt_arr(nt, list, "body", &count);
+    if (count && body[count - 1] == node && nt_kind(nt, node) == NK_AliasMethodNode) {
+      int result = nt_new_node(nt, "NilNode");
+      comp_grow_node_arrays(c);
+      c->nscope[result] = c->nscope[node];
+      ver_list_put(nt, list, node, 1, result);
+    }
+    return 1;
+  }
+  free(vs);
+  return 0;
+}
 /* ...and one whose chain version cells a runtime operator/protocol hook tests (VerGuard.chain) */
 static void ver_need_chain_guard(Compiler *c, int cls, const char *name) {
   struct VerGuard *g = ver_need_history_guard(c, cls, 0, name);
@@ -29257,10 +29301,17 @@ static int ver_cells_put(Compiler *c) {
     int nv = g->cls < 0 ? elab_chain_versions(c, -1, 1, g->name, vs, VER_MAX_ARMS)
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
-                      : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
-    if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
+                      : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
+    /* A saved singleton alias reads one cell, regardless of how many
+       definitions have written it. A dispatch arm limit cannot truncate
+       those writes, even when a presence reader shares the guard. */
+    ElabVersion *own = NULL;
+    if (g->sg && nv < 0) nv = elab_own_versions(c, g->cls, 1, g->name, &own);
+    const ElabVersion *versions = own ? own : vs;
+    if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, versions, nv, pass);
     for (int j = 0; j < nv; j++)
-      ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);
+      ver_write_version(c, nt, par, &cells, &versions[j], g->vis, pass, &w, &nw, &nh);
+    free(own);
   }
   if (c->nver_vis_reads) ver_guard_writes(c, par, &cells, &w, &nw, &nh, pass);   /* (and a guarded call's, CallPlan.vis_cell) */
   int *rm_tgts = nrm ? sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)) : NULL;

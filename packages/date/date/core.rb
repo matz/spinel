@@ -12,6 +12,7 @@ class Date
   class << self
     # Same as Date.new.
     def civil(year = -4712, month = 1, day = 1, start = ITALY)
+      start = validated_start(start)
       if Integer === year && Integer === month && Integer === day &&
          month >= 1 && month <= 12 && day >= 1 && day <= 28
         # Days 1..28 exist in every month of both the Julian and Gregorian
@@ -105,6 +106,7 @@ class Date
     # Related: Date.new.
     def jd(jd = 0, start = ITALY)
       jd = convert_numeric_to_int(jd, "jd")
+      start = validated_start(start)
       obj = allocate
       obj.__send__(:initialize, jd, start)
       obj
@@ -185,6 +187,7 @@ class Date
     #
     # Related: Date.jd, Date.new.
     def ordinal(year = -4712, yday = 1, start = ITALY)
+      start = validated_start(start)
       if Integer === year && Integer === yday && yday >= 1 && yday <= 365
         jd1 = civil_to_jd(year, 1, 1, start)
         jd = jd1 + yday - 1
@@ -261,6 +264,7 @@ class Date
     #
     # Related: Date.jd, Date.new, Date.ordinal.
     def commercial(cwyear = -4712, cweek = 1, cwday = 1, start = ITALY)
+      start = validated_start(start)
       if Integer === cwyear && Integer === cweek && Integer === cwday &&
          cweek >= 1 && cweek <= 52 && cwday >= 1 && cwday <= 7
         # ISO 8601: every normal year has at least 52 weeks, but the
@@ -306,6 +310,7 @@ class Date
     # See argument {start}[rdoc-ref:language/calendars.rdoc@Argument+start].
     #
     def today(start = ITALY)
+      start = validated_start(start)
       t = Time.now
       jd = civil_to_jd(t.year, t.mon, t.mday, start)
       new_from_jd(jd, start)
@@ -321,6 +326,15 @@ class Date
     end
 
     private
+
+    def validated_start(start)
+      raise TypeError, "no implicit conversion to float from string" if start.is_a?(String)
+      sg = Float(start)
+      return sg if sg.infinite? || (sg >= 2298874 && sg <= 2426355)
+
+      warn("invalid start is ignored", uplevel: 1) if $VERBOSE
+      2299161.0
+    end
 
     # Convert a Numeric argument to an Integer. Rejects non-Numeric input up
     # front: a bare Integer() conversion would coerce numeric-looking strings
@@ -845,7 +859,7 @@ class Date
     obj = self.class.allocate
     # Store the cutover as a Float so #start/#hash/marshal stay consistent
     # (see #initialize).
-    obj.set_jd_start(@jd, Float(start.to_f))
+    obj.set_jd_start(@jd, self.class.__send__(:validated_start, start))
     obj
   end
 

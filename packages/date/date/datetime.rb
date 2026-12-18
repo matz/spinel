@@ -47,6 +47,7 @@ class DateTime < Date
     raise Date::Error, "invalid fraction" if minute_f0 != 0 && second_given
 
     day = day_r.floor
+    start = self.class.__send__(:validated_start, start)
     jd = self.class.__send__(:internal_valid_civil?, year, month, day, start)
     raise Date::Error, "invalid date" unless jd
 
@@ -192,6 +193,7 @@ class DateTime < Date
   #
   # See argument {start}[rdoc-ref:language/calendars.rdoc@Argument+start].
   def new_start(start = Date::ITALY)
+    start = self.class.__send__(:validated_start, start)
     self.class.__send__(:_new_dt_from_jd_time, @jd, @hour, @min, @sec, @sec_fraction, @of, start)
   end
 
@@ -579,7 +581,7 @@ class DateTime < Date
       jd_i = jd_r.floor
       _check_time_fractions(jd_r - jd_i, hour, minute, second,
                             hour_given, minute_given, second_given)
-      _build_dt_folded(jd_i, jd_r - jd_i, hour, minute, second, of_sec, start)
+      _build_dt_folded(jd_i, jd_r - jd_i, hour, minute, second, of_sec, validated_start(start))
     end
 
     # call-seq:
@@ -607,6 +609,7 @@ class DateTime < Date
       yday_i = yday_r.floor
       _check_time_fractions(yday_r - yday_i, hour, minute, second,
                             hour_given, minute_given, second_given)
+      start = validated_start(start)
       jd_v = internal_valid_ordinal?(Integer(year), yday_i, start)
       raise Date::Error, "invalid date" unless jd_v
       _build_dt_folded(jd_v, yday_r - yday_i, hour, minute, second, of_sec, start)
@@ -638,6 +641,7 @@ class DateTime < Date
       cwday_i = cwday_r.floor
       _check_time_fractions(cwday_r - cwday_i, hour, minute, second,
                             hour_given, minute_given, second_given)
+      start = validated_start(start)
       jd_v = internal_valid_commercial?(Integer(cwyear), Integer(cweek), cwday_i, start)
       raise Date::Error, "invalid date" unless jd_v
       _build_dt_folded(jd_v, cwday_r - cwday_i, hour, minute, second, of_sec, start)
@@ -650,6 +654,7 @@ class DateTime < Date
     #
     #    DateTime.now		#=> #<DateTime: 2011-06-11T21:20:44+09:00 ...>
     def now(start = Date::ITALY)
+      start = validated_start(start)
       t = Time.now
       jd = civil_to_jd(t.year, t.mon, t.mday, start)
       sec_f = Rational(t.subsec)
@@ -863,6 +868,7 @@ class DateTime < Date
     # Uses the same fragment rewrite/complete/validate logic as Date._new_by_frags
     # but additionally extracts time components (hour, min, sec, offset, sec_fraction).
     def _dt_new_by_frags(hash, sg)
+      sg = validated_start(sg)
       raise Date::Error, 'invalid date' if hash.nil?
       hash = sp_rewrite_frags(hash)
       orig_sec = hash[:sec]

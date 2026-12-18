@@ -13310,6 +13310,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   { TyKind r; if (infer_last_resort_call(c, id, nt, name, recv, argc, rt, &r)) return r; }
 
+  /* A Hash's min_by / max_by with a literal block no desugar reached (an arm a forward's block made after the
+     Enumerable calls were lowered: `h.send(m, *args, &blk)`): the [key, value] pair the emitter builds, or nil */
+  if (recv >= 0 && ty_is_hash(rt) && argc == 0 && (sp_streq(name, "max_by") || sp_streq(name, "min_by")) &&
+      nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode && !an_user_defines_or_reads(c, name))
+    return TY_POLY_ARRAY;
   return TY_UNKNOWN;
 }
 

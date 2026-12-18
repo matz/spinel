@@ -24648,7 +24648,9 @@ int widen_shared_cmp_params(Compiler *c) {
    `<=>` on such an object is a call of the class's `==` with the operand,
    which the operator table hands over boxed: its parameter is boxed. Typed from that site alone, the
    dispatch arm the default `<=>` reaches was guarded on the site's class,
-   and an operand of another class fell through to identity. */
+   and an operand of another class fell through to identity.
+   The same holds for the operand's own `<=>` under a String receiver
+   (below), which String#<=> calls with the String. */
 int widen_default_cmp_eq_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -24659,6 +24661,25 @@ int widen_default_cmp_eq_params(Compiler *c) {
     int ac; const int *av = nt_call_args(nt, id, &ac);
     if (recv < 0 || ac != 1 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
     TyKind rt = infer_type(c, recv);
+    /* String#<=> against an object with no to_str asks the OPERAND
+       (rb_invcmp: `obj <=> str`, negated), so a program `<=>` the
+       operand's class reaches takes a String: its parameter is boxed */
+    if (rt == TY_STRING || rt == TY_POLY) {
+      TyKind at = infer_type(c, av[0]);
+      if (!ty_is_object(at)) continue;
+      int mi = call_target(c, id, ty_object_class(at), "<=>", 0, NULL);
+      /* (a class with no <=> below Object reaches a reopened Object's) */
+      for (int ko = 0; mi < 0 && ko < c->nclasses; ko++)
+        if (c->classes[ko].name && sp_streq(c->classes[ko].name, "Object") && is_builtin_reopen(c->classes[ko].name))
+          mi = comp_method_in_class(c, ko, "<=>");
+      if (mi < 0) continue;
+      Scope *m = &c->scopes[mi];
+      if (m->is_cmethod || m->nparams < 1) continue;
+      int api = arm_arg_param(c, m);
+      LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+      if (p && !p->rbs_seeded && lv_widen(p, TY_POLY)) changed = 1;
+      continue;
+    }
     if (!ty_is_object(rt)) continue;
     int k = ty_object_class(rt);
     if (call_target(c, id, k, "<=>", 0, NULL) >= 0) continue;

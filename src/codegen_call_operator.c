@@ -279,7 +279,7 @@ static int g_cmp_reopen_id = -1;
    against a Float through sp_int_flt_cmp, exact for every value; a boxed
    operand through sp_poly_eq. Any other operand kind is left to the
    general arm. Answers 1 when it emitted. */
-static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (recv < 0 || argc != 1 || !is_eq_or_ne(name)) return 0;
   if (!oint_kind(rt)) return 0;
   Repr ar = repr_of(c, argv[0]);
@@ -288,6 +288,23 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
   if (!a_num && !a_poly) return 0;
   if (!repr_has_opt(c, recv) && !(a_num && repr_has_opt(c, argv[0]))) return 0;
   int ne = name[0] == '!';
+  /* (a reopened Integer#== or Float#== answers `!=` too, where the class has no != of its own: the call as
+     `==`, negated, whose nil receiver answers nil's ==) */
+  int rci = comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT);
+  int emi = rci >= 0 ? call_target(c, id, rci, "==", CT_OWN, NULL) : -1;
+  if (emi >= 0) {
+    if (!ne || call_target(c, id, rci, "!=", CT_OWN, NULL) >= 0) return 0;
+    TyKind mr = c->scopes[emi].ret;
+    if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
+    Buf eqb; memset(&eqb, 0, sizeof eqb);
+    char *sv_nm = nt_node_swap_str((NodeTable *)c->nt, id, "name", "==");
+    emit_expr(c, id, &eqb);
+    nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_printf(b, "%s(!%s(%s))%s", boxed ? "sp_box_bool" : "", mr == TY_POLY ? "sp_poly_truthy" : "", eqb.p ? eqb.p : "0", "");
+    free(eqb.p);
+    return 1;
+  }
   int tl = ++g_tmp, tr = ++g_tmp;
   /* against a number literal of the same kind: the flag and the value,
      with no oint built for the literal */
@@ -351,7 +368,7 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
    NULL, a call's shared String answer) */
 static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
-  if (emit_nil_aware_num_eq(c, name, recv, argc, argv, rt, b)) return 1;
+  if (emit_nil_aware_num_eq(c, id, name, recv, argc, argv, rt, b)) return 1;
   /* A nullable String's NULL is nil, whether held as text or a handle.
      The ordinary String arms assume a String even against nil or a box. */
   if (recv >= 0 && argc == 1 && is_identity_query(name) && is_equality_name(name) &&

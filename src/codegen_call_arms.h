@@ -242,13 +242,6 @@ const char *const *object_private_method_names(void); /* NULL-terminated */
    chain) defines `name`, as call_target answers call id (-1: no call asks) */
 int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
 int refl_md_dynamic_used(Compiler *c);
-/* An undef_method or remove_method a class method runs on self with a name the run gives (codegen_call_class.c):
-   the call (1 an undef, 2 a remove), whether the program has one, the run's side (the edit log and the
-   method_defined? table's reader of it, written after sp_class_ancestors), and the call's code (0 where it is none
-   of them) */
-enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
-int dedit_edit_call(Compiler *c, int id);
-int dedit_edit_used(Compiler *c);
 /* is call id the `singleton_class` a define_method by a run-time name is called on (DEDIT_SDEF)? */
 int dedit_sdef_receiver(Compiler *c, int id);
 /* the call cplan_feature_why asks as master did, ignoring the log's edit (dedit_refuse_unsupported) */
@@ -271,7 +264,6 @@ int emit_dedit_site(Compiler *c, int id, Buf *b);
    target is the method itself, which the lookup answers without its visibility, not the plan's entry that tests
    the declared one */
 extern int g_dedit_open;
-int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* may a call of name nm be refused for its visibility on some class (a private or protected declaration, an undef,
    an alias of it)? */
 int dedit_vis_name_closed(Compiler *c, const char *nm);

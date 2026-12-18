@@ -951,6 +951,11 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
           extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
           return sp_display_counted_bytes(sp_addrinfo_to_sockaddr((sp_Addrinfo *)v.v.p), length);
         }
+        /* Socket::Option#to_s is its data, as the typed arm answers */
+        case SP_BUILTIN_SOCKOPT: {
+          const char *d = ((sp_SockOpt *)v.v.p)->data;
+          return sp_display_counted_bytes(d ? d : "", length);
+        }
         case SP_BUILTIN_TIME_RANGE: return sp_trange_to_s((sp_TimeRange *)v.v.p);
         case SP_BUILTIN_OBJ_RANGE: return sp_orange_to_s((sp_ObjRange *)v.v.p);
         case SP_BUILTIN_FIBER: return sp_Fiber_inspect((sp_Fiber *)v.v.p);
@@ -1399,6 +1404,10 @@ const char *sp_poly_inspect(sp_RbVal v)
         /* #<Addrinfo: 127.0.0.1:53 UDP>, as the typed inspect renders it: a
            boxed one (an element of recvfrom's pair) showed the address below */
         case SP_BUILTIN_ADDRINFO: return sp_addrinfo_inspect((sp_Addrinfo *)v.v.p);
+        case SP_BUILTIN_SOCKOPT: {
+          extern const char *sp_sockopt_inspect(sp_SockOpt *o);
+          return sp_sockopt_inspect((sp_SockOpt *)v.v.p);
+        }
         default:
           /* a user object: the generated per-class ivar walk renders
              #<Name:0x... @a=..., ...> like CRuby's default inspect */
@@ -6432,6 +6441,7 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   SP_GC_ROOT(w);
   sp_PolyArray *buf = sp_PolyArray_new();
   sp_gc_wb((void *)w); w->walk_buf = buf; w->walk_base = 0;
+  if (w != e) w->walk_of = e;
   return sp_box_obj(w, SP_BUILTIN_ENUMERATOR);
 }
 
@@ -6457,7 +6467,14 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     w->has_feed = FALSE; w->feed = sp_box_nil();
     sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, feed, &it);
     if (step != SP_ENUM_RUN_YIELD) {
-      if (step == SP_ENUM_RUN_RETURN) { sp_gc_wb(w); w->gen_result = it; }
+      if (step == SP_ENUM_RUN_RETURN) {
+        sp_gc_wb(w); w->gen_result = it;
+        /* (the walked Enumerator keeps it: what its each with a block answered, sp_enum_walk_result) */
+        if (w->walk_of) {
+          sp_Enumerator *o = (sp_Enumerator *)w->walk_of;
+          sp_gc_wb((void *)o); o->gen_result = it; o->walk_answered = TRUE;
+        }
+      }
       w->walk_done = TRUE;
       break;
     }
@@ -7434,11 +7451,11 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_FLT ||
       sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v) ||
       (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("size")))
-    sp_raise_poly_nomethod("size", v);
+    sp_raise_poly_nomethod0("size", v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) {
     /* a File::Stat rides the handle: its size is the stat's */
     if (sp_poly_io_is_stat(v)) { sp_oint n = sp_stat_size((sp_File *)v.v.p); *none = n.nil; return n.v; }
-    if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod("size", v);
+    if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod0("size", v);
     return sp_File_size((sp_File *)v.v.p);
   }
   if (v.tag == SP_TAG_INT) return (sp_int)sizeof(sp_int);
@@ -15717,7 +15734,7 @@ sp_int sp_poly_length_m(sp_RbVal v) {
                                v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
                                v.cls_id == SP_BUILTIN_OBJ_RANGE ||
                                (v.cls_id == SP_BUILTIN_IO && !sp_poly_root_defines("length")))))
-    sp_raise_poly_nomethod("length", v);
+    sp_raise_poly_nomethod0("length", v);
   /* String#length is CHARACTERS. sp_poly_length answers the byte count, which
      is what its container and iteration callers want and what a boxed string
      reaching THIS entry must not get: the two agree on ASCII and part company
@@ -16547,6 +16564,8 @@ sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
       e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
     return sp_enum_walk_result((sp_Enumerator *)e->source.v.p);
   if (e->has_src || e->source.tag != SP_TAG_NIL) return e->source;
+  /* (a generator a walk ran to its end answers what its body answered) */
+  if (e->gen && e->walk_answered) return e->gen_result;
   return sp_box_poly_array(sp_Enumerator_to_a(e));
 }
 
@@ -17152,16 +17171,25 @@ sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
 }
 
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v) {
+  return sp_PolyArray_delete_found(a, v, NULL);
+}
+
+/* A removed nil is a hit. Only a miss invokes delete's fallback. */
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched) {
+  if (matched) *matched = 0;
   if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
   /* sp_poly_eq can allocate (bigint promotion) and so trigger a collection
      mid-loop; a and v may be reachable only through the call expression. */
   SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
   if (a->frozen) { sp_poly_frozen_delete_scan(a, v, a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
-  sp_int w = 0; int found = 0;
-  sp_RbVal removed = sp_box_nil(); SP_GC_ROOT_RBVAL(removed);
+  /* Only a final length equal to the write index is a miss. If ==
+     shrinks the array past it without matching, CRuby returns the
+     search argument. An equal element replaces it, even when nil. */
+  sp_int w = 0;
+  sp_RbVal removed = v; SP_GC_ROOT_RBVAL(removed);
   for (sp_int i = 0; i < a->len; i++) {
     sp_RbVal e = a->data[i]; SP_GC_ROOT_RBVAL(e);
-    if (sp_poly_rb_equal(e, v)) { removed = e; found = 1; continue; }
+    if (sp_poly_rb_equal(e, v)) { removed = e; continue; }
     if (w != i) {
       if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
       while (a->len < w) sp_PolyArray_push(a, sp_box_nil());
@@ -17172,7 +17200,8 @@ sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v) {
   if (a->len == w) return sp_box_nil();
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
   if (w < a->len) a->len = w;
-  return found ? removed : v;
+  if (matched) *matched = 1;
+  return removed;
 }
 
 /* A boxed typed array becomes a general Array where it stands: the general
@@ -18933,6 +18962,26 @@ sp_int sp_poly_int_recv(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   sp_raise_nomethod(sp_nomethod_msg(m, v));
   return 0;  /* unreachable: sp_raise_nomethod does not return */
+}
+/* A boxed Integer answers chr with its encoding. String also has chr,
+   but takes no argument. Other receivers get the argument on the error. */
+sp_int sp_poly_chr_code(sp_RbVal v, sp_RbVal enc) {
+  if (v.tag == SP_TAG_INT) return sp_int_chr_code(v.v.i);
+  if (v.tag == SP_TAG_BIGINT) {
+    sp_Bigint *n = (sp_Bigint *)v.v.p;
+    if (sp_bigint_bit_length(n) > 62 || !sp_bigint_fits_int(n))
+      sp_raise_cls("RangeError", "bignum out of char range");
+    return sp_int_chr_code((sp_int)sp_bigint_to_int(n));
+  }
+  if (sp_rbval_is_string(v))
+    sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(enc);
+  sp_raise_nomethod(sp_nomethod_msg_args("chr", v, 1, &enc));
+  return 0;
+}
+sp_RbVal sp_poly_chr_enc(sp_RbVal v, sp_RbVal enc) {
+  return sp_box_str_fresh(sp_int_chr_encode(sp_poly_chr_code(v, enc), enc));
 }
 sp_int sp_poly_upto_recv(sp_RbVal v, const char *lim_cls) {
   if (sp_rbval_is_string(v))
@@ -22356,7 +22405,7 @@ sp_bool sp_poly_range_exclude_end_p(sp_RbVal v) {
     if (v.cls_id == SP_BUILTIN_TIME_RANGE) return ((sp_TimeRange *)v.v.p)->excl != 0;
     if (v.cls_id == SP_BUILTIN_OBJ_RANGE) return ((sp_ObjRange *)v.v.p)->excl != 0;
   }
-  sp_raise_poly_nomethod("exclude_end?", v);
+  sp_raise_poly_nomethod0("exclude_end?", v);
 }
 
 sp_int sp_powmod_arg(sp_int b, sp_int e, sp_RbVal m) {

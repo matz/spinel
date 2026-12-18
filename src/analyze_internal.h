@@ -92,7 +92,7 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
    (a hook's own `base.class_eval` block, hook_base_eval_block)?
    analyze_scope.c */
 int scope_is_detached(const Scope *s);
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior);
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close);
 /* lr_fire_mixin's choice to copy a hook's body, shared with the scope
    walk (analyze_elab.c): the mixin site's half, the hook's half, and
    whether the hook's body holds a super */
@@ -1084,7 +1084,7 @@ int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
 /* First binding of a saved constructor name, including a prior def. */
 int an_record_alias_start(Compiler *c, int an);
-void an_lower_record_index_alias(Compiler *c, int id, int ci);
+int an_lower_record_index_alias(Compiler *c, int id, int ci);
 /* Record constructor alias reached by a literal send to a constant or
    fixed class self. Return the alias node and set *owner, or return -1. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);
@@ -1803,6 +1803,7 @@ int ie_own_class_of(Compiler *c, int node);
    (direct or via &block forwarding): static class id (>= 0), -1 for dynamic
    TY_CLASS, or -2 when not a Class/Module instance_eval block. */
 int ie_class_eval_target(Compiler *c, int body);
+enum { IE_RSELF_BOXED = 1, IE_RSELF_INHERITED };
 /* Is the node in an instance_eval/exec block whose receiver this round has not typed yet? */
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);
@@ -1927,10 +1928,12 @@ void mp_add(MpIx *ix, const char *k, int sc, int id);
 const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);
 void mp_free(MpIx *ix);
 /* analyze_narrow.c */
+int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);
 void narrow_rescue_arm_reads(Compiler *c);
 void narrow_isa_guards(Compiler *c);
 void narrow_nil_guard_locals(Compiler *c);
 void narrow_nil_guard_params(Compiler *c);
+int narrow_nonblock_guards(Compiler *c);
 /* shared by analyze.c and analyze_ie.c (the instance_eval self map) */
 int ie_nonobj_node(Compiler *c, int node);
 int ie_recv_mark(Compiler *c, int id, TyKind rt);

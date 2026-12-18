@@ -740,7 +740,50 @@ static const char *fx_path_clean(const char *path) {
    not loaded, as in CRuby: the next require parses and runs it again, and
    $LOADED_FEATURES does not name it. The landing goes on with the jump
    first, as the other landings do. */
-static int fx_load_once(char *real, const char *extra) {
+/* Whether a require of real runs nothing: the file runs now (a require of
+   it from inside it), or it ran and $LOADED_FEATURES names it. A path that
+   a program deletes from $LOADED_FEATURES loads again, as in CRuby. */
+static int fx_feature_listed(sp_StrArray *feats, const char *real) {
+  for (sp_int j = 0; feats && j < feats->len; j++) {
+    const char *f = sp_StrArray_get(feats, j);
+    if (f && !strcmp(f, real)) return 1;
+  }
+  return 0;
+}
+/* The list as the last lookup read it: its length and its elements. CRuby
+   rebuilds its index of the features at a lookup that finds the list
+   changed, and on a frozen list the rebuild raises FrozenError. */
+static sp_int fx_feats_seen_len = -1;
+static uintptr_t fx_feats_seen_sum;
+static uintptr_t fx_feats_sum(const sp_StrArray *feats) {
+  uintptr_t h = 0;
+  for (sp_int j = 0; j < feats->len; j++) h = h * 31 + (uintptr_t)feats->data[j];
+  return h;
+}
+static void fx_feats_seen(sp_StrArray *feats) {
+  if (feats->frozen && fx_feats_seen_len >= 0 &&
+      (feats->len != fx_feats_seen_len || fx_feats_sum(feats) != fx_feats_seen_sum))
+    sp_raise_frozen_array_at(feats, SP_BUILTIN_STR_ARRAY);
+  fx_feats_seen_len = feats->len;
+  fx_feats_seen_sum = fx_feats_sum(feats);
+}
+static int fx_source_held(const char *real) {
+  sp_StrArray *feats = sp_get_loaded_features();
+  if (feats) fx_feats_seen(feats);
+  for (int i = 0; i < L.nsources; i++) {
+    const FxSource *s = L.sources[i];
+    if (!s->loaded || strcmp(s->real, real)) continue;
+    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
+  }
+  return 0;
+}
+
+/* Set while the file of a library CRuby has before the program (fx_require_lib's preloaded) loads */
+static int fx_load_preloaded;
+
+static int fx_load_once_as(char *real, char *feature, const char *extra) {
+  const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
+  fx_load_preloaded = 0;
 #ifdef FX_KERNEL_SOURCES
   /* A file of the project or of one of its packages that the kernel has
      as native code is loaded from the start: a require of it runs
@@ -749,18 +792,23 @@ static int fx_load_once(char *real, const char *extra) {
      (lib/fluxpinel/xpin/build.rb). */
   for (const char *const *f = fx_kernel_sources; *f; f++)
     if (!strcmp(*f, real)) {
+      free(feature);
       free(real);
       return 0;
     }
 #endif
-  for (int i = 0; i < L.nsources; i++)
-    if (L.sources[i]->loaded && !strcmp(L.sources[i]->real, real)) {
-      free(real);
-      return 0;
-    }
+  /* a listed feature path answers false whatever file it names now (a link retargeted since) */
+  if (fx_source_held(real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
+    free(feature);
+    free(real);
+    return 0;
+  }
   size_t len, xlen = 0;
   char *buf = fx_read_file(real, &len);
-  if (!buf) sp_raise_load_error(real);
+  if (!buf) {
+    free(feature);
+    sp_raise_load_error(real);
+  }
   char *xbuf = extra ? fx_read_file(extra, &xlen) : NULL;
   if (xbuf) {
     buf = realloc(buf, len + 1 + xlen + 1);
@@ -770,7 +818,7 @@ static int fx_load_once(char *real, const char *extra) {
     free(xbuf);
   }
   FxSource *s;
-  const char *err = fx_parse(real, real, buf, len, &s);
+  const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
   if (err) sp_raise_cls("SyntaxError", err);
   s->file = 1;
   s->loaded = 1;
@@ -788,11 +836,33 @@ static int fx_load_once(char *real, const char *extra) {
   /* $LOADED_FEATURES names the file that a require ran. The first call
      allocates the Array, so the Array comes before the copy of the path:
      a collection in between would free a copy that nothing holds yet.
-     real is memory of malloc, with no marker byte of a String of spinel
+     s->path is memory of malloc, with no marker byte of a String of spinel
      before it: sp_str_dup reads that byte, sp_str_dup_external does not. */
   sp_StrArray *feats = sp_get_loaded_features();
-  fx_strs_push(feats, sp_str_dup_external(real));
+  /* a library CRuby has before the program (set) is loaded with no entry when the list is frozen */
+  if (feats->frozen && preloaded) {
+    s->loaded = 3;
+    return 1;
+  }
+  /* the file ran, and a frozen list takes no feature: the next require runs it again, as in CRuby */
+  if (feats->frozen) {
+    s->loaded = 0;
+    sp_raise_cls("RuntimeError", "$LOADED_FEATURES is frozen; cannot append feature");
+  }
+  fx_strs_push(feats, sp_str_dup_external(s->path));
+  fx_feats_seen(feats);
+  s->loaded = 2;
+  /* the feature path now names this file: an earlier file that the same
+     path named (a link pointed elsewhere then) is no longer held by it */
+  for (int i = 0; i < L.nsources; i++) {
+    FxSource *o = L.sources[i];
+    if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
+  }
   return 1;
+}
+
+static int fx_load_once(char *real, const char *extra) {
+  return fx_load_once_as(real, NULL, extra);
 }
 
 /* require_relative "x", and require "./x" or require "/x". Answers true
@@ -834,7 +904,20 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
     if (sl > 3 && !strcmp(shown + sl - 3, ".rb")) shown = sp_sprintf("%.*s", (int)(sl - 3), shown);
     sp_raise_load_error(shown);
   }
-  if (!fx_load_once(real, NULL)) return sp_box_bool(0);
+  /* the path that $LOADED_FEATURES lists: a relative path from the real
+     path of the working directory, a link in it kept */
+  char *feature = NULL;
+  if (file[0] == '/') feature = strdup(file);
+  else {
+    char *cwd = realpath(".", NULL);
+    if (cwd) feature = strdup(fx_path_clean(sp_sprintf("%s/%s", cwd, file)));
+    free(cwd);
+  }
+  if (feature && !strcmp(feature, real)) {
+    free(feature);
+    feature = NULL;
+  }
+  if (!fx_load_once_as(real, feature, NULL)) return sp_box_bool(0);
   return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
 }
 
@@ -848,15 +931,30 @@ static int fx_lib_in(const char *name, const char *const *list) {
    of the program), as a new realpath; NULL for none. A directory can be
    one of the binary: an executable of xpin build has the directories of
    its packages in the table. */
-static char *fx_load_path_find(const char *name) {
+static char *fx_load_path_find_as(const char *name, char **feature);
+static char *fx_load_path_find(const char *name) { return fx_load_path_find_as(name, NULL); }
+
+/* With feature, also the path that $LOADED_FEATURES lists for the file:
+   the real path of its directory of $LOAD_PATH and the name, a link in
+   the name kept (a malloc copy) */
+static char *fx_load_path_find_as(const char *name, char **feature) {
   sp_StrArray *lp = sp_get_load_path();
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   for (sp_int i = 0; i < lp->len; i++) {
     const char *dir = sp_StrArray_get(lp, i);
     if (!dir) continue;
-    char *real = fx_real_path(sp_sprintf("%s/%s%s", dir, name, rb ? "" : ".rb"));
-    if (real) return real;
+    const char *cand = sp_sprintf("%s/%s%s", dir, name, rb ? "" : ".rb");
+    SP_GC_ROOT_STR(cand);
+    char *real = fx_real_path(cand);
+    if (real) {
+      if (feature) {
+        char *rd = fx_real_path(dir);
+        *feature = rd ? strdup(sp_sprintf("%s/%s%s", rd, name, rb ? "" : ".rb")) : strdup(real);
+        free(rd);
+      }
+      return real;
+    }
   }
   return NULL;
 }
@@ -984,9 +1082,10 @@ static sp_RbVal fx_require_lib(const char *name) {
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  char *found = fx_load_path_find(name);
+  char *feature = NULL;
+  char *found = fx_load_path_find_as(name, &feature);
   if (found) {
-    if (!fx_load_once(found, NULL)) return sp_box_bool(0);
+    if (!fx_load_once_as(found, feature, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
   /* lib/<name>.rb of Fluxpinel: a feature that spinel writes at compile
@@ -1010,6 +1109,9 @@ static sp_RbVal fx_require_lib(const char *name) {
     struct stat st;
     extra = sp_sprintf("%s.share.rb", path);
     int has_extra = fx_path_embedded(extra) ? fx_embed_find(extra) >= 0 : !stat(extra, &st);
+    /* (set and set.rb are one library) */
+    const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
+    fx_load_preloaded = pre;
     int ran = fx_load_once(real, has_extra ? extra : NULL);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
@@ -1020,7 +1122,7 @@ static sp_RbVal fx_require_lib(const char *name) {
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
     if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
-    if (!ran || fx_lib_in(name, preloaded)) return sp_box_bool(0);
+    if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
   if (fx_lib_in(name, builtin)) {
@@ -1081,9 +1183,7 @@ static int fx_autoload_provided(const char *path) {
   }
   else real = fx_load_path_find(path);
   if (!real) return 0;
-  int found = 0;
-  for (int i = 0; i < L.nsources && !found; i++)
-    found = L.sources[i]->loaded && !strcmp(L.sources[i]->real, real);
+  int found = fx_source_held(real);
   free(real);
   return found;
 }
@@ -1102,8 +1202,8 @@ static void fx_autoload_ran(const char *path) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
-      fx_autoload_set(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
-      fx_autoload_set(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+      fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
+      fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
     }
     return;
   }

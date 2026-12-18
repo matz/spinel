@@ -1,0 +1,12 @@
+[["post_id", :integer], ["owner", :string]]
+["post_id!", "owner!"]
+[["post", "post_id!"], ["user", "owner!"]]
+[:owner, :owner=, :post, :post_id, :post_id=, :user]
+"post_id"
+"owner"
+"post_id!"
+"owner!"
+true
+true
+["post_id", 1]
+["owner", "x"]

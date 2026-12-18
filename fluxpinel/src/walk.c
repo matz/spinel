@@ -378,6 +378,31 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   return a;
 }
 
+/* The path and line of the innermost frame of s below top after the skip
+   innermost ones, as fx_bt_build lists it: NULL when there is none. The
+   line is -1 for a frame with no source node. */
+static const char *fx_bt_site(const FxFrameStack *s, int top, int skip, int *line) {
+  for (int d = top - 1 - skip; d >= 0; d--) {
+    const FxTrace *t = &s->tr[d];
+    if (fx_bt_unstarted(t)) continue;
+    const pm_node_t *n = t->at ? t->at : t->body;
+    *line = n ? fx_line(n) : -1;
+    return n ? fx_source_of(n)->path : L.path;
+  }
+  return NULL;
+}
+
+/* Whether the innermost frame of s below top is the builtin method name,
+   in either form (Kernel#warn, Kernel.warn) */
+static int fx_bt_top_builtin(const FxFrameStack *s, int top, const char *name) {
+  for (int d = top - 1; d >= 0; d--) {
+    const FxTrace *t = &s->tr[d];
+    if (fx_bt_unstarted(t)) continue;
+    return t->kind == FX_TR_BUILTIN && t->bname && !strcmp(t->bname, name);
+  }
+  return 0;
+}
+
 /* At a landing (FX_TRY_LANDED): the backtrace of the frames that the
    raise unwound, read before the landing cuts them. It goes on the
    exception, when it has none yet (a raise of a caught exception keeps
@@ -2073,7 +2098,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* Kernel#eval needs the frame of the call for its locals */
   if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, argc, argv);
   /* to_enum and enum_for of self (`return to_enum(:each) unless block_given?`) */
-  if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum(self, argc, argv);
+  if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
   /* class_eval "src" and its kin in a class body */
   if (fx_eval_block(self, name, argc, argv, blk, &out)) return out;
   if (blk) return fx_send_b(self, name, argc, argv, blk);
@@ -2210,6 +2235,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!strcmp(name, "method_missing") && argc >= 1 && argv[0].tag == SP_TAG_SYM)
     fx_no_method_args(f->self, sp_sym_to_s((sp_sym)argv[0].v.i), argc - 1, argv + 1, L.mm_why);
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
+  /* the builtin instance_variables_to_inspect: nil, each variable */
+  if (!strcmp(name, "instance_variables_to_inspect") && argc == 0) return sp_box_nil();
   /* the builtin initialize: an exception takes its message, a Struct or a
      Data its members */
   if (!strcmp(name, "initialize")) {
@@ -2241,7 +2268,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
-  if (!blk && !fx_basic_only(f->self, name) && fx_kernel(name, argc, argv, &out)) return out;
+  if (!blk && !fx_basic_only(f->self, name)) {
+    if (fx_kernel(name, argc, argv, &out)) return out;
+    if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
+        fx_load_call(NULL, f->self, 1, name, argc, argv, &out))
+      return out;
+  }
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
   if (fx_is_fx_object(f->self) &&

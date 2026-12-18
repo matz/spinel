@@ -1,0 +1,6 @@
+[:each, [1, 2, 3], true]
+[:map, [10, 20, 30]]
+[:nested, [[1, 1], [2, 2], [3, 3]]]
+add_frozen: FrozenError
+[:freeze_during_each, [:a, :b], true, [:a, :b, :c]]
+[:freeze_during_nested_each, [[:x, :x], [:y, :x]], true]

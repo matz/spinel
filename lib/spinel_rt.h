@@ -10707,6 +10707,8 @@ static inline sp_RbVal sp_enum_sum_step(sp_RbVal state, sp_RbVal value) {
   SP_GC_ROOT_RBVAL(state);
   SP_GC_ROOT_RBVAL(value);
   sp_sum_step((sp_SumState *)state.v.p, value);
+  /* The captured state can outlive a newly allocated accumulator. */
+  sp_gc_wb(state.v.p);
   return sp_box_nil();
 }
 static inline sp_RbVal sp_enum_sum_result(sp_RbVal state) {

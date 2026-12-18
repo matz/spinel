@@ -1711,9 +1711,11 @@ static EC_POINT *sp_ec_peer(const EC_GROUP *g, const char *pub, int flen) {
 }
 
 const char *sp_ec_curve_name(const char *curve, sp_int aliases) {
-  int flen = 0;
-  /* EC keys accept OBJ_txt2nid spellings; Group.new accepts short names. */
-  EC_GROUP *group = aliases ? sp_ec_group(curve, &flen) : EC_GROUP_new_by_curve_name(OBJ_sn2nid(curve));
+  /* EC keys accept OBJ_txt2nid spellings; Group.new accepts short names.
+     Resolve the canonical short name directly without sp_ec_group's 66-byte
+     key-material buffer limit so wide curves like sect571r1 keep their name. */
+  int nid = aliases ? OBJ_txt2nid(curve) : OBJ_sn2nid(curve);
+  EC_GROUP *group = nid != NID_undef ? EC_GROUP_new_by_curve_name(nid) : NULL;
   const char *name = group ? OBJ_nid2sn(EC_GROUP_get_curve_name(group)) : NULL;
   if (!group) ERR_clear_error();
   EC_GROUP_free(group);

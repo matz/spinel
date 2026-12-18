@@ -1674,7 +1674,7 @@ class Date
     pad2 = Date.__send__(:sp_pad2)
     md = "#{pad2[m]}.#{pad2[d]}"
     if jd >= 2458605       # Reiwa (2019-05-01)
-      "R#{pad2[@year - 2018]}.#{md}"
+      "R#{format('%02d', @year - 2018)}.#{md}"
     elsif jd >= 2447535    # Heisei (1989-01-08)
       "H#{pad2[@year - 1988]}.#{md}"
     elsif jd >= 2424875    # Showa (1926-12-25)

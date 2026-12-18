@@ -16918,6 +16918,9 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
       return TRUE;
     }
   }
+  /* Comparing values can run Ruby. Keep the iterated table's stored
+     hashes stable while allowing deletions, just as in each_pair. */
+  int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, a.v.p, NULL);
   sp_hash_cursor raw_idx = {0};
   SP_GC_ROOT(raw_idx.hashes);
   sp_PolyArray *ks = sp_hash_snapshot_begin(a, &raw_idx);

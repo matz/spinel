@@ -2399,8 +2399,9 @@ void compute_reachable(Compiler *c, int typed) {
        its #to_int (rows 8 and 0): defined, or named by a Symbol (a reader,
        a Struct member, alias_method) */
     c->uses_rat_conv = has_krat && (has_to_r || an_prog_names_method("to_r") || an_prog_names_method("to_int"));
-    /* Kernel#Complex converts a lone program object through its #to_c (row 9) */
-    c->uses_c_conv = has_kcpx && has_to_c;
+    /* Kernel#Complex converts a lone program object through its #to_c (row 9):
+       defined, or named by a Symbol (alias_method) */
+    c->uses_c_conv = has_kcpx && (has_to_c || an_prog_names_method("to_c"));
     /* (and the chain entry a class's row calls where an instance may meet more than one version of the method,
        cplan_hook_entry: no call names it) */
     #define MARK_CONV(NM) do { MARK_NAME(NM); \
@@ -51341,10 +51342,16 @@ static void an_phase_post_fixpoint(Compiler *c) {
   /* `rescue K => e` where a second arm binds the same name: reads inside an
      arm take that arm's class (#4343). */
   narrow_rescue_arm_reads(c);
+  /* `written = io.write_nonblock(..., exception: false)` followed by a guard
+     ruling out `:wait_writable` (or proving `Integer`): reads after the guard
+     are provably `TY_INT` and unbox at the read site. */
+  int nb_narrowed = narrow_nonblock_guards(c);
   /* Post-backstop: re-run write type inference so multi-write locals whose
      RHS chains through a now-typed ivar (e.g. @h[bank][idx] where @h was
      just promoted from UNKNOWN to POLY) get their types resolved. */
   AN_STEP_V("infer_write_types", infer_write_types(c));
+  if (nb_narrowed)
+    for (int iter = 0; iter < 4; iter++) if (!infer_write_types(c)) break;
   /* recompute returns: a method returning such a param is now poly */
   for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
   /* ...and a global or constant written from such a return or local: `C = m`

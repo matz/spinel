@@ -2235,6 +2235,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!strcmp(name, "method_missing") && argc >= 1 && argv[0].tag == SP_TAG_SYM)
     fx_no_method_args(f->self, sp_sym_to_s((sp_sym)argv[0].v.i), argc - 1, argv + 1, L.mm_why);
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
+  /* the builtin instance_variables_to_inspect: nil, each variable */
+  if (!strcmp(name, "instance_variables_to_inspect") && argc == 0) return sp_box_nil();
   /* the builtin initialize: an exception takes its message, a Struct or a
      Data its members */
   if (!strcmp(name, "initialize")) {
@@ -2266,7 +2268,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
-  if (!blk && !fx_basic_only(f->self, name) && fx_kernel(name, argc, argv, &out)) return out;
+  if (!blk && !fx_basic_only(f->self, name)) {
+    if (fx_kernel(name, argc, argv, &out)) return out;
+    if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
+        fx_load_call(NULL, f->self, 1, name, argc, argv, &out))
+      return out;
+  }
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
   if (fx_is_fx_object(f->self) &&

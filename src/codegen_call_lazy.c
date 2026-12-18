@@ -482,7 +482,7 @@ static void emit_lazy_next_carrier(Compiler *c, int body, int carrier, int inden
   int bn = 0; const int *bb = nt_arr(c->nt, body, "body", &bn);
   char nx[24]; snprintf(nx, sizeof nx, "_t%d", carrier);
   CgLoopState sv_loop = cg_loop_enter();
-  g_ie_next_var = nx; g_ie_res_poly = 1; g_ie_next_ty = TY_UNKNOWN; g_ie_next_handle = 0; g_ie_next_oint = 0;
+  g_cg.loop.next_var = nx; g_cg.loop.res_poly = 1; g_cg.loop.next_ty = TY_UNKNOWN; g_cg.loop.next_handle = 0; g_cg.loop.next_oint = 0;
   emit_indent(g_pre, indent);
   buf_printf(g_pre, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", nx, nx);
   emit_indent(g_pre, indent); buf_puts(g_pre, "do {\n");
@@ -535,7 +535,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b);
 /* (a source the chain's local keeps is bound to its read for the
    emission, and unbound after it) */
 int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b) {
-  int mark = g_n_argov;
+  int mark = g_argov.n;
   CgSelfState sv_self = g_cg.self;
   int sv_moves = comp_scope_move_depth();
   int r = emit_lazy_pipeline_expr_1(c, id, b);

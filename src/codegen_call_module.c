@@ -66,7 +66,7 @@ static const EmbedFile *embed_for_read(Compiler *c, int arg) {
   for (int i = 0; i < nembeds; i++)
     if (sp_streq(embeds[i].path, rp)) {
       free(rp);
-      if (!g_unsup_probe) embeds[i].used = 1;
+      if (!g_unsup.probe) embeds[i].used = 1;
       return &embeds[i];
     }
   /* (only a path the option would take: a regular file of at most 1 MiB there at the build, not /proc's) */
@@ -74,7 +74,7 @@ static const EmbedFile *embed_for_read(Compiler *c, int arg) {
   int takes = stat(rp, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 1024 * 1024 &&
               strncmp(rp, "/proc/", 6) != 0;
   /* (told only to a build that gives the option: one without it reads every file at run time, as CRuby does) */
-  if (!g_unsup_probe && takes && nembeds > 0) {
+  if (!g_unsup.probe && takes && nembeds > 0) {
     int ln;
     const char *file = unsup_pos(c, arg, &ln);
     size_t len = strlen(file) + strlen(rp) + 32;
@@ -839,7 +839,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
           buf_puts(b, "sp_file_readlines_sep(");
           emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-          if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_writes_rs ? "sp_rs_default()" : "\"\\n\"");
+          if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"");
           buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");
           free(chomp.p); return 1;
         }
@@ -962,10 +962,10 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           emit_gc_root_tmp_refs(c, res, rv, b);
         }
         sv_loop = cg_loop_enter();
-        g_ie_next_var = g_loop_break_var = scalar ? result : NULL;
-        g_loop_break_ty = res;
-        g_ie_res_poly = rr.kind == RK_BOXED; g_ie_next_ty = res; g_ie_next_oint = 0;
-        g_brk_ser_var = NULL;
+        g_cg.loop.next_var = g_cg.loop.break_var = scalar ? result : NULL;
+        g_cg.loop.break_ty = res;
+        g_cg.loop.res_poly = rr.kind == RK_BOXED; g_cg.loop.next_ty = res; g_cg.loop.next_oint = 0;
+        g_cg.loop.brk_ser_var = NULL;
         sv_pre = cg_pre_enter(b, 0);
         buf_puts(b, "do { ");
       }
@@ -2136,7 +2136,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* a state given is read as generate's options (sp_json_generate_options),
        the receiver evaluated first */
     if (argc == 1) {
-      g_conv_emitted++;
+      g_conv.emitted++;
       int t = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, recv, t, " ", b);
       buf_printf(b, "sp_json_generate_options(_t%d, ", t); emit_boxed(c, argv[0], b);
@@ -2640,7 +2640,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         switch (arm->op) {
         case BPROCOP_KILL: {
           /* Process.kill(sig, *pids): per-pid sends, counting successes (#2750) */
-          g_uses_symbols = 1;   /* :USR1 designators resolve through the sym table */
+          g_cgp.uses_symbols = 1;   /* :USR1 designators resolve through the sym table */
           int tk5 = ++g_tmp;
           buf_printf(b, "({ sp_int _t%d = 0;", tk5);
           for (int k = 1; k < argc; k++) {
@@ -2666,7 +2666,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
              TU out of spinel_rt.h's static-inline family entirely. The
              [:child, :out|:err|Integer] redirect is recognized inline. */
           int is_exec = arm->flag;
-          g_uses_symbols = 1;
+          g_cgp.uses_symbols = 1;
           int tcmd = ++g_tmp;
           int targs = ++g_tmp;
           int topts = ++g_tmp;

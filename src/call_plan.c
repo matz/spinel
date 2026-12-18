@@ -3620,7 +3620,7 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   /* A builtin can inherit a program's Class#new without a class
      entry of its own. Its aliases share that lookup. */
   int inherited = nt_name_is(nt, id, SYM_NEW) && comp_core_class(c, CORE_CLASS_REOPEN) >= 0 &&
-                  const_node_builtin_name(c, recv);
+                  (const_node_builtin_name(c, recv) || const_path_builtin_name(c, recv));
   if (!inherited && ci < 0) return none;
   if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
       (c->n_native_funcs == 0 || comp_native_find(c, cn, nt_str(nt, id, "name")) < 0) &&

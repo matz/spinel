@@ -2544,7 +2544,8 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
    class-method switch (the program's methods of the name, then the raise)? */
 static int cls_value_answer_raises(const char *t) {
   return strncmp(t, "sp_raise_", 9) == 0 || strstr(t, "sp_raise_nomethod(") ||
-         strstr(t, "sp_raise_poly_nomethod(") || strstr(t, "sp_raise_cls(\"NoMethodError\"");
+         strstr(t, "sp_raise_poly_nomethod(") || strstr(t, "sp_raise_poly_nomethod0(") ||
+         strstr(t, "sp_raise_cls(\"NoMethodError\"");
 }
 /* The default arm of the class-side switch below: a class value whose class
    defines no class method of this name, answered as a Class the compiler
@@ -6658,6 +6659,17 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     if (repr_as_ty(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
     buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
     buf_printf(b, ", SPL(\"%s\"))", lab);
+    return 1;
+  }
+  /* __enum_each_answer: what the copy's receiver (__self) answered for its each with a block, itself, but a boxed
+     Enumerator's walk's result (sp_poly_each_answer: the collection an `each` Enumerator was made from, a
+     generator's value), as Enumerator#each_with_index answers */
+  if (recv < 0 && sp_streq(name, "__enum_each_answer") && argc == 0) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    /* (every copy of a Ruby-written builtin has its receiver as __self) */
+    if (!sv) { unsupported_feature(c, id, "__enum_each_answer outside a builtin's copy"); buf_puts(b, "sp_box_nil()"); return 1; }
+    if (sv->type == TY_POLY) buf_printf(b, "sp_poly_each_answer(lv_%s)", rename_local("__self"));
+    else buf_printf(b, "lv_%s", rename_local("__self"));
     return 1;
   }
   /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */

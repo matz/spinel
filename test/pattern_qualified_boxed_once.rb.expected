@@ -1,0 +1,26 @@
+test
+:miss
+test
+:miss
+test
+array
+7
+test
+hash
+2
+test
+:miss
+test
+:miss
+test
+deconstruct must return Array
+test
+deconstruct_keys must return Hash
+test
+:miss
+test
+:miss
+test
+:miss
+test
+:miss

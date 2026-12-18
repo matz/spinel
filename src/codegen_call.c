@@ -6689,7 +6689,8 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   if (recv < 0 && argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) {
     int t = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], t, " ", b);
-    buf_printf(b, "_t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", t, t, t);
+    buf_printf(b, "_t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : "
+                  "({ const char *_name = sp_poly_to_name(_t%d); sp_sym_intern_n(_name, sp_str_byte_len(_name)); }); })", t, t, t);
     return 1;
   }
   /* Enumerable count arguments use the same strict conversion as native counts. */

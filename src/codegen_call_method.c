@@ -4003,8 +4003,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     /* A Method only asked what it is (`o.method(name).arity`) leaves its
        target unreached (cr_method_value_queried), so the target is not
        emitted: bind no address and stamp no call ABI. Nothing calls it. */
-    int mi_unemitted = mi >= 0 && !c->scopes[mi].reachable &&
-                       (!c->scopes[mi].is_proc_form || !proc_form_live(c, mi));
+    int mi_unemitted = mi >= 0 && !scope_written(c, &c->scopes[mi]);
     if (mi >= 0 && !mi_unemitted) {
       mi_legacy = method_legacy_int_abi(c, mi, recv_bound,
                                         mi_sig, sizeof mi_sig, &mi_fixed, &mi_rest, &mi_ret);

@@ -1037,23 +1037,42 @@ static void sp_simplest_pos(double lo, double hi, sp_rat_wide *np, sp_rat_wide *
   }
   *np = (sp_rat_wide)fl + 1; *dp = 1;                          /* fl+1 lies in [lo,hi] */
 }
-static sp_Rational sp_rationalize_interval(double lo, double hi) {
-  if (lo > hi) { double t = lo; lo = hi; hi = t; }
-  if (lo <= 0.0 && hi >= 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
-  int neg = 0;
-  if (hi < 0.0) { double t = -lo; lo = -hi; hi = t; neg = 1; } /* fold to positives */
-  /* Any p/q in [lo,hi] has p >= lo*q >= lo, so lo past sp_int can't fit and
-     floor(lo) would also overflow the (double->sp_rat_wide) cast below. */
-  if (lo > (double)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
-  sp_rat_wide n, d;
-  sp_simplest_pos(lo, hi, &n, &d);
-  if (neg) n = -n;
-  return sp_rational_new_wide(n, d);
-}
+/* Float#rationalize(eps), as CRuby's float_rationalize and
+   rb_flt_rationalize_with_prec: on the magnitude x of f, the ends are
+   a = x - |eps| and b = x + |eps|. Equal ends answer x's exact value (to_r);
+   otherwise nurat_rationalize_internal starts from ceil(a), so an a that is
+   not finite raises FloatDomainError, and an a at or below 0 answers
+   ceil(a) itself (1.5.rationalize(10) is (-8/1), not 0). */
 sp_Rational sp_float_rationalize(sp_float f, sp_float eps) {
   if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
+  int neg = f < 0.0;
+  double x = neg ? -(double)f : (double)f;
   double e = eps < 0 ? -eps : eps;
-  return sp_rationalize_interval((double)f - e, (double)f + e);
+  double a = x - e, b = x + e;
+  if (a == b) return sp_float_to_rational(f);
+  if (isnan(a) || isinf(a)) sp_raise_cls("FloatDomainError", isnan(a) ? "NaN" : "-Infinity");
+  sp_rat_wide n, d;
+  if (a <= 0.0) {
+    /* ceil(a) < b, as b > 0 */
+    double c = ceil(a);
+    if (c < (double)INTPTR_MIN) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    n = (sp_rat_wide)c; d = 1;
+  }
+  else {
+    /* Any p/q in [a,b] has p >= a*q >= a, so a past sp_int can't fit and
+       floor(a) would also overflow the (double->sp_rat_wide) cast. */
+    if (a > (double)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    sp_simplest_pos(a, b, &n, &d);
+  }
+  return sp_rational_new_wide(neg ? -n : n, d);
+}
+/* Rational#rationalize(eps) on the Float path: CRuby answers self when the
+   ends are equal, as they are when eps is 0 or (a Float eps) too small to
+   move self's Float value. */
+sp_Rational sp_rational_rationalize(sp_Rational r, sp_float eps) {
+  double x = fabs(sp_rational_to_f(r)), e = fabs((double)eps);
+  if (x - e == x + e) return r;
+  return sp_float_rationalize(sp_rational_to_f(r), eps);
 }
 /* No-arg rationalize: simplest rational that round-trips to this exact double,
    i.e. lying in the half-ulp interval around f. */

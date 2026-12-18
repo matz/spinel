@@ -1561,13 +1561,11 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   int arg = argv[0];
-  /* the receiver as a float: a Float, or a Rational's value (the Rational
-     row of the same name ends here too) */
+  /* the receiver: a Float, or a Rational (the Rational row of the same name
+     ends here too, and answers through sp_rational_rationalize) */
   Buf rf; memset(&rf, 0, sizeof rf);
-  if (x->rt == TY_RATIONAL) buf_puts(&rf, "sp_rational_to_f(");
   if (x->rtext) buf_puts(&rf, x->rtext);
   else emit_expr(c, x->recv, &rf);
-  if (x->rt == TY_RATIONAL) buf_puts(&rf, ")");
   const char *r = rf.p ? rf.p : "";
   TyKind et = repr_as_ty(c, arg);
   if (!rationalize_eps_is_number(et)) {
@@ -1576,7 +1574,7 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, " sp_float_rationalize0(0.0); })");
   }
   else {
-    buf_printf(b, "sp_float_rationalize(%s, ", r);
+    buf_printf(b, "%s(%s, ", x->rt == TY_RATIONAL ? "sp_rational_rationalize" : "sp_float_rationalize", r);
     emit_rationalize_eps_float(c, arg, et, b);
     buf_puts(b, ")");
   }

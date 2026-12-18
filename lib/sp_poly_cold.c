@@ -23372,7 +23372,7 @@ sp_RbVal sp_poly_rationalize_m_ops(sp_RbVal v, int argc, sp_RbVal eps, const sp_
     return sp_box_rational(argc ? sp_float_rationalize(v.v.f, sp_poly_to_f(eps)) : sp_float_rationalize0(v.v.f));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p) {
     if (!argc) return v;
-    return sp_box_rational(sp_float_rationalize(sp_rational_to_f(*(sp_Rational *)v.v.p), sp_poly_to_f(eps)));
+    return sp_box_rational(sp_rational_rationalize(*(sp_Rational *)v.v.p, sp_poly_to_f(eps)));
   }
   if (sp_poly_is_brat(v) && v.v.p) {
     if (!argc) return v;

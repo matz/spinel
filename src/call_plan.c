@@ -31226,7 +31226,10 @@ void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
     out->scope[n] = scope;
     out->value[n++] = vs[i].n;
   }
-  if (n < 2) return;
+  /* A collector already guarded on the live Ruby version must call
+     its body directly. Its block's result is private to the collector,
+     even with only one Ruby arm beside the undef. */
+  if (!n || nv < 2) return;
   out->cell = vs[0].cell;
   out->n = n;
   ver_need_history_guard(c, ci, 0, "each");

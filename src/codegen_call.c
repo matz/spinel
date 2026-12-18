@@ -18381,6 +18381,17 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   if (!nt_int(c->nt, id, "splat_to_a", 0) || g_splat_to_a_inner == id) return 0;
   int r = nt_ref(c->nt, id, "receiver");
   TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
+  /* (an operand the rewrite saw as an object that settled boxed, the splat
+     of a parameter some callers pass a String or nil: the splat's own
+     conversion, which spreads an Array, makes nil [] and wraps a value with
+     no #to_a, and asks a program object's #to_a through the hook) */
+  if (rt == TY_POLY && nt_int(c->nt, id, "made_to_a", 0) && nt_int(c->nt, id, "splat_to_a", 0) == 1 &&
+      repr_as_ty(c, id) == TY_POLY_ARRAY) {
+    buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array(");
+    emit_boxed(c, r, b);
+    buf_puts(b, "))");
+    return 1;
+  }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt) || repr_as_ty(c, id) != TY_POLY_ARRAY) return 0;
   TyKind t = cplan_splat_conversion(c, id);
   if (t == TY_UNKNOWN || ty_is_array(t)) return 0;

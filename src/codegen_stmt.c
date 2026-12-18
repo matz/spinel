@@ -16011,7 +16011,14 @@ int boxed_writer_holds_handle(Compiler *c, const char *base, int v) {
    arm that allocates beside it: a String wrapped in a new handle, a handle
    read into a new String, a String lifted to its handle. Collected there,
    the value's bytes were freed while the field kept them. */
-static void emit_writer_arm_src_root(TyKind at, const char *src, Buf *b) {
+static void emit_writer_arm_src_root(TyKind at, const char *src, int src_tv, Buf *b) {
+  /* a splat's element arrives as `({ sp_arity_check(...); _tN; })`, whose
+     address the root cannot take: the temp it reads (src_tv) is rooted */
+  char tn[24];
+  int ident = src[0] != '\0';
+  for (const char *p = src; *p; p++)
+    if (!(*p == '_' || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9'))) ident = 0;
+  if (!ident && src_tv >= 0) { snprintf(tn, sizeof tn, "_t%d", src_tv); src = tn; }
   if (at == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s); ", src);
   else if (ty_is_string(at)) buf_printf(b, "SP_GC_ROOT(%s); ", src);
 }
@@ -16264,7 +16271,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
         snprintf(olab, sizeof olab, " case SP_BUILTIN_OBJECT:");
       if (emit_arm_args_text(c, kmi, selfp, &val, 1, &pre, &args, NULL, raise, sizeof raise)) {
         buf_printf(b, " case %d:%s { ", k, olab);
-        if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, b);
+        if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, src_tv, b);
         buf_printf(b, "%s%s(%s%s); break; }", pre.p ? pre.p : "",
                    mc_method(c, arm), selfp, args.p ? args.p : "");
       }
@@ -16310,7 +16317,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     int alloc_store = hwrap || flift ||
                       (at == TY_POLY && wa.ivt_h);
     buf_printf(b, " case %d: %s", k, alloc_store ? "{ " : "");
-    if (alloc_store) emit_writer_arm_src_root(at, src, b);
+    if (alloc_store) emit_writer_arm_src_root(at, src, src_tv, b);
     size_t on = strlen(c->classes[k].c_name) + strlen(objp) + 16;
     char *opn = (char *)sp_xmalloc(on), mk[300];
     snprintf(opn, on, "((sp_%s *)%s)", c->classes[k].c_name, objp);

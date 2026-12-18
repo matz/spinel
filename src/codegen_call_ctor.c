@@ -2569,7 +2569,13 @@ static char *dn_key(const char *s, size_t n, const char *sig) {
   /* each name its index by first mention: (offset, length, index) by hash */
   size_t *mp = NULL, mcap = 0, nord = 0;
   for (size_t i = 0; i < n;) {
-    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) { while (i < n && s[i] != '\n') i++; continue; }
+    /* Drop the directive's newline too, as proc_same_key does. Leaving
+       it in the key split identical send switches with line maps. */
+    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) {
+      while (i < n && s[i] != '\n') i++;
+      if (i < n) i++;
+      continue;
+    }
     /* (a string or character literal as it is: a temp-shaped word in one is text, not a temp) */
     if (s[i] == '"' || s[i] == '\'') {
       size_t e = i + 1;

@@ -1799,12 +1799,16 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
    is in a body of Object (`class ::Object` in a module) or in a String
    of an eval on it, and its constants then come before those of the
    scopes around, as in CRuby. A builtin class is a constant of Object
-   that no table keeps (fx_const_in). */
+   that no table keeps (fx_const_in). A class of the kernel nested in
+   another one is in no table too: the kernel names it by its full
+   name. */
 static int fx_const_lookup_load(const FxNest *nest, const FxClass *cref, sp_sym name, sp_RbVal *out, int load) {
   for (const FxNest *n = nest; n; n = n->outer) {
     FxConst *c = fx_const_find(n->klass, name, load);
     if (c) { *out = c->value; return 1; }
-    FxClass *b = n->klass == L.object ? fx_builtin(sp_sym_to_s(name)) : NULL;
+    FxClass *b = NULL;
+    if (n->klass == L.object) b = fx_builtin(sp_sym_to_s(name));
+    else if (fx_kernel_cls(n->klass->cls_id)) b = fx_builtin(sp_sprintf("%s::%s", n->klass->name, sp_sym_to_s(name)));
     if (b) { *out = fx_class_box(b); return 1; }
   }
   if (fx_const_in(cref, name, out, 1, load)) return 1;

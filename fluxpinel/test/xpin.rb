@@ -693,8 +693,8 @@ def section_compile_gems(checks, root, _prefix, _sources)
   auto, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autogem-1.0.0", "lib"), "bin/auto.rb", "you", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/auto.rb", "-o", "auto", chdir: dir)
   checks << ["gems: --select makes the binary with the interpreter for an autoload and the reads of its constants",
-             st.success? && err.include?("autogem.rb:8: the interpreter runs the autoload\n") &&
-             err.include?("autogem.rb:10: the interpreter runs the read of HELLO\n") &&
+             st.success? && err.include?("autogem.rb:10: the interpreter runs the autoload\n") &&
+             err.include?("autogem.rb:13: the interpreter runs the read of Words::HELLO\n") &&
              err.lines.last.start_with?("xpin: built auto with the interpreter for those 3 places in "),
              err]
   out, err, st = run(File.join(dir, "auto"), "you", dir: dir)

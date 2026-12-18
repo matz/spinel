@@ -3406,6 +3406,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   } else if (scope == L.object) {
     k = fx_builtin(cname);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
+  } else if (fx_kernel_cls(scope->cls_id)) {
+    /* A class of the kernel nested in another one is no constant of
+       scope: the kernel names it by its full name, as a read of the
+       constant finds it (fx_const_read). The body reopens that class. */
+    k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   }
   /* fill mode enters a class of the kernel, and makes no class. The
      kernel names a nested class by its full name. */

@@ -386,9 +386,8 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b);
 int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid, Buf *b);
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b);
-int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
-/* ...and a String subclass with no initialize of its own: String's new, then a blank instance takes it */
-int emit_strsub_new_arm(Compiler *c, int id, int ci, int argc, const char *pre, const char *argv_txt, int kw, int rt2, Buf *b);
+void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b);
+int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
 /* A program's reopening of a builtin exception above SystemCallError (StandardError#initialize
    and up): CRuby's syserr_initialize builds the errno message and then calls super with it, so
    the reopening runs on the BUILT message whatever arguments the call gave. syserr_reinit_initialize

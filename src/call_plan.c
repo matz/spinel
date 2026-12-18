@@ -11766,9 +11766,10 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   if (!c->has_arysub && !c->has_record && !is_aref_name(nm)) return CVC_NONE;
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
   const int *argv = call_args(nt, id, &argc);
-  if (!nm || recv < 0 || !is_record_class_cmethod_with_args(nm) ||
-      nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return CVC_NONE;
+  if (!nm || recv < 0 || !is_record_class_cmethod_with_args(nm)) return CVC_NONE;
   int aref = !is_new_name(nm);
+  int vector = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
+  if (aref && vector) return CVC_NONE;
   /* (a `new` with no arguments builds a blank instance, unless it has a
      block: the builtin's `new` takes that, a Hash's as its default proc) */
   if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
@@ -11778,7 +11779,7 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
     if (ncc) return CVC_NONE;
   }
   if (!class_recv_may_be_dynamic(c, recv) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
-  return aref ? CVC_AREF : CVC_NEW;
+  return aref ? CVC_AREF : vector ? CVC_NEW_VECTOR : CVC_NEW;
 }
 
 CvCtor cplan_cv_ctor(Compiler *c, int id) {
@@ -11802,8 +11803,8 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
 int cplan_cv_ctor_class(Compiler *c, int id, CvCtor f, int k) {
   if (f == CVC_NONE || comp_ary_root(c, k) < 0 || !comp_class_builds_by_aref(c, k))
     return 0;
-  return f != CVC_NEW || (cplan_hook_target(c, id, k, "initialize", NULL) < 0 &&
-                          call_target(c, id, k, "new", CT_CMETHOD, NULL) < 0);
+  return f == CVC_AREF || (cplan_hook_target(c, id, k, "initialize", NULL) < 0 &&
+                           call_target(c, id, k, "new", CT_CMETHOD, NULL) < 0);
 }
 
 int cplan_cv_ctor_builds(Compiler *c, int id, int k) {

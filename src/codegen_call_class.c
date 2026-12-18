@@ -39,27 +39,14 @@ void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) {
   free(e.p);
 }
 
-/* The arm of a Class-value constructor call (cplan_cv_ctor) for class ci, an
-   Array or Hash subclass it builds (cplan_cv_ctor_builds): the builtin builds
-   the contents from the call's boxed arguments (argc_txt, argv_txt: C text),
-   and a blank instance of the class takes them over, as CRuby's `[]` and the
-   builtin `new` do without running an initialize. The contents are taken in
-   the kind the class's Array holds (class_value_fill_evidence made it one
-   they fit). */
-static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
-  int hash = comp_ary_is_hash(c, ci), aref = cplan_cv_ctor(c, id) == CVC_AREF;
+/* Both [] and new fill a blank subclass from the builtin's boxed result. */
+void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b) {
+  int hash = comp_ary_is_hash(c, ci);
   const char *ct = arysub_array_ctype(c, ci);
   TyKind kd = comp_ary_kind(c, ci);
   /* (class_value_fill_evidence made the kind one the contents fit) */
   if (hash ? kd != TY_POLY_POLY_HASH : !array_new_copies(kd))
     unsupported(c, id, "a class value builds an Array or Hash subclass whose kind its arguments do not fit");
-  char blk[24] = "NULL";
-  int block = ctor_blk_tmp_of(id);
-  if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
-  buf_printf(b, "case %d: ", ci);
-  buf_puts(b, "{ sp_RbVal _b = ");
-  if (aref) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
-  else buf_printf(b, "sp_builtin_class_new('%c', %s, %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt, blk);
   buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_%s *_s = sp_%s__alloc(); SP_GC_ROOT(_s); ", c->classes[ci].c_name, c->classes[ci].c_name);
   /* (the contents arrive as the boxed Array; a typed kind takes them by element) */
   if (hash || kd == TY_POLY_ARRAY) buf_printf(b, "%s *_o = (%s *)_b.v.p; ", ct, ct);
@@ -72,21 +59,10 @@ static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, 
   arysub_box_id(c, ty_object(ci), b);
   buf_puts(b, "); } break; ");
 }
-/* ...for `new` with its arguments in the boxed temps atmp */
-static int emit_cv_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b) {
-  if (!cplan_cv_ctor_builds(c, id, ci)) return 0;
-  Buf av; memset(&av, 0, sizeof av);
-  /* (none: `k.new { }`, the block alone) */
-  if (argc == 0) buf_puts(&av, "NULL");
-  else {
-    buf_puts(&av, "(sp_RbVal[]){");
-    for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-    buf_puts(&av, "}");
-  }
-  char an[24]; snprintf(an, sizeof an, "%d", argc);
-  emit_cv_ctor_arm(c, id, ci, an, av.p, rt2, b);
-  free(av.p);
-  return 1;
+static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
+  buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', %s, %s); ", ci,
+             comp_ary_is_hash(c, ci) ? 'H' : 'A', argc_txt, argv_txt);
+  emit_cv_container_result(c, id, ci, rt2, b);
 }
 
 static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, const int *argv, const int *atmp, int rt2,
@@ -4088,15 +4064,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
-      if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      { Buf av = {0};
-        buf_puts(&av, "(sp_RbVal[]){");
-        for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-        buf_puts(&av, "}");
-        int done = emit_strsub_new_arm(c, id, ci, argc, NULL, av.p, 0, rt2, b);
-        free(av.p);
-        if (done) continue; }
+      if (emit_inherited_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       emit_cv_positional_new_arm(c, id, ci, argc, argv, atmp, rt2, &aerr, rtid, b);
     }
     /* A class the switch has no arm for is a program that cannot construct it,
@@ -4143,7 +4111,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
       /* an Array or Hash subclass the builtin's `new` builds with the
          call's block (cplan_cv_ctor_builds) */
-      if (emit_cv_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
+      if (cplan_cv_ctor_builds(c, id, ci) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
       /* a zero-arg .new can only construct a class whose initialize takes no
          required args; an arg-requiring ctor is CRuby's ArgumentError, and its
          C function has parameters, so its arm raises (#2450) */
@@ -4325,17 +4293,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
       /* a class built by its own `self.new` may never be instantiated at all */
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
-      if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      if (argc > 0) {
-        Buf av = {0};
-        buf_puts(&av, "(sp_RbVal[]){");
-        for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-        buf_puts(&av, "}");
-        int done = emit_strsub_new_arm(c, id, ci, argc, NULL, av.p, 0, rt2, b);
-        free(av.p);
-        if (done) continue;
-      }
+      if (emit_inherited_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       int initm = cplan_new_arm_initialize(c, id, ci);
       { char am[256];   /* as in the Class-valued form above */
         if (ctor_arity_error(c, ci, initm, argc, am, sizeof am)) {

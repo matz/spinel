@@ -2123,6 +2123,11 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   return 1;
 }
 
+typedef struct { int core; char kind; } BuiltinNew;
+static const BuiltinNew bnew[] = {
+  { CORE_STRING, 'S' }, { CORE_ARRAY, 'A' }, { CORE_HASH, 'H' }, { CORE_OBJECT, 'O' },
+};
+
 /* The builtin arms and the default of a Class-value `new` switch on the
    class `_t<kt>` (an sp_Class, or a boxed value when `boxed`), writing the
    boxed result to `_t<rt2>`: String, Array, Hash and Object construct
@@ -2134,19 +2139,17 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
    `argv_txt`; the block is the proc hoisted for this call. */
 static void emit_builtin_new_arms_text(Compiler *c, int id, const char *pre, const char *argc_txt,
                                        const char *argv_txt, int rt2, int kt, int boxed, Buf *b) {
-  static const struct { const char *name; char kind; } bnew[] = {
-    { "String", 'S' }, { "Array", 'A' }, { "Hash", 'H' }, { "Object", 'O' },
-  };
   char blk[24] = "NULL";
   int block = ctor_blk_tmp_of(id);
   if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
   for (size_t k = 0; k < sizeof bnew / sizeof bnew[0]; k++) {
-    buf_printf(b, "case %d: ", builtin_class_id(bnew[k].name));
+    const char *name = core_class_name(bnew[k].core);
+    buf_printf(b, "case %d: ", builtin_class_id(name));
     /* a reopened builtin (`class String ... end`) names the class by its
        own class index, and the user-class arms skip it */
     int emi = -1;
     for (int ci = 0; ci < c->nclasses; ci++)
-      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, bnew[k].name)) {
+      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, name)) {
         buf_printf(b, "case %d: ", ci);
         if (emi < 0) emi = cplan_builtin_init_empty(c, ci);
       }
@@ -2231,46 +2234,61 @@ static int exc_sub_new_arm_text(Compiler *c, int id, int ci, int argc, const cha
                rt2, cn, exc_builtin_parent(c, ci), ci);
   return 1;
 }
-int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b) {
-  Buf av; memset(&av, 0, sizeof av);
-  buf_puts(&av, "(sp_RbVal[]){");
-  for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-  buf_puts(&av, "}");
-  char an[24], a0[24] = "";
-  snprintf(an, sizeof an, "%d", argc);
-  if (argc > 0) snprintf(a0, sizeof a0, "_t%d", atmp[0]);
-  int r = exc_sub_new_arm_text(c, id, ci, argc, an, av.p, a0, "", rt2, b);
-  free(av.p);
-  return r;
-}
-/* The arm of `k.new(...)` on a class value for String subclass ci with no
-   initialize or `new` of its own: String's `new` builds the String from the
-   boxed arguments (argv_txt: C text of argc of them; kw: the last is the
-   keywords' Hash, capacity: and encoding:), and a blank instance of ci takes
-   its contents, as the constant `S.new("x")` does. The arm had been left out,
-   and the call raised NoMethodError. */
-static int strsub_new_arm_text(Compiler *c, int id, int ci, const char *argc, const char *pre, const char *argv_txt, int kw, int rt2, Buf *b) {
+/* A class value can inherit its constructor from a builtin. Share
+   that builtin's argument checks and copy into the subclass layout. */
+static const BuiltinNew *inherited_container(Compiler *c, int id, int ci) {
   ClassInfo *k = &c->classes[ci];
-  if (!k->ary_str || comp_ary_root(c, ci) < 0 || comp_class_is_module(c, k) || !class_has_ctor(k) ||
-      cplan_new_arm_initialize(c, id, ci) >= 0 || cplan_user_new(c, id, ci) >= 0 || !dynamic_new_may_reach(c, id, ci))
-    return 0;
+  if (comp_ary_root(c, ci) < 0) return NULL;
+  int core = comp_arysub_builtin(c, ci);
+  if (core == CORE_STRING) {
+    if (comp_class_is_module(c, k) || !class_has_ctor(k) || cplan_new_arm_initialize(c, id, ci) >= 0 ||
+        cplan_user_new(c, id, ci) >= 0 || !dynamic_new_may_reach(c, id, ci)) return NULL;
+  } else if (!cplan_cv_ctor_builds(c, id, ci)) return NULL;
+  for (size_t i = 0; i < sizeof bnew / sizeof bnew[0]; i++)
+    if (bnew[i].core == core) return &bnew[i];
+  return NULL;
+}
+
+static void emit_container_new_arm(Compiler *c, int id, int ci, const BuiltinNew *base, const char *argc,
+                                   const char *pre, const char *argv, int kw, int rt2, Buf *b) {
   buf_printf(b, "case %d: { %s sp_RbVal _b = ", ci, pre ? pre : "");
   if (kw) {
     buf_puts(b, "sp_class_value_new_fallback_kw(sp_box_class(");
-    emit_builtin_class_value(c, "String", b);
-    buf_printf(b, "), \"String\", %s, %s, NULL); ", argc, argv_txt);
+    const char *name = core_class_name(base->core);
+    emit_builtin_class_value(c, name, b);
+    buf_printf(b, "), \"%s\", ", name);
+  } else buf_printf(b, "sp_builtin_class_new('%c', ", base->kind);
+  buf_printf(b, "%s, %s, ", argc, argv);
+  int block = ctor_blk_tmp_of(id);
+  if (block >= 0) buf_printf(b, "_t%d", block);
+  else buf_puts(b, "NULL");
+  if (base->core != CORE_STRING) {
+    buf_puts(b, "); ");
+    emit_cv_container_result(c, id, ci, rt2, b);
+    return;
   }
-  else buf_printf(b, "sp_builtin_class_new('S', %s, %s, NULL); ", argc, argv_txt);
-  buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_String *_s = (sp_String *)(sp_%s__alloc()); SP_GC_ROOT(_s); "
-                "sp_poly_replace_any(sp_box_nullable_obj((void *)_s, SP_BUILTIN_STRBUF), _b); _t%d = sp_box_obj(_s, ",
-             k->c_name, rt2);
+  buf_printf(b, "); SP_GC_ROOT_RBVAL(_b); sp_RbVal _obj = sp_box_obj(sp_%s__alloc(), ", c->classes[ci].c_name);
   arysub_box_id(c, ty_object(ci), b);
-  buf_puts(b, "); } break; ");
-  return 1;
+  buf_printf(b, "); SP_GC_ROOT_RBVAL(_obj); sp_poly_replace_any(_obj, _b); _t%d = _obj; } break; ", rt2);
 }
-int emit_strsub_new_arm(Compiler *c, int id, int ci, int argc, const char *pre, const char *argv_txt, int kw, int rt2, Buf *b) {
-  char an[32]; snprintf(an, sizeof an, "%d", argc);
-  return strsub_new_arm_text(c, id, ci, an, pre, argv_txt, kw, rt2, b);
+
+int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b) {
+  const BuiltinNew *base = (argc || ctor_blk_tmp_of(id) >= 0) ? inherited_container(c, id, ci) : NULL;
+  if (!base && !class_is_exc_subclass(c, ci)) return 0;
+  Buf av = {0};
+  if (argc) {
+    buf_puts(&av, "(sp_RbVal[]){");
+    for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
+    buf_puts(&av, "}");
+  } else buf_puts(&av, "NULL");
+  char an[24], a0[24] = "";
+  snprintf(an, sizeof an, "%d", argc);
+  if (argc > 0) snprintf(a0, sizeof a0, "_t%d", atmp[0]);
+  int r = 1;
+  if (base) emit_container_new_arm(c, id, ci, base, an, NULL, av.p, 0, rt2, b);
+  else r = exc_sub_new_arm_text(c, id, ci, argc, an, av.p, a0, "", rt2, b);
+  free(av.p);
+  return r;
 }
 /* The same arm for `k.new(*args)`: the elements of the spread array `_t<tsa>`
    are the arguments; `pre` makes that array. */
@@ -2916,17 +2934,30 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
 
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
   const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
-  if (comp_class_is_module(c, &c->classes[ci]) || cplan_cmethod_visible(c, id, ci, nm)) return 0;
+  if (comp_class_is_module(c, &c->classes[ci])) return 0;
+  int missing = comp_ary_root(c, ci) >= 0 && cplan_sg_cm_absent_at(c, id, ci, nm, 0) == 2;
+  if (!missing && cplan_cmethod_visible(c, id, ci, nm)) return 0;
   int vis = cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL);
   const char *cn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
   buf_printf(b, "case %d: { ", ci);
   if (eval_args) {
+    /* Keep keyword temporaries and their bindings inside the failing arm. */
+    ViewMark args = view_mark();
+    CgPre pp = cg_pre_enter(b, 0);
     int vac = 0;
     const int *vav = call_args(c->nt, id, &vac);
-    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "); "); }
+    for (int k = 0; k < vac; k++) {
+      Buf val = {0};
+      emit_expr_for_effect(c, vav[k], &val);
+      buf_printf(b, "(void)(%s); ", val.p);
+      free(val.p);
+    }
+    cg_pre_leave(pp);
+    view_unwind(args);
   }
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for class %s\")[1])); } break; ",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", nm, cn ? cn : "?");
+  const char *why = missing ? "undefined" : vis == SP_VIS_PRIVATE ? "private" : "protected";
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s'%s for class %s\")[1])); } break; ",
+             why, nm, missing ? "" : " called", cn ? cn : "?");
   return 1;
 }
 
@@ -3023,7 +3054,7 @@ static int emit_new_rest_copy(Compiler *c, int splat, Buf *b) {
   return t;
 }
 
-/* The builtin and its String subclasses use one argument layout. */
+/* The builtin and its subclasses use one argument layout. */
 static int emit_new_spread_vector(Compiler *c, int id, int splat, int kw_hash, int held, Buf *b) {
   CgPre pp = cg_pre_enter(b, 0);
   int ta = held >= 0 ? held : emit_new_rest_copy(c, splat, b);
@@ -3103,7 +3134,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
     if (only && !only[ci]) continue;
-    if (emit_new_vis_arm(c, id, ci, 1, b)) continue;
+    if (emit_new_vis_arm(c, id, ci, staged < 0, b)) continue;
     /* (a class whose yielding initialize cannot take the block: its arm raises, as the positional form's does) */
     if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 1, b); continue; }
     if (emit_user_new_arm(c, id, ci, argc, NULL, 0, rt2, kv, b)) continue;
@@ -3111,32 +3142,26 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     /* the initialize the plan answers at the site: none before the class
        defines one */
     int initm = cplan_new_arm_initialize(c, id, ci);
-    /* a String subclass with no initialize of its own: String's new takes
-       the positionals and the keywords' Hash, last */
-    if (initm < 0 && c->classes[ci].ary_str && spl >= 0 && splat_operand_ok(c, spl)) {
+    const BuiltinNew *base = initm < 0 ? inherited_container(c, id, ci) : NULL;
+    if (base && spl >= 0 && splat_operand_ok(c, spl)) {
       Buf pre = {0};
       int t = emit_new_spread_vector(c, id, spl, kw_hash, held_splat, &pre);
       char an[32], av[32];
       snprintf(an, sizeof an, "_t%d->len", t);
       snprintf(av, sizeof av, "_t%d->data", t);
-      int done = strsub_new_arm_text(c, id, ci, an, pre.p, av, kw_hash >= 0, rt2, b);
+      emit_container_new_arm(c, id, ci, base, an, pre.p, av, kw_hash >= 0, rt2, b);
       free(pre.p);
-      if (done) continue;
+      continue;
     }
-    if (initm < 0 && spl < 0 && argc > 0 && c->classes[ci].ary_str && !nt_argv_has_splat(nt, argv, argc)) {
-      int plain = 1;
-      for (int a = 0; a < argc; a++) {
-        int ak = nt_kind(nt, argv[a]);
-        if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode || (ak == NK_KeywordHashNode && a != argc - 1)) plain = 0;
-      }
-      if (plain) {
-        Buf pre = {0};
-        int ta = staged >= 0 ? staged : emit_ctor_arg_vector(c, argv, argc, &pre);
-        char av[24]; snprintf(av, sizeof av, "_t%d", ta);
-        int done = emit_strsub_new_arm(c, id, ci, argc, pre.p, av, nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode, rt2, b);
-        free(pre.p);
-        if (done) continue;
-      }
+    if (base && spl < 0 && argc > 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING)) {
+      Buf pre = {0};
+      int ta = staged >= 0 ? staged : emit_ctor_arg_vector(c, argv, argc, &pre);
+      char an[32], av[32];
+      snprintf(an, sizeof an, "%d", argc);
+      snprintf(av, sizeof av, "_t%d", ta);
+      emit_container_new_arm(c, id, ci, base, an, pre.p, av, kw_args, rt2, b);
+      free(pre.p);
+      continue;
     }
     /* A Struct or Data class's generated constructor, reached with a sole
        `*args`, a sole keyword hash, or both spread (`k.new(*r, **h)`, as a

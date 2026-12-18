@@ -33,6 +33,8 @@ extern int g_inline_hot;
 extern int g_no_write_barrier;
 /* A data file selected by --embed-file (any number of times) for whole-file library reads. */
 int codegen_embed_file(const char *path);
+/* --file-prefix-map OLD=NEW (any number of times): 0 for a spec with no OLD= */
+int codegen_file_prefix_map(const char *spec);
 /* Warn of each selected file no whole-file library read named, after codegen. */
 void codegen_embed_report_unused(void);
 extern const char *g_ext_init_name;

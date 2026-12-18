@@ -7044,10 +7044,14 @@ void register_alias_methods(Compiler *c, int modules) {
     int nb = 0;
     ElabEntry *b = elab_body_aliases(c, &nb);
     for (int i = 0; i < nb; i++) {
-      int src_mi = call_target(c, -1, b[i].cls, b[i].target, b[i].sg ? CT_CMETHOD : 0, NULL);
+      int src_mi = !b[i].body ? b[i].scope
+                 : call_target(c, -1, b[i].cls, b[i].target, b[i].sg ? CT_CMETHOD : 0, NULL);
       if (src_mi < 0 || c->scopes[src_mi].mixin_guarded || c->scopes[src_mi].entry != ENTRY_NONE ||
-          c->scopes[src_mi].is_proc_form || c->scopes[src_mi].def_node < 0)
+          c->scopes[src_mi].is_proc_form || c->scopes[src_mi].def_node < 0 ||
+          (!b[i].body && !cplan_guard_kept_alias(c, b[i].node, b[i].cls, b[i].target, c->scopes[src_mi].def_node))) {
+        if (!b[i].body) unsupported_feature(c, b[i].node, "cannot guard the method captured by a saved singleton alias");
         continue;
+      }
       int hold = -1, calls_super = scope_calls_super(c, src_mi);
       if (calls_super) {
         int dn = c->scopes[src_mi].def_node;
@@ -13404,6 +13408,7 @@ static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
 }
 /* (the method's own part of the answer: what its body and the methods it
    reaches say, without the siblings' say) */
+static const char *cls_call_name(Compiler *c, int id);
 static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
   const NodeTable *nt = c->nt;
   int need = 0;
@@ -13414,6 +13419,13 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
+    /* An inherited alias of Struct.[] constructs the calling class,
+       just as a bare new does. Keep self on the specialized copy. */
+    if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
+        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) {
+      if (has_new) *has_new = 1;
+      need = 1;
+    }
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

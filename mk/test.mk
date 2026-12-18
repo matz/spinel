@@ -1318,6 +1318,16 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) -I test/require_load_path test/require_load_path/main.rb -o "$$tmp/lp" >"$$tmp/lp.out" 2>&1 && \
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
+	mkdir -p "$$tmp/fpm/lib"; fr=$$(cd "$$tmp/fpm" && pwd -P); \
+	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\nend\n' > "$$fr/lib/fpm_h.rb"; \
+	printf 'require_relative "lib/fpm_h"\np FpmH.mk.call(2), FpmH.at.size, (FpmH.boom rescue 1)\n' > "$$fr/main.rb"; \
+	$(SPINEL) --debug "$$fr/main.rb" -c -o "$$tmp/fpm0.c" >/dev/null 2>&1 && grep -qF "$$fr" "$$tmp/fpm0.c" || \
+	  { echo "cli-opts-test: FAIL (the C of a program with a required file named no directory of it; the next check proves nothing)"; ok=0; }; \
+	$(SPINEL) --debug --file-prefix-map "$$fr=/src" "$$fr/main.rb" -c -o "$$tmp/fpm1.c" >/dev/null 2>&1 && \
+	  ! grep -qF "$$fr" "$$tmp/fpm1.c" && grep -qF '"/src/lib/fpm_h.rb"' "$$tmp/fpm1.c" || \
+	  { echo "cli-opts-test: FAIL (--file-prefix-map left a path under OLD in the C)"; grep -nF "$$fr" "$$tmp/fpm1.c" | sed -n 1,3p; ok=0; }; \
+	if $(SPINEL) --file-prefix-map=noequals "$$fr/main.rb" -c -o "$$tmp/fpm2.c" >/dev/null 2>&1; then \
+	  echo "cli-opts-test: FAIL (--file-prefix-map without OLD=NEW was accepted)"; ok=0; fi; \
 	mkdir -p "$$tmp/vgem/lib/vgem"; root=$$(cd "$$tmp/vgem" && pwd -P); \
 	printf 'a\000b' > "$$root/data"; echo old > "$$root/live"; \
 	printf 'module VGem\n  TEXT = File.read(File.expand_path("../../data", __dir__))\nend\n' > "$$root/lib/vgem/text.rb"; \

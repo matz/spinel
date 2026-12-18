@@ -1,0 +1,3 @@
+"undefined method 'definitely_missing_name' for class '#<Class:Class>'"
+:definitely_missing_name
+true

@@ -1,0 +1,5 @@
+class SpwResp
+  @body: String
+  attr_accessor body: String
+  def add: (String s) -> String
+end

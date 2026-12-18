@@ -7242,8 +7242,14 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
 /* Is def node `def`, at point p, one the walk has not reached (no point
    yet, or one past the frontier) at the top of the load: a statement of a
    file's top level or of a class or module body, those bodies nested only
-   in statements of the same kind up to the file (no method body, block,
-   conditional, begin, `class << x` or call around it)? */
+   in statements of the same kind or the branches of an if or unless up to
+   the file (no method body, block, loop, begin, `class << x` or call around
+   it)? A branch runs at most once where it stands: the def it holds, if it
+   runs, makes the method of that body, and a call before then runs another
+   method of the name, which the names hold too. */
+static int lr_ahead_branch(NodeKind k) {
+  return k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode;
+}
 static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 1);
@@ -7253,7 +7259,7 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   for (; up >= 0; up = up < r->n ? par[up] : -1) {
     NodeKind k = nt_kind(c->nt, up);
     if (k == NK_ProgramNode) return 1;
-    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode) return 0;
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && !lr_ahead_branch(k)) return 0;
   }
   return 0;
 }

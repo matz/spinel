@@ -1219,6 +1219,24 @@ else {
     buf_puts(b, ";\n");
     return 1;
   }
+  /* `printf(*args)`: the format is the splat's first element, and an empty
+     one prints nothing -- the format slot below reads argv[0] as a String */
+  if (is_printf_name(name) && argc >= 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+    int tpa = ++g_tmp, tfv = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "{ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tpa, tpa);
+    Buf ab; memset(&ab, 0, sizeof ab);
+    emit_push_format_arg_list(c, argv, argc, tpa, &ab);
+    emit_indent(b, indent);
+    buf_printf(b, "  %s\n", ab.p ? ab.p : "");
+    free(ab.p);
+    emit_indent(b, indent);
+    /* (counted: a NUL the format makes is written; a frozen stdout refuses a non-empty write, as below) */
+    buf_printf(b, "  if (_t%d->len > 0) { sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d);"
+                  " const char *_s = sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d);%s sp_print_str_bin(_s); } }\n",
+               tpa, tfv, tpa, tfv, tfv, tpa, io_frozen ? " if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen();" : "");
+    return 1;
+  }
   if (is_printf_name(name) && argc >= 1) {
     /* A conversion C's printf does not have (%b/%B binary: glibc 2.35+ only,
        a literal 'b' elsewhere) routes through the Ruby formatter (the same

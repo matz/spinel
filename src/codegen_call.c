@@ -27817,6 +27817,20 @@ void emit_push_arg_list(Compiler *c, const int *argv, int argc, int tpa, Buf *b)
   }
 }
 
+/* emit_push_arg_list for a format's arguments: a trailing keyword hash is
+   one positional argument only when it holds a key -- an empty `**kw` is no
+   argument at all, as CRuby passes none (a format of `*args, **{}` would
+   format the `{}`) */
+void emit_push_format_arg_list(Compiler *c, const int *argv, int argc, int tpa, Buf *b) {
+  int kw = argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode;
+  emit_push_arg_list(c, argv, kw ? argc - 1 : argc, tpa, b);
+  if (!kw) return;
+  int tk = ++g_tmp;
+  buf_printf(b, "{ sp_RbVal _t%d = ", tk);
+  emit_boxed(c, argv[argc - 1], b);
+  buf_printf(b, "; if (sp_poly_length(_t%d) > 0) sp_PolyArray_push(_t%d, _t%d); } ", tk, tpa, tk);
+}
+
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name,
                             int argc, const int *argv, Buf *b) {
   ClassInfo *cls = &c->classes[ci];

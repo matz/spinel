@@ -3073,12 +3073,26 @@ static int cplan_display_super_unarmed(Compiler *c, int cls) {
 }
 
 /* See call_plan.h. */
+int cplan_forwarded_super_error(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod_copy || !send_def_just_supers(c, (int)(s - c->scopes))) return FSE_NONE;
+  int core = comp_replaced_class_core(c, s, comp_scope_def_name(c, s));
+  if (core < 0) return FSE_NONE;
+  /* Only a forwarding-only (...) has the ordinary missing-call text.
+     With a leading parameter the call is reported as super. */
+  if (core == CORE_BASIC_OBJECT || cplan_def_forwards_only(c, s)) return FSE_MISSING;
+  return FSE_SUPER;
+}
+
+/* See call_plan.h. */
 int cplan_super_names_class(Compiler *c, int id) {
-  /* (a name Class's or Module's rows define CRuby answers, where this one has no arm; and the class's name read
-     through such a super: master's text for now) */
+  /* A row normally answers super unless the method replaced the row
+     itself. Avoid recursively building the error through name or inspect. */
   const char *row, *nm = cplan_super_unarmed_name(c, id, &row);
-  return nm && !is_method_missing_method(nm) && !cplan_row_defines(row, nm) &&
-         !cplan_display_super_unarmed(c, comp_scope_of(c, id)->class_id);
+  const Scope *s = comp_scope_of(c, id);
+  return nm && !is_method_missing_method(nm) &&
+         (!cplan_row_defines(row, nm) || cplan_forwarded_super_error(c, id) != FSE_NONE) &&
+         !cplan_display_super_unarmed(c, s->class_id);
 }
 
 /* See call_plan.h. */

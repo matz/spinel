@@ -14476,7 +14476,11 @@ static int lr_word_own(void *ud, int cls, int sg) {
      actual replacement of the word have already had their turn. */
   if (o == ELAB_NO && !v && !sg && cls >= 0 && cls == lr_core(w->c->lrec, CORE_MODULE) &&
       class_method_vis_of_name(w->name)) return LR_WORD_BUILTIN;
-  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope))) return 0;
+  if (o == ELAB_NO) return 0;
+  /* A replacement at the builtin's own slot cannot forward to the
+     displaced builtin. Its super starts after that table. */
+  if (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope) &&
+      comp_replaced_class_core(w->c, &w->c->scopes[v->scope], w->name) < 0) return 0;
   return LR_W_STOP;
 }
 static int lr_word_mixin(void *ud, int cls, int ref) {

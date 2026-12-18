@@ -803,6 +803,7 @@ extern const char PUBLIC_METHOD_NAME[];   /* "public_method", the name a lookup 
 extern const char METHOD_NAME[];   /* "method", the name a lookup of the captures goes by, a public_method's too once desugared (public_capture) */
 int is_singleton_method_list(const char *n); /* singleton_methods */
 int builtin_every_object_answers(const char *m, int cmeth); /* Object's own, Kernel's, Object's; with cmeth Module's too */
+const char *builtin_class_name_of_id(int id);   /* the builtin class of cls_id id, NULL for none */
 int builtin_class_id_answers(int id, const char *m, int cmeth); /* the builtin class of cls_id id, or one above it, has m (cmeth: a class method) */
 int core_class_value_answers(const char *cls, const char *m); /* CRuby's core class or module cls (or "Class#"/"Module#": every one) answers m as a value */
 int core_class_value_name_any(const char *m); /* some core class or module answers m as a value */
@@ -967,7 +968,8 @@ enum {
   LR_STR_STOP,         /* a String's each_char walk an early answer may leave (desugar_str_stop_calls) */
   LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
-  LR_BT_LOCATIONS      /* desugar_backtrace_locations */
+  LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
+  LR_GETIFADDRS        /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */

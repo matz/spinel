@@ -4125,16 +4125,20 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
   /* A member argument with a side effect is held too, and so is every
      argument with one ahead of it: they run in their source order, ahead of
      the construction, as CRuby runs them (`D.new(a: f(0), b: g)`) */
+  /* (so is a plain read ahead of a held member argument that may change
+     what it reads: `S.new(v, la.call)` with a lambda assigning v) */
+  int matters = sn > 1 && args_order_matters(c, sv, sn, NULL, 0);
   int last_eff = -1;
   for (int i = 0; i < sn; i++)
     for (int m = 0; m < cls->nmembers && m < 64; m++)
-      if (mval[m] == sv[i] && subtree_has_side_effect(c, sv[i])) last_eff = i;
+      if (mval[m] == sv[i] && (matters || subtree_has_side_effect(c, sv[i]))) last_eff = i;
   for (int i = 0; i < sn; i++) {
     int v = sv[i], m = -1;
     for (int q = 0; q < cls->nmembers && q < 64; q++) if (mval[q] == v) m = q;
     if (m < 0) {
-      /* a plain argument with a side effect ahead of a held member one */
-      if (i > last_eff || !subtree_has_side_effect(c, v)) continue;
+      /* a plain argument with a side effect (or one the order matters to)
+         ahead of a held member one */
+      if (i > last_eff || (!matters && !subtree_has_side_effect(c, v))) continue;
       Repr vr = repr_of(c, v);
       TyKind vt = vr.as_ty;
       int t = ++g_tmp;

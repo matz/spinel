@@ -5546,6 +5546,14 @@ static int an_guard_enum_call(Compiler *c, int id, int recv) {
   for (int k = k0; k < nt->count; k++) c->nscope[k] = sc;
   return lowered;
 }
+/* Does the constant mn name Enumerable, itself or through a chain of constant aliases (`Enum = Enumerable`)? */
+static int names_enumerable(const Compiler *c, const char *mn) {
+  for (int d = 0; mn && d < 16; d++) {
+    if (sp_streq(mn, "Enumerable")) return 1;
+    mn = const_alias_source((Compiler *)c, mn);
+  }
+  return 0;
+}
 static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt, int id) {
   int body = class_def_body(nt, id);
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -5555,8 +5563,7 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
     if (!nm || !sp_streq(nm, "include") || nt_ref(nt, bb[k], "receiver") >= 0) continue;
     int n2; const int *av = nt_call_args(nt, bb[k], &n2);
     for (int j = 0; j < n2; j++) {
-      const char *mn = key_name(c, av[j]);
-      if (mn && sp_streq(mn, "Enumerable")) return 1;
+      if (names_enumerable(c, key_name(c, av[j]))) return 1;
     }
   }
   return 0;
@@ -6613,6 +6620,9 @@ static int desugar_transform_wait(Compiler *c) {
     int own = 0;
     if (ty_is_object(t)) own = call_target(c, id, ty_object_class(t), nm, 0, NULL) >= 0;
     else if (ty_is_hash(t)) own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
+    /* (a dynamic send's arm lowers only on a receiver typed a Hash: on any
+       other, the name may be another class's method) */
+    if (nt_int(nt, id, "dyn_arm", 0) && !ty_is_hash(t)) own = 1;
     nt_node_set_int(nt, id, "tf_wait", 2);
     changed = 1;
     if (own) continue;
@@ -9602,6 +9612,14 @@ static int bam_priv_rebind(Compiler *c, int id) {
   comp_grow_node_arrays(c);
   return 1;
 }
+/* `to_json` on a core value once json is required: the package's
+   generator answers it (the to_json rules of the inference and the call
+   emitters), with no def of the name for a Method capture to find, and
+   `12.method(:to_json)` raised NameError. Its wrapper's body is the call. */
+static int json_core_to_json(const char *sym) {
+  return sp_streq(sym, "to_json") && sp_feature_required("json");
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -9979,7 +9997,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
          answers sym (sub_bcls) counts on its own) */
       bown = bsm || (bcls && !bool_op && (builtin_method_known(bcls, sym) || sub_bcls ||
              builtin_comparable_owns(bcls, sym) ||
-             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym)));
+             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym) ||
+             json_core_to_json(sym)));
       MethodLookup rml = { .def_class = -1 };
       /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
       int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
@@ -15796,6 +15815,10 @@ static int desugar_enum_method_recv(Compiler *c) {
     }
     if (!demr_class_may_have_e2a(&ctx, cid) ||
         call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;  /* not an #each class */
+    /* (an #each alone is no Enumerable: a class Enumerable reaches by no path answers its methods with
+       NoMethodError, as CRuby does; a Struct is one, and a super lowered onto the builtin is Enumerable's) */
+    if (!c->classes[cid].is_struct && !ewi_mm && !nt_int(nt, id, "enum_super", 0) && an_enum_reaches(c, cid) == 0 &&
+        !comp_enum_reaches(c, cid)) continue;
     /* A Struct's blockless #each returns an Enumerator over its members (CRuby),
        not the LocalJumpError the synthesized yielding #each would raise. Route
        it through the member array's blockless #each, which materializes the
@@ -47666,6 +47689,27 @@ static int mixin_each_list(const NodeTable *nt, const int *par, int each, int re
   return n;
 }
 /* the mixin statement the block of the each call holds, and its name; -1 when the block is another shape */
+/* A mixin call of local pn (`include m`) under node, through anything
+   but a def, a class body, a block or a lambda: 1, with its name and read. */
+static int mixin_each_nested(const NodeTable *nt, int node, const char *pn, int depth, const char **mname, int *param_read) {
+  if (node < 0 || depth > 64) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || nt_is_block_kind(k)) return 0;
+  if (k == NK_CallNode && nt_ref(nt, node, "block") < 0) {
+    const char *nm = nt_str(nt, node, "name");
+    int mr = nt_ref(nt, node, "receiver");
+    int an = 0; const int *av = nt_call_args(nt, node, &an);
+    if (nm && is_mixin_call(nm) && (mr < 0 || nt_kind(nt, mr) == NK_SelfNode) && an == 1 &&
+        nt_kind(nt, av[0]) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, av[0], "name"), pn)) {
+      *mname = nm; *param_read = av[0];
+      return 1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (mixin_each_nested(nt, ch, pn, depth + 1, mname, param_read)) return 1;
+  return 0;
+}
 static int mixin_each_block_mixin(Compiler *c, const NodeTable *nt, int blk, const char **mname, int *param_read) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   int body = nt_ref(nt, blk, "body");
@@ -47687,6 +47731,9 @@ static int mixin_each_block_mixin(Compiler *c, const NodeTable *nt, int blk, con
     *param_read = av[0];
     if (bn == 1) return 2;   /* the lone statement: expandable */
   }
+  /* (a mixin of the parameter nested in the body, `begin include m end`,
+     under an `if` or with a rescue: the body is unrolled, mixin_each_unroll) */
+  if (!hit) for (int i = 0; i < bn && !hit; i++) hit = mixin_each_nested(nt, bs[i], pn, 0, mname, param_read);
   return hit;
 }
 /* Is `n` a statement list of a class or module body, directly or in an
@@ -47776,6 +47823,47 @@ static int mixin_each_stmt(Compiler *c, LowerCtx *lc, int id) {
   return 0;
 }
 int desugar_body_mixin_each_left(Compiler *c, LowerCtx *lc, int id) { return mixin_each_stmt(c, lc, id) > 0; }
+/* Can the body of the each's block, its parameter pn, be unrolled into the
+   class body once per module (mixin_each_unroll)? No jump that leaves the
+   block (next, break, redo, retry, return), no yield, no local of the
+   block's own written, and no inner block's parameter of pn's name. */
+static int mixin_each_unroll_ok(const NodeTable *nt, int node, const char *pn, int level) {
+  if (node < 0) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode ||
+      k == NK_YieldNode || k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  if (nt_is_lvar_kind(k)) {
+    long long d = nt_int(nt, node, "depth", 0);
+    if (nt_is_lvar_write_kind(k) && d == level) return 0;
+    if (d < level && sp_streq(nt_str(nt, node, "name"), pn)) return 0;
+  }
+  int inner = level + (nt_is_block_kind(k) ? 1 : 0);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!mixin_each_unroll_ok(nt, ch, pn, inner)) return 0;
+  return 1;
+}
+/* In a copy of the block's body moved into the class body: a read of the
+   parameter becomes the module's constant, and an outer local is one
+   scope nearer (depth above the copy's own level loses one). */
+static void mixin_each_unroll_subst(Compiler *c, NodeTable *nt, int parent, int node, const char *pn, int mod, int level) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_lvar_kind(k)) {
+    long long d = nt_int(nt, node, "depth", 0);
+    if (k == NK_LocalVariableReadNode && d == level && sp_streq(nt_str(nt, node, "name"), pn) && parent >= 0) {
+      int m = nt_clone_subtree(nt, mod);
+      comp_grow_node_arrays(c);
+      nt_replace_child(nt, parent, node, m);
+      return;
+    }
+    if (d > level) nt_node_set_int(nt, node, "depth", d - 1);
+  }
+  int inner = level + (nt_is_block_kind(k) ? 1 : 0);
+  int n = 0, kids[256], ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch) && n < 256; ) kids[n++] = ch;
+  for (int i = 0; i < n; i++) mixin_each_unroll_subst(c, nt, node, kids[i], pn, mod, inner);
+}
 int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int kind = mixin_each_stmt(c, lc, id);
@@ -47788,9 +47876,13 @@ int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
   const char *mn = NULL; int pread = -1;
   mixin_each_block_mixin(c, nt, blk, &mn, &pread);
   int mods[64];
-  int n = kind == 2 ? mixin_each_list(nt, lower_parents(c, lc), id, rv, mods, 64) : -1;
-  int bp = nt_ref(nt, blk, "parameters");
-  (void)bp;
+  int n = mixin_each_list(nt, lower_parents(c, lc), id, rv, mods, 64);
+  int body = nt_ref(nt, blk, "body");
+  const char *pn = block_param_name(c, blk, 0);
+  /* (any other body, the mixin nested in it or beside other statements:
+     a copy of the body per module, its parameter read as the module) */
+  int unroll = kind != 2 && n >= 1 && pn && mixin_each_unroll_ok(nt, body, pn, 0);
+  if (kind != 2 && !unroll) n = -1;
   if (n < 1) {
     unsupported_feature(c, id, "a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)");
     return 0;
@@ -47814,7 +47906,27 @@ int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
   int w = 0;
   for (int i = 0; i < bn; i++) {
     if (bs[i] != host) { nb[w++] = bs[i]; continue; }
-    for (int k = 0; k < n; k++) {
+    for (int k = 0; k < n && unroll; k++) {
+      int base = nt->count;
+      int cp = nt_clone_subtree(nt, body);
+      comp_grow_node_arrays(c);
+      mixin_each_unroll_subst(c, nt, -1, cp, pn, mods[k], 0);
+      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+      for (int j = base; j < nt->count; j++) {
+        if (line && !nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+        if (file && !nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+        c->nscope[j] = c->nscope[id];
+      }
+      /* (each copy a begin, its statements a list of their own) */
+      int bg = nt_new_node(nt, "BeginNode");
+      comp_grow_node_arrays(c);
+      nt_node_set_ref(nt, bg, "statements", cp);
+      if (line) nt_node_set_int(nt, bg, "node_line", line);
+      if (file) nt_node_set_int(nt, bg, "node_file", file);
+      c->nscope[bg] = c->nscope[id];
+      nb[w++] = bg;
+    }
+    for (int k = 0; k < n && !unroll; k++) {
       int call = nt_new_node(nt, "CallNode");
       int mod = nt_clone_subtree(nt, mods[k]);
       int an2 = nt_new_node(nt, "ArgumentsNode");
@@ -48255,6 +48367,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SAFE_NAV_ATTR_WRITE);        /* r&.a op= v -> (t = r; t.nil? ? nil : t.a op= v) */
   lower_run(c, &lc, LW_CONST_ATTR_OP_ASSIGN);       /* Klass.a op= v -> Klass.a = Klass.a op v (a class-level accessor) */
                 /* `extend self` -> a def self.m twin per def */
+  AN_STEP_V("desugar_iter_block_vis_words", desugar_iter_block_vis_words(c));  /* class C; 1.times { private :m } -> a flag, then `private :m if flag` */
   AN_STEP_V("desugar_kernel_reopen", desugar_kernel_reopen(c));              /* module Kernel; def m -> a top-level def m */
   AN_STEP_V("desugar_top_public_object", desugar_top_public_object(c));      /* public self-reading / subclass-widened top-level def -> Object */
   AN_STEP_V("desugar_ffi_library_functions", desugar_ffi_library_functions(c));   /* attach_function :f -> def self.f (the ffi gem) */

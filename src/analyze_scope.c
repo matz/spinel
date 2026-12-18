@@ -18105,7 +18105,22 @@ int infer_ivar_types(Compiler *c) {
       if (ty_is_object(rt)) {
         /* concrete receiver: attribute to its class. */
         ClassInfo *ci = &c->classes[ty_object_class(rt)];
-        if (!comp_is_writer(ci, base)) continue;
+        if (!comp_is_writer(ci, base)) {
+          /* a class whose subclasses define the writer (`b.v = x` with b
+             typed Base, Left and Right each `attr_accessor :v`): the value
+             reaches each of theirs the call's dispatch takes */
+          int nd = 0;
+          const int *ds = comp_descendants(c, ty_object_class(rt), &nd);
+          for (int q = 0; q < nd; q++) {
+            ClassInfo *dc = &c->classes[ds[q]];
+            if (!comp_is_writer(dc, base)) continue;
+            int div = comp_ivar_index(dc, ivname);
+            if (div < 0 || class_ivar_pin_holds(dc, ivname, vt)) continue;
+            TyKind dm = ty_unify(dc->ivar_types[div], empty_container_write(c, argv[0], vt, dc->ivar_types[div]));
+            if (dm != dc->ivar_types[div]) { ivar_set_type(dc, div, dm); changed = 1; }
+          }
+          continue;
+        }
         int iv = comp_ivar_index(ci, ivname);
         if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));

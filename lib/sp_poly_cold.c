@@ -3164,15 +3164,20 @@ sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc
     sp_dyn_new_arity(argc, 2);
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     if (argc == 0) return sp_box_poly_array(r);
-    if (argc == 1 && av[0].tag == SP_TAG_OBJ && sp_poly_is_array_kind(av[0].cls_id)) {
-      sp_int n = sp_poly_length(av[0]);
-      for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(av[0], i));
-      return sp_box_poly_array(r);
+    /* Only the one-argument form tries an array copy before the
+       count conversion. A nil to_ary leaves the original operand. */
+    sp_RbVal arg = sp_arr_res(av[0]);
+    SP_GC_ROOT_RBVAL(arg);
+    if (argc == 1) {
+      arg = sp_poly_ary_operand(arg);
+      if (arg.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arg.cls_id)) {
+        sp_int n = sp_poly_length(arg);
+        for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(arg, i));
+        return sp_box_poly_array(r);
+      }
     }
-    if (av[0].tag != SP_TAG_INT)
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(av[0])));
-    if (av[0].v.i < 0) sp_raise_cls("ArgumentError", "negative array size");
-    for (sp_int i = 0; i < av[0].v.i; i++)
+    sp_int count = sp_ary_new_size_chk(sp_poly_arg_int_chk(arg));
+    for (sp_int i = 0; i < count; i++)
       sp_PolyArray_push(r, blk ? sp_penum_call1(blk, sp_box_int(i)) : argc == 2 ? av[1] : sp_box_nil());
     return sp_box_poly_array(r);
   }

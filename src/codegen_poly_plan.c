@@ -216,7 +216,7 @@ static void pa_arm_text(Compiler *c, const PolyArm *a, char *out, size_t n) {
                                      "str-partition", "str-setop", "store", "str-encode", "str-split",
                                      "int-bitref", "str-aset", "index-cases", "io-read_nonblock", "io-readpartial", "io-readpartial(buf)",
                                      "io-setsockopt", "io-write",
-                                     "io-syswrite", "io-print", "io-putc", "io-seek/read", "unshift", "push",
+                                     "io-syswrite", "io-print", "io-putc", "io-printf", "io-seek/read", "unshift", "push",
                                      "pack", "join(sep)", "include?-cases", "array-index", "intersect?",
                                      "strftime", "aref-str", "aref-sym", "aref-poly", "predicate(arg)",
                                      "default generic", "default replace", "default round(n)",
@@ -3808,7 +3808,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   int is_intersect = ps->intersect, is_strftime = ps->strftime, is_pred = ps->pred;
   enum {
     CN_NONE = 0, CN_TIMEOUT_SET, CN_MAX_SET, CN_READ_NB, CN_READPARTIAL,
-    CN_SETSOCKOPT, CN_WRITE, CN_SYSWRITE, CN_PUTS_PRINT, CN_PUTC, CN_SEEK_READ,
+    CN_SETSOCKOPT, CN_WRITE, CN_SYSWRITE, CN_PUTS_PRINT, CN_PUTC, CN_PRINTF, CN_SEEK_READ,
     CN_PUSH, CN_SHL, CN_INCLUDE_P, CN_KEY_P, CN_RINDEX, CN_FIND_INDEX
   };
   static const PolyNameArm k_cases_n[] = {
@@ -3816,6 +3816,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     {"readpartial", CN_READPARTIAL, NULL, 0}, {"sysread", CN_READPARTIAL, NULL, 1},
     {"setsockopt", CN_SETSOCKOPT, NULL, 0}, {"write", CN_WRITE, NULL, 0}, {"syswrite", CN_SYSWRITE, NULL, 0},
     {"puts", CN_PUTS_PRINT, NULL, 1}, {"print", CN_PUTS_PRINT, NULL, 0}, {"putc", CN_PUTC, NULL, 0},
+    {"printf", CN_PRINTF, NULL, 0},
     {"seek", CN_SEEK_READ, NULL, 1}, {"read", CN_SEEK_READ, NULL, 0}, {"push", CN_PUSH, NULL, 0},
     {"<<", CN_SHL, NULL, 0}, {"include?", CN_INCLUDE_P, NULL, 0}, {"key?", CN_KEY_P, NULL, 0},
     {"rindex", CN_RINDEX, NULL, 0}, {"find_index", CN_FIND_INDEX, NULL, 0},
@@ -4108,6 +4109,25 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (atmp_ty[0] == TY_POLY) buf_puts(b, an);
       else emit_poly_temp_boxed(c, T, 0, an, b);
       buf_puts(b, "); break;");
+    }
+    break;
+  case CN_PRINTF:
+    /* printf(*args), printf(fmt, *rest): the gathered list's first value
+       the format, the rest its arguments, as Kernel#format takes them; an
+       empty list has no format */
+    if (kwh < 0 && splat_a >= 0) {
+      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_PRINTF, -1, TY_UNKNOWN, PC_SAME);
+      int tf = ++g_tmp;
+      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_t%d = (sp_File *)_t%d.v.p; ", tf, tv);
+      emit_stat_handle_nomethod(tf, tv, name, b);   /* (a File::Stat's handle: no printf) */
+      int tl = poly_case_own_value_list(c, T, kw, b);
+      buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); "
+                    "sp_RbVal _v%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_v%d); "
+                    "const char *_s%d = sp_poly_arg_str_chk(_v%d); SP_GC_ROOT_STR(_s%d); "
+                    "sp_File_write_bin(_t%d, %s(_s%d, _t%d)); ",
+                 tl, tf, tl, tf, tf, tf, tf, tf, str_format_fn_lit(NULL), tf, tl);
+      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
+      buf_puts(b, "break; }");
     }
     break;
   case CN_SEEK_READ: {

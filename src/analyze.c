@@ -40285,30 +40285,37 @@ static void refuse_deferred_splat_forwards(Compiler *c) {
     unsupported_feature(c, id, "splat whose length is not known at compile time, into a fixed-arity builtin");
   }
 }
-/* Kernel#printf with a splat among its arguments (`printf(*args)`, a
+/* Kernel#printf or IO#printf with a splat among its arguments (`printf(*args)`, a
    Method's wrapper `printf(*__bam_r)`) takes any count, which its emitter
    reads one by one: the Array went to the format slot as a value. It is
    printf("%s", Kernel.format(*args)), the text Kernel#format makes of the
    same list; a list that may be empty (the splat first) prints nothing,
-   where format would raise for the missing format. */
+   where format would raise for the missing format. IO#printf raises for
+   it, as format does. */
+/* Is r, the receiver of a printf, an IO whose printf is the builtin's (no
+   reopening of IO's family defines one)? IO#printf takes the list
+   Kernel#printf does, and writes it to the receiver. */
+static int splat_printf_io(Compiler *c, int id, int r) {
+  return infer_type(c, r) == TY_IO && io_reopen_class(c, id, "printf") < 0;
+}
 static void splat_printf_as_format(Compiler *c, int id, const int *argv, int argc, int sp_at) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (nt_ref(nt, id, "block") >= 0) return;
   /* (the builtin's: not a top-level printf of the program's, nor another receiver's) */
-  if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0
-            : !(nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL))) return;
+  int io = r >= 0 && !(nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL));
+  if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0 : io && !splat_printf_io(c, id, r)) return;
   for (int k = 0; k < argc; k++)
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode || nt_kind(nt, argv[k]) == NK_BlockArgumentNode) return;
   int ex = nt_ref(nt, argv[sp_at], "expression");
-  if (sp_at == 0 && (ex < 0 || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)))) return;
+  if (sp_at == 0 && !io && (ex < 0 || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)))) return;
   int base = nt->count;
   int kr = ast_const_read(nt, "Kernel");
   int fargs = ast_args(nt, argv, argc);
   int fmt = ast_call(nt, kr, "format", fargs);
   nt_mark_builtin_call(nt, fmt);
   int text = fmt;
-  if (sp_at == 0) {
+  if (sp_at == 0 && !io) {
     int empty = ast_call(nt, nt_clone_subtree(nt, ex), "empty?", -1);
     int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
     int blank = ast_str(nt, "");

@@ -2012,6 +2012,18 @@ spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Modul
 spinel: test/reject/define_singleton_method_inherited_env_removed.rb:7: Module#define_singleton_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/define_singleton_method_inherited_env_removed.rb [promote] rc=1
 spinel: test/reject/define_singleton_method_inherited_env_removed.rb:7: Module#define_singleton_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/defined_class_method_guard_else_arm.rb [default] rc=1
+spinel: test/reject/defined_class_method_guard_else_arm.rb:14: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/defined_class_method_guard_else_arm.rb [promote] rc=1
+spinel: test/reject/defined_class_method_guard_else_arm.rb:14: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/defined_class_method_guard_respond_to_override.rb [default] rc=1
+spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/defined_class_method_guard_respond_to_override.rb [promote] rc=1
+spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: 1 refusal, nothing written
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
 spinel: 1 refusal, nothing written

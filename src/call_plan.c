@@ -16763,6 +16763,63 @@ static int cls_guarded_miss(Compiler *c, int id, int k, const char *name) {
   return 1;
 }
 
+/* Is p, through parentheses and the arms of `&&`, or holding as one of them, `defined?(K.name)` with K a constant
+   naming class k? */
+static int pred_asks_defined_cmethod(Compiler *c, int p, int k, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int depth = 0; p >= 0 && depth < 64; depth++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ParenthesesNode) {
+      int body = nt_ref(nt, p, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (bn != 1) return 0;
+      p = bb[0];
+      continue;
+    }
+    if (pk == NK_AndNode)
+      return pred_asks_defined_cmethod(c, nt_ref(nt, p, "left"), k, name) ||
+             pred_asks_defined_cmethod(c, nt_ref(nt, p, "right"), k, name);
+    if (pk != NK_DefinedNode) return 0;
+    int v = nt_ref(nt, p, "value"), ac = 0;
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), name)) return 0;
+    nt_call_args(nt, v, &ac);
+    int r = nt_ref(nt, v, "receiver");
+    return ac == 0 && nt_ref(nt, v, "block") < 0 && r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) &&
+           const_node_class_index(c, r) == k;
+  }
+  return 0;
+}
+/* Does call id (`K.name`, K naming class k) run only where `defined?(K.name)` has answered "method": in the then
+   arm of an if or ternary that asks it, or right of a `&&` whose left asks it (`defined?(K.name) && K.name`)? The
+   ask is K.respond_to?(:name) (desugar_defined_method_call), which says yes for no class method the program's
+   tables lack, so a call there that no class method answers is unreached, and its NoMethodError arm stands for
+   CRuby's skip, whatever a run-time definer elsewhere might make (Rails' `defined?(Rails.root) ? ... : ...`
+   in a program without railties). A program's own respond_to? or respond_to_missing? for K (its class method,
+   or Object's) may answer the ask yes where no method is, so the call stays refused there. */
+static int const_call_under_own_defined(Compiler *c, int id, int k) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const char *name = nt_str(nt, id, "name");
+  if (!par || !name) return 0;
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0 ||
+      call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, NULL) >= 0 ||
+      (obj >= 0 && (call_target(c, id, obj, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0 ||
+                    call_target(c, id, obj, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0))) return 0;
+  for (int cur = id, depth = 0; cur >= 0 && depth < 256; depth++) {
+    int p = par[cur];
+    if (p < 0) return 0;
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode || pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode ||
+        pk == NK_LambdaNode || pk == NK_BlockNode || pk == NK_ProgramNode) return 0;
+    if (pk == NK_IfNode && nt_ref(nt, p, "statements") == cur &&
+        pred_asks_defined_cmethod(c, nt_ref(nt, p, "predicate"), k, name)) return 1;
+    if (pk == NK_AndNode && nt_ref(nt, p, "right") == cur &&
+        pred_asks_defined_cmethod(c, nt_ref(nt, p, "left"), k, name)) return 1;
+    cur = p;
+  }
+  return 0;
+}
 int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name, int argc, int in_proc) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
   if (!name) return 0;
@@ -16777,7 +16834,7 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name,
   for (int j = 0; j < c->nclasses; j++)
     if (cls_reopen_answers(c, id, j, name)) return 0;
   if (cplan_sg_cm_absent_at(c, id, k, name, 0)) return 1;
-  return !const_cmethod_may_be_made_at_run(c, name, in_proc, guarded);
+  return !const_cmethod_may_be_made_at_run(c, name, in_proc, guarded) || const_call_under_own_defined(c, id, k);
 }
 
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {

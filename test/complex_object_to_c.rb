@@ -66,3 +66,16 @@ p Complex(RestText.new("1+2i"))
 p Complex(ArgText.new("3"))
 p Complex(ReaderText.new("4i"))
 p Complex(MissingText.new("5"))
+
+# an Array or Hash subclass's #to_c, typed or boxed
+class ToCSeq < Array
+  def to_c = Complex(1, 2)
+end
+class ToCTable < Hash
+  def to_c = Complex(3, 4)
+end
+p Complex(ToCSeq.new)
+p Complex(ToCTable.new)
+held = [ToCSeq.new, ToCTable.new]
+p Complex(held[1])
+p Complex(ToCSeq.new, exception: false)

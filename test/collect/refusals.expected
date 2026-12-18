@@ -1576,12 +1576,6 @@ spinel: 1 refusal, nothing written
 == test/reject/complex_bignum_component.rb [promote] rc=1
 spinel: test/reject/complex_bignum_component.rb:7: a Complex component given an Integer past 64 bits, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
-== test/reject/complex_to_c_array_subclass.rb [default] rc=1
-spinel: test/reject/complex_to_c_array_subclass.rb:6: Kernel#Complex of an object whose #to_c is defined on a subclass of Array or Hash: the conversion has no call of it
-spinel: 1 refusal, nothing written
-== test/reject/complex_to_c_array_subclass.rb [promote] rc=1
-spinel: test/reject/complex_to_c_array_subclass.rb:6: Kernel#Complex of an object whose #to_c is defined on a subclass of Array or Hash: the conversion has no call of it
-spinel: 1 refusal, nothing written
 == test/reject/complex_to_c_method_missing.rb [default] rc=1
 spinel: test/reject/complex_to_c_method_missing.rb:6: Kernel#Complex of an object whose #to_c would be answered by method_missing: the conversion has no call of it
 spinel: 1 refusal, nothing written

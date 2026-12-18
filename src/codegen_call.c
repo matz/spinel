@@ -6069,10 +6069,10 @@ static int rat_boxed_strict(Compiler *c) {
 /* A lone Kernel#Complex operand of a known program class that answers #to_c
    in a form the conversion bridge has no row for (sp_obj_conv_sw row 9 calls
    a method of the class's own that takes no arguments): one that takes
-   arguments (CRuby's ArgumentError) or a rest parameter, an attr_reader, a
-   method_missing, or a method of an Array or Hash subclass, whose
-   objects are boxed as the builtin and carry no class of their own. The runtime would read it as an
-   object without #to_c and raise TypeError where CRuby converts. Refused. */
+   arguments (CRuby's ArgumentError) or a rest parameter, an attr_reader or
+   a method_missing. The runtime would read it as an object without #to_c
+   and raise TypeError where CRuby converts. Refused. (An Array or Hash
+   subclass's #to_c is called ahead of the conversion.) */
 static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (!an_complex_operand_object(c, t)) return;
@@ -6089,11 +6089,7 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_c", 0, NULL);
   const char *why = NULL;
   if (mi >= 0) {
-    /* an Array or Hash subclass's object is boxed as the builtin it
-       extends, so the runtime does not see its class */
-    if (bs && (bs == builtin_class_id("Array") || bs == builtin_class_id("Hash")))
-      why = "is defined on a subclass of Array or Hash";
-    if (!why && c->scopes[mi].yields) why = "takes a block (block_given? or yield)";
+    if (c->scopes[mi].yields) why = "takes a block (block_given? or yield)";
     if (!why && !conv_takes_no_args(c, mi))
       why = "takes arguments, a rest parameter, or a default the conversion cannot evaluate";
   } else {

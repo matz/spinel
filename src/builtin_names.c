@@ -3433,6 +3433,13 @@ static const LowerRow lower_rows[] = {
   /* e.backtrace_locations: Locations of the frames e.backtrace answers */
   { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "__sp_backtrace_locations", "backtrace_locations" },
+  /* (more of an Enumerator's walks: uniq's, sort_by's and zip's blocks take each value as it is made) */
+  { LR_ENUM_WALK, "uniq", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_uniq", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sort_by", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sort_by", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_zip1", "builtins/enumerator" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

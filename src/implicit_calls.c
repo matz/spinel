@@ -101,7 +101,8 @@ static const char *ic_core_receiver(Compiler *c, int id) {
    arguments and block on self. */
 static int ic_super_calls(Compiler *c, int id, IcSink *s) {
   const Scope *sc = comp_scope_of(c, id);
-  if (!c->ic || !c->ic->typed || !sc || sc->class_id < 0 || !sc->name || cplan_user(c, id).mi >= 0) return 0;
+  /* (none where an ancestor's method of the program's runs: ic_node_runs_builtin) */
+  if (!c->ic || !c->ic->typed || !sc || sc->class_id < 0 || !sc->name || !ic_node_runs_builtin(c, id)) return 0;
   const char *name = comp_scope_def_name(c, sc);
   if (!name) return 0;
   /* one that raises CRuby's NoMethodError asks the receiving class for its name and its inspect */
@@ -209,7 +210,9 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
 
 int ic_node_calls(Compiler *c, int id, IcCall *out, int max) {
   IcSink s = { out, max, 0, NULL, BCR_HANDED };
-  return ic_calls(c, id, &s, IC_REACHABLE);
+  int n = ic_calls(c, id, &s, IC_REACHABLE);
+  /* (asked only of a node that lists some: ic_node_runs_builtin) */
+  return n && !ic_node_runs_builtin(c, id) ? 0 : n;
 }
 
 int ic_node_calls_name(Compiler *c, int id, const char *name, int class_side) {
@@ -302,46 +305,48 @@ static int ic_module_runs(Compiler *c, int id, int mod) {
     int has = 0;
     for (int j = 0; j < ci->nincluded_mods && !has; j++) has = ci->included_mods[j] == mod;
     if (!has) continue;
-    if (comp_class_is_module(c, &c->classes[k]) || cplan_user_in(c, id, k, CPX_TARGET).mi < 0) return 0;
+    if (comp_class_is_module(c, &c->classes[k]) || cplan_user_in(c, id, k, CPX_TARGET | CPX_OWN).mi < 0) return 0;
     includers++;
   }
   for (int j = 0; j < c->ntoplevel_includes; j++) {
     if (c->toplevel_includes[j] != mod) continue;
     int obj = comp_core_class(c, CORE_OBJECT);
-    if (obj < 0 || cplan_user_in(c, id, obj, CPX_TARGET).mi < 0) return 0;
+    if (obj < 0 || cplan_user_in(c, id, obj, CPX_TARGET | CPX_OWN).mi < 0) return 0;
     includers++;
   }
   return includers > 0;
 }
 
-/* Does call node `id` run a method of the program's, so that no builtin of its
-   name runs? The call plan's question, asked of the classes the receiver (or
-   self, without one) can be: a typed object's class has the method, a class
-   value's class has it as a class method, a module's includers all have it, or
-   a receiverless call names a def at the top level; or the class is a plain
-   one and the name is neither Object's nor Kernel's, so the call finds
-   nothing. Only a typed run says yes. */
-int ic_runs_program_method(Compiler *c, int id) {
+/* See implicit_calls.h. A call runs a method of the program's, and so no builtin of its name, by the call plan's
+   answer, asked of the classes the receiver (or self, without one) can be: a typed object's class has the method, a
+   class value's class has it as a class method, a module's includers all have it, or a receiverless call names a def
+   at the top level; or the class is a plain one and the name is neither Object's nor Kernel's, so the call finds
+   nothing. A super runs one where the plan binds it to an ancestor's method of the program. */
+int ic_node_runs_builtin(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  if (!c->ic || !c->ic->typed || !name || (c->ic->has_cext && anh_has(&c->ic->cext, name))) return 0;
+  if (!c->ic || !c->ic->typed) return 1;
+  if (nt_implied_super(nt, id)) return cplan_user(c, id).mi < 0;
+  const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!name || (c->ic->has_cext && anh_has(&c->ic->cext, name))) return 1;
   int recv = nt_ref(nt, id, "receiver"), cls = -1;
   int ccls = ic_class_receiver(c, id, recv);
-  if (ccls >= 0 && call_target(c, id, ccls, name, CT_CMETHOD, NULL) >= 0) return 1;
+  if (ccls >= 0 && call_target(c, id, ccls, name, CT_CMETHOD, NULL) >= 0) return 0;
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
     TyKind rt = comp_ntype(c, recv);
-    if (!ty_is_object(rt)) return 0;
+    if (!ty_is_object(rt)) return 1;
     cls = ty_object_class(rt);
   }
   else {
     const Scope *sc = comp_scope_of(c, id);
     if (sc && sc->class_id >= 0 && !sc->is_cmethod) cls = sc->class_id;
   }
-  if (recv < 0 && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 1;
-  if (cls < 0) return 0;
-  if (recv < 0 && comp_class_is_module(c, &c->classes[cls])) return ic_module_runs(c, id, cls);
-  if (cplan_user_in(c, id, cls, CPX_TARGET).mi >= 0) return 1;
-  return ic_plain_class(c, cls) && !object_instance_method_name(name);
+  if (recv < 0 && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+  if (cls < 0) return 1;
+  if (recv < 0 && comp_class_is_module(c, &c->classes[cls])) return !ic_module_runs(c, id, cls);
+  /* (the call as written: not a target an emission view renames it to, a `!=` lowered through the program's `==`,
+     which the builtin runs as its callback) */
+  if (cplan_user_in(c, id, cls, CPX_TARGET | CPX_OWN).mi >= 0) return 0;
+  return !(ic_plain_class(c, cls) && !object_instance_method_name(name));
 }
 
 /* Does program-method call `id` hand an object to a String parameter? The call converts the object through #to_str
@@ -500,7 +505,7 @@ int ic_operand_may_hold(Compiler *c, const IcCall *k) {
 int ic_node_may_call_program(Compiler *c, int id) {
   IcCall buf[64], *calls = buf;
   int k = ic_node_calls(c, id, buf, 64);
-  if (k == 0 || (nt_kind(c->nt, id) == NK_CallNode && ic_runs_program_method(c, id))) return 0;
+  if (k == 0) return 0;
   if (k == IC_ANY) return 1;
   if (k > 64) {
     calls = sp_xmalloc(sizeof *calls * (size_t)k);

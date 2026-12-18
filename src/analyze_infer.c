@@ -3560,7 +3560,7 @@ int an_program_names_name_error(Compiler *c) {
     if (!binds && !nt_is_const_ref_kind(k)) continue;
     int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
     const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-    if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
+    if (sc && sc->def_node >= 0 && sc->name && !scope_written(c, sc)) continue;
     if (binds) { memo = 1; break; }
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
@@ -6522,6 +6522,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
   /* Class.new(...) -> an instance of that class; built-in .new constructors */
   if (recv >= 0 && (is_hash_constructor(name))) {
     NodeKind rk = nt_kind(nt, recv);
+    if (const_recv_is_value(c, recv)) return 0;
     /* a namespaced class (M::Sub) or root-qualified builtin (::Array etc) */
     if (rk == NK_ConstantPathNode) {
       const char *cn = const_recv_builtin_name(c, recv);
@@ -6956,6 +6957,9 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
   if (recv >= 0) {
     const char *rty = nt_type(nt, recv);
     NodeKind rk = nt_kind(nt, recv);
+    /* The named rows below also fall back to the spelling of a constant.
+       A value slot takes instance dispatch even when named Thread or Fiber. */
+    if (const_recv_is_value(c, recv)) return 0;
     int bcore = const_recv_core_class(c, recv);
     const char *bcn = const_recv_builtin_name(c, recv);
     int has_blk = nt_ref(nt, id, "block") >= 0;

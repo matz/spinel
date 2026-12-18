@@ -5138,32 +5138,6 @@ void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int 
   }
   free(g.p);
 }
-/* The name a walk over a value that is no collection reports. Inside one of
-   builtins/enumerable.rb's definitions (`v.minmax` is `__enum_minmax(v)`),
-   the walk of its own receiver is that method's: CRuby says
-   "undefined method 'minmax' for an instance of Integer", where the walk
-   named `each`. A call written as a block `index` runs find_index's copy
-   and raises with `index`. Anything else keeps its own name. */
-const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
-  Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
-  if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return name;
-  if (recv >= 0) {
-    NodeKind rk = nt_kind(c->nt, recv);
-    const char *rn = rk == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
-    if (rk != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) return name;
-  }
-  /* a block index runs find_index's copy, and its walk raises with index */
-  const char *wa = s->def_node >= 0 ? nt_str(c->nt, s->def_node, "enum_walk_as") : NULL;
-  if (wa) return wa;
-  static char buf[4][96];
-  static int k;
-  char *o = buf[k++ & 3];
-  snprintf(o, 96, "%s", s->name + 7);
-  /* a clone's name carries `__<n>` (`__enum_any?__12`) */
-  char *cut = strstr(o + 1, "__");
-  if (cut) *cut = 0;
-  return o[0] ? o : name;
-}
 /* The C type of class `cid`'s instances. A `native_struct` carries the name
    its declaration gave -- which need not be derived from the Ruby class name
    (`native_struct "Store", "sp_X509_Store"`) -- and every other class is the
@@ -7037,6 +7011,22 @@ int proc_form_live(Compiler *c, int s) {
       if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;
   return 0;
 }
+/* Does the C write scope s out: kept by reachability, or a proc-form clone emission writes (proc_form_live)? Code in
+   no scope, a file's top level, is written. The one answer of every reader that asks whether the C has a scope's body:
+   a call in a body it does not write calls nothing, and a cell only such a body reads is read by none. Not
+   Scope.unwritten, which marks a method the compiler wrote and the program did not (super_behind): such a method may
+   well be written. */
+int scope_written(Compiler *c, const Scope *s) {
+  return !s || s->reachable || (s->is_proc_form && proc_form_live(c, (int)(s - c->scopes)));
+}
+/* Is s a version entry the C does not write (scope_written): one no call binds. The plan makes the entries before it
+   knows which a call binds, so such an entry runs nothing: its arms call nothing, its name's method-edit row is its
+   method's, and its cell reads are read by none but a Method's maker that captures it. A method the C does not write
+   is no such entry: an undef by a run-time name still takes it away, and the readers that count its calls keep them,
+   as they keep any code's of the program's. */
+int scope_entry_unwritten(Compiler *c, const Scope *s) {
+  return s && s->entry != ENTRY_NONE && !scope_written(c, s);
+}
 /* The method proc form `s` was cloned from, or -1. */
 int proc_form_source(Compiler *c, int s) {
   const Scope *pf = &c->scopes[s];
@@ -8909,7 +8899,7 @@ int cg_has_pruned_consts(void) {
 static int cp_scope_unemitted(Compiler *c, int id) {
   int si = id >= 0 && id < c->node_cap ? c->nscope[id] : 0;
   const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-  return sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si);
+  return sc && sc->def_node >= 0 && sc->name && !scope_written(c, &c->scopes[si]);
 }
 
 static int cp_is_const_reflect_name(const char *nm) {

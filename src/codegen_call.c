@@ -4674,7 +4674,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
   /* (...and so does a method of the program's whose answer is its oint, which the call hands on as it is, where the
      arm's own facts say no nil: a top-level def's on a builtin receiver) */
-  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT;
+  /* (not on a boxed receiver: its dispatch answers in the call's own representation, an Integer where
+     the arm's facts say no nil) */
+  int arm_rv = nt_ref(nt, arm, "receiver");
+  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT &&
+                  !(arm_rv >= 0 && repr_of(c, arm_rv).kind == RK_BOXED);
   arm_oint |= arm_ret_o;
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));
@@ -9597,10 +9601,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
       int ex = nt_ref(nt, argv[a], "expression");
-      if (ex >= 0) {
-        view_bind_temp(ex, atmp[a]);
-        view_push(c, ex, spread ? TY_POLY_ARRAY : atmp_ty[a]);
-      }
+      if (ex >= 0) view_bind_typed_temp(c, ex, atmp[a], spread ? TY_POLY_ARRAY : atmp_ty[a]);
       continue;
     }
     /* an argument ahead of such a splat is the value the dispatch read

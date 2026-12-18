@@ -181,6 +181,7 @@ module OpenSSL
     native_func :x509_name_oneline, [:string], :cbinstr, "sp_x509_name_oneline"
     native_func :x509_name_entries, [:string], :cbinstr, "sp_x509_name_entries"
     native_func :x509_name_cmp,     [:string, :string], :int, "sp_x509_name_cmp"
+    native_func :x509_name_hash,    [:string, :int], :int, "sp_x509_name_hash"
     # X509::Store#add_cert: the store, and the certificate's DER.
     native_func :x509_store_add, [:any, :string], :int, "sp_x509_store_add"
 

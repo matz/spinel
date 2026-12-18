@@ -3263,6 +3263,17 @@ sp_int sp_x509_name_cmp(const char *a, const char *b) {
   return r;
 }
 
+/* Name#hash and Name#hash_old: X509_NAME_hash and X509_NAME_hash_old, which
+   are 32 bits; -1 if the DER does not parse. */
+sp_int sp_x509_name_hash(const char *der, sp_int old) {
+  X509_NAME *x = sp_x509_name_from_der(der);
+  sp_int r = -1;
+  if (x) r = (sp_int)(old ? X509_NAME_hash_old(x) : X509_NAME_hash(x));
+  X509_NAME_free(x);
+  ERR_clear_error();
+  return r;
+}
+
 /* Seconds since the epoch of a civil UTC date (proleptic Gregorian), so no
    timegm is needed: Windows has none. */
 static int64_t sp_x509_days_from_civil(int64_t y, unsigned m, unsigned d) {

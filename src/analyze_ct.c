@@ -2125,11 +2125,15 @@ static int ct_str_guarded(CtBind *b, const char *nm, int record) {
   int rewritten = 0;
   for (int g = at + 1; g < e->nfx; g++) {
     const CtFx *f = &e->fx[g];
+    int reads = ct_fx_reads_str(b, f, nm, str, 1);
     if (f->k == CT_FX_LOCAL && f->frame == b->fx->frame && sp_streq(f->name, nm)) {
+      /* (a write that reads the String takes its bytes as the residual
+         may have left them) */
+      if (reads) return 0;
       rewritten = 1;
       continue;
     }
-    if (!ct_fx_reads_str(b, f, nm, str, 1)) continue;
+    if (!reads) continue;
     if (f->k != CT_FX_DEFINE_METHOD || f->frame != b->fx->frame || rewritten) return 0;
     int da = nt_int(nt, f->site, "define_method_name", 0) == 1 ? (int)nt_int(nt, f->site, "dm_args", -1)
                                                                : nt_ref(nt, f->site, "arguments");

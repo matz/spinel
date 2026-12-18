@@ -1310,6 +1310,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_parameter_with_a_nul.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_parameter_with_a_nul.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb:14: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb:14: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_residual_string_the_calling_macro_reads.rb [default] rc=1
 spinel: test/reject/class_macro_residual_string_the_calling_macro_reads.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_residual_string_the_calling_macro_reads.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

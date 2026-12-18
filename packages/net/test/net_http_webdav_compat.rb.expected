@@ -1,0 +1,26 @@
+["PROPFIND", "/dav", true, true, true]
+["PROPPATCH", "/dav", true, true, true]
+["MKCOL", "/dav", true, true, true]
+["COPY", "/dav", true, false, true]
+["MOVE", "/dav", true, false, true]
+["LOCK", "/dav", true, true, true]
+["UNLOCK", "/dav", true, true, true]
+true
+true
+false
+true
+false
+80
+80
+443
+Net::HTTP
+"localhost"
+80
+false
+3333
+false
+nil
+false
+nil
+nil
+true

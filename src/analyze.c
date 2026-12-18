@@ -5521,8 +5521,8 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   int k0 = nt->count;
   int native = -1;
   RangeEachPlan live = RANGE_EACH_NATIVE;
-  int cond = test == EG_RANGE_EACH ? cplan_range_each_undef_guard(c, id, 0, &native, &live) : -1;
-  if (test == EG_RANGE_EACH && cond < 0) return -1;
+  int cond = test == EG_RANGE_EACH ? cplan_range_each_guards(c, id, 0, &native, &live) : -1;
+  if (test == EG_RANGE_EACH && cond < 0 && native < 0) return -1;
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
   int seed = (test == EG_RANGE_SUM || test == EG_SUM_SEED) && ac == 1 && infer_type(c, av[0]) == TY_POLY ? av[0] : -1;
@@ -5542,9 +5542,10 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
   if (test == EG_RANGE_EACH) {
-    nt_node_set_int(nt, lowered, "range_each_arm", RANGE_EACH_MISSING);
+    nt_node_set_int(nt, lowered, "range_each_arm", cond < 0 ? RANGE_EACH_NATIVE : RANGE_EACH_MISSING);
     nt_node_set_int(nt, kept, "range_each_arm", live);
-    if (native >= 0) {
+    if (cond < 0) cond = native;
+    else if (native >= 0) {
       int builtin = nt_clone_subtree(nt, kept);
       nt_node_set_int(nt, builtin, "range_each_arm", RANGE_EACH_NATIVE);
       kept = disp_choose(nt, native, builtin, kept);
@@ -5934,9 +5935,9 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       nt_node_set_ref(nt, n, "subsequent", els);
       bst[nbst++] = n;
     }
-    /* The iterator sees the return value of sum's callback. Keep both
-       the running sum and the buffered summands private to the helper. */
-    if (kind == ES_SUM_OBJECT || kind == ES_SUM || kind == ES_SUM_INIT)
+    /* The iterator sees the callback's return. Keep the accumulator
+       private for both counted first and sum. */
+    if (kind == ES_RANGE_FIRST || kind == ES_SUM_OBJECT || kind == ES_SUM || kind == ES_SUM_INIT)
       bst[nbst++] = nt_new_node(nt, "NilNode");
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", es_block_params(nt, yarity, packed));
@@ -40176,7 +40177,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   NodeKind rk = nt_kind(nt, recv);
   /* (each arm's receiver holds what the call's did: the classes it can be, cls_fact_same) */
   int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
-  if (recv >= 0 && (!splat_leaf_node(nt, recv) ||
+  /* A constant Range, like a scalar literal, is safe in the selected
+     arm. Retain its shape until the arity is known: first and first(n)
+     can use different iterators. Computed endpoints still run once,
+     before argument conversion. */
+  int literal = recv < 0 ? -1 : nt_paren_single(nt, recv);
+  int range_literal = nt_kind(nt, literal) == NK_RangeNode &&
+                      nt_kind(nt, nt_ref(nt, literal, "left")) == NK_IntegerNode &&
+                      nt_kind(nt, nt_ref(nt, literal, "right")) == NK_IntegerNode;
+  if (recv >= 0 && ((!range_literal && !splat_leaf_node(nt, recv)) ||
                     (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk))))) {
     recv = sd_hold(c, nt, comp_scope_of(c, id), id, "splr", -1, recv, pre, &npre);
   }

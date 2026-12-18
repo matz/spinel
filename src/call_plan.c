@@ -27757,21 +27757,29 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   return disp_cell_any((NodeTable *)c->nt, arm, nv);
 }
 
-int cplan_string_hook_guard(Compiler *c, int id, int hook) {
-  int cls = comp_core_class(c, CORE_STRING);
-  if (hook < 0 || c->scopes[hook].class_id != cls) return -1;
-  const char *selector = cplan_conditional_entry_selector(c, hook);
+/* A conditional dispatcher exists even before its first arm runs.
+   The selector, rather than the definition of the dispatcher, records
+   the presence of the Ruby method. */
+static int conditional_arm_guard(Compiler *c, int scope, const char *name) {
+  const char *selector = cplan_conditional_entry_selector(c, scope);
   if (selector) {
     const NodeTable *nt = c->nt;
-    int def = c->scopes[hook].def_node, n = 0;
+    int def = c->scopes[scope].def_node, n = 0;
     DispArm arms[VER_MAX_ARMS];
     for (int a = nt_int(nt, def, "cond_first_arm", 0); a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) {
       if (n == VER_MAX_ARMS) return -1;
-      arms[n] = (DispArm){ selector, n + 1, METHOD_MISSING_NAME, 0, 0 };
+      arms[n] = (DispArm){ selector, n + 1, name, 0, 0 };
       n++;
     }
     return n ? disp_cell_any((NodeTable *)nt, arms, n) : -1;
   }
+  return -1;
+}
+
+int cplan_string_hook_guard(Compiler *c, int id, int hook) {
+  int cls = comp_core_class(c, CORE_STRING);
+  if (hook < 0 || c->scopes[hook].class_id != cls) return -1;
+  if (cplan_conditional_entry_selector(c, hook)) return conditional_arm_guard(c, hook, METHOD_MISSING_NAME);
   int framed = elab_plan_enter(c, id);
   const LrDef *d = NULL;
   int placed = elab_method_at(c, cls, METHOD_MISSING_NAME, 0, elab_point_of(c, id), &d);
@@ -31345,15 +31353,33 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
 /* A method or lambda can run both before and after a reopened Range loses
    each. Use the load record's own version cells to distinguish the two
    calls. A removal or a mixin needs a full ancestor lookup. */
-int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
+int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
   int ci = comp_core_class(c, CORE_RANGE);
-  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || ver_chain_undef(c, ci, 0, "each") != 1) return -1;
+  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0)) return -1;
+  int undef = ver_chain_undef(c, ci, 0, "each") == 1;
+  if (!undef && deferred) return -1;
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
   /* Either losing each or restoring it can depend on a run-time
      condition. The call span alone cannot select the live version. */
   int conditional = 0;
-  for (int i = 0; i < nv; i++) conditional |= vs[i].v->may;
+  int all_conditional = nv > 0;
+  for (int i = 0; i < nv; i++) {
+    conditional |= vs[i].v->may;
+    if (!vs[i].v->may) all_conditional = 0;
+  }
+  if (!undef && nv == 1 && vs[0].v->arm1) {
+    int owner = -1;
+    int mi = ct_def_version(c, ci, "each", 0, vs[0].v, &owner);
+    int active = conditional_arm_guard(c, mi, "each");
+    if (active >= 0) {
+      NodeTable *nt = (NodeTable *)c->nt;
+      *native = disp_choose(nt, active, nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
+      *live = RANGE_EACH_RUBY;
+    }
+    return -1;
+  }
+  if (!undef && !all_conditional) return -1;
   /* A generator created while each is missing can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
   if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
@@ -31376,6 +31402,16 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native,
     ver_cell_name(vs[i].cell, sel[n]);
     arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };
     n++;
+  }
+  /* With only conditional definitions, version zero still selects
+     Range's native operation. No missing-method arm is needed. */
+  if (!n && all_conditional) {
+    ver_cell_name(vs[0].cell, sel[0]);
+    DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
+    *native = disp_cell_any((NodeTable *)c->nt, &zero, 1);
+    *live = RANGE_EACH_RUBY;
+    ver_need_history_guard(c, ci, 0, "each");
+    return -1;
   }
   if (!n) return -1;
   int past_native = cplan_undef_before(c, id, ci, "each");

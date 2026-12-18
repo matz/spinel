@@ -15679,19 +15679,27 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
      A slice or group is a single value even when it is an Array. */
   int n = enum_pair_source_call(nt, id) ? 2 : 1;
   const char *method = nt_str(nt, id, "name");
+  /* map forwards the yield itself, including zero and multiple
+     arguments. A slice or group must remain one argument. */
+  int raw = is_map_alias(method);
   int memo = n == 2 && is_with_object_alias(method);
   int items[2], values[2];
   for (int i = 0; i < n; i++) {
     char name[160];
     snprintf(name, sizeof name, "__ene_item%d_%s", i, comp_node_tag(c, id));
-    items[i] = nt_new_node(nt, "RequiredParameterNode");
+    items[i] = nt_new_node(nt, raw ? "RestParameterNode" : "RequiredParameterNode");
     nt_node_set_str(nt, items[i], "name", name);
     values[i] = i == 1 && memo ? nt_clone_subtree(nt, args[0]) : ast_lvar_read(nt, name);
     LocalVar *v = scope_local_intern(comp_scope_of(c, id), name);
     if (v) v->is_block_param = 1;
   }
   int params = nt_new_node(nt, "ParametersNode");
-  nt_node_set_arr(nt, params, "requireds", items, n);
+  if (raw) {
+    nt_node_set_ref(nt, params, "rest", items[0]);
+    int splat = nt_new_node(nt, "SplatNode");
+    nt_node_set_ref(nt, splat, "expression", values[0]);
+    values[0] = splat;
+  } else nt_node_set_arr(nt, params, "requireds", items, n);
   int bp = nt_new_node(nt, "BlockParametersNode");
   nt_node_set_ref(nt, bp, "parameters", params);
   int push = ast_call_args(nt, ast_lvar_read(nt, yielder), "yield", values, n);
@@ -15763,7 +15771,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     if (range_cls >= 0 && lazy_enum && (form == ENE_NONE || form == ENE_GEN) &&
         infer_type(c, recv) == TY_RANGE && an_range_uses_each(c, id, nm) &&
         an_reopen_owner(c, id, CORE_RANGE) < 0 && !cplan_has_method_missing(c, id, range_cls, 0)) {
-      resume = cplan_range_each_undef_guard(c, id, 1, &native, &live);
+      resume = cplan_range_each_guards(c, id, 1, &native, &live);
       if (resume >= 0) ci = range_cls;
     }
     int range = ci >= 0 && ci == comp_core_class(c, CORE_RANGE);

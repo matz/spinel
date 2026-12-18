@@ -3749,8 +3749,10 @@ void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);
 int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call);
 int cplan_range_each_source(Compiler *c, int mi);
 int cplan_range_each_deferred(Compiler *c, int id);
-/* A deferred walk can outlive its creation span. live is the non-missing
-   path, with an additional native test when both live versions can run. */
-int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live);
+/* Return the missing test and set *native to the native test, each -1
+   when absent. *live is the remaining implementation. A direct call can
+   have a native test alone. A deferred missing walk can outlive its
+   creation span and checks the iterator again when resumed. */
+int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live);
 
 #endif

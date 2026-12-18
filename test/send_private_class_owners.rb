@@ -7,6 +7,8 @@ class Other
   private_class_method :send
   def self.method_missing(name, *args) = [name, args]
 end
+class Child < Other
+end
 class Third
   def self.send(name, value) = :public_body
 end
@@ -16,3 +18,4 @@ end
 p build(Row)
 p build(Other)
 p build(Third)
+p build(Child)

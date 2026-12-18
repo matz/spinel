@@ -41,7 +41,7 @@ void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos
   /* nil answers Kernel#readlines, which is private */
   if (path < 0)
     buf_printf(b, "if (!_t%d) sp_raise_cls(\"NoMethodError\", \"private method 'readlines' called for nil\"); ", tf);
-  buf_printf(b, "const char *_t%d = %s; sp_int _t%d = 0; ", ts, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", tl);
+  buf_printf(b, "const char *_t%d = %s; sp_int _t%d = 0; ", ts, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"", tl);
   if (np == 1)
     buf_printf(b, "if (sp_poly_nil_p(_t%d)) _t%d = NULL;\n"
                   "else if (sp_rbval_is_string(_t%d)) _t%d = sp_poly_arg_str_chk(_t%d);\n"
@@ -76,7 +76,7 @@ void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos
 static void emit_io_loop_body(Compiler *c, int blk, const char *pname, int n, Buf *b) {
   if (pname) emit_param_cell_publish(c, blk, pname, b, 0);
   CgLoopState sv_loop = cg_loop_enter();
-  g_ie_next_var = NULL;
+  g_cg.loop.next_var = NULL;
   /* (a long pass polls first, as a builtin iterator's step does) */
   emit_iter_step_lead(c, blk >= 0 ? nt_ref(c->nt, blk, "body") : -1, n, b, 0);
   cg_loop_leave(sv_loop);
@@ -265,7 +265,7 @@ static int io_read_nonblock_outbuf(Compiler *c, int id) {
      Those arms are not included in cplan_targets. */
   if (rr.kind == RK_BOXED && cplan_boxed_own_arm(c, name, argc)) return 0;
   int targets[CPT_MAX];
-  return g_poly_builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0;
+  return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0;
 }
 
 /* Evaluate the buffer before the keyword. The runtime fills the held
@@ -333,8 +333,8 @@ int strbuf_io_outbuf(Compiler *c, int id) {
   Repr rr = repr_of(c, recv);
   if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return -1;
   int targets[CPT_MAX];
-  if (rr.kind == RK_BOXED && !g_poly_builtin_arm && cplan_boxed_own_arm(c, name, argc)) return -1;
-  return g_poly_builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0 ? ob : -1;
+  if (rr.kind == RK_BOXED && !g_arm.builtin_arm && cplan_boxed_own_arm(c, name, argc)) return -1;
+  return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0 ? ob : -1;
 }
 
 /* Hold each operand before dispatch, including a boxed receiver. The
@@ -1261,11 +1261,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       (argc == 0 && boxed_stat_pred(name) >= 0 && !comp_name_answered(c, name, 1))) {
     /* (nor a class method in the arm of a class-method dispatch for a value
        that is not a Class, g_cls_tag_skip: no Class value reaches it) */
-    int iocand = !g_poly_builtin_arm && g_cls_tag_skip != id && cplan_boxed_cmethod(c, id, name);
+    int iocand = !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name);
     /* Inside the builtin default arm of a class-id switch (the call
        re-entered by emit_poly_builtin_default) the value is none of the
        classes that own the name, so none is a candidate. */
-    for (int k = 0; k < c->nclasses && !iocand && !g_poly_builtin_arm; k++) {
+    for (int k = 0; k < c->nclasses && !iocand && !g_arm.builtin_arm; k++) {
       /* Count the same native bindings and Ruby overrides as the boxed
          dispatch, only for this name and argument count. */
       if (c->classes[k].is_native_class) {
@@ -1699,7 +1699,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                           "(sp_StrArray *)0", np);
           }
           else if (np) emit_io_readlines_args(c, tio, -1, pos, np, kc.p ? kc.p : "0", b);
-          else buf_printf(b, "sp_File_readlines_sep(_t%d, %s, %s)", tio2, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", kc.p ? kc.p : "0");
+          else buf_printf(b, "sp_File_readlines_sep(_t%d, %s, %s)", tio2, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"", kc.p ? kc.p : "0");
           buf_puts(b, "; })");
           free(kc.p);
         }
@@ -2233,7 +2233,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         else if (aktr.kind == RK_BOXED) { aarr[k] = 1; emit_boxed(c, argv[k], &abs[k]); }
         else { buf_puts(&abs[k], "sp_poly_to_s("); emit_boxed(c, argv[k], &abs[k]); buf_puts(&abs[k], ")"); }
       }
-      if (argc > 0 || is_puts || g_uses_ors) {
+      if (argc > 0 || is_puts || g_cgp.uses_ors) {
         emit_indent(g_pre, g_indent);
         buf_puts(g_pre, "({ ");
         /* puts with only splats writes the bare newline when they are all empty */
@@ -2262,7 +2262,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         }
         if (is_puts && argc == 0) buf_printf(g_pre, "sp_File_write(%s, \"\\n\"); ", r);
         if (all_splat) buf_printf(g_pre, "if (!_t%d) sp_File_write(%s, \"\\n\"); ", tsn, r);
-        if (!is_puts && g_uses_ors) buf_printf(g_pre, "sp_File_print_ors(%s); ", r);
+        if (!is_puts && g_cgp.uses_ors) buf_printf(g_pre, "sp_File_print_ors(%s); ", r);
         buf_puts(g_pre, "});\n");
       }
       else for (int k = 0; k < argc; k++) free(abs[k].p);
@@ -2544,7 +2544,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           else if (rsep < 0 && (!rchomp.p || sp_streq(rchomp.p, "0"))) buf_printf(b, "sp_File_readlines(%s)", r);
           else {
             buf_printf(b, "sp_File_readlines_sep(%s, ", r);
-            if (rsep >= 0) emit_expr(c, rsep, b); else buf_puts(b, g_writes_rs ? "sp_rs_default()" : "\"\\n\"");
+            if (rsep >= 0) emit_expr(c, rsep, b); else buf_puts(b, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"");
             buf_printf(b, ", %s)", rchomp.p ? rchomp.p : "0");
           }
           free(rchomp.p);
@@ -2657,7 +2657,7 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           int tf = ++g_tmp, tl = ++g_tmp;
           buf_printf(b, "({ int _t%d = ", tf);
           emit_kw_flag(c, chomp_kw, b);
-          if (g_writes_rs)
+          if (g_cgp.writes_rs)
             buf_printf(b, "; const char *_t%d = sp_argf_gets(); SP_GC_ROOT_STR(_t%d); _t%d ? sp_gets_chomp_rs(_t%d) : _t%d; })",
                        tl, tl, tf, tl, tl);
           else

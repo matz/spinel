@@ -279,7 +279,7 @@ static int g_cmp_reopen_id = -1;
    against a Float through sp_int_flt_cmp, exact for every value; a boxed
    operand through sp_poly_eq. Any other operand kind is left to the
    general arm. Answers 1 when it emitted. */
-static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (recv < 0 || argc != 1 || !is_eq_or_ne(name)) return 0;
   if (!oint_kind(rt)) return 0;
   Repr ar = repr_of(c, argv[0]);
@@ -288,6 +288,23 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
   if (!a_num && !a_poly) return 0;
   if (!repr_has_opt(c, recv) && !(a_num && repr_has_opt(c, argv[0]))) return 0;
   int ne = name[0] == '!';
+  /* (a reopened Integer#== or Float#== answers `!=` too, where the class has no != of its own: the call as
+     `==`, negated, whose nil receiver answers nil's ==) */
+  int rci = comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT);
+  int emi = rci >= 0 ? call_target(c, id, rci, "==", CT_OWN, NULL) : -1;
+  if (emi >= 0) {
+    if (!ne || call_target(c, id, rci, "!=", CT_OWN, NULL) >= 0) return 0;
+    TyKind mr = c->scopes[emi].ret;
+    if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
+    Buf eqb; memset(&eqb, 0, sizeof eqb);
+    char *sv_nm = nt_node_swap_str((NodeTable *)c->nt, id, "name", "==");
+    emit_expr(c, id, &eqb);
+    nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_printf(b, "%s(!%s(%s))%s", boxed ? "sp_box_bool" : "", mr == TY_POLY ? "sp_poly_truthy" : "", eqb.p ? eqb.p : "0", "");
+    free(eqb.p);
+    return 1;
+  }
   int tl = ++g_tmp, tr = ++g_tmp;
   /* against a number literal of the same kind: the flag and the value,
      with no oint built for the literal */
@@ -351,7 +368,7 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
    NULL, a call's shared String answer) */
 static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
-  if (emit_nil_aware_num_eq(c, name, recv, argc, argv, rt, b)) return 1;
+  if (emit_nil_aware_num_eq(c, id, name, recv, argc, argv, rt, b)) return 1;
   /* A nullable String's NULL is nil, whether held as text or a handle.
      The ordinary String arms assume a String even against nil or a box. */
   if (recv >= 0 && argc == 1 && is_identity_query(name) && is_equality_name(name) &&
@@ -375,7 +392,7 @@ static int emit_cmp_reopen_arm(Compiler *c, int id, int recv, const int *argv, B
   char rtest[640], rv[32];
   int rt0 = ++g_tmp;
   snprintf(rv, sizeof rv, "_t%d", rt0);
-  if (g_cmp_reopen_id == id || g_n_argov >= MAX_ARG_OVERRIDE ||
+  if (g_cmp_reopen_id == id || g_argov.n >= MAX_ARG_OVERRIDE ||
       !poly_cmp_reopen_test(c, id, recv, rv, rtest, sizeof rtest))
     return 0;
   int mk = view_bind_temp(recv, rt0);
@@ -569,7 +586,7 @@ static int kind_query_overridden(Compiler *c, int id, const char *name) {
    builtin test -- by emitting this same call again as its builtin arm
    (g_pd_skip), which the tests below are then for. */
 static int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt) {
-  return rt == TY_POLY && g_pd_skip != id && kind_query_overridden(c, id, name);
+  return rt == TY_POLY && g_arm.pd_skip != id && kind_query_overridden(c, id, name);
 }
 
 /* Does `<`, `<=`, `>` or `>=` (`name`) find no method on a receiver of the
@@ -1746,7 +1763,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int nil_rt = nilyes < 0 && kcls >= 0 && !inst_of &&
                    builtin_reopen_includes_module(c, kcls);
       if (nilyes < 0) nilyes = 0;
-      if (nil_rt) g_needs_class_machinery = 1;
+      if (nil_rt) g_cgp.needs_class_machinery = 1;
       int tq = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", oint_ctype(eff_rt), tq); emit_oint_expr(c, recv, eff_rt, b);
       if (nil_rt)
@@ -1760,7 +1777,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         eff_rt != TY_CLASS && eff_rt != TY_EXCEPTION && eff_rt != TY_IO &&
         eff_rt != TY_UNKNOWN && eff_rt != TY_VOID &&
         !inst_of && builtin_reopen_includes_module(c, kcls)) {
-      g_needs_class_machinery = 1;
+      g_cgp.needs_class_machinery = 1;
       int t = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
       buf_printf(b, "; sp_poly_is_a(_t%d, ((sp_Class){%d, NULL})); })", t, kcls);
@@ -1796,12 +1813,23 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (builtin_rt)
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
-    else if (inst_of)
+    else if (inst_of) {
       /* a rescued exception boxes under SP_BUILTIN_EXCEPTION, which names no
          class: its own class name is the one to compare */
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
                     "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : "
-                    "sp_class_eq(sp_poly_get_class(_t%d), _t%d); })", t, t, t, t, k, t, k);
+                    "sp_class_eq(sp_poly_get_class(_t%d), _t%d)", t, t, t, t, k, t, k);
+      /* A boxed receiver keeps its singleton class id. Count it with
+         its visible class unless the singleton itself answers the call. */
+      int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
+      if (target >= 0) {
+        const char *skip = nt_str(nt, id, "iof_skip");
+        for (int ci = 0; ci < c->nclasses; ci++)
+          if (c->classes[ci].is_singleton_of == target + 1 && !iof_skip_has(skip, ci))
+            buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, ci);
+      }
+      buf_puts(b, "; })");
+    }
     else
       buf_printf(b, "sp_poly_is_a(_t%d, _t%d); })", t, k);
     if (boxed_ans) buf_puts(b, ")");
@@ -2266,7 +2294,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      such a class, takes this arm back. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && mutator0_block_droppable(c, id) &&
       is_array_self_mutator0(name) &&
-      (g_poly_builtin_arm || (!an_user_defines_method(c, name) && !comp_name_reader_any(c, name)))) {
+      (g_arm.builtin_arm || (!an_user_defines_method(c, name) && !comp_name_reader_any(c, name)))) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
     if (ok == OPK_PUSH) buf_printf(b, "; if (!sp_poly_queue_push_n(_t%d, 0, (sp_RbVal[]){sp_box_nil()}) &&", t);
@@ -2347,7 +2375,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              next): the value is boxed by the site it runs at, and asked. */
           int ry = nt_paren_single(c->nt, recv);
           if (ry >= 0 && nt_kind(c->nt, ry) == NK_YieldNode && !ty_is_object(rt) &&
-              (g_poly_builtin_arm || !user_defines_or_reads(c, "!"))) {
+              (g_arm.builtin_arm || !user_defines_or_reads(c, "!"))) {
             buf_puts(b, "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
             return 1;
           }
@@ -2359,7 +2387,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
             else { buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)"); }
           }
           else if (rt == TY_POLY) {
-            if (!g_poly_builtin_arm && user_defines_or_reads(c, "!")) return 0;
+            if (!g_arm.builtin_arm && user_defines_or_reads(c, "!")) return 0;
             buf_puts(b, "(!sp_poly_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");
           }
           else if (oint_kind(rt)) { buf_puts(b, "(!"); emit_oint_truthy(c, recv, rt, b); buf_puts(b, ")"); }

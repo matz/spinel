@@ -363,7 +363,7 @@ class Set
     # CRuby's Set#each answers an Enumerator when called without a block; the
     # yield below would raise LocalJumpError instead (#3624).
     return @data.dup.each unless block_given?
-    @iter += 1
+    @iter += 1 unless frozen?
     begin
       _i = 0
       while _i < @data.size
@@ -375,7 +375,7 @@ class Set
         _i += 1 if _i < @data.size && @data[_i].equal?(x)
       end
     ensure
-      @iter -= 1
+      @iter -= 1 unless frozen?
     end
     self
   end

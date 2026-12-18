@@ -15028,9 +15028,12 @@ static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items,
 }
 
 int sp_frange_enum_p(const sp_Enumerator *e);
+static void sp_srange_each_gen(sp_Fiber *f);
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   /* a Float Range's (sp_frange_enum_named): the same walk under the name */
   if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
+  /* ...and a bounded String Range's (sp_srange_each) */
+  if (e && e->gen == sp_srange_each_gen) return sp_srange_enum_named(e->source, m);
   if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
   sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
   n->meth = m; n->cursor = 0; n->peeked = FALSE;
@@ -18778,6 +18781,7 @@ sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e) {
   if (e && (e->gen || e->endless || sp_enum_live(e))) {
     sp_Enumerator *r = sp_Enumerator_with_index(e, 0);
     r->meth = SPL("each_with_index");
+    if (r->insp_meth) r->insp_meth = r->meth;
     return r;
   }
   SP_GC_ROOT(e);
@@ -20483,14 +20487,37 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons) {
   sp_RbVal a = sp_box_poly_array(sp_Enumerator_to_a(e));
   return sp_enum_inherit_size(cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n), e);
 }
+/* A bounded String Range's members, laid out at each walk's start from its
+   ends as they are then: CRuby's Enumerator calls #each again at each walk,
+   so `e = s.upto("e")` walked after `s << "a"` counts from "aa" */
+typedef struct { sp_RbVal box; } sp_srange_each_cap;
+static void sp_srange_each_cap_scan(void *p) { sp_mark_rbval(((sp_srange_each_cap *)p)->box); }
+static int sp_srange_each_yield(const char *m, void *arg) {
+  sp_Fiber_yield(sp_srange_box_end(*(sp_StrRange *)arg, m));
+  return 0;
+}
+static void sp_srange_each_gen(sp_Fiber *f) {
+  sp_srange_each_cap *cap = (sp_srange_each_cap *)f->user_data;
+  sp_StrRange r = sp_srange_value(cap->box.v.p);
+  SP_GC_ROOT_SRANGE(r);
+  /* one member at a time, as String#upto steps (a #first or #next does
+     not make the rest) */
+  sp_str_upto_each(sp_srange_first(r), sp_srange_last(r), r.excl, sp_srange_each_yield, &r);
+  f->yielded_value = cap->box;   /* the walk answers the Range */
+}
+/* Is e a bounded String Range's walk (sp_srange_each)? */
+int sp_srange_each_p(const sp_Enumerator *e) { return e && e->gen == sp_srange_each_gen; }
 sp_Enumerator *sp_srange_each(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   if (!r.last) return sp_enum_size_nil(sp_Enumerator_new_from(box));
-  sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_from(sp_box_str_array(a)));
+  if (!r.first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  sp_srange_each_cap *cap = (sp_srange_each_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_srange_each_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->box = box;
+  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_gen(sp_srange_each_gen, cap, sp_box_nil()));
   /* (its #inspect names the Range, as CRuby's does) */
-  e->source = box; sp_gc_wb((void *)e);
+  e->source = box; e->has_src = TRUE; sp_gc_wb((void *)e);
   return e;
 }
 /* A String Range's blockless call that answers an Enumerator (map,
@@ -20500,10 +20527,13 @@ sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   sp_Enumerator *e;
-  /* (reverse_each walks the members from the end) */
-  if (r.last && !strcmp(meth, "reverse_each")) {
+  /* (a named walk keeps the members as they are now, as its value at the
+     walk's end, StopIteration#result, is worked out from them:
+     sp_enum_value_walk_stop; reverse_each walks them from the end) */
+  if (r.last && strcmp(meth, "each")) {
     sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-    e = sp_enum_size_nil(sp_Enumerator_new_from_rev(sp_box_str_array(a)));
+    sp_RbVal items = sp_box_str_array(a);
+    e = sp_enum_size_nil(strcmp(meth, "reverse_each") ? sp_Enumerator_new_from(items) : sp_Enumerator_new_from_rev(items));
     e->source = box; sp_gc_wb((void *)e);
   }
   else e = sp_srange_each(box);

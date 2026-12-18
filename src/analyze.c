@@ -38611,12 +38611,12 @@ int sd_hold_call_operands(Compiler *c, int id, int **prep, int flags) {
     if (sk == NK_AssocNode) {
       int key = nt_ref(nt, slot[k], "key");
       NodeKind kk = nt_kind(nt, key);
-      if (!splat_leaf_node(nt, key) || (2 * k < last && (nt_is_lvar_or_ivar_read_kind(kk))))
+      if (!splat_leaf_node(nt, key) || (2 * k < last && (nt_is_lvar_or_ivar_read_kind(kk) || nt_is_const_ref_kind(kk))))
         nt_node_set_ref(nt, slot[k], "key", sd_hold(c, nt, sc, id, "ugk", k, key, pre, &npre));
     }
     int v = sk == NK_AssocNode ? nt_ref(nt, slot[k], "value") : slot[k];
     NodeKind vk = nt_kind(nt, v);
-    if (splat_leaf_node(nt, v) && !(2 * k + 1 < last && (nt_is_lvar_or_ivar_read_kind(vk)))) continue;
+    if (splat_leaf_node(nt, v) && !(2 * k + 1 < last && (nt_is_lvar_or_ivar_read_kind(vk) || nt_is_const_ref_kind(vk)))) continue;
     int r = sd_hold(c, nt, sc, id, "ugo", k, v, pre, &npre);
     if (sk == NK_AssocNode) nt_node_set_ref(nt, slot[k], "value", r);
     else nt_replace_child(nt, an, v, r);
@@ -43462,13 +43462,10 @@ static int cm_alias_call_precedes(Compiler *c, int ci, int id, const char *nm) {
 /* The global that says the singleton alias nm of class ci has been made:
    the alias statement sets it (cm_alias_flag_statements), and a call that
    may run ahead of the statement reads it. */
-static void cm_alias_flag_name(Compiler *c, int ci, const char *nm, char *out, size_t cap) {
-  size_t n = (size_t)snprintf(out, cap, "$__spinel_cma_");
-  for (const char *p = c->classes[ci].name; p && *p && n + 4 < cap; p++)
-    n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
-  if (n + 2 < cap) out[n++] = '_', out[n] = 0;
-  for (const char *p = nm; *p && n + 4 < cap; p++)
-    n += (size_t)snprintf(out + n, cap - n, isalnum((unsigned char)*p) ? "%c" : "_%02x", (unsigned char)*p);
+static void cm_alias_flag_name(Compiler *c, int an, char *out, size_t cap) {
+  /* The statement tag stays distinct even when class and method names
+     share an arbitrarily long prefix. */
+  snprintf(out, cap, "$__spinel_cma_%s", comp_node_tag(c, an));
 }
 static struct { int ci, node; const char *nm; } *g_cm_alias_flagged;
 static int g_ncm_alias_flagged;
@@ -43546,15 +43543,27 @@ static void cm_alias_set_receiver(Compiler *c, int id, int ci) {
 static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   char flag[400];
-  cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
+  int an = cm_alias_flag_node(ci, nm);
+  cm_alias_flag_name(c, an, flag, sizeof flag);
   int base = nt->count;
-  /* Retargeted sends run after scope construction. Evaluate their
-     arguments before the guard and only copy the resulting reads. */
-  int *pre = NULL, np = sent ? sd_hold_call_operands(c, id, &pre, 0) : 0;
-  if (np < 0) { free(pre); return -1; }
+  /* Evaluate the arguments once before asking which definition is live.
+     Copying nested calls into each arm also multiplies the next guard. */
+  int *pre = NULL, np = 0;
+  if (c->classes[ci].is_struct) {
+    np = sd_hold_call_operands(c, id, &pre, SD_HOLD_LEAF_BLOCK);
+    if (np < 0) { free(pre); if (sent) return -1; pre = NULL; np = 0; }
+    int recv = nt_ref(nt, id, "receiver");
+    if (np && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      /* The receiver lookup can raise before any argument runs. Keep
+         the original constant on the arms for class resolution. */
+      memmove(pre + 1, pre, (size_t)np * sizeof *pre);
+      pre[0] = nt_clone_subtree(nt, recv);
+      np++;
+    }
+  }
   int live = cm_alias_copy(nt, id, 1), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
-  int prior = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, -1, early);
+  int prior = cm_alias_prior_arm(c, id, ci, an, flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
   if (pre) pre[np] = ifn;
   int ost = ast_stmts(nt, pre ? pre : &ifn, np + 1);
@@ -43611,7 +43620,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
           return;
         }
       }
-      unsure = order != PROG_BEFORE;
+      unsure = order != PROG_BEFORE && !elab_def_before_call(c, id, an);
     }
     if (unsure || (!index && def >= 0)) {
       cm_alias_wrap_checked(c, id, ci, nm, 0);
@@ -43688,11 +43697,12 @@ static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int o
   int same = c->classes[ci].is_struct ? sd_bcall(nt, "equal?", cls, &value, 1)
                                       : sd_bcall(nt, "equal?", value, &cls, 1);
   char flag[400];
-  cm_alias_flag_name(c, ci, nm, flag, sizeof flag);
+  int an = cm_alias_flag_node(ci, nm);
+  cm_alias_flag_name(c, an, flag, sizeof flag);
   int both = nt_new_node(nt, "AndNode");
   nt_node_set_ref(nt, both, "left", ast_gvar_read(nt, flag));
   nt_node_set_ref(nt, both, "right", same);
-  other = cm_alias_prior_arm(c, id, ci, cm_alias_flag_node(ci, nm), flag, same, other);
+  other = cm_alias_prior_arm(c, id, ci, an, flag, same, other);
   int arm = sd_if(nt, both, live, other);
   nt_node_set_int(nt, live, "cm_alias_early", 0);
   comp_stamp_scope_from(c, base, id);
@@ -43899,7 +43909,10 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         }
       }
       char flag[400];
-      cm_alias_flag_name(c, k, nw, flag, sizeof flag);
+      /* Repeated declarations of the same builtin alias publish the
+         first registration's flag, which both call guards read. */
+      int first = cm_alias_flag_node(k, nw);
+      cm_alias_flag_name(c, first >= 0 ? first : an, flag, sizeof flag);
       if (prior >= 0) {
         int def = c->scopes[prior].def_node;
         if (def < 0 || !cm_alias_mark(c, comp_parent_map(c)[def], def, flag, 0, nw)) continue;

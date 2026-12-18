@@ -1,0 +1,10 @@
+2
+"#<Method: A#f(n)>"
+[B, false, 2]
+[C, false, 2]
+[D, false, 3]
+[A, true, nil]
+2
+nil
+:ag
+nil

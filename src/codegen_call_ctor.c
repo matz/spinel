@@ -2569,7 +2569,13 @@ static char *dn_key(const char *s, size_t n, const char *sig) {
   /* each name its index by first mention: (offset, length, index) by hash */
   size_t *mp = NULL, mcap = 0, nord = 0;
   for (size_t i = 0; i < n;) {
-    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) { while (i < n && s[i] != '\n') i++; continue; }
+    /* Drop the directive's newline too, as proc_same_key does. Leaving
+       it in the key split identical send switches with line maps. */
+    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) {
+      while (i < n && s[i] != '\n') i++;
+      if (i < n) i++;
+      continue;
+    }
     /* (a string or character literal as it is: a temp-shaped word in one is text, not a temp) */
     if (s[i] == '"' || s[i] == '\'') {
       size_t e = i + 1;
@@ -3544,7 +3550,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
        (emit_struct_new_call); one without has the slot's own nil */
     if (ivar_has_nilbit(c, (int)(cls - c->classes), a)) {
       if (nt_kind(nt, vnode) != NK_NilNode) { buf_puts(mv, "((void)("); emit_expr_for_effect(c, vnode, mv); buf_puts(mv, "), "); }
-      buf_puts(mv, ivt == TY_FLOAT ? "0.0" : "0");
+      buf_puts(mv, ivt == TY_FLOAT ? "SP_FLT(0.0)" : "0");
       if (nt_kind(nt, vnode) != NK_NilNode) buf_puts(mv, ")");
     }
     else emit_expr_slot(c, vnode, ivt, mv);
@@ -4119,16 +4125,20 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
   /* A member argument with a side effect is held too, and so is every
      argument with one ahead of it: they run in their source order, ahead of
      the construction, as CRuby runs them (`D.new(a: f(0), b: g)`) */
+  /* (so is a plain read ahead of a held member argument that may change
+     what it reads: `S.new(v, la.call)` with a lambda assigning v) */
+  int matters = sn > 1 && args_order_matters(c, sv, sn, NULL, 0);
   int last_eff = -1;
   for (int i = 0; i < sn; i++)
     for (int m = 0; m < cls->nmembers && m < 64; m++)
-      if (mval[m] == sv[i] && subtree_has_side_effect(c, sv[i])) last_eff = i;
+      if (mval[m] == sv[i] && (matters || subtree_has_side_effect(c, sv[i]))) last_eff = i;
   for (int i = 0; i < sn; i++) {
     int v = sv[i], m = -1;
     for (int q = 0; q < cls->nmembers && q < 64; q++) if (mval[q] == v) m = q;
     if (m < 0) {
-      /* a plain argument with a side effect ahead of a held member one */
-      if (i > last_eff || !subtree_has_side_effect(c, v)) continue;
+      /* a plain argument with a side effect (or one the order matters to)
+         ahead of a held member one */
+      if (i > last_eff || (!matters && !subtree_has_side_effect(c, v))) continue;
       Repr vr = repr_of(c, v);
       TyKind vt = vr.as_ty;
       int t = ++g_tmp;

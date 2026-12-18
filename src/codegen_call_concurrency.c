@@ -68,18 +68,18 @@ int emit_op_mutex_sleep(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind st = argc == 1 ? repr_as_ty(c, argv[0]) : TY_NIL;
   int tm = ++g_tmp;
   buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_mutex", recv, tm, " ", b);   /* it may be the only reference while we park */
-  if (argc == 0) buf_printf(b, "sp_Mutex_sleep(_t%d, 0, 0.0); })", tm);
+  if (argc == 0) buf_printf(b, "sp_Mutex_sleep(_t%d, 0, SP_FLT(0.0)); })", tm);
   else if (ty_is_int_or_float(st)) {
-    buf_printf(b, "sp_Mutex_sleep(_t%d, 1, (double)(", tm); emit_expr(c, argv[0], b); buf_puts(b, ")); })");
+    buf_printf(b, "sp_Mutex_sleep(_t%d, 1, (sp_float)(", tm); emit_expr(c, argv[0], b); buf_puts(b, ")); })");
   }
   else if (st == TY_NIL) {
     buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b);
-    buf_printf(b, "); sp_Mutex_sleep(_t%d, 0, 0.0); })", tm);
+    buf_printf(b, "); sp_Mutex_sleep(_t%d, 0, SP_FLT(0.0)); })", tm);
   }
   else {   /* a boxed timeout: nil means none */
     int ta = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? sp_Mutex_sleep(_t%d, 0, 0.0)"
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? sp_Mutex_sleep(_t%d, 0, SP_FLT(0.0))"
                   " : sp_Mutex_sleep(_t%d, 1, sp_poly_time_interval(_t%d)); })", ta, tm, tm, ta);
   }
   return 1;
@@ -147,12 +147,12 @@ int emit_op_condvar_wait(Compiler *c, const BopCtx *x, Buf *b) {
         TyKind tk = tr.as_ty;
         buf_printf(b, "; %s _timeout%d = ", oint_ctype(tk), timeout); emit_oint_expr(c, to_arg, tk, b);
         buf_printf(b, "; _timeout%d.nil ? sp_CondVar_wait(_t%d, _m%d) "
-                      ": sp_CondVar_wait_timeout(_t%d, _m%d, (double)_timeout%d.v); })",
+                      ": sp_CondVar_wait_timeout(_t%d, _m%d, (sp_float)_timeout%d.v); })",
                    timeout, t, m, t, m, timeout);
       }
       else {
         int timeout = ++g_tmp;
-        buf_printf(b, "; double _timeout%d = ", timeout); emit_float_expr(c, to_arg, b);
+        buf_printf(b, "; sp_float _timeout%d = ", timeout); emit_float_expr(c, to_arg, b);
         buf_printf(b, "; sp_CondVar_wait_timeout(_t%d, _m%d, _timeout%d); })",
                    t, m, timeout);
       }

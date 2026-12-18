@@ -1062,6 +1062,12 @@ int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* Does the record prove that visibility blocks this builtin constructor? */
+int cplan_builtin_new_closed(Compiler *c, int call, int recv);
+/* A deferred constructor can still supply its layout. Emission must
+   retain the guard instead of constructing the destination directly. */
+const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls);
+int cplan_builtin_new_fast(Compiler *c, int call, int recv);
 /* A blockless call written Hash.new, resolved to the builtin. Use a
    fresh lookup during rewrites, the settled plan during emission. */
 int cplan_plain_hash_new(Compiler *c, int call, int fresh);
@@ -1932,7 +1938,7 @@ typedef enum {
   /* a String's element store, ahead of the switch (emit_poly_str_aset_prearm) */
   PB_STR_ASET,
   /* its builtin cases after the class arms (emit_poly_cases_n) */
-  PB_INDEX_CASES, PB_IO_READ_NB, PB_IO_READPARTIAL, PB_IO_READPARTIAL_BUF, PB_IO_SETSOCKOPT, PB_IO_WRITE, PB_IO_SYSWRITE, PB_IO_PRINT, PB_IO_PUTC, PB_IO_SEEK_READ,
+  PB_INDEX_CASES, PB_IO_READ_NB, PB_IO_READPARTIAL, PB_IO_READPARTIAL_BUF, PB_IO_SETSOCKOPT, PB_IO_WRITE, PB_IO_SYSWRITE, PB_IO_PRINT, PB_IO_PUTC, PB_IO_PRINTF, PB_IO_SEEK_READ,
   PB_UNSHIFT, PB_PUSH, PB_PACK, PB_JOIN_N, PB_INCLUDE_CASES, PB_ARR_INDEX, PB_INTERSECT, PB_STRFTIME,
   PB_AREF_STR, PB_AREF_SYM, PB_AREF_POLY, PB_PRED_N,
   /* its `default:` arm (emit_poly_defaults_n): the generic one and what it
@@ -2146,6 +2152,7 @@ void cplan_chain_undef_hold(int on);
 typedef enum { CP_STR_NONE, CP_STR_BUILTIN, CP_STR_UNDEF } PolyStringArm;
 PolyStringArm cplan_poly_string_arm(Compiler *c, int id, const char *name);
 int cplan_super_needs_method_missing(Compiler *c, int id);
+int cplan_cmethod_protected_open(Compiler *c, int id, int owner);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
 int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
 /* The visibility of the method call id binds on class ci's chain (its class
@@ -3259,6 +3266,10 @@ int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *nam
    cplan_presence's, CT_OWN for cls's own versions): 0 for any other answer,
    and in a program that defines respond_to_missing? */
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out);
+/* The version cell and the visibility cell of cls's one version of instance method `name` whose visibility only
+   the run tells (elab_version_vis -1: `private :m if c` in the class body), where both are kept: a reader with
+   no call (the reflection table) reads the visibility the run gave it. 0 for any other. */
+int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
@@ -3720,6 +3731,9 @@ typedef struct { int owner; const char *name; } CplanConvReader;
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
+/* The program's method_missing a class with no to_a answers a to_a call by,
+   callable with the name alone (`(name)` or `(name, *args)`, no block); -1 for none. */
+int cplan_to_a_method_missing(Compiler *c, int cid);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only);

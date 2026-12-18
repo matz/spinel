@@ -1930,7 +1930,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
   }
   Buf tmp; memset(&tmp, 0, sizeof tmp);
   emit_expr(c, node, &tmp);
-  if (!coerce_const_raise(tmp.p ? tmp.p : "", "0.0", b)) {
+  if (!coerce_const_raise(tmp.p ? tmp.p : "", "SP_FLT(0.0)", b)) {
     buf_puts(b, "(sp_float)(");
     emit_coerce_text(c, node, store_value_kind(c, node), TY_FLOAT, CO_CONVERT, tmp.p ? tmp.p : "",
                      "a Float operand", b);
@@ -1968,7 +1968,7 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b) {
   if (t == TY_SYMBOL) {
     buf_puts(b, "({ sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into Float\", sp_sym_inspect(");
     emit_expr(c, node, b);
-    buf_puts(b, "))); 0.0; })");
+    buf_puts(b, "))); SP_FLT(0.0); })");
     return;
   }
   const char *cn = conv_cls_name_of(c, t);
@@ -3066,6 +3066,15 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
      box an empty PolyPolyHash carrying the default (it used to fall to the
      constant path and raise "uninitialized constant Hash"). */
+  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode) {
+    Buf h = {0};
+    if (emit_guarded_builtin_new(c, node, TY_POLY_POLY_HASH, &h)) {
+      buf_printf(b, "sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH)", h.p);
+      free(h.p);
+      RC(RF_SPECIAL, RW_LITERAL);
+      return;
+    }
+  }
   if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
     int han;
     const int *hav = nt_call_args(c->nt, node, &han);
@@ -3443,7 +3452,7 @@ void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, in
   switch (t) {
     case TY_INT:    buf_puts(&cty, oint ? "sp_oint" : "sp_int"); init = oint ? "sp_oint_of(0)" : "0"; break;
     case TY_BIGINT: buf_puts(&cty, "sp_Bigint *"); init = "NULL"; ptr = 1; break;
-    case TY_FLOAT:  buf_puts(&cty, oint ? "sp_ofloat" : "sp_float"); init = oint ? "sp_ofloat_of(0.0)" : "0.0"; break;
+    case TY_FLOAT:  buf_puts(&cty, oint ? "sp_ofloat" : "sp_float"); init = oint ? "sp_ofloat_of(SP_FLT(0.0))" : "SP_FLT(0.0)"; break;
     case TY_BOOL:   buf_puts(&cty, "sp_bool"); init = "0"; break;
     case TY_SYMBOL: buf_puts(&cty, "sp_sym"); init = "((sp_sym)-1)"; break;
     case TY_RANGE:  buf_puts(&cty, "sp_Range"); init = "{0}"; break;
@@ -3939,7 +3948,7 @@ static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
         buf_printf(b, "    sp_float *_cell_%s = (sp_float *)sp_gc_alloc(sizeof(sp_float), NULL, NULL);\n", lv->name);
         buf_printf(b, "    SP_GC_ROOT(_cell_%s);\n", lv->name);
         if (lv->is_param) buf_printf(b, "    *_cell_%s = lv_%s;\n", lv->name, lv->name);
-        else buf_printf(b, "    *_cell_%s = 0.0;\n", lv->name);
+        else buf_printf(b, "    *_cell_%s = SP_FLT(0.0);\n", lv->name);
         return;
       }
       /* A class value is a small struct of a cls_id and a rodata name -- no
@@ -4095,7 +4104,7 @@ static void cdefer_decl_named(Compiler *c, LocalVar *lv, const char *nm, int par
   buf_printf(b, "    %s _cellv_%s = ", ty, nm);
   if (param) buf_printf(b, "lv_%s", nm);
   else if (slot_is_oint(lv)) buf_puts(b, inl && oint_kind(lv->type) ? oint_nil(lv->type) : local_init_value(c, lv));
-  else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
+  else if (lv->type == TY_FLOAT) buf_puts(b, "SP_FLT(0.0)");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
   else buf_puts(b, "0");
@@ -6945,7 +6954,7 @@ static void emit_self_ctype_for_kind(Compiler *c, ScopeSelfKind sk, int cls_id, 
     case SA_SELF_STRBUF:    buf_puts(b, "sp_String *"); break;
     case SA_SELF_STR_BYTES: buf_puts(b, "const char *"); break;
     case SA_SELF_INT:       buf_puts(b, "sp_int "); break;
-    case SA_SELF_FLOAT:     buf_puts(b, "double "); break;
+    case SA_SELF_FLOAT:     buf_puts(b, "sp_float "); break;
     case SA_SELF_SYM:       buf_puts(b, "sp_int "); break;
     case SA_SELF_NIL:
     case SA_SELF_BOOL:      buf_puts(b, "int "); break;
@@ -7251,7 +7260,9 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int st
     "sp_IntArray_length", "sp_PolyArray_length",
     /* the write barrier touches the remembered set and nothing else: it cannot
        allocate, and it cannot reach Ruby code */
-    "sp_gc_wb", "SP_WBO", NULL };
+    "sp_gc_wb", "SP_WBO",
+    /* a Float literal as the runtime spells it (lib/sp_types.h): a constant */
+    "SP_FLT", NULL };
   for (int i = 0; KW[i]; i++) if (strlen(KW[i]) == n && !strncmp(id, KW[i], n)) return 1;
   if (strict && ((n > 8 && !strncmp(id, "sp_poly_", 8)) || (n > 9 && !strncmp(id, "sp_unbox_", 9)))) return 0;
   for (int i = 0; SAFE[i]; i++) if (strlen(SAFE[i]) == n && !strncmp(id, SAFE[i], n)) return 1;
@@ -7450,9 +7461,9 @@ static int line_only_declares_local(const char *start, const char *p, const char
   const char *v = eq + 3;
   size_t vn = (size_t)(e - v);
   /* the first values a local is declared with (local_init_value, oint_nil) */
-  static const char *const INIT[] = { "NULL", "0", "0LL", "0.0", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
+  static const char *const INIT[] = { "NULL", "0", "0LL", "SP_FLT(0.0)", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
                                       "((sp_StrRange){0})", "sp_box_nil()", "sp_oint_nil()", "sp_ofloat_nil()",
-                                      "sp_oint_of(0)", "sp_ofloat_of(0.0)", NULL };
+                                      "sp_oint_of(0)", "sp_ofloat_of(SP_FLT(0.0))", NULL };
   for (int i = 0; INIT[i]; i++) if (vn == strlen(INIT[i]) && !strncmp(v, INIT[i], vn)) return 1;
   if (vn > 1 && v[0] == '&') return local_c_ident(v + 1, vn - 1, rn);
   return 0;
@@ -11983,7 +11994,7 @@ static void emit_cell_alloc(Compiler *c, LocalVar *lv, const char *nm, Buf *b) {
   else buf_puts(b, "NULL");
   buf_printf(b, "); SP_GC_ROOT(_cell_%s); *_cell_%s = ", nm, nm);
   if (oint_kind(lv->type) && slot_is_oint(lv)) buf_puts(b, oint_nil(lv->type));   /* a cell of the oint */
-  else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
+  else if (lv->type == TY_FLOAT) buf_puts(b, "SP_FLT(0.0)");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (vs) buf_puts(b, cell_value_struct_empty(lv->type));
   else if (lv->type != TY_PROC && cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
@@ -13041,7 +13052,7 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     switch (repr_self_kind_for(c, scls, smi)) {
       case SA_SELF_INT:
       case SA_SELF_SYM:   self_sc = "sp_int"; break;
-      case SA_SELF_FLOAT: self_sc = "double"; break;
+      case SA_SELF_FLOAT: self_sc = "sp_float"; break;
       case SA_SELF_NIL:
       case SA_SELF_BOOL:  self_sc = "int"; break;
       case SA_SELF_RANGE: self_sc = "sp_Range"; break;
@@ -16372,6 +16383,25 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
 static int obj_to_a_builtin_reopen(Compiler *c, int i) {
   return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
 }
+/* The program's method_missing that answers a to_a call on class cid with
+   no to_a of its own, in a shape the hook calls with the name alone
+   (cplan_to_a_method_missing); -1 for none. */
+static int obj_to_a_mm(Compiler *c, int cid) {
+  return cplan_to_a_method_missing(c, cid);
+}
+/* The boxed call of that method_missing (obj_to_a_mm) with :to_a on the
+   object `obj` (a pointer), into b */
+static void obj_to_a_mm_call(Compiler *c, int mm, const char *obj, Buf *b) {
+  Scope *m = &c->scopes[mm];
+  LocalVar *p0 = scope_local(m, m->pnames[0]);
+  int sym = comp_sym_intern(c, "to_a");
+  char callx[512], nm[64];
+  if (p0->type == TY_SYMBOL) snprintf(nm, sizeof nm, "((sp_sym)%d)", sym);
+  else snprintf(nm, sizeof nm, "sp_box_sym((sp_sym)%d)", sym);
+  snprintf(callx, sizeof callx, "%s((sp_%s *)%s, %s%s)", mc_method(c, m),
+           c->classes[m->class_id].c_name, obj, nm, m->rest_idx == 1 ? ", sp_PolyArray_new()" : "");
+  emit_boxed_ret_call(c, m, callx, b);
+}
 int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
@@ -16379,7 +16409,7 @@ int obj_to_a_any(Compiler *c, int host, int op) {
     if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
-    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0) return 1;
+    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0 || obj_to_a_mm(c, i) >= 0) return 1;
   }
   return 0;
 }
@@ -16413,6 +16443,18 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
 }
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
+    /* (the guarded bodies of the method_missing arms below) */
+    for (int i = 0; i < c->nclasses; i++) {
+      ClassInfo *ci = &c->classes[i];
+      if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci) || obj_to_a_builtin_reopen(c, i)) continue;
+      char msg[512];
+      CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
+      int mm = h.mi < 0 && obj_to_a_reader(c, i) < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
+      if (mm < 0) continue;
+      buf_printf(b, "static void sp_obj_to_a_mm_%d(void *ctx) {\n  sp_RbVal *r = (sp_RbVal *)ctx;\n  *r = ", i);
+      obj_to_a_mm_call(c, mm, "r->v.p", b);
+      buf_puts(b, ";\n}\n");
+    }
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v) {\n");
     emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
     emit_hook_cls_switch(c, b);
@@ -16425,6 +16467,18 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       int mi = h.mi, defc = h.def_class;
       if (mi < 0) {
         int j = obj_to_a_reader(c, i);
+        int mm = j < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
+        if (mm >= 0) {
+          /* no to_a of its own: the program's method_missing answers it,
+             and a NoMethodError out of it (its `super`) is no to_a at all,
+             as CRuby's rb_check_funcall swallows it: the value spreads as
+             itself */
+          buf_printf(b, "    case %d: {\n      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
+                        "      if (sp_exc_call_guarded(sp_obj_to_a_mm_%d, &_r, &_st)) {\n"
+                        "        if (!_st.stack_overflow && _st.uw_kind == SP_UNWIND_NONE && _st.cls && sp_exc_cls_matches(_st.cls, \"NoMethodError\")) return sp_box_nil();\n"
+                        "        sp_exc_replay(&_st);\n      }\n      return _r;\n    }\n", i, i);
+          continue;
+        }
         if (j < 0) {
           /* a to_a that needs an argument: the call's ArgumentError, as CRuby's */
           if (msg[0])
@@ -22223,6 +22277,19 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     }
     buf_puts(b, "      break;\n    }\n");
   }
+  /* A Rational, Complex or Regexp reopening's == is Object's guarded method
+     (desugar_builtin_reopen_methods), which takes self boxed: the boxed
+     value of each guard class reaches it under the builtin's own id */
+  { int oc = comp_core_class(c, CORE_OBJECT), ko = object_reopen_class(c);
+    static const char *const geq[] = { "==", NULL };
+    static const char *const gcls[][2] = { { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
+                                           { "Regexp", "SP_BUILTIN_REGEX" } };
+    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3 && root_guard_marked(c, "=="); g++) {
+      if (!root_guard_admits(c, oc, "==", gcls[g][0])) continue;
+      buf_printf(b, "    case %s: {\n", gcls[g][1]);
+      emit_class_op_arms(c, b, ko, geq, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      buf_puts(b, "      break;\n    }\n");
+    } }
   buf_puts(b, "    default: break;\n  }\n");
   if (karms.p) buf_printf(b, "  if (a.tag == SP_TAG_OBJ && sp_poly_kernel_op_recv(a, op)) {\n%s  }\n", karms.p);
   free(karms.p);
@@ -30729,7 +30796,7 @@ static int class_has_user_binop(Compiler *c, int k) {
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
-  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k);
+  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_marked(c, "==");
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;

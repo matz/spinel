@@ -922,6 +922,11 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
       buf_puts(b, " : \"nil\"); }\n");
     }
   }
+  else if (t == TY_SOCKOPT) {
+    /* #<Socket::Option: ...>, as Socket::Option#inspect renders it; NULL is nil */
+    buf_puts(b, "sp_puts_line(sp_poly_inspect(sp_box_nullable_obj((void *)(");
+    emit_expr(c, arg, b); buf_puts(b, "), SP_BUILTIN_SOCKOPT)));\n");
+  }
   else if (t == TY_ADDRINFO) {
     /* #<Addrinfo: ...>, as Addrinfo#inspect renders it; NULL is nil */
     buf_puts(b, "sp_puts_line(sp_poly_inspect(sp_box_nullable_obj((void *)(");
@@ -22772,6 +22777,11 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         }
         {
           const char *snm = sk == NK_CallNode ? nt_str(nt, stmts[k], "name") : NULL;
+          /* (a const_set left as written is refused there, as in a class body) */
+          if (snm && is_const_set_name(snm) && nt_ref(nt, stmts[k], "receiver") < 0) {
+            emit_stmt_or_defer(c, stmts[k], b, indent);
+            continue;
+          }
           int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&

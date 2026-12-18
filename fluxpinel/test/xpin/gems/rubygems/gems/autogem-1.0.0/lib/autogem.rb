@@ -13,4 +13,10 @@ module Autogem
   def self.greet(who) = "#{Words::HELLO}, #{who}"
 
   def self.leave = Autogem::Words::BYE.upcase
+
+  # spinel knows the path of this autoload when it compiles: the file is
+  # a file of the program, and the class is one of the compiled part
+  autoload :Mark, File.expand_path("autogem/mark", __dir__)
+
+  def self.mark = Mark.new.to_s
 end

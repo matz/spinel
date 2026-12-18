@@ -699,7 +699,7 @@ def section_compile_gems(checks, root, _prefix, _sources)
              err]
   out, err, st = run(File.join(dir, "auto"), "you", dir: dir)
   checks << ["gems: that binary reads a constant of an autoload, with the output of CRuby",
-             st.success? && out == auto && auto == "hello, you\nBYE\n" && err.empty?, out + err]
+             st.success? && out == auto && auto == "hello, you\nBYE\n!\n" && err.empty?, out + err]
   plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
   checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]

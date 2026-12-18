@@ -991,6 +991,8 @@ int block_settle_types(Compiler *c, int blk, const BlockSig *s,
 int infer_block_params(Compiler *c);
 LocalVar *when_eqq_param(Compiler *c, int wn, int cond);
 int narrow_site_boxed_block_params(Compiler *c);
+/* Prefix call id with n statements. stm has room for the call at stm[n]. */
+void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
 int desugar_to_proc_block_arg(Compiler *c);
 int desugar_proc_expr_block_arg(Compiler *c);
 int desugar_to_hash_splat(Compiler *c);

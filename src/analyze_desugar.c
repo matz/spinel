@@ -17254,7 +17254,6 @@ static int tp_enclosing_stmt(Compiler *c, int id, int *out_st, int *out_idx) {
   return tp_find_stmt(c, c->scopes[sc].body, id, sc, -1, -1, out_st, out_idx);
 }
 
-static void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
 static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int *ex, TyKind ty, int order,
                                int ahead_all, int **ahead, int *nahead);
 static int fwd_call_arg_acts(Compiler *c, const int *av, int ac, int k);
@@ -20119,7 +20118,7 @@ static int fwd_arysub_self_recv(Compiler *c, int id, const char *name) {
 /* The statements stm[0..n) run, in turn, ahead of call `id`, which stays the
    last of the parentheses that take its place (and its number): the exchange
    fwd_branch_on_callable makes for its conditional (fwd_move_call). */
-static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
+void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, encl = c->nscope[id];
   int call = nt_new_node(nt, "ParenthesesNode"), body = nt_new_node(nt, "StatementsNode");

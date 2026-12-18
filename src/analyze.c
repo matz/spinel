@@ -12395,7 +12395,9 @@ static int desugar_queue_new_items(Compiler *c) {
   return changed;
 }
 
-static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc);
+static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
+static int blockarg_plain_read(const NodeTable *nt, int e);
+static int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc, int *pre, int copy);
 /* `Hash.new(capacity: n)`: the capacity only sizes the table, so the
    keyword is dropped and the call is the Hash.new it would be without it.
    A value with nothing to run (hash_new_capacity_pure) is dropped with it;
@@ -12424,6 +12426,12 @@ static int desugar_hash_new_capacity(Compiler *c) {
     int en = 0; const int *el = nt_arr(nt, av[an - 1], "elements", &en);
     /* (a `**h` passes the keyword too: the keywords' keys are checked as Hash#initialize binds them, and its capacity, 0
        where they have none, is the keyword's value) */
+    /* Where the keyword is the sole argument, run its expression and
+       conversion ahead of &expr. Binding (including rejecting an
+       unknown keyword) still belongs to the constructor. */
+    int pre[3], np = 0;
+    int blk = an == 1 ? nt_call_block_arg(nt, id) : -1;
+    int order = blk >= 0 && nt_ref(nt, blk, "expression") >= 0;
     int spl = 0, anon = 0, elc[64];
     for (int j = 0; j < en; j++)
       if (nt_kind(nt, el[j]) == NK_AssocSplatNode) nt_ref(nt, el[j], "value") >= 0 ? (spl = 1) : (anon = 1);
@@ -12431,7 +12439,9 @@ static int desugar_hash_new_capacity(Compiler *c) {
       memcpy(elc, el, sizeof(int) * (size_t)en);
       int base = nt->count, all = en == 1 ? nt_ref(nt, elc[0], "value") : nt_new_node(nt, "HashNode");
       if (en > 1) nt_node_set_arr(nt, all, "elements", elc, en);
-      int kh = kwb_explicit(nt, "capacity", "IntegerNode", all, comp_scope_of(c, id));
+      int copy = order && en == 1 && !blockarg_plain_read(nt, nt_ref(nt, blk, "expression"));
+      int kh = kwb_explicit_split(nt, "capacity", "IntegerNode", all, comp_scope_of(c, id), order ? pre : NULL, copy);
+      if (order) np = 2;
       nt_replace_child(nt, argsn, av[an - 1], kh);
       comp_stamp_nodes_from(c, base, id);
       av = nt_arr(nt, argsn, "arguments", &an);
@@ -12446,7 +12456,14 @@ static int desugar_hash_new_capacity(Compiler *c) {
     /* a value with something to run (a call) still runs, after the Hash is
        built, and must be an Integer: it rides on the call as
        `hash_capacity` (emit_hash_new_capacity_wrap) */
-    if (!hash_new_capacity_pure(c, val, 0)) nt_node_set_ref(nt, id, "hash_capacity", val);
+    if (!hash_new_capacity_pure(c, val, 0)) {
+      if (order && !np) {
+        int base = nt->count;
+        val = sd_hold(c, nt, comp_scope_of(c, id), id, "cap", -1, val, pre, &np);
+        comp_stamp_nodes_from(c, base, id);
+      }
+      nt_node_set_ref(nt, id, "hash_capacity", val);
+    }
     if (an == 1) nt_node_set_ref(nt, id, "arguments", -1);
     else {
       int keep[64];
@@ -12457,6 +12474,7 @@ static int desugar_hash_new_capacity(Compiler *c) {
     /* (a chain the plan answers the builtin's own with the keyword stays so without it: asked again, a forward's
        `capacity:` parameter would fill its default in place of the value the call passed) */
     if (bnf == BNF_OWN) nt_mark_builtin_call(nt, id);
+    if (np) fwd_wrap_call(c, id, pre, np);
     changed = 1;
   }
   return changed;
@@ -12492,7 +12510,6 @@ static void bni_rename_own_locals(Compiler *c, NodeTable *nt, Scope *sc, const S
   }
   free(di);
 }
-static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
 /* The defaults a builtin `new`'s forwards leave unfilled (cplan_builtin_new_fills) placed on call id after its positional
    arguments, as CRuby runs them once the call has built its argument list: each a clone of the default. Where a forward
    made the call's literal keywords a positional Hash ahead of some (kwat), the keywords are that Hash, at its place among
@@ -38905,7 +38922,7 @@ static int kwb_reject(NodeTable *nt, Scope *sc, const char *xn) {
    kn.include?(key) ? vn[key] : default)`, run in the keyword's place. Its calls are the builtin's (sd_bcall): CRuby binds
    the keyword without calling the program's methods, the operand's to_hash alone (`[]` is read only for a key the Hash
    holds, so its default is not; a builtin-only `fetch` on a boxed Hash has no arm). */
-static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc) {
+static int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc, int *pre, int copy) {
   char hn[32], vn[32], xn[32], kn[32];
   snprintf(hn, sizeof hn, "__kwbh%d", nt->count);
   snprintf(vn, sizeof vn, "__kwbv%d", nt->count);
@@ -38913,6 +38930,14 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
   snprintf(kn, sizeof kn, "__kwbk%d", nt->count);
   int key = ast_sym(nt, kname);
   int conv = kwb_conv(nt, sc, hn);
+  /* A computed block sees a snapshot. Validate to_hash first:
+     a nil answer is an error even though a bare **nil is empty. */
+  if (copy) {
+    int spread = nt_new_node(nt, "AssocSplatNode");
+    nt_node_set_ref(nt, spread, "value", conv);
+    conv = nt_new_node(nt, "HashNode");
+    nt_node_set_arr(nt, conv, "elements", &spread, 1);
+  }
   int ka = nt_new_node(nt, "ArrayNode"), kc = nt_clone_subtree(nt, key);
   nt_node_set_arr(nt, ka, "elements", &kc, 1);
   int kk = nt_clone_subtree(nt, key), ki = nt_clone_subtree(nt, key), dv = nt_new_node(nt, dflt);
@@ -38924,10 +38949,17 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
                 sd_if(nt, sd_bcall(nt, "include?", kwb_lv(nt, sc, kn, -1), &kk, 1), sd_bcall(nt, "[]", kwb_lv(nt, sc, vn, -1), &ki, 1), dv) };
   int as = nt_new_node(nt, "AssocNode");
   nt_node_set_ref(nt, as, "key", key);
-  nt_node_set_ref(nt, as, "value", kwb_seq(nt, st, 6));
+  if (pre) {
+    pre[0] = st[0];
+    pre[1] = st[1];
+  }
+  nt_node_set_ref(nt, as, "value", pre ? kwb_seq(nt, st + 2, 4) : kwb_seq(nt, st, 6));
   int kh = nt_new_node(nt, "KeywordHashNode");
   nt_node_set_arr(nt, kh, "elements", &as, 1);
   return kh;
+}
+static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc) {
+  return kwb_explicit_split(nt, kname, dflt, h, sc, NULL, 0);
 }
 /* Kernel's numeric conversions with a keyword other than a literal
    `exception: false`, which their arms read: the operands run in order, and

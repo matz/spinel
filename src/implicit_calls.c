@@ -226,6 +226,7 @@ static int ic_pattern_host_kind(NodeKind k) {
   switch (k) {
   case NK_InNode: case NK_ArrayPatternNode: case NK_FindPatternNode: case NK_HashPatternNode: case NK_AlternationPatternNode:
   case NK_CapturePatternNode: case NK_MatchPredicateNode: case NK_MatchRequiredNode:
+  case NK_PinnedVariableNode: case NK_PinnedExpressionNode:
     return 1;
   default:
     return 0;

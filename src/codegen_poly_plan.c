@@ -3634,9 +3634,11 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
     char crt[48];
     snprintf(crt, sizeof crt, "sp_unbox_class(_t%d)", tv);
     int slot[4];
+    /* (an argument boxed only in its temp is the class it is; one boxed of itself, a module that may be nil, is
+       the boxed value the row for it reads) */
     for (int i = 0; i < pos_argc; i++)
-      slot[i] = atmp_ty[i] == TY_POLY ? view_bind_temp_read(argv[i], "sp_unbox_class", atmp[i])
-                                      : view_bind_temp(argv[i], atmp[i]);
+      slot[i] = atmp_ty[i] == TY_POLY && infer_type(c, argv[i]) != TY_POLY ? view_bind_temp_read(argv[i], "sp_unbox_class", atmp[i])
+                                                                          : view_bind_temp(argv[i], atmp[i]);
     Buf cb; memset(&cb, 0, sizeof cb);
     if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_CLASS, name, crt, tv, &cb))
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s;\nelse ", tv, tr,

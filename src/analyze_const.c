@@ -640,7 +640,8 @@ int an_class_needs_presence(Compiler *c, int ci) {
   /* (a builder under a condition, `K = Class.new { } unless defined?(K)`, or a
      class/module header under a branch/loop: the class is present once it has
      run, and a read ahead of it or after it, which it may not have, asks) */
-  if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && elab_point_may(c, node)) return 1;
+  /* A method defined before a record builder can read the class before its assignment. */
+  if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && (class_def_record(c->nt, node) >= 0 || elab_point_may(c, node))) return 1;
   if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_under_branch(c, node)) return 1;
   return c->classes[ci].path_ns || header_in_unplaced_file(c, ci);
 }

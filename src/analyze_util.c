@@ -6662,14 +6662,67 @@ static int prog_names_const(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* Does the program make or take away a method named `name` other than by
+   def: an `alias` / `alias_method` naming it as the new name, or an
+   `undef` / `undef_method` / `remove_method` naming it (a name that is not
+   a literal counts, as it may)? */
+static int prog_aliases_to(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *nn = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+    if (!nn || sp_streq(nn, name)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0;
+    const int *v = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *nn = an_literal_name(nt, v[i]);
+      if (!nn || sp_streq(nn, name)) return 1;
+    }
+  }
+  static const char *const callers[] = { "alias_method", "undef_method", "remove_method" };
+  for (int k = 0; k < 3; k++)
+    for (int id = an_calls_named_first(c, callers[k]); id >= 0; id = an_calls_named_next(id)) {
+      int n; const int *av = nt_call_args(nt, id, &n);
+      /* (alias_method's new name is its first argument; undef_method and
+         remove_method take any number) */
+      int upto = k == 0 ? (n >= 1 ? 1 : 0) : n;
+      if (k == 0 && n < 1) return 1;
+      for (int i = 0; i < upto; i++) {
+        const char *nn = an_literal_name(nt, av[i]);
+        if (!nn || sp_streq(nn, name)) return 1;
+      }
+    }
+  return 0;
+}
+/* Is node v among the program's top-level statements, outside any def,
+   class, module or block, so that self there is main? */
+static int at_main_top_level(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = v, depth = 0; depth < 4096; depth++) {
+    int p = par[cur];
+    if (p < 0) return 0;
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ProgramNode) return 1;
+    if (pk == NK_DefNode || pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode ||
+        pk == NK_BlockNode || pk == NK_LambdaNode) return 0;
+    cur = p;
+  }
+  return 0;
+}
 /* Is node v a callable written in place: a lambda literal, `proc { }`,
    `lambda { }` or `Proc.new { }`, or `method(:name)` with no receiver
-   (the only form an_fwd_block_never_nil takes as never nil)? Read from the
+   (the only form an_fwd_block_never_nil takes as never nil) among the
+   top-level statements, where self is main: elsewhere self may lack the
+   method, where CRuby raises NameError and `method` here builds a Method
+   anyway. Read from the
    tree, not from a type an early pass may still widen, so the type rule
    and codegen ask the same question. A method of one of these names the
    program defines on either side denies: an instance one may be the
    Kernel method, a class one `Proc.new` itself or what a receiverless
-   call in a class method reaches. A constant named Proc the program
+   call in a class method reaches. So does an alias that makes one, or an undef that takes one away. A constant named Proc the program
    defines or writes denies `Proc.new`, which may build that one. */
 static int fwd_callable_literal(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
@@ -6680,10 +6733,10 @@ static int fwd_callable_literal(Compiler *c, int v) {
   const char *nm = nt_str(nt, v, "name");
   int recv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block"), argc = 0;
   nt_call_args(nt, v, &argc);
-  if (!nm || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm)) return 0;
+  if (!nm || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm) || prog_aliases_to(c, nm)) return 0;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   if (sp_streq(nm, "method"))
-    return recv < 0 && argc == 1 && blk < 0 &&
+    return recv < 0 && argc == 1 && blk < 0 && at_main_top_level(c, v) &&
            nt_kind(nt, nt_call_args(nt, v, &argc)[0]) == NK_SymbolNode;
   int literal_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && argc == 0;
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return recv < 0 && literal_blk;

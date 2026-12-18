@@ -3727,8 +3727,18 @@ static int is_bare_super(Compiler *c, int e) {
    count, or -1 when there are more than `max`. */
 static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const char *mname,
                                int *tcls, const char **tiv, int max) {
-  int n = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  int n = 0, nd = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  /* (cid and its descendants, in class order as the walk of every class asking is_descendant took them: a container
+     walk asks this for each getter call it meets, and that walk was most of a large program's analysis) */
+  const int *ds = comp_descendants(c, cid, &nd);
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(nd + 1)), nk = 0;
+  for (int i = 0, put = 0; i <= nd; i++) {
+    if (!put && (i == nd || ds[i] > cid)) { ks[nk++] = cid; put = 1; }
+    if (i < nd && ds[i] != cid) ks[nk++] = ds[i];
+  }
+  for (int ki = 0; ki < nk; ki++) {
+    int k = ks[ki];
     if (k != cid && !is_descendant(c, k, cid)) continue;
     const char *ivs[8];
     int niv = 0, defcls = -1, supered = 0;
@@ -3782,13 +3792,14 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
         for (int j = 0; j < n; j++)
           if (tcls[j] == cc && sp_streq(tiv[j], ivs[i])) seen = 1;
         if (seen) continue;
-        if (n >= max) return -1;
+        if (n >= max) { free(ks); return -1; }
         tcls[n] = cc;
         tiv[n] = dci->ivars[ivx];
         n++;
       }
     }
   }
+  free(ks);
   return n;
 }
 

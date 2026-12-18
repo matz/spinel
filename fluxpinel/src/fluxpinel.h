@@ -688,6 +688,7 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
 static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out);
 static int fx_record_enum(const char *name);
+static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_record_responds(sp_RbVal r, const char *name);
 
 /* fiber.c */

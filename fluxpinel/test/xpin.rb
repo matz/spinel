@@ -662,6 +662,28 @@ def section_compile_gems(checks, root, _prefix, _sources)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
   checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]
   FileUtils.mv(File.join(dir, "plain"), away) if File.file?(File.join(dir, "plain"))
+  # --select with a gem: spinel compiles the files of the gems too, and
+  # the interpreter runs the place that spinel refuses in a gem
+  plugs = %w[plaingem-2.0.0 loadgem-1.0.0].flat_map { |g| ["-I", File.join(home, "gems", g, "lib")] }
+  plug, = Open3.capture2("ruby", *plugs, "bin/plug.rb", "21", chdir: dir)
+  place = "xpin: rubygems/gems/loadgem-1.0.0/lib/loadgem.rb:8: the interpreter runs the load\n"
+  rest = "xpin: spinel compiles the rest of the program, and the binary has the interpreter for that place\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "--rewritten", "kept", "bin/plug.rb", chdir: dir)
+  staged = File.join(dir, "kept/.gems/loadgem-1.0.0/lib/loadgem.rb")
+  checks << ["gems: --select takes a place in a file of a gem",
+             st.success? && out == place + rest && err.empty? && File.file?(staged) && !File.symlink?(staged) &&
+             File.read(staged).include?("(::Fluxpinel.load(path); true)") &&
+             File.symlink?(File.join(dir, "kept/.gems/plaingem-2.0.0/lib/plaingem.rb")),
+             out + err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/plug.rb", "-o", "plug", chdir: dir)
+  checks << ["gems: --select makes the binary with the interpreter for that place",
+             st.success? && err.start_with?(place) && err.lines.last.start_with?("xpin: built plug with the interpreter for that place in "),
+             err]
+  # the file of plugins/ is at its path; the gems are not on the machine
+  FileUtils.rm_rf(home)
+  out, err, st = run(File.join(dir, "plug"), "21", dir: dir)
+  checks << ["gems: the binary of --select has the gems in its native part, with the output of CRuby",
+             st.success? && out == plug && plug == "twice: 6\ntrue\n42\n" && err.empty?, out + err]
   # the binaries run with no file of the gems on the machine
   FileUtils.rm_rf(dir)
   out, err, st = run(File.join(away, "report"), dir: away)

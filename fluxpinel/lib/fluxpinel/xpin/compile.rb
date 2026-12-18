@@ -284,8 +284,6 @@ module Fluxpinel
         unless !file.start_with?("/") && !file.split("/").include?("..") && File.expand_path(file, @root) == main
           return Select.none("#{file} is not a path from this directory with no link")
         end
-        # the choice has the files under the directory of the user only
-        return Select.none("the program requires a gem of RubyGems") if @gems.any?
         program = program_of(file)
         dir = rewritten ? at(rewritten) : File.join(@work, "stage")
         begin
@@ -293,11 +291,17 @@ module Fluxpinel
         rescue SystemCallError => e
           raise Failure, "cannot make the directory #{rewritten}: #{e.message.sub(/ @ .*\z/m, '')}"
         end
-        stage = Select::Stage.new(dir, @root, main, program.files, File.read(File.join(@work, "load.graph")))
+        # the choice has the files under the directory of the user, and
+        # the files of the gems of RubyGems
+        stage = Select::Stage.new(dir, @root, main, (program.files + program.gem_files).uniq.sort,
+                                  File.read(File.join(@work, "load.graph")), gems: @gems.dirs)
         return Select.none("#{stage.outside} is not under this directory") if stage.outside
+        if stage.taken
+          return Select.none("#{stage.taken} is at a path that the build gives the gems (#{Select::Stage::GEMS})")
+        end
         stage.build
         kernel_c = File.join(@work, "kernel.c")
-        selection = Select.run(stage) { |at| trial(at, file, kernel_c) }
+        selection = Select.run(stage) { |at| trial(at, file, kernel_c, stage.options) }
         return selection unless selection.native?
         # the places go to the user before the link, which takes the time
         selection.parts.each do |part|
@@ -310,17 +314,18 @@ module Fluxpinel
         tool("entry_gen.rb", "", File.join(@work, "kernel.h"), to: "entries.c")
         tool("ivar_gen.rb", kernel_c, to: "ivars.c")
         native = NativePart.names(kernel).filter_map { |name| stage.original(name) }.uniq.sort
-        File.write(File.join(@work, "sources.c"), NativePart.sources_text(native.map { |f| program.path(f) }, []))
-        tool("embed_gen.rb", *program.table, to: "embed.inc")
+        paths = native.map { |f| @gems.path(f) || program.path(f) }
+        File.write(File.join(@work, "sources.c"), NativePart.sources_text(paths, @gems.load_path))
+        tool("embed_gen.rb", *program.table, *@gems.pairs, to: "embed.inc")
         fresh(out) { |path| link(program, file, path, nil, kernel) }
         selection
       end
 
       # One run of spinel on the program in a directory of the choice: the
       # C file of a library. Its output goes in the log.
-      def trial(dir, file, kernel_c)
+      def trial(dir, file, kernel_c, gems)
         text = File.join(@work, "spinel.out")
-        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit), *@gems.options].shelljoin
+        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit), *gems].shelljoin
         ok = system("cd #{dir.shellescape} && #{line} > #{text.shellescape} 2>&1")
         File.write(@log, "$ #{line}\n#{File.read(text)}", mode: "a")
         Select::Refusals.new(ok, File.readlines(text, chomp: true))

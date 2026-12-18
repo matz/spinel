@@ -22221,6 +22221,19 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     }
     buf_puts(b, "      break;\n    }\n");
   }
+  /* A Rational, Complex or Regexp reopening's == is Object's guarded method
+     (desugar_builtin_reopen_methods), which takes self boxed: the boxed
+     value of each guard class reaches it under the builtin's own id */
+  { int oc = comp_core_class(c, CORE_OBJECT), ko = object_reopen_class(c);
+    static const char *const geq[] = { "==", NULL };
+    static const char *const gcls[][2] = { { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
+                                           { "Regexp", "SP_BUILTIN_REGEX" } };
+    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3 && root_guard_marked(c, "=="); g++) {
+      if (!root_guard_admits(c, oc, "==", gcls[g][0])) continue;
+      buf_printf(b, "    case %s: {\n", gcls[g][1]);
+      emit_class_op_arms(c, b, ko, geq, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      buf_puts(b, "      break;\n    }\n");
+    } }
   buf_puts(b, "    default: break;\n  }\n");
   if (karms.p) buf_printf(b, "  if (a.tag == SP_TAG_OBJ && sp_poly_kernel_op_recv(a, op)) {\n%s  }\n", karms.p);
   free(karms.p);
@@ -30727,7 +30740,7 @@ static int class_has_user_binop(Compiler *c, int k) {
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
-  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k);
+  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_marked(c, "==");
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;

@@ -1,0 +1,11 @@
+[]
+["s"]
+[4]
+[[:a, 1]]
+[1, 2, 3]
+[5, 6]
+[#<Plain>]
+[7]
+1
+[8, 9]
+"can't convert Holder to Array (Holder#to_a gives Integer)"

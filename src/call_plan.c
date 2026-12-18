@@ -19481,12 +19481,85 @@ static int cplan_definer_result_read(Compiler *c, const int *par, const char *na
 }
 /* May anything read the value of method mi, a def: a call of its name that does not throw it away, a Symbol
    or a String naming it, or an alias's spelling read so (cplan_definer_result_read), a `super` from another
-   method of the name, or CRuby calling the name with no call node of the program's (ic_core_callback)? */
+   method of the name, CRuby calling the name with no call node of the program's (ic_core_callback), or a send
+   whose name only the run tells, whose value is read (cplan_runtime_named_send_read)? */
+/* Is literal name node a (a Symbol or a String) one of the calls that
+   dispatch on a name of their own (`send(:public_send, n)`,
+   `method(:send)`)? Such a literal names no method of the program. */
+static int cplan_literal_names_dispatch(const NodeTable *nt, int a) {
+  const char *v = nt_kind(nt, a) == NK_SymbolNode ? nt_str(nt, a, "value") : nt_str(nt, a, "content");
+  return !v || is_send_or_method(v) || sp_streq(v, "public_method") || sp_streq(v, "instance_method") ||
+         sp_streq(v, "to_proc");
+}
+
+/* Is node e a callable spelled by a name the program writes, or one that
+   calls no method by name: a literal Symbol (`&:leak`), a `method` of a
+   literal name, a lambda or a block's proc, nil, or the enclosing def's
+   own `&block` handed on? */
+static int cplan_named_callable(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  if (e < 0) return 1;
+  NodeKind k = nt_kind(nt, e);
+  if (k == NK_SymbolNode) return !cplan_literal_names_dispatch(nt, e);
+  if (k == NK_NilNode || k == NK_LambdaNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, e, "name");
+    int ac = 0;
+    const int *av = nt_call_args(nt, e, &ac);
+    if (nm && (sp_streq(nm, "method") || sp_streq(nm, "public_method")))
+      return ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0])) && !cplan_literal_names_dispatch(nt, av[0]);
+    if (nm && (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) && nt_ref(nt, e, "receiver") < 0)
+      return nt_kind(nt, nt_ref(nt, e, "block")) == NK_BlockNode;
+    return 0;
+  }
+  if (k == NK_LocalVariableReadNode) {
+    Scope *sc = comp_scope_of(c, e);
+    int def = sc ? sc->def_node : -1;
+    int pr = def >= 0 ? nt_ref(nt, def, "parameters") : -1;
+    int bp = pr >= 0 ? nt_ref(nt, pr, "block") : -1;
+    const char *bn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode ? nt_str(nt, bp, "name") : NULL;
+    return bn && sp_streq(bn, nt_str(nt, e, "name"));
+  }
+  return 0;
+}
+
+/* Does the program call a method by a name only the run tells, where the
+   call's value may be read: a send, a public_send, a `method` or a
+   public_method of a name that is not a literal (`public_send("le" +
+   "ak")`, lowered to a dispatch over the program's methods) or is one
+   that dispatches again (`send(:public_send, n)`), a block
+   argument or a to_proc that is no callable named in the text
+   (`map(&name.to_sym)`, cplan_named_callable)? Then it may read the
+   value of any method. Asked afresh each time: whether a value is read
+   follows inferred types, which change between asks. */
+static int cplan_runtime_named_send_read(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "to_proc")) {
+      if (!cplan_named_callable(c, nt_ref(nt, id, "receiver"))) return 1;
+      continue;
+    }
+    if (!(is_send_or_method(nm) || sp_streq(nm, "public_method"))) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || (nt_is_str_or_sym_kind(nt_kind(nt, av[0])) && !cplan_literal_names_dispatch(nt, av[0])) ||
+        !cplan_value_read(c, par, id))
+      continue;
+    return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, id)
+    if (!cplan_named_callable(c, nt_ref(nt, id, "expression"))) return 1;
+  return 0;
+}
 int cplan_method_value_read(Compiler *c, int mi) {
   if (mi < 0 || mi >= c->nscopes) return 1;
   const Scope *m = &c->scopes[mi];
   const char *name = m->name;
-  if (!name || m->def_node < 0 || ic_core_callback(name, m->is_cmethod ? 1 : 0)) return 1;
+  if (!name || m->def_node < 0 || ic_core_callback(name, m->is_cmethod ? 1 : 0) || cplan_runtime_named_send_read(c))
+    return 1;
   for (int s = 0; s < c->nscopes; s++)
     if (s != mi && c->scopes[s].name && sp_streq(c->scopes[s].name, name) && scope_calls_super(c, s)) return 1;
   return cplan_definer_result_read(c, comp_parent_map(c), name, -1);

@@ -513,7 +513,7 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
    changes (builtin_ignores_block_at). */
 static int builtin_write_ignores_block(const char *nm) {
   static const char *const names[] = { "insert", "pop", "shift", "clear", "compact!", "delete_at", "flatten!",
-    "reverse!", "rotate!", "shuffle!", "slice!", NULL };
+    "reverse!", "rotate!", "shuffle!", "slice!", "store", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
@@ -567,6 +567,17 @@ int call_block_arg_callable(Compiler *c, int id) {
    the receiver changes. */
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
   return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
+}
+
+/* json's #to_json of a core value leaves a block unused: `12.to_json { }` is `12.to_json`, a literal
+   block or a `&x` that runs nothing and hands a Proc or nil (a bound Method wrapper's `&__bam_b`). */
+int json_to_json_drops_block(Compiler *c, int id) {
+  if (call_unused_block(c, id) < 0) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  int bx = nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
+  /* (the wrapper's block parameter holds the Method call's block or NULL) */
+  if (bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode && sp_streq(nt_str(c->nt, bx, "name"), "__bam_b")) return 1;
+  return call_block_arg_callable(c, id);
 }
 
 /* Does call id read a boxed receiver's builtin row with a block? A `&b` a
@@ -8599,7 +8610,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       const char *cs_qm = NULL;
       if (cs_ak == NK_SymbolNode) cs_qm = nt_str(nt, argv[0], "value");
       else if (cs_ak == NK_StringNode) cs_qm = nt_str(nt, argv[0], "content");
-      LocalVar *cv = cs_qm ? comp_const(c, cs_qm) : NULL;
+      const char *key;
+      LocalVar *cv = const_set_slot(c, id, cs_qm, &key) == CS_SLOT ? comp_const(c, key) : NULL;
       if (cv && cv->type != TY_UNKNOWN) { *out = cv->type; return 1; }
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
@@ -9521,23 +9533,12 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     }
     if (is_dig_name(name) && argc >= 1) {
       if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
+      ClassInfo *owner = sc;
+      int leaf = struct_dig_member(c, &owner, argv, argc, NULL);
+      if (leaf >= 0) { *out = owner->ivar_types[leaf]; return 1; }
       int mi = struct_member_idx(c, sc, argv[0]);
       if (mi >= 0) {
         TyKind mt = sc->ivar_types[mi];
-        if (argc == 1) { *out = mt; return 1; }
-        /* nested struct members: walk the remaining literal keys */
-        {
-          ClassInfo *cur = sc; int cmi = mi; int di = 1;
-          while (di < argc) {
-            TyKind mt2 = cur->ivar_types[cmi];
-            if (!ty_is_object(mt2) || !c->classes[ty_object_class(mt2)].is_struct) break;
-            ClassInfo *nx = &c->classes[ty_object_class(mt2)];
-            int nmi = struct_member_idx(c, nx, argv[di]);
-            if (nmi < 0) break;
-            cur = nx; cmi = nmi; di++;
-          }
-          if (di == argc && di > 1) { *out = cur->ivar_types[cmi]; return 1; }
-        }
         /* dig(member, key, ...): index into the member's container */
         if (ty_is_hash(mt) && argc == 2) { *out = ty_hash_val(mt); return 1; }
         if (ty_is_array(mt) && argc == 2) { *out = ty_array_elem(mt); return 1; }
@@ -12323,61 +12324,20 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (sr >= 0) return !c->an.infer_ignore_brk && call_breaks(c, id) ? TY_POLY : infer_type(c, sr);
   }
   const NodeTable *nt = c->nt;
-  /* `singleton_class.define_method(name) { ... }` answers the Symbol it defines (a run-time name's goes into the
-     run's edit log, emit_dedit_undef) */
-  {
-    const char *dn = nt_str(nt, id, "name");
-    int dr = nt_ref(nt, id, "receiver");
-    if (dn && is_define_method_name(dn) && dr >= 0 && nt_kind(nt, dr) == NK_CallNode &&
-        nt_name_is(nt, dr, SYM_SINGLETON_CLASS) && nt_ref(nt, dr, "arguments") < 0 &&
-        nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
-      int da; const int *dv = nt_call_args(nt, id, &da);
-      if (da == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, dv[0]))) return TY_SYMBOL;
-    }
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  /* Runtime edits on self. A dynamic send has its own result below. */
+  switch (dedit_shape(c, id, name)) {
+    case DEDIT_SDEF: return TY_SYMBOL;
+    case DEDIT_UNDEF: case DEDIT_REMOVE: return TY_CLASS;
+    case DEDIT_VIS: if (!is_send_family(name)) return TY_POLY; break;
   }
-  /* `undef_method(name)` / `remove_method(name)` in a class method on self
-     with a name the run gives answers the class, and `private(name)` (public,
-     protected) its argument, or an Array of its arguments for several, as
-     CRuby's do (emit_dedit_undef) */
-  {
-    const char *dn = nt_str(nt, id, "name");
-    int dr = nt_ref(nt, id, "receiver");
-    int edit = dn && (is_undef_method_name(dn) || is_remove_method_name(dn));
-    int vis = dn && !edit && visibility_of_name(dn) > BVIS_MODULE_FUNCTION;
-    if ((edit || vis) && (dr < 0 || nt_kind(nt, dr) == NK_SelfNode) && nt_ref(nt, id, "block") < 0) {
-      int da; const int *dv = nt_call_args(nt, id, &da);
-      int lit = 1;
-      for (int i = 0; dv && i < da; i++) {
-        NodeKind k = nt_kind(nt, dv[i]);
-        /* (a visibility word takes one splat, or Arrays of names, as dedit_edit_call does) */
-        if (vis && k == NK_SplatNode && da == 1) { lit = 0; break; }
-        if (vis && k == NK_ArrayNode) {
-          int ne = 0; const int *el = nt_arr(nt, dv[i], "elements", &ne);
-          for (int j = 0; el && j < ne; j++)
-            if (nt_kind(nt, el[j]) != NK_SymbolNode && nt_kind(nt, el[j]) != NK_StringNode) { lit = 0; break; }
-          if (ne >= 1) continue;
-        }
-        if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
-        if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
-      }
-      const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
-      if (ds && ds->is_cmethod && ds->class_id >= 0) {
-        if (edit) return TY_CLASS;
-        if (da >= 1) return TY_POLY;
-      }
-    }
-  }
-  /* `e.each { }` over an Enumerator, walked through its marked `to_a` hop:
-     it answers the generator's body value or the collection the Enumerator
-     was made from, not the hop's array. */
-  {
-    const char *en = nt_str(nt, id, "name");
-    int er = nt_ref(nt, id, "receiver");
-    if (en && (is_each_or_index(en)) &&
-        nt_ref(nt, id, "block") >= 0 && er >= 0 && nt_kind(nt, er) == NK_CallNode &&
-        nt_str(nt, er, "enum_each_wrap") && nt_ref(nt, er, "receiver") >= 0 &&
-        infer_type(c, nt_ref(nt, er, "receiver")) == TY_ENUMERATOR)
-      return TY_POLY;
+  /* An Enumerator reached through a marked to_a hop answers the
+     generator's body value or the original collection. */
+  if (name && is_each_or_index(name) && nt_ref(nt, id, "block") >= 0 &&
+      recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap")) {
+    int source = nt_ref(nt, recv, "receiver");
+    if (source >= 0 && infer_type(c, source) == TY_ENUMERATOR) return TY_POLY;
   }
   /* a dynamic send lowered to a name-dispatch (desugar_dynamic_send) yields one
      of several boxed method results -> poly. */
@@ -12387,14 +12347,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* likewise a runtime-name const_get (desugar_dynamic_const_get): a class
      or a value, whichever arm the name selects */
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
-  const char *name = nt_str(nt, id, "name");
-  int bonly = 0;   /* the alias resolution below found builtin_only (a pure read keeps it here) */
-  int recv = nt_ref(nt, id, "receiver");
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0;
-  const int *argv = NULL;
-  if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
   if (!name) return TY_UNKNOWN;
+  int bonly = 0;
+  int args = nt_ref(nt, id, "arguments");
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
   /* a boxed value's enum_for no generator serves (desugar_to_enum) */
   if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
   /* a Range of Times answers from its rows, ahead of the Range rules below */
@@ -13554,16 +13511,15 @@ static int branch_diverges(Compiler *c, int b) {
    node_is_empty_container. */
 static int an_empty_container_new(Compiler *c, int b) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, b, "name");
+  if (!nt_name_is(nt, b, SYM_NEW)) return 0;
   int r = nt_ref(nt, b, "receiver");
-  if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, r);
-  int a = nt_ref(nt, b, "arguments");
-  int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
+  int n;
+  nt_call_args(nt, b, &n);
   int k = 0;
-  if (rn && sp_streq(rn, "Array")) k = an == 0 && nt_ref(nt, b, "block") < 0 ? 1 : 0;
-  else if (rn && sp_streq(rn, "Hash")) k = an <= 1 ? 2 : 0;
-  return k && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
+  if (!n && nt_ref(nt, b, "block") < 0 && const_recv_core_class(c, r) == CORE_ARRAY) k = 1;
+  else if (n <= 1 && nt_name_is(nt, r, SYM_HASH_CLS)) k = 2;
+  return k && !cplan_builtin_new_closed(c, b, r) && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
 }
 
 /* An empty `[]` / `{}` carries no element type of its own, so it caches
@@ -16675,36 +16631,18 @@ TyKind infer_type(Compiler *c, int id) {
   /* the node table's version too: an edit that bumps only it (a rename
      added without its `edits`, #9179's temporary one) still ends what the
      memo holds */
-  /* A change of the node table is a change of the scopes of the nodes it
-     edited (NodeTable.edited): an answer records its own scope and each it
-     reads through a lookup, and moving every owner for each edit ended
-     every kept answer, most of a large program's misses. A node appended
-     since the last look was in no answer, nor is a tree a probe took apart
-     and put back; an edit past the list, of a node in no scope or from
-     outside the table moves every owner as before. */
+  /* a change of the node table is a change of every owner */
   static unsigned long nt_seen;
-  static int nt_seen_count;
-  NodeTable *ent = (NodeTable *)c->nt;
-  unsigned long nt_now = ent->edits + ent->version;
+  unsigned long nt_now = c->nt->edits + c->nt->version;
   if (nt_now != nt_seen) {
     nt_seen = nt_now;
     /* (a node a probe has taken apart, or the tree it put back as it was:
        every owner moves as for any edit, but the move is a transient one) */
-    unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
+    unsigned long net = c->nt->edits - g_nt_transient_edits + c->nt->version;
     g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
     if (!g_cver.transient) g_nt_real_seen = net;
-    int every = g_cver.transient || ent->edited_over;
-    for (int i = 0; i < ent->nedited && !every; i++) {
-      int x = ent->edited[i];
-      if (x >= nt_seen_count) continue;
-      Scope *sc = comp_scope_of(c, x);
-      if (!sc) every = 1;
-      else comp_touch_scope((int)(sc - c->scopes));
-    }
-    if (every) comp_touch_global_r(2);
+    comp_touch_global_r(2);
     g_cver.transient = 0;
-    nt_edited_reset(ent);
-    nt_seen_count = ent->count;
   }
   unsigned long edits = infer_memo_edits(c);
   if (edits != g_imemo_edits) {

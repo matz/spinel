@@ -385,7 +385,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
     }
   }
   /* endless source with no bounding take -> Float::INFINITY */
-  if (endless && !has_take) { buf_puts(b, "(1.0/0.0)"); return 1; }
+  if (endless && !has_take) { buf_puts(b, "(SP_FLT(1.0)/SP_FLT(0.0))"); return 1; }
   /* compute source length (INTPTR_MAX sentinel for an endless source; a take
      below reduces it to a finite value -- guaranteed here since has_take). */
   /* build the source-length expression into a local buffer first: an array

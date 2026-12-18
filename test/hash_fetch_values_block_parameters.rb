@@ -26,3 +26,15 @@ p h.fetch_values(2) { |k|
 p h.fetch_values(2**65) { |*keys| keys }
 seen = 0
 p h.fetch_values(2) { |k| seen += 1; redo if seen == 1; k }
+
+# Redo keeps changes to the destructured names until the next miss.
+seen = 0
+p h.fetch_values([3, 4], [6, 7]) { |(a, b)|
+  seen += 1
+  if seen.odd?
+    a += 1
+    redo
+  end
+  [a, b]
+}
+p h.fetch_values([3, 4]) { |a, b| p a, b; a = [7]; b = [9]; [a, b] }

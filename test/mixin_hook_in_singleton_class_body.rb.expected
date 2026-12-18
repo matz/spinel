@@ -1,0 +1,29 @@
+note #<Class:Meter>
+3
+3
+2
+"added"
+"own"
+4
+note #<Class:Conf>
+30
+"added"
+note Plain
+3
+"added"
+["#<Class:Meter>", "#<Class:Conf>", "Plain"]
+early #<Class:Door>
+"front"
+early #<Class:Door>
+second #<Class:Pair>
+first #<Class:Pair>
+[:own_flag]
+true
+:own
+"#<Class:Source>"
+"#<Class:Outer::Inner>"
+"#<Class:Source>"
+"#<Class:Outer::Compact>"
+"#<Class:Outer::Opened>"
+"#<Class:Outer::Compact>"
+"#<Class:Record>"

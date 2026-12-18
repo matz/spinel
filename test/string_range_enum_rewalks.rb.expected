@@ -1,0 +1,17 @@
+["a", "b", "c"]
+["aa"]
+["AA"]
+"08"
+"10"
+["10", "11"]
+[["10", 0], ["11", 1]]
+[nil, nil, nil]
+"a".."c"
+"can't copy execution context"
+"can't copy execution context"
+"a"
+"a"
+"a"
+"can't copy execution context"
+#<Enumerator: #<Enumerator: "a".."c":each>:with_index>
+#<Enumerator: #<Enumerator: "a".."c":each>:each_slice(2)>

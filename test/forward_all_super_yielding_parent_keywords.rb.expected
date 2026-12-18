@@ -1,0 +1,9 @@
+5
+2
+#<ArgumentError: unknown keyword: :q>
+LocalJumpError
+12
+#<ArgumentError: wrong number of arguments (given 2, expected 1)>
+6
+2
+-1

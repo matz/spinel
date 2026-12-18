@@ -2507,6 +2507,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         {"gethostbyname", MOD_STR1, 1, 1, "sp_sock_gethostbyname", 0},
         {"getservbyname", SOCKOP_GETSERV, 1, 2, NULL, 0},
         {"ip_address_list", MOD_LIT0, 0, 0, "sp_sock_ip_address_list()", 0},
+        /* (builtins/socket_ifaddr.rb's rows for Socket.getifaddrs) */
+        {"__sp_ifaddr_rows", MOD_LIT0, 0, 0, "sp_sock_ifaddr_rows()", 0},
         {"getnameinfo", SOCKOP_GETNAMEINFO, 1, 2, NULL, 0},
       };
       const ModArm *arm = MOD_ARM_FIND(k_socket_arms, name, argc);

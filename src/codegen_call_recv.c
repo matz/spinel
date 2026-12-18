@@ -17124,16 +17124,20 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          number where the method's value is the nilable one (#8769) */
       int o_rhs = !nil_rhs && !unk_rhs && (ty_is_int_or_float(at)) && repr_opt_producer(c, argv[0]);
       if (o_rhs) unk_rhs = 1;
+      /* a splat for the value (`o.send(:x=, *args)`) gives its one
+         element, boxed, after the count check */
+      int spl = nt_kind(nt, argv[0]) == NK_SplatNode && nt_ref(nt, argv[0], "expression") >= 0;
+      if (spl) { nil_rhs = 0; unk_rhs = 1; o_rhs = 0; }
       /* a String argument that is a handle is held as it,
          the dispatch's poly_arg_storage, and each arm stores it */
-      int hs = at == TY_STRING && ar0.strbuf_src == RS_HANDLE;
+      int hs = !spl && at == TY_STRING && ar0.strbuf_src == RS_HANDLE;
       int at_h = hs;
       TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
       int at_eff_h = (nil_rhs || unk_rhs) ? 0 : at_h;
       int tv = ++g_tmp, tval = ++g_tmp;
-      int hold = !nil_rhs && boxed_writer_holds_handle(c, base, argv[0]);
+      int hold = !nil_rhs && !spl && boxed_writer_holds_handle(c, base, argv[0]);
       /* (a handle the dispatch around this builtin arm holds: its temp) */
-      int rh = !nil_rhs ? ran_first_handle(argv[0]) : -1;
+      int rh = !nil_rhs && !spl ? ran_first_handle(argv[0]) : -1;
       buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 0, tv, 1, " ", b);
       if (nil_rhs) {
         /* (a nil value's own side effects run, before the precheck can raise) */
@@ -17142,6 +17146,12 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil());");
         }
         else buf_puts(b, "sp_box_nil();");
+      }
+      else if (spl) {
+        int ta = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d = ({ sp_PolyArray *_t%d = sp_poly_to_poly_array(", tval, ta);
+        emit_boxed(c, nt_ref(nt, argv[0], "expression"), b);
+        buf_printf(b, "); sp_arity_check(_t%d->len, 1, 1, NULL); _t%d->data[0]; }); SP_GC_ROOT_RBVAL(_t%d);", ta, ta, tval);
       }
       else if (unk_rhs) { buf_printf(b, "sp_RbVal _t%d = ", tval); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
       else if (rh >= 0) {

@@ -20423,6 +20423,37 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
              "the calls (see docs/limitations.md)");
     return buf;
   }
+  /* (...nor one in a lambda's or a block's body the load record does not hold, `-> { undef m }.call`: its method
+     stayed callable after it ran) */
+  if (kw_undef && host < 0 && run) {
+    int encl = -1;
+    static const NodeKind hks[] = { NK_LambdaNode, NK_BlockNode };
+    for (int w = 0; w < 2 && encl < 0; w++)
+      NT_FOREACH_KIND(nt, hks[w], q)
+        if (q != id && nt_subtree_contains(nt, q, id)) { encl = q; break; }
+    /* (an undef in a class body the lambda opens is that body's, which the record holds) */
+    static const NodeKind cks[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+    for (int w = 0; w < 3 && encl >= 0; w++)
+      NT_FOREACH_KIND(nt, cks[w], q)
+        if (nt_subtree_contains(nt, q, id) && nt_subtree_contains(nt, encl, q)) { encl = -1; break; }
+    /* (a block runs in place where its call is an iterator, `[1].each { undef m }`; only a Proc's is kept for later) */
+    if (encl >= 0 && nt_kind(nt, encl) == NK_BlockNode) {
+      int owner = -1;
+      NT_FOREACH_KIND(nt, NK_CallNode, q)
+        if (nt_ref(nt, q, "block") == encl) { owner = q; break; }
+      const char *on = owner >= 0 ? nt_str(nt, owner, "name") : NULL;
+      int orv = owner >= 0 ? nt_ref(nt, owner, "receiver") : -1;
+      int procish = on && ((orv < 0 && (sp_streq(on, "proc") || sp_streq(on, "lambda"))) ||
+                           (sp_streq(on, "new") && orv >= 0 && nt_kind(nt, orv) == NK_ConstantReadNode &&
+                            sp_streq(nt_str(nt, orv, "name"), "Proc")));
+      if (!procish) encl = -1;
+    }
+    if (encl >= 0) {
+      snprintf(buf, cap, "`undef` %s is not supported here: the load record does not order it against the calls (see "
+               "docs/limitations.md)", body_host_words(nt, encl));
+      return buf;
+    }
+  }
   /* (no `.new` traces that object, so its singleton method is not made) */
   int sdm = dsm && run && !an_user_method_reaches(c, nm, 0) ? elab_body_self_object(c, id) : -1;
   if (sdm >= 0 && elab_runs_with_body(c, id, nt_ref(nt, sdm, "block")) && cplan_instance_call_named(c, mn, hs->class_id)) {

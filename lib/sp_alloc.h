@@ -1258,6 +1258,10 @@ typedef struct {
   sp_int protocol;
   const char *canon;     /* the host name it was resolved from, which #inspect
                             shows in parentheses; NULL for a numeric address */
+  const char *raw;       /* a family with no IP or path (an interface's
+                            AF_PACKET or AF_LINK address): its sockaddr's
+                            bytes, with ip the text #inspect_sockaddr shows;
+                            NULL for any other */
 } sp_Addrinfo;
 /* Socket::Option: what #getsockopt answers. Spinel carries the integer-valued
    options only, so the payload is the int itself rather than a byte string. */

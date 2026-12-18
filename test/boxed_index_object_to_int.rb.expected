@@ -1,0 +1,7 @@
+"b"
+20
+[TypeError, "no implicit conversion of Bad into Integer"]
+[TypeError, "no implicit conversion of Bad into Integer"]
+[TypeError, "can't convert Wrong to Integer (Wrong#to_int gives String)"]
+"y"
+20

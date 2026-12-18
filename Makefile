@@ -115,8 +115,11 @@ SPINEL = bin/spinel
 # (LibreSSL 3.1.5, whose TLS_client_method exists but whose evp.h has no
 # EVP_CTRL_AEAD_SET_IVLEN) used to pass the probe and then stop `make` in the
 # middle with a #error. Compiling the real file rather than a copy of its
-# version guard is what keeps the two from drifting (#4253).
-SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto -o $$d/p >/dev/null 2>&1 && $(CC) $(1) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
+# version guard is what keeps the two from drifting (#4253). It takes the
+# $(SEC_FLAGS) the package's own rule compiles it with: on Windows they carry
+# lib/win32's POSIX headers, without which sp_sched.h's <poll.h> is not found
+# there and the package dropped out with OpenSSL installed.
+SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)
 # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
@@ -816,31 +819,14 @@ build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
 	@mkdir -p build/regexp
 	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
-# lib/spinel_rt_responds_generated.h is a plain filename here, not part of
-# the $(wildcard ...) above: on a from-clean build it does not exist yet
-# when $(RT_HDRS) is first expanded, and make caches that directory
-# listing for the rest of this invocation, so the wildcard would never
-# pick it up even after its own rule generates it later in the same run.
-# Every rule below that lists $(RT_HDRS) compiles a .c file that
-# transitively includes lib/spinel_rt.h, which #includes this header, so
-# without this every one of them races the generator under -j$(nproc) on
-# a fresh checkout (observed in CI: build/sp_poly_cold.o losing that race
-# with "fatal error: spinel_rt_responds_generated.h: No such file or
-# directory"). A plain filename here is looked up as a real prerequisite
-# with its own rule, not a wildcard scan, so it is immune to the caching
-# above and make schedules its generation before any of these rules runs.
+# A clean tree's wildcard cannot see the generated header yet.
 RT_HDRS = $(wildcard lib/*.h lib/*.inc lib/regexp/*.h lib/regexp/*.inc lib/regexp/shim/*.h lib/regexp/shim/mruby/*.h) $(PLATFORM_HDRS) lib/spinel_rt_responds_generated.h
 
-# One rule for every lib/*.c object. The per-object header lists here used to be
-# written by hand and had drifted: build/sp_array.o never named lib/sp_str.h,
-# though sp_array.h includes it, so an edit to sp_str.h left a stale sp_array.o
-# in the archive while the generated TU -- which includes the header directly --
-# picked the change up. The two halves of one program then disagreed about an
-# inline function and nothing said so. The threaded variant below already
-# depended on the whole header set; this is the same answer for this half.
-build/%.o: lib/%.c $(RT_HDRS)
+# Wait for the generated header even before depfiles exist. The depfiles
+# add it as a normal prerequisite for objects that include it.
+build/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
+	$(CC) -c $(COPT) $(SPINEL_DEPFLAGS) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
 
 
 # Bundled carried-C spin packages (Path B): compiled standalone, NOT into the
@@ -862,9 +848,9 @@ packages/$(1)/sp_$(1)_mt.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.
 endef
 $(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_OBJ_RULES,$(p))))
 
-build/sp_cold.o: lib/sp_cold.c $(RT_HDRS)
+build/sp_cold.o: lib/sp_cold.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
+	$(CC) -c $(COPT) $(SPINEL_DEPFLAGS) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
 
 SP_RT_LIB = lib/libspinel_rt.a
 
@@ -969,13 +955,15 @@ $(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
 # Specific regexp pattern rule precedes generic lib rule for GNU Make 3.81 (macOS).
+RT_DEP_DIRS := build
 define RT_VARIANT_RULES
+RT_DEP_DIRS += $(2)
 $(2)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
 	@mkdir -p $$(@D)
 	$$(CC) -c $(3) $$(SEC_FLAGS) $$(RE_CASE_FLAGS) $(4) $$(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
-$(2)/%.o: lib/%.c $$(RT_HDRS)
+$(2)/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p $$(@D)
-	$$(CC) -c $(3) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+	$$(CC) -c $(3) $$(SPINEL_DEPFLAGS) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
 $(1): $$(patsubst lib/regexp/%.c,$(2)/regexp/%.o,$$(RE_SRC)) $$(addprefix $(2)/,$$(addsuffix .o,$$(RT_MEMBERS) $(5))) $(6)
 	$$(AR_DET) ar rcs $$@ $$^
 endef
@@ -1070,6 +1058,11 @@ SP_RT_MT_TSAN_LIB = lib/libspinel_rt_mt_tsan.a
 TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
 RE_MT_TSAN_OBJ = $(patsubst lib/regexp/%.c,build/mt-tsan/regexp/%.o,$(RE_SRC))
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),, ))
+
+RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
+RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
+$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
+-include $(RT_DEPS)
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 
@@ -4513,6 +4506,20 @@ line-map-check: $(SPINEL) $(LINE_MAP_RBS)
 	rm -rf "$${d:?}"; \
 	[ $$ok -eq 1 ]
 
+.PHONY: doctor-test
+gate-props: doctor-test
+doctor-test: $(SPINEL) bin/spinel-doctor
+	@set -e; \
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-doctor.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
+	tmp="$$d/doctor's files"; mkdir "$$tmp"; \
+	printf 'a = [1, "a"][0]\np a + 2\n' > "$$tmp/a b.rb"; \
+	TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-doctor --only build,behavior,advice "$$tmp/a b.rb" -- -I "$$tmp" > "$$d/report" || \
+	  { cat "$$d/report"; exit 1; }; \
+	grep -Fq "$$tmp/a b.rb:2:" "$$d/report"; \
+	grep -Fq '[ok]   build' "$$d/report"; \
+	if command -v ruby >/dev/null 2>&1; then grep -Fq '[ok]   behavior' "$$d/report"; fi; \
+	echo "doctor-test: pass"
+
 gate-props: bisect-test
 bisect-test: $(SPINEL) bin/spinel-bisect
 	@ok=1; B=test/fixtures/bisect; f=test/gc_root_elided_array_slot.rb; \
@@ -4567,6 +4574,17 @@ bisect-test: $(SPINEL) bin/spinel-bisect
 	out=$$(ls -A "$$TMPDIR"); [ -z "$$out" ] || { rc=0; fail "scratch files left behind"; }; \
 	rm -rf "$$TMPDIR"; \
 	[ $$ok -eq 1 ] && echo "bisect-test: pass" || exit 1
+
+.PHONY: reduce-test
+gate-props: reduce-test
+reduce-test: $(SPINEL) bin/spinel-reduce
+	@set -e; \
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-reduce.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
+	tmp="$$d/reducer's files"; mkdir "$$tmp"; \
+	printf 'puts 42\n' > "$$d/input.rb"; \
+	rc=0; TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-reduce "$$d/input.rb" > "$$d/log" 2>&1 || rc=$$?; \
+	[ $$rc -eq 1 ] && grep -q 'nothing to reduce' "$$d/log" || { cat "$$d/log"; exit 1; }; \
+	echo "reduce-test: pass"
 
 # `spinel diff`, end to end, on the answers the tool has to give: a
 # program both runtimes agree on (exit 0), a documented divergence (exit 1,

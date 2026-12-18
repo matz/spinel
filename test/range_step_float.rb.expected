@@ -19,3 +19,8 @@ ArgumentError: step can't be 0
 ArgumentError: step can't be 0
 ArgumentError: step can't be 0
 ArgumentError: step can't be 0
+[0.5, 1.0, 1.5, 2.0, 2.5, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 0.5, 1.5, 2.5, 0.5, -1.0, -2.5]
+[1.0, 1.5, 2.0, 2.5, 1.0, 1.5, 2.0, 2.5, 3.0, 1.0, 2.0, 1.0, -0.5, -2.0]
+ArgumentError: #step iteration for beginless ranges is meaningless
+[:begin, :end, 0.5, 1.5, 2.5]
+[:begin, :end, 1.0, 2.0]

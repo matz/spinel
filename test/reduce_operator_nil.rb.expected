@@ -1,0 +1,8 @@
+:reduce
+nil
+[1]
+:inject
+nil
+[10, 1]
+nil
+3

@@ -1,0 +1,13 @@
+[App::H, true, true, false]
+[App::B, true, true, true]
+[RuntimeError, true, true, false]
+[StandardError, true, true, false]
+[Exception, true, true, false]
+[Object, true, true, false]
+[Other, false, false, false]
+[ArgumentError, false, false, false]
+[String, false, false, false]
+true
+"class or module required"
+true
+false

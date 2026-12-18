@@ -23588,6 +23588,10 @@ static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, in
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last);
+static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
+  return !sg && cls >= 0 && cls == comp_core_class(c, CORE_RANGE) && sp_streq(name, "each");
+}
+
 /* Does cls's chain (its class side when sg) hold a builtin class other
    than Object (a reopened one, a builtin superclass)? Its methods are not
    all in the builtin tables (IO's on File, a socket's), so what a call
@@ -25416,7 +25420,7 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
                : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
-    if (str_reader) nt_mark_builtin_call(nt, call);
+    if (str_reader || ver_range_each(c, cls, sg, name)) nt_mark_builtin_call(nt, call);
     /* (a builtin's own singleton method, which a program's def of the name runs after: Kernel's module function bare, as
        desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
     BuiltinSingletonAt own_sg = sg && w->ar >= 0 ? ver_builtin_cside(c, cls, name, w->ar) : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
@@ -25780,7 +25784,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   int t = -1;
   /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
-  if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
+  if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name))) return 1;
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM || els == VK_MM_UNMADE) t = cplan_mm_method(c, -1, cls, sg);
   /* (the builtin constructor hands its block to the class's initialize) */
@@ -25952,6 +25956,9 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     if (!nt_int(c->nt, c->scopes[last].def_node, "bam_native", 0)) return;
   }
   int ar = q->far ? q->far - 1 : undef ? -1 : ver_arity(c, -1, to, nv);
+  /* A guarded Range iterator takes just the block, including in its
+     native arm. The undef version has no scope to ask for its arity. */
+  if (undef && ver_range_each(c, cls, sg, name)) ar = 0;
   /* a held history of a Kernel row's name that Kernel's row, placed in front of it (a prepend of Kernel), answers first
      on cls's chain: no version of it is found there, so its entry would stand for what no call finds */
   if (held && !refuse && !sg && cls >= 0 && bop_kernel_answers(name, -1, 0)) {
@@ -26075,6 +26082,18 @@ static int ver_in_md_guard(const NodeTable *nt, const int *par, int node) {
   }
   return 0;
 }
+/* A generator can call each through a named entry. Retain the undef
+   arm alongside a conditional restoration of the builtin signature. */
+static int ver_range_each_restored(Compiler *c, const ElabVersion *vs, int nv) {
+  int conditional = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *d = vs[i].v;
+    if (d->kind == LR_UNDEF) continue;
+    if (d->kind != LR_DEF || d->scope <= 0 || ver_plain_arity(c, d->scope, 1) != 0) return 0;
+    conditional |= d->may;
+  }
+  return conditional;
+}
 static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   VerNamedAsks *q = arg;
   Compiler *c = q->c;
@@ -26084,6 +26103,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   int to[VER_MAX_ARMS], nv = cls < -1 ? -1 : elab_history_versions(c, cls, sg, name, vs, VER_MAX_ARMS), na = 0, bad = 0, held = 0, dc;
   int mod = cls >= 0 && !sg && comp_class_is_module(c, &c->classes[cls]), vis0 = nv > 0 ? vs[0].v->vis : 0;
   int string_guard = ct_versioned_string_reader(c, cls, sg, name) && conditional_guard_method(c, cls, name) >= 0;
+  int range_guard = ver_range_each(c, cls, sg, name) && ver_range_each_restored(c, vs, nv);
   for (int i = 0; i < nv; i++) {
     const LrDef *d = vs[i].v;
     int s = d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD ||
@@ -26100,7 +26120,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
        The entry's ordinary fallback handles that state. */
     if (d->kind == LR_REMOVE && sg && is_method_missing_method(name) &&
         cls >= 0 && c->classes[cls].is_struct && !elab_history_open(c, cls, sg, name)) continue;
-    if (string_guard && d->kind == LR_UNDEF) {
+    if ((string_guard || range_guard) && d->kind == LR_UNDEF) {
       vs[na] = vs[i];
       to[na++] = -1;
       continue;
@@ -30759,10 +30779,10 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native,
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || ver_chain_undef(c, ci, 0, "each") != 1) return -1;
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
-  /* A conditional undef can execute without any Ruby definition of
-     each. The method span alone cannot distinguish it from native. */
+  /* Either losing each or restoring it can depend on a run-time
+     condition. The call span alone cannot select the live version. */
   int conditional = 0;
-  for (int i = 0; i < nv; i++) conditional |= vs[i].v->kind == LR_UNDEF && vs[i].v->may;
+  for (int i = 0; i < nv; i++) conditional |= vs[i].v->may;
   /* A generator created while each is missing can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
   if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
@@ -30779,8 +30799,8 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native,
   char sel[VER_MAX_ARMS][32];
   for (int i = 0; i < nv; i++) {
     const LrDef *v = vs[i].v;
-    if (v->body || (v->may && v->kind != LR_UNDEF) || vs[i].hist != vs[0].hist) return -1;
-    if (v->kind == LR_DEF || v->kind == LR_ALIAS) continue;
+    if (v->body || vs[i].hist != vs[0].hist) return -1;
+    if (v->kind == LR_DEF || (v->kind == LR_ALIAS && !v->may)) continue;
     if (v->kind != LR_UNDEF) return -1;
     ver_cell_name(vs[i].cell, sel[n]);
     arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };

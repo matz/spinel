@@ -13892,8 +13892,9 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      the blockless map answered the member Array's Enumerator) */
   if (rac == 0 && rrecv >= 0 && demr_recv_ty(c, rty) == TY_RANGE &&
       an_reopen_owner(c, id, CORE_RANGE) < 0) {
-    /* Missing each is checked on consumption, never by a to_a hop. */
-    if (cplan_range_each(c, id) == RANGE_EACH_MISSING) return 0;
+    /* A later undef or restoration matters when the Enumerator runs,
+       even when the native iterator is still live at creation. */
+    if (cplan_range_each_deferred(c, id) || cplan_range_each(c, id) == RANGE_EACH_MISSING) return 0;
     /* The blockless map itself is the Enumerator. Materializing the
        receiver here would run a reopened each before the first read. */
     if (is_map_alias(nt_str(nt, id, "name")) && cplan_range_each(c, id) != RANGE_EACH_NATIVE) {

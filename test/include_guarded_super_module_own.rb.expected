@@ -1,0 +1,7 @@
+[:own, [:m, :dep]]
+1
+[:own, [:m2, :root_n]]
+[:own, [:m2, :dep2]]
+[:own, :m3]
+[:own, :root_r]
+[:own, :dep4]

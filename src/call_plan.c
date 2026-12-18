@@ -5299,7 +5299,13 @@ static int ct_pin_for_cls(Compiler *c, int id, const char *name, int cls) {
 static int ct_pin_below(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   int pin = id >= 0 && cls >= 0 ? ct_pin_for_cls(c, id, name, cls) : -1;
   const Scope *s = pin >= 0 ? &c->scopes[pin] : NULL;
-  return s && !s->is_cmethod == !(flags & CT_CMETHOD) && s->class_id >= 0 && is_descendant(c, s->class_id, cls) ? pin : -1;
+  if (!s || !s->is_cmethod != !(flags & CT_CMETHOD) || s->class_id < 0) return -1;
+  /* A singleton alias hides its earlier definition from inherited lookup.
+     Its guard pins that definition even on a specialized subclass call.
+     Own-only queries must still stop at the receiver. */
+  if (s->is_cmethod && !(flags & CT_OWN) && nt_int(c->nt, id, "cm_alias_early", 0) &&
+      is_descendant(c, cls, s->class_id)) return pin;
+  return is_descendant(c, s->class_id, cls) ? pin : -1;
 }
 /* ...a pin of call id, of name, to a method of a class cls is at or below, on the side flags ask: an entry's arm or
    else arm runs its own method, static, for every receiver of that class or a subclass, whether or not the receiver

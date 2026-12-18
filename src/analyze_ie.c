@@ -469,6 +469,9 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
   if (node < 0 || depth > 64) return -1;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_mod_def_kind(k)) return -1;
+  /* An ordinary yield invokes the same block with its lexical self.
+     A sibling instance_exec cannot supply self for both invocations. */
+  if (k == NK_YieldNode) return IE_FWD_AMBIG;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, node, "name");
     int barg = nt_ref(nt, node, "block");

@@ -1,0 +1,7 @@
+[2, 2, 1, 1, 2, 0, 2, 2, 1, 1, 1, 1, 0, 1, 1]
+[0, 64, true, 64, 64]
+[0, 64, true, 64, 64]
+[0, 64, true, 64, 64]
+[64, true]
+[Zlib::Deflate, Zlib::Error, "stream is not ready"]
+[Zlib::Inflate, Zlib::Error, "stream is not ready"]

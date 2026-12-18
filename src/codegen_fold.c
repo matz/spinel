@@ -15136,6 +15136,10 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   }
   buf_puts(b, " default: ");
   int dmi = mi >= 0 && dispatch_arm_scope(c, mi) >= 0 ? dispatch_arm_scope(c, mi) : mi;
+  /* (a base method the C does not write takes the miss: the copy of a bare
+     `class X < Struct` base's __enum_to_a, which never runs, calling X's
+     each) */
+  if (dmi >= 0 && !scope_is_emitted(c, dmi)) dmi = -1;
   int oci = comp_core_class(c, CORE_OBJECT);
   int root = dmi >= 0 && cid != oci && (c->scopes[dmi].class_id < 0 || c->scopes[dmi].class_id == oci);
   if (root) {

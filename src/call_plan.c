@@ -27448,7 +27448,10 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
     free(vs);
     /* Runtime lookup raises directly, independent of lexical constants
        and any program-defined raise. */
-    int args[] = { ast_int(nt, cls), ast_str(nt, target), ast_str(nt, class_ruby_name(c, cls)) };
+    int owner;
+    const char *name = elab_alias_error_owner(c, cls, &owner);
+    if (!name) return 0;
+    int args[] = { ast_int(nt, owner), ast_str(nt, target), ast_str(nt, name) };
     int err = ast_call_args(nt, -1, "__singleton_alias_missing", args, 3);
     nt_mark_builtin_call(nt, err);
     int guard = disp_choose(nt, disp_cell_any(nt, &arm, 1), nt_new_node(nt, "NilNode"), err);

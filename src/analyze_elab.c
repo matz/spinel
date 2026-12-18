@@ -10925,6 +10925,9 @@ static void lr_settle_singleton_entries(Compiler *c) {
         if (v->kind == LR_ALIAS && v->target && !v->body && !v->record_ctor) {
           const LrDef *source = lr_kept_alias_source(c, &r->hist[i], v);
           if (source) {
+            /* The surface also reads kept_source when visibility stays
+               the same. A core reopening can have cached it already. */
+            changed |= v->kept_source != source->node + 1;
             v->kept_source = source->node + 1;
             v->vis = source->vis;
           }
@@ -25871,6 +25874,18 @@ static int lr_alias_source_stopped(Compiler *c, int cls, const LrDef *alias) {
   return 1;
 }
 
+const char *elab_alias_error_owner(Compiler *c, int cls, int *owner) {
+  /* Lookup uses the synthetic owner of a Class reopening. NameError
+     exposes the Ruby class and its singleton instead. */
+  *owner = cls;
+  if (cls == LR_MAIN) return "Object";
+  if (cls == comp_core_class(c, CORE_CLASS_REOPEN)) {
+    *owner = builtin_class_id("Class");
+    return "Class";
+  }
+  return class_ruby_name(c, cls);
+}
+
 /* An alias or alias_method whose original the class has no method of where
    it runs raises NameError there, and makes no method (`undefined method 'm'
    for class 'K'`, 'module' for a module's, `class '#<Class:K>'` for a
@@ -25902,18 +25917,19 @@ void elab_absent_aliases(Compiler *c) {
       int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
       if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
-      /* (a `class Class` reopening is registered as the module Class__reopen) */
-      int reopen = h->a != LR_MAIN && h->a == comp_core_class(c, CORE_CLASS_REOPEN);
-      const char *cn = h->a == LR_MAIN ? "Object" : reopen ? "Class" : comp_class_anonymous(c, h->a) ? NULL : class_ruby_name(c, h->a);
+      if (h->a != LR_MAIN && comp_class_anonymous(c, h->a)) continue;
+      int owner;
+      const char *cn = elab_alias_error_owner(c, h->a, &owner);
       if (!cn) continue;
       if (h->b && h->a >= 0) {
         /* Keep the source name and owner for NameError#name and #receiver. */
-        nt_node_set_int(nt, v->node, "alias_absent_owner", reopen ? builtin_class_id(cn) : h->a);
+        nt_node_set_int(nt, v->node, "alias_absent_owner", owner);
         nt_node_set_str(nt, v->node, "alias_absent_class", cn);
         nt_node_set_str(nt, v->node, "alias_absent", v->target);
       } else {
         char msg[512];
-        int mod = h->a != LR_MAIN && !reopen && comp_class_is_module(c, &c->classes[h->a]);
+        int mod = h->a != LR_MAIN && h->a != comp_core_class(c, CORE_CLASS_REOPEN) &&
+                  comp_class_is_module(c, &c->classes[h->a]);
         if (h->b) snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", v->target, cn);
         else snprintf(msg, sizeof msg, "undefined method '%s' for %s '%s'", v->target, mod ? "module" : "class", cn);
         nt_node_set_str(nt, v->node, "alias_absent", msg);

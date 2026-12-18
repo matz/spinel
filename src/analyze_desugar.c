@@ -14247,6 +14247,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (ts >= 0 && mna >= 0 && mm >= 0 && sn > 0) {
         nt_node_set_str(nt, ts, "name", "to_sym");
         nt_node_set_ref(nt, ts, "receiver", sv[0]);
+        /* (the name node is the send's argument too, held once for both: a split that replaces it under this
+           to_sym replaces it in the send, mm_split_shared_name) */
+        nt_node_set_int(nt, ts, "dsend_send", id + 1);
         /* The arm hands the method_missing of the classes in mmk the send's
            own name: a parameter it reaches asks of that name whether it is
            computed, not of this to_sym, and only where the arm reaches the
@@ -46107,6 +46110,16 @@ int desugar_missing_method_calls(Compiler *c) {
       for (int i = 0; i < nvmiss; i++) all[nall++] = vmiss[i];
       if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, typed_builtin, top_only_nil, parent, all, nall)) continue; }
     int p = parent[id];
+    /* (a dynamic send's name, which its method_missing arm's `to_sym` shares (dsend_send): the map may name that
+       to_sym its parent, and a split there left the send's argument the call, its receiver a held local nothing
+       writes. The split goes in the send's argument, which runs first; the to_sym, which runs only past every named
+       arm, keeps the call, whose receiver is then the local the argument wrote) */
+    if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && nt_int(nt, p, "dsend_send", 0) > 0) {
+      int snd = (int)nt_int(nt, p, "dsend_send", 0) - 1, sa = snd < nt->count ? nt_ref(nt, snd, "arguments") : -1;
+      int sn = 0; const int *sv = sa >= 0 ? nt_arr(nt, sa, "arguments", &sn) : NULL;
+      if (sn > 0 && sv[0] == id) p = sa;
+      else continue;
+    }
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }

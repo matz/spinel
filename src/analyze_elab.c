@@ -5147,6 +5147,10 @@ static int lr_has_state(Compiler *c, int cls, int sg, const char *nm, LoadPoint 
       return d->target && depth < 4 && lr_has_at(c, owner >= 0 ? owner : cls, sg, d->target, elab_point_of(c, d->node), depth + 1);
     return 1;
   }
+  /* A record's own [] is present even without a Ruby def. In a
+     rescued visibility list the next name may still raise. */
+  if (sg && cls >= 0 && o == ELAB_NO && is_aref_name(nm) && elab_record_class_of(c, cls) == cls &&
+      elab_original_cmethod_at(c, cls, nm, p)) return 1;
   /* (a method body's version of the name, ordered by its body's extent once the run points are ready: lr_body_state; the
      record answers a name it holds such a version of as unknown, the body's order being what it cannot tell) */
   int nonbody = 0, bs = lr_body_state(c, cls, sg, nm, p, &nonbody);   /* (nonbody: the chain's, as bs is) */
@@ -10875,14 +10879,24 @@ static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v);
 static int lr_ext_around(const LoadRecord *r, const NodeTable *nt, const int *par, int n, int node);
 static void lr_run_points(Compiler *c);
 static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
-static void lr_copy_scopes(Compiler *c) {
+static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved);
+/* Settle the singleton entries after lr_words_refine has determined which
+   names a multi-name visibility change actually reached. */
+static void lr_settle_singleton_entries(Compiler *c) {
+  int changed = 0;
   LoadRecord *r = c->lrec;
   /* (a history is read by its index i, not held: an ask below may make a history, growing r->hist; the entries of
      history i, which no ask here appends to, stay where they are) */
   for (int i = 0; i < r->nhist; i++) {
     if (r->hist[i].a < LR_MAIN || !r->hist[i].b) continue;
+    int saved = -1;
     for (int j = 0; j < r->hist[i].n; j++) {
       LrDef *v = &r->hist[i].v[j];
+      if (saved >= 0 || v->kind == LR_ALIAS) {
+        int was = v->vis;
+        saved = lr_record_alias_visibility(c, r->hist[i].a, v, saved);
+        changed |= was != v->vis;
+      }
       if (v->kind != LR_COPY || v->scope > 0 || !v->target) continue;
       if (v->body || (v->unplaced == LR_UNPLACED_LATER && v->node >= 0 && v->node < r->n && (r->bits[v->node] & LR_LATE))) {
         v->scope = lr_body_copy_scope(c, r->hist[i].a, v);
@@ -10892,6 +10906,7 @@ static void lr_copy_scopes(Compiler *c) {
       if (d) v->scope = d->scope;
     }
   }
+  if (changed) lr_entries_changed(r);
 }
 /* ...may one of the statements stmts[from..to) of a body, run, make a def of name (lr_node_defines, which counts a def of
    the watched name as defining): one a call there reaches, or a call it cannot follow? A def made at a point of the
@@ -11075,7 +11090,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
   unsigned long long mw = nt_work_now();
   lr_mixin_dups_settle(c);
   nt_work_step("elab_mixin_dups", mw);
-  lr_copy_scopes(c);
+  lr_settle_singleton_entries(c);
   lr_def_owners(c, r->check ? LR_OWNERS_WALK | LR_OWNERS_HELD : 0);
   elab_mark_versions(c);
   lr_block_cond_dms(c);
@@ -15252,10 +15267,29 @@ int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p)
   return elab_original_cmethod_at(c, cls, name, p) && elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
 }
 
-/* Re-aliasing the very same method leaves the existing entry in place.
-   The first capture takes its source's visibility there. A later change
-   to the source alone cannot change it, even at a repeated alias. */
-int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior) {
+/* Repeating an alias of the same constructor keeps the existing entry,
+   including any visibility change on the alias itself. A replacement of
+   either method ends that run of captures. */
+static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved) {
+  if (v->cut || v->absent) return saved;
+  if (v->unplaced || v->body || v->may) return -1;
+  if (v->kind == LR_VIS) return v->vis;
+  if (elab_point_may(c, v->node) || elab_point_partial(c, v->node)) return -1;
+  if (cls < 0 || v->kind != LR_ALIAS || !v->target || !is_aref_name(v->target) || elab_record_class_of(c, cls) != cls) return -1;
+  LoadPoint p = elab_point_of(c, v->node);
+  if (!elab_builtin_cmethod_at(c, cls, v->target, p)) return -1;
+  if (saved < 0) {
+    const LrDef *word = NULL;
+    int o = lr_own(c, lr_hist(c->lrec, cls, 1, v->target, 0), NULL, p, 0, 1, &word);
+    if (o != ELAB_NO && !(o == ELAB_YES && word->kind == LR_VIS)) return -1;
+    saved = o == ELAB_NO ? SP_VIS_PUBLIC : word->vis;
+  }
+  v->record_ctor = 1;
+  v->vis = (unsigned char)saved;
+  return v->vis;
+}
+
+int elab_public_record_alias(Compiler *c, int cls, const char *name, int at, int *prior) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, name, 0) : NULL;
   int captured = 0;
@@ -15269,16 +15303,9 @@ int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char
       *prior = v->scope;
       continue;
     }
-    if (v->kind != LR_ALIAS || (!captured && v->node != at) || !v->target || !sp_streq(v->target, source) ||
-        nt_str(c->nt, v->node, "alias_absent") || elab_point_may(c, v->node) || elab_point_partial(c, v->node)) return 0;
-    LoadPoint p = elab_point_of(c, v->node);
-    if (!elab_builtin_cmethod_at(c, cls, source, p)) return 0;
-    if (!captured) {
-      const LrDef *word = NULL;
-      int o = lr_own(c, lr_hist(r, cls, 1, source, 0), NULL, p, 0, 1, &word);
-      if (o != ELAB_NO && !(o == ELAB_YES && word->kind == LR_VIS && word->vis == SP_VIS_PUBLIC)) return 0;
-      captured = 1;
-    }
+    if (!v->record_ctor || (!captured && v->node != at) || v->vis != SP_VIS_PUBLIC ||
+        nt_str(c->nt, v->node, "alias_absent")) return 0;
+    captured = 1;
   }
   return captured;
 }

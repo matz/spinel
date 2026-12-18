@@ -12525,6 +12525,19 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else emit_expr(c, argv[0], b);
       buf_printf(b, "; ");
+      /* an exception-subclass instance walks its carried cls_name chain, as
+         for a constant argument above, by the name the class value carries */
+      if (class_is_exc_subclass(c, cid)) {
+        if (sp_streq(name, "instance_of?")) {
+          buf_puts(b, "strcmp(((sp_Exception *)("); emit_expr(c, recv, b);
+          buf_printf(b, "))->cls_name, sp_class_to_s(_t%d)) == 0; })", k);
+        }
+        else {
+          buf_puts(b, "sp_exc_is_a((volatile sp_Exception *)("); emit_expr(c, recv, b);
+          buf_printf(b, "), sp_class_to_s(_t%d)); })", k);
+        }
+        return 1;
+      }
       if (sp_streq(name, "instance_of?")) {
         int rtf = cid >= 0 && cid < c->nclasses && cplan_rt_family(c, cid);
         if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_value_type && (class_has_descendants(c, cid) || rtf)) {
@@ -19248,8 +19261,11 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   Buf nb; memset(&nb, 0, sizeof nb);
   buf_puts(&nb, "({ ");
   ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &nb);
-  buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, ", tmi, ta);
+  /* (the argument runs ahead of the receiver's check, as the call's operands do) */
+  int targ = ++g_tmp;
+  buf_printf(&nb, "sp_RbVal _t%d = ", targ);
   emit_boxed(c, arg, &nb);
+  buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", ta, tmi, ta, targ);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
   else buf_printf(&nb, "); (sp_bool)_t%d.nil; })", tmi);
   if (sp_streq(name, "!~") && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, nb.p, b);

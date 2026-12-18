@@ -586,6 +586,7 @@ static inline int is_loaded_features_global(const char *n) { return n && (sp_str
 static inline int is_load_path_global(const char *n) { return bn_has(n, BN_P_IS_LOAD_PATH_GLOBAL); } /* $: $-I $LOAD_PATH */
 int gvar_name_runtime_owned(const char *n); /* bare name (without '$'): runtime-owned global */
 static inline int gvar_runtime_owned(const char *gn) { return gn && gn[0] == '$' && gvar_name_runtime_owned(gn + 1); }     /* '$'-prefixed runtime-owned global */
+static inline int is_range_class_name(const char *n) { return n && sp_streq(n, "Range"); } /* Range */
 static inline int is_range_or_time_class(const char *n) { return n && (sp_streq(n, "Time") || sp_streq(n, "Range")); } /* Range Time */
 static inline int is_numeric_class_name(const char *n) { return n && (sp_streq(n, "Integer") || sp_streq(n, "Float")); } /* Float Integer */
 static inline int is_queue_class_name(const char *n) { return n && (sp_streq(n, "Queue") || sp_streq(n, "SizedQueue")); } /* Queue SizedQueue */

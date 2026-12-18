@@ -13394,7 +13394,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bself >= 0) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
     /* Binding#receiver observes the same receiver as a normal invocation. */
-    if (receiver.bound_fallback) buf_printf(b, "_capv_%s->__rself_dflt", pid);
+    if (receiver.bound_fallback) buf_printf(b, "%s->__rself_dflt", cv);
     else if (sv_rself_on) buf_puts(b, "_sp_rself");
     else if (receiver.ie_rb) buf_puts(b, sv_self);
     else {
@@ -21935,6 +21935,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), NULL) >= 0) any = 1;
     }
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
+    /* (a class that undefines ==: Object's ==, which `!=` and `===` call too, is gone, CRuby's NoMethodError) */
+    int eq_undef = derive_eq && !bcase && cplan_undefined(c, k, 0, "==");
+    if (eq_undef) any = 1;
     /* a comparison the class has none of its own of reaches Object's */
     const char *objops[8];
     int nobj = derive_eq && !bcase ? class_object_cmp_ops(c, k, object_reopen_class(c), objops) : 0;
@@ -21943,6 +21946,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int cid = k;
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
+    if (eq_undef) buf_puts(b, "      if (strcmp(op, \"==\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");
     emit_class_op_arms(c, b, k, uops, bcase, bself, str_reopen, prim);
     if (nobj) emit_class_op_arms(c, b, object_reopen_class(c), objops, "SP_BUILTIN_OBJECT", "a", 0, 0);
     /* Comparable's `==` is derived from `<=>`: a class that defines the
@@ -30520,6 +30524,7 @@ static int class_has_user_binop(Compiler *c, int k) {
   if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
+  if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;
   const char *const *uops = user_binop_ops();
   for (int u = 0; uops[u]; u++)
     if (user_op_arm_scope(c, k, uops[u], breopen, 0, NULL) >= 0) return 1;

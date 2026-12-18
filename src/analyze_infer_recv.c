@@ -642,8 +642,11 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       TyKind r = ty_hash_of(nkt, ty_hash_val(rt));
       if (r != TY_UNKNOWN) { *out = r; return 1; }
       /* A known new key may have no layout with the receiver's values.
-         Use the general Hash to keep that key and its original value. */
-      *out = builtin && nkt != TY_UNKNOWN ? TY_POLY_POLY_HASH : rt;
+         Use the general Hash to keep that key and its original value. So
+         does a tail call no type answers (a method its receiver lacks),
+         whose NoMethodError's raise stands in a boxed value. */
+      int unknown_call = nkt == TY_UNKNOWN && tail >= 0 && nt_kind(nt, tail) == NK_CallNode && builtin;
+      *out = (builtin && nkt != TY_UNKNOWN) || unknown_call ? TY_POLY_POLY_HASH : rt;
       return 1;
     }
     if (block >= 0 && sp_streq(name, "transform_values")) {

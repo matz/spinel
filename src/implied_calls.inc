@@ -4,7 +4,8 @@
      1  one row per call, sorted by node kind:
         { kind, side, condition, absent, operand word, steps, name, name field, { steps } },
         and .planned = 1 on a row whose reader asks the call plan (temporary, see the yml),
-        .conv on a row of a conversion's name: its index in part 6, plus 1
+        .conv on a row of a conversion's name: its index in part 6, plus 1,
+        .args on a row that says its call's argument count: the count, plus 1
      2  a case label for each kind that holds a scalar literal
      3  a case label for each kind that is a pattern or a target, not a value
      4  a case label for each kind that is a super: the builtin of its def's name
@@ -13,17 +14,22 @@
         real name } */
 #if NTI_PART == 1
   { NK_AliasMethodNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "method_added", NULL, { { NULL, 0, 0, 0 } } },
-  { NK_AlternationPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "left", 0, 0, 0 } }, .planned = 1 },
-  { NK_AlternationPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "right", 0, 0, 0 } }, .planned = 1 },
-  { NK_ArrayPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_MATCHED, 0, "deconstruct", NULL, { { NULL, 0, 0, 0 } }, .planned = 1 },
-  { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "constant", 0, 0, 0 } }, .planned = 1 },
-  { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "requireds", 0, 1, 0 } }, .planned = 1 },
-  { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "posts", 0, 1, 0 } }, .planned = 1 },
+  { NK_AlternationPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "left", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_AlternationPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "left", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_AlternationPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "right", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_AlternationPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "right", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_ArrayPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_MATCHED, 0, "deconstruct", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .args = 1 },
+  { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "constant", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_ArrayPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "constant", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "requireds", 0, 1, 0 } }, .planned = 1, .args = 2 },
+  { NK_ArrayPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "requireds", 0, 1, 0 } }, .planned = 1, .args = 2 },
+  { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "posts", 0, 1, 0 } }, .planned = 1, .args = 2 },
+  { NK_ArrayPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "posts", 0, 1, 0 } }, .planned = 1, .args = 2 },
   { NK_AssocNode, NTS_INST | NTS_CLASS, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "hash", NULL, { { "key", 0, 0, 0 } }, .planned = 1 },
   { NK_AssocNode, NTS_INST | NTS_CLASS, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "eql?", NULL, { { "key", 0, 0, 0 } }, .planned = 1 },
   { NK_AssocSplatNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_hash", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .conv = 3 },
   { NK_BlockArgumentNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_proc", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .conv = 2 },
-  { NK_BlockParametersNode, NTS_INST, NTC_MULTI_TARGET, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1 },
+  { NK_BlockParametersNode, NTS_INST, NTC_MULTI_TARGET, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
   { NK_CallAndWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "name", { { "receiver", 0, 0, 0 } }, .planned = 1 },
   { NK_CallAndWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "write_name", { { "receiver", 0, 0, 0 } }, .planned = 1 },
   { NK_CallOperatorWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "name", { { "receiver", 0, 0, 0 } }, .planned = 1 },
@@ -32,7 +38,8 @@
   { NK_CallOrWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "name", { { "receiver", 0, 0, 0 } }, .planned = 1 },
   { NK_CallOrWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "write_name", { { "receiver", 0, 0, 0 } }, .planned = 1 },
   { NK_CallTargetNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, NULL, "name", { { "receiver", 0, 0, 0 } } },
-  { NK_CapturePatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "value", 0, 0, 0 } }, .planned = 1 },
+  { NK_CapturePatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_CapturePatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .args = 2 },
   { NK_CaseMatchNode, NTS_INST, NTC_NO_ELSE, NTA_SKIP, NTO_PATH, 1, "inspect", NULL, { { "predicate", 0, 0, 0 } } },
   { NK_ClassNode, NTS_CLASS, NTC_NONE, NTA_NONE, NTO_PATH, 1, "inherited", NULL, { { "superclass", 0, 0, 0 } } },
   { NK_ClassNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "const_added", NULL, { { NULL, 0, 0, 0 } } },
@@ -54,11 +61,13 @@
   { NK_DefNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "method_added", NULL, { { NULL, 0, 0, 0 } } },
   { NK_DefNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "singleton_method_added", NULL, { { "receiver", 0, 0, 0 } } },
   { NK_DefinedNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 2, "respond_to_missing?", NULL, { { "value", NK_CallNode, 0, 0 }, { "receiver", NK_CallNode, 0, 1 } } },
-  { NK_EmbeddedStatementsNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_s", NULL, { { "statements", 0, 0, 0 } }, .planned = 1 },
-  { NK_EmbeddedVariableNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "to_s", NULL, { { "variable", 0, 0, 0 } }, .planned = 1 },
-  { NK_FindPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_MATCHED, 0, "deconstruct", NULL, { { NULL, 0, 0, 0 } }, .planned = 1 },
-  { NK_FindPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "constant", 0, 0, 0 } }, .planned = 1 },
-  { NK_FindPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "requireds", 0, 1, 0 } }, .planned = 1 },
+  { NK_EmbeddedStatementsNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_s", NULL, { { "statements", 0, 0, 0 } }, .planned = 1, .args = 1 },
+  { NK_EmbeddedVariableNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "to_s", NULL, { { "variable", 0, 0, 0 } }, .planned = 1, .args = 1 },
+  { NK_FindPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_MATCHED, 0, "deconstruct", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .args = 1 },
+  { NK_FindPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "constant", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_FindPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "constant", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_FindPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "requireds", 0, 1, 0 } }, .planned = 1, .args = 2 },
+  { NK_FindPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "requireds", 0, 1, 0 } }, .planned = 1, .args = 2 },
   { NK_ForNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "each", NULL, { { "collection", 0, 0, 0 } }, .planned = 1 },
   { NK_GlobalVariableAndWriteNode, NTS_INST, NTC_GVAR_PORT, NTA_SKIP, NTO_PATH, 1, "write", NULL, { { "value", 0, 0, 0 } } },
   { NK_GlobalVariableOperatorWriteNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NODE, 0, NULL, "binary_operator", { { NULL, 0, 0, 0 } } },
@@ -66,11 +75,14 @@
   { NK_GlobalVariableOrWriteNode, NTS_INST, NTC_GVAR_PORT, NTA_SKIP, NTO_PATH, 1, "write", NULL, { { "value", 0, 0, 0 } } },
   { NK_GlobalVariableTargetNode, NTS_INST, NTC_GVAR_PORT, NTA_SKIP, NTO_NONE, 0, "write", NULL, { { NULL, 0, 0, 0 } } },
   { NK_GlobalVariableWriteNode, NTS_INST, NTC_GVAR_PORT, NTA_SKIP, NTO_PATH, 1, "write", NULL, { { "value", 0, 0, 0 } } },
-  { NK_HashPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_MATCHED, 0, "deconstruct_keys", NULL, { { NULL, 0, 0, 0 } }, .planned = 1 },
-  { NK_HashPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "constant", 0, 0, 0 } }, .planned = 1 },
-  { NK_HashPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 2, "===", NULL, { { "elements", 0, 1, 0 }, { "value", 0, 0, 0 } }, .planned = 1 },
-  { NK_ImplicitRestNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1 },
-  { NK_InNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1 },
+  { NK_HashPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_MATCHED, 0, "deconstruct_keys", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_HashPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "constant", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_HashPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "constant", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_HashPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 2, "===", NULL, { { "elements", 0, 1, 0 }, { "value", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_HashPatternNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 2, "==", NULL, { { "elements", 0, 1, 0 }, { "value", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_ImplicitRestNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
+  { NK_InNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_InNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1, .args = 2 },
   { NK_IndexAndWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, "[]", NULL, { { "receiver", 0, 0, 0 } }, .planned = 1 },
   { NK_IndexAndWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, "[]=", NULL, { { "receiver", 0, 0, 0 } }, .planned = 1 },
   { NK_IndexOperatorWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, "[]", NULL, { { "receiver", 0, 0, 0 } }, .planned = 1 },
@@ -82,13 +94,19 @@
   { NK_InstanceVariableOperatorWriteNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NODE, 0, NULL, "binary_operator", { { NULL, 0, 0, 0 } } },
   { NK_InterpolatedXStringNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_SELF, 0, "`", NULL, { { NULL, 0, 0, 0 } }, .planned = 1 },
   { NK_LocalVariableOperatorWriteNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NODE, 0, NULL, "binary_operator", { { NULL, 0, 0, 0 } } },
-  { NK_MatchPredicateNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1 },
+  { NK_MatchPredicateNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_MatchPredicateNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1, .args = 2 },
   { NK_MatchRequiredNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "inspect", NULL, { { "value", 0, 0, 0 } } },
-  { NK_MatchRequiredNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1 },
+  { NK_MatchRequiredNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_MatchRequiredNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "pattern", 0, 0, 0 } }, .planned = 1, .args = 2 },
   { NK_ModuleNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "const_added", NULL, { { NULL, 0, 0, 0 } } },
-  { NK_MultiTargetNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1 },
-  { NK_MultiWriteNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_ary", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .conv = 1 },
-  { NK_NumberedParametersNode, NTS_INST, NTC_MULTI_TARGET, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1 },
+  { NK_MultiTargetNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
+  { NK_MultiWriteNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_ary", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
+  { NK_NumberedParametersNode, NTS_INST, NTC_MULTI_TARGET, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
+  { NK_PinnedExpressionNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_PinnedExpressionNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_PinnedVariableNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_PinnedVariableNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .args = 2 },
   { NK_ProgramNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "message", NULL, { { NULL, 0, 0, 0 } } },
   { NK_ProgramNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "detailed_message", NULL, { { NULL, 0, 0, 0 } } },
   { NK_ProgramNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "to_s", NULL, { { NULL, 0, 0, 0 } } },
@@ -99,7 +117,8 @@
   { NK_RescueNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "exceptions", 0, 1, 0 } } },
   { NK_SplatNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_a", NULL, { { "expression", 0, 0, 0 } }, .planned = 1 },
   { NK_UndefNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "method_undefined", NULL, { { NULL, 0, 0, 0 } } },
-  { NK_WhenNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "conditions", 0, 1, 0 } }, .planned = 1 },
+  { NK_WhenNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "conditions", 0, 1, 0 } }, .planned = 1, .args = 2 },
+  { NK_WhenNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "==", NULL, { { "conditions", 0, 1, 0 } }, .planned = 1, .args = 2 },
   { NK_XStringNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_SELF, 0, "`", NULL, { { NULL, 0, 0, 0 } }, .planned = 1 },
 #elif NTI_PART == 2
   case NK_FalseNode:
@@ -133,6 +152,8 @@
   case NK_InstanceVariableTargetNode:
   case NK_LocalVariableTargetNode:
   case NK_MultiTargetNode:
+  case NK_PinnedExpressionNode:
+  case NK_PinnedVariableNode:
 #elif NTI_PART == 4
   case NK_ForwardingSuperNode:
   case NK_SuperNode:
@@ -191,6 +212,8 @@
   case NK_MultiTargetNode:
   case NK_MultiWriteNode:
   case NK_NumberedParametersNode:
+  case NK_PinnedExpressionNode:
+  case NK_PinnedVariableNode:
   case NK_ProgramNode:
   case NK_RangeNode:
   case NK_RescueNode:

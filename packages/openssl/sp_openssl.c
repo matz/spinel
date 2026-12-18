@@ -23,6 +23,10 @@
 #endif
 #include "spinel/runtime.h"
 #include "sp_sched.h"
+#if defined(_WIN32) && !defined(_WINSOCKAPI_)
+# include <sys/time.h>
+# define _WINSOCKAPI_
+#endif
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>

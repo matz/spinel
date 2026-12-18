@@ -4159,7 +4159,7 @@ void emit_rat_coerce(Compiler *c, int node, Buf *b) {
   /* a Time is its exact value (Time#to_r), where its pointer was read as
      the integer */
   if (repr_as_ty(c, node) == TY_TIME && repr_of(c, node).kind != RK_BOXED) {
-    buf_puts(b, "sp_time_to_rational("); emit_expr(c, node, b); buf_puts(b, ")");
+    buf_puts(b, "sp_time_to_r_v("); emit_expr(c, node, b); buf_puts(b, ")");
     return;
   }
   if (repr_as_ty(c, node) == TY_FLOAT) {

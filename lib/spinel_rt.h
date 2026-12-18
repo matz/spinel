@@ -2120,11 +2120,6 @@ const char *sp_poly_class_name(sp_RbVal v);
 /* A Time temp in generated code: declared, rooted, then assigned, so a
    collection in what follows cannot free the Time it holds. */
 #define SP_TIME_TMP(v) sp_Time *v = NULL; SP_GC_ROOT(v); v
-/* A Time's exact value as a Rational, Time#to_r's: the seconds and the
-   nanoseconds (Kernel#Rational of a Time reads it so) */
-static inline sp_Rational sp_time_to_rational(const sp_Time *t) {
-  return sp_rational_new_i64((int64_t)t->tv_sec * 1000000000LL + t->tv_nsec, 1000000000);
-}
 static inline sp_Time *sp_poly_as_time_chk(sp_RbVal v) {
   if (SP_LIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p)) return (sp_Time *)v.v.p;
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Time)", sp_poly_class_name(v)));

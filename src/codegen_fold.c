@@ -8149,9 +8149,10 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
 /* Does Array call `call` leave its receiver as it was, answer something
    other than it, and yield it to no block? Its builtin row says: a call
    with no row, one whose name mutates a container, one that answers its
-   receiver (`itself`, `each { }`) or yields it (`tap`, `then`) does not. A
-   block it takes is handed elements, and its reads of the name are checked
-   themselves. */
+   receiver (`itself`, `each { }`) or yields it (`tap`, `then`), or an
+   iterator with no block whose row answers anything that may hold the
+   receiver, an Enumerator (`each_slice(1)`, `map`) above all, does not. A block it takes is handed elements, and
+   its reads of the name are checked themselves. */
 static int param_call_keeps_recv(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
@@ -8163,8 +8164,25 @@ static int param_call_keeps_recv(Compiler *c, int call) {
   if (!nm || !bop_row_takes(BOP_ANY_ARRAY, nm, argc, hb) || bop_name_mutates(nm, BOP_MUT_CONTAINER) ||
       bop_answers_recv(BOP_ANY_ARRAY, nm, argc, hb) || array_answers_receiver_name(nm) ||
       cplan_user(c, call).mi >= 0) return 0;
-  if (!hb) return 1;
+  /* (an iterator called with no block may answer an Enumerator over the
+     receiver, which hands it back: `x.each_slice(1).each { }`. Its
+     blockless row has to say it answers something that cannot hold the
+     receiver: a scalar, an element, a sum or an index, or a new container
+     of the receiver's kind (`sum`, `count`, `min`, `sort`); any other
+     answer, and an iterator with no blockless row (`map`), denies) */
   const IterRow *r = iter_row_of(BOP_ANY_ARRAY, nm, argc);
+  if (!hb) {
+    if (!r) return 1;
+    const BuiltinOp *op = bop_find(BOP_ANY_ARRAY, nm, argc, 0);
+    if (!op) return 0;
+    switch (op->result) {
+    case TY_NIL: case TY_INT: case TY_FLOAT: case TY_STRING: case TY_SYMBOL: case TY_BOOL:
+    case BOPR_ELEM: case BOPR_ARRAY_SUM: case BOPR_ARRAY_SUM_SEED: case BOPR_ARRAY_INDEX: case BOPR_SELF:
+      return 1;
+    default:
+      return 0;
+    }
+  }
   if (!r) return 0;
   for (int q = 0; q < r->nyield && q < 3; q++)
     if (r->yield[q] == YS_RECV) return 0;
@@ -8202,6 +8220,130 @@ static int param_reads_safe(Compiler *c, int root, const char *name) {
   }
   free(ids);
   return ok;
+}
+
+/* Is call `call` a push of plain elements (`x << v`, `push`, `append`,
+   `unshift`, `prepend`, `insert`, `concat`), which the method's record of
+   what it pushes through a parameter (push_fill_elem) folds in? A block, a
+   block argument or keywords, or a push the program's own method answers,
+   is not one. It answers its receiver. */
+static int param_push_call(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  int argc = 0;
+  const int *av = nt_call_args(nt, call, &argc);
+  return nm && (is_push_alias(nm) || is_prepend_alias(nm) || sp_streq(nm, "insert") || sp_streq(nm, "concat")) &&
+         argc >= 1 && nt_ref(nt, call, "block") < 0 && !nt_argv_has(nt, av, argc, NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+         cplan_user(c, call).mi < 0;
+}
+
+/* Is read `r` of parameter `name` of method m one that leaves the Array
+   to the method's pushes? Up through the pushes on it, which answer it,
+   the value has to be thrown away (an_node_dropped), be the receiver of a
+   call param_call_keeps_recv takes, or be a value the method answers (the
+   call site decides that one: param_fill_answered). A read passed on in
+   the same place to the method itself (`walk(n - 1, out)`) is read by the
+   same check. */
+static int param_answered(Compiler *c, Scope *m, const char *name, int provided);
+static int param_fill_answered(Compiler *c, Scope *m, const char *name, int provided);
+static int param_fill_read_ok(Compiler *c, Scope *m, const char *name, int r, const int *leaves, int nleaves) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int x = r;
+  for (;;) {
+    VpUp up;
+    if (vp_climb(nt, par, x, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
+        nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node) {
+      if (param_call_keeps_recv(c, up.parent)) return 1;
+      if (!param_push_call(c, up.parent)) return 0;
+      x = up.parent;
+      continue;
+    }
+    break;
+  }
+  if (an_node_dropped(c, x)) return 1;
+  for (int i = 0; i < nleaves; i++)
+    if (leaves[i] == x) return 1;
+  /* (an argument of a receiverless call to m itself, at the parameter's
+     own position) */
+  if (x != r) return 0;
+  int call = par[r];
+  if (call >= 0 && nt_kind(nt, call) == NK_ArgumentsNode) call = par[call];
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0) return 0;
+  int argc = 0;
+  const int *av = nt_call_args(nt, call, &argc);
+  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
+  int mi = (int)(m - c->scopes), pos = -1;
+  for (int k = 0; k < argc; k++)
+    if (av[k] == r) pos = k;
+  /* (and whose value, the Array again where m answers it, is not used) */
+  return pos >= 0 && pos < m->nparams && m->pnames[pos] && sp_streq(m->pnames[pos], name) &&
+         cplan_user(c, call).mi == mi && !param_fill_answered(c, m, name, r);
+}
+
+/* Does method m hand parameter `name`'s Array back to the call `provided`
+   is an argument of, where its value is used (param_answered)? An
+   `initialize` a `new` runs does not: `new` answers the object. Nor does
+   a call whose value is thrown away by more than a statement list (an
+   `each` block's last statement: an_node_dropped). */
+static int param_fill_answered(Compiler *c, Scope *m, const char *name, int provided) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int call = provided >= 0 ? par[provided] : -1;
+  while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
+  if (call >= 0 && nt_kind(nt, call) == NK_CallNode && m->name && sp_streq(m->name, "initialize")) {
+    const char *cn = nt_str(nt, call, "name");
+    if (cn && sp_streq(cn, "new")) return 0;
+  }
+  if (call >= 0 && an_node_dropped(c, call)) return 0;
+  if (!param_answered(c, m, name, provided)) return 0;
+  /* (a call that is an answer of the method it stands in, a def whose
+     value nothing reads: `def add(meth) = add_to(@list, meth)`) */
+  Scope *os = call >= 0 && nt_kind(nt, call) == NK_CallNode ? comp_scope_of(c, call) : NULL;
+  int outer = os ? (int)(os - c->scopes) : -1;
+  if (outer < 0 || c->scopes[outer].def_node < 0 || cplan_method_value_read(c, outer)) return 1;
+  int leaves[256];
+  int nl = method_value_leaves_or_nil(c, outer, leaves, 256);
+  for (int i = 0; i < nl; i++)
+    if (leaves[i] == call) return 0;
+  return 1;
+}
+
+/* May the empty Array argument `provided` of a call into method m take,
+   as its element, what the method pushes into parameter `name`
+   (push_fill_elem, fill_empty_array_arg), and nothing else reach it there?
+   Each read of the name has to be one param_fill_read_ok takes, and the
+   defaults' reads ones param_reads_safe takes; no `yield` or `super`,
+   which may hand on what the method was given, and no write of the name.
+   A read that hands the Array anywhere else (`$g = x`, `h[:k] = x`,
+   `g(x)`) or changes it another way (`x.replace(other)`) may store what
+   the record never sees. */
+int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided) {
+  const NodeTable *nt = c->nt;
+  if (!m || !name || m->body < 0 || m->def_node < 0) return 0;
+  for (int k = 0; k < m->nparams; k++) {
+    int dv = m->pdefault ? m->pdefault[k] : -1;
+    if (dv >= 0 && !param_reads_safe(c, dv, name)) return 0;
+  }
+  int leaves[256];
+  int nl = method_value_leaves_or_nil(c, (int)(m - c->scopes), leaves, 256);
+  if (nl < 0) nl = 0;
+  int n = 0, ok = 1, body = m->body;
+  int *ids = nt_subtree_ids((NodeTable *)nt, &body, 1, &n);
+  for (int i = 0; i < n && ok; i++) {
+    int id = ids[i];
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) { ok = 0; break; }
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, name)) continue;
+    if (k == NK_LocalVariableReadNode) ok = param_fill_read_ok(c, m, name, id, leaves, nl);
+    else if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
+             k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+             k == NK_LocalVariableTargetNode)
+      ok = 0;
+  }
+  free(ids);
+  return ok && !param_fill_answered(c, m, name, provided);
 }
 
 /* Does method m's first statement bind parameter `name` to a new Array

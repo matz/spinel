@@ -261,3 +261,9 @@ end
 d = Zlib::Deflate.new
 p d.deflate("abc", FlushTwo.new), d.deflate("de", nil), d.flush(nil), d.deflate("f", 2.7)
 p((d.deflate("g", "2") rescue $!.class))
+class FlushFloat
+  def to_int
+    2.7
+  end
+end
+p((d.deflate("h", FlushFloat.new) rescue [$!.class, $!.message]))

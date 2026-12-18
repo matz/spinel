@@ -14690,6 +14690,12 @@ static int lr_hist_versions(Compiler *c, const LrHist *h, ElabVersion *out, int 
   }
   return n;
 }
+int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  *out = h && h->n ? sp_xmalloc((size_t)h->n * sizeof **out) : NULL;
+  return *out ? lr_hist_versions(c, h, *out, 0, h->n) : 0;
+}
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;
   return r && r->recorded ? lr_hist_versions(c, lr_hist(r, cls, sg != 0, name, 0), out, 0, cap) : -1;
@@ -25541,7 +25547,8 @@ void elab_absent_aliases(Compiler *c) {
       if (!cn) continue;
       if (h->b && h->a >= 0) {
         /* Keep the source name and owner for NameError#name and #receiver. */
-        nt_node_set_int(nt, v->node, "alias_absent_owner", h->a);
+        nt_node_set_int(nt, v->node, "alias_absent_owner", reopen ? builtin_class_id(cn) : h->a);
+        nt_node_set_str(nt, v->node, "alias_absent_class", cn);
         nt_node_set_str(nt, v->node, "alias_absent", v->target);
       } else {
         char msg[512];
@@ -25703,7 +25710,23 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
       const LrDef *d = &h->v[j];
       if (d->kind != LR_ALIAS || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
       int source = d->kept_source ? elab_def_scope_of(c, d->kept_source - 1) : d->scope;
-      if (!d->body && source <= 0) continue;
+      if (!d->body && !d->kept_source) continue;
+      if (!d->body && source <= 0) {
+        unsupported_feature(c, d->node, "saved singleton alias has no source definition");
+        continue;
+      }
+      if (d->kept_source) {
+        /* A later prepend can supersede an otherwise live own entry.
+           Its execution is not reflected in that entry's version cell. */
+        LrClass *owner = lr_class(r, h->a);
+        for (int k = 0; owner && k < owner->nmix; k++) {
+          LrMixin *m = &owner->mix[k];
+          if (m->kind == LR_SG_PREPEND && lr_mixin_has(c, m, h->a, d->target, 1)) {
+            unsupported_feature(c, d->node, "saved singleton alias may capture a prepended method");
+            break;
+          }
+        }
+      }
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, d->target, source, d->body != 0 };
     }

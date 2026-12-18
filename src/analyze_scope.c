@@ -7001,9 +7001,11 @@ void register_alias_methods(Compiler *c, int modules) {
       int src_mi = !b[i].body ? b[i].scope
                  : call_target(c, -1, b[i].cls, b[i].target, b[i].sg ? CT_CMETHOD : 0, NULL);
       if (src_mi < 0 || c->scopes[src_mi].mixin_guarded || c->scopes[src_mi].entry != ENTRY_NONE ||
-          c->scopes[src_mi].is_proc_form || c->scopes[src_mi].def_node < 0)
+          c->scopes[src_mi].is_proc_form || c->scopes[src_mi].def_node < 0 ||
+          (!b[i].body && !cplan_guard_kept_alias(c, b[i].node, b[i].cls, b[i].target, c->scopes[src_mi].def_node))) {
+        if (!b[i].body) unsupported_feature(c, b[i].node, "cannot guard the method captured by a saved singleton alias");
         continue;
-      if (!b[i].body && !cplan_guard_kept_alias(c, b[i].node, b[i].cls, b[i].target, c->scopes[src_mi].def_node)) continue;
+      }
       int hold = -1, calls_super = scope_calls_super(c, src_mi);
       if (calls_super) {
         int dn = c->scopes[src_mi].def_node;

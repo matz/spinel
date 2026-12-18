@@ -1987,7 +1987,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      override, its native box carries whatever that method answers. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && is_text_conversion(name) &&
       !an_user_recv_defines_method(c, name) &&
-      an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, nt_ref(nt, id, "block") >= 0)) {
+      an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, boxed_row_has_block(c, id, name))) {
     *out = TY_STRING;
     return 1;
   }

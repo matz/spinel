@@ -496,6 +496,19 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) { ");
       g_exc_frame_depth++;
     }
+    /* (any other receiver is still evaluated: `Monitor.new` with monitor not required raises NameError there; and
+       a builtin value has no synchronize, NoMethodError before the block) */
+    else if (recv >= 0) {
+      int novalue = rty == TY_INT || rty == TY_FLOAT || rty == TY_STRING || rty == TY_SYMBOL || rty == TY_NIL ||
+                    rty == TY_BOOL || rty == TY_RANGE || ty_is_array(rty) || ty_is_hash(rty);
+      Buf rb = {0};
+      CgPre sv_pre = cg_pre_enter(b, 0);
+      if (novalue) emit_nomethod_raise(c, recv, 0, NULL, "synchronize", "0", NULL, &rb);
+      else if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) && nt_kind(nt, recv) != NK_SelfNode) emit_expr_for_effect(c, recv, &rb);
+      cg_pre_leave(sv_pre);
+      if (rb.p && rb.p[0]) buf_printf(b, "(void)(%s); ", rb.p);
+      free(rb.p);
+    }
     /* A `next` in the block answers synchronize's value and leaves the
        block, not the loop around it: the body runs in the do{}while(0) a
        collecting block's does, its value into the result temp (#8205).

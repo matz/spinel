@@ -10204,6 +10204,7 @@ typedef struct {
   uint32_t built_gen;
   sp_int pos;
 } sp_hash_cursor;
+sp_int sp_hash_pair_advance(sp_RbVal h, sp_int pos, sp_int *length, sp_RbVal key);
 int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_RbVal *out_v);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key

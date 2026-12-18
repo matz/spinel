@@ -810,6 +810,8 @@ int elab_body_mixin_guarded(Compiler *c, int call);
 int elab_body_extend_guarded(Compiler *c, int call);
 /* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
 int elab_body_alias_scope(Compiler *c, int call);
+/* Ruby name and receiver id for an alias lookup failure. */
+const char *elab_alias_error_owner(Compiler *c, int cls, int *owner);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_method/define_singleton_method in a class method on the class each run is on, its environment kept per class */
 int cplan_dsm_memo(Compiler *c, int id);   /* a define_singleton_method replacing the module method it stands in, run per class (call_plan.c) */

@@ -1,0 +1,3 @@
+nil
+{1 => nil, 4 => "mixed", 2 => nil, 3 => 3}
+{"one" => nil, "four" => "mixed", "two" => nil, "three" => 3}

@@ -23435,6 +23435,12 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
       sl[i].alive = 0;
       continue;
     }
+    /* an if / unless (or ternary) default: its arms' Arrays are not noted
+       as values built at the narrowed kind, so keep the parameter boxed */
+    if (nt_kind(nt, v) == NK_IfNode || nt_kind(nt, v) == NK_UnlessNode) {
+      sl[i].alive = 0;
+      continue;
+    }
     oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, v);
     if (nt_kind(nt, v) == NK_ArrayNode || oa_built_array_arg(c, v)) oa_note_src(i, v);
   }

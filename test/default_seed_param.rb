@@ -94,6 +94,8 @@ class Copies
   def same(xs = Array.new([W.new(5)]) { W.new(3) }) = xs.sum { |a| a.n }
   def plain(xs = Array.new([Other.new])) = xs.sum { |a| a.n }
   def fill(xs = Array.new(2, W.new(4))) = xs.sum { |a| a.n }
+  # an if / ternary default's arms are not built at the narrowed kind
+  def pick(f, xs = f ? [W.new(1)] : [W.new(2), W.new(4)]) = xs.sum { |a| a.n }
 end
 
 puts M.node("a", [W.new(3)])
@@ -123,3 +125,4 @@ puts Derived.new.via
 c = Copies.new
 puts c.copy, c.copy([W.new(2)]), c.same, c.same([W.new(2)])
 puts c.plain, c.plain([W.new(2)]), c.fill, c.fill([W.new(2)])
+puts c.pick(true), c.pick(false), c.pick(true, [W.new(3)])

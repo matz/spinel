@@ -610,28 +610,44 @@ module Net
 
     # CRuby's EXCEPTION_TYPE of the family: a 3xx is retriable, a 4xx the
     # client's error, a 5xx fatal, and anything else a plain HTTPError.
-    def error_type
-      HTTPError
-    end
+    def error_type = self.class.exception_type
+
+    # CRuby's: the class of the family's code (HTTPSuccess for a 2xx).
+    def code_type = self.class
+
+    HAS_BODY = true
+    EXCEPTION_TYPE = HTTPError
+
+    # Whether a response of this class may carry a body (HAS_BODY), and
+    # the error #value raises for it (EXCEPTION_TYPE), as CRuby's.
+    def self.body_permitted? = true
+    def self.exception_type = HTTPError
   end
 
   # The response family. CRuby's success test is `res.is_a?(Net::HTTPSuccess)`
   # rather than a predicate on the code. Each status named by CRuby has its
   # own class; unlisted codes use their family or HTTPUnknownResponse.
-  class HTTPInformation < HTTPResponse; end
+  class HTTPInformation < HTTPResponse
+    HAS_BODY = false
+    def self.body_permitted? = false
+  end
+
   class HTTPUnknownResponse < HTTPResponse; end
   class HTTPSuccess < HTTPResponse; end
 
   class HTTPRedirection < HTTPResponse
-    def error_type = HTTPRetriableError
+    EXCEPTION_TYPE = HTTPRetriableError
+    def self.exception_type = HTTPRetriableError
   end
 
   class HTTPClientError < HTTPResponse
-    def error_type = HTTPClientException
+    EXCEPTION_TYPE = HTTPClientException
+    def self.exception_type = HTTPClientException
   end
 
   class HTTPServerError < HTTPResponse
-    def error_type = HTTPFatalError
+    EXCEPTION_TYPE = HTTPFatalError
+    def self.exception_type = HTTPFatalError
   end
 
   class HTTPContinue < HTTPInformation; end
@@ -642,8 +658,14 @@ module Net
   class HTTPCreated < HTTPSuccess; end
   class HTTPAccepted < HTTPSuccess; end
   class HTTPNonAuthoritativeInformation < HTTPSuccess; end
-  class HTTPNoContent < HTTPSuccess; end
-  class HTTPResetContent < HTTPSuccess; end
+  class HTTPNoContent < HTTPSuccess
+    HAS_BODY = false
+    def self.body_permitted? = false
+  end
+  class HTTPResetContent < HTTPSuccess
+    HAS_BODY = false
+    def self.body_permitted? = false
+  end
   class HTTPPartialContent < HTTPSuccess; end
   class HTTPMultiStatus < HTTPSuccess; end
   class HTTPAlreadyReported < HTTPSuccess; end
@@ -652,7 +674,10 @@ module Net
   class HTTPMovedPermanently < HTTPRedirection; end
   class HTTPFound < HTTPRedirection; end
   class HTTPSeeOther < HTTPRedirection; end
-  class HTTPNotModified < HTTPRedirection; end
+  class HTTPNotModified < HTTPRedirection
+    HAS_BODY = false
+    def self.body_permitted? = false
+  end
   class HTTPUseProxy < HTTPRedirection; end
   class HTTPTemporaryRedirect < HTTPRedirection; end
   class HTTPPermanentRedirect < HTTPRedirection; end
@@ -729,6 +754,61 @@ module Net
 
     def request_body_permitted? = @request_has_body
     def response_body_permitted? = @response_has_body
+
+    # CRuby's old name for response_body_permitted?.
+    def body_exist?
+      warn "Net::HTTPRequest#body_exist? is obsolete; use response_body_permitted?" if $VERBOSE
+      response_body_permitted?
+    end
+
+    # CRuby's: the body Net::HTTP#request was handed, which may not join one
+    # the request already holds; a request that permits a body and has none
+    # gets an empty one.
+    def set_body_internal(str)
+      if !str.nil? && (!@body.empty? || !@body_stream.nil?)
+        raise ArgumentError, "both of body argument and HTTPRequest#body set"
+      end
+      self.body = str unless str.nil?
+      nil
+    end
+
+    # CRuby's: writes the request to sock (a Net::BufferedIO) with path
+    # and HTTP version `ver` on its request line -- the body with its
+    # Content-Length, or body_stream whole, chunked when Transfer-Encoding
+    # says so, which needs one of the two.
+    def exec(sock, ver, path)
+      stream = @body_stream
+      unless stream.nil?
+        unless key?("content-length") || chunked?
+          raise ArgumentError, "Content-Length not given and Transfer-Encoding is not `chunked'"
+        end
+        sock.write(__exec_header(ver, path))
+        while (piece = __exec_piece(stream))
+          next if piece.empty?
+          sock.write(chunked? ? "#{piece.bytesize.to_s(16)}\r\n#{piece}\r\n" : piece)
+        end
+        sock.write("0\r\n\r\n") if chunked?
+        return nil
+      end
+      # An unset body is "" here (nil in CRuby), and goes out without one.
+      self["content-length"] = @body.bytesize.to_s unless @body.empty?
+      sock.write(__exec_header(ver, path) + @body)
+      nil
+    end
+
+    def __exec_header(ver, path)
+      out = String.new
+      out << "#{@method} #{path} HTTP/#{ver}\r\n"
+      each_capitalized { |k, v| out << "#{k}: #{v}\r\n" }
+      out << "\r\n"
+      out
+    end
+
+    def __exec_piece(io)
+      io.readpartial(16384)
+    rescue EOFError
+      nil
+    end
 
     # `path` is a request path, or a URI -- CRuby takes either, and
     # `Net::HTTP::Post.new(uri, "Content-Type" => "application/json")` is the
@@ -811,93 +891,153 @@ module Net
     # CRuby builds requests as Net::HTTP::Get.new(path) and friends. Same
     # spelling here, so the same code compiles.
     class Get < HTTPRequest
+      METHOD = "GET"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("GET", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Post < HTTPRequest
+      METHOD = "POST"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("POST", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Put < HTTPRequest
+      METHOD = "PUT"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("PUT", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Patch < HTTPRequest
+      METHOD = "PATCH"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("PATCH", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Delete < HTTPRequest
+      METHOD = "DELETE"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("DELETE", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Head < HTTPRequest
+      METHOD = "HEAD"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = false
+
       def initialize(path, initheader = nil)
-        super("HEAD", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Options < HTTPRequest
+      METHOD = "OPTIONS"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("OPTIONS", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Trace < HTTPRequest
+      METHOD = "TRACE"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("TRACE", path, initheader)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     # The WebDAV methods (RFC 4918), as CRuby's requests.rb has them.
     class Propfind < HTTPRequest
+      METHOD = "PROPFIND"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("PROPFIND", path, initheader, true)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Proppatch < HTTPRequest
+      METHOD = "PROPPATCH"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("PROPPATCH", path, initheader, true)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Mkcol < HTTPRequest
+      METHOD = "MKCOL"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("MKCOL", path, initheader, true)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Copy < HTTPRequest
+      METHOD = "COPY"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("COPY", path, initheader, false)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Move < HTTPRequest
+      METHOD = "MOVE"
+      REQUEST_HAS_BODY = false
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("MOVE", path, initheader, false)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Lock < HTTPRequest
+      METHOD = "LOCK"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("LOCK", path, initheader, true)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 
     class Unlock < HTTPRequest
+      METHOD = "UNLOCK"
+      REQUEST_HAS_BODY = true
+      RESPONSE_HAS_BODY = true
+
       def initialize(path, initheader = nil)
-        super("UNLOCK", path, initheader, true)
+        super(METHOD, path, initheader, REQUEST_HAS_BODY)
       end
     end
 

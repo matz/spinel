@@ -2367,6 +2367,9 @@ int ivar_name_ok(const char *n) {
   for (p++; *p; p++) if (!(*p == '_' || isalnum(*p) || *p >= 0x80)) return 0;
   return 1;
 }
+int ivar_compiler_private(const char *n) {
+  return n && n[0] == '@' && (unsigned char)n[1] == SP_IVAR_PRIVATE_MARK;
+}
 int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
   int owner = cid;
   if (cid < 0 || !name) return cid;

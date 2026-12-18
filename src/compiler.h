@@ -3109,6 +3109,13 @@ int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; re
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
+/* An ivar of the compiler's own namespace, `@__sp_...`, which a class builtins/ defines keeps its state in: no
+   reflection of the program's sees it, as CRuby's builtin keeps that state out of any ivar. Before any pass reads
+   them, every ivar node of such a name is renamed to `@<mark>__sp_...` (an_private_ivar_names), a name no Symbol of
+   the program's spells as an ivar's (ivar_name_ok refuses it), so instance_variable_get/set/defined? never find it;
+   the lists (instance_variables, the default inspect, Marshal) leave it out by this test. */
+#define SP_IVAR_PRIVATE_MARK 0x7f
+int        ivar_compiler_private(const char *n);
 /* Find the instance-method scope index for class_id + method name, or -1. */
 int        comp_method_in_class(Compiler *c, int class_id, const char *name);
 int        comp_method_overridden(Compiler *c, int cid, const char *name, int cmeth);

@@ -3524,6 +3524,10 @@ static void ivar_list_fill_impl(Compiler *c, int k, const char *obj, const char 
   /* Data/Struct members are NOT @-instance variables in CRuby (#2849) */
   for (int jj = ivc->is_struct ? ivc->nmembers : 0; jj < nord; jj++) {
     int ji = ord[jj];
+    if (ivar_compiler_private(ivc->ivars[ji])) {   /* (the compiler's own, which no list shows) */
+      if (ranked) buf_printf(b, "case %d: break; ", jj);
+      continue;
+    }
     char ex[200], tb[300];
     snprintf(ex, sizeof ex, "%s->iv_%s", obj, iv_c(ivc->ivars[ji] + 1));
     const char *set = ranked ? NULL : ivar_set_test(c, k, ivc->ivars[ji], ex, tb, sizeof tb);
@@ -3649,6 +3653,10 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   /* Data/Struct members are NOT @-instance variables in CRuby (#2849) */
   for (int jj = ivc->is_struct ? ivc->nmembers : 0; jj < nord; jj++) {
     int ji = ord[jj];
+    if (ivar_compiler_private(ivc->ivars[ji])) {   /* (the compiler's own, which no list shows) */
+      if (ranked) buf_printf(b, "case %d: break; ", jj);
+      continue;
+    }
     char ex[160], tb[256];
     snprintf(ex, sizeof ex, "_t%d->iv_%s", tro, iv_c(ivc->ivars[ji] + 1));
     const char *set = any1 && !ranked ? ivar_set_test(c, ivcid, ivc->ivars[ji], ex, tb, sizeof tb) : NULL;

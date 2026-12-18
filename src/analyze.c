@@ -56580,8 +56580,24 @@ static void an_refresh_pre_seal_nodes(Compiler *c) {
   }
 }
 
+/* The ivars of the compiler's own namespace renamed out of the program's reach (ivar_compiler_private) */
+static void an_private_ivar_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableTargetNode &&
+        k != NK_InstanceVariableAndWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableOperatorWriteNode)
+      continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || strncmp(nm, "@__sp_", 6)) continue;
+    char buf[256];
+    snprintf(buf, sizeof buf, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
+    nt_node_set_str(nt, id, "name", buf);
+  }
+}
 void analyze_program(Compiler *c) {
   g_join_c = c;
+  an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare

@@ -15659,8 +15659,9 @@ static int class_marshalable(Compiler *c, int i) {
      and is built by the native constructor, not from a pool */
   if (ci->nsub_root > 0) return 0;
   if (comp_ty_value_obj(c, ty_object(i))) return 0;  /* value types: out of scope for v1 */
+  /* (nor has a class builtins/ gives the compiler's own state, ivar_compiler_private: CRuby's has no _dump_data) */
   for (int j = 0; j < ci->nivars; j++)
-    if (comp_ivar_on(ci, j, IVS_INST) && !marshal_ivar_type_ok(ci->ivar_types[j])) return 0;
+    if (comp_ivar_on(ci, j, IVS_INST) && (!marshal_ivar_type_ok(ci->ivar_types[j]) || ivar_compiler_private(ci->ivars[j]))) return 0;
   return 1;
 }
 /* Box ivar expression `expr` (typed t) into an sp_RbVal, mapping an unset ivar
@@ -17735,6 +17736,14 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
 }
 /* the walk over the rows, as the arm per class wrote it */
 static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oarr, int any_computed, int any_kind, Buf *b) {
+  /* (a row of the compiler's own ivar is passed over, ivar_compiler_private: the separator then asks what is
+     written, not the row's place) */
+  int any_priv = 0;
+  for (int i = 0; i < c->nclasses && !any_priv; i++)
+    for (int j = 0; j < c->classes[i].nivars && !any_priv; j++) any_priv = ivar_compiler_private(c->classes[i].ivars[j]);
+  char skip[96] = "";
+  if (any_priv) snprintf(skip, sizeof skip, "      if ((unsigned char)sp_insp_pool[v->name + 1] == %d) continue;\n", SP_IVAR_PRIVATE_MARK);
+  int by_len = any_computed || any_priv;
   buf_printf(b,
     "static int sp_insp_set(const sp_insp_iv *v, const char *o) {\n"
     "  switch (v->set) {\n"
@@ -17795,6 +17804,7 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
     "    for (int k = 0; k < _ixn; k++) {\n"
     "      const sp_insp_iv *v = &d->ivs[_ixv[k]];\n"
     "%s"
+    "%s"
     "      sp_String_append(_s, %s ? \", \" : \" \"); sp_String_append(_s, sp_insp_pool + v->name); sp_String_append(_s, \"=\");\n"
     "      sp_String_append(_s, sp_insp_value(v, o));\n"
     "    }\n"
@@ -17805,6 +17815,7 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
     "    for (int jj = 0; jj < d->niv; jj++) {\n"
     "      const sp_insp_iv *v = &d->ivs[jj];\n"
     "      if (d->any1 && !sp_insp_set(v, o)) continue;\n"
+    "%s"
     "%s"
     "      sp_String_append(_s, %s ? \", \" : \" \"); sp_String_append(_s, sp_insp_pool + v->name);\n"
     "      sp_String_append(_s, \"=\"); sp_String_append(_s, sp_insp_value(v, o));\n"
@@ -17825,11 +17836,13 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
                                                  : "d->name ? d->name : sp_class_display((sp_Class){cls_id})",
     /* a computed instance_variable_set's names sit among the declared ivars by their cuts (sp_bivar_cut) */
     any_computed ? "  int64_t _npos = 0;\n" : "",
+    skip,
     any_computed ? "      if (d->computed) sp_bivar_inspect_at(_s, (const void *)o, k, _s->len > _hl);\n" : "",
-    any_computed ? "_s->len > _hl" : "k",
+    by_len ? "_s->len > _hl" : "k",
     any_computed ? "    _npos = _ixn;\n" : "",
+    skip,
     any_computed ? "      if (d->computed) sp_bivar_inspect_at(_s, (const void *)o, d->any1 ? _ivsep : jj, _s->len > _hl);\n" : "",
-    any_computed ? "_s->len > _hl" : "(d->any1 ? _ivsep++ : jj)",
+    any_computed ? "_s->len > _hl" : any_priv ? "(d->any1 ? (_ivsep++, _s->len > _hl) : _s->len > _hl)" : "(d->any1 ? _ivsep++ : jj)",
     any_computed ? "      if (d->any1) _ivsep++;\n" : "",
     any_computed ? "    _npos = d->any1 ? _ivsep : d->niv;\n" : "",
     any_computed ? "  if (d->computed) sp_bivar_inspect_into(_s, (const void *)o, _s->len > _hl, _npos);\n" : "",

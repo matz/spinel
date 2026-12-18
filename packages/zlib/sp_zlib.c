@@ -1205,6 +1205,7 @@ typedef struct {
   int wrap;                      /* the input's checksum: 0 none, 1 adler32, 2 crc32 */
   uint32_t check;
   uint64_t total_in;             /* the input read, as libz's strm->total_in */
+  int data_type;                 /* libz's strm->data_type: 0 binary, 1 text, 2 unknown */
 } sp_zd;
 
 /* ---- the trees (zlib's trees.c) */
@@ -1468,7 +1469,22 @@ static void sp_zd_stored_block(sp_zd *s, const unsigned char *buf, unsigned long
 
 /* The block of symbols so far, as whichever of stored, fixed and dynamic
    zlib finds shortest (stored only while its bytes are in the window). */
+/* The first block's literals as text or binary, as zlib's
+   detect_data_type: binary when a control byte other than TAB, LF, CR (and
+   7, 8, 11, 12, 26, 27) is in it, text when a printable or one of those is. */
+static int sp_zd_detect_data_type(sp_zd *s) {
+  unsigned long block_mask = 0xf3ffc07fUL;
+  int n;
+  for (n = 0; n <= 31; n++, block_mask >>= 1)
+    if ((block_mask & 1) && s->dyn_ltree[n].fc != 0) return 0;
+  if (s->dyn_ltree[9].fc != 0 || s->dyn_ltree[10].fc != 0 || s->dyn_ltree[13].fc != 0) return 1;
+  for (n = 32; n < SP_ZD_LITERALS; n++)
+    if (s->dyn_ltree[n].fc != 0) return 1;
+  return 0;
+}
+
 static void sp_zd_flush_block(sp_zd *s, int last) {
+  if (s->level > 0 && s->data_type == 2) s->data_type = sp_zd_detect_data_type(s);
   s->block_mark = s->w->o->len + (size_t)(s->w->cnt >> 3);
   const unsigned char *buf = s->block_start >= 0 ? s->window + s->block_start : NULL;
   unsigned long stored_len = (unsigned long)((long)s->strstart - s->block_start);
@@ -1803,6 +1819,7 @@ static sp_zd *sp_zd_new(int level, int wbits) {
   if (!s->window || !s->prev || !s->head || !s->sym_buf) { sp_zd_free(s); return NULL; }
   s->sym_end = (lit_bufsize - 1) * 3;
   sp_zd_set_level(s, level);
+  s->data_type = 2;
   s->match_length = s->prev_length = SP_ZD_MIN_MATCH - 1;
   for (int i = 0; i < 288; i++) {
     unsigned c = sp_zlib_fixed_lit_code[i];
@@ -1832,6 +1849,7 @@ static void sp_zd_reset(sp_zd *s) {
   s->match_length = s->prev_length = SP_ZD_MIN_MATCH - 1;
   s->match_available = 0;
   s->ins_h = 0;
+  s->data_type = 2;
   sp_zd_init_block(s);
 }
 
@@ -2652,14 +2670,53 @@ const char *sp_zlib_deflater_run(sp_RbVal dv, const char *src, sp_int flush, con
 /* What CRuby's zstream answers from libz's stream: 0 whether the last run
    stopped for the block, 1 whether the stream is finished (its end handed
    over, not just its last block begun), 2 its checksum
-   (strm->adler: the dictionary's until the first call), 3 its total_in. */
+   (strm->adler: the dictionary's until the first call), 3 its total_in,
+   4 its data_type, 5 avail_out (the room left in CRuby's buffer), 6
+   avail_in (the input libz has not read). */
 sp_RbVal sp_zlib_deflater_info(sp_RbVal dv, sp_int which) {
   sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
   if (!d) return sp_box_i64(0);
   if (which == 0) return sp_box_i64(d->stopped);
   if (which == 1) return sp_box_i64(d->finished && d->trailed && d->owed_len == 0);   /* the end handed over */
   if (which == 2) return sp_box_i64(d->s ? (int64_t)d->s->check : (d->wrap == 2 ? 0 : 1));
+  if (which == 4) return sp_box_i64(d->s ? d->s->data_type : 2);
+  if (which == 5) return sp_box_i64(d->ob.live && !d->closed ? (int64_t)d->ob.avail : 0);
+  if (which == 6) return sp_box_i64((int64_t)(d->held_len - d->held_pos));
   return sp_box_i64(d->s ? (int64_t)d->s->total_in : 0);
+}
+
+/* Zlib::ZStream#avail_out=, as zstream_expand_buffer_into: a new buffer
+   of `size` bytes, or room for `size` more in the one CRuby has, which
+   then fills (and grows) from there. */
+sp_int sp_zlib_deflater_set_avail(sp_RbVal dv, sp_int size) {
+  sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
+  if (!d || d->closed || size < 0) return 0;
+  sp_zlib_obuf *b = &d->ob;
+  size_t n = (size_t)size;
+  if (!b->live) { b->live = 1; b->len = 0; b->cap = n; b->avail = n; }
+  else if (b->avail != n) {
+    if (b->cap < b->len + n) b->cap = b->len + n;
+    b->avail = n;
+  }
+  return 0;
+}
+
+/* Zlib::ZStream#flush_next_in: the input libz has not read (a run a block
+   broke out of, or one a refused flush mode kept), handed back and
+   dropped from the stream. */
+const char *sp_zlib_deflater_take_in(sp_RbVal dv) {
+  sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
+  size_t n = d ? d->held_len - d->held_pos : 0;
+  char *r = sp_str_alloc_raw(n + 1);
+  if (n) memcpy(r, d->held_in + d->held_pos, n);
+  r[n] = 0;
+  sp_str_set_len(r, n);
+  sp_str_mark_binary(r);
+  if (n) {
+    free(d->held_in); d->held_in = NULL; d->held_len = d->held_pos = 0;
+    sp_zlib_deflater_count(d);
+  }
+  return r;
 }
 
 /* CRuby handing its buffer back to the caller: the next call starts a new

@@ -301,7 +301,9 @@ static unsigned long imemo_owner_ver(int key) {
 static int imemo_deps_hold(int id) {
   const ImemoDeps *d = &g_imemo_deps[id];
   if (d->n < 0) return comp_ty_edits <= d->at;
-  if (comp_global_ver > d->at) return 0;
+  /* (a probe that took a call's block off and put it back moved the program's version, a transient move: an answer
+     from before it stands again after it, but not inside it, and one made inside it is kept for no later tree) */
+  if ((g_nt_probe_depth > 0 ? comp_global_ver : g_cver.global_real_ver) > d->at) return 0;
   for (int i = 0; i < d->n; i++)
     if (imemo_owner_ver(d->dep[i]) > d->at) return 0;
   return 1;
@@ -9750,7 +9752,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
     int mi = p.dispatch == CP_SWITCH ? -1 : p.mi;
     if (mi >= 0) {
       if (g_plan_check) an_user_call_record(c, id, mi, p.via, p.owner_ci);
-      *out = c->scopes[mi].ret == TY_UNKNOWN ? TY_INT : c->scopes[mi].ret; return 1;
+      /* (a target whose answer has not settled answers nothing yet: an
+         Integer guessed here stayed in a global the write typed from it,
+         where the method came to answer an Array) */
+      *out = c->scopes[mi].ret; return 1;
     }
     /* Unresolved target -- a Method that arrived through a parameter or a
        slot, or a typed-array adapter (`<array>.method(:op)`) with no target
@@ -11253,9 +11258,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
     { *out = TY_POLY; return 1; }
   /* find_all is NOT the third spelling of select: Hash#select answers a Hash,
      Hash#find_all the [k, v] pairs as an Array, whatever the receiver turns
-     out to be. */
+     out to be. (Not where a class of the program defines or reads the
+     name: its method's answer is one of the call's, an Integer reader's
+     beside the Array.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && argc == 0 &&
-      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY)
+      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
   /* `poly.each_slice(n) { }` / `each_cons(n) { }` answer the receiver, whatever
      kind it turns out to be -- an Array for an Array, the Hash itself for a
@@ -12931,6 +12938,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
+     Enumerator's walk's result, boxed as the receiver is */
+  if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
+    LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
+    return sv ? sv->type : TY_UNKNOWN;
+  }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {
@@ -16662,18 +16675,36 @@ TyKind infer_type(Compiler *c, int id) {
   /* the node table's version too: an edit that bumps only it (a rename
      added without its `edits`, #9179's temporary one) still ends what the
      memo holds */
-  /* a change of the node table is a change of every owner */
+  /* A change of the node table is a change of the scopes of the nodes it
+     edited (NodeTable.edited): an answer records its own scope and each it
+     reads through a lookup, and moving every owner for each edit ended
+     every kept answer, most of a large program's misses. A node appended
+     since the last look was in no answer, nor is a tree a probe took apart
+     and put back; an edit past the list, of a node in no scope or from
+     outside the table moves every owner as before. */
   static unsigned long nt_seen;
-  unsigned long nt_now = c->nt->edits + c->nt->version;
+  static int nt_seen_count;
+  NodeTable *ent = (NodeTable *)c->nt;
+  unsigned long nt_now = ent->edits + ent->version;
   if (nt_now != nt_seen) {
     nt_seen = nt_now;
     /* (a node a probe has taken apart, or the tree it put back as it was:
        every owner moves as for any edit, but the move is a transient one) */
-    unsigned long net = c->nt->edits - g_nt_transient_edits + c->nt->version;
+    unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
     g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
     if (!g_cver.transient) g_nt_real_seen = net;
-    comp_touch_global_r(2);
+    int every = g_cver.transient || ent->edited_over;
+    for (int i = 0; i < ent->nedited && !every; i++) {
+      int x = ent->edited[i];
+      if (x >= nt_seen_count) continue;
+      Scope *sc = comp_scope_of(c, x);
+      if (!sc) every = 1;
+      else comp_touch_scope((int)(sc - c->scopes));
+    }
+    if (every) comp_touch_global_r(2);
     g_cver.transient = 0;
+    nt_edited_reset(ent);
+    nt_seen_count = ent->count;
   }
   unsigned long edits = infer_memo_edits(c);
   if (edits != g_imemo_edits) {
@@ -16833,6 +16864,7 @@ TyKind infer_type(Compiler *c, int id) {
     ImemoDeps *d = &g_imemo_deps[id];
     d->at = at0; d->n = rec.n;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
+    if (g_nt_probe_depth > 0) { d->n = -1; d->at = 0; }
   }
   if (kept) {
     g_imemo_shadow_hits++;

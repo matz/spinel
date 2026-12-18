@@ -1617,6 +1617,71 @@ sp_RbVal sp_openssl_bn_integer(const char *bytes, sp_int base) {SP_GC_ROOT_STR(b
   return sp_openssl_bn_answer(bn);
 }
 
+static BIGNUM *sp_openssl_bn_operand(sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(value);
+  const char *decimal = sp_openssl_integer_decimal(value);
+  BIGNUM *bn = NULL;
+  if (!BN_dec2bn(&bn, decimal)) {
+    ERR_clear_error();
+    sp_raise_cls("OpenSSL::BNError", "BIGNUM conversion failed");
+  }
+  return bn;
+}
+
+/* Arithmetic on two or three Integer operands through libcrypto, so a value
+   past the machine word stays exact. op: 0 add, 1 sub, 2 mul, 3 quotient,
+   4 remainder, 5 power, 6 mod_exp, 7 mod_inverse, 8 gcd. */
+sp_RbVal sp_openssl_bn_op(sp_RbVal left, sp_RbVal right, sp_RbVal modulus, sp_int op) {
+  SP_GC_ROOT_RBVAL(left);
+  SP_GC_ROOT_RBVAL(right);
+  SP_GC_ROOT_RBVAL(modulus);
+  BIGNUM *a = sp_openssl_bn_operand(left);
+  BIGNUM *b = sp_openssl_bn_operand(right);
+  BIGNUM *m = (op == 6) ? sp_openssl_bn_operand(modulus) : NULL;
+  BIGNUM *r = BN_new();
+  BN_CTX *ctx = BN_CTX_new();
+  const char *failure = NULL;
+  int ok = 0;
+  ERR_clear_error();
+  if (!a || !b || !r || !ctx || (op == 6 && !m)) failure = "BIGNUM conversion failed";
+  else if ((op == 3 || op == 4) && BN_is_zero(b)) failure = "div by zero";
+  else {
+    switch (op) {
+      case 0: ok = BN_add(r, a, b); break;
+      case 1: ok = BN_sub(r, a, b); break;
+      case 2: ok = BN_mul(r, a, b, ctx); break;
+      case 3: ok = BN_div(r, NULL, a, b, ctx); break;
+      case 4: ok = BN_div(NULL, r, a, b, ctx); break;
+      case 5: BN_set_negative(b, 0); ok = BN_exp(r, a, b, ctx); break;
+      case 6: ok = BN_mod_exp(r, a, b, m, ctx); if (!ok) failure = ""; break;
+      case 7: ok = BN_mod_inverse(r, a, b, ctx) != NULL; if (!ok) failure = "no inverse"; break;
+      case 8: ok = BN_gcd(r, a, b, ctx); break;
+    }
+    if (!ok && !failure) failure = "BIGNUM conversion failed";
+  }
+  BN_CTX_free(ctx);
+  BN_free(a);
+  BN_free(b);
+  BN_free(m);
+  ERR_clear_error();
+  if (failure) {
+    BN_free(r);
+    /* nil: BN_mod_exp failed, and CRuby raises BNError with an empty message */
+    if (!*failure) return sp_box_nil();
+    sp_raise_cls("OpenSSL::BNError", failure);
+  }
+  return sp_openssl_bn_answer(r);
+}
+
+/* 0 num_bits, 1 num_bytes, 2 odd (1 or 0). */
+sp_int sp_openssl_bn_info(sp_RbVal value, sp_int what) {
+  SP_GC_ROOT_RBVAL(value);
+  BIGNUM *bn = sp_openssl_bn_operand(value);
+  sp_int result = what == 0 ? BN_num_bits(bn) : what == 1 ? BN_num_bytes(bn) : BN_is_odd(bn);
+  BN_free(bn);
+  return result;
+}
+
 static SP_TLS sp_x509_out sp_openssl_bn_out;
 
 static int sp_openssl_fmt_i64_dec(int64_t v, char *buf) {

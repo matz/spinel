@@ -1,0 +1,27 @@
+445
+445
+445
+433
+0
+1
+65536
+984215807548450518045779261989
+mod_exp: OpenSSL::BNError
+4
+7
+4
+412646679761793424966374741
+mod_inverse(2, 4): OpenSSL::BNError: no inverse
+mod_inverse(4, 0): OpenSSL::BNError: no inverse
+mod_inverse(4, 1): OpenSSL::BNError: no inverse
+6
+6
+0
+9
+1180591620717411303424
+1
+mod_exp: TypeError: Cannot convert into OpenSSL::BN
+mod_exp: TypeError: Cannot convert into OpenSSL::BN
+mod_inverse: TypeError: Cannot convert into OpenSSL::BN
+gcd: TypeError: Cannot convert into OpenSSL::BN
+mod_exp(4, 3, 0): OpenSSL::BNError: ""

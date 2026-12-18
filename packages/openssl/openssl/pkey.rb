@@ -31,9 +31,48 @@ module OpenSSL
     end
 
     def <=>(other)
-      other = other.instance_variable_get(:@value) || 0 if other.is_a?(BN)
-      raise TypeError, "Cannot convert into OpenSSL::BN" unless other.is_a?(Integer)
-      Native.bn_compare(@value || 0, other)
+      Native.bn_compare(@value || 0, operand(other))
+    end
+    alias cmp <=>
+
+    def +(other) = BN.new(Native.bn_op(@value || 0, operand(other), 0, 0))
+    def -(other) = BN.new(Native.bn_op(@value || 0, operand(other), 0, 1))
+    def *(other) = BN.new(Native.bn_op(@value || 0, operand(other), 0, 2))
+
+    # Truncated division, as CRuby's: [quotient, remainder], the remainder
+    # taking the sign of the receiver.
+    def /(other)
+      divisor = operand(other)
+      [BN.new(Native.bn_op(@value || 0, divisor, 0, 3)), BN.new(Native.bn_op(@value || 0, divisor, 0, 4))]
+    end
+
+    def %(other) = BN.new(Native.bn_op(@value || 0, operand(other), 0, 4))
+
+    # The sign of the exponent is ignored, as CRuby's BN_exp call does.
+    def **(other) = BN.new(Native.bn_op(@value || 0, operand(other), 0, 5))
+
+    def mod_exp(exponent, modulus)
+      result = Native.bn_op(@value || 0, operand(exponent), operand(modulus), 6)
+      raise BNError, "" if result.nil?
+      BN.new(result)
+    end
+
+    def mod_inverse(modulus) = BN.new(Native.bn_op(@value || 0, operand(modulus), 0, 7))
+    def gcd(other) = BN.new(Native.bn_op(@value || 0, operand(other), 0, 8))
+
+    def num_bits = Native.bn_info(@value || 0, 0)
+    def num_bytes = Native.bn_info(@value || 0, 1)
+    def zero? = (@value || 0) == 0
+    def one? = (@value || 0) == 1
+    def odd? = Native.bn_info(@value || 0, 2) == 1
+    def negative? = Native.bn_compare(@value || 0, 0) < 0
+
+    # Integer#+ and the like call this hook with the Integer on the left:
+    # [other, to_i]. A String returns [other, to_s], as CRuby does.
+    def coerce(other)
+      return [other, to_s] if other.is_a?(String)
+      raise TypeError, "Don't know how to coerce" unless other.is_a?(Integer)
+      [other, @value || 0]
     end
 
     def ==(other)
@@ -60,10 +99,10 @@ module OpenSSL
       false # The eql? callback has a Boolean result type, but never returns.
     end
 
-    # Numeric operations consult this private hook; coercion is unavailable.
-    def coerce(other)
-      raise NoMethodError, "OpenSSL::BN#coerce is unavailable"
-      [0, 0] # The numeric callback expects a pair, but never returns.
+    def operand(other)
+      other = other.instance_variable_get(:@value) || 0 if other.is_a?(BN)
+      raise TypeError, "Cannot convert into OpenSSL::BN" unless other.is_a?(Integer)
+      other
     end
 
     def radix(base)

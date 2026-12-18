@@ -3,24 +3,6 @@
 require "openssl"
 number = OpenSSL::BN.new("7")
 begin
-  number.__send__(:%)
-  puts "accepted %"
-rescue NoMethodError
-  puts "%: NoMethodError"
-end
-begin
-  number.__send__(:*)
-  puts "accepted *"
-rescue NoMethodError
-  puts "*: NoMethodError"
-end
-begin
-  number.__send__(:**)
-  puts "accepted **"
-rescue NoMethodError
-  puts "**: NoMethodError"
-end
-begin
   number.__send__(:+@)
   puts "accepted +@"
 rescue NoMethodError
@@ -31,12 +13,6 @@ begin
   puts "accepted -@"
 rescue NoMethodError
   puts "-@: NoMethodError"
-end
-begin
-  number.__send__(:/)
-  puts "accepted /"
-rescue NoMethodError
-  puts "/: NoMethodError"
 end
 begin
   number.__send__(:<<)
@@ -69,12 +45,6 @@ rescue NoMethodError
   puts "clear_bit!: NoMethodError"
 end
 begin
-  number.__send__(:cmp)
-  puts "accepted cmp"
-rescue NoMethodError
-  puts "cmp: NoMethodError"
-end
-begin
   number.__send__(:copy)
   puts "accepted copy"
 rescue NoMethodError
@@ -85,12 +55,6 @@ begin
   puts "accepted eql?"
 rescue NoMethodError
   puts "eql?: NoMethodError"
-end
-begin
-  number.__send__(:gcd)
-  puts "accepted gcd"
-rescue NoMethodError
-  puts "gcd: NoMethodError"
 end
 begin
   number.__send__(:get_flags)
@@ -123,18 +87,6 @@ rescue NoMethodError
   puts "mod_add: NoMethodError"
 end
 begin
-  number.__send__(:mod_exp)
-  puts "accepted mod_exp"
-rescue NoMethodError
-  puts "mod_exp: NoMethodError"
-end
-begin
-  number.__send__(:mod_inverse)
-  puts "accepted mod_inverse"
-rescue NoMethodError
-  puts "mod_inverse: NoMethodError"
-end
-begin
   number.__send__(:mod_mul)
   puts "accepted mod_mul"
 rescue NoMethodError
@@ -157,36 +109,6 @@ begin
   puts "accepted mod_sub"
 rescue NoMethodError
   puts "mod_sub: NoMethodError"
-end
-begin
-  number.__send__(:negative?)
-  puts "accepted negative?"
-rescue NoMethodError
-  puts "negative?: NoMethodError"
-end
-begin
-  number.__send__(:num_bits)
-  puts "accepted num_bits"
-rescue NoMethodError
-  puts "num_bits: NoMethodError"
-end
-begin
-  number.__send__(:num_bytes)
-  puts "accepted num_bytes"
-rescue NoMethodError
-  puts "num_bytes: NoMethodError"
-end
-begin
-  number.__send__(:odd?)
-  puts "accepted odd?"
-rescue NoMethodError
-  puts "odd?: NoMethodError"
-end
-begin
-  number.__send__(:one?)
-  puts "accepted one?"
-rescue NoMethodError
-  puts "one?: NoMethodError"
 end
 begin
   number.__send__(:pretty_print)
@@ -247,12 +169,6 @@ begin
   puts "accepted ucmp"
 rescue NoMethodError
   puts "ucmp: NoMethodError"
-end
-begin
-  number.__send__(:zero?)
-  puts "accepted zero?"
-rescue NoMethodError
-  puts "zero?: NoMethodError"
 end
 begin
   { number => 1 }
@@ -367,70 +283,4 @@ begin
   puts "accepted between? form 2"
 rescue NoMethodError
   puts "between? form 2: NoMethodError"
-end
-begin
-  number.coerce(3)
-  puts "accepted coerce form 0"
-rescue NoMethodError
-  puts "coerce form 0: NoMethodError"
-end
-begin
-  number.send(:coerce, 3)
-  puts "accepted coerce form 1"
-rescue NoMethodError
-  puts "coerce form 1: NoMethodError"
-end
-begin
-  number.__send__(:coerce, 3)
-  puts "accepted coerce form 2"
-rescue NoMethodError
-  puts "coerce form 2: NoMethodError"
-end
-begin
-  number.+(3)
-  puts "accepted + form 0"
-rescue NoMethodError
-  puts "+ form 0: NoMethodError"
-end
-begin
-  number.send(:+, 3)
-  puts "accepted + form 1"
-rescue NoMethodError
-  puts "+ form 1: NoMethodError"
-end
-begin
-  number.__send__(:+, 3)
-  puts "accepted + form 2"
-rescue NoMethodError
-  puts "+ form 2: NoMethodError"
-end
-begin
-  number.-(3)
-  puts "accepted - form 0"
-rescue NoMethodError
-  puts "- form 0: NoMethodError"
-end
-begin
-  number.send(:-, 3)
-  puts "accepted - form 1"
-rescue NoMethodError
-  puts "- form 1: NoMethodError"
-end
-begin
-  number.__send__(:-, 3)
-  puts "accepted - form 2"
-rescue NoMethodError
-  puts "- form 2: NoMethodError"
-end
-begin
-  3 + number
-  puts "accepted Integer arithmetic 0"
-rescue NoMethodError
-  puts "Integer arithmetic 0: NoMethodError"
-end
-begin
-  3 - number
-  puts "accepted Integer arithmetic 1"
-rescue NoMethodError
-  puts "Integer arithmetic 1: NoMethodError"
 end

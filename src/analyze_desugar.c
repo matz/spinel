@@ -55781,6 +55781,66 @@ int desugar_math_runtime_vis(Compiler *c) {
   free(own.names); free(set.names); free(words);
   return changed;
 }
+/* `K.class_eval { |k| ... }` on a constant: the block's one parameter is the class, so the parameter goes and
+   the block sets the local to K first (class_exec and module_exec,
+   with no arguments, give it nil); the eval then takes the block as one with none. Not where the program
+   defines a method of the name (a class_eval of its own may yield anything). */
+static int ebs_program_defines(const NodeTable *nt, int n0, const char *nm) {
+  for (int i = 0; i < n0; i++)
+    if (nt_kind(nt, i) == NK_DefNode && sp_streq(nt_str(nt, i, "name"), nm)) return 1;
+  return 0;
+}
+int desugar_eval_block_self_param(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    const char *nm = nt_str(nt, id, "name");
+    /* (class_exec and module_exec pass their own arguments, not the class: with none, the parameter is nil) */
+    if (!nm || !is_class_eval_family(nm) || ebs_program_defines(nt, n0, nm)) continue;
+    int exec = sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec");
+    int an = 0; (void)nt_call_args(nt, id, &an);
+    int blk = nt_ref(nt, id, "block");
+    if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int bp = nt_ref(nt, blk, "parameters");
+    int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+    if (ps < 0) continue;
+    int rn = 0; const int *rq = nt_arr(nt, ps, "requireds", &rn);
+    int on = 0, pn2 = 0, kn = 0, ln = 0;
+    nt_arr(nt, ps, "optionals", &on); nt_arr(nt, ps, "posts", &pn2); nt_arr(nt, ps, "keywords", &kn); nt_arr(nt, bp, "locals", &ln);
+    if (rn != 1 || on || pn2 || kn || ln || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
+        nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode) continue;
+    const char *pname = nt_str(nt, rq[0], "name");
+    if (!pname) continue;
+    char pn[128]; snprintf(pn, sizeof pn, "%s", pname);
+    int body = nt_ref(nt, blk, "body");
+    {
+      int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (body >= 0 && !bs) continue;
+      /* (the constant itself, not self: a reopened builtin's self is its reopening's class) */
+      int kv = exec ? nt_new_node(nt, "NilNode") : nt_clone_subtree(nt, recv);
+      /* (`::K`: inside a reopening of K, a bare K names the reopening) */
+      if (!exec && nt_kind(nt, recv) == NK_ConstantReadNode) {
+        int top = nt_new_node(nt, "ConstantPathNode");
+        nt_copy_loc(nt, top, recv);
+        nt_node_set_str(nt, top, "name", nt_str(nt, recv, "name"));
+        nt_node_set_ref(nt, top, "parent", -1);
+        kv = top;
+      }
+      int w = ast_lvar_write(nt, pn, kv);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      nb[0] = w;
+      for (int i = 0; i < bn; i++) nb[i + 1] = bs[i];
+      if (body >= 0) nt_node_set_arr(nt, body, "body", nb, bn + 1);
+      else nt_node_set_ref(nt, blk, "body", ast_stmts(nt, nb, 1));
+      free(nb);
+    }
+    nt_node_set_ref(nt, blk, "parameters", -1);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

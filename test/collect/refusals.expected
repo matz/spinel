@@ -560,10 +560,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_eval_on_class_in_method.rb:9: Class.class_eval is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
 == test/reject/class_eval_on_class_in_method.rb [promote] rc=1
 spinel: test/reject/class_eval_on_class_in_method.rb:9: Class.class_eval is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
-== test/reject/class_eval_on_class_with_params.rb [default] rc=1
-spinel: test/reject/class_eval_on_class_with_params.rb:4: Class.class_eval adds methods to Class only with a literal block and no block parameters or arguments
-== test/reject/class_eval_on_class_with_params.rb [promote] rc=1
-spinel: test/reject/class_eval_on_class_with_params.rb:4: Class.class_eval adds methods to Class only with a literal block and no block parameters or arguments
 == test/reject/class_eval_proc_block_arg.rb [default] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written

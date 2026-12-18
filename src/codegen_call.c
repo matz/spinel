@@ -12498,10 +12498,17 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
    is emitted in place, as it always was. `boxed`: the method takes its
    self boxed, through `box_fn` when given (an Array's kind), else by its
    type. */
+/* Is recv a local holding an Integer or Float that may be nil (an sp_oint or sp_ofloat slot)? */
+static int reopen_recv_nilable_num(Compiler *c, int recv) {
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_LocalVariableReadNode && ty_is_int_or_float(repr_as_ty(c, recv)) &&
+         repr_opt_producer(c, recv);
+}
 static void emit_reopen_recv(Compiler *c, int mi, int recv, int boxed, const char *box_fn, Buf *b) {
   if (repr_self_handle(c, mi)) emit_strbuf_handle_of(c, recv, b);
   else if (box_fn) { buf_printf(b, "%s(", box_fn); emit_expr(c, recv, b); buf_puts(b, ")"); }
   else if (boxed) emit_boxed(c, recv, b);
+  /* (an Integer or Float that may be nil: nil has no such method, the NoMethodError of the call) */
+  else if (reopen_recv_nilable_num(c, recv)) emit_oint_unwrap_ck(c, recv, repr_as_ty(c, recv), c->scopes[mi].name, b);
   else emit_expr(c, recv, b);
 }
 /* Does CRuby make a new String for the interpolation `n`? Proved where a
@@ -15978,6 +15985,13 @@ int class_struct_kind(Compiler *c, int cid) {
    an alias of its own (the call plan's table answer) or a name it carries
    implicitly? Decides whether a boxed receiver
    asks the per-class check or only the builtin surface. */
+/* Does the builtin class above class k's chain (KeyError for `class PKE < KeyError`) have qm as a public method?
+   A `private :key` or an undef in k then hides it from k's values. */
+int class_builtin_ancestor_public(Compiler *c, int k, const char *qm) {
+  int bid = class_builtin_parent(c, k);
+  const char *bn = bid != -116 ? builtin_class_name_of_id(bid) : NULL;
+  return bn && core_method_vis(bn, qm, 1, NULL) == 1;
+}
 int any_class_responds(Compiler *c, const char *qm) {
   if (any_class_defines(c, qm)) return 1;
   int uni = 0;
@@ -15988,6 +16002,8 @@ int any_class_responds(Compiler *c, const char *qm) {
     if (pr.table || pr.implied) return 1;
     /* a name every object answers that a class makes private or protected, or undefines, with no def of its own */
     if (uni && (c->classes[k].instantiated || (c->classes[k].name && is_object_root(c->classes[k].name))) && (pr.undef || pr.vis != SP_VIS_PUBLIC)) return 1;
+    /* ...or a public method of the builtin class above it */
+    if (c->classes[k].instantiated && (pr.undef || pr.vis != SP_VIS_PUBLIC) && class_builtin_ancestor_public(c, k, qm)) return 1;
   }
   return 0;
 }
@@ -16396,8 +16412,11 @@ void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b) {
 }
 /* See codegen_call_arms.h. */
 void emit_presence_arms(Compiler *c, const CplanPresList *l, const char *key, Buf *b) {
+  int oc = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < l->n; i++) {
-    buf_printf(b, "%s%d ? ", key, l->arm[i].cls);
+    /* (Object's arm: an Object.new box keys as the builtin Object, SP_BUILTIN_OBJECT) */
+    if (oc >= 0 && l->arm[i].cls == oc) buf_printf(b, "(%s%d || %sSP_BUILTIN_OBJECT) ? ", key, oc, key);
+    else buf_printf(b, "%s%d ? ", key, l->arm[i].cls);
     emit_presence_answer(c, &l->arm[i], b);
     buf_puts(b, " : ");
   }

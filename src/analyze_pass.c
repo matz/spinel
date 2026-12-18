@@ -6973,6 +6973,19 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind want2 = kt2 == TY_SYMBOL ? TY_SYM_POLY_HASH
                      : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
         if (dplv->type != want2) { lv_set_type(dplv, want2); *changed = 1; }
+        /* and a Hash literal the local is assigned is built as that Hash: the
+           write re-derives the local from it each round, and a String-keyed
+           literal of Integer values took the local back to its own variant */
+        if (c->hash_want) {
+          NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+            if (!sp_streq(nt_str(nt, w, "name"), dpnm) || comp_scope_of(c, w) != dpsc) continue;
+            int lit = nt_paren_single(nt, nt_ref(nt, w, "value"));
+            if (lit < 0 || lit >= c->node_cap || nt_kind(nt, lit) != NK_HashNode || c->hash_want[lit] == want2) continue;
+            if (ty_is_hash(c->hash_want[lit]) && c->hash_want[lit] != want2) want2 = TY_POLY_POLY_HASH;
+            comp_set_hash_want(c, lit, want2);
+            *changed = 1;
+          }
+        }
       }
       return 0;
     }
@@ -29739,6 +29752,9 @@ int infer_block_params(Compiler *c) {
     int inner = nt_ref(nt, pn, "parameters");
     int pnode = inner >= 0 ? inner : pn;
     int rnp = 0; const int *reqs = nt_arr(nt, pnode, "requireds", &rnp);
+    /* (a block of more than one parameter takes self apart, as a yield of one value to it does: `[1, 2].then
+       { |a, b| }` binds 1 and 2, not self each) */
+    if (yields_self && rnp >= 2) intern_only = 1;
     for (int k = 0; k < rnp; k++) {
       const char *p = nt_str(nt, reqs[k], "name");
       if (!p) continue;
@@ -29997,6 +30013,8 @@ int infer_block_params(Compiler *c) {
 
     /* then / yield_self: block param receives the receiver value */
     if ((is_then_alias(name)) && p0) {
+      /* (a block of two parameters or more takes the value apart, as the tap rule above leaves it) */
+      if (block_param_name(c, block, 1)) continue;
       /* (a program's method the plan binds yields it: its yield types it) */
       const CallPlan rp = cplan_user_fresh(c, id);
       if (user_tap_plan(c, id, &rp)) continue;

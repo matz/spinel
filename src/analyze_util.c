@@ -9013,6 +9013,10 @@ int an_send_name_is_computed(Compiler *c, int arg) {
     /* the Symbol a `to_proc` split holds (sym_to_proc_poly_split), where only
        the program's literals reach it: one of those, as a local's literal is */
     const char *vn = nt_str(nt, arg, "name");
+    /* the Symbol a poly `&sym` made at run time binds (the syms.dyn arm of
+       the block-argument split, `__psyt_N`, also as a block's capture of it):
+       computed, whatever literal the rest of the value may be */
+    if (vn && (strncmp(vn, "__psyt_", 7) == 0 || (strncmp(vn, "__cap_", 6) == 0 && strstr(vn, "___psyt_")))) return 1;
     if (vn && strncmp(vn, "__svq_", 6) == 0) {
       int any = 0, lit = 1;
       for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {

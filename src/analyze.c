@@ -5656,7 +5656,7 @@ static int enum_stream_kind(const char *nm, int argc) {
   return -1;
 }
 /* The helpers a call of the program asks for, a bit per ES_* kind: a call
-   of one of the names with a literal block and the helper's argument count */
+   of one of the names with a block and the helper's argument count */
 static int enum_stream_wanted(Compiler *c) {
   int want = 0;
   for (int i = 0; enum_stream_rows[i].name; i++) {
@@ -5664,7 +5664,7 @@ static int enum_stream_wanted(Compiler *c) {
     if (i > 0 && sp_streq(nm, enum_stream_rows[i - 1].name)) continue;   /* (its calls read once) */
     for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
       int blk = nt_ref(c->nt, id, "block");
-      if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) continue;
+      if (blk < 0 || (nt_kind(c->nt, blk) != NK_BlockNode && nt_kind(c->nt, blk) != NK_BlockArgumentNode)) continue;
       int an = 0; call_args(c->nt, id, &an);
       int kind = enum_stream_kind(nm, an);
       if (kind >= 0) want |= 1 << kind;
@@ -5830,6 +5830,12 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     if (kind == ES_EACH_SLICE || kind == ES_EACH_CONS)
       st[nst++] = es_size_check(nt, "<=", kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
     if (kind == ES_INJECT || kind == ES_SUM_OBJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
+    else if (kind == ES_SUM || kind == ES_SUM_INIT) {
+      int seed = kind == ES_SUM ? nt_new_int(nt, 0) : te_lvread(nt, "__enum_n");
+      int start = te_call(nt, -1, "__enum_sum_start", te_args1(nt, seed), -1);
+      nt_mark_builtin_call(nt, start);
+      st[nst++] = te_lvwrite(nt, "__enum_acc", start);
+    }
     else if (kind == ES_MIN || kind == ES_MAX) {
       st[nst++] = te_lvwrite(nt, "__enum_f", nt_new_node(nt, "FalseNode"));
       st[nst++] = te_lvwrite(nt, "__enum_acc", nt_new_node(nt, "NilNode"));
@@ -5896,8 +5902,13 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       int plus = te_call(nt, te_lvread(nt, "__enum_acc"), "+", te_args1(nt, value), -1);
       bst[nbst++] = te_lvwrite(nt, "__enum_acc", plus);
     }
-    else if (kind == ES_SUM || kind == ES_SUM_INIT)
-      bst[nbst++] = es_push(nt, "__enum_acc", es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0))));
+    else if (kind == ES_SUM || kind == ES_SUM_INIT) {
+      int value = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
+      int args[] = { te_lvread(nt, "__enum_acc"), value };
+      int step = te_call(nt, -1, "__enum_sum_step", ast_args(nt, args, 2), -1);
+      nt_mark_builtin_call(nt, step);
+      bst[nbst++] = step;
+    }
     else if (kind == ES_SORT_BY) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
       bst[nbst++] = es_push(nt, "__enum_acc", te_lvread(nt, "__enum_v"));
@@ -5948,8 +5959,11 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       st[nst++] = es_if(nt, es_acc_size_is(nt, ">", nt_new_int(nt, 0)), &y, 1);
     }
     if (answers_self) st[nst++] = nt_new_node(nt, "SelfNode");
-    else if (kind == ES_SUM) st[nst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "sum", -1, -1);
-    else if (kind == ES_SUM_INIT) st[nst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "sum", te_args1(nt, te_lvread(nt, "__enum_n")), -1);
+    else if (kind == ES_SUM || kind == ES_SUM_INIT) {
+      int result = te_call(nt, -1, "__enum_sum_result", te_args1(nt, te_lvread(nt, "__enum_acc")), -1);
+      nt_mark_builtin_call(nt, result);
+      st[nst++] = result;
+    }
     else if (kind == ES_TO_H) st[nst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "to_h", -1, -1);
     else if (kind == ES_ZIP) st[nst++] = nt_new_node(nt, "NilNode");
     else if (kind == ES_SORT_BY) {
@@ -15431,14 +15445,16 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
     kind = ES_RANGE_FIRST;
   if (kind < 0) return 0;
   int blk = nt_ref(nt, id, "block");
-  if (kind != ES_RANGE_FIRST && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  int pass = kind != ES_RANGE_FIRST && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+             cid == comp_core_class(c, CORE_RANGE);
+  if (kind != ES_RANGE_FIRST && !pass && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
   /* (a super lowered onto Enumerable's method keeps its route) */
   if (nt_int(nt, id, "enum_super", 0)) return 0;
   if (nt_argv_has_splat(nt, av, an)) return 0;
   for (int i = 0; i < an; i++)
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   /* A user accumulator can act or raise between yields. Numeric
-     accumulators retain Array#sum's compensated summation. */
+     accumulators use the runtime's compensated fold. */
   if (kind == ES_SUM_INIT && !nt_int(nt, id, "enum_numeric_seed", 0)) {
     TyKind seed = infer_type(c, av[0]);
     if (nt_int(nt, id, "enum_object_seed", 0) || ty_is_object(seed)) kind = ES_SUM_OBJECT;
@@ -15448,6 +15464,10 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
   }
   const char *hname = enum_stream_helper_names[kind];
   if (!enum_stream_serves(c, id, cid, hname)) return 0;
+  if (pass) {
+    int ready = an_stream_block_pass(c, id, blk);
+    if (ready <= 0) return ready < 0;
+  }
   nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
   nt_node_set_str(nt, id, "name", hname);
   nt_set_ignore_visibility(nt, id, 1);

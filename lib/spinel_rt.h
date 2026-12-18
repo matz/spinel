@@ -10681,6 +10681,25 @@ static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static sp_RbVal sp_sum_result(sp_SumState *s) {
   return s->phase == 1 ? sp_box_float(s->f + s->c) : s->acc;
 }
+/* A synthesized Enumerable helper can enter its block through a Proc.
+   Keep the same sum state as an inline fold, with a lifetime shared by
+   its captures. Only compiler-internal operations see this object. */
+static void sp_enum_sum_scan(void *p) { sp_mark_rbval(((sp_SumState *)p)->acc); }
+static inline sp_RbVal sp_enum_sum_start(sp_RbVal seed) {
+  SP_GC_ROOT_RBVAL(seed);
+  sp_SumState *s = sp_gc_alloc(sizeof *s, NULL, sp_enum_sum_scan);
+  sp_sum_init(s, seed);
+  return sp_box_obj(s, SP_BUILTIN_OBJECT);
+}
+static inline sp_RbVal sp_enum_sum_step(sp_RbVal state, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(state);
+  SP_GC_ROOT_RBVAL(value);
+  sp_sum_step((sp_SumState *)state.v.p, value);
+  return sp_box_nil();
+}
+static inline sp_RbVal sp_enum_sum_result(sp_RbVal state) {
+  return sp_sum_result((sp_SumState *)state.v.p);
+}
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);  /* defined below, after sp_enum.h */
 /* The count-taking reads of Array's surface, for a receiver carried in a poly
    slot -- an array read out of a nested Array or Hash answers Array to #class

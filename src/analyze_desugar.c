@@ -20128,6 +20128,21 @@ static int fwd_subtree_may_rebind(Compiler *c, int e, int cx) {
   return nt_kind(nt, cx) != NK_LocalVariableReadNode || fwd_local_closure_written(c, cx);
 }
 
+/* A streaming helper requires a block. Split a nullable local before
+   renaming the call so the nil arm retains the original operation.
+   Moving the test ahead of the arguments is safe only for a stable read. */
+int an_stream_block_pass(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  int ex = nt_ref(nt, blk, "expression");
+  if (nt_int(nt, blk, "fwd_non_nil", 0) || nt_int(nt, blk, "fwd_nil_tested", 0) ||
+      fpi_blk_arg_nonnil(nt, comp_parent_map(c), id, ex)) return 1;
+  if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode || nt_safe_nav(nt, id)) return 0;
+  TyKind type = infer_type(c, ex);
+  if ((type != TY_PROC && type != TY_POLY) || fwd_subtree_may_rebind(c, nt_ref(nt, id, "receiver"), ex) ||
+      fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)) return 0;
+  return fwd_nil_test_kept_forward(c, id, blk) ? -1 : 0;
+}
+
 /* Does any class, module or the top level define an instance method `name`? */
 /* (the names, made once for the scopes as they are: asked of every boxed receiver's call, the walk over every
    scope was most of desugar_value_callable_forwards on a program of many methods) */

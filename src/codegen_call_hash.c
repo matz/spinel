@@ -689,7 +689,9 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " SP_GC_ROOT(_t%d); %s _t%d = ", trp, c_type_name(rt), to);
     if (empty) buf_puts(b, eb.p); else if (cvk != TY_UNKNOWN) buf_puts(b, cv.p ? cv.p : "NULL"); else emit_expr(c, argv[0], b);
     free(eb.p); free(cv.p);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash_replace(_t%d, _t%d);", to, hn, trp, to);
+    buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
+    if (!keep_default) buf_printf(b, " sp_hash_iter_check_replace(_t%d, _t%d);", trp, to);
+    buf_printf(b, " sp_%sHash_replace(_t%d, _t%d);", hn, trp, to);
     if (!keep_default) {
       buf_printf(b, " if (_t%d && _t%d) { sp_gc_wb((void *)_t%d); _t%d->default_v = _t%d->default_v;",
                  trp, to, trp, trp, to);

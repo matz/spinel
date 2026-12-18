@@ -10192,15 +10192,13 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) { v =
 /* A merge block can change the source. Keep its original keys in order
    and read each surviving entry at the time the walk reaches it. */
 sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h);
-/* A positional hint for the next surviving key, with a lazy raw-key
-   index when deletions shift the order. The caller roots tab across yields. */
+/* The caller roots hashes before beginning a walk and across yields. */
 typedef struct {
-  sp_IntArray *tab;
-  sp_int cap;
-  uint32_t built_gen;
+  sp_IntArray *hashes;
   sp_int pos;
 } sp_hash_cursor;
-int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_RbVal *out_v);
+sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
+int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key
    it cannot represent is skipped rather than mistyped. Backs the splatted

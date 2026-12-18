@@ -101,6 +101,11 @@ class Copies
   def paren(f, xs = (g = f; g ? [W.new(1)] : [W.new(2)])) = xs.sum { |a| a.n }
   # a block form built inside the block is built at the parameter's kind
   def built(xs = LOCK.synchronize { Array.new(2) { W.new(4) } }) = xs.sum { |a| a.n }
+  # an empty `[]` it answers adds no value, as a `[]` default does not
+  def none(xs = LOCK.synchronize { [] })
+    xs << W.new(7)
+    xs.sum { |a| a.n }
+  end
 end
 LOCK = Mutex.new
 
@@ -134,3 +139,4 @@ puts c.plain, c.plain([W.new(2)]), c.fill, c.fill([W.new(2)])
 puts c.pick(true), c.pick(false), c.pick(true, [W.new(3)])
 puts c.locked, c.locked([W.new(2)]), c.paren(true), c.paren(false), c.paren(true, [W.new(3)])
 puts c.built, c.built([W.new(2)])
+puts c.none([W.new(3)]), c.none

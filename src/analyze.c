@@ -23446,6 +23446,13 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
       }
       break;
     }
+    /* an empty `[]` inside a wrapper is not built at the parameter's kind
+       (only an empty `[]` that is the default itself is, above), so keep
+       the parameter boxed */
+    if (t != v && t >= 0 && is_empty_array_literal(nt, t, c->node_cap)) {
+      sl[i].alive = 0;
+      continue;
+    }
     int vr = t >= 0 && nt_kind(nt, t) == NK_CallNode ? nt_ref(nt, t, "receiver") : -1;
     if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
         is_array_new(nt_str(nt, vr, "name"), nt_str(nt, t, "name")) && !oa_built_array_arg(c, t)) {

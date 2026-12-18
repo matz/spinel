@@ -12,3 +12,14 @@
 "synced"
 true
 2
+"refused flush"
+"abc"
+2
+"refused flush"
+"refused flush"
+"abcdef"
+5
+"refused flush"
+2
+"abc"
+[TypeError, "can't convert FlushBlank to Integer (FlushBlank#to_int gives BasicObject)"]

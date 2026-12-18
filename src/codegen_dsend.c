@@ -178,7 +178,7 @@ static const char *dt_entry(Compiler *c, int mi, int cls, int *amin, int *amax) 
   ArmProbe ap;
   arm_probe_begin(c, &ap, &pre);
   const char *volatile fn = NULL;
-  if (setjmp(g_unsup_recover) == 0) fn = cls >= 0 ? emit_method_dsend_entry_cls(c, mi, cls, amin, amax) : emit_method_dsend_entry(c, mi, amin, amax);
+  if (setjmp(g_unsup.recover) == 0) fn = cls >= 0 ? emit_method_dsend_entry_cls(c, mi, cls, amin, amax) : emit_method_dsend_entry(c, mi, amin, amax);
   else { fn = NULL; arm_probe_dropped(&ap); }
   arm_probe_end(c, &ap, fn != NULL);
   /* (an entry whose binding left statements for its caller has no caller to put them) */

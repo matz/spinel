@@ -1,0 +1,4 @@
+"+09:00"
+nil
+[:localtime, :localtime=, :time_format, :time_format=, :timezone, :timezone=]
+{time_format: [:string, {default: nil}], localtime: [:bool, {default: true}], timezone: [:string, {default: nil}], hidden: [:string, {skip_accessor: true}]}

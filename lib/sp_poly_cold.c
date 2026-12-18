@@ -21508,6 +21508,20 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       }
       return recv;
     }
+    if (bang) {
+      /* Walk the original keys, reading the value only when reached.
+         A deletion in the callback must not reinsert the key. */
+      int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL);
+      sp_hash_cursor cur = {0}; SP_GC_ROOT(cur.tab);
+      sp_PolyArray *ks = sp_poly_hash_snapshot_keys(recv); SP_GC_ROOT(ks);
+      for (sp_int i = 0; i < ks->len; i++) {
+        sp_RbVal k = ks->data[i], v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
+        if (!sp_hash_snapshot_value(recv, &cur, k, &v)) continue;
+        v = sp_penum_call1(blk, v);
+        if (sp_poly_has_key(recv, k)) sp_poly_set_poly(recv, k, v);
+      }
+      return recv;
+    }
     sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
     for (sp_int i = 0; i < sp_poly_length(recv); i++) {   /* the block may change it */
       sp_RbVal k, v;
@@ -21516,8 +21530,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       if (keys) sp_PolyPolyHash_set(out, sp_penum_call1(blk, k), v);
       else sp_PolyPolyHash_set(out, k, sp_penum_call1(blk, v));
     }
-    sp_RbVal r = sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
-    return bang ? sp_poly_hash_transform_splice(recv, r, keys) : r;
+    return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
   if (op == SP_PENUM_TO_H) {
     /* Hash#to_h yields the key and the value as two values, where map

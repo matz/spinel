@@ -484,6 +484,8 @@ int desugar_respond_to_missing(Compiler *c) {
     int sn;
     if (computed) {
       sn = nt_new_node(nt, "CallNode");
+      /* Method-name coercion does not send to_sym to a String subclass. */
+      nt_mark_builtin_call(nt, sn);
       nt_node_set_str(nt, sn, "name", "to_sym");
       nt_node_set_ref(nt, sn, "receiver", rtm_read(c, nt, id, a0, tn, ntemp));
     }

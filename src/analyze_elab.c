@@ -8781,6 +8781,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       int word = lr_word_overridden(x->c, cls, nm, p, &guard, NULL);
       int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL, &replacement) : ELAB_NO;
       if (word == ELAB_YES || send == ELAB_YES) {
+        /* The replacement gets the results of its arguments. A nested
+           def still runs in the caller's frame with its own visibility. */
+        for (int i = 0; i < ac; i++)
+          if (nt_kind(nt, av[i]) == NK_DefNode) lr_def(x, av[i], fc, fs, *vs, may);
         nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
         if (send == ELAB_YES && replacement > 0) {
           nt_node_set_int((NodeTable *)nt, node, "vis_send_source", replacement);

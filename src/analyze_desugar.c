@@ -20487,7 +20487,7 @@ int an_stream_block_pass(Compiler *c, int id, int blk) {
       fpi_blk_arg_nonnil(nt, comp_parent_map(c), id, ex)) return 1;
   if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode || nt_safe_nav(nt, id)) return 0;
   TyKind type = infer_type(c, ex);
-  if ((type != TY_PROC && type != TY_POLY) || fwd_subtree_may_rebind(c, nt_ref(nt, id, "receiver"), ex) ||
+  if ((type != TY_PROC && type != TY_POLY && type != TY_NIL) || fwd_subtree_may_rebind(c, nt_ref(nt, id, "receiver"), ex) ||
       fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)) return 0;
   return fwd_nil_test_kept_forward(c, id, blk) ? -1 : 0;
 }

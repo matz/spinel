@@ -1146,6 +1146,7 @@ int lower_row_spliced(const NodeTable *nt, int family);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
+int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
@@ -1516,6 +1517,9 @@ int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
+/* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
+   method, its message as CRuby's (call_plan.c) */
+int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
@@ -1863,6 +1867,7 @@ int poly_ivar_set_class(Compiler *c, int k);
 int is_builtin_reopen(const char *name);
 char **dsend_candidates(Compiler *c, int *out_n);
 int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
+int dsend_env_mode(void);   /* SPINEL_DSEND at compile time: 1 table, 2 switch, 0 unset (codegen_dsend.c) */
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* codegen_call.c */
 
 int infer_cext_builtin_constant(Compiler *c, int node);

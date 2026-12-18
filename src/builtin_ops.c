@@ -384,6 +384,8 @@ const BuiltinZeroOp *bop_zero_find(TyKind recv, const char *name) {
    lookups go through the sorted index below. */
 static const BuiltinOp bop_rows[] = {
   /* receiverless builtins (BOP_KERNEL): a call with no receiver that cplan_kernel_row hands to its row; the result is the row's, the text is over the arguments. BOPF_INTERNAL: the compiler's own calls, which the program neither writes nor shadows. */
+  { BOP_KERNEL, "__undef_missing", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
+    "sp_raise_undef_absent($b0, $s1, $s2, $s3)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
   { BOP_KERNEL, "__env_to_h",  0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_to_h()", 0, 0, BOPF_INTERNAL },  /* the desugared ENV snapshot (#2742) */
   /* (one representation: a String Hash holds the String it is handed, and ENV a frozen copy; ENV itself as a value is a snapshot that copies what is stored into it) */
   { BOP_KERNEL, "__env_value", 0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_value()", 0, 0, BOPF_INTERNAL },

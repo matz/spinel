@@ -8180,12 +8180,26 @@ static void emit_pd_cell_alias(Compiler *c, LocalVar *plv, const char *uniq) {
    code: an earlier parameter is the inline's renamed local, and self is the
    receiver. Setup the default hoists would land ahead of the whole call,
    before those parameters are bound, so it stays inside the value. */
+/* A callee default can create a closure. Its receiver is the one
+   installed for the default, even inside a rebound caller's lambda.
+   Supplied arguments retain the caller's entire receiver context. */
+typedef struct { CgSelfBind self; int rself; } DefaultSelf;
+static DefaultSelf default_self_bind(const char *self, const char *deref, int cls) {
+  DefaultSelf saved = { cg_self_bind(self, deref, cls), g_ie_rself_on };
+  g_ie_rself_on = 0;
+  return saved;
+}
+static void default_self_leave(DefaultSelf saved) {
+  cg_self_unbind(saved.self);
+  g_ie_rself_on = saved.rself;
+}
+
 static const Scope *g_inl_dflt_on_recv = NULL;
 static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   const Scope *sv_on_recv = g_inl_dflt_on_recv;
   g_inl_dflt_on_recv = g_inl_dflt_self ? m : NULL;
   int sv_nren = g_nren;
-  CgSelfBind sv_sb = cg_self_bind(g_inl_dflt_self ? g_inl_dflt_self : g_self,
+  DefaultSelf sv_sb = default_self_bind(g_inl_dflt_self ? g_inl_dflt_self : g_self,
                                   g_inl_dflt_self ? g_inl_dflt_deref : g_self_deref,
                                   g_inl_dflt_class >= 0 ? g_inl_dflt_class : g_emitting_class_id);
   RenHide dh;
@@ -8206,7 +8220,7 @@ static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   cg_pre_leave(sv_pre);
   g_inl_dflt_scope = m;
   if (hid) ren_unhide(&dh);
-  g_nren = sv_nren; cg_self_unbind(sv_sb);
+  g_nren = sv_nren; default_self_leave(sv_sb);
   if (pre.len) buf_printf(out, "({\n%s%s; })", pre.p, val.p ? val.p : "");
   else buf_puts(out, val.p ? val.p : "");
   free(pre.p); free(val.p);
@@ -8226,7 +8240,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
     return;
   }
   const char *sv_arm = g_arm_self;
-  CgSelfBind sv_sb = cg_self_bind(g_arm_self, "->", m->class_id);
+  DefaultSelf sv_sb = default_self_bind(g_arm_self, "->", m->class_id);
   g_arm_self = NULL;
   /* Only omitted expressions belong to the callee. A yield here uses
      the same proc as the body, even if the caller has its own block. */
@@ -8244,7 +8258,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
   g_current_scope_is_lowered = sv_lowered;
   g_cg.yield = sv_yield;
   g_arm_self = sv_arm;
-  cg_self_unbind(sv_sb);
+  default_self_leave(sv_sb);
 }
 
 static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out);
@@ -8409,7 +8423,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
     int dvP = m->pdefault[idx];
     /* The default runs on the callee. As for a provided argument, bind
        the selected String itself, including a captured receiver's ivar. */
-    CgSelfBind sv_sb = { g_self, g_self_deref, g_emitting_class_id };
+    DefaultSelf sv_sb = default_self_bind(g_self, g_self_deref, g_emitting_class_id);
     char dself[32];
     dflt_self_enter(m, dvP, dself, sizeof dself);
     if (dvP < 0) buf_puts(out, "sp_strface_h_bytes((&(\"\\xff\")[1]))");
@@ -8427,7 +8441,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       }
       else emit_strbuf_handle_of(c, dvP, out);
     }
-    cg_self_unbind(sv_sb);
+    default_self_leave(sv_sb);
     return;
   }
   /* An unused/unresolved param is declared poly (sp_RbVal) in the method
@@ -8816,7 +8830,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   int dv = m->pdefault[idx];
   NodeKind dk = nt_kind(c->nt, dv);
   /* (in the callee's context: dflt_self_enter) */
-  CgSelfBind sv_sb_dv = { g_self, g_self_deref, g_emitting_class_id };
+  DefaultSelf sv_sb_dv = default_self_bind(g_self, g_self_deref, g_emitting_class_id);
   char dv_self9[32];
   dflt_self_enter(m, dv, dv_self9, sizeof dv_self9);
   if (dv < 0) {
@@ -8882,7 +8896,7 @@ else if (dk == NK_NilNode) {
      oint form (a plain default is wrapped as never nil) */
   else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
-  cg_self_unbind(sv_sb_dv);
+  default_self_leave(sv_sb_dv);
 }
 
 /* Emit a comma-separated argument list filling defaults for omitted
@@ -11261,6 +11275,51 @@ int default_refs_earlier_param(Compiler *c, Scope *m) {
 }
 
 static void emit_argument_error(const char *msg);
+/* Convert ** where it stands. Both the keyword Hash and any parameter
+   binding that reads the operand must see the same converted value. */
+static void emit_arg_spread(Compiler *c, int v) {
+  Repr vr = repr_of(c, v);
+  TyKind t = vr.as_ty;
+  if (vr.kind == RK_BOXED) {
+    /* converted into the temp the binding reads, which merges the Hash
+       (or nil) it holds: converted apart, the binding converted the
+       operand again and a #to_hash ran twice */
+    if (!arg_ran_first(v, 0)) emit_arg_temp(c, v);
+    for (int o = g_n_argov - 1; o >= 0; o--)
+      if (g_argov_node[o] == v) { emit_kw_splat_conv_temp(c, g_argov_text[o]); break; }
+  }
+  else if (kw_splat_bad_cls(c, t)) emit_kw_splat_bad_operand(c, v);
+}
+
+/* A dynamic call can use the whole keyword Hash or bind the individual
+   arguments. Keep each operand as the literal encounters it. */
+void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
+  const NodeTable *nt = c->nt;
+  int v = nt_ref(nt, elem, "value");
+  int key = nt_ref(nt, elem, "key");
+  if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode)
+    emit_arg_first(c, key, 1, g_pre);
+  if (v < 0) return;
+  emit_arg_first(c, v, 1, g_pre);
+  if (nt_kind(nt, elem) != NK_AssocSplatNode) return;
+  emit_arg_spread(c, v);
+  /* A later expression can mutate the source before an initializer binds
+     it. Copy the storage without calling a subclass's initialize_copy. */
+  int t = ran_first_temp_of(v);
+  if (!snapshot || t < 0) return;
+  Repr r = repr_of(c, v);
+  if (r.kind == RK_BOXED)
+    buf_printf(g_pre, "if (_t%d.tag != SP_TAG_NIL) _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);\n",
+               t, t, t);
+  else if (ty_is_hash(r.as_ty))
+    buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+}
+
+void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {
+  for (int i = 0; i < argc - 1; i++) emit_arg_first(c, argv[i], 1, g_pre);
+  emit_held_keyword_hash(c, argv[argc - 1], block);
+}
+
 /* See codegen_internal.h. CRuby evaluates every argument before the callee
    refuses them or judges a keyword, and converts each `**` operand where it
    stands, so its TypeError comes ahead of the values after it and of any
@@ -11271,20 +11330,8 @@ void emit_args_run(Compiler *c, const int *argv, int argc) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv; i++) {
-    int v = vals[i];
-    emit_arg_first(c, v, value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
-    if (ds[i] != 1) continue;
-    Repr vr = repr_of(c, v);
-    TyKind t = vr.as_ty;
-    if (vr.kind == RK_BOXED) {
-      /* converted into the temp the binding reads, which merges the Hash
-         (or nil) it holds: converted apart, the binding converted the
-         operand again and a #to_hash ran twice */
-      if (!arg_ran_first(v, 0)) emit_arg_temp(c, v);
-      for (int o = g_n_argov - 1; o >= 0; o--)
-        if (g_argov_node[o] == v) { emit_kw_splat_conv_temp(c, g_argov_text[o]); break; }
-    }
-    else if (kw_splat_bad_cls(c, t)) emit_kw_splat_bad_operand(c, v);
+    emit_arg_first(c, vals[i], value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
+    if (ds[i] == 1) emit_arg_spread(c, vals[i]);
   }
   free(vals); free(ds);
 }
@@ -14671,29 +14718,29 @@ else {
            default a missing key falls back to reads the callee's self, as
            the defaults below do: `def m(k1: @d)` called `C.new.m(**h)` read
            the caller's @d, and at the top level named no self at all. */
-        CgSelfBind sv_sb = cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
+        DefaultSelf sv_sb = default_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
         emit_ds_param_extract(c, pm, k, ds_tmp_d, ds_type_d, &ab);
-        cg_self_unbind(sv_sb);
+        default_self_leave(sv_sb);
       }
       else if (by_splat) {
         /* from the gather or the splat spread in place; a default past its
            end reads the callee's self, as the defaults below do: `def m(a =
            @x, c)` read the caller's */
-        CgSelfBind sv_sb = cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
+        DefaultSelf sv_sb = default_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
         if (from == ARG_GATHERED) emit_gathered_param(c, pm, k, splat_tmp_d, &ab);
         /* the dispatch binds each argument to a rooted temp of its own:
            an element's handle is held there, with no second root */
         else emit_elem_param(c, pm, k, L.arg[k], splat_tmp_d, splat_at_d, L.gather, 0, &ab);
-        cg_self_unbind(sv_sb);
+        default_self_leave(sv_sb);
       }
       else {
         /* Default expressions (e.g. `@ivar * 10`) reference the callee's self and
            callee's class, not the caller's. Temporarily redirect both. A value-
            type receiver is a by-value struct, so its ivars dereference with `.`,
            not `->` (without this, `def m(r = @r)` emits `selfval->iv_r`). */
-        CgSelfBind sv_sb = provided < 0
-          ? cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
-          : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
+        DefaultSelf sv_sb = provided < 0
+          ? default_self_bind(dself, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
+          : (DefaultSelf){ { g_self, g_self_deref, g_emitting_class_id }, g_ie_rself_on };
         /* a provided argument is the caller's expression: a caller local that
            happens to share a parameter's name must not resolve to the temp */
         RenHide pd_h;
@@ -14709,7 +14756,7 @@ else {
         }
         else emit_arg_or_default(c, pm, k, provided, &ab);
         if (provided >= 0) ren_unhide(&pd_h);
-        cg_self_unbind(sv_sb);
+        default_self_leave(sv_sb);
       }
       free(dself_b.p);
       Repr pr = p ? repr_of_slot(c, p) : repr_of(c, k < argc ? argv[k] : -1);

@@ -17254,7 +17254,7 @@ static int cext_pin_array_producer(Compiler *c, int v) {
     nt_replace_ref_in_place(nt, parent, v, parens);
     nt_replace_arr_in_place(nt, parent, v, parens);
   }
-  nt_version_bump_unnoted(nt);
+  nt->version++;
   for (int q = 0; q < c->nscopes; q++) {
     Scope *other = &c->scopes[q];
     if (q != si && other->body == scope->body) {

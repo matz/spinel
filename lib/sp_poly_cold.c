@@ -4154,6 +4154,15 @@ SP_COLD void sp_case_opts_check(sp_int argc, const sp_RbVal *o, int down, sp_RbV
   sp_raise_cls("ArgumentError", "invalid option");
 }
 
+/* A failed singleton alias reports its source Symbol and the singleton
+   class it tried to read, even when the source has never been live. */
+SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, const char *owner) {
+  const char *msg = sp_sprintf("undefined method '%s' for class '#<Class:%s>'", name, owner);
+  sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(cls)}));
+  sp_exc_stage_name(name);
+  sp_raise_cls("NameError", msg);
+}
+
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
   /* The receiver is staged and the arguments are rooted before the list is
      allocated: one that is a temporary (`mk(x).zork`, `5.zork("a" + s)`) is

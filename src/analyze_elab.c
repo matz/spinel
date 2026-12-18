@@ -10879,6 +10879,26 @@ static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v);
 static int lr_ext_around(const LoadRecord *r, const NodeTable *nt, const int *par, int n, int node);
 static void lr_run_points(Compiler *c);
 static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
+/* A saved block starts behind an explicit singleton undef. If there
+   is just one possible later definition, the alias can copy its body.
+   The source's version cell decides whether it exists at invocation. */
+static const LrDef *lr_kept_alias_source(Compiler *c, const LrHist *h, const LrDef *d) {
+  const LrStmt *st = lr_stmt_of(c->lrec, d->node);
+  if (!h->b || !st || !st->kept) return NULL;
+  LoadPoint p = elab_point_of(c, d->node);
+  if (!elab_cmethod_stops_at(c, h->a, d->target, p)) return NULL;
+  const LrHist *src = lr_hist(c->lrec, h->a, 1, d->target, 0);
+  const LrDef *source = NULL;
+  for (int q = 0; src && q < src->n; q++) {
+    const LrDef *v = &src->v[q];
+    if (v->unplaced || v->body) return NULL;
+    if (elab_cmp(elab_point_of(c, v->node), p) == PROG_BEFORE || v->kind == LR_UNDEF) continue;
+    if (v->kind != LR_DEF || v->may || source) return NULL;
+    source = v;
+  }
+  return source;
+}
+
 static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved);
 /* Settle the singleton entries after lr_words_refine has determined which
    names a multi-name visibility change actually reached. */
@@ -10895,6 +10915,13 @@ static void lr_settle_singleton_entries(Compiler *c) {
       if (saved >= 0 || v->kind == LR_ALIAS) {
         int was = v->vis;
         saved = lr_record_alias_visibility(c, r->hist[i].a, v, saved);
+        if (v->kind == LR_ALIAS && v->target && !v->body && !v->record_ctor) {
+          const LrDef *source = lr_kept_alias_source(c, &r->hist[i], v);
+          if (source) {
+            v->kept_source = source->node + 1;
+            v->vis = source->vis;
+          }
+        }
         changed |= was != v->vis;
       }
       if (v->kind != LR_COPY || v->scope > 0 || !v->target) continue;
@@ -25294,7 +25321,7 @@ static int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   int body = -1, bvis = -1;
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
-    if (v->body && v->kind <= LR_VIS && v->kind != LR_UNDEF && v->kind != LR_REMOVE) bvis = v->vis, body = body < 0 ? v->node : body;
+    if ((v->body || v->kept_source) && v->kind <= LR_VIS && v->kind != LR_UNDEF && v->kind != LR_REMOVE) bvis = v->vis, body = body < 0 ? v->node : body;
     int ap = v->kind > LR_VIS ? 0 : lr_applied(c, h, v);
     if (!ap) continue;
     s->node = v->node;
@@ -25505,6 +25532,9 @@ void elab_absent_aliases(Compiler *c) {
     for (int j = 0; j < h->n; j++) {
       LrDef *v = &h->v[j];
       if (v->kind != LR_ALIAS || !v->target || v->unplaced || v->body || v->absent) continue;
+      /* A kept alias with a known later definition checks the source
+         version when invoked. Its earlier undef is not a permanent miss. */
+      if (v->kept_source) continue;
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
       int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
@@ -25514,11 +25544,17 @@ void elab_absent_aliases(Compiler *c) {
       int reopen = h->a != LR_MAIN && h->a == comp_core_class(c, CORE_CLASS_REOPEN);
       const char *cn = h->a == LR_MAIN ? "Object" : reopen ? "Class" : comp_class_anonymous(c, h->a) ? NULL : class_ruby_name(c, h->a);
       if (!cn) continue;
-      char msg[512];
-      int mod = h->a != LR_MAIN && !reopen && comp_class_is_module(c, &c->classes[h->a]);
-      if (h->b) snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", v->target, cn);
-      else snprintf(msg, sizeof msg, "undefined method '%s' for %s '%s'", v->target, mod ? "module" : "class", cn);
-      nt_node_set_str(nt, v->node, "alias_absent", msg);
+      if (h->b && h->a >= 0) {
+        /* Keep the source name and owner for NameError#name and #receiver. */
+        nt_node_set_int(nt, v->node, "alias_absent_owner", h->a);
+        nt_node_set_str(nt, v->node, "alias_absent", v->target);
+      } else {
+        char msg[512];
+        int mod = h->a != LR_MAIN && !reopen && comp_class_is_module(c, &c->classes[h->a]);
+        if (h->b) snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", v->target, cn);
+        else snprintf(msg, sizeof msg, "undefined method '%s' for %s '%s'", v->target, mod ? "module" : "class", cn);
+        nt_node_set_str(nt, v->node, "alias_absent", msg);
+      }
       v->absent = 1;
       dropped = 1;
     }
@@ -25670,9 +25706,11 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
     if (h->a < 0) continue;
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if (d->kind != LR_ALIAS || !d->body || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
+      if (d->kind != LR_ALIAS || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
+      int source = d->kept_source ? elab_def_scope_of(c, d->kept_source - 1) : d->scope;
+      if (!d->body && source <= 0) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
-      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, d->target, d->scope, 1 };
+      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, d->target, source, d->body != 0 };
     }
   }
   *n = k;

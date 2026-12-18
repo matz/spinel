@@ -18352,13 +18352,15 @@ static int cplan_user_names(Compiler *c, const char *name) {
    so refusing a call in it would fail a program that merely contains it.
    walk_scope assigns every node -- including those inside blocks -- the
    enclosing method's scope, and the emit loop emits a scope's body only when
-   it may run as itself (comp_scope_may_run) */
+   it may run as itself (comp_scope_may_run), and some call may run it: one
+   that only calls with a count of arguments it cannot take raise
+   ArgumentError first (comp_scope_only_miscalled) */
 static int cplan_reachable(Compiler *c, int id) {
   if (nt_int(c->nt, id, "refusal_dead", 0)) return 0;
   int proc = nt_int(c->nt, id, "refusal_proc", -1);
   if (proc >= 0 && proc_literal_uncalled(c, proc)) return 0;
   int sc = c->nscope[id];
-  return sc >= 0 && sc < c->nscopes && comp_scope_may_run(c, sc);
+  return sc >= 0 && sc < c->nscopes && comp_scope_may_run(c, sc) && !comp_scope_only_miscalled(c, sc);
 }
 
 int g_dedit_send_refusal = -1;

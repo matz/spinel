@@ -1258,10 +1258,27 @@ static int cr_live_admitted(CrLive *lv, int k, const char *nm) {
 /* Reach scope t, or hold it for its class: a singleton method until a call
    that can run it (bound: a call resolved to it, once its class is named),
    an instance method until an instance can exist */
+static int g_cr_miscalled;   /* the mark being taken is a "\x09<scope>" one */
+/* Has scope t nothing more to gain from the mark being taken? One reached only
+   by a miscall still has to hear of a call that can run it. */
+static int cr_reach_settled(const Compiler *c, int t) {
+  const Scope *sc = &c->scopes[t];
+  return sc->reachable && (g_cr_miscalled || sc->reach_called);
+}
 static void cr_live_reach_as(CrLive *lv, int t, int bound) {
   Compiler *c = lv->c;
   Scope *sc = &c->scopes[t];
-  if (sc->reachable) return;
+  /* (asked at the mark, held or not: a held scope let through later by
+     another way counts as called, which only keeps its refusals) */
+  int first_call = !g_cr_miscalled && !sc->reach_called;
+  if (g_cr_miscalled) sc->reach_miscalled = 1;
+  else sc->reach_called = 1;
+  if (sc->reachable) {
+    /* (the companion below, reached with it by a miscall, runs from now on) */
+    int m = first_call && sc->reach_miscalled && sc->is_cmethod ? dsm_memo_companion(c, t) : -1;
+    if (m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node)) cr_live_reach_as(lv, m, 1);
+    return;
+  }
   int k = sc->class_id;
   if (k >= 0 && k < c->nclasses && lv->pend_c[k] != -2) {
     /* a copy the compiler made of a singleton method (an inherited or
@@ -1624,7 +1641,7 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
   for (int i = 0; i < ncalls && !lv->all; i++) {
     const char *nm = calls[i];
     if (nm && nm[0] == '\x08') nm++;
-    if (!nm || nm[0] == '\x01') continue;
+    if (!nm || nm[0] == '\x01' || nm[0] == '\x09') continue;
     if (nm[0] == '\x02' || nm[0] == '\x03') nm++;
     else if (nm[0] == '\x04') { nm = strchr(nm, ' ') + 1; nm += nm[0] == '\x03'; }
     for (int f = 0; finders[f]; f++) if (sp_streq(nm, finders[f])) { cr_live_all(lv); break; }
@@ -1819,7 +1836,7 @@ static void cr_live_end(CrLive *lv) {
    ("\x04<count> <name>", compute_reachable) */
 static void cr_reach_counted(CrLive *lv, int first, const int *link, int argc, int on_instance) {
   for (int t = first; t >= 0; t = link[t])
-    if (cr_name_reaches(lv->c, t, on_instance) && !lv->c->scopes[t].reachable && cplan_def_takes_argc(lv->c, t, argc))
+    if (cr_name_reaches(lv->c, t, on_instance) && !cr_reach_settled(lv->c, t) && cplan_def_takes_argc(lv->c, t, argc))
       cr_live_reach(lv, t);
 }
 
@@ -1953,7 +1970,7 @@ int an_fwd_name_arrives(const char *nm) {
 /* The method name a reach mark is of (compute_reachable's MARK_NAME): none
    for a mark of one scope */
 static const char *cr_fwd_base(const char *nm) {
-  if (!nm || nm[0] == '\x01' || nm[0] == '\x06') return NULL;
+  if (!nm || nm[0] == '\x01' || nm[0] == '\x06' || nm[0] == '\x09') return NULL;
   if (nm[0] == '\x04') {
     nm++;
     if (nm[0] >= '0' && nm[0] <= '9') { const char *sp = strchr(nm, ' '); if (sp) nm = sp + 1; }
@@ -2062,7 +2079,10 @@ void compute_reachable(Compiler *c, int typed) {
   cr_live_start(&lv);
   g_cr_typed = NULL; g_cr_untyped = NULL;
 
-  for (int s = 0; s < c->nscopes; s++) { c->scopes[s].reachable = 0; comp_touch_scope(c->scopes[s].idx); }
+  for (int s = 0; s < c->nscopes; s++) {
+    c->scopes[s].reachable = 0; c->scopes[s].reach_miscalled = c->scopes[s].reach_called = 0;
+    comp_touch_scope(c->scopes[s].idx);
+  }
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     /* The roots: the top level, a def with no name, initialize, and an
@@ -2135,28 +2155,36 @@ void compute_reachable(Compiler *c, int typed) {
      is a plain call, or "\x04<count> \x03<name>" a call on a known instance,
      whose positional argument count is known: the scopes of the name that can
      take that many (cr_reach_counted); the targets the call plan lists, and
-     those of a super, are marked "\x01<scope>". None of these
-     reaches a replaced method version, which only the calls bound to it
-     reach ("\x01<scope>", cr_collect_versions). */
+     those of a super, are marked "\x01<scope>", or "\x09<scope>" a target the
+     call passes a count of arguments it cannot take (comp_scope_only_miscalled).
+     None of these reaches a replaced method version, which only the calls
+     bound to it reach ("\x01<scope>", cr_collect_versions). */
   #define MARK_DYN(KEY) do { const char *_dn=(KEY); if(!anh_has(&cn_set,_dn)){ CN_ADD(_dn); \
       for(int _k=0;_k<c->nclasses;_k++){ if(comp_class_is_module(c,&c->classes[_k])) continue; \
         for(int _p=_k,_h=0;_p>=0&&_p<c->nclasses&&_h<64;_p=c->classes[_p].parent,_h++){ \
           int _t=comp_method_in_chain(c,_p,_dn+1,NULL); \
-          if(_t>=0 && !c->scopes[_t].reachable)cr_live_reach(&lv, _t); } } \
+          if(_t>=0 && !cr_reach_settled(c, _t))cr_live_reach(&lv, _t); } } \
       for(int _t=SN_FIRST(_dn+1);_t>=0;_t=sn_link[_t]) \
-        if(c->scopes[_t].class_id<0 && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
+        if(c->scopes[_t].class_id<0 && !c->scopes[_t].replaced && !cr_reach_settled(c, _t)) \
           cr_live_reach(&lv, _t); /* (main's singleton method too, `def self.m` at the top level) */ \
       { int _r=class_reopen_cmethod(c,-1,-1,_dn+1); \
-        if(_r>=0 && !c->scopes[_r].replaced && !c->scopes[_r].reachable) cr_live_reach(&lv, _r); \
+        if(_r>=0 && !c->scopes[_r].replaced && !cr_reach_settled(c, _r)) cr_live_reach(&lv, _r); \
         for(int _k=0;_k<c->nclasses;_k++){ int _t=comp_cmethod_in_chain(c,_k,_dn+1,NULL); \
-          if(_t>=0 && _t!=_r && !c->scopes[_t].replaced && !c->scopes[_t].reachable) cr_live_reach(&lv, _t); } } } } while(0)
+          if(_t>=0 && _t!=_r && !c->scopes[_t].replaced && !cr_reach_settled(c, _t)) cr_live_reach(&lv, _t); } } } } while(0)
   #define MARK_NAME1(NM) do { const char *_mn=(NM); \
     if(_mn && _mn[0]=='\x08') _mn++; else FW_SEEN(_mn); \
     if(_mn && _mn[0]=='\x01'){ int _t=atoi(_mn+1); \
-      if(_t>=0 && _t<c->nscopes && !c->scopes[_t].reachable){ cr_live_reach_as(&lv, _t, 1); \
+      if(_t>=0 && _t<c->nscopes && !cr_reach_settled(c, _t)){ cr_live_reach_as(&lv, _t, 1); \
         if(cr_scope_has_super(c, _t)) for(int _u=SN_FIRST(c->scopes[_t].name);_u>=0;_u=sn_link[_u]) \
-          if(!c->scopes[_u].reachable && c->scopes[_u].is_cmethod && cr_class_is_ancestor(c, c->scopes[_u].class_id, c->scopes[_t].class_id)) \
+          if(!cr_reach_settled(c, _u) && c->scopes[_u].is_cmethod && cr_class_is_ancestor(c, c->scopes[_u].class_id, c->scopes[_t].class_id)) \
             cr_live_reach_as(&lv, _u, 1); } } \
+    else if(_mn && _mn[0]=='\x09'){ int _t=atoi(_mn+1); \
+      /* (its body is still written out, and names its supers) */ \
+      if(_t>=0 && _t<c->nscopes && !c->scopes[_t].reachable){ g_cr_miscalled=1; cr_live_reach_as(&lv, _t, 1); \
+        if(cr_scope_has_super(c, _t)) for(int _u=SN_FIRST(c->scopes[_t].name);_u>=0;_u=sn_link[_u]) \
+          if(!cr_reach_settled(c, _u) && c->scopes[_u].is_cmethod && cr_class_is_ancestor(c, c->scopes[_u].class_id, c->scopes[_t].class_id)) \
+            cr_live_reach_as(&lv, _u, 1); \
+        g_cr_miscalled=0; } } \
     else if(_mn && _mn[0]=='\x02'){ MARK_DYN(_mn); } \
     else if(_mn && _mn[0]=='\x06'){ const char *_sep=strchr(_mn+1,'\x1f'); char _nb[300]; \
       if(_sep && (size_t)(_sep-(_mn+1))<sizeof _nb){ memcpy(_nb,_mn+1,(size_t)(_sep-(_mn+1))); _nb[_sep-(_mn+1)]=0; \
@@ -2166,11 +2194,11 @@ void compute_reachable(Compiler *c, int typed) {
     else if(_mn && _mn[0]=='\x07'){ if(!_mn[1] && !fw_all){ fw_all=1; fw_dirty=1; } } \
     else if(_mn && _mn[0]=='\x03'){ if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_mn+1)){ CN_ADD(_mn); \
       for(int _t=SN_FIRST(_mn+1);_t>=0;_t=sn_link[_t]) \
-        if(cr_name_reaches(c, _t, 1) && !c->scopes[_t].reachable) \
+        if(cr_name_reaches(c, _t, 1) && !cr_reach_settled(c, _t)) \
           cr_live_reach(&lv, _t); } } \
     else if(_mn && _mn[0]=='\x05'){ if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_mn+1)){ CN_ADD(_mn); \
       for(int _t=SN_FIRST(_mn+1);_t>=0;_t=sn_link[_t]) \
-        if(cr_class_side_scope(c, _t) && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
+        if(cr_class_side_scope(c, _t) && !c->scopes[_t].replaced && !cr_reach_settled(c, _t)) \
           cr_live_reach(&lv, _t); } } \
     else if(_mn && _mn[0]=='\x04'){ const char *_nm=strchr(_mn,' ')+1; int _in=_nm[0]=='\x03'; \
       if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_nm) && !anh_has(&cn_set,_nm+_in)){ \
@@ -2178,7 +2206,7 @@ void compute_reachable(Compiler *c, int typed) {
         cr_reach_counted(&lv, SN_FIRST(_nm+_in), sn_link, atoi(_mn+1), _in); } } \
     else if(_mn && !anh_has(&cn_set,_mn)){ CN_ADD(_mn); \
     for(int _t=SN_FIRST(_mn);_t>=0;_t=sn_link[_t]) \
-      if(!c->scopes[_t].replaced && !c->scopes[_t].reachable) \
+      if(!c->scopes[_t].replaced && !cr_reach_settled(c, _t)) \
         cr_live_reach(&lv, _t); } } while(0)
   /* a mark, then the parked marks it let through and theirs */
   #define MARK_NAME(NM) do { MARK_NAME1(NM); \
@@ -2406,7 +2434,7 @@ void compute_reachable(Compiler *c, int typed) {
        cplan_hook_entry: no call names it) */
     #define MARK_CONV(NM) do { MARK_NAME(NM); \
       for (int _k = 0; _k < c->nclasses; _k++) { int _e = cplan_hook_entry(c, _k, (NM), 0); \
-        if (_e >= 0 && !c->scopes[_e].replaced && !c->scopes[_e].reachable) cr_live_reach(&lv, _e); } } while (0)
+        if (_e >= 0 && !c->scopes[_e].replaced && !cr_reach_settled(c, _e)) cr_live_reach(&lv, _e); } } while (0)
     if (has_kint) { MARK_CONV("to_int"); MARK_CONV("to_str"); MARK_CONV("to_i"); }
     if (has_dkey || has_kenc) MARK_CONV("to_str");
     if (has_kcap) MARK_CONV("to_int");

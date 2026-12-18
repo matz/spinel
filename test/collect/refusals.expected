@@ -1114,6 +1114,30 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [promote] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb [default] rc=1
+spinel: test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb [promote] rc=1
+spinel: test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb [default] rc=1
+spinel: test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb [promote] rc=1
+spinel: test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [default] rc=1
+spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [promote] rc=1
+spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
+spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_replacing_itself_miscalled_first.rb [promote] rc=1
+spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_array_holding_a_string.rb [default] rc=1
 spinel: test/reject/class_macro_residual_array_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

@@ -405,8 +405,8 @@ static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_P
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
 /* A method supplied by the program can yield without rebinding self.
    Its body, not the spelling of the call, determines the target. */
-static int ie_builtin_class_runner(Compiler *c, int id, int sci) {
-  return sci < 0 || call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, NULL) < 0;
+static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml) {
+  return sci < 0 ? -1 : call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, ml);
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
@@ -1362,7 +1362,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && ie_builtin_class_runner(c, id, sci)) {
+    if (is_instance_eval_family(nm) && ie_class_runner_target(c, id, sci, NULL) < 0) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -2859,10 +2859,27 @@ int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
 }
 
-static int ie_direct_class_runner(Compiler *c, int call) {
-  int recv = nt_ref(c->nt, call, "receiver");
-  int sci = recv >= 0 ? class_recv_static_ci(c, recv) : -1;
-  return ie_builtin_class_runner(c, call, sci) ? sci : -1;
+/* A user method that only yields runs the block on its lexical self,
+   which may itself have been rebound. A proc passed by & can have a
+   different lexical parent, so only follow a literal block here. */
+static int ie_direct_class_runner(Compiler *c, int call, int block) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver");
+  int implicit = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  if (implicit && block < 0) return -1;
+  int sci = implicit ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
+  if (sci < 0) return -1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = ie_class_runner_target(c, call, sci, &ml);
+  if (ml.unsure) return -1;
+  if (mi < 0) return sci;
+  if (block < 0 || nt_ref(nt, call, "block") != block) return -1;
+  int def = c->scopes[mi].def_node;
+  int body = def >= 0 ? nt_ref(nt, def, "body") : -1, n;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return -1;
+  const int *stmts = nt_arr(nt, body, "body", &n);
+  if (n != 1 || nt_kind(nt, stmts[0]) != NK_YieldNode) return -1;
+  return implicit ? sci : ie_caller_class_value(c, call);
 }
 
 /* Protected singleton access is relative to the effective self. The
@@ -2892,17 +2909,10 @@ int ie_caller_class_value(Compiler *c, int id) {
       for (int f = 0; f < 2; f++)
         for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
           if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at)
-            return ie_direct_class_runner(c, v);
+            return ie_direct_class_runner(c, v, -1);
       return -1;
     }
-    /* A receiverless runner keeps the enclosing effective self. Look
-       outside this block, then rule out a user implementation there. */
-    int recv = nt_ref(c->nt, call, "receiver");
-    if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
-      int outer = ie_caller_class_value(c, call);
-      return ie_builtin_class_runner(c, call, outer) ? outer : -1;
-    }
-    return ie_direct_class_runner(c, call);
+    return ie_direct_class_runner(c, call, at);
   }
   return -1;
 }

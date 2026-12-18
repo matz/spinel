@@ -1,0 +1,96 @@
+[:new, [0, 0, 0, 0]]
+[:lt, [33000, 2, 0, 1022]]
+[:defl, 2, [33001, 2, 0, 0]]
+[:lt2, [73001, 2, 0, 1024]]
+[:flush, 567, [73001, 569, 0, 0]]
+[:lt2b, [93001, 569, 0, 1024]]
+[:params, [93001, 663, 0, 930]]
+[:fno, 94, [93001, 663, 0, 0]]
+[:ao5000, [93001, 663, 0, 5000]]
+[:lt3, [93004, 663, 0, 5000]]
+[:ao100, [93004, 663, 0, 100]]
+[:fin, 9, [93004, 672, 0, 0], true, false]
+[:reset, [0, 0, 0, 0]]
+[:gz, [3, 23, 0, 0]]
+[:raw, [3, 5, 0, 0]]
+[:brk, [200000, 2, 0, 1022], 0, [200000, 2, 0, 1022]]
+[:brk2, 1108, [200000, 1108, 0, 0]]
+[:h, [0, 0, 0, 50]]
+[:h2, 100, [33000, 100, 0, 0]]
+[:k, [73000, 2, 0, 99998], 569]
+[true, true, "stream is not ready", "stream is not ready", "", "stream is not ready", 0, 0, "stream is not ready"]
+[:inew, [0, 0, 0, 0]]
+[:i30, [30, 12, 0, 1012], 0, [30, 12, 0, 1012]]
+[:iend, 33000, [100, 33000, 0, 0], true]
+[:fni, "", [100, 33000, 0, 0]]
+[:iao, [0, 0, 0, 777]]
+[:iao2, [100, 33000, 0, 3995], 33004, [100, 33000, 0, 0]]
+[true, "", ""]
+[:brk, [16384], [65536, 16384, 34464, 16384]]
+[:fni, 34464, true, [65536, 16384, 0, 16384]]
+[:fno, 0, [65536, 16384, 0, 0]]
+[:fin, 49178, [65536, 65562, 0, 0]]
+[:brk2, [65536, 16384, 34464, 16384]]
+[:fin2, 83657, [100000, 100041, 0, 0]]
+[:ao_blk, [40000, 16384, 16384, 16384], [100000, 100042, 0, 5494]]
+[:ao_small, 5013, 794944197, [5001, 5013, 0, 0]]
+[:ao_3000, 2912, 3646937776, [2900, 2912, 0, 0]]
+[:ao_lt, [40000, 32798, 0, 17202]]
+[:ao_lt2, 70032, 1461664497, [70000, 70032, 0, 0]]
+[TypeError, "no implicit conversion of String into Integer"]
+[RangeError, "integer 1099511627776 too big to convert to 'int'"]
+0
+[0, 0, 0, 0]
+[2.9, [2, 16, 16]]
+[nil, [TypeError, "no implicit conversion from nil to integer"]]
+[0, [0, 16, 16]]
+[1, [1, 16, 16]]
+[100000, [100000, 16, 16]]
+5
+[2, 3, "abc"]
+[0, "", true, "abctail"]
+[0, "", "tail"]
+Zlib::StreamError
+6
+"abcabc"
+0
+2
+Zlib::Deflate data_type: Zlib::Error: stream is not ready
+Zlib::Deflate total_in: Zlib::Error: stream is not ready
+Zlib::Deflate total_out: Zlib::Error: stream is not ready
+Zlib::Deflate adler: Zlib::Error: stream is not ready
+Zlib::Deflate avail_in: 0
+Zlib::Deflate avail_out: 0
+Zlib::Deflate finished?: Zlib::Error: stream is not ready
+Zlib::Deflate stream_end?: Zlib::Error: stream is not ready
+Zlib::Deflate closed?: true
+Zlib::Deflate ended?: true
+Zlib::Deflate flush_next_in: ""
+Zlib::Deflate flush_next_out: ""
+Zlib::Deflate finish: Zlib::Error: stream is not ready
+Zlib::Deflate reset: Zlib::Error: stream is not ready
+Zlib::Deflate avail_out=: Zlib::Error: stream is not ready
+Zlib::Inflate data_type: Zlib::Error: stream is not ready
+Zlib::Inflate total_in: Zlib::Error: stream is not ready
+Zlib::Inflate total_out: Zlib::Error: stream is not ready
+Zlib::Inflate adler: Zlib::Error: stream is not ready
+Zlib::Inflate avail_in: 0
+Zlib::Inflate avail_out: 0
+Zlib::Inflate finished?: Zlib::Error: stream is not ready
+Zlib::Inflate stream_end?: Zlib::Error: stream is not ready
+Zlib::Inflate closed?: true
+Zlib::Inflate ended?: true
+Zlib::Inflate flush_next_in: ""
+Zlib::Inflate flush_next_out: ""
+Zlib::Inflate finish: Zlib::Error: stream is not ready
+Zlib::Inflate reset: Zlib::Error: stream is not ready
+Zlib::Inflate avail_out=: Zlib::Error: stream is not ready
+[3000, [36, 3000, 0, 0], "tail1", [36, 3000, 0, 0]]
+[[36, 3000, 0, 0], "", [36, 3000, 0, 0], "morex", [36, 3000, 0, 0]]
+[[36, 3000, 0, 70], 3002, [36, 3000, 0, 0]]
+["hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello ", [36, 3000, 0, 0], "", [36, 3000, 0, 0], "abc", [36, 3000, 0, 0]]
+[36, 3000, 0, 0]
+[244, "d tail"]
+[245, " tailx"]
+[0, 2048, 2045, "abc"]
+[1, 1, 2046, "abc"]

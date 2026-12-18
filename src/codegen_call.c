@@ -12816,6 +12816,35 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
   return 0;
 }
 
+/* `x == y` of a reopened Integer#== or Float#== where x may be nil: a nil x answers nil's ==, as CRuby's
+   NilClass#== does, where the method's receiver unwrapped the nil and raised. Opens
+   `({ <nil test> ? <nil's answer> : ` ahead of the method's call, which the caller closes with `; })`;
+   the receiver, a read with no effect, is read again. Answers 0, emitting nothing, for any other call. */
+static int core_eq_is_the_programs(Compiler *c, int id, int core);
+static int emit_reopen_nil_eq_open(Compiler *c, int id, int mi, int recv, TyKind rt, const char *name, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  /* (nil's answer in the method's own C type: a bool, or a box) */
+  TyKind mr = c->scopes[mi].ret;
+  if ((rt != TY_INT && rt != TY_FLOAT) || !sp_streq(name, "==") || argc != 1 || recv < 0 ||
+      !repr_has_opt(c, recv) || subtree_has_side_effect(c, recv) || nt_ref(nt, id, "block") >= 0 ||
+      nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_BlockArgumentNode ||
+      (mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[mi]) ||
+      core_eq_is_the_programs(c, id, CORE_NILCLASS))
+    return 0;
+  Repr ir = { .kind = mr == TY_POLY ? RK_BOXED : RK_SCALAR };
+  char ref[24];
+  buf_puts(b, "({ ");
+  emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
+  buf_puts(b, "!(");
+  emit_slot_truthy(rt, ref, b);
+  buf_printf(b, ") ? %s(sp_poly_nil_p(", ir.kind == RK_BOXED ? "sp_box_bool" : "");
+  emit_boxed(c, argv[0], b);
+  buf_puts(b, ")) : ");
+  return 1;
+}
+
 static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int recv, const char *name, Buf *b) {
   /* a yielding one has no function of its own: its proc form, with no
      block (a Float's, Symbol's, Range's or Time's named sp_Float_m, which
@@ -12823,6 +12852,7 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   if ((ci == comp_core_class(c, CORE_STRING) || c->scopes[mi].yields) &&
       emit_reopen_block_call(c, id, recv, mi, NULL, b)) return;
   if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+  int nil_eq = emit_reopen_nil_eq_open(c, id, mi, recv, repr_as_ty(c, recv), name, b);
   int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
                call_handle_read_as_bytes(c, id);
   if (wrap_b) buf_puts(b, "sp_strbuf_read(");
@@ -12834,6 +12864,7 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   emit_callee_block_arg(c, id, &c->scopes[mi], b);
   buf_puts(b, open ? "); })" : ")");
   if (wrap_b) buf_puts(b, ")");
+  if (nil_eq) buf_puts(b, "; })");
 }
 
 /* An implicit call can cross the selected receiver ABI in either direction. */
@@ -13059,7 +13090,18 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
 /* `x == nil` (or `!=`) on a boxed x: an object of a program class that
    defines `==` (or `!=`) answers by it, which need not be a Boolean
    (`def ==(o) = nil`). */
+/* Does the program reopen Integer#== or Float#== (or their !=), which a boxed number's == takes
+   (sp_poly_eq_value asks the hook under the class's id) */
+static int prim_num_eq_is_users(Compiler *c, int id) {
+  const int cores[] = { CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC, CORE_COMPARABLE, -1 };
+  for (int i = 0; cores[i] >= 0; i++) {
+    int k = comp_core_class(c, cores[i]);
+    if (k >= 0 && (call_target(c, id, k, "==", 0, NULL) >= 0 || call_target(c, id, k, "!=", 0, NULL) >= 0)) return 1;
+  }
+  return 0;
+}
 static int poly_nil_eq_is_users(Compiler *c, int id, int eq) {
+  if (prim_num_eq_is_users(c, id)) return 1;
   int md = comp_core_class(c, CORE_MATCHDATA);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
@@ -13084,6 +13126,12 @@ static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int arg, int eq
   if (arg >= 0) {
     buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); (void)(", tv);
     emit_expr_for_effect(c, arg, b); buf_puts(b, "); ");
+  }
+  /* (a number of a reopened Integer#== or Float#== takes it: sp_poly_eq_value, which asks objects too) */
+  if (prim_num_eq_is_users(c, id)) {
+    buf_printf(b, boxed ? "sp_poly_eq_value(_t%d, sp_box_nil(), %d); })" : "sp_poly_truthy(sp_poly_eq_value(_t%d, sp_box_nil(), %d)); })",
+               tv, !eq);
+    return;
   }
   buf_printf(b, "sp_RbVal _t%d; ", tu);
   if (!eq)
@@ -19678,25 +19726,6 @@ void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b) {
   else
     buf_printf(b, "gv_%s == %dLL", g->name, vis);
 }
-/* Is receiver r self: `self`, or the `__self` parameter that stands for it
-   in a scalar reopening copy? */
-static int recv_reads_self(const NodeTable *nt, int r) {
-  if (nt_kind(nt, r) == NK_SelfNode) return 1;
-  const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-  return rn && sp_streq(rn, "__self");
-}
-/* Does call id reach a method whatever its visibility: a call on self, a
-   send, a dispatch arm, or one the desugars let through? (A public_send,
-   stamped vis_enforce, is asked by its callers on its own.) */
-static int call_vis_exempt(const NodeTable *nt, int id, int recv) {
-  return recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_str(nt, id, "send_blind") ||
-         nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
-}
-
-/* See codegen_call_arms.h. */
-int dedit_call_vis_exempt(const NodeTable *nt, int id) {
-  return !nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
-}
 /* --plan-check: a call refused for its visibility binds no method */
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
   int r = emit_vis_refusal_x(c, id, b, 0, -1);
@@ -20150,7 +20179,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   /* a value of a reopened builtin class (Integer, String, true, ...) whose
      reopening declares the name private or protected, keyed as the
      dispatch's switch keys it */
-  if (may_refuse && (stamped || (!nt_int(nt, id, "self_call", 0) && !recv_reads_self(nt, vrecv)))) {
+  if (may_refuse && (stamped || (!nt_int(nt, id, "self_call", 0) && !an_recv_reads_self(nt, vrecv)))) {
     int tk = -1;
     for (int k = 0; k < c->nclasses; k++) {
       if (k == comp_core_class(c, CORE_OBJECT) || !class_is_builtin_reopen(c, k) ||
@@ -24589,7 +24618,7 @@ static int bool_side_closed_vis(Compiler *c, int id, int recv, int mi) {
   int ci = c->scopes[mi].class_id;
   if (!nm || ci < 0 || ci >= c->nclasses) return SP_VIS_PUBLIC;
   if (nt_str(nt, id, "vis_enforce")) return cplan_method_vis(c, id, ci, nm, 0, NULL);
-  if (call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
+  if (an_call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
   return method_vis_for_caller(c, id, ci, nm);
 }
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
@@ -25577,7 +25606,7 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
      answers nil */
   if (sn_guard_pending(c, id)) return 0;
   /* public_send refuses a closed method on self too */
-  if (!nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, recv)) return 0;
+  if (!nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, recv)) return 0;
   int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }

@@ -6111,6 +6111,19 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
   return 0;
 }
 
+/* Only lower a direct call when [] still meant the constructor at the
+   alias. Leave the class method table intact for dynamic receivers. */
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior) {
+  ClassInfo *cl = &c->classes[ci];
+  if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
+  /* A singleton prepend can answer either name ahead of the class. */
+  int n;
+  const LrMixin *mx = elab_class_mixins(c, ci, &n);
+  for (int j = 0; j < n; j++)
+    if (mx[j].kind == LR_SG_PREPEND) return 0;
+  return elab_public_builtin_alias(c, ci, cl->alias_new[i], "[]", cl->alias_node[i], prior);
+}
+
 /* The class or module body node `n` stands in, innermost first, or -1 at the
    top level: its nearest class or module ancestor. (A class body was the id
    range under its node, which held only while node ids ran through one
@@ -6254,6 +6267,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
   }
   comp_add_alias_from(cls, nw, od, s);
   alias_mark_sg(cls, s, singleton);
+  if (singleton && cls->is_struct && is_aref_name(od)) c->has_cm_builtin_alias = 1;
   /* In a reopened primitive, an alias of a name the program has not defined
      there yet names the builtin method: it keeps naming it when the class
      later defines or re-aliases that name (`alias_method :plus_without, :+`
@@ -6765,7 +6779,12 @@ void register_aliases(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (a[i].kind != LR_ALIAS || !a[i].target || a[i].cls < 0 || alias_replaced_later(a, n, i)) continue;
     acc[i] = alias_accessor_version(c, &a[i]);
-    int si = acc[i] ? -1 : alias_copy_source(c, &a[i]);
+    /* Struct and Data install [] on the singleton itself. An extend or
+       singleton include sits behind it, so do not copy that module's
+       implementation into the alias. A prepend still comes first. */
+    int record = a[i].sg && c->classes[a[i].cls].is_struct && is_aref_name(a[i].target) &&
+                 elab_builtin_cmethod_at(c, a[i].cls, "[]", elab_point_of(c, a[i].node));
+    int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i]);
     /* (the def is kept on the alias for register_alias_methods, which makes
        its copy: asked again there, a method made since, an accessor alias's
        `def foo = @foo` under another name, reads as a later def of the

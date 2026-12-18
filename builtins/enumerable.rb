@@ -485,20 +485,10 @@ module Enumerable
       end
       idx
     else
-      # unreached by the rewrite (desugar_builtin_enum_calls keeps the
-      # value-argument form `find_index(v)` and the blockless Enumerator
-      # form on the emitter); kept correct here for the same reason the
-      # other blockless arms are.
-      idx = nil
-      i = 0
-      each do |x|
-        if x
-          idx = i
-          break
-        end
-        i += 1
-      end
-      idx
+      # reached where the block is a value nil at run time (`&b`): the
+      # Enumerator, as the blockless call answers (the value-argument form
+      # `find_index(v)` stays on its emitter)
+      __enum_named(each)
     end
   end
 

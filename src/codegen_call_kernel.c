@@ -546,7 +546,14 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
       buf_printf(b, "({ sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", ak, t, ak, t);
-      if (at == TY_STRING) {
+      if (at == TY_STRING && node_may_be_null_nil(c, av[0])) {
+        /* a String that may be nil (a NULL handle): Array(nil) is [] */
+        int ts = ++g_tmp;
+        buf_printf(b, "sp_String *_t%d = ", ts); emit_strbuf_handle_of(c, av[0], b);
+        buf_printf(b, "; if (_t%d) ", ts);
+        emit_array_entry(b, ak, "push"); buf_printf(b, "(_t%d, _t%d)", t, ts);
+      }
+      else if (at == TY_STRING) {
         emit_array_entry(b, ak, "push"); buf_printf(b, "(_t%d, ", t);
         emit_strbuf_handle_of(c, av[0], b);
         buf_puts(b, ")");
@@ -695,7 +702,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
   if (!repr_of(c, av[0]).may_nil)
     buf_printf(b, "%s(_t%d, _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
-    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(_t%d), _t%d)", tf, ta);
+    buf_printf(b, "%s(sp_str_arg_not_nil(_t%d), _t%d)", str_format_fn_lit(NULL), tf, ta);
   return 1;
   return 0;
 }

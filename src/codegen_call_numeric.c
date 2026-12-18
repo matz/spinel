@@ -1293,6 +1293,14 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         if (repr_of(c, argv[0]).kind != RK_BOXED && repr_as_ty(c, argv[0]) == TY_BIGINT) {
           buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")");
         }
+        /* (and so does a boxed one that holds a Bignum, a local that may hold a String as well) */
+        else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+          int tv = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+          emit_boxed(c, argv[0], b);
+          buf_printf(b, "; _t%d.tag == SP_TAG_BIGINT && _t%d.v.p ? sp_bigint_shift_count((sp_Bigint *)_t%d.v.p) : sp_poly_arg_int_chk(_t%d); })",
+                     tv, tv, tv, tv);
+        }
         else emit_int_expr(c, argv[0], b);
         buf_printf(b, "; _t%d < 0 ? (sp_int)0 : (sp_int)(sp_bigint_to_int(sp_bigint_shr(_t%d, _t%d)) & 1); })",
                    tn, trv, tn);

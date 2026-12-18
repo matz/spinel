@@ -657,7 +657,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     free(eb.p); free(cv.p);
     buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
     if (keep_default) {
-      buf_printf(b, " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, _t%d, NULL))"
+      buf_printf(b, " if (sp_hash_iter_active(_t%d))"
                     " sp_poly_hash_transform_splice(sp_box_obj(_t%d, %s), sp_box_obj(_t%d, %s), %d); else ",
                  trp, trp, hash_box_cls(rt), to, hash_box_cls(rt), keys);
     }

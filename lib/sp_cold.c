@@ -5465,6 +5465,7 @@ void sp_Enumerator_scan(void *p) {
   sp_mark_rbval(e->source);
   sp_mark_string(e->meth);
   if (e->walk_buf) sp_gc_mark(e->walk_buf);
+  if (e->walk_of) sp_gc_mark(e->walk_of);
   if (e->insp_meth) { sp_mark_rbval(e->insp_src); sp_mark_rbval(e->insp_arg); }
 }
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth) { sp_gc_wb((void*)e);

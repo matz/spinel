@@ -635,7 +635,9 @@ end
 # finds the gem as the interpreter does, and spinel takes its directory. A
 # gem with an autoload of a path of the run time makes a binary in which
 # the interpreter runs all of the program, with each file of the gems in
-# the table. GEM_HOME names the gems of test/xpin/gems/rubygems.
+# the table. With --select, the interpreter runs the autoload and the
+# reads of its constants only. GEM_HOME names the gems of
+# test/xpin/gems/rubygems.
 def section_compile_gems(checks, root, _prefix, _sources)
   dir = project(root, "gems")
   home = File.join(dir, "rubygems")
@@ -647,17 +649,43 @@ def section_compile_gems(checks, root, _prefix, _sources)
   all = "xpin: the interpreter runs all of the program\n"
   gems = File.join(File.realpath(home), "gems")
   told = "xpin: #{gems}/datagem-1.2.0/lib/datagem.rb:6: the gem reads its own place on the disk (__dir__)\n#{all}"
-  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/report.rb", chdir: dir)
-  checks << ["gems: --dry-run names the line of a gem that needs the files of the gem",
-             st.success? && out == told && err.empty? && !File.exist?(File.join(dir, "report")), out + err]
-  # a gem that spinel compiles, with a read of a data file by __dir__
-  words = "xpin: #{gems}/wordgem-0.1.0/lib/wordgem.rb:4: the gem reads its own place on the disk (__dir__)\n#{all}"
-  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
-  checks << ["gems: a read of a data file by __dir__ is such a line", st.success? && out == words && err.empty?, out + err]
-  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/report.rb", "-o", "report", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/report.rb", "-o", "report", chdir: dir)
   built = st.success? && err.start_with?(told) && err.lines.last.start_with?("xpin: built report with the interpreter in ")
   checks << ["gems: a gem that needs its files makes the binary with the interpreter", built, err]
   FileUtils.mv(File.join(dir, "report"), away) if File.file?(File.join(dir, "report"))
+  # --select with such a gem: the interpreter runs the autoload and the
+  # reads of its constants, and the compiled part reads its own place as
+  # a path of this machine
+  datagem = "rubygems/gems/datagem-1.2.0/lib/datagem.rb"
+  machine = "the compiled part reads such a path as a path of this machine"
+  chosen = "xpin: #{datagem}:7: the interpreter runs the autoload\n" \
+           "xpin: #{datagem}:23: the interpreter runs the read of Alpha::NAME\n" \
+           "xpin: #{datagem}:23: the interpreter runs the read of Beta::NAME\n" \
+           "xpin: #{datagem}:6: the gem reads its own place on the disk (__dir__)\n" \
+           "xpin: #{machine} (5 places of the gems)\n" \
+           "xpin: spinel compiles the rest of the program, and the binary has the interpreter for those 3 places\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/report.rb", chdir: dir)
+  checks << ["gems: --select gives the interpreter an autoload of a path of the run, and the reads of its constants",
+             st.success? && out == chosen && err.empty? && !File.exist?(File.join(dir, "report")), out + err]
+  # a gem that spinel compiles, with a read of a data file by __dir__
+  words = "xpin: rubygems/gems/wordgem-0.1.0/lib/wordgem.rb:4: the gem reads its own place on the disk (__dir__)\n" \
+          "xpin: #{machine} (1 place of the gems)\n" \
+          "xpin: spinel compiles bin/words.rb, and the binary has no interpreter\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
+  checks << ["gems: --select tells a read of the place of a file in a gem that spinel compiles",
+             st.success? && out == words && err.empty?, out + err]
+  # the binary of such a choice reads the files of the autoload from the
+  # directory of the gem
+  auto, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autogem-1.0.0", "lib"), "bin/auto.rb", "you", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/auto.rb", "-o", "auto", chdir: dir)
+  checks << ["gems: --select makes the binary with the interpreter for an autoload and the reads of its constants",
+             st.success? && err.include?("autogem.rb:8: the interpreter runs the autoload\n") &&
+             err.include?("autogem.rb:10: the interpreter runs the read of HELLO\n") &&
+             err.lines.last.start_with?("xpin: built auto with the interpreter for those 3 places in "),
+             err]
+  out, err, st = run(File.join(dir, "auto"), "you", dir: dir)
+  checks << ["gems: that binary reads a constant of an autoload, with the output of CRuby",
+             st.success? && out == auto && auto == "hello, you\nBYE\n" && err.empty?, out + err]
   plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
   checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]

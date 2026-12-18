@@ -541,6 +541,9 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
      boxed when a next yields a different type than the tail expression. */
   TyKind bnt = ie_block_break_next_ty(c, body);
   if (bnt != TY_UNKNOWN) bret = (bret == TY_UNKNOWN) ? bnt : ty_unify(bret, bnt);
+  /* (a tail call no type answers, a method its receiver lacks, is the boxed nil its NoMethodError's raise
+     stands in, emit_missing_value: not the parameter's type) */
+  if (bret == TY_UNKNOWN && bnt == TY_UNKNOWN && bb && bn > 0 && nt_kind(nt, bb[bn - 1]) == NK_CallNode) bret = TY_POLY;
   if (bret == TY_UNKNOWN) bret = (ns1 ? p1_actual : p0_actual);
   /* Collect the block's value next-aware into a temp: a tail or interior
      `next <v>` assigns the temp and falls through to the caller's collection

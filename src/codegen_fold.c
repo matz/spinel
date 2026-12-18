@@ -11276,6 +11276,51 @@ int default_refs_earlier_param(Compiler *c, Scope *m) {
 }
 
 static void emit_argument_error(const char *msg);
+/* Convert ** where it stands. Both the keyword Hash and any parameter
+   binding that reads the operand must see the same converted value. */
+static void emit_arg_spread(Compiler *c, int v) {
+  Repr vr = repr_of(c, v);
+  TyKind t = vr.as_ty;
+  if (vr.kind == RK_BOXED) {
+    /* converted into the temp the binding reads, which merges the Hash
+       (or nil) it holds: converted apart, the binding converted the
+       operand again and a #to_hash ran twice */
+    if (!arg_ran_first(v, 0)) emit_arg_temp(c, v);
+    for (int o = g_n_argov - 1; o >= 0; o--)
+      if (g_argov_node[o] == v) { emit_kw_splat_conv_temp(c, g_argov_text[o]); break; }
+  }
+  else if (kw_splat_bad_cls(c, t)) emit_kw_splat_bad_operand(c, v);
+}
+
+/* A dynamic call can use the whole keyword Hash or bind the individual
+   arguments. Keep each operand as the literal encounters it. */
+void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
+  const NodeTable *nt = c->nt;
+  int v = nt_ref(nt, elem, "value");
+  int key = nt_ref(nt, elem, "key");
+  if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode)
+    emit_arg_first(c, key, 1, g_pre);
+  if (v < 0) return;
+  emit_arg_first(c, v, 1, g_pre);
+  if (nt_kind(nt, elem) != NK_AssocSplatNode) return;
+  emit_arg_spread(c, v);
+  /* A later expression can mutate the source before an initializer binds
+     it. Copy the storage without calling a subclass's initialize_copy. */
+  int t = ran_first_temp_of(v);
+  if (!snapshot || t < 0) return;
+  Repr r = repr_of(c, v);
+  if (r.kind == RK_BOXED)
+    buf_printf(g_pre, "if (_t%d.tag != SP_TAG_NIL) _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);\n",
+               t, t, t);
+  else if (ty_is_hash(r.as_ty))
+    buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+}
+
+void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {
+  for (int i = 0; i < argc - 1; i++) emit_arg_first(c, argv[i], 1, g_pre);
+  emit_held_keyword_hash(c, argv[argc - 1], block);
+}
+
 /* See codegen_internal.h. CRuby evaluates every argument before the callee
    refuses them or judges a keyword, and converts each `**` operand where it
    stands, so its TypeError comes ahead of the values after it and of any
@@ -11286,20 +11331,8 @@ void emit_args_run(Compiler *c, const int *argv, int argc) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv; i++) {
-    int v = vals[i];
-    emit_arg_first(c, v, value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
-    if (ds[i] != 1) continue;
-    Repr vr = repr_of(c, v);
-    TyKind t = vr.as_ty;
-    if (vr.kind == RK_BOXED) {
-      /* converted into the temp the binding reads, which merges the Hash
-         (or nil) it holds: converted apart, the binding converted the
-         operand again and a #to_hash ran twice */
-      if (!arg_ran_first(v, 0)) emit_arg_temp(c, v);
-      for (int o = g_n_argov - 1; o >= 0; o--)
-        if (g_argov_node[o] == v) { emit_kw_splat_conv_temp(c, g_argov_text[o]); break; }
-    }
-    else if (kw_splat_bad_cls(c, t)) emit_kw_splat_bad_operand(c, v);
+    emit_arg_first(c, vals[i], value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
+    if (ds[i] == 1) emit_arg_spread(c, vals[i]);
   }
   free(vals); free(ds);
 }

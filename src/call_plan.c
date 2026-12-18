@@ -28256,21 +28256,23 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, Cpla
 }
 /* A definition and an undef write the same version cell. Test only
    the undef versions, so a later definition restores the source. */
-int cplan_alias_undef(Compiler *c, int id, CplanCells *out) {
+CplanAliasUndef cplan_alias_undef(Compiler *c, int id) {
+  CplanAliasUndef plan = {0};
   const char *name = nt_str(c->nt, id, "alias_source");
-  if (!name) return 0;
+  if (!name) return plan;
   int cls = nt_int(c->nt, id, "alias_owner", -1);
-  ElabVersion vs[VER_MAX_ARMS];
-  int n = elab_history_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
-  *out = (CplanCells){0};
+  ElabVersion *vs;
+  int n = elab_own_versions(c, cls, 1, name, &vs);
   for (int i = 0; i < n; i++) {
     if (vs[i].v->kind != LR_UNDEF) continue;
-    int j = out->n++;
-    ver_cell_name(vs[i].cell, out->cell[j]);
-    out->val[j] = vs[i].n;
-    out->ans[j] = 1;
+    if (!plan.n) {
+      ver_cell_name(vs[i].cell, plan.cell);
+      plan.values = sp_xmalloc((size_t)n * sizeof *plan.values);
+    }
+    plan.values[plan.n++] = vs[i].n;
   }
-  return out->n != 0;
+  free(vs);
+  return plan;
 }
 
 static void ver_alias_cell(Compiler *c, int id, int keep) {
@@ -28278,8 +28280,9 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
   if (!name) return;
   if (!keep) ver_need_history_guard(c, nt_int(c->nt, id, "alias_owner", -1), 1, name);
   else {
-    CplanCells cs;
-    if (cplan_alias_undef(c, id, &cs)) ver_cell_keep(c, cs.cell[0]);
+    CplanAliasUndef plan = cplan_alias_undef(c, id);
+    if (plan.n) ver_cell_keep(c, plan.cell);
+    free(plan.values);
   }
 }
 
@@ -28995,9 +28998,16 @@ static int ver_cells_put(Compiler *c) {
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
                       : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
-    if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
+    /* A saved singleton alias reads one cell, regardless of how many
+       definitions have written it. A dispatch arm limit cannot truncate
+       those writes, even when a presence reader shares the guard. */
+    ElabVersion *own = NULL;
+    if (g->sg && nv < 0) nv = elab_own_versions(c, g->cls, 1, g->name, &own);
+    const ElabVersion *versions = own ? own : vs;
+    if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, versions, nv, pass);
     for (int j = 0; j < nv; j++)
-      ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);
+      ver_write_version(c, nt, par, &cells, &versions[j], g->vis, pass, &w, &nw, &nh);
+    free(own);
   }
   if (c->nver_vis_reads) ver_guard_writes(c, par, &cells, &w, &nw, &nh, pass);   /* (and a guarded call's, CallPlan.vis_cell) */
   int *rm_tgts = nrm ? sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)) : NULL;

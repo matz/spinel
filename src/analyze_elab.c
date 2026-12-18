@@ -14669,6 +14669,12 @@ static int lr_hist_versions(Compiler *c, const LrHist *h, ElabVersion *out, int 
   }
   return n;
 }
+int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  *out = h && h->n ? sp_xmalloc((size_t)h->n * sizeof **out) : NULL;
+  return *out ? lr_hist_versions(c, h, *out, 0, h->n) : 0;
+}
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;
   return r && r->recorded ? lr_hist_versions(c, lr_hist(r, cls, sg != 0, name, 0), out, 0, cap) : -1;

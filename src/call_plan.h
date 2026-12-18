@@ -3150,8 +3150,10 @@ typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
    mixed history requiring ordinary method dispatch. */
 int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
-/* Does a deferred singleton alias read a live undef of its source? */
-int cplan_alias_undef(Compiler *c, int id, CplanCells *out);
+/* All undef versions in the deferred alias source's single cell.
+   The caller frees values. This is a membership test, not a dispatch. */
+typedef struct { char cell[32]; int *values, n; } CplanAliasUndef;
+CplanAliasUndef cplan_alias_undef(Compiler *c, int id);
 /* One name removed or undefined by a versioned method-body remove_method,
    undef_method or `undef`: its cell presence test (before the action;
    ans==1 means the method is currently defined, else raise NameError),

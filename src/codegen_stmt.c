@@ -19667,10 +19667,14 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   emit_indent(b, indent);
   int guarded = nt_str(c->nt, id, "alias_source") != NULL;
   if (guarded) {
-    CplanCells cs;
-    if (!cplan_alias_undef(c, id, &cs)) return 0;
+    CplanAliasUndef plan = cplan_alias_undef(c, id);
+    if (!plan.n) return 0;
     buf_puts(b, "if (");
-    emit_guarded_presence(c, &cs, b);
+    for (int i = 0; i < plan.n; i++) {
+      if (i) buf_puts(b, " || ");
+      emit_cell_match(c, plan.cell, plan.values[i], b);
+    }
+    free(plan.values);
     buf_puts(b, ") ");
   }
   buf_puts(b, "sp_raise_cls(\"NameError\", \"");

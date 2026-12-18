@@ -1103,6 +1103,9 @@ int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int
 /* ...and the versions of cls's own history of `name` alone, numbered as
    there */
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* All versions of one history, for a cell reader with no dispatch arms.
+   The caller frees *out. */
+int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
 /* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */

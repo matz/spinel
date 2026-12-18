@@ -20613,15 +20613,31 @@ static int cplan_builtin_mixin_cond_gap(Compiler *c, int id) {
   if (!name || r < 0 || cplan_builtin_call(c, id)) return 0;
   TyKind rt = comp_ntype(c, r);
   if (ty_is_object(rt) || rt == TY_UNKNOWN) return 0;
-  /* (the program's lone defs of the name in a builtin mixin's reopening) */
+  /* (the program's lone defs in a builtin mixin's reopening, gathered once per scope set rather than per call) */
+  static int *cand, ncand, cand_cap, k_nscopes;
+  static const Compiler *k_c;
+  static unsigned k_sgen, k_sc_edit;
+  unsigned sgen = comp_scope_index_gen();
+  if (k_c != c || k_nscopes != c->nscopes || k_sgen != sgen || k_sc_edit != c->scope_edit_gen) {
+    ncand = 0;
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->is_cmethod || !sc->name || sc->class_id < 0 || sc->def_node < 0 ||
+          !nt_int(nt, sc->def_node, "cond_lone", 0) || !c->classes[sc->class_id].name ||
+          !builtin_mixin_module_id(c->classes[sc->class_id].name) || sp_streq(c->classes[sc->class_id].name, "Kernel"))
+        continue;
+      if (ncand == cand_cap) {
+        cand_cap = cand_cap ? cand_cap * 2 : 8;
+        cand = sp_xrealloc(cand, (size_t)cand_cap * sizeof *cand);
+      }
+      cand[ncand++] = s;
+    }
+    k_c = c; k_nscopes = c->nscopes; k_sgen = sgen; k_sc_edit = c->scope_edit_gen;
+  }
   int held[8], nh = 0;
-  for (int s = 1; s < c->nscopes && nh < 8; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (sc->is_cmethod || !sc->name || !sp_streq(sc->name, name) || sc->class_id < 0 || sc->def_node < 0 ||
-        !nt_int(nt, sc->def_node, "cond_lone", 0) || !c->classes[sc->class_id].name ||
-        !builtin_mixin_module_id(c->classes[sc->class_id].name) || sp_streq(c->classes[sc->class_id].name, "Kernel"))
-      continue;
-    held[nh++] = sc->class_id;
+  for (int i = 0; i < ncand && nh < 8; i++) {
+    const Scope *sc = &c->scopes[cand[i]];
+    if (sp_streq(sc->name, name)) held[nh++] = sc->class_id;
   }
   if (!nh) return 0;
   if (rt == TY_POLY) return 1;

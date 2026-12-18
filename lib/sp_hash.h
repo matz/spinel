@@ -60,6 +60,14 @@ SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void);
 static inline void sp_hash_iter_check_add(const void *h) {
   if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_hash_iter_add();
 }
+/* Reject structural operations before they clear entries or change how
+   existing keys are found. Replacing a Hash with itself is a no-op. */
+static inline void sp_hash_iter_check_change(const void *h, const char *message) {
+  if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_cls("RuntimeError", message);
+}
+static inline void sp_hash_iter_check_replace(const void *h, const void *other) {
+  if (h != other) sp_hash_iter_check_change(h, "can't replace hash during iteration");
+}
 static inline void sp_hash_iter_leave(int *mark) { sp_poly_recur_pop(*mark); }
 void sp_StrIntHash_fin(void*p);
 void sp_StrIntHash_scan(void*p);

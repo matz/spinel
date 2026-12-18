@@ -32,3 +32,14 @@ boxed = [ENV, {}][ARGV.size]
 p boxed.values_at(name, EnvReadName.new, name)
 p ENV.values_at((puts "key"; name), &(puts "block"; nil))
 ENV.delete(name)
+
+class EnvClassKey
+  def self.to_str
+    puts "class key"
+    GC.start
+    "SPINEL_ENV_VALUES_AT_732"
+  end
+end
+ENV[EnvClassKey] = "class"
+p ENV.values_at(EnvClassKey)
+ENV.delete(name)

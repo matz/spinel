@@ -1,0 +1,8 @@
+:m
+:a1
+A
+:b1
+NameError
+"undefined method 'nope' for class 'K'"
+NoMethodError
+3

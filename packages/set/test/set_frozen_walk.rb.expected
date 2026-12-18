@@ -1,0 +1,12 @@
+frozen each: [1, 2]
+frozen each returns self: true
+frozen each_with_index: [[3, 0], [4, 1]]
+freeze inside each: [[1, 2], true]
+freeze inside each then clone adds: [1, 2]
+frozen then dup adds: [1, 2]
+map! under each: RuntimeError: cannot replace set during iteration
+collect! under each: RuntimeError: cannot replace set during iteration
+map! under each, hash raises: ArgumentError: no hash
+map! after each: [2, 4]
+map! on frozen: FrozenError: can't modify frozen Set: Set[1]
+add under frozen each: FrozenError: can't modify frozen Set: Set[1]

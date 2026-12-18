@@ -36,6 +36,11 @@
 # the binary has each file of the directories of the gems (`pairs`), as
 # the path is not known before the run, and __dir__ is then a path of the
 # table.
+#
+# With --select, the interpreter runs only the autoload and the reads of
+# its constants (select.rb), and spinel compiles the rest of the gem. The
+# compiled part then reads its own place as a path of the machine of the
+# build, and the command tells it (compile.rb).
 
 require "prism"
 require "shellwords"
@@ -43,9 +48,10 @@ require "shellwords"
 module Fluxpinel
   module Xpin
     class Gems
-      # a place in a gem that needs the interpreter: the file, its line
-      # and what the line is
-      Place = Struct.new(:file, :line, :what)
+      # A place in a gem that needs the files of the gem at the run: the
+      # file, its line and what the line is. autoload: the place is an
+      # autoload, and not a read of the place of the file.
+      Place = Struct.new(:file, :line, :what, :autoload)
       # the name of the gems in the binary: /@fluxpinel/gems/...
       DIR = "gems"
 
@@ -88,6 +94,18 @@ module Fluxpinel
       # the lib directories in the binary, for its $LOAD_PATH
       def load_path
         @dirs.map { |lib| "#{Program::ROOT}/#{DIR}/#{File.basename(File.dirname(lib))}/lib" }
+      end
+
+      # the directories of the gems (the one above each lib directory)
+      def homes
+        @dirs.map { |lib| File.dirname(lib) }
+      end
+
+      # the path in the binary of a file of a gem, or nil for any other
+      # file
+      def path(file)
+        home = homes.find { |h| file.start_with?(h + "/") }
+        home && "#{Program::ROOT}/#{DIR}/#{File.basename(home)}/#{file.delete_prefix(home + '/')}"
       end
 
       # The places of the gems that need the files of the gem when the
@@ -163,11 +181,11 @@ module Fluxpinel
         line = node.location.start_line
         if node.is_a?(Prism::CallNode) && node.name == :autoload
           args = node.arguments&.arguments || []
-          found << Place.new(file, line, AUTOLOAD) unless args.size == 2 && args[1].is_a?(Prism::StringNode)
+          found << Place.new(file, line, AUTOLOAD, true) unless args.size == 2 && args[1].is_a?(Prism::StringNode)
         elsif node.is_a?(Prism::CallNode) && node.name == :__dir__ && node.receiver.nil?
-          found << Place.new(file, line, "#{OWN_PLACE} (__dir__)")
+          found << Place.new(file, line, "#{OWN_PLACE} (__dir__)", false)
         elsif node.is_a?(Prism::SourceFileNode)
-          found << Place.new(file, line, "#{OWN_PLACE} (__FILE__)")
+          found << Place.new(file, line, "#{OWN_PLACE} (__FILE__)", false)
         end
         node.compact_child_nodes.each { |child| places(child, file, found) }
         found

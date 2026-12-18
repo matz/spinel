@@ -1134,6 +1134,19 @@ static sp_RbVal fx_to_str_arg(sp_RbVal v) {
   return s;
 }
 
+/* The block of gsub, sub or scan on an instance of a subclass of String: the call runs on a plain copy, and a
+   change of the instance that the block made is CRuby's "string modified". */
+typedef struct { const FxBlock *inner; sp_RbVal recv, plain; } FxStrGuard;
+
+static sp_RbVal fx_strsub_guard_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxStrGuard *g = (FxStrGuard *)ctx;
+  sp_RbVal r = fx_yield(g->inner, argc, argv);
+  if (L.ctl != FX_CTL_NONE) return r;
+  const char *a = sp_String_cstr((sp_String *)g->recv.v.p), *b = sp_String_cstr((sp_String *)g->plain.v.p);
+  if (sp_str_byte_len(a) != sp_str_byte_len(b) || strcmp(a, b)) sp_raise_cls("RuntimeError", "string modified");
+  return r;
+}
+
 static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                sp_RbVal *out);
 
@@ -1292,6 +1305,25 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
      String of its bytes, as CRuby's String#to_s. The comparisons of the
      runtime read the class of the receiver, and take an instance for an
      object of the program, so they run on that plain String. */
+  /* A block call on an instance of a subclass of String runs on a plain String of its bytes. The methods that
+     answer the receiver answer the instance. gsub and scan raise when the block changes the receiver. */
+  if (blk && fx_strsub_of(recv)) {
+    size_t nl = strlen(name);
+    if (name[nl - 1] != '!') {
+      int self_ret = !strcmp(name, "each_line") || !strcmp(name, "each_char") || !strcmp(name, "each_byte") ||
+                     !strcmp(name, "each_codepoint") || !strcmp(name, "each_grapheme_cluster") || !strcmp(name, "upto") ||
+                     !strcmp(name, "scan");
+      int guard = !strcmp(name, "gsub") || !strcmp(name, "scan");
+      sp_RbVal plain = sp_box_str_new(sp_str_dup(sp_String_cstr((sp_String *)recv.v.p)));
+      SP_GC_ROOT_RBVAL(plain);
+      FxStrGuard g = { .inner = blk, .recv = recv, .plain = plain };
+      FxBlock gb = { .cfn = fx_strsub_guard_step, .ctx = &g, .lambda = blk->lambda };
+      if (fx_builtin_call_1(plain, name, argc, argv, guard ? &gb : blk, out)) {
+        if (self_ret && L.ctl == FX_CTL_NONE) *out = recv;
+        return 1;
+      }
+    }
+  }
   if (!blk && fx_strsub_of(recv)) {
     int to_s = argc == 0 && (!strcmp(name, "to_s") || !strcmp(name, "to_str"));
     int cmp = argc == 1 && (!strcmp(name, "==") || !strcmp(name, "!=") || !strcmp(name, "eql?") ||

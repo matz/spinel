@@ -17669,7 +17669,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
        literal still emits as its own kind and the C assignment is ill-typed.
        Widen to poly, which holds either. */
     if (empty_kind && !ty_is_untyped(p->type) &&
-        ((empty_kind == 2 && !ty_is_hash(p->type)) || (empty_kind == 1 && !ty_is_array(p->type)))) {
+        ((empty_kind == 2 && !ty_is_hash(p->type)) ||
+         (empty_kind == 1 && !ty_is_array(p->type) && !ty_is_ptr_array(p->type)))) {
       slot_rule(c, p, TY_POLY, anode, "an empty literal argument of one container kind where another call site passed the other: only the boxed slot holds both"); changed = 1; continue;
     }
     /* A void arg (`sink(always_raising_method)`) is nil-ish in value position:

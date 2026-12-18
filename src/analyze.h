@@ -41,6 +41,9 @@ int call_reaches_program_method(Compiler *c, int call);
    way. */
 enum { CV_VALUE = 1, CV_SITE = 2 };
 const char *poly_recv_class_values(Compiler *c, int call);
+/* Can the Class value at node recv reach a method on class k, by the
+   class facts alone? Includes subclasses and universal class methods. */
+int cls_value_reaches(Compiler *c, int recv, int k);
 /* Can a class method of class k be reached through that receiver: k is a
    class every class value answers for (Class, Module, ...), or one of
    the receiver's Class values is k or under it; 1 when the walk cannot

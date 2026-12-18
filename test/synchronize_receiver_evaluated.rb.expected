@@ -1,0 +1,6 @@
+mk
+3
+:synchronize
+:synchronize
+"undefined method 'synchronize' for an instance of Array"
+"undefined method 'synchronize' for nil"

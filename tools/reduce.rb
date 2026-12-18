@@ -24,13 +24,14 @@ def interesting(lines, tmp, sp, oracle, ocmd)
     sh(ocmd.gsub("{}", tmp))
     return $sh_status == 0
   end
+  compiler = shell_word(sp) + " " + shell_word(tmp)
   if oracle == "build"
-    sh(sp + " " + tmp + " -o " + tmp + ".bin")
+    sh(compiler + " -o " + shell_word(tmp + ".bin"))
     return $sh_status != 0
   end
   needle = "unsupported "
   needle = "warning: unresolved" if oracle == "unresolved"
-  out = sh("SPINEL_WARN_UNRESOLVED=1 " + sp + " " + tmp + " -c -o " + tmp + ".c")
+  out = sh("SPINEL_WARN_UNRESOLVED=1 " + compiler + " -c -o " + shell_word(tmp + ".c"))
   out.include?(needle)
 end
 

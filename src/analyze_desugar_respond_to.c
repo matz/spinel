@@ -396,11 +396,20 @@ static int rtm_class_own(Compiler *c, int id) {
 }
 /* Beside a respond_to? of the program's own: may respond_to? call id run one? A call on self asks
    rto_user_answers_self. A receiver typed as an instance of class k runs one where k's chain or the chain of a
-   class below k has one. A receiver of another kind (a boxed value, a class) may. */
+   class below k has one. A receiver of another kind (a class) may. A boxed value runs one only where its class
+   has one: the rewrite asks that one first (the call it keeps), and its respond_to_missing? half answers false
+   for a class whose chain defines none, so a boxed receiver stays rewritable while no class with its own
+   respond_to? reaches a respond_to_missing? of the program's. */
 static int rtm_user_respond_to_runs(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return rto_user_answers_self(c, id, 1);
   TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY) {
+    for (int j = 0; j < c->nclasses; j++)
+      if (call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0 &&
+          call_target(c, id, j, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 1;
+    return 0;
+  }
   if (!ty_is_object(rt)) return 1;
   int k = ty_object_class(rt);
   for (int j = 0; j < c->nclasses; j++)

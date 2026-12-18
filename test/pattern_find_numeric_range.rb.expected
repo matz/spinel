@@ -1,0 +1,15 @@
+:hit
+:miss
+:miss
+:hit
+[nil, "2", 3.5]
+[:end]
+:miss
+:hit
+:miss
+:hit
+:hit
+:miss
+:miss
+:miss
+:miss

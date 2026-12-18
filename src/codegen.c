@@ -18671,7 +18671,7 @@ static int marshal_sg_raises(Compiler *c, int i) {
 static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   ClassInfo *ci = &c->classes[i];
   if (marshal_sg_raises(c, i)) {
-    buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { NULL, NULL, SP_MARC_SGRAISE, 0, 0, "
+    buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { NULL, NULL, SP_MARC_SGRAISE, 0, 0, 0, "
                   "__builtin_offsetof(sp_%s, cls_id), 0, 0, NULL, NULL, NULL, 0, NULL, { NULL } };\n", i, ci->c_name);
     return 1;
   }
@@ -18739,10 +18739,15 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   /* the class's Ruby name, qualified as CRuby writes it (`M::Page`) */
   const char *mname = class_ruby_name(c, i) ? class_ruby_name(c, i) : ci->name;
   int flags = (load ? 1 : 0) | (exc ? 2 : 0) | (ci->ary_root > 0 ? 4 : 0) | (ranked ? 8 : 0);
+  /* a Struct or Data class writes `S`, its members by name (the first rows: inherit_members keeps the members
+     first), as CRuby writes one; a Data's instance loads frozen */
+  int nmem = ci->is_struct && !exc && ci->ary_root <= 0 && !ranked && ci->nmembers <= niv ? ci->nmembers : -1;
+  for (int j = 0; j < nmem && nmem >= 0; j++) if (!comp_ivar_on(ci, j, IVS_INST)) nmem = -1;
+  if (nmem >= 0) flags |= 32 | (ci->is_data ? 64 : 0);
   buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { ", i);
   if (comp_class_anonymous(c, i)) buf_printf(b, "NULL, &sp_class_assigned_name_%d, ", i);
   else buf_printf(b, "\"%s\", NULL, ", mname);
-  buf_printf(b, "%d, %d, %d, ", flags, repr_dyn_cls(c, ty_object(i)) ? 1 : 0, niv);
+  buf_printf(b, "%d, %d, %d, %d, ", flags, repr_dyn_cls(c, ty_object(i)) ? 1 : 0, niv, nmem >= 0 ? nmem : 0);
   if (ranked) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), __builtin_offsetof(sp_%s, _sp_ord), ", ci->c_name, ci->c_name);
   else buf_puts(b, "0, 0, ");
   /* boxed as the class boxes (an Array subclass instance as its Array) */
@@ -18835,6 +18840,27 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
        (a String's bytes, then its encoding as an ivar), and its ivars after
        them under `I` when it has any; an exception subclass writes its
        message and backtrace first, as CRuby does, then its own ivars */
+    /* a Struct or Data: `S`, the class, each member's name and value (nil for one not set), under `I` with
+       the instance variables that are not members where it has any set */
+    "  if (d->flags & SP_MARC_REC) {\n"
+    "    sp_int _nx = 0;\n"
+    "    for (int j = d->nmem; j < d->niv; j++) _nx += sp_mar_iv_set(&d->ivs[j], o);\n"
+    "    if (_nx) sp_mar_b(b, 'I');\n"
+    "    sp_mar_b(b, 'S'); sp_mar_sym(b, nm); sp_mar_long(b, d->nmem);\n"
+    "    for (int j = 0; j < d->nmem; j++) {\n"
+    "      const sp_mar_iv *v = &d->ivs[j];\n"
+    "      sp_mar_sym(b, sp_mar_pool + v->name + 1);\n"
+    "      sp_mar_w(b, sp_mar_iv_set(v, o) ? sp_mar_iv_box(v, o) : sp_box_nil());\n"
+    "    }\n"
+    "    if (_nx) {\n"
+    "      sp_mar_long(b, _nx);\n"
+    "      for (int j = d->nmem; j < d->niv; j++) {\n"
+    "        const sp_mar_iv *v = &d->ivs[j];\n"
+    "        if (sp_mar_iv_set(v, o)) { sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
+    "      }\n"
+    "    }\n"
+    "    return 1;\n"
+    "  }\n"
     "  if (d->flags & SP_MARC_ARY)\n"
     "    sp_mar_w_bsub(b, nm, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid), _niv);\n"
     "  else if (d->flags & SP_MARC_EXC) sp_mar_w_exc_head(b, nm, p, _niv);\n"
@@ -18878,13 +18904,33 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "  void *p = into.tag == SP_TAG_OBJ ? into.v.p : sp_mar_alloc(d, found);\n"
     "  SP_GC_ROOT(p);\n"
     "  char *o = (char *)p;\n"
+    /* an `S` record's members come by name with no `@`, each in its place, as CRuby checks them */
+    /* (a class that is no Struct, named by an `S` record: its names have no `@`, and are none of the names an
+       `o` record carries bare, a Range's ends and an exception's message and backtrace) */
+    "  if (!(d->flags & (SP_MARC_REC | SP_MARC_EXC | SP_MARC_ARY)) && into.tag == SP_TAG_OBJ && iv->len >= 2) {\n"
+    "    const char *n0 = sp_sym_to_s((sp_sym)sp_PolyArray_get(iv, 0).v.i);\n"
+    "    if (n0[0] != '@' && strcmp(n0, \"excl\") && strcmp(n0, \"begin\") && strcmp(n0, \"end\") &&\n"
+    "        strcmp(n0, \"mesg\") && strcmp(n0, \"bt\"))\n"
+    "      sp_raise_cls(\"TypeError\", sp_sprintf(\"class %%s not a struct\", name));\n"
+    "  }\n"
+    "  if ((d->flags & SP_MARC_REC) && into.tag == SP_TAG_OBJ && iv->len >= 2 &&\n"
+    "      sp_sym_to_s((sp_sym)sp_PolyArray_get(iv, 0).v.i)[0] != '@') {\n"
+    "    if (iv->len != 2 * (sp_int)d->nmem)\n"
+    "      sp_raise_cls(\"TypeError\", sp_sprintf(\"struct %%s not compatible (struct size differs)\", name));\n"
+    "    for (sp_int k = 0; k + 1 < iv->len; k += 2) {\n"
+    "      const char *nm = sp_sym_to_s((sp_sym)sp_PolyArray_get(iv, k).v.i);\n"
+    "      const char *mn = sp_mar_pool + d->ivs[k / 2].name + 1;\n"
+    "      if (strcmp(nm, mn)) sp_raise_cls(\"TypeError\", sp_sprintf(\"struct %%s not compatible (:%%s for :%%s)\", name, nm, mn));\n"
+    "    }\n"
+    "  }\n"
     "  if (d->niv > 0)\n"
     "    for (sp_int k = 0; k + 1 < iv->len; k += 2) {\n"
     "      const char *nm = sp_sym_to_s((sp_sym)sp_PolyArray_get(iv, k).v.i);\n"
     "      sp_RbVal val = sp_PolyArray_get(iv, k + 1);\n"
     "      for (int j = 0; j < d->niv; j++) {\n"
     "        const sp_mar_iv *v = &d->ivs[j];\n"
-    "        if (strcmp(nm, sp_mar_pool + v->name)) continue;\n"
+    /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it) */
+    "        if (strcmp(nm, sp_mar_pool + v->name) && !(j < d->nmem && !strcmp(nm, sp_mar_pool + v->name + 1))) continue;\n"
     "%s"
     "        if (v->obj) *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
     "        else sp_mar_ux[v->arg](o + v->off, val);\n"
@@ -18896,6 +18942,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "        break;\n"
     "      }\n"
     "    }\n"
+    "  if (d->flags & SP_MARC_DATA) sp_gc_freeze(p);\n"
     "  return d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid);\n"
     "}\n",
     nn, nn, nanon, anon_load, oarr_load,
@@ -18907,10 +18954,11 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   buf_puts(b,
     "typedef struct { int name, arg; unsigned short off; short nb, setoff;\n"
     "  unsigned char set : 4, mark : 2, obj : 2; unsigned char wb : 1, init : 2; } sp_mar_iv;\n"
-    "typedef struct { const char *name; const char **anon; unsigned char flags, dyn; unsigned short niv;\n"
+    "typedef struct { const char *name; const char **anon; unsigned char flags, dyn; unsigned short niv, nmem;\n"
     "  int clsoff, ordoff, boxid; const sp_mar_iv *ivs; const unsigned short *ord;\n"
     "  int (*order)(void *, int *); int idoff; void *(*alloc)(void); sp_pool_ref pool; } sp_mar_cls;\n"
-    "enum { SP_MARC_LOAD = 1, SP_MARC_EXC = 2, SP_MARC_ARY = 4, SP_MARC_RANKED = 8, SP_MARC_SGRAISE = 16 };\n");
+    "enum { SP_MARC_LOAD = 1, SP_MARC_EXC = 2, SP_MARC_ARY = 4, SP_MARC_RANKED = 8, SP_MARC_SGRAISE = 16,\n"
+    "       SP_MARC_REC = 32, SP_MARC_DATA = 64 };\n");
   MarRows R; memset(&R, 0, sizeof R);
   Buf rows; memset(&rows, 0, sizeof rows);
   unsigned char *has = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),
@@ -23744,6 +23792,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.box_rational = sp_marv_box_rational;\n"
       "  sp_marshal_v.obj_dump = sp_marshal_obj_dump;\n"
       "  sp_marshal_v.obj_load = sp_marshal_obj_load;\n"
+      "  sp_marshal_v.records = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n");
   }
   if (g_cgp.gen_obj_hash)

@@ -1,0 +1,79 @@
+"\x04\bS:\x0FGeo::Point\a:\x06xi\b:\x06yi\t"
+#<struct Geo::Point x=3, y=4>
+true
+true
+false
+25
+"\x04\bS:\x0EGeo::Span\a:\tfromS:\x0FGeo::Point\a:\x06xi\x00:\x06yi\x00:\atoS;\a\a;\bi\x06;\ti\x06"
+#<data Geo::Span from=#<struct Geo::Point x=0, y=0>, to=#<struct Geo::Point x=1, y=1>>
+true
+true
+true
+"\x04\bIS:\vTagged\a:\tnameI\"\x06t\x06:\x06ET:\vweightf\b2.5\x06:\n@seeni\a"
+#<struct Tagged name="t", weight=2.5>
+true
+true
+false
+2
+"\x04\bIS:\bSub\a:\tnameI\"\x06s\x06:\x06ET:\vweighti\x06\a:\n@seeni\x06:\v@extra[\ai\x06:\btwo"
+#<struct Sub name="s", weight=1>
+true
+true
+false
+1
+[1, :two]
+"\x04\bS:\tWide\x0E:\x06ii\x06:\x06ff\b2.5:\x06sI\"\bstr\x06:\x06ET:\bsym;\n:\x06bT:\x06n0:\barr[\ai\x06[\x06i\a:\x06h{\x06:\x06ki\x06:\x06oS:\x0FGeo::Point\a:\x06xi\x0E:\x06yi\r"
+#<struct Wide i=1, f=2.5, s="str", sym=:sym, b=true, n=nil, arr=[1, [2]], h={k: 1}, o=#<struct Geo::Point x=9, y=8>>
+true
+true
+false
+"\x04\bS:\tWide\x0E:\x06i0:\x06f0:\x06s0:\bsym0:\x06b0:\x06n0:\barr0:\x06h0:\x06o0"
+#<struct Wide i=nil, f=nil, s=nil, sym=nil, b=nil, n=nil, arr=nil, h=nil, o=nil>
+true
+true
+false
+"\x04\bS:\aKw\a:\x06ai\x06:\x06bI\"\x06b\x06:\x06ET"
+#<struct Kw a=1, b="b">
+true
+true
+false
+"\x04\bS:\nCoord\a:\blatf\b1.5:\blngi\a"
+#<data Coord lat=1.5, lng=2>
+true
+true
+true
+3.0
+"\x04\bS:\nCoord\a:\blati\x06:\blngi\a"
+#<data Coord lat=1, lng=2>
+true
+true
+true
+"\x04\b[\bS:\x0FGeo::Point\a:\x06xi\x06:\x06yi\a@\x06@\x00"
+true
+true
+#<struct Geo::Point x=1, y=2>
+"\x04\b{\x06S:\x0FGeo::Point\a:\x06xi\x06:\x06yi\x06S:\nCoord\a:\blati\x00:\blngi\x00"
+{#<struct Geo::Point x=1, y=1> => #<data Coord lat=0, lng=0>}
+true
+true
+false
+"\x04\bS:\tWide\x0E:\x06il+\b\x00\x00\x00\x00\x00\x01:\x06ff\x18-0.3333333333333333:\x06sI\"\a\xC3\xA9\x06:\x06ET:\bsym:\x0Fwith space:\x06bF:\x06n0:\barr0:\x06h0:\x06o0"
+#<struct Wide i=1099511627776, f=-0.3333333333333333, s="é", sym=:"with space", b=false, n=nil, arr=nil, h=nil, o=nil>
+true
+true
+false
+"\x04\bS:\x06P\a:\x06xI\"\vshared\x06:\x06ET:\x06y@\x06"
+#<struct P x="shared", y="shared">
+true
+true
+false
+"\x04\bS:\x06P\a:\x06xi\x06:\x06y@\x00"
+true
+1
+#<struct P x=1, y=2>
+[TypeError, "struct P not compatible (:q for :x)"]
+[TypeError, "struct P not compatible (struct size differs)"]
+[TypeError, "struct P not compatible (struct size differs)"]
+[TypeError, "struct P not compatible (:y for :x)"]
+1
+[TypeError, "class Plain not a struct"]

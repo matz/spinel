@@ -20768,7 +20768,19 @@ static void lr_fire_inherited(Compiler *c, int node) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
   int sc = class_def_super(nt, node);
-  if (!h || sc < 0 || !class_def_is_class(nt, node) || !lr_named(c, "inherited") ||
+  /* a Struct class written as `K.new(:a)` of a Struct subclass K (`X = K.new(:a)`, `class X < K.new(:a)`:
+     struct_parent_node) is made below K: K's hook runs, once, with the Struct class. (CRuby calls it twice for
+     the class header's form, first with the anonymous class the call makes, which no class here stands for.) */
+  int rec = class_def_record(nt, node);
+  if (rec < 0 && nt_kind(nt, node) == NK_ClassNode && class_def_is_record_call(nt, sc)) rec = sc;
+  int spn = rec >= 0 ? (int)nt_int(nt, node, "struct_parent_node", -1) : -1;
+  if (spn >= 0) {
+    sc = spn;
+    int rb = nt_ref(nt, rec, "block");
+    if (nt_kind(nt, node) != NK_ClassNode && rb >= 0 && nt_kind(nt, rb) != NK_BlockNode) return;   /* (`&blk`: no body to stand in) */
+  }
+  else rec = -1;
+  if (!h || sc < 0 || !(class_def_is_class(nt, node) || rec >= 0) || !lr_named(c, "inherited") ||
       (!nt_is_const_ref_kind(nt_kind(nt, sc))))
     return;
   /* the superclass reference stands at the header's point, which the walk
@@ -20782,12 +20794,36 @@ static void lr_fire_inherited(Compiler *c, int node) {
   const char *sn = lr_written_name(nt, sc);
   if (nt_kind(nt, sc) == NK_ConstantPathNode && lr_core_path_text(c, sc, path, sizeof path)) sn = path;
   if (sup < 0 && sup != LR_LATER && (is_builtin_class_name(sn) || is_builtin_exception_name(sn)) && !lr_reopened(r, sn)) return;
-  if (sup >= 0 && elab_method_at(c, sup, "inherited", 1, elab_point_of(c, node), NULL) == ELAB_NO && !lr_hook_body_def(c, sup, "inherited")) return;
+  int live = sup < 0 || elab_method_at(c, sup, "inherited", 1, elab_point_of(c, node), NULL) != ELAB_NO ||
+             lr_hook_body_def(c, sup, "inherited");
+  /* (a superclass that is such a Struct class takes K's hook, which the record's chain of it does not hold) */
+  for (int k = live ? -1 : const_node_class_index(c, sc), d = 0; !live && k >= 0 && k < c->nclasses && d < 16; d++) {
+    int kd = c->classes[k].def_node;
+    int kp = kd >= 0 ? (int)nt_int(nt, kd, "struct_parent_node", -1) : -1;
+    if (kp < 0) break;
+    lr_fit(r, nt->count);
+    lr_place_ref(r, nt, kp, r->at[node], 0);
+    int ks = lr_class_ref_at(c, kp, NULL);
+    live = ks < 0 || elab_method_at(c, ks, "inherited", 1, elab_point_of(c, node), NULL) != ELAB_NO ||
+           lr_hook_body_def(c, ks, "inherited");
+    k = const_node_class_index(c, kp);
+  }
+  if (!live) return;
   int body = class_def_body(nt, node), bn = 0;
   if (body < 0) {
     body = lr_made(nt, node, "StatementsNode");
     nt_node_set_arr(nt, body, "body", NULL, 0);
-    class_def_set_body(nt, node, body);
+    if (rec >= 0 && nt_kind(nt, node) != NK_ClassNode) {
+      /* (a record's write: its block's body, a block made for one that has none) */
+      int blk = nt_ref(nt, rec, "block");
+      if (blk < 0) {
+        blk = lr_made(nt, node, "BlockNode");
+        nt_node_set_ref(nt, blk, "parameters", -1);
+        nt_node_set_ref(nt, rec, "block", blk);
+      }
+      nt_node_set_ref(nt, blk, "body", body);
+    }
+    else class_def_set_body(nt, node, body);
   }
   const int *bv = nt_arr(nt, body, "body", &bn);
   int *out = malloc(sizeof(int) * (size_t)(bn + 1)), recv = nt_clone_subtree(nt, sc);

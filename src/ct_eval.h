@@ -59,7 +59,7 @@ typedef enum {
    (ct_stale_obj). shared: a macro call's argument held by the caller's
    local or self's instance variable too, which the call's statements
    cannot write anew as a literal (ct_param_holder) */
-typedef struct { CtKind k; Mv mv; int node; int cls; int stale, shared; } CtVal;
+typedef struct { CtKind k; Mv mv; int node; int cls; int stale, shared, inner; } CtVal;
 
 /* a class `Class.new(parent)` made: `parent` is the constant node; `name`
    is NULL until a const_set names it */

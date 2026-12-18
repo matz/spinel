@@ -1546,7 +1546,7 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
     NodeKind rk = nt_kind(c->nt, recv);
     const char *cn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
     /* (a path naming a builtin whole, `Errno::ENOENT` or `File::Stat`: its leaf is no builtin's name) */
-    const char *qn = cn ? const_path_builtin_name(c, recv) : NULL;
+    const char *qn = cn ? const_reopen_builtin_name(c, recv) : NULL;
     if (qn) cn = qn;
     int ci = cn ? const_node_class_index(c, recv) : -1;
     if (!cn || !(qn || builtin_class_known(cn)) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
@@ -8544,28 +8544,9 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
     int en = 0; nt_arr(nt, node, "elements", &en);
     return en == 0;
   }
-  if (nk == NK_CallNode) {
-    const char *nm = nt_str(nt, node, "name");
-    if (!nm || !sp_streq(nm, "new")) return 0;
-    int r = nt_ref(nt, node, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-    const char *rn = key_name(c, r);
-    if (!rn || !sp_streq(rn, "Hash")) return 0;
-    int a = nt_ref(nt, node, "arguments");
-    int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
-    if (nt_ref(nt, node, "block") >= 0) return 0;
-    if (an == 0) return 1;
-    /* `Hash.new(default)` starts just as empty as `Hash.new`: the argument is
-       what a miss answers, not a member, so it decides no key type. Requiring
-       no argument left a global assigned one on the poly slot, where every
-       call that read it typed as nil and its VALUE was discarded -- `$g =
-       Hash.new(0); $g["b"] = 1; $g["b"]` printed nil -- and a constant
-       assigned one did not build at all. A keyword-hash argument is not a
-       default but `Hash.new(capacity: n)`, which starts empty all the same;
-       hash_new_default_arg tells the two apart. */
-    return an == 1;
-  }
-  return 0;
+  /* A default or capacity supplies no key type. The slot's writes
+     still determine it. A block needs the default Proc's own layout. */
+  return nk == NK_CallNode && nt_ref(nt, node, "block") < 0 && an_empty_container_kind(c, node) == 2;
 }
 
 /* (ud: an EmptyHashWalk; with nil_ok a nil may be written too, and saw_hash tells an empty Hash was) */
@@ -9733,6 +9714,16 @@ int class_super_index(Compiler *c, int i, int *wr) {
   if (p < 0) p = const_node_class_index(c, sc);
   if (p < 0 && !builtin_value_superclass(c, sc)) p = superclass_alias_target(c, nt_str(nt, sc, "name"), 0, wr);
   return p;
+}
+
+/* The superclass of class k, read from its definition while the passes
+   still place classes (ClassInfo.parent may not be set yet) */
+int an_class_parent(Compiler *c, int k) {
+  if (c->classes[k].parent >= 0) return c->classes[k].parent;
+  /* (the class its definition names, as resolve_parents reads it: `<
+     Base`, `< Other::Base`, `< Impl` after `Impl = Base`) */
+  int wr = -1, q = class_super_index(c, k, &wr);
+  return q == k || q < 0 ? -1 : q;
 }
 
 void resolve_parents(Compiler *c) {

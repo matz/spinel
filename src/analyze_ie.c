@@ -2967,10 +2967,8 @@ int ie_caller_class_value(Compiler *c, int id) {
   if (target >= -1) return target;
   if (ie_class_of(c, id) != -1) return -1;
   if (!ie_rebound_node(c, id)) {
-    int body = self_class_body(c, id);
-    if (body >= 0) return body;
-    Scope *s = comp_scope_of(c, id);
-    return s && s->is_cmethod ? s->class_id : -1;
+    const Scope *cm;
+    return cplan_site_self_class(c, id, &cm);
   }
   int n;
   const int *par = elab_node_parents(c, &n);

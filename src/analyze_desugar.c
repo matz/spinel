@@ -18060,13 +18060,15 @@ static int fwd_io_one_param_iter(Compiler *c, int id, const char *name) {
   return 1;
 }
 
-/* Hash's own select, filter, reject and to_h yield the key and the value as
-   two values, where `each` and the Enumerable iterators yield the [k, v] pair
+/* Hash's own select, filter, reject, to_h and the in-place filters
+   (select!, filter!, reject!, keep_if, delete_if) yield the key and the
+   value as two values, where `each` and the Enumerable iterators yield the [k, v] pair
    as one: a proc taking |x| gets the key alone, and a lambda or Method of two
    parameters takes both. */
 static int hash_two_value_iter(const char *name) {
   return sp_streq(name, "select") || sp_streq(name, "filter") ||
-         sp_streq(name, "reject") || sp_streq(name, "to_h");
+         sp_streq(name, "reject") || sp_streq(name, "to_h") ||
+         is_select_reject_bang(name) || sp_streq(name, "keep_if") || sp_streq(name, "delete_if");
 }
 
 /* Over an Enumerator that yields two values, these pass both on to their

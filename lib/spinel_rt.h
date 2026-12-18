@@ -1582,7 +1582,12 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
 void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
-static void sp_re_mark_globals(void) {
+/* SP_COLD: every program compiles this hook, and it runs once per collection,
+   not once per object. Hot, the sub-markers inline into it at full size: 4,334
+   of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
+   sp_mark_string and sp_mark_rbval out of line (1,312 lines), and cc1 runs ~15%
+   fewer instructions on that program. */
+SP_COLD static void sp_re_mark_globals(void) {
   /* The sub-markers below are static and inline away, so a fault in one of
      them reports as this frame with nothing to distinguish them. Under verify,
      name the group being walked: `phase=globals` alone cannot say whether the
@@ -1912,6 +1917,9 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+/* the generated inspect table of class values (`K(keyword_init: true)` for a
+   keyword_init Struct class), installed where the program has such a class */
+extern const char *(*sp_class_inspect_name_fn)(sp_Class);
 /* the program's own Array#inspect, for an Array printed boxed (sp_poly_inspect),
    NULL where it has none */
 extern const char *(*sp_array_user_inspect_fn)(sp_RbVal);
@@ -1976,6 +1984,17 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
   if (sp_class_sclass_p(c))
     sp_raise_cls("NotImplementedError", "spinel: the ancestry of a singleton class is not modeled");
 }
+/* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
+   a strcmp. Out of line, it is compiled once per program instead of at each
+   of the dozens of places sp_class_eq inlines into (the ancestors walk behind
+   is_a?, ===, <= has about a dozen); those keep the id compare, the common
+   case. */
+static SP_NOINLINE sp_bool sp_class_eq_by_name(sp_Class a, sp_Class b) {
+  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
+  const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);
+  const char *bn = sp_class_to_s(b);
+  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+}
 /* Class identity: a name-backed class compares by its (complete) name, so it
    equals the id-backed class of the same name. */
 static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
@@ -1986,10 +2005,7 @@ static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
 #else
   if (!a.name && !b.name) return a.cls_id == b.cls_id;
 #endif
-  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
-  const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);
-  const char *bn = sp_class_to_s(b);
-  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+  return sp_class_eq_by_name(a, b);
 }
 const char *sp_poly_to_s(sp_RbVal v);   /* defined below; used by the user-object arm */
 struct sp_OpenStruct_s;
@@ -3436,6 +3452,7 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
 }
 /* An ENV argument uses the original String or its implicit conversion. */
 sp_RbVal sp_env_store_arg(sp_RbVal value);
+sp_PolyArray *sp_env_values_at(sp_PolyArray *keys);
 
 /* Convert both operands before borrowing the key's potentially moved bytes.
    The method returns the converted String. Assignment returns its operand. */
@@ -4494,6 +4511,15 @@ static SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v);
 static SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v);
 static SP_UNUSED sp_float sp_poly_frange_bound(sp_RbVal v, sp_float none) { v = sp_range_num_end(v); return v.tag == SP_TAG_NIL ? none : sp_poly_to_f(v); }
 static SP_UNUSED sp_int sp_poly_frange_bits(sp_RbVal v, sp_int nil_bit, sp_int int_bit) { return v.tag == SP_TAG_NIL ? nil_bit : v.tag == SP_TAG_INT ? (int_bit | (int_bit << 2)) : 0; }
+/* A Range stepped in Floats from boxed ends (Range#step over a literal whose
+   begin is an Integer in one call and a Float in another): the Float range
+   sp_range_new_box makes of a Float begin, else the Integer one as written */
+static SP_UNUSED sp_FloatRange sp_range_frange_box(sp_RbVal f, sp_RbVal l, sp_int x) {
+  if (f.tag == SP_TAG_FLT || (f.tag == SP_TAG_NIL && l.tag == SP_TAG_FLT))
+    return sp_frange_new_o(sp_poly_frange_bound(f, -HUGE_VAL), sp_poly_frange_bound(l, HUGE_VAL), x,
+                           sp_poly_frange_bits(f, 1, 4) | sp_poly_frange_bits(l, 2, 8));
+  return sp_range_frange(sp_range_new_pend(sp_range_lo_bound(f), l, x));
+}
 static SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_nomethod(sp_nomethod_msg(m, v)); return sp_poly_to_i(v); }
 /* Time.new / Time.utc / Time.local field `i` read out of a box: a nil month
    or day is 1 and a nil hour, minute or second 0, as CRuby defaults them; a
@@ -5219,6 +5245,13 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   const char *d = sp_nomethod_recv_desc(v);
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
+}
+/* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
+SP_NORETURN SP_COLD static void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a) {
+  sp_exc_stage_recv(v);
+  if (a) { sp_pending_exc_key = sp_box_poly_array(a); sp_pending_exc_flags |= 2; }
+  sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, sp_nomethod_recv_desc(v)));
+  abort();
 }
 SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, const char *owner);
 /* The NameError of `recv.method(:m)` where the receiver has no such method:
@@ -7148,6 +7181,7 @@ void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v);
    nil. A user == runs the same number of times, in the same order. */
 void sp_poly_frozen_delete_scan(sp_PolyArray *a, sp_RbVal v, void *owner, sp_int cls);
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v);
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched);
 
 /* MatchData -- holds the source string and the per-group byte offsets
    the engine produced. `[]`/captures extract substrings on demand;
@@ -7589,6 +7623,8 @@ SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m);
    returns its parity, and another value raises NoMethodError, as CRuby's
    Float, Array and String do (sp_poly_recv_i converted them to an Integer). */
 sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd);
+sp_int sp_poly_chr_code(sp_RbVal v, sp_RbVal enc);
+sp_RbVal sp_poly_chr_enc(sp_RbVal v, sp_RbVal enc);
 sp_int sp_poly_int_recv(sp_RbVal v, const char *m);
 /* upto's receiver where the limit is a number of class lim_cls: a String
    has upto too, and a numeric limit is its TypeError, where the Integer
@@ -11148,12 +11184,15 @@ static SP_UNUSED sp_RbVal sp_thread_name_arg(sp_RbVal v) {
   if (s && memchr(s, 0, sp_str_byte_len(s))) sp_raise_cls("ArgumentError", "string contains null byte");
   return sp_box_str_new(sp_program_name_of(s));
 }
-/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
-static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
-  sp_int n = sp_poly_arg_int_chk(v);
+/* CRuby's NUM2INT on an Integer: a value outside the C int range raises RangeError. */
+static SP_UNUSED int sp_int_to_cint(sp_int n) {
   if (n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
   if (n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
-  return n;
+  return (int)n;
+}
+/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
+static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
+  return sp_int_to_cint(sp_poly_arg_int_chk(v));
 }
 /* The other Thread methods on a boxed receiver (emit_call_poly_builtin_arms),
    each answering a boxed value: another receiver raises NoMethodError with
@@ -12894,8 +12933,19 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
+sp_SockOpt *sp_sockopt_make(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal data);
+sp_SockOpt *sp_sockopt_int_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_bool_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_linger_new(sp_RbVal onoff, sp_RbVal secs);
+sp_int sp_sockopt_int(sp_SockOpt *o);
+sp_bool sp_sockopt_bool(sp_SockOpt *o);
+sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o);
+sp_PolyArray *sp_sock_ip_address_list(void);
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
 sp_oint sp_file_size_q(const char *path);   /* File.size?: nil when missing or empty */
@@ -14714,8 +14764,11 @@ static void sp_at_exit_begin(void) {
    Each hook reads `$!` as the exception ending the program, or as the last
    hook's that raised or exited, and nil when there is none: it starts with
    that one as the only exception being handled, so a raise in it takes that
-   one as its cause too, as in CRuby. */
-static int sp_at_exit_run(int status) {
+   one as its cause too, as in CRuby.
+
+   SP_COLD: it runs once, at exit, and every program compiles it -- ~2,300 RTL
+   lines at -O2, a quarter of `puts 1`'s; cold, cc optimizes it for size. */
+SP_COLD static int sp_at_exit_run(int status) {
   /* The hooks run at top level. A raise that reached here unhandled, or an exit
      from inside a walk, abandoned whatever walk it was inside; drop the frames
      it left, or the first hook to inspect or compare that same object is told

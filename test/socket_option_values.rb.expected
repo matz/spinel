@@ -1,0 +1,48 @@
+#<Socket::Option: INET6 TCP NODELAY 1>
+#<Socket::Option: INET IP TTL "\x04\x00\x00\x00">
+#<Socket::Option: UNIX SOCKET RCVBUF 4>
+#<Socket::Option: INET SOCKET KEEPALIVE "ab">
+#<Socket::Option: INET level:99 optname:7 "abcd">
+#<Socket::Option: INET SOCKET optname:999 "abcd">
+#<Socket::Option: UNSPEC SOCKET LINGER on 3sec>
+#<Socket::Option: UNSPEC SOCKET LINGER off 0sec>
+#<Socket::Option: INET SOCKET LINGER "">
+#<Socket::Option: INET SOCKET TYPE SOCK_STREAM>
+#<Socket::Option: INET IPV6 V6ONLY 1>
+#<Socket::Option: INET RAW optname:1 "\x03\x00\x00\x00">
+#<Socket::Option: INET SOCKET KEEPALIVE 3>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+"\x05\x00\x00\x00"
+true
+#<TypeError: size differ.  expected as sizeof(int)=4 but 2>
+#<TypeError: size differ.  expected as sizeof(int)=4 but 2>
+#<TypeError: linger socket option expected>
+#<SocketError: unknown socket domain: INET2>
+#<SocketError: unknown protocol level: CATS>
+#<SocketError: unknown socket level option name: CATS>
+#<TypeError: size differ.  expected as sizeof(struct linger)=8 but 0>
+[false, 0]
+[5, 2]
+[true, 10]
+#<Socket::Option: INET SOCKET LINGER off 0sec>
+true
+#<Socket::Option: INET SOCKET TYPE SOCK_STREAM>
+"\u0005\u0000\u0000\u0000"
+true
+true
+Socket::Option
+true
+true
+true
+false
+false
+true
+true
+false
+false
+#<RangeError: integer 4294967296 too big to convert to 'int'>
+#<RangeError: integer -4294967296 too small to convert to 'int'>
+#<RangeError: integer 4294967296 too big to convert to 'int'>
+#<RangeError: integer 4294967296 too big to convert to 'int'>
+-2147483648

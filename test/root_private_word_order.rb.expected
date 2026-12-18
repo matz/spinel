@@ -1,0 +1,6 @@
+1: true
+2: NoMethodError: private method 'frozen?' called for an instance of Integer
+3: true
+4: Integer
+5: NoMethodError: private method 'itself' called for an instance of Integer
+6: NoMethodError: private method 'itself' called for an instance of Object

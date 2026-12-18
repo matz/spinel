@@ -1,0 +1,25 @@
+"kWh"
+"energy"
+"kWh"
+"constant"
+"kWh"
+5
+[5, 50]
+"energy"
+"kWh"
+uninitialized constant Meter::UNIT
+uninitialized constant Meter::STEP
+uninitialized constant Meter::UNIT
+false
+"kWh/sub"
+"kWh"
+3
+:named
+2
+1
+1
+0
+7
+"boom"
+NameError
+8

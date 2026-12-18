@@ -1,0 +1,45 @@
+"1 is not a symbol nor a string"
+NoMethodError
+:each
+true
+"wrong number of arguments (given 0, expected 1..2)"
+:argument
+:block
+:each
+[]
+true
+NoMethodError
+:reduce
+true
+[]
+:argument
+:block
+:count
+["x4"]
+true
+"wrong number of arguments (given 0, expected 1..2)"
+NoMethodError
+:reduce
+true
+[]
+:reduce
+[1]
+true
+NameError
+:first
+true
+NameError
+:first
+true
+:each
+[]
+:count
+[]
+:count
+[]
+:each
+[]
+:each
+[]
+:count
+[]

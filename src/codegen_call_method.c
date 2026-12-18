@@ -3793,6 +3793,16 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
    as a constant's capture does; CRuby's NameError for a class of the program without it, NotImplementedError for
    a builtin class (and for public_instance_method, which no class value takes), and NoMethodError for a value
    that is no class. cplan_boxed_instance_name selects the captures that take this path. */
+/* Might a builtin answer sym for the instances of the program's class k, where the program defines none: a builtin
+   module its chain includes, Object's and Kernel's methods for a class under Object, any builtin's for a class under
+   another builtin (Struct, an exception). Such a capture is no NameError: an UnboundMethod of a builtin method is not
+   modeled. */
+static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym) {
+  if (comp_chain_core_answers(c, k, sym)) return 1;
+  if (comp_class_is_module(c, &c->classes[k])) return 0;
+  if (class_builtin_parent(c, k) != -116) return builtin_method_known_any(sym);
+  return builtin_every_object_answers(sym, 0);
+}
 static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, int argc, Buf *b) {
   if (recv < 0) return 0;
   const char *sym = cplan_boxed_instance_name(c, id, name, repr_as_ty(c, recv), argc);
@@ -3816,6 +3826,10 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       if (arm.kind == CP_IM_SKIP) continue;
       if (arm.kind == CP_IM_UNTOLD) {
         unsupported_feature(c, id, "a dynamic instance_method capture spanning an undef");
+        continue;
+      }
+      if (arm.kind == CP_IM_ABSENT && boxed_absent_builtin_may_answer(c, k, sym)) {
+        buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a builtin method, on a class held in a variable, is not modeled\"); break;", k, name);
         continue;
       }
       if (arm.kind == CP_IM_ABSENT) {

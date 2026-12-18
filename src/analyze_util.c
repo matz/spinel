@@ -2551,7 +2551,7 @@ int node_is_empty_container(Compiler *c, int node) {
   if (!rn || (!sp_streq(rn, "Array") && !sp_streq(rn, "Hash"))) return 0;
   int ca = nt_ref(nt, node, "arguments");
   int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-  return argc == 0 && cplan_const_user(c, node, r, 1).mi < 0;
+  return argc == 0 && !cplan_builtin_new_closed(c, node, r) && cplan_const_user(c, node, r, 1).mi < 0;
 }
 
 /* If `node` (through parentheses) is a plain zero-argument, blockless

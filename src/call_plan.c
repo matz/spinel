@@ -3626,13 +3626,28 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
 }
 
+static int builtin_new_visibility(Compiler *c, int id, int ci, LoadPoint p) {
+  if (p.region < 0 || elab_runs_later(c, id) || elab_in_kept_block(c, id)) return -1;
+  return elab_builtin_new_vis_at(c, ci, p);
+}
+
+int cplan_builtin_new_closed(Compiler *c, int call, int recv) {
+  int ci = const_node_class_index(c, recv);
+  if (ci < 0) return 0;
+  if (!cplan_call_enforces_vis(c, call) || !elab_method_vis_varies(c, "new")) return 0;
+  int framed = elab_plan_enter(c, call);
+  int vis = builtin_new_visibility(c, call, ci, elab_point_of(c, call));
+  if (framed) elab_plan_leave(c);
+  return vis > SP_VIS_PUBLIC && !cplan_cmethod_visible(c, call, ci, "new");
+}
+
 int cplan_plain_hash_new(Compiler *c, int call, int fresh) {
   const NodeTable *nt = c->nt;
   if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW) ||
       nt_ref(nt, call, "block") >= 0) return 0;
   int recv = nt_ref(nt, call, "receiver");
   return recv >= 0 && nt_name_is(nt, recv, SYM_HASH_CLS) &&
-         const_recv_core_class(c, recv) == CORE_HASH &&
+         const_recv_core_class(c, recv) == CORE_HASH && !cplan_builtin_new_closed(c, call, recv) &&
          cplan_const_user(c, call, recv, fresh).mi < 0;
 }
 
@@ -22050,14 +22065,21 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
      a reopening, is asked too where every entry of it runs whenever the
      program does: a call the record places before the word meets the def as
      it was there, public, where the table holds the last word) */
-  if (ci >= 0 && name && (root || (elab_method_vis_varies(c, name) && (ct_version_named(c, name) || elab_method_vis_words_sure(c, name))))) {
+  int ctor = sg && ci >= 0 && ci < c->nclasses && is_new_name(name) && is_builtin_reopen(c->classes[ci].name);
+  if (ci >= 0 && name && (root || (elab_method_vis_varies(c, name) &&
+                                   (ctor || ct_version_named(c, name) || elab_method_vis_words_sure(c, name))))) {
     int framed = elab_plan_enter(c, id);
     LoadPoint p = elab_point_of(c, id);
-    asked = 1;
-    here = elab_method_vis_at(c, ci, name, sg, p);
-    if (here == vis) asked = 0;   /* (the record answered, and agrees) */
-    /* (the binding is asked only where the answers differ) */
-    else if (here >= 0 && !root && !cplan_bound_at_point(c, id, ci, name, sg, p)) here = -1;
+    /* The original constructor has no program def for cplan_bound_at_point.
+       Its own visibility starts public, even if a later word closes it. */
+    if (ctor) here = builtin_new_visibility(c, id, ci, p);
+    if (here < 0) {
+      here = elab_method_vis_at(c, ci, name, sg, p);
+      if (here != vis) {
+        asked = 1;
+        if (here >= 0 && !root && !cplan_bound_at_point(c, id, ci, name, sg, p)) here = -1;
+      }
+    }
     if (framed) elab_plan_leave(c);
   }
   mtab_leave(c);

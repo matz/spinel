@@ -493,6 +493,8 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
 /* Does at first capture the record constructor after at most one prior
    def (*prior, or -1), with only repeats and at most one closing
    visibility declaration (*close, or -1) later? */

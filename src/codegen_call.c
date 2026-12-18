@@ -19478,9 +19478,17 @@ static int emit_cmethod_vis_refusal(Compiler *c, int id, int cid, int vis, const
   buf_puts(b, "(");
   { int vac; const int *vav = call_args(nt, id, &vac);
     for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "), "); } }
+  /* An empty constructor can get its layout only from the destination.
+     A comma expression ending in integer zero is not a null pointer. */
+  TyKind t = repr_as_ty(c, id);
+  const char *dead = default_value_from_compiler(c, t);
+  if (t == TY_UNKNOWN && is_new_name(vnm)) {
+    int core = const_recv_core_class(c, nt_ref(nt, id, "receiver"));
+    if (core == CORE_ARRAY || core == CORE_HASH) dead = "(void *)0";
+  }
   buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])), %s)",
              vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn,
-             default_value_from_compiler(c, repr_as_ty(c, id)));
+             dead);
   return 1;
 }
 

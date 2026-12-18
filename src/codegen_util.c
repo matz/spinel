@@ -3144,7 +3144,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     const char *cn = nt_str(nt, v, "name");
     int r = nt_ref(nt, v, "receiver");
     const char *rn = (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) ? nt_str(nt, r, "name") : NULL;
-    if (!cn || !rn || !sp_streq(cn, "new")) return 0;
+    if (!cn || !rn || !sp_streq(cn, "new") || cplan_builtin_new_closed(c, v, r)) return 0;
     int a = nt_ref(nt, v, "arguments");
     int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     if (sp_streq(rn, "Array") && an == 0) {

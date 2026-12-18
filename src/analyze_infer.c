@@ -13550,7 +13550,7 @@ static int an_empty_container_new(Compiler *c, int b) {
   int k = 0;
   if (rn && sp_streq(rn, "Array")) k = an == 0 && nt_ref(nt, b, "block") < 0 ? 1 : 0;
   else if (rn && sp_streq(rn, "Hash")) k = an <= 1 ? 2 : 0;
-  return k && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
+  return k && !cplan_builtin_new_closed(c, b, r) && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
 }
 
 /* An empty `[]` / `{}` carries no element type of its own, so it caches

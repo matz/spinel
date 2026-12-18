@@ -1059,6 +1059,8 @@ int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* Does the record prove that visibility blocks this builtin constructor? */
+int cplan_builtin_new_closed(Compiler *c, int call, int recv);
 /* A blockless call written Hash.new, resolved to the builtin. Use a
    fresh lookup during rewrites, the settled plan during emission. */
 int cplan_plain_hash_new(Compiler *c, int call, int fresh);

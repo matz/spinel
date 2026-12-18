@@ -15274,6 +15274,15 @@ int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p)
   return elab_original_cmethod_at(c, cls, name, p) && elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
 }
 
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p) {
+  if (!elab_builtin_cmethod_at(c, cls, "new", p)) return -1;
+  const LrHist *h = lr_hist(c->lrec, cls, 1, "new", 0);
+  const LrDef *v = NULL;
+  int o = lr_own(c, h, NULL, p, 0, 1, &v);
+  if (o == ELAB_NO && !v) return SP_VIS_PUBLIC;
+  return o == ELAB_YES && v && v->kind == LR_VIS && !lr_may_not_have_run(c, v, p) ? v->vis : -1;
+}
+
 /* Repeating an alias of the same constructor keeps the existing entry,
    including any visibility change on the alias itself. A replacement of
    either method ends that run of captures. */

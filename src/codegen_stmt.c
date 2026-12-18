@@ -546,14 +546,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
      an empty `[]` literal (deferred for push-narrowing), so as a direct p
      argument it never narrows -- print the empty array explicitly. */
   if (t == TY_UNKNOWN && nt_kind(c->nt, arg) == NK_CallNode &&
-      nt_name_is(c->nt, arg, SYM_NEW) &&
-      nt_ref(c->nt, arg, "block") < 0 &&
-      ({ int _r = nt_ref(c->nt, arg, "receiver");
-         _r >= 0 && nt_kind(c->nt, _r) == NK_ConstantReadNode &&
-         nt_name_is(c->nt, _r, SYM_ARRAY); }) &&
-      ({ int _a = nt_ref(c->nt, arg, "arguments"); int _n = 0;
-         if (_a >= 0) nt_arr(c->nt, _a, "arguments", &_n);
-         _n == 0; })) {
+      an_empty_container_kind(c, arg) == 1) {
     emit_indent(b, indent);
     /* (the program's own Array#inspect prints it, as for any Array) */
     if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0)
@@ -2218,17 +2211,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     }
   }
   /* a bare `Array.new` (no size/block) is an empty array of the target's type */
-  if (!is_empty_array && vk == NK_CallNode &&
-      sp_streq(nt_str(c->nt, v, "name") ? nt_str(c->nt, v, "name") : "", "new") &&
-      nt_ref(c->nt, v, "block") < 0) {
-    int ar = nt_ref(c->nt, v, "receiver");
-    NodeKind ark = nt_kind(c->nt, ar);
-    int aargs = nt_ref(c->nt, v, "arguments"); int aac = 0;
-    if (aargs >= 0) nt_arr(c->nt, aargs, "arguments", &aac);
-    if (ark == NK_ConstantReadNode &&
-        sp_streq(key_name(c, ar) ? key_name(c, ar) : "", "Array") && aac == 0)
-      is_empty_array = 1;
-  }
+  if (!is_empty_array && vk == NK_CallNode && an_empty_container_kind(c, v) == 1) is_empty_array = 1;
   int hn = 0;
   int is_empty_hash = vk == NK_HashNode && (nt_arr(c->nt, v, "elements", &hn), hn == 0);
   /* h = Hash.new / Hash.new(default) */
@@ -2236,8 +2219,8 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
   if (vk == NK_CallNode && sp_streq(nt_str(c->nt, v, "name") ? nt_str(c->nt, v, "name") : "", "new")) {
     int hr = nt_ref(c->nt, v, "receiver");
     NodeKind hrk = nt_kind(c->nt, hr);
-    if ((nt_is_const_ref_kind(hrk)) &&
-        sp_streq(key_name(c, hr) ? key_name(c, hr) : "", "Hash")) {
+    if (nt_is_const_ref_kind(hrk) && const_recv_core_class(c, hr) == CORE_HASH &&
+        !cplan_builtin_new_closed(c, v, hr) && cplan_const_user(c, v, hr, 0).mi < 0) {
       is_hash_new = 1;
       int hac; const int *hav = nt_call_args(c->nt, v, &hac);
       /* `Hash.new(capacity: n)` has no default: the hash is its keywords */
@@ -21325,11 +21308,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
      slot's kind. Emitted as its own call it was a poly array, which a typed
      Array slot could not take (`Reg::CONTEXT = Array.new`, the slot typed by
      the pushes elsewhere). */
-  if (vk == NK_CallNode && ty_is_array(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
-      nt_ref(nt, v, "block") < 0 && nt_ref(nt, v, "arguments") < 0) {
-    int ar = nt_ref(nt, v, "receiver");
-    if (ar >= 0 && nt_kind(nt, ar) == NK_ConstantReadNode && nt_name_is(nt, ar, SYM_ARRAY)) v_empty_arr = 1;
-  }
+  if (vk == NK_CallNode && ty_is_array(lv->type) && an_empty_container_kind(c, v) == 1) v_empty_arr = 1;
   /* `$g = Hash.new` (no args/block): an empty hash whose typed slot needs a
      fresh `sp_XHash_new()`, not the boxed sp_RbVal emit_expr would produce for
      the untyped Hash.new call (#3205). */
@@ -21340,7 +21319,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
     int hr = nt_ref(nt, v, "receiver");
     const char *hrn = hr >= 0 && nt_kind(nt, hr) == NK_ConstantReadNode
                       ? nt_str(nt, hr, "name") : NULL;
-    if (is_hash_const_name(hrn)) {
+    if (is_hash_const_name(hrn) && cplan_plain_hash_new(c, v, 0)) {
       /* the count lives on the ArgumentsNode; asking the CallNode for it
          answered 0 for every form, which is why `$g = Hash.new(5)` on a
          typed slot silently emitted the default-less constructor */

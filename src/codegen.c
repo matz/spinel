@@ -18903,7 +18903,8 @@ static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
 static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int lead_comma, Buf *b) {
   if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
   if (lead_comma) buf_puts(b, ", ");
-  emit_super_block_value(c, id, s, b);
+  if (block_arg_typed_nil(c, id)) buf_puts(b, "NULL");
+  else emit_super_block_value(c, id, s, b);
 }
 
 /* Both the constructor and a separately allocated initialize take the
@@ -20402,7 +20403,13 @@ static void emit_super_call_tail(Compiler *c, int id, Scope *s, int mi, int has_
   if (m->is_cmethod && has_recv && m->nparams) buf_puts(b, ", ");
   const char *lead = has_recv && !m->is_cmethod ? ", " : "";
   if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
-  else emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+  else {
+    int argc, saved = g_n_argov;
+    const int *argv = nt_call_args(c->nt, id, &argc);
+    emit_args_before_nil_block(c, id, m, argv, argc);
+    emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+    view_unbind(saved);
+  }
   emit_super_block_arg(c, id, s, m, has_recv || m->nparams > 0, b);
   buf_puts(b, ")");
 }

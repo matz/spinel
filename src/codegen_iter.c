@@ -451,24 +451,18 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   int kw_merged = kwh_merged(c, m, kwh);
   int argov_saved = g_n_argov;
   int ran_first = 1;
-  /* A nil &expr supplies no block. Evaluate it in the caller's scope
-     after the supplied arguments and before any callee defaults. */
-  int nil_block = block_arg_typed_nil(c, id);
-  int fe = nil_block ? nt_ref(nt, nt_ref(nt, id, "block"), "expression") : -1;
-  int effect = fe >= 0 && !order_operand_inert(c, id, fe, 0);
+  /* A super call has already entered the parent block context. Its
+     operands still see the caller's block, including a nested yield. */
   InlineBlockCtx callee_bc;
-  if (effect && caller_bc) {
+  if (caller_bc) {
     inline_block_ctx_save(&callee_bc);
     inline_block_ctx_restore(caller_bc);
   }
-  if (effect && kwh >= 0)
-    emit_args_run_before(c, argv, argc, nt_ref(nt, id, "block"));
-  else if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
-  else if (effect) emit_args_before(c, argv, argc, &fe, 1, g_pre);
-  else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
-  if (effect) {
-    emit_block_arg_check_staged(c, id, g_pre);
-    if (caller_bc) inline_block_ctx_restore(&callee_bc);
+  int staged = emit_args_before_nil_block(c, id, m, argv, argc);
+  if (caller_bc) inline_block_ctx_restore(&callee_bc);
+  if (!staged) {
+    if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
+    else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
   }
   if (frame_blk != -3 && !ran_first) emit_args_before(c, argv, argc, NULL, 0, g_pre);
   if (frame_blk != -3) emit_inline_match_frame(c, m, tag, b, din, frame_blk);

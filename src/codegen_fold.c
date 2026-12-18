@@ -10596,7 +10596,8 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
 
 /* The defaults a call into `m` may fill at its site, where the binding
    renders them in their parameters' slots: each optional's, and each
-   keyword's no literal key of `kwh` names. The caller frees them. */
+   keyword's no literal key of `kwh` names. Leave one extra slot for a
+   block operand. The caller frees the array. */
 static int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
   int *d = sp_xmalloc(sizeof(int) * (size_t)((m ? m->nparams : 0) + 1)), nd = 0;
   for (int i = 0; m && m->pdefault && i < m->nparams; i++) {
@@ -10607,6 +10608,26 @@ static int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
   }
   *n = nd;
   return d;
+}
+
+/* A nil &expression runs after supplied arguments and before parameter
+   binding. Reads may be changed by either the block operand or a default.
+   Keep the same keyword snapshots as the constructor and inline binders. */
+int emit_args_before_nil_block(Compiler *c, int id, Scope *m, const int *argv, int argc) {
+  if (!block_arg_typed_nil(c, id)) return 0;
+  int block = nt_ref(c->nt, id, "block");
+  int fe = nt_ref(c->nt, block, "expression");
+  if (order_operand_inert(c, id, fe, 0)) return 0;
+  if (nt_argv_kwh(c->nt, argv, argc) >= 0) emit_args_run_before(c, argv, argc, block);
+  else {
+    int nd;
+    int *after = call_site_defaults(c, m, -1, &nd);
+    after[nd++] = fe;
+    emit_args_before(c, argv, argc, after, nd, g_pre);
+    free(after);
+  }
+  emit_block_arg_check_staged(c, id, g_pre);
+  return 1;
 }
 
 /* Can the argument `after` change what the default `d`, filled at the call

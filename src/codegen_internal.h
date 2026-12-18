@@ -2919,6 +2919,8 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
    hoists them. A call whose keywords run ahead (kwh_runs_ahead) runs its
    arguments first already. */
 int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, Buf *b);
+/* Stage supplied arguments and an effectful nil block before defaults. */
+int emit_args_before_nil_block(Compiler *c, int id, Scope *m, const int *argv, int argc);
 /* Can the node `after` give a variable the value `x` reads another value?
    A local by assigning it, or, when a proc or block assigns its cell
    (LocalVar.proc_rebinds), by anything that may call that proc

@@ -4119,7 +4119,6 @@ void emit_method_signature(Compiler *c, Scope *s, Buf *b);
 /* the names method s's entry takes its arguments by, as its signature spells them, each after ", " */
 void emit_method_entry_args(Compiler *c, Scope *s, Buf *args);
 void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b);   /* instance method s's self type, as its signature spells it before `self` */
-int iter_scope_emitted(Compiler *c, int s);   /* scope s is written out: reached, or a proc-form clone emission writes (codegen.c) */
 /* Prune unread pure constant initializations before feature scans and emission (#10592, codegen_util.c). */
 void cg_prune_unread_pure_consts(Compiler *c);
 int cg_const_pruned(const Compiler *c, int ci);

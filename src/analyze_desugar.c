@@ -4359,6 +4359,13 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
     if (!v || !qn || !*qn) continue;
     char path[512];
+    /* The library owns the root name independently of the nested slot.
+       Offer both spellings to the ordinary literal lookup arms. */
+    if (is_loaded_stdlib_class(v)) {
+      cg_cand_add(cs, v, -1, 0);
+      if (snprintf(path, sizeof path, "::%s", v) < (int)sizeof path)
+        cg_cand_add(cs, path, -1, 0);
+    }
     if (snprintf(path, sizeof path, "%s::%s", qn, v) >= (int)sizeof path) continue;
     cg_cand_add(cs, path, -2, 1);
   }

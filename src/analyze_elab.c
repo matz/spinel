@@ -352,6 +352,7 @@ struct LoadRecord {
      a node made since); mirrored onto NodeTable.const_id[] for O(1) lookup */
   char **ckey; unsigned char *cdiffers; int nckey; int *cent; int ncent; int ckey_gen;
   ANameHash ccollide;
+  ANameIndex csole; /* library leaf with one program value, by entity */
   int *cwown;   /* by constant write (and its target): its class, as lr_const_owner numbers it */
   LrSlot *slot; int nslot, cslot, *slot_head, slot_builds;
   LrSlotPoint *slotp; int nslotp, cslotp; long slot_entries;
@@ -27237,6 +27238,7 @@ void elab_free(Compiler *c) {
   free(r->ckey); free(r->cdiffers); free(r->cent); free(r->cwown);
   for (int i = 0; i < r->ccollide.n; i++) free((char *)r->ccollide.key[i]);
   anh_free(&r->ccollide);
+  ani_free(&r->csole);
   free(r->slot); free(r->slot_head); free(r->slotp);
   free(r->fin); free(r->fin_head);
   for (int i = 0; i < r->nchains; i++) { free(r->chains[i].entries); free(r->chains[i].pos_ht); free(r->chains[i].bpos); }
@@ -27732,7 +27734,7 @@ unsigned long elab_mixin_gen(Compiler *c) {
    entity writes under another owner path (or a builtin class's leaf),
    the owner's Ruby path joined by `__`, then `__` and the leaf. The rule
    is asked of the record's entities, not of the lexical writes. */
-typedef struct { int h, cls_ent; const char *name; char *path, *key; } LrKeyEnt;
+typedef struct { int h, cls_ent; const char *name; char *path, *key; int sole; } LrKeyEnt;
 
 /* The Ruby path of a constant owner (lr_const_owner's numbering), its
    segments joined by `__`; "" for main */
@@ -27919,7 +27921,7 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
     int cls_ent = 0;
     for (int v = 0; v < h->n; v++) if (h->v[v].node >= 0 && lr_write_is_class(c, h->v[v].node)) cls_ent = 1;
     lr_owner_path(c, h->b, buf, sizeof buf);
-    es[ne++] = (LrKeyEnt){ i, cls_ent, h->name, sp_xstrdup(buf), NULL };
+    es[ne++] = (LrKeyEnt){ i, cls_ent, h->name, sp_xstrdup(buf), NULL, 0 };
   }
   qsort(es, (size_t)ne, sizeof *es, lr_key_ent_cmp);
   for (int i = 0, g0 = 0, g1 = 0; i < ne; i++) {
@@ -27943,6 +27945,14 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
     char key[640];
     if (sgc) snprintf(key, sizeof key, "%s__singleton__%s", es[i].path, h->name);
     else if (collide && nested) snprintf(key, sizeof key, "%s__%s", es[i].path, h->name);
+    /* A loaded library class such as Addrinfo owns its top-level
+       name even without a runtime class id. Give its nested namesake
+       a private slot. Local__Addrinfo can itself be a Ruby constant
+       or the qualified key of a different entity. */
+    else if (nested && g1 == g0 + 1 && is_loaded_stdlib_class(h->name)) {
+      es[i].sole = 1;
+      snprintf(key, sizeof key, "__const_%d__%s", es[i].h, h->name);
+    }
     else snprintf(key, sizeof key, "%s", h->name);
     es[i].key = sp_xstrdup(key);
   }
@@ -27981,10 +27991,15 @@ void elab_const_keys(Compiler *c) {
   /* Populate colliding value-constant leaf set directly from entities (no "__" splitting). */
   for (int i = 0; i < r->ccollide.n; i++) free((char *)r->ccollide.key[i]);
   anh_free(&r->ccollide);
+  ani_free(&r->csole);
   for (int i = 0; i < ne; i++) {
     const LrHist *h = &r->hist[es[i].h];
-    if (!es[i].cls_ent && es[i].key && !sp_streq(es[i].key, h->name) && !anh_has(&r->ccollide, h->name))
-      anh_add(&r->ccollide, sp_xstrdup(h->name));
+    if (!es[i].cls_ent && es[i].key && !sp_streq(es[i].key, h->name) && !anh_has(&r->ccollide, h->name)) {
+      const char *leaf = sp_xstrdup(h->name);
+      anh_add(&r->ccollide, leaf);
+      /* lr_key_entities already ordered these by leaf. */
+      if (es[i].sole) ani_add(&r->csole, leaf, i);
+    }
   }
   /* the reads: the write each resolves to, by the record, and that write's ConstId */
   int *ent = sp_xcalloc((size_t)nt->count + 1, sizeof *ent);
@@ -28167,6 +28182,14 @@ int elab_const_node_id(Compiler *c, int node) {
 int elab_const_id_differs(Compiler *c, int cid) {
   LoadRecord *r = c ? c->lrec : NULL;
   return r && r->cdiffers && cid >= 0 && cid < r->nckey && r->cdiffers[cid] != 0;
+}
+/* A receiver known only at run time can still read or write the
+   program's single value slot by its Ruby name. */
+const char *elab_const_sole_key(Compiler *c, const char *leaf) {
+  LoadRecord *r = c->lrec;
+  if (!r || !leaf || !r->csole.n) return NULL;
+  int i = ani_first(&r->csole, leaf);
+  return i < r->csole.n && sp_streq(r->csole.e[i].name, leaf) ? r->ckey[r->csole.e[i].v] : NULL;
 }
 int elab_const_leaf_collides(Compiler *c, const char *leaf) {
   LoadRecord *r = c ? c->lrec : NULL;

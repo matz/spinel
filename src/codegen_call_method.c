@@ -529,7 +529,7 @@ static const char *const BAM_RECV_TST[] = {
   "_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT",
   "_t%d.tag == SP_TAG_FLT && _t%d.tag == SP_TAG_FLT",
   "_t%d.tag == SP_TAG_SYM && _t%d.tag == SP_TAG_SYM",
-  "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE",
+  "_t%d.tag == SP_TAG_OBJ && sp_poly_is_range_kind(_t%d.cls_id)",
   "_t%d.tag == SP_TAG_BOOL && _t%d.v.b",
   "_t%d.tag == SP_TAG_BOOL && !_t%d.v.b",
   "_t%d.tag == SP_TAG_NIL" };
@@ -626,6 +626,24 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
     buf_puts(b, " : ");
   }
   free(arms);
+  /* a program class that takes sym from Enumerable, with no def of its own: CRuby's C method, whose list follows
+     its arity (as method_params_of answers a Method made on such a class directly) */
+  int ea;
+  if (builtin_enumerable_arity(sym, &ea)) {
+    Buf ep; memset(&ep, 0, sizeof ep);
+    for (int i = 0; i < (ea < 0 ? -ea - 1 : ea); i++) buf_puts(&ep, i ? " req" : "req");
+    if (ea < 0) buf_puts(&ep, ea < -1 ? " rest" : "rest");
+    const char *el = ep.p ? ep.p : "";
+    if (!sp_streq(el, fb))
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!c->classes[k].instantiated || !an_class_includes_enumerable(c, k) ||
+            call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tbr, tbr, k);
+        emit_str_literal(b, el);
+        buf_puts(b, " : ");
+      }
+    free(ep.p);
+  }
   emit_str_literal(b, fb);
   buf_puts(b, ")");
   free(fallback);
@@ -841,13 +859,17 @@ static char *builtin_method_desc(const char *cls, const char *own, const char *s
   buf_puts(&d, ")>");
   return d.p;
 }
+/* A Range of any element kind: its builtin class is Range */
+static int bm_range_ty(TyKind t) { return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE; }
+/* A builtin held by value, which no Method's self slot holds as a pointer */
+static int bm_value_struct_ty(TyKind t) { return bm_range_ty(t) || t == TY_COMPLEX || t == TY_RATIONAL; }
 /* The builtin class of a typed receiver of a builtin's value (a String, an Integer, a Float, a Symbol,
    an Array, a Hash, a Range or a Time), NULL for any other receiver */
 static const char *capture_value_builtin_cls(Compiler *c, int recv) {
   if (recv < 0 || repr_of(c, recv).kind == RK_BOXED) return NULL;
   TyKind t = repr_as_ty(c, recv);
   return t == TY_STRING ? "String" : t == TY_INT ? "Integer" : t == TY_FLOAT ? "Float" : t == TY_SYMBOL ? "Symbol"
-       : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : t == TY_RANGE ? "Range" : t == TY_TIME ? "Time" : NULL;
+       : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : bm_range_ty(t) ? "Range" : t == TY_TIME ? "Time" : NULL;
 }
 /* ...and for the private builtin methods: also an object of a class of the program whose chain has no
    builtin class but Object and no method of the name sym, which has Object's (*shown: the class
@@ -2256,7 +2278,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
-                     : mrt == TY_RANGE ? "Range" : mrt == TY_TIME ? "Time" : NULL;
+                     : bm_range_ty(mrt) ? "Range" : mrt == TY_TIME ? "Time" : NULL;
     if (mcls) {
       /* the class or module that defines the method: Comparable's
          String#between?, Numeric's Integer#abs2, Kernel's String#frozen?;
@@ -2424,7 +2446,7 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
-                     : mrt == TY_RANGE ? "Range" : mrt == TY_TIME ? "Time" : NULL;
+                     : bm_range_ty(mrt) ? "Range" : mrt == TY_TIME ? "Time" : NULL;
     /* a builtin subclass's instance (`class S < String`) has an object type,
        and `Klass.instance_method(:sym)` a class value for a receiver: the
        wrapper names the builtin whose method it captured (bam_owner) */
@@ -4183,11 +4205,17 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, mi >= 0 || bop || priv ? "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(" : "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new(");
     if (self_rooted) buf_printf(b, "_t%d", self_tmp);
     else if (recv >= 0 && repr_as_ty(c, recv) == TY_CLASS) buf_puts(b, "NULL");
-    /* (a Range is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
-       has no wrapper, so the bind raises; its receiver runs for its effects) */
-    else if (recv >= 0 && (repr_as_ty(c, recv) == TY_RANGE || (priv && repr_as_ty(c, recv) == TY_FLOAT)) &&
+    /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
+       has no wrapper, so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
+       other argument holds the raise, as C does not order a call's arguments) */
+    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || (priv && repr_as_ty(c, recv) == TY_FLOAT)) &&
              repr_of(c, recv).kind != RK_BOXED) {
-      buf_puts(b, "((void)("); emit_expr(c, recv, b); buf_puts(b, "), (void *)NULL)");
+      Buf rv; memset(&rv, 0, sizeof rv);
+      emit_expr(c, recv, &rv);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", rv.p ? rv.p : "0");
+      free(rv.p);
+      buf_puts(b, "(void *)NULL");
     }
     else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
     /* (on main, Object's method binds main: ML_OBJECT, method_obj_lookup) */
@@ -4342,7 +4370,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         const char *ncls = nrt == TY_STRING ? "String" : nrt == TY_INT ? "Integer"
                          : nrt == TY_FLOAT ? "Float" : nrt == TY_SYMBOL ? "Symbol"
                          : ty_is_array(nrt) ? "Array" : ty_is_hash(nrt) ? "Hash"
-                         : nrt == TY_RANGE ? "Range" : nrt == TY_TIME ? "Time"
+                         : bm_range_ty(nrt) ? "Range" : nrt == TY_TIME ? "Time"
                          : nrt == TY_BOOL || nrt == TY_NIL ? "Object"
                          : ty_is_object(nrt) ? "Object" : NULL;
         int nknown = 0, nba;

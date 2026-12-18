@@ -55,3 +55,10 @@ r = vs.reverse_each(&g)
 p r
 g = method(:puts)
 p vs.each_with_index(&->(x, i) { x }).size
+
+# a lambda literal is syntax: it builds the same lambda under any self,
+# even one with no Kernel
+class Bare < BasicObject
+  def run = [].map(&->(x) { x })
+end
+p Bare.new.run

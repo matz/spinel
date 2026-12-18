@@ -1014,15 +1014,18 @@ static void emit_ignored_key_block(Compiler *c, int id, Buf *b) {
 
 /* ENV, Array, Struct and Hash all take the receiver before the first
    key. A key can reassign the variable from which the receiver came. */
-int emit_poly_values_at(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+int emit_boxed_key_list_call(Compiler *c, int id, int recv, int argc, const int *argv, const char *op, Buf *b) {
   if (argc < 0) return 0;
   buf_puts(b, "({ ");
   int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
   int keys = emit_splat_keys(c, argc, argv, b);
   emit_ignored_key_block(c, id, b);
   char call[96];
-  snprintf(call, sizeof call, "sp_poly_arr_values_at(_t%d, _t%d)", tr, keys);
-  emit_unbox_text(c, repr_of(c, id).as_ty, call, b);
+  snprintf(call, sizeof call, "%s(_t%d, _t%d)", op, tr, keys);
+  Repr result = repr_of(c, id);
+  if (oint_kind(result.as_ty) && repr_opt_producer(c, id))
+    buf_printf(b, "%s(%s)", oint_unbox(result.as_ty), call);
+  else emit_unbox_nilable_repr(c, result, call, b);
   buf_puts(b, "; })");
   return 1;
 }

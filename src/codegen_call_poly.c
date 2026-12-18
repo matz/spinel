@@ -398,7 +398,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   case PBM_ZERO_DIRECT:
     return emit_poly_zero_direct(c, id, recv, argc, row, b);
   case PBM_VALUES_AT:
-    return emit_poly_values_at(c, id, recv, argc, argv, b);
+    return emit_boxed_key_list_call(c, id, recv, argc, argv, "sp_poly_arr_values_at", b);
   case PBM_THREAD_TLS: {
     /* the thread variables of a boxed Thread (a local the program also writes
        another value): read at run time, a value that is no Thread raising */

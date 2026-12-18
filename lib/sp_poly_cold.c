@@ -652,6 +652,7 @@ const char *(*sp_class_name_fn)(sp_Class);
 const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 const char *(*sp_class_inspect_name_fn)(sp_Class);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
@@ -3136,12 +3137,14 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
   /* Validate the default before changing any entries. A Ruby Proc can
      move between the three layouts with a default callback. A compiled
      callback needs the table layout it was compiled against. */
-  sp_poly_hash_detached_dproc_ctx *saved = NULL;
   if (with_default) {
     int typed_proc = orig.cls_id == SP_BUILTIN_SYM_POLY_HASH || orig.cls_id == SP_BUILTIN_STR_POLY_HASH;
-    if (work->dproc == sp_poly_hash_detached_dproc_bridge) saved = work->dproc_self;
-    if (work->dproc && !(typed_proc && (work->dproc == sp_dyn_hash_dproc ||
-                                        (saved && saved->source.cls_id == orig.cls_id))))
+    int compatible = work->dproc == sp_dyn_hash_dproc;
+    if (work->dproc == sp_poly_hash_detached_dproc_bridge) {
+      sp_poly_hash_detached_dproc_ctx *ctx = work->dproc_self;
+      compatible = ctx->source.cls_id == orig.cls_id;
+    }
+    if (work->dproc && !(typed_proc && compatible))
       sp_raise_cls("TypeError", sp_sprintf("can't store a default proc in a %s through a boxed receiver",
                                            sp_poly_class_name(orig)));
     switch (orig.cls_id) {
@@ -3197,8 +3200,15 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
-        h->dproc = saved ? saved->fn.str_fn : work->dproc ? sp_dyn_str_hash_dproc : NULL;
-        h->dproc_self = saved ? saved->env : work->dproc_self;
+        if (work->dproc == sp_poly_hash_detached_dproc_bridge) {
+          sp_poly_hash_detached_dproc_ctx *ctx = work->dproc_self;
+          h->dproc = ctx->fn.str_fn;
+          h->dproc_self = ctx->env;
+        }
+        else {
+          h->dproc = work->dproc ? sp_dyn_str_hash_dproc : NULL;
+          h->dproc_self = work->dproc_self;
+        }
       }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
@@ -3212,8 +3222,15 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
-        h->dproc = saved ? saved->fn.sym_fn : work->dproc ? sp_dyn_sym_hash_dproc : NULL;
-        h->dproc_self = saved ? saved->env : work->dproc_self;
+        if (work->dproc == sp_poly_hash_detached_dproc_bridge) {
+          sp_poly_hash_detached_dproc_ctx *ctx = work->dproc_self;
+          h->dproc = ctx->fn.sym_fn;
+          h->dproc_self = ctx->env;
+        }
+        else {
+          h->dproc = work->dproc ? sp_dyn_sym_hash_dproc : NULL;
+          h->dproc_self = work->dproc_self;
+        }
       }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
@@ -9269,7 +9286,6 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
   return sp_box_nil();
 }
 
-static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_int hs);
 
 static sp_RbVal sp_hash_merge_yield(sp_RbVal recv, sp_Proc *blk, sp_RbVal k, sp_RbVal old, sp_RbVal v) {
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL);
@@ -9284,165 +9300,159 @@ static sp_RbVal sp_hash_merge_yield(sp_RbVal recv, sp_Proc *blk, sp_RbVal k, sp_
   return _sp_proc_poly_ret;
 }
 
-sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name) {
+/* Insert a miss, or give the caller the original entry for a conflict.
+   Both inlined blocks and held Procs use the same validated probe. */
+int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old) {
+  SP_GC_ROOT(rh); SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+  sp_RbVal found_k = sp_box_nil(); SP_GC_ROOT_RBVAL(found_k);
+  sp_bool ident_before = rh->ident;
+  sp_int hs = sp_hash_slot(sp_pph_hash_key(rh, k));
+  sp_int idx = 0;
+  sp_int hit = -1;
+  int copied = 0;
+  /* Unified validated probe loop: if #eql? mutates rh's layout (deletion
+     shifting a colliding key into idx, grow/rehash, or clearing the
+     matched slot), restart or relocate cleanly without skipping shifted
+     keys or reading removed slots. */
+  for (;;) {
+    if (rh->ident != ident_before) {
+      ident_before = rh->ident;
+      hs = sp_hash_slot(sp_pph_hash_key(rh, k));
+    }
+    sp_int cap_before = rh->cap;
+    idx = (sp_int)(hs & rh->mask);
+    hit = -1;
+    int restart = 0;
+    while (rh->occ[idx]) {
+      if (rh->hs[idx] == hs) {
+        found_k = rh->keys[idx];
+        sp_bool eq = sp_pph_eql_key(rh, found_k, k);
+        int slot_valid = (rh->ident == ident_before && idx < rh->cap && rh->occ[idx] &&
+                          rh->hs[idx] == hs && sp_rbval_raw_eq(rh->keys[idx], found_k));
+        if (eq) {
+          if (slot_valid) {
+            hit = idx;
+            break;
+          }
+          /* #eql? returned true but mutated rh's layout: relocate the
+             matched raw key in rh's current layout without re-calling #eql?. */
+          for (sp_int m = 0; m < rh->len; m++) {
+            sp_int oi = rh->order[m];
+            if (sp_rbval_raw_eq(rh->keys[oi], found_k)) {
+              hit = oi;
+              break;
+            }
+          }
+          if (hit >= 0) break;
+          /* Matched entry was deleted/cleared during #eql?: restart so we
+             never report a removed slot as a live hit. */
+          restart = 1;
+          break;
+        }
+        /* Adding an unrelated key need not invalidate this slot. A
+           length-only retry repeats a user comparison and can loop forever.
+           A shifted bucket or a new mask does need a fresh probe. */
+        if (!slot_valid || rh->cap != cap_before) {
+          restart = 1;
+          break;
+        }
+      }
+      idx = (idx + 1) & rh->mask;
+    }
+    if (restart) continue;
+    if (hit >= 0) break;
+    /* Only a completed probe proves a miss. Growing repositions the
+       same entries using cached hashes. Find the new empty slot without
+       comparing the same keys a second time. */
+    if (sp_gc_is_frozen(rh)) sp_raise_frozen_hash_at(rh, SP_BUILTIN_POLY_POLY_HASH);
+    sp_hash_iter_check_add(rh);
+    if (rh->len * 2 >= rh->cap) {
+      sp_PolyPolyHash_grow(rh);
+      idx = hs & rh->mask;
+      while (rh->occ[idx]) idx = (idx + 1) & rh->mask;
+    }
+    if (!copied && !rh->ident) {
+      const char *bytes = sp_rbval_string_bytes(k);
+      if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) {
+        k = sp_box_str_new(sp_hash_key_str(bytes));
+        hs = sp_hash_slot(sp_pph_hash_key(rh, k));
+        copied = 1;
+        continue;
+      }
+    }
+    sp_gc_wb(rh);
+    rh->keys[idx] = k;
+    rh->vals[idx] = v;
+    rh->hs[idx] = hs;
+    rh->occ[idx] = TRUE;
+    rh->order[rh->len++] = idx;
+    rh->mod_gen++;
+    return 0;
+  }
+  match->slot = hit;
+  match->key = found_k;
+  *old = rh->vals[hit];
+  return 1;
+}
+
+/* The iteration guard prevents insertion. Deletion may move the
+   matching key or remove it altogether. Never reinsert a deleted key. */
+void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal value) {
+  if (sp_gc_is_frozen(h)) sp_raise_frozen_hash_at(h, SP_BUILTIN_POLY_POLY_HASH);
+  sp_int slot = match.slot;
+  if (slot >= h->cap || !h->occ[slot] || !sp_rbval_raw_eq(h->keys[slot], match.key)) {
+    slot = -1;
+    for (sp_int i = 0; i < h->len; i++) {
+      sp_int j = h->order[i];
+      if (sp_rbval_raw_eq(h->keys[j], match.key)) { slot = j; break; }
+    }
+    if (slot < 0) return;
+  }
+  sp_gc_wb(h);
+  h->vals[slot] = value;
+}
+
+/* Match the entry yielded before the callback. A mutable key can now
+   hash to a different bucket, and deletion can shift its position. */
+void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int pos) {
+  if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
+    sp_PolyPolyHash *x = h.v.p;
+    sp_int slot = pos >= 0 && pos < x->len ? x->order[pos] : x->cap;
+    sp_hash_merge_commit(x, (sp_hash_match){slot, key}, value);
+    return;
+  }
+  if (sp_gc_is_frozen(h.v.p)) sp_raise_frozen_hash_at(h.v.p, h.cls_id);
+  if (sp_poly_has_key(h, key)) sp_poly_set_poly(h, key, value);
+}
+
+sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(other); SP_GC_ROOT(blk);
   if (recv.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(recv.cls_id)) {
     sp_raise_nomethod(sp_nomethod_msg(name, recv));
     return sp_box_nil();
   }
-  /* a user object converts through its #to_hash, when the program has one
-     (the bridge's row 5), as a typed merge! converts it */
-  if (sp_obj_conv_fn && sp_poly_is_user_obj(other)) other = sp_kw_splat_conv(other, 0);
-  if (other.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(other.cls_id))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(other)));
-  if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
+  other = sp_poly_hash_merge_arg(other);
+  /* The caller checks before processing any sources. A conversion can
+     freeze the receiver. An empty source performs no write. */
+  if (sp_poly_length(other)) sp_poly_hash_check_mutable(recv);
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, other.v.p, NULL);
   sp_hash_cursor cursor = {0};
   SP_GC_ROOT(cursor.tab);
   sp_PolyArray *ks = sp_poly_hash_snapshot_keys(other);
   SP_GC_ROOT(ks);
-  sp_RbVal k = sp_box_nil(), v = sp_box_nil(), old = sp_box_nil(), found_k = sp_box_nil();
-  SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(old); SP_GC_ROOT_RBVAL(found_k);
+  sp_RbVal k = sp_box_nil(), v = sp_box_nil(), old = sp_box_nil();
+  SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(old);
   for (sp_int i = 0; i < ks->len; i++) {
     k = ks->data[i];
     if (!sp_hash_snapshot_value(other, &cursor, k, &v)) continue;
     if (blk && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH && recv.v.p) {
       sp_PolyPolyHash *rh = (sp_PolyPolyHash *)recv.v.p;
-      sp_bool ident_before = rh->ident;
-      sp_int hs = sp_hash_slot(sp_pph_hash_key(rh, k));
-      sp_int cap_before = rh->cap;
-      sp_int len_before = rh->len;
-      sp_int idx = 0;
-      sp_int hit = -1;
-      int eql_ran = 0;
-      /* Unified validated probe loop: if #eql? mutates rh's layout (deletion
-         shifting a colliding key into idx, grow/rehash, or clearing the
-         matched slot), restart or relocate cleanly without skipping shifted
-         keys or reading removed slots. */
-      for (int attempt = 0; attempt < 64; attempt++) {
-        if (attempt > 0 && rh->ident != ident_before) {
-          ident_before = rh->ident;
-          hs = sp_hash_slot(sp_pph_hash_key(rh, k));
-        }
-        cap_before = rh->cap;
-        len_before = rh->len;
-        idx = (sp_int)(hs & rh->mask);
-        hit = -1;
-        int restart = 0;
-        while (rh->occ[idx]) {
-          if (rh->hs[idx] == hs) {
-            found_k = rh->keys[idx];
-            eql_ran = 1;
-            sp_bool eq = sp_pph_eql_key(rh, found_k, k);
-            int slot_valid = (rh->ident == ident_before && idx < rh->cap && rh->occ[idx] &&
-                              rh->hs[idx] == hs && sp_rbval_raw_eq(rh->keys[idx], found_k));
-            if (eq) {
-              if (slot_valid) {
-                old = rh->vals[idx];
-                hit = idx;
-                break;
-              }
-              /* #eql? returned true but mutated rh's layout: relocate the
-                 matched raw key in rh's current layout without re-calling #eql?. */
-              for (sp_int m = 0; m < rh->len; m++) {
-                sp_int oi = rh->order[m];
-                if (sp_rbval_raw_eq(rh->keys[oi], found_k)) {
-                  old = rh->vals[oi];
-                  hit = oi;
-                  break;
-                }
-              }
-              if (hit >= 0) break;
-              /* Matched entry was deleted/cleared during #eql?: restart so we
-                 never report a removed slot as a live hit. */
-              restart = 1;
-              break;
-            }
-            /* #eql? returned false: if layout changed (deletion backward-shift
-               into idx, grow, or rehash), restart from the bucket head. */
-            if (!slot_valid || rh->cap != cap_before || rh->len != len_before) {
-              restart = 1;
-              break;
-            }
-          }
-          idx = (idx + 1) & rh->mask;
-        }
-        if (!restart) break;
-      }
-      if (hit >= 0) {
+      sp_hash_match match;
+      if (sp_hash_merge_entry(rh, k, v, &match, &old)) {
+        SP_GC_ROOT_RBVAL(match.key);
         v = sp_hash_merge_yield(recv, blk, k, old, v);
-        if (rh->ident == ident_before && hit < rh->cap && rh->occ[hit] &&
-            rh->hs[hit] == hs && sp_rbval_raw_eq(rh->keys[hit], found_k)) {
-          sp_gc_wb(rh);
-          rh->vals[hit] = v;
-          continue;
-        }
-        /* A deletion can move the matched slot or remove it altogether. */
-        if (sp_PolyPolyHash_has_key(rh, k)) sp_PolyPolyHash_set(rh, k, v);
-        continue;
+        sp_hash_merge_commit(rh, match, v);
       }
-      if (sp_gc_is_frozen(rh)) sp_raise_frozen_hash_at(rh, SP_BUILTIN_POLY_POLY_HASH);
-      /* Reuse the empty miss slot directly when rh was not mutated and has headroom. */
-      if (rh->ident == ident_before && rh->cap == cap_before && rh->len == len_before &&
-          rh->len * 2 < rh->cap && idx < rh->cap && !rh->occ[idx] &&
-          (!eql_ran || !sp_rbval_key_may_callback(k))) {
-        sp_RbVal sk = k;
-        int copied = 0;
-        if (!rh->ident) {
-          const char *bytes = sp_rbval_string_bytes(sk);
-          if (bytes && !((sp_gc_hdr *)((char *)sk.v.p - sizeof(sp_gc_hdr)))->scan) {
-            sk = sp_box_str_new(sp_hash_key_str(bytes));
-            copied = 1;
-          }
-        }
-        if (copied) {
-          /* a copy made under a concurrent write may hash off the probed
-             bucket: probe again with the copy's own slot hash */
-          sp_int hs2 = sp_hash_slot(sp_pph_hash_key(rh, sk));
-          if (hs2 == hs && rh->ident == ident_before && rh->cap == cap_before &&
-              rh->len == len_before && idx < rh->cap && !rh->occ[idx]) {
-            /* the probe compared pre-copy bytes: re-walk the chain */
-            sp_int idx2 = (sp_int)(hs & rh->mask);
-            int hit2 = 0;
-            while (rh->occ[idx2]) {
-              if (rh->hs[idx2] == hs && sp_pph_eql_key(rh, rh->keys[idx2], sk)) { hit2 = 1; break; }
-              idx2 = (idx2 + 1) & rh->mask;
-            }
-            if (hit2) {
-              sp_gc_wb(rh);
-              rh->vals[idx2] = v;
-              continue;
-            }
-            sp_hash_iter_check_add(rh);
-            sp_gc_wb(rh);
-            rh->keys[idx2] = sk;
-            rh->vals[idx2] = v;
-            rh->hs[idx2] = hs;
-            rh->occ[idx2] = TRUE;
-            rh->order[rh->len++] = idx2;
-            rh->mod_gen++;
-            continue;
-          }
-          sp_PolyPolyHash_set_hashed(rh, sk, v, hs2);
-          continue;
-        }
-        if (rh->ident == ident_before && rh->cap == cap_before && rh->len == len_before &&
-            idx < rh->cap && !rh->occ[idx]) {
-          sp_hash_iter_check_add(rh);
-          sp_gc_wb(rh);
-          rh->keys[idx] = sk;
-          rh->vals[idx] = v;
-          rh->hs[idx] = hs;
-          rh->occ[idx] = TRUE;
-          rh->order[rh->len++] = idx;
-          rh->mod_gen++;
-          continue;
-        }
-      }
-      if (rh->ident != ident_before || (eql_ran && sp_rbval_key_may_callback(k)))
-        sp_PolyPolyHash_set(rh, k, v);
-      else
-        sp_PolyPolyHash_set_hashed(rh, k, v, hs);
       continue;
     }
     if (blk) {   /* no block (`&b` with b nil): the new value */
@@ -9457,6 +9467,11 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
     sp_poly_set_poly(recv, k, v);
   }
   return recv;
+}
+
+sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name) {
+  sp_poly_hash_check_mutable(recv);
+  return sp_poly_hash_merge_source(recv, other, blk, name);
 }
 
 sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
@@ -14247,10 +14262,15 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
 
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))) return v;
-  if (sp_poly_is_user_obj(v)) {
+  if (sp_poly_is_user_obj(v) || (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
-    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a)) {
+    int found = 0;
+    if (v.tag == SP_TAG_CLASS) {
+      if (sp_class_user_to_hash_fn) a = sp_class_user_to_hash_fn((sp_Class){v.v.i, NULL}, &found);
+    }
+    else if (sp_obj_conv_fn) found = sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a);
+    if (found) {
       if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) return a;
       const char *cn = sp_poly_class_name(v);
       sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)",
@@ -21613,7 +21633,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
         sp_RbVal k = ks->data[i], v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
         if (!sp_hash_snapshot_value(recv, &cur, k, &v)) continue;
         v = sp_penum_call1(blk, v);
-        if (sp_poly_has_key(recv, k)) sp_poly_set_poly(recv, k, v);
+        sp_hash_transform_store(recv, k, v, cur.pos - 1);
       }
       return recv;
     }

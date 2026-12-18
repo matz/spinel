@@ -7097,8 +7097,10 @@ static int tf_block_sole_param(const NodeTable *nt, int blk) {
   int rn = 0, on = 0, pon = 0, kn = 0;
   const int *rs = nt_arr(nt, pn, "requireds", &rn);
   nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &pon); nt_arr(nt, pn, "keywords", &kn);
-  if (rn != 1 || on || pon || kn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 ||
-      nt_ref(nt, pn, "block") >= 0 || nt_kind(nt, rs[0]) != NK_RequiredParameterNode) return -1;
+  if (on || pon || kn || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return -1;
+  int rest = nt_ref(nt, pn, "rest");
+  if (rest >= 0) return !rn && nt_kind(nt, rest) == NK_RestParameterNode ? rest : -1;
+  if (rn != 1 || (nt_kind(nt, rs[0]) != NK_RequiredParameterNode && nt_kind(nt, rs[0]) != NK_MultiTargetNode)) return -1;
   return rs[0];
 }
 /* vp_each_jump's callback: the jumps into ud's list (a count first, then
@@ -7111,12 +7113,10 @@ static int tf_collect_jump(const NodeTable *nt, int jump, void *ud) {
   j->n++;
   return 0;
 }
-/* Record the exit only after its value has run. A normal completion
-   through rescue can supersede an earlier break just as next can. */
-static int tf_exit_value(NodeTable *nt, const char *value, const char *leave, int val, int br) {
-  int set[] = { te_lvwrite(nt, value, val), te_lvwrite(nt, leave, nt_new_node(nt, br ? "TrueNode" : "FalseNode")),
-                te_lvread(nt, value) };
-  return ast_paren(nt, ast_stmts(nt, set, 3));
+/* The value and the exit kind must survive ensure together. A nested
+   break may set out to leave, only to be superseded by a rescued raise. */
+static int tf_exit_value(NodeTable *nt, int val, int br) {
+  return ast_array(nt, (int[2]){ nt_new_node(nt, br ? "TrueNode" : "FalseNode"), val }, 2);
 }
 /* A step takes the value *after* the block has returned, including
    any ensure clauses. Give next a local exit with that value. If the
@@ -7131,8 +7131,7 @@ static int tf_block_value(NodeTable *nt, int blk, const char *tag) {
   jumps.ids = sp_xmalloc(sizeof(int) * (size_t)jumps.n);
   jumps.cap = jumps.n; jumps.n = 0;
   vp_each_jump(nt, blk, VJ_NEXT | VJ_BREAK, tf_collect_jump, &jumps);
-  char leave[96], value[96];
-  snprintf(leave, sizeof leave, "__tf_leave_%s", tag);
+  char value[96];
   snprintf(value, sizeof value, "__tf_value_%s", tag);
   for (int i = 0; i < jumps.n; i++) {
     int jump = jumps.ids[i];
@@ -7140,7 +7139,7 @@ static int tf_block_value(NodeTable *nt, int blk, const char *tag) {
     int splat = nt_argv_has(nt, av, n, NT_ARG_SPLAT);
     if (forward || splat) {
       int val = !n ? nt_new_node(nt, "NilNode") : n == 1 && !splat ? av[0] : ast_array(nt, av, n);
-      if (forward) val = tf_exit_value(nt, value, leave, val, nt_kind(nt, jump) == NK_BreakNode);
+      if (forward) val = tf_exit_value(nt, val, nt_kind(nt, jump) == NK_BreakNode);
       nt_node_set_ref(nt, jump, "arguments", te_args1(nt, val));
     }
     nt_node_set_type(nt, jump, "BreakNode");
@@ -7148,18 +7147,17 @@ static int tf_block_value(NodeTable *nt, int blk, const char *tag) {
   free(jumps.ids);
   int done = nt_new_node(nt, "BreakNode"), loop = nt_new_node(nt, "WhileNode");
   int normal = ast_paren(nt, body);
-  if (forward) normal = tf_exit_value(nt, value, leave, normal, 0);
+  if (forward) normal = tf_exit_value(nt, normal, 0);
   nt_node_set_ref(nt, done, "arguments", te_args1(nt, normal));
   nt_node_set_ref(nt, loop, "predicate", nt_new_node(nt, "TrueNode"));
   nt_node_set_ref(nt, loop, "statements", te_stmts1(nt, done));
   if (!forward) return loop;
   int stop = nt_new_node(nt, "BreakNode"), test = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, stop, "arguments", te_args1(nt, te_lvread(nt, value)));
-  nt_node_set_ref(nt, test, "predicate", te_lvread(nt, leave));
+  nt_node_set_ref(nt, stop, "arguments", te_args1(nt, te_call(nt, te_lvread(nt, value), "[]", te_args1(nt, ast_int(nt, 1)), -1)));
+  nt_node_set_ref(nt, test, "predicate", te_call(nt, te_lvread(nt, value), "[]", te_args1(nt, ast_int(nt, 0)), -1));
   nt_node_set_ref(nt, test, "statements", te_stmts1(nt, stop));
-  int seq[] = { te_lvwrite(nt, leave, nt_new_node(nt, "FalseNode")), te_lvwrite(nt, value, loop),
-                test, te_lvread(nt, value) };
-  return ast_paren(nt, ast_stmts(nt, seq, 4));
+  int seq[] = { te_lvwrite(nt, value, loop), test, te_call(nt, te_lvread(nt, value), "[]", te_args1(nt, ast_int(nt, 1)), -1) };
+  return ast_paren(nt, ast_stmts(nt, seq, 3));
 }
 
 /* The names of transform_bang_walk's locals, after the call's tag. */
@@ -7177,11 +7175,14 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
        whether there is still an entry to update. */
     int st = te_call(nt, te_lvread(nt, w->h), "[]=",
                      ast_args(nt, (int[2]){ te_lvread(nt, w->k), te_lvread(nt, w->v) }, 2), -1);
-    int live = nt_new_node(nt, "IfNode");
-    nt_node_set_ref(nt, live, "predicate", te_call(nt, te_lvread(nt, w->h), "key?", te_args1(nt, te_lvread(nt, w->k)), -1));
-    nt_node_set_ref(nt, live, "statements", te_stmts1(nt, st));
-    int steps[] = { te_lvwrite(nt, w->v, val), live };
-    return ast_paren(nt, ast_stmts(nt, steps, 2));
+    /* Keep an indexed write for the ordinary store analysis. The
+       transform write only commits to an entry the block left alive.
+       Its position is a hint, invalidated by deletions. */
+    nt_node_set_ref(nt, st, "tf_position", te_lvread(nt, w->i));
+    int inc = te_call(nt, te_lvread(nt, w->i), "+", te_args1(nt, ast_int(nt, 1)), -1);
+    nt_mark_builtin_call(nt, inc);
+    int steps[] = { te_lvwrite(nt, w->v, val), st, te_lvwrite(nt, w->i, inc) };
+    return ast_paren(nt, ast_stmts(nt, steps, 3));
   }
   int ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_lvread(nt, w->n), "key?", te_args1(nt, tf_walk_old(nt, w)), -1));
@@ -7235,7 +7236,7 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
      replace widens the caller's, so transform_keys! keeps it there) */
   if (late && sp_streq(nm, "transform_keys!")) return 0;
   int param = tf_block_sole_param(nt, blk);
-  if (param < 0) return 0;
+  if (param < 0 && nt_ref(nt, blk, "parameters") >= 0) return 0;
   TfWalk w;
   w.keys = sp_streq(nm, "transform_keys!");
   int base0 = nt->count;
@@ -7245,6 +7246,31 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   snprintf(w.v, sizeof w.v, "__tfv_%s", tag); snprintf(w.r, sizeof w.r, "__tfr_%s", tag);
   snprintf(w.i, sizeof w.i, "__tfi_%s", tag);
   int bval = tf_block_value(nt, blk, tag);
+  if (param < 0 || nt_kind(nt, param) != NK_RequiredParameterNode) {
+    int target = param;
+    const char *rest = param < 0 ? NULL : nt_str(nt, param, "name");
+    char item[96]; snprintf(item, sizeof item, "__tf_item_%s", tag);
+    param = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, param, "name", item);
+    if (target >= 0 && nt_kind(nt, target) == NK_MultiTargetNode) {
+      const char *sides[] = { "lefts", "rights" };
+      for (int j = 0; j < 2; j++) {
+        int count; const int *parts = nt_arr(nt, target, sides[j], &count);
+        for (int k = 0; k < count; k++)
+          if (nt_kind(nt, parts[k]) == NK_RequiredParameterNode)
+            nt_node_set_type(nt, parts[k], "LocalVariableTargetNode");
+      }
+      nt_node_set_type(nt, target, "MultiWriteNode");
+      nt_node_set_ref(nt, target, "value", te_lvread(nt, item));
+      int seq[] = { target, bval };
+      bval = ast_paren(nt, ast_stmts(nt, seq, 2));
+    }
+    else if (rest && *rest) {
+      int arg = te_lvread(nt, item);
+      int seq[] = { te_lvwrite(nt, rest, ast_array(nt, &arg, 1)), bval };
+      bval = ast_paren(nt, ast_stmts(nt, seq, 2));
+    }
+  }
   int kp = nt_new_node(nt, "RequiredParameterNode");
   nt_node_set_str(nt, kp, "name", w.keys ? w.i : w.k);
   int ps[2] = { w.keys ? param : kp, w.keys ? kp : param };
@@ -7262,7 +7288,10 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   nt_node_set_ref(nt, fz, "predicate", te_call(nt, te_lvread(nt, w.h), "frozen?", -1, -1));
   nt_node_set_ref(nt, fz, "statements", te_stmts1(nt, te_call(nt, te_lvread(nt, w.h), "clear", -1, -1)));
   st[ns++] = fz;
-  if (!w.keys) st[ns++] = te_call(nt, te_lvread(nt, w.h), "each", -1, walk);
+  if (!w.keys) {
+    st[ns++] = te_lvwrite(nt, w.i, ast_int(nt, 0));
+    st[ns++] = te_call(nt, te_lvread(nt, w.h), "each", -1, walk);
+  }
   else {
     st[ns++] = te_lvwrite(nt, w.n, nt_new_node(nt, "HashNode"));
     st[ns++] = te_lvwrite(nt, w.o, te_call(nt, te_lvread(nt, w.h), "keys", -1, -1));
@@ -7770,6 +7799,22 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
      name waits for its type (desugar_transform_wait), which lowers it or
      keeps the call */
   if (nt_int(nt, id, "tf_wait", 0)) return;
+  /* A blockless transform immediately consumed by each runs that block
+     as the transform. Leave user-defined methods and safe navigation
+     to their normal dispatch. */
+  if (sp_streq(nm, "each") && recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
+      nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0 &&
+      nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "arguments") < 0 &&
+      !nt_safe_nav(nt, recv) && !nt_safe_nav(nt, id)) {
+    const char *inner = nt_str(nt, recv, "name");
+    if (inner && (sp_streq(inner, "transform_values!") || sp_streq(inner, "transform_keys!")) &&
+        nt_ref(nt, recv, "receiver") >= 0 && !prog_may_own_name(nt, inner, 0) && !prog_may_own_name(nt, nm, 0)) {
+      nm = inner;
+      recv = nt_ref(nt, recv, "receiver");
+      nt_node_set_str(nt, id, "name", nm);
+      nt_node_set_ref(nt, id, "receiver", recv);
+    }
+  }
   if ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!") || sp_streq(nm, "transform_values!")) &&
       recv >= 0 && !nt_is_hash_kind(nt_kind(nt, recv)) &&
       prog_may_own_name(nt, nm, tf_call_argc(nt, id))) {

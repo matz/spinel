@@ -14530,6 +14530,10 @@ static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind h
     const VkStore *s = &vk_stores.v[i];
     if (s->depth != level || !vk_store_matches(c, s, kind, key, name)) continue;
     int call = s->node, from, to, elems, argc;
+    if (nt_kind(nt, call) == NK_IndexOrWriteNode || nt_kind(nt, call) == NK_IndexAndWriteNode) {
+      ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, call, "value"), hk, hv, depth + 1);
+      continue;
+    }
     if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems) < 0) continue;
     const int *args = nt_call_args(nt, call, &argc);
     for (int j = from; j < to && j < argc; j++) {

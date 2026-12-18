@@ -28956,6 +28956,10 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
     /* Publish a later undef immediately before its own callback. */
     if (anchored) x.stmt = hook, x.after = 0;
+    /* A deferred alias without a single copyable source checks for
+       undef at the statement itself. Publish both destination cells
+       only on the normal continuation of that check. */
+    if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
     if (cw) ver_write_add(wp, nwp, x);
     if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
     if (v->cell >= *nh) *nh = v->cell + 1;

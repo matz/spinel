@@ -10900,6 +10900,24 @@ static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v);
 static int lr_ext_around(const LoadRecord *r, const NodeTable *nt, const int *par, int n, int node);
 static void lr_run_points(Compiler *c);
 static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
+/* A deferred alias can use the normal guarded copy when there is
+   only one method it can save. After a definite undef, earlier bodies
+   cannot reach it. Otherwise a Proc can undef the original at any time,
+   so include the definition already in force at block creation. */
+static const LrDef *lr_unique_alias_source(Compiler *c, const LrHist *src, const LoadPoint *after) {
+  const LrDef *source = NULL;
+  for (int q = 0; src && q < src->n; q++) {
+    const LrDef *v = &src->v[q];
+    if (v->unplaced) return NULL;
+    if (v->kind == LR_UNDEF) continue;
+    if (v->body) return NULL;
+    if (after && elab_cmp(elab_point_of(c, v->node), *after) == PROG_BEFORE) continue;
+    if (v->kind != LR_DEF || v->may || source) return NULL;
+    source = v;
+  }
+  return source;
+}
+
 /* A saved block starts behind an explicit singleton undef. If there
    is just one possible later definition, the alias can copy its body.
    The source's version cell decides whether it exists at invocation. */
@@ -10909,15 +10927,7 @@ static const LrDef *lr_kept_alias_source(Compiler *c, int cls, const LrDef *d) {
   LoadPoint p = elab_point_of(c, d->node);
   if (!elab_cmethod_stops_at(c, cls, d->target, p)) return NULL;
   const LrHist *src = lr_hist(c->lrec, cls, 1, d->target, 0);
-  const LrDef *source = NULL;
-  for (int q = 0; src && q < src->n; q++) {
-    const LrDef *v = &src->v[q];
-    if (v->unplaced || v->body) return NULL;
-    if (elab_cmp(elab_point_of(c, v->node), p) == PROG_BEFORE || v->kind == LR_UNDEF) continue;
-    if (v->kind != LR_DEF || v->may || source) return NULL;
-    source = v;
-  }
-  return source;
+  return lr_unique_alias_source(c, src, &p);
 }
 
 static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved);
@@ -26057,7 +26067,7 @@ const char *elab_alias_error_owner(Compiler *c, int cls, int *owner) {
 void elab_absent_aliases(Compiler *c) {
   LoadRecord *r = c->lrec;
   NodeTable *nt = (NodeTable *)c->nt;
-  int dropped = 0;
+  int changed = 0;
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < LR_MAIN || h->a >= c->nclasses || !lr_class(r, h->a)) continue;
@@ -26079,6 +26089,17 @@ void elab_absent_aliases(Compiler *c) {
         const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
         for (int k = 0; src && k < src->n; k++)
           if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k])) { guarded = 1; break; }
+        const LrDef *source = guarded ? lr_unique_alias_source(c, src, NULL) : NULL;
+        if (source) {
+          /* A failed capture leaves the destination as it was. Register
+             a conditional version, never an unconditional alias binding.
+             cplan_guard_kept_alias checks the source before publication. */
+          v->kept_source = source->node + 1;
+          v->vis = source->vis;
+          v->may = 1;
+          changed = 1;
+          continue;
+        }
       }
       if (!guarded && !stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
@@ -26105,10 +26126,10 @@ void elab_absent_aliases(Compiler *c) {
         continue;
       }
       v->absent = 1;
-      dropped = 1;
+      changed = 1;
     }
   }
-  if (!dropped) return;
+  if (!changed) return;
   lr_entries_changed(r);
 }
 

@@ -25551,7 +25551,7 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
         !chain_link_plain(c, i ? link[i - 1] : id)) { free(link); return 0; }
   Buf pre = {0}, cb = {0};
   Buf *sv_pre = cg_pre_capture(&pre);
-  int sv_argov = g_n_argov;
+  int sv_argov = g_argov.n;
   g_chain_holding = 1;
   for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) hold_and_bind_pre(c, link[i], 1);
   emit_call(c, id, &cb);

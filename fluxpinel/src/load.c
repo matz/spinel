@@ -1157,8 +1157,8 @@ static void fx_autoload_ran(const char *path) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
-      fx_autoload_set(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
-      fx_autoload_set(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+      fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
+      fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
     }
     return;
   }

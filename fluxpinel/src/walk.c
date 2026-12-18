@@ -2266,7 +2266,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
-  if (!blk && !fx_basic_only(f->self, name) && fx_kernel(name, argc, argv, &out)) return out;
+  if (!blk && !fx_basic_only(f->self, name)) {
+    if (fx_kernel(name, argc, argv, &out)) return out;
+    if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
+        fx_load_call(NULL, f->self, 1, name, argc, argv, &out))
+      return out;
+  }
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
   if (fx_is_fx_object(f->self) &&

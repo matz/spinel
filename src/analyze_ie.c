@@ -2926,10 +2926,22 @@ int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
 }
 
-static int ie_direct_class_runner(Compiler *c, int call) {
-  int recv = nt_ref(c->nt, call, "receiver");
-  int sci = recv >= 0 ? class_recv_static_ci(c, recv) : -1;
-  return ie_builtin_class_runner(c, call, sci) ? sci : -1;
+/* Before build_ie_map has visited a literal block, use the same
+   forwarding analysis to find a class-side runner. A normal yield
+   leaves self unchanged, even for a method named instance_exec. */
+static int ie_class_block_caller(Compiler *c, int call, int blk) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver");
+  int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  int sci = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
+  const char *name = nt_str(nt, call, "name");
+  if (sci < 0) return own || is_eval_exec_family(name) ? -1 : -2;
+  if (is_instance_eval_family(name) && ie_builtin_class_runner(c, call, sci)) return sci;
+  int rb = 0, target = -1;
+  int t = ie_forward_target(c, call, sci, 1, name, recv < 0, &rb);
+  if (t == -1) return own ? sci : -2;
+  ie_fwd_resolve(c, call, t, blk, &rb, &target);
+  return target;
 }
 
 /* A literal can be invoked both by yield and on a known class. Keep
@@ -2959,44 +2971,34 @@ int ie_mixed_class_target(Compiler *c, int id) {
   return -1;
 }
 
-/* Protected singleton access is relative to the effective self. The
-   early alias pass may have rebound marks before the target map is
-   populated. Only a direct class receiver proves the caller then. */
+/* Protected singleton access is relative to the effective self. A
+   resolved target, including an unknown class value, takes precedence. */
 int ie_caller_class_value(Compiler *c, int id) {
   int target = ie_class_eval_target(c, id);
   if (target >= -1) return target;
   if (ie_class_of(c, id) != -1) return -1;
-  if (!ie_rebound_node(c, id)) {
-    const Scope *cm;
-    return cplan_site_self_class(c, id, &cm);
-  }
   int n;
   const int *par = elab_node_parents(c, &n);
   for (int at = id; at >= 0 && at < n; at = par[at]) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
     if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];
-    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) {
-      if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
-      /* A proc passed by & has a different lexical parent. Only the
-         single-use block proven by the rebound analysis can supply self. */
-      static const char *const names[] = { "instance_eval", "instance_exec" };
-      for (int f = 0; f < 2; f++)
-        for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
-          if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at)
-            return ie_direct_class_runner(c, v);
-      return -1;
+    if (nt_kind(c->nt, call) == NK_CallNode && nt_ref(c->nt, call, "block") == at) {
+      target = ie_class_block_caller(c, call, at);
+      if (target >= -1) return target;
     }
-    /* A receiverless runner keeps the enclosing effective self. Look
-       outside this block, then rule out a user implementation there. */
-    int recv = nt_ref(c->nt, call, "receiver");
-    if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
-      int outer = ie_caller_class_value(c, call);
-      return ie_builtin_class_runner(c, call, outer) ? outer : -1;
-    }
-    return ie_direct_class_runner(c, call);
+    if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
+    /* A proc passed by & has a different lexical parent. */
+    static const char *const names[] = { "instance_eval", "instance_exec" };
+    for (int f = 0; f < 2; f++)
+      for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
+        if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at) {
+          target = ie_class_block_caller(c, v, at);
+          if (target >= -1) return target;
+        }
   }
-  return -1;
+  const Scope *cm;
+  return cplan_site_self_class(c, id, &cm);
 }
 
 int ie_class_eval_target(Compiler *c, int body) {

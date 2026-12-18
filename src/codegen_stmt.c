@@ -14864,21 +14864,32 @@ static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
   emit_indent(b, indent); buf_puts(b, "}\n");
 }
 
+static int loop_break_is_oint(void) {
+  return g_ie_next_oint && oint_kind(g_ie_next_ty) && g_loop_break_var == g_ie_next_var;
+}
+
 /* A second break from inside ensure can itself be canceled by a raise
    rescued there. Keep the pending loop result rooted until the clause
    finishes. A winning jump bypasses the restore. */
 static void emit_ensure_body(Compiler *c, int body, int eid, Buf *b, int indent) {
-  int save = g_c_loop_depth > 0 && g_loop_break_var && g_ie_res_poly &&
-             an_subtree_has_local_jump(c->nt, body);
-  if (save) {
+  /* A nested iterator may have its own next carrier. Save the enclosing
+     loop's break slot in its own representation. */
+  int pending = g_c_loop_depth > 0 && g_loop_break_var && an_subtree_has_local_jump(c->nt, body) ? ++g_tmp : -1;
+  if (pending >= 0) {
+    TyKind ty = g_loop_break_ty;
+    int opt = loop_break_is_oint();
     emit_indent(b, indent);
-    buf_printf(b, "sp_RbVal _pending%d = _brkf%d ? %s : sp_box_nil(); SP_GC_ROOT_RBVAL(_pending%d);\n",
-               eid, eid, g_loop_break_var, eid);
+    if (opt) buf_puts(b, oint_ctype(ty));
+    else emit_ctype(c, ty, b);
+    buf_printf(b, " _t%d = _brkf%d ? %s : %s; ", pending, eid, g_loop_break_var,
+               opt ? oint_nil(ty) : ty == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ty));
+    if (!opt && ty_gc_holds_refs(c, ty) && ty != TY_STR_RANGE) emit_gc_root_tmp_refs_h(c, ty, 1, pending, b);
+    buf_puts(b, "\n");
   }
   emit_stmts(c, body, b, indent);
-  if (save) {
+  if (pending >= 0) {
     emit_indent(b, indent);
-    buf_printf(b, "if (_brkf%d) %s = _pending%d;\n", eid, g_loop_break_var, eid);
+    buf_printf(b, "if (_brkf%d) %s = _t%d;\n", eid, g_loop_break_var, pending);
   }
 }
 
@@ -22963,7 +22974,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       int bvargc = 0; const int *bvargs = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bvargc) : NULL;
       /* the instance_exec splice's own slot (emit_call_instance_eval_arms)
          held as its oint: the value with its nil, a bare `break` the nil */
-      int bo = !g_ie_res_poly && g_ie_next_oint && oint_kind(g_ie_next_ty) && g_loop_break_var == g_ie_next_var;
+      int bo = loop_break_is_oint();
       if (bvargc > 0) {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_loop_break_var);
         if (g_ie_res_poly) emit_boxed(c, bvargs[0], b);

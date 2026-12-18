@@ -4982,7 +4982,14 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int dsr = g_pre && nt_int(nt, recv, "dsr_recv", 0);
   Buf *outer_pre = g_pre, rpre, npre, nb;
   memset(&rpre, 0, sizeof rpre); memset(&npre, 0, sizeof npre); memset(&nb, 0, sizeof nb);
-  if (!ty_is_unknown_or_void(rt) && subtree_has_side_effect(c, recv) && g_n_argov < MAX_ARG_OVERRIDE) {
+  /* (held too where several arms read a boxed value or an object by its pointer: the switch then names a
+     temp of its own, not the site's local or capture, and is written once for the sends that switch alike,
+     dsend_share; a value-type object stays where it is, as an arm writes through it) */
+  int share_hold = narm > 1 && !g_incremental &&
+                   (rt == TY_POLY || (ty_is_object(rt) && ty_object_class(rt) < c->nclasses &&
+                                      !c->classes[ty_object_class(rt)].is_value_type));
+  if (!ty_is_unknown_or_void(rt) && (subtree_has_side_effect(c, recv) || share_hold) &&
+      g_n_argov < MAX_ARG_OVERRIDE) {
     int tr = ++g_tmp;
     recv_held = 1;
     Buf hb;
@@ -5116,6 +5123,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a switch over the name's symbol, not an `if ... else if` chain: one arm
      per method name the program defines, and a chain of thousands nested
      each `else` a level deeper, past what clang's parser has stack for */
+  size_t sw_at = b->len + 2;   /* (the switch, which dsend_share writes once) */
   buf_printf(b, "; sp_RbVal _r%d; switch (_t%d) { ", t, t);
   if (sockr.p) {
     /* (its conversions in the case, where the held payload is read: a hold
@@ -5212,6 +5220,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (dt) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
+    dsend_share(c, b, sw_at, t);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
     return 1;
@@ -5322,6 +5331,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
   }
+  dsend_share(c, b, sw_at, t);
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);
   return 1;

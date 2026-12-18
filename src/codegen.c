@@ -12042,14 +12042,14 @@ static void emit_cap_marks(const NameSet *caps, Buf *b) {
    Inside another proc that captures the same name, no `_cell_<n>` is in scope: the cell arrived through that proc's
    own capture struct, and the new one forwards it from there (#3416). A name renamed here is an INLINED callee's
    local that only shares the spelling with the enclosing capture's. */
-static void emit_cap_fill(Buf *out, int indent, const char *pid, const NameSet *caps) {
+static void emit_cap_fill(Buf *out, int indent, const char *cv, const NameSet *caps) {
   for (int i = 0; i < caps->n; i++) {
     emit_indent(out, indent);
     if (cg_is_captured(caps->v[i]) &&
         sp_streq(rename_local(caps->v[i]), caps->v[i]))
-      buf_printf(out, "_capv_%s->c_%s = ((%s *)_cap)->c_%s;\n", pid, caps->v[i], g_cap_struct, caps->v[i]);
+      buf_printf(out, "%s->c_%s = ((%s *)_cap)->c_%s;\n", cv, caps->v[i], g_cap_struct, caps->v[i]);
     else
-      buf_printf(out, "_capv_%s->c_%s = _cell_%s;\n", pid, caps->v[i], rename_local(caps->v[i]));
+      buf_printf(out, "%s->c_%s = _cell_%s;\n", cv, caps->v[i], rename_local(caps->v[i]));
   }
 }
 /* ---- the environment of a define_method block ----
@@ -12252,7 +12252,7 @@ void emit_env_store(Compiler *c, int id, Buf *b, int indent) {
   buf_printf(b, "_proc_cap_%s *_capv_%s = (_proc_cap_%s *)sp_gc_alloc(sizeof(_proc_cap_%s), NULL, _proc_cap_scan_%s);\n", pid, pid, pid, pid, pid);
   emit_indent(b, indent + 1);
   buf_printf(b, "SP_GC_ROOT(_capv_%s);\n", pid);
-  emit_cap_fill(b, indent + 1, pid, &caps);
+  { char cv[48]; snprintf(cv, sizeof cv, "_capv_%s", pid); emit_cap_fill(b, indent + 1, cv, &caps); }
   emit_indent(b, indent + 1);
   env_slot(c, dm, hs && hs->is_cmethod ? cmethod_self_cls(c, hs) : "", 1, b);
   buf_printf(b, " = _capv_%s;\n", pid);
@@ -12932,35 +12932,35 @@ static void emit_proc_self_load(Compiler *c, const ProcReceiver *receiver, const
   emit_proc_ie_self(c, receiver, pid, body, pb);
 }
 
-static void emit_proc_self_store(const ProcReceiver *receiver, const char *pid, Scope *bs, const char *sv_self) {
+static void emit_proc_self_store(const ProcReceiver *receiver, const char *cv, Scope *bs, const char *sv_self) {
   /* Capture the enclosing instance self: by value for a value-type class
      (deref if the enclosing method holds self as a pointer, e.g. an
      initialize body), else by pointer (#1436). */
   if (receiver->cap_self && receiver->self_is_value) {
     int self_ptr = g_self_deref && sp_streq(g_self_deref, "->");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "_capv_%s->__self_val = %s%s;\n", pid, self_ptr ? "*" : "", sv_self ? sv_self : "self");
+    buf_printf(g_pre, "%s->__self_val = %s%s;\n", cv, self_ptr ? "*" : "", sv_self ? sv_self : "self");
   }
-  else if (receiver->self_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_rb = %s;\n", pid, sv_self ? sv_self : "self"); }
-  else if (receiver->self_sc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_sv = %s;\n", pid, sv_self ? sv_self : "self"); }
-  else if (receiver->cap_self || receiver->ie_fb) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self = (void *)%s;\n", pid, sv_self ? sv_self : "self"); }
+  else if (receiver->self_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->__self_rb = %s;\n", cv, sv_self ? sv_self : "self"); }
+  else if (receiver->self_sc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->__self_sv = %s;\n", cv, sv_self ? sv_self : "self"); }
+  else if (receiver->cap_self || receiver->ie_fb) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->__self = (void *)%s;\n", cv, sv_self ? sv_self : "self"); }
   /* the receiving class, as the enclosing class method knows it: forwarded
      from another proc's capture struct when this one is nested */
   if (receiver->cap_cls) {
     emit_indent(g_pre, g_indent);
     if (g_cap_struct && !env_struct_is(bs, g_cap_struct))
-      buf_printf(g_pre, "_capv_%s->__self_cls = ((%s *)_cap)->__self_cls;\n", pid, g_cap_struct);
+      buf_printf(g_pre, "%s->__self_cls = ((%s *)_cap)->__self_cls;\n", cv, g_cap_struct);
     else
-      buf_printf(g_pre, "_capv_%s->__self_cls = %s;\n", pid, bs->yields && sv_self ? sv_self : "_sp_cls");
+      buf_printf(g_pre, "%s->__self_cls = %s;\n", cv, bs->yields && sv_self ? sv_self : "_sp_cls");
   }
   if (receiver->rself_boxed) {
     /* Boxing a value receiver can collect and promote the environment
        before its newly allocated fallback is stored. */
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "_capv_%s->__rself_dflt = %s; sp_gc_wb(_capv_%s);\n", pid, receiver->rself_src.p, pid);
+    buf_printf(g_pre, "%s->__rself_dflt = %s; sp_gc_wb(%s);\n", cv, receiver->rself_src.p, cv);
     if (receiver->inherit_rself) {
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "_capv_%s->__rself_bound = _sp_rself_bound;\n", pid);
+      buf_printf(g_pre, "%s->__rself_bound = _sp_rself_bound;\n", cv);
     }
   }
 }
@@ -13058,7 +13058,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   ProcReceiver receiver = proc_receiver(c, bs, create, body);
 
   ProcMetadata meta;
+  size_t meta_at = g_procs.len;   /* (its parameter tables in g_procs) */
   emit_proc_metadata(c, create, pid, is_lambda, nnumbered, &meta);
+  size_t meta_n = g_procs.len - meta_at;
 
   /* capture struct + GC scan (only when the proc captures). cap_scan marks
      the cap struct itself first (sp_Proc_scan does not), then each cell --
@@ -13066,6 +13068,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      the cap struct unreachable and free it out from under the proc. */
   int has_env = ncap || receiver.cap_self || receiver.self_boxed || receiver.rself_boxed ||
                 receiver.ie_fb || receiver.cap_cls || ret_proc || brk_blk;
+  size_t cap_at = g_procs.len;
   if (has_env || re_lex) {
     buf_printf(&g_procs, "typedef struct {");
     emit_cap_fields(c, bs, &caps, &g_procs);
@@ -13084,6 +13087,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(&g_procs, "}\n");
   }
 
+  /* (the tables and the capture struct, read with the body by proc_same_body: one run of g_procs) */
+  int head_ok = 1;
+  if (g_procs.len > cap_at) {
+    if (meta_n && meta_at + meta_n != cap_at) head_ok = 0;
+    else { if (!meta_n) meta_at = cap_at; meta_n = g_procs.len - meta_at; }
+  }
   buf_printf(&g_proc_protos, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args);\n", pid);
 
   ProcFrame frame;
@@ -13291,8 +13300,24 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (pr_lambda) buf_puts(pb, "    }\n  _pr_done: ;\n  return 0;\n");
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
-  buf_drain_to(&proc_body_buf, &g_procs);
-  fzl_publish(literals);
+  /* One that reads as one written before, with its tables and capture struct, is made from that one
+     (proc_same_body): the site names its function, struct, scan and tables (tid), and fills a capture
+     struct of its own (cv) where it captures. (Where the site builds the struct: its statement's prelude.) */
+  int capfree = !has_env && (!re_lex || !frame.pre.pre);
+  const char *same = head_ok && (capfree || frame.pre.pre)
+                     ? proc_same_body(&g_procs, meta_at, meta_n, proc_body_buf.p, pid) : NULL;
+  const char *tid = same ? same : pid;
+  if (same && meta.count) snprintf(meta.args, sizeof meta.args, "_proc_kinds_%s, _proc_names_%s", tid, tid);
+  if (same) {
+    free(proc_body_buf.p);
+    fzl_unwind(literals);   /* (the dropped copy's literal uses: the one it reads as keeps its own) */
+  }
+  else {
+    buf_drain_to(&proc_body_buf, &g_procs);
+    fzl_publish(literals);
+  }
+  char cv[24];
+  snprintf(cv, sizeof cv, "_pcv%d", ++g_tmp);
   g_conv_hold = sv_conv_hold;
   leave_proc_frame(&frame);
   if (bs_moved) {
@@ -13338,31 +13363,31 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
   if (!has_env && (!re_lex || !g_pre)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
-               pid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
+               tid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
   else {
     /* Allocate + populate the cap struct in the enclosing statement's prelude
        (it shares the enclosing cells by pointer), then box the proc. */
     if (g_pre) {
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "_proc_cap_%s *_capv_%s = (_proc_cap_%s *)sp_gc_alloc(sizeof(_proc_cap_%s), NULL, _proc_cap_scan_%s);\n", pid, pid, pid, pid, pid);
+      buf_printf(g_pre, "_proc_cap_%s *%s = (_proc_cap_%s *)sp_gc_alloc(sizeof(_proc_cap_%s), NULL, _proc_cap_scan_%s);\n", tid, cv, tid, tid, tid);
       /* Root the capture struct: sp_proc_new_meta allocates the proc box and
          can fire a GC that would otherwise sweep this still-unreferenced
          struct before the box adopts it. */
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "SP_GC_ROOT(_capv_%s);\n", pid);
+      buf_printf(g_pre, "SP_GC_ROOT(%s);\n", cv);
       /* The cell pointer, as named where this proc is BUILT. Inside another
          proc that captures the same name, no `_cell_<n>` is in scope -- the
          cell arrived through that proc's own capture struct, and the nested
          proc has to forward it from there (#3416). */
-      emit_cap_fill(g_pre, g_indent, pid, &caps);
-      emit_proc_self_store(&receiver, pid, bs, sv_self);
-      if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id"); }
-      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, brk_home_var); }
-      if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_rehome = sp_re_home();\n", pid); }
+      emit_cap_fill(g_pre, g_indent, cv, &caps);
+      emit_proc_self_store(&receiver, cv, bs, sv_self);
+      if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_home = %s;\n", cv, in_home_proc ? g_proc_return_home : "_h.id"); }
+      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_brkhome = %s;\n", cv, brk_home_var); }
+      if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_rehome = sp_re_home();\n", cv); }
     }
-    buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
-               pid, pid, pid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
+    buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, %s, _proc_cap_scan_%s, %d, %s, %d, %s)",
+               tid, cv, tid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
   if (tramp) buf_puts(b, ")");
   if (fsh >= 0) { buf_puts(b, ", "); emit_boxed(c, fsh, b); buf_puts(b, ")"); }
@@ -15265,6 +15290,11 @@ void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b) {
    did not compile). */
 void emit_pool_fwd(Compiler *c, int cid) {
   if (!g_in_proc_body && !c->ahead_bodies) return;
+  emit_pool_fwd_ahead(c, cid);
+}
+/* (a body written ahead of the constructors whatever is being emitted: a
+   shared Class-value `new` switch, dnew_share) */
+void emit_pool_fwd_ahead(Compiler *c, int cid) {
   if (g_pool_fwd_n < c->nclasses) {
     g_pool_fwd = sp_xrealloc(g_pool_fwd, (size_t)c->nclasses);
     memset(g_pool_fwd + g_pool_fwd_n, 0, (size_t)(c->nclasses - g_pool_fwd_n));
@@ -30624,6 +30654,7 @@ char *codegen_program(const NodeTable *nt) {
   memset(&g_proc_protos, 0, sizeof g_proc_protos);
   if (g_pool_fwd) memset(g_pool_fwd, 0, (size_t)g_pool_fwd_n);
   unit_reset();
+  dnew_share_reset();
   for (int i = 0; i < g_re_count; i++) { free(g_re.name[i]); free(g_re.call[i]); }
   g_re_count = 0;
   buf_puts(&b, "/* Generated by Spinel AOT compiler */\n");

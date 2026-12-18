@@ -1202,6 +1202,9 @@ const char *sp_int_chr_utf8(sp_int n);
 const char *sp_int_chr_ascii(sp_int n);
 const char *sp_int_chr_binary(sp_int n);
 const char *sp_int_chr_enc(sp_int n, sp_RbVal enc);
+/* Integer#chr validates the codepoint before an encoding conversion can run Ruby. */
+sp_int sp_int_chr_code(sp_int n);
+const char *sp_int_chr_encode(sp_int checked, sp_RbVal enc);
 const char *sp_int_codepoint_to_str(sp_int n);
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n);
 sp_IntArray *sp_int_digits(sp_int n, sp_int base);
@@ -1258,7 +1261,8 @@ typedef struct {
 } sp_Addrinfo;
 /* Socket::Option: what #getsockopt answers. Spinel carries the integer-valued
    options only, so the payload is the int itself rather than a byte string. */
-typedef struct { sp_int family, level, optname, value; } sp_SockOpt;
+/* data: the option's bytes (a BINARY String), as getsockopt(2) answers them */
+typedef struct { sp_int family, level, optname; const char *data; } sp_SockOpt;
 
 /* ---- Box/Encoding helpers relocated from spinel_rt.h: hot-ish ones
    (sp_box_class 7x / sp_box_nullable_obj 64x / sp_box_int_array 24x /

@@ -205,7 +205,7 @@ typedef struct {
   const char *owner;
   int nren;
   const char *brk; int brk_ebase;
-  const char *self, *self_deref; int emcls;
+  const char *self, *self_deref; int emcls, ie;
   const char *ypr; TyKind yslot; int yslot_h;
   int lowered; const char *lowered_blk;
 } YieldTarget;
@@ -267,6 +267,7 @@ static void yield_target_enter(int fe) {
   g_yield_blk_brk_fallback = t->brk; g_yield_blk_brk_efallback = t->brk_ebase;
   g_yield_self_fallback2 = t->self; g_yield_self_deref_fallback2 = t->self_deref;
   g_yield_emitting_class_fallback2 = t->emcls;
+  g_yield_ie_class_fallback2 = t->ie;
   g_yield_proc_ref_fallback2 = t->ypr; g_yield_slot_ty_fallback2 = t->yslot; g_yield_slot_handle_fallback2 = t->yslot_h;
 }
 /* Record a literal block passed to an inline, which yields to the block
@@ -324,7 +325,7 @@ int yield_target_push(int block, int saved_block, const char *owner, int nren,
     yt->owner = owner;
     yt->nren = nren;
     yt->brk = brk; yt->brk_ebase = brk_ebase;
-    yt->self = g_self; yt->self_deref = g_self_deref; yt->emcls = g_emitting_class_id;
+    yt->self = g_self; yt->self_deref = g_self_deref; yt->emcls = g_emitting_class_id; yt->ie = g_ie_class_id;
     yt->ypr = g_yield_proc_ref; yt->yslot = g_yield_slot_ty; yt->yslot_h = g_yield_slot_handle;
     yt->lowered = g_current_scope_is_lowered; yt->lowered_blk = g_lowered_blk_name;
     g_ytgt_cur = g_nytgt++;
@@ -939,11 +940,13 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     g_yield_self_fallback2 = sv_yield.self_fallback;
     g_yield_self_deref_fallback2 = sv_yield.self_deref_fallback;
     g_yield_emitting_class_fallback2 = sv_yield.emitting_class_fallback;
+    g_yield_ie_class_fallback2 = sv_yield.ie_class_fallback;
     g_yield_self_fallback = g_self;
     g_yield_self_deref_fallback = g_self_deref;
     /* captured here, BEFORE the receiver-context switch below, so it holds the
        caller's class for the spliced (caller-code) block body */
     g_yield_emitting_class_fallback = g_emitting_class_id;
+    g_yield_ie_class_fallback = g_ie_class_id;
     g_yield_proc_ref_fallback2 = sv_yield.proc_ref_fallback;
     g_yield_slot_ty_fallback2 = sv_yield.slot_ty_fallback;
     g_yield_slot_handle_fallback2 = sv_yield.slot_handle_fallback;
@@ -2866,11 +2869,13 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     g_self = g_yield_self_fallback;
     g_self_deref = g_yield_self_deref_fallback;
     g_emitting_class_id = g_yield_emitting_class_fallback;
+    g_ie_class_id = g_yield_ie_class_fallback;
   }
   /* the block one level out is now g_block_id: its self comes with it */
   g_yield_self_fallback = g_yield_self_fallback2;
   g_yield_self_deref_fallback = g_yield_self_deref_fallback2;
   g_yield_emitting_class_fallback = g_yield_emitting_class_fallback2;
+  g_yield_ie_class_fallback = g_yield_ie_class_fallback2;
   /* ... and the caller's lowered context & forwarded proc */
   g_current_scope_is_lowered = g_yield_lowered_fallback;
   g_lowered_blk_name = g_yield_lowered_blk_fallback;
@@ -4191,10 +4196,12 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     g_block_nren = g_yield_block_fallback_nren;
     g_block_param_name = g_block_owner_param_name;
     g_block_owner_param_name = g_yield_block_fallback_param_name;
-    if (g_yield_self_fallback) { g_self = g_yield_self_fallback; g_self_deref = g_yield_self_deref_fallback; g_emitting_class_id = g_yield_emitting_class_fallback; }
+    int sv_ie_cls = g_ie_class_id;
+    if (g_yield_self_fallback) { g_self = g_yield_self_fallback; g_self_deref = g_yield_self_deref_fallback; g_emitting_class_id = g_yield_emitting_class_fallback; g_ie_class_id = g_yield_ie_class_fallback; }
     g_yield_self_fallback = g_yield_self_fallback2;
     g_yield_self_deref_fallback = g_yield_self_deref_fallback2;
     g_yield_emitting_class_fallback = g_yield_emitting_class_fallback2;
+    g_yield_ie_class_fallback = g_yield_ie_class_fallback2;
     CgLoopState svl = g_cg.loop;
     g_brk_ser_var = g_block_brk_var;
     g_brk_ensure_base = g_block_brk_ebase;
@@ -4216,7 +4223,7 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     emit_loop_body(c, body, b, indent);
     g_cg.loop = svl;
     bi_method_side(&bi); ren_copy_free(&bi.k);
-    inline_block_ctx_restore(&svx); g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls;
+    inline_block_ctx_restore(&svx); g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls; g_ie_class_id = sv_ie_cls;
     g_fwd_splice_body = body;
     return;
   }

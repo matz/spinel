@@ -3803,9 +3803,9 @@ sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
 sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
-const char *sp_sockopt_inspect(sp_SockOpt *o);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
@@ -7738,12 +7738,31 @@ static void sp_int_chr_byte_check(sp_int n,sp_int max,const char*en){
 }
 const char*sp_int_chr_ascii(sp_int n){sp_int_chr_byte_check(n,127,"US-ASCII");return sp_plain_char((unsigned char)n);}
 const char*sp_int_chr_binary(sp_int n){sp_int_chr_byte_check(n,255,"ASCII-8BIT");return sp_bin_char((unsigned char)n);}
+const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 /* Integer#chr(enc) with an encoding known only at run time (an Encoding
    or a name, resolved as Encoding.find does: an unknown name is its
    ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another
    encoding has no String to answer. */
-const char*sp_int_chr_enc(sp_int n,sp_RbVal enc){
+sp_int sp_int_chr_code(sp_int n) {
+  /* Ruby validates the integer before calling the name's to_str. */
+  if (sp_int_bit_length(n) > 62) sp_raise_cls("RangeError", "bignum out of char range");
+  if (n < 0 || (int64_t)n > 0xFFFFFFFFLL)
+    sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
+  return n;
+}
+const char *sp_int_chr_enc(sp_int n, sp_RbVal enc) {
+  return sp_int_chr_encode(sp_int_chr_code(n), enc);
+}
+const char *sp_int_chr_encode(sp_int n, sp_RbVal enc) {
+  if (enc.tag != SP_TAG_ENCODING && !sp_rbval_is_string(enc)) {
+    SP_GC_ROOT_RBVAL(enc);
+    const char *name = sp_poly_arg_str_chk_slow(enc);
+    SP_GC_ROOT(name);
+    enc = sp_box_str_new(name);
+  }
   sp_RbVal e=sp_encoding_find(enc);
+  /* Encoding.find("internal") is nil without a default internal encoding. */
+  if (e.tag == SP_TAG_NIL) return sp_int_chr_binary(n);
   const char*en=e.v.s;
   if(!strcmp(en,"UTF-8"))return sp_int_chr_utf8(n);
   if(!strcmp(en,"ASCII-8BIT"))return sp_int_chr_binary(n);
@@ -9971,15 +9990,18 @@ void sp_addrinfo_scan(void *p) {
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value) {
-  sp_SockOpt *o = (sp_SockOpt *)sp_gc_alloc(sizeof(sp_SockOpt), NULL, NULL);
-  o->family = family; o->level = level; o->optname = optname; o->value = value;
-  return o;
+static void sp_sockopt_scan(void *p) {
+  sp_SockOpt *o = (sp_SockOpt *)p;
+  if (o->data) sp_mark_string((void *)o->data);
 }
-const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
-  if (!o) return sp_sprintf("nil");
-  return sp_sprintf("#<Socket::Option: INET %lld %lld %lld>",
-                    (long long)o->level, (long long)o->optname, (long long)o->value);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data) {SP_GC_ROOT_STR(data);
+  sp_SockOpt *o = (sp_SockOpt *)sp_gc_alloc(sizeof(sp_SockOpt), NULL, sp_sockopt_scan);
+  o->family = family; o->level = level; o->optname = optname; o->data = NULL;
+  SP_GC_ROOT(o);
+  char *d = (char *)sp_str_from_bytes(data ? data : "", data ? (size_t)sp_str_byte_len(data) : 0);
+  sp_str_mark_binary(d);
+  sp_gc_wb((void *)o); o->data = sp_str_retained(d);
+  return o;
 }
 /* Addrinfo.tcp / .udp / .ip / .unix, and the endpoint behind #local_address /
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
@@ -10014,6 +10036,33 @@ sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
   a->pfamily = AF_UNSPEC;
   return a;
 }
+/* Addrinfo#inspect_sockaddr, the address part of #inspect: ip:port
+   ([ip]:port for IPv6, the address alone for port 0), and a UNIX path as
+   CRuby shows it -- an absolute one as it is, another after "UNIX ", an
+   empty one as the sockaddr it packs, and one with a byte that is not a
+   printable ASCII graphic (an abstract name's NUL, a space) as hex bytes */
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a) {SP_GC_ROOT(a);
+  if (!a) return sp_sprintf("nil");
+  if (a->afamily == AF_UNSPEC) return sp_sprintf("empty-sockaddr");
+  if (strcmp(a->afname, "AF_UNIX") == 0) {
+    const char *p = a->ip ? a->ip : "";
+    size_t n = (size_t)sp_str_byte_len(p);
+    if (n == 0) return sp_sprintf("empty-path-AF_UNIX-sockaddr");
+    int graph = 1;
+    for (size_t i = 0; i < n && graph; i++) graph = (unsigned char)p[i] > 0x20 && (unsigned char)p[i] < 0x7f;
+    if (graph) return sp_sprintf(p[0] == '/' ? "%s" : "UNIX %s", p);
+    char *hex = (char *)malloc(5 + n * 3 + 1);
+    if (!hex) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+    size_t k = (size_t)snprintf(hex, 6, "UNIX");
+    for (size_t i = 0; i < n; i++) k += (size_t)snprintf(hex + k, 4, ":%02x", (unsigned char)p[i]);
+    const char *r = sp_sprintf("%s", hex);
+    free(hex);
+    return r;
+  }
+  if (a->port == 0) return sp_sprintf("%s", a->ip);
+  if (strcmp(a->afname, "AF_INET6") == 0) return sp_sprintf("[%s]:%lld", a->ip, (long long)a->port);
+  return sp_sprintf("%s:%lld", a->ip, (long long)a->port);
+}
 const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
   const char *ust = a->socktype == SOCK_DGRAM ? " SOCK_DGRAM"
@@ -10025,22 +10074,14 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
                   : a->socktype == SOCK_RAW ? " SOCK_RAW"
 #endif
                   : "";
-  if (a->afamily == AF_UNSPEC) return sp_sprintf("#<Addrinfo: empty-sockaddr%s>", ust);
-  if (strcmp(a->afname, "AF_UNIX") == 0) {
-    /* as CRuby shows the path: an absolute one as it is, another after
-       "UNIX ", and an empty one as the sockaddr it packs */
-    if (!a->ip || !a->ip[0]) return sp_sprintf("#<Addrinfo: empty-path-AF_UNIX-sockaddr%s>", ust);
-    return sp_sprintf(a->ip[0] == '/' ? "#<Addrinfo: %s%s>" : "#<Addrinfo: UNIX %s%s>", a->ip, ust);
-  }
+  const char *sa = sp_addrinfo_inspect_sockaddr(a);
+  SP_GC_ROOT_STR(sa);
+  if (a->afamily == AF_UNSPEC || strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", sa, ust);
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   /* the host name it was resolved from follows in parentheses, as CRuby's */
   const char *cn = a->canon ? sp_sprintf(" (%s)", a->canon) : "";
-  /* port 0 shows the address alone, an IPv6 one without brackets */
-  if (a->port == 0) return sp_sprintf("#<Addrinfo: %s%s%s>", a->ip, st, cn);
-  if (strcmp(a->afname, "AF_INET6") == 0)
-    return sp_sprintf("#<Addrinfo: [%s]:%lld%s%s>", a->ip, (long long)a->port, st, cn);
-  return sp_sprintf("#<Addrinfo: %s:%lld%s%s>", a->ip, (long long)a->port, st, cn);
+  return sp_sprintf("#<Addrinfo: %s%s%s>", sa, st, cn);
 }
 const char *sp_brat_to_s(sp_BigRational *r) {SP_GC_ROOT(r);
   /* Each text is a fresh string-heap string that nothing but its local refers

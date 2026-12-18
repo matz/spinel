@@ -7160,6 +7160,7 @@ void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v);
    nil. A user == runs the same number of times, in the same order. */
 void sp_poly_frozen_delete_scan(sp_PolyArray *a, sp_RbVal v, void *owner, sp_int cls);
 sp_RbVal sp_PolyArray_delete(sp_PolyArray *a, sp_RbVal v);
+sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched);
 
 /* MatchData -- holds the source string and the per-group byte offsets
    the engine produced. `[]`/captures extract substrings on demand;
@@ -7601,6 +7602,8 @@ SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m);
    returns its parity, and another value raises NoMethodError, as CRuby's
    Float, Array and String do (sp_poly_recv_i converted them to an Integer). */
 sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd);
+sp_int sp_poly_chr_code(sp_RbVal v, sp_RbVal enc);
+sp_RbVal sp_poly_chr_enc(sp_RbVal v, sp_RbVal enc);
 sp_int sp_poly_int_recv(sp_RbVal v, const char *m);
 /* upto's receiver where the limit is a number of class lim_cls: a String
    has upto too, and a numeric limit is its TypeError, where the Integer
@@ -12906,8 +12909,19 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
+sp_SockOpt *sp_sockopt_make(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal data);
+sp_SockOpt *sp_sockopt_int_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_bool_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_linger_new(sp_RbVal onoff, sp_RbVal secs);
+sp_int sp_sockopt_int(sp_SockOpt *o);
+sp_bool sp_sockopt_bool(sp_SockOpt *o);
+sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o);
+sp_PolyArray *sp_sock_ip_address_list(void);
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
 sp_oint sp_file_size_q(const char *path);   /* File.size?: nil when missing or empty */

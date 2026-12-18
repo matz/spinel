@@ -43,9 +43,17 @@ typedef struct IcCall {
    call the callbacks of the builtin of its name (an implied call of a core
    name takes the callbacks of its operand's elements and its own as well). Out
    to out[0..max), their number answered (more than max when it was short);
-   IC_ANY for a call of a core name the table does not cover. Pure over the node
-   table and the tables. */
+   IC_ANY for a call of a core name the table does not cover; none for a call
+   that runs no builtin (ic_node_runs_builtin). */
 int ic_node_calls(Compiler *c, int id, IcCall *out, int max);
+
+/* Does node `id` run the builtin whose callbacks it lists: any node but a call,
+   or a super, that runs a method of the program's, which runs no builtin and
+   so none of its callbacks? Typed runs only say no; before them
+   every call may run its builtin. The one answer the readers of a node's
+   implied calls ask: reachability, the unread returns, the operand order, the
+   call plan's implied calls and the version entries they ask. */
+int ic_node_runs_builtin(Compiler *c, int id);
 
 /* Whether node `id` makes CRuby call `name`: one of its syntax rows, or a
    callback of its call's builtin whether or not the program defines it
@@ -86,18 +94,15 @@ int ic_operand_may_hold(Compiler *c, const IcCall *k);
    without the program naming the call (an interpolation's to_s, `&obj`'s
    to_proc, a splat's to_a, a builtin's callback), on a value that may be
    one of the program's objects (ic_operand_may_hold)? Such a call may run
-   any of the program's methods. A call that runs a method of the
-   program's runs no builtin, so its callbacks are not asked. Its operands
-   are not: the operand-order record walks them (order_sum). */
+   any of the program's methods. A call that runs no builtin
+   (ic_node_runs_builtin) makes none of these calls. Its operands
+   are not asked: the operand-order record walks them (order_sum). */
 int ic_node_may_call_program(Compiler *c, int id);
 
 /* The node of the value a block answers: the last statement of its body, -1
    for an empty one */
 int ic_block_value(const NodeTable *nt, int blk);
 
-/* Does call node `id` run a method of the program's (typed runs only), so that
-   no builtin of its name runs? */
-int ic_runs_program_method(Compiler *c, int id);
 
 /* Does program-method call `id` hand an object to a String parameter, which converts it through #to_str? */
 int ic_call_converts_to_str(Compiler *c, int id);

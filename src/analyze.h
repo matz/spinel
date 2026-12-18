@@ -506,10 +506,16 @@ int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
 /* The visibility cell for a constructor with no singleton definition.
    Returns -1 if this history cannot be tracked by visibility writes alone. */
 int elab_builtin_new_vis_cell(Compiler *c, int cls);
-/* Does at first capture the record constructor after at most one prior
-   def (*prior, or -1), with only repeats and at most one closing
-   visibility declaration (*close, or -1) later? */
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close, int *stop);
+/* A first capture of the record constructor, optionally replacing one
+   prior scope. An optional terminal undef is recorded in stop.
+   Through last_word the history holds only repeats of the
+   capture and certain visibility words. vis_mask holds one bit
+   (1 << SP_VIS_*) per visibility the alias takes. */
+typedef struct {
+  int prior, vis_mask;
+  const LrDef *capture, *last_word, *stop;
+} ElabRecordAlias;
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -2058,6 +2064,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
+int ie_caller_class_value(Compiler *c, int id);
+int ie_mixed_class_target(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;

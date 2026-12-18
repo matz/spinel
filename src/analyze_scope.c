@@ -6167,7 +6167,7 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
 
 /* Only lower a direct call when [] still meant the constructor at the
    alias. Leave the class method table intact for dynamic receivers. */
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close, int *stop) {
+int an_record_index_alias(Compiler *c, int ci, int i, ElabRecordAlias *out) {
   ClassInfo *cl = &c->classes[ci];
   if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
   /* A singleton prepend can answer either name ahead of the class. */
@@ -6175,7 +6175,7 @@ int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close, in
   const LrMixin *mx = elab_class_mixins(c, ci, &n);
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
-  return elab_record_alias(c, ci, cl->alias_new[i], cl->alias_node[i], prior, close, stop);
+  return elab_record_alias(c, ci, cl->alias_new[i], cl->alias_node[i], out);
 }
 
 /* The class or module body node `n` stands in, innermost first, or -1 at the
@@ -6336,8 +6336,16 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
      (activesupport's TimeZone, whose new looks a zone up and whose create
      builds one) keeps naming the allocation */
   int class_new = singleton && sp_streq(od, "new") && !is_builtin_reopen(cls->name) && !comp_class_is_module(c, cls);
+  /* A class may also alias a Class or Module instance method on
+     its singleton. Respect earlier overrides on the entire chain. */
+  int class_word = 0;
+  if (singleton && cid >= 0 && s >= 0 && class_object_universal_method(od) && !class_new) {
+    LoadPoint point = elab_point_of(c, s);
+    class_word = cplan_class_builtin_has(c, cid, od) && elab_builtin_cmethod_at(c, cid, od, point) &&
+                 elab_method_at(c, cid, od, 1, point, NULL) == ELAB_NO;
+  }
   if (s >= 0 && cid >= 0 &&
-      (singleton ? builtin_cmethod_known(cls->name, od) || class_new :
+      (singleton ? builtin_cmethod_known(cls->name, od) || class_new || class_word :
        alias_prim_class(cls->name) || (ep && builtin_instance_method_known(ep, od))) &&
       !alias_target_defined_before(c, cls, cid, od, s, singleton)) {
     for (int i = cls->naliases - 1; i >= 0; i--)
@@ -13027,6 +13035,22 @@ void register_extends(Compiler *c) {
    }
    free(mx);
   }
+  /* A send replaced on Kernel or BasicObject runs with the receiving
+     class as self. Specialize the exact definition selected at the word,
+     just as for a Module reopening. */
+  if (c->has_record) {
+    int *calls, n = an_calls_named_any(c, send_family_names, c->nt->count, &calls);
+    for (int j = 0; j < n; j++) {
+      int mi = nt_int(c->nt, calls[j], "vis_send_source", 0);
+      if (mi <= 0) continue;
+      int cls = nt_int(c->nt, calls[j], "vis_send_class", 0) - 1;
+      int src = c->scopes[mi].class_id;
+      if (src < 0 || cls < 0) continue;
+      specialize_cmethod_for(c, mi, NULL, src, cls, 0, -1);
+      did_clone = 1;
+    }
+    free(calls);
+  }
   /* The cloned bodies introduced new local nodes, and register_locals ran
      before this pass: a local first assigned in the clone had no slot, so
      it was never declared and every read of it answered nil (#4535). The
@@ -13418,13 +13442,10 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
-    /* An inherited alias of Struct.[] constructs the calling class,
-       just as a bare new does. Keep self on the specialized copy. */
+    /* A saved constructor needs its own receiver, but tells us nothing
+       about the return type of a separate call to an overridden new. */
     if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
-        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) {
-      if (has_new) *has_new = 1;
-      need = 1;
-    }
+        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) need = 1;
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
@@ -13583,7 +13604,7 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
   /* (not where ci's class-side chain holds versions of `new`, cmethod_new_versioned: the call answers what the live
      version does, as inference finds it) */
   if (has_new && body_tail_is_bare_new(nt, new_body) && !nt_subtree_has_kind(nt, new_body, NK_ReturnNode) &&
-      !cmethod_new_versioned(c, ci)) {
+      !cmethod_new_versioned(c, ci) && cplan_user_new(c, -1, ci) < 0) {
     scope_set_ret(dst, ty_object(ci));
     dst->ret_specialized = 1;
   }
@@ -13786,6 +13807,25 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
    the inherited cls method into each calling subclass (the copy's class_id
    makes codegen's `new` resolve to that subclass). The defining-class source
    is DCE'd unless it is itself called directly. Covers #224 / #229 / #1451. */
+/* A reopening of Object can first supply the implementation after
+   the forwarding method has already run. Use the same cell and hidden
+   chain as a late extend. Until the def runs, the original forwarder
+   without the new link still reports the missing super and its args. */
+static void guard_late_super_copy(Compiler *c, int own, int cp, int def) {
+  const Scope *s = &c->scopes[own];
+  if (def < 0 || elab_def_before_call(c, s->def_node, def)) return;
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  int list = def < n ? par[def] : -1;
+  if (nt_kind(c->nt, list) != NK_StatementsNode) return;
+  int bh = cmethod_copy_behind_extend(c, own, s->class_id, s->class_id, s->name);
+  if (bh < 0) return;
+  int cell = 0;
+  c->scopes[cp].guard_behind = bh;
+  c->scopes[cp].mixin_guarded = prepend_cell(c, &cell);
+  prepend_cell_write(c, def, list, def, cell);
+}
+
 /* A class method `own` that calls super into its parent's method of the
    name: super runs that method with self still own's class, so a
    class-level @ivar it names is own's class's. The inherited copy above is
@@ -13800,6 +13840,22 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   int ci = os->class_id;
   if (!os->is_cmethod || ci < 0 || !os->name || !scope_body_has_super(c, own) ||
       comp_super_shadow(c, os)) return;
+  /* A copy of Module's own replacement starts super after Module.
+     Specialize Object's implementation for the same class receiver,
+     behind the copy, without exposing it as a new singleton method. */
+  if (os->is_cmethod_copy && class_method_vis_of_name(os->name) &&
+      comp_replaced_class_core(c, os, os->name) == CORE_MODULE) {
+    int obj = comp_core_class(c, CORE_OBJECT);
+    int target = obj >= 0 ? call_target(c, -1, obj, os->name, CT_REACH, NULL) : -1;
+    if (target >= 0) {
+      int cp = cmethod_copy_behind_extend(c, target, c->scopes[target].class_id, ci, os->name);
+      if (cp < 0) return;
+      int def = c->scopes[target].def_node;
+      guard_late_super_copy(c, own, cp, def);
+      comp_cprep_chain_add(&c->classes[ci], c->scopes[own].name, c->scopes[cp].name);
+    }
+    return;
+  }
   /* A copy this pass made of an inherited method for a subclass that calls
      it (own >= snap): its super starts above the class that wrote the
      method, not above the subclass, and still runs with self the subclass */

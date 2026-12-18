@@ -402,7 +402,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
          (`k.new(*args)`) is expanded now, as `Array.new(*args)`'s is */
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
-      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
+      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l], anode);
       /* A known earlier call has no guard to mark its fallback. Preserve
          that proof when the local becomes a constant. A prior def or a
          nil guard already kept the original class-value route above. */
@@ -7936,7 +7936,7 @@ static const char *send_split_target(const NodeTable *nt, int id) {
 }
 
 static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
-  if (send_top_answers(c, id, name)) return 1;
+  if (nt_int(c->nt, id, "vis_send_source", 0) || send_top_answers(c, id, name)) return 1;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
     Scope *sc = comp_scope_of(c, id);
     if (!sc || sc->class_id < 0) {
@@ -25825,6 +25825,37 @@ static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) {
   const FwdSuper *m = fwd_super_owners(fx, holder, name);
   return m->bits == (1 << MX_BUILTIN) && !m->reader && !m->opaque;
 }
+/* A replacement of Module's own word supers past the builtin. Even a
+   missing super observes the actual arguments (NoMethodError#args).
+   A union of the callers' named slots would turn keys into positionals
+   and invent values for omitted keys. Keep both channels on the def. */
+static int fwd_module_word(Compiler *c, int def, int pn, const char *name) {
+  if (!class_method_vis_of_name(name)) return 0;
+  int mi = elab_def_scope_of(c, def);
+  if (mi <= 0 || comp_replaced_class_core(c, &c->scopes[mi], name) != CORE_MODULE ||
+      !send_def_just_supers(c, mi)) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int body = nt_ref(nt, def, "body");
+  if (nt_kind(nt, body) == NK_StatementsNode) {
+    int n;
+    body = nt_arr(nt, body, "body", &n)[0];
+  }
+  int base = nt->count;
+  int rp = fwd_new_node_like(nt, pn, "RestParameterNode");
+  int kp = fwd_new_node_like(nt, pn, "KeywordRestParameterNode");
+  if (rp < 0 || kp < 0) return 0;
+  int lead, opts;
+  nt_arr(nt, pn, "requireds", &lead);
+  nt_arr(nt, pn, "optionals", &opts);
+  if (!lead && !opts) nt_node_set_int(nt, def, "fwd_only_super", 1);
+  nt_node_set_ref(nt, pn, "rest", rp);
+  nt_node_set_ref(nt, pn, "keyword_rest", kp);
+  /* send_def_just_supers proved the explicit arguments pass through. */
+  if (nt_kind(nt, body) == NK_SuperNode) nt_node_reset_keep_loc(nt, body, "ForwardingSuperNode");
+  comp_stamp_new_nodes(c, base, mi, c->node_cbody[def]);
+  return 1;
+}
+
 /* One pass over the `...` forwarders, in source order. With `wait`, one
    whose target is still a `...` forwarder is left for a later pass. */
 static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
@@ -25841,6 +25872,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     if (pn < 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) != NK_ForwardingParameterNode) continue;
     const char *dname = nt_str(nt, def, "name");
     if (!dname) continue;
+    if (fwd_module_word(c, def, pn, dname)) { changed = 1; continue; }
     int nsub = 0;
     int *sub = nt_subtree_ids(nt, &def, 1, &nsub);
     if (wait && fwd_waits_on_forwarder(nt, def, sub, nsub)) { free(sub); continue; }
@@ -47463,7 +47495,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       /* A saved constructor may still be waiting for its receiver type.
          Only its fallback can be missing on that class. */
       if (comp_ntype(c, r) != TY_POLY && nt_ref(nt, id, "block") < 0 && !nt_int(nt, id, "record_alias_else", 0) &&
-          cplan_record_index_alias_node(c, k, nm) >= 0) { ok = 0; break; }
+          cplan_record_alias_pending(c, id, k, nm)) { ok = 0; break; }
       MethodLookup ml; memset(&ml, 0, sizeof ml);
       if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) ok = 0;
       else if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) hook = 1;

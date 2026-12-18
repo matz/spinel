@@ -6712,6 +6712,21 @@ static int at_main_top_level(Compiler *c, int v) {
   }
   return 0;
 }
+/* Does the program name BasicObject anywhere? A self that descends from it
+   without Kernel (a subclass's method, an instance_eval block on one) has
+   no proc, lambda or method, and a bare Proc there does not resolve. */
+static int prog_names_basic_object(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    const char *n = nt_str(nt, id, "name");
+    if (n && sp_streq(n, "BasicObject")) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
+    const char *n = nt_str(nt, id, "name");
+    if (n && sp_streq(n, "BasicObject")) return 1;
+  }
+  return 0;
+}
 /* Is node v a callable written in place: a lambda literal, `proc { }`,
    `lambda { }` or `Proc.new { }`, or `method(:name)` with no receiver
    (the only form an_fwd_block_never_nil takes as never nil) among the
@@ -6722,7 +6737,8 @@ static int at_main_top_level(Compiler *c, int v) {
    and codegen ask the same question. A method of one of these names the
    program defines on either side denies: an instance one may be the
    Kernel method, a class one `Proc.new` itself or what a receiverless
-   call in a class method reaches. So does an alias that makes one, or an undef that takes one away. A constant named Proc the program
+   call in a class method reaches. So does an alias that makes one, or an undef that takes one away, and any
+   mention of BasicObject, under which self may lack all of them. A constant named Proc the program
    defines or writes denies `Proc.new`, which may build that one. */
 static int fwd_callable_literal(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
@@ -6733,7 +6749,8 @@ static int fwd_callable_literal(Compiler *c, int v) {
   const char *nm = nt_str(nt, v, "name");
   int recv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block"), argc = 0;
   nt_call_args(nt, v, &argc);
-  if (!nm || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm) || prog_aliases_to(c, nm)) return 0;
+  if (!nm || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm) || prog_aliases_to(c, nm) ||
+      prog_names_basic_object(c)) return 0;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   if (sp_streq(nm, "method"))
     return recv < 0 && argc == 1 && blk < 0 && at_main_top_level(c, v) &&

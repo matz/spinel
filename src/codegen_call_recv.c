@@ -12571,7 +12571,7 @@ static void emit_obj_builtin_text(Compiler *c, int id, int recv, int cid, int wa
 }
 
 /* Is class id k in the "iof_skip" list skip (",3,7") a method_missing split wrote on its instance_of? test? */
-static int iof_skip_has(const char *skip, int k) {
+int iof_skip_has(const char *skip, int k) {
   for (const char *p = skip; p && *p; ) {
     if (*p == ',') p++;
     char *e;

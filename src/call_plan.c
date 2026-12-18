@@ -17716,6 +17716,7 @@ static int cplan_module_args(Compiler *c, int id) {
    when the node itself settles it. The message may be a static buffer the
    next call reuses. #2652 / #2667 / #2668 */
 static int cplan_reachable(Compiler *c, int id);
+static int cplan_reachable_or_proc_form(Compiler *c, int id);
 
 /* A computed instance_variable_get or _set on a boxed receiver reads or
    writes by name over the classes the receiver may be (emit_poly_ivar_call,
@@ -18059,7 +18060,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (!name) return NULL;
   if (is_raise_alias(name) && nt_int(nt, id, "class_new_capture", 0) && cplan_reachable(c, id))
     return "Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md";
-  if (is_raise_alias(name) && nt_int(nt, id, "cond_def_override", 0) && cplan_reachable(c, id))
+  if (is_raise_alias(name) && nt_int(nt, id, "cond_def_override", 0) && cplan_reachable_or_proc_form(c, id))
     return cond_def_override_why(0);
   int pq = is_method_presence_query(name);
   /* (not mms_rewrite's visibility check, which only words the error) */
@@ -18407,6 +18408,16 @@ static int cplan_reachable(Compiler *c, int id) {
   if (proc >= 0 && proc_literal_uncalled(c, proc)) return 0;
   int sc = c->nscope[id];
   return sc >= 0 && sc < c->nscopes && comp_scope_may_run(c, sc);
+}
+/* cplan_reachable, where a proc form's clone also runs where its source would: the calls that pass a block reach the
+   clone in the source's place. Only for the raise a conditional def's entry stands on, which a block-passing call
+   reaches through the clone; a clone of a macro form is not called, so a refusal inside one stays unreachable */
+static int cplan_reachable_or_proc_form(Compiler *c, int id) {
+  if (cplan_reachable(c, id)) return 1;
+  int sc = c->nscope[id];
+  if (sc < 0 || sc >= c->nscopes || nt_int(c->nt, id, "refusal_dead", 0)) return 0;
+  const Scope *s = &c->scopes[sc];
+  return s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes && comp_scope_may_run(c, s->pf_source - 1);
 }
 
 int g_dedit_send_refusal = -1;

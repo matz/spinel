@@ -461,6 +461,8 @@ enum { CT_CMETHOD = 1, CT_OWN = 2, CT_TOP = 4, CT_REACH = 8, CT_CAPTURE = 16, CT
    has no method of the name (NtConversion.missing: NTM_KEEP, nil, the value
    kept), not a call's NoMethodError */
 enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER, VF_IMPLIED };
+/* A record index constructor still calls [] after lowering to new. */
+const char *call_node_own_name(const NodeTable *nt, int id);
 /* The names call node id itself calls, into out: a call's or an attribute
    target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
    other node). call_target binds a call of one of them to the method
@@ -472,7 +474,8 @@ int call_node_names(Compiler *c, int id, const char *out[2]);
 /* The calls node id makes CRuby make that the plan binds by version: an
    implied call whose lowering asks the plan which method it runs
    (cplan_implied_target), as its row of tools/implied_calls.yml says
-   (NtImplied.planned), with the operand that receives it. Into buf[0..cap)
+   (NtImplied.planned), with the operand that receives it; none for a call
+   that runs no builtin (ic_node_runs_builtin). Into buf[0..cap)
    when they fit, else an array it allocates, which the caller frees; their
    count in *count. The collectors that read call_node_names
    for a call's own names read these too: the entries' survey and
@@ -1052,6 +1055,9 @@ int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* A blockless call written Hash.new, resolved to the builtin. Use a
+   fresh lookup during rewrites, the settled plan during emission. */
+int cplan_plain_hash_new(Compiler *c, int call, int fresh);
 /* The user methods whose return is call node id's value, into out (at
    most cap): its plan's method and, for a switch, each member. A reader of
    what the call answers asks this; a reader of what the call enters (the
@@ -1551,6 +1557,17 @@ typedef struct {
   enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
+/* The alias that captures the original [] on this class, or -1. */
+int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
+/* Is this the fallback of a guarded record constructor call whose alias
+   cannot yet be live on cls? */
+int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
+/* A known class cannot answer this call, even through a hook or a
+   runtime definition. in_proc marks a deferred call on class-method self. */
+int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *name, int argc, int in_proc);
+/* No class value answers name at this call, including through a builtin
+   or method_missing. The call raises after evaluating its operands. */
+int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.
@@ -1608,6 +1625,11 @@ int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name);
    then stand aside for the dispatch, whose arm for any other value takes
    them (g_cls_tag_skip), and the call's type joins the method's answer. */
 int cplan_cls_value_arm(Compiler *c, int id);
+/* The non-Class side of a boxed Class dispatch. Only a builtin
+   result needs the type recorded before the class methods joined it. */
+typedef enum { CP_TAG_CALL, CP_TAG_WRITER, CP_TAG_BUILTIN } CplanTagKind;
+typedef struct { CplanTagKind kind; TyKind result; } CplanTagFallback;
+CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id);
 int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_argc);   /* round(half: m) / round(n, half: m) on a poly receiver */
 /* Can class method encl run with descendant class k as its receiving class?
    0 only when k's singleton chain unconditionally shadows encl (and any
@@ -1750,8 +1772,10 @@ const char *cplan_remove_method_why(void);
 /* CPX_TARGET reads only the direct chain target under its name view, respecting builtin-only aliases.
    CPX_BOUND, with a self_ci < 0: the node's own plan (cplan_user_fresh's), asked only for the method it
    binds: its target, owner and way are the full plan's, its dispatch form is no answer (a switch over
-   the descendants, whose form walks every one, is left CP_SWITCH, a chain call CP_DIRECT). */
-enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8, CPX_BOUND = 16 };
+   the descendants, whose form walks every one, is left CP_SWITCH, a chain call CP_DIRECT).
+   CPX_OWN, with CPX_TARGET: under the call's own name, not an emission view's (a `!=` the emitter lowers
+   through `==` reads `!=`): the method the call as written runs. */
+enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8, CPX_BOUND = 16, CPX_OWN = 32 };
 CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags);
 /* Is the node codegen is at read as itself: no view, no instance_exec scope
    move or class, no inline splice? Only there may a memo per node answer
@@ -3100,6 +3124,7 @@ typedef struct {
   const char *name;
   int cls, sg, is_remove;
   CplanCells present;
+  int prepend[VER_MAX_ARMS];   /* a module version is visible only after this prepend */
   const LocalVar *write_gvar;
   int write_val;
   const LocalVar *retire_builtin;

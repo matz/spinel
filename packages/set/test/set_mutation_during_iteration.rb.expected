@@ -1,0 +1,16 @@
+add: can't add a new item into set during iteration
+add?: can't add a new item into set during iteration
+merge: cannot add to set during iteration
+merge_held: cannot add to set during iteration
+replace_set: cannot replace set during iteration
+replace_array: cannot replace set during iteration
+reset: reset during iteration
+compare_by_identity: compare_by_identity during iteration
+Set[:a, :b, :c]
+nil
+nested: can't add a new item into set during iteration
+Set[:a, :b, :c, 1]
+Set[:a, :b, :c, 1]
+Set[]
+Set[]
+Enumerator

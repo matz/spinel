@@ -1,0 +1,9 @@
+"xxx"
+true
+["a", "a", "a"]
+"yyy"
+[10, 20, 30]
+[20, 30]
+"string modified"
+[[1, :seed], [2, :seed]]
+[[1, 2], [3, 4]]

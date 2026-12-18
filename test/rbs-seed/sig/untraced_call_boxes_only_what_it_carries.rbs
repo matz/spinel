@@ -1,0 +1,20 @@
+class UcbFrag
+  @rows: Array[Array[Integer]]
+  def range: (Integer at, Integer len) -> Array[Integer]?
+  def add: (Integer at, Integer len) -> void
+  def rows: () -> Array[Array[Integer]]
+end
+
+class UcbBox
+  @v: Array[Integer]
+  @w: Array[Integer]
+  def w: () -> Array[Integer]
+  def take: (Array[Integer] a) -> String
+end
+
+class UcbKw
+  @k: Array[Integer]
+  @l: Array[Integer]
+  def k: () -> Array[Integer]
+  def l: () -> Array[Integer]
+end

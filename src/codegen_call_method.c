@@ -1919,6 +1919,33 @@ int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b) {
        until the pass that makes the forwarder is deleted) */
     int fwd = c->scopes[tg4].def_node >= 0 && nt_int(c->nt, c->scopes[tg4].def_node, "alias_forwarder", 0);
     const char *def_name = fwd ? NULL : method_def_name(c, tg4);
+    /* a boxed receiver's wrapper (bam_poly_wrapper) stands for the def each
+       class the receiver may be of has: an alias's is the name its def
+       gives, by the class the held receiver has at run time */
+    if (bam_poly_wrapper(c, tg4)) {
+      const char *sym = bam_builtin_sym(c, tg4, comp_scope_user_name(&c->scopes[tg4]));
+      int dn = c->scopes[tg4].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+      int na = 0;
+      CplanClassArm *arms = sym ? cplan_capture_class_arms(c, site, sym, &na) : NULL;
+      int tr = ++g_tmp, any = 0;
+      for (int i = 0; i < na; i++) {
+        if (arms[i].kind != CP_CARM_METHOD && arms[i].kind != CP_CARM_ENTRY) continue;
+        const char *dnm = arms[i].mi >= 0 ? method_def_name(c, arms[i].mi) : NULL;
+        if (!dnm || sp_streq(dnm, sym)) continue;
+        if (!any) {
+          buf_printf(b, "({ sp_RbVal _t%d = sp_bm_receiver(", tr); emit_expr(c, recv, b); buf_puts(b, "); ");
+          any = 1;
+        }
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? sp_sym_intern(", tr, tr, arms[i].cls);
+        emit_str_literal(b, dnm);
+        buf_puts(b, ") : ");
+      }
+      free(arms);
+      if (any) {
+        buf_puts(b, "sp_sym_intern("); emit_str_literal(b, sym); buf_puts(b, "); })");
+        return 1;
+      }
+    }
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_puts(b, "), sp_sym_intern(");
     emit_str_literal(b, def_name ? def_name : bam_builtin_sym(c, tg4, comp_scope_user_name(&c->scopes[tg4])));
@@ -4003,8 +4030,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     /* A Method only asked what it is (`o.method(name).arity`) leaves its
        target unreached (cr_method_value_queried), so the target is not
        emitted: bind no address and stamp no call ABI. Nothing calls it. */
-    int mi_unemitted = mi >= 0 && !c->scopes[mi].reachable &&
-                       (!c->scopes[mi].is_proc_form || !proc_form_live(c, mi));
+    int mi_unemitted = mi >= 0 && !scope_written(c, &c->scopes[mi]);
     if (mi >= 0 && !mi_unemitted) {
       mi_legacy = method_legacy_int_abi(c, mi, recv_bound,
                                         mi_sig, sizeof mi_sig, &mi_fixed, &mi_rest, &mi_ret);
@@ -4889,6 +4915,48 @@ int comp_has_anon_struct_class(Compiler *c) {
   return 0;
 }
 
+/* Method#original_name of a boxed value: a Method answers the name its
+   def gives, which differs from the name it was taken by for an alias of
+   the program's. Those are known here: by the name the Method carries and
+   the class its receiver has at run time, each alias's def name; any other
+   Method's is its own name. NoMethodError naming the class for a value
+   that is no Method. */
+static void emit_boxed_method_original_name(Compiler *c, int id, int recv, Buf *b) {
+  int t = ++g_tmp, tm = ++g_tmp, tr = ++g_tmp;
+  g_uses_symbols = 1;
+  buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
+  buf_printf(b, "; if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD)) "
+                "sp_raise_nomethod(sp_nomethod_msg(\"original_name\", _t%d)); ", t, t, t);
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  buf_printf(b, "sp_BoundMethod *_t%d = (sp_BoundMethod *)_t%d.v.p; sp_RbVal _t%d = sp_bm_receiver(_t%d); (void)_t%d; "
+                "%ssp_sym_intern(", tm, t, tr, tm, tr, boxed ? "sp_box_sym(" : "(");
+  /* (the names an alias of the program's gives, asked of every class: the
+     def a class's lookup of the name meets, and the name that def gives) */
+  for (int a = 0; a < c->nclasses; a++) {
+    const ClassInfo *ai = &c->classes[a];
+    for (int j = 0; j < ai->naliases; j++) {
+      const char *an = ai->alias_new[j];
+      if (!an || (ai->alias_sg && ai->alias_sg[j])) continue;
+      int dup = 0;
+      for (int a2 = 0; a2 <= a && !dup; a2++)
+        for (int j2 = 0; j2 < (a2 == a ? j : c->classes[a2].naliases) && !dup; j2++)
+          dup = c->classes[a2].alias_new[j2] && sp_streq(c->classes[a2].alias_new[j2], an);
+      if (dup) continue;
+      for (int k = 0; k < c->nclasses; k++) {
+        int mi = call_target(c, -1, k, an, 0, NULL);
+        const char *dnm = mi >= 0 ? method_def_name(c, mi) : NULL;
+        if (!dnm || sp_streq(dnm, an)) continue;
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && strcmp(_t%d->name, ", tr, tr, k, tm);
+        emit_str_literal(b, an);
+        buf_puts(b, ") == 0) ? ");
+        emit_str_literal(b, dnm);
+        buf_puts(b, " : ");
+      }
+    }
+  }
+  buf_printf(b, "_t%d->name)); })", tm);
+}
+
 /* Table-driven poly Method/Proc reader arms for emit_call_poly_callable_arms. */
 typedef enum {
   POLY_MREAD_NONE = 0,
@@ -4928,6 +4996,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
      read off the AST (#3692). */
   if (recv >= 0 && argc == 0 && name && sp_streq(name, "super_method") && repr_of(c, recv).kind == RK_BOXED &&
       !user_defines_or_reads(c, name) && emit_boxed_super_method(c, recv, b)) return 1;
+  if (recv >= 0 && argc == 0 && name && sp_streq(name, "original_name") && repr_of(c, recv).kind == RK_BOXED &&
+      !user_defines_or_reads(c, name)) {
+    emit_boxed_method_original_name(c, id, recv, b);
+    return 1;
+  }
   const PolyMethodReadArm *rm = (recv >= 0 && argc == 0 && repr_of(c, recv).kind == RK_BOXED)
                                   ? lookup_poly_method_read(name) : NULL;
   if (rm && rm->op != POLY_MREAD_ARITY &&
@@ -4964,13 +5037,13 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         char cls_arm[220];
         if (c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c))
           snprintf(cls_arm, sizeof cls_arm, "({ const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d));"
-                   " _cn%d ? sp_box_str_new(sp_str_uminus_val(_cn%d)) : sp_box_nil(); })", t, t, t, t);
-        else snprintf(cls_arm, sizeof cls_arm, "sp_box_str_new(sp_str_uminus_val(sp_class_val_name(_t%d)))", t);
+                   " _cn%d ? sp_box_str_new(sp_str_frozen_name(_cn%d)) : sp_box_nil(); })", t, t, t, t);
+        else snprintf(cls_arm, sizeof cls_arm, "sp_box_str_new(sp_str_frozen_name(sp_class_val_name(_t%d)))", t);
         g_uses_symbols = 1;   /* a NameError's name is a Symbol */
         buf_printf(b, "sp_box_sym(sp_sym_intern(((sp_BoundMethod *)_t%d.v.p)->name))"
                       " : _t%d.tag == SP_TAG_CLASS ? %s"
-                      " : _t%d.tag == SP_TAG_ENCODING ? sp_box_str_new(sp_str_uminus_val(_t%d.v.s))"
-                      " : _t%d.tag == SP_TAG_SYM ? sp_box_str_new(sp_sym_name_str((sp_sym)_t%d.v.i))"   /* (a Symbol's name: its one frozen String, no fstring) */
+                      " : _t%d.tag == SP_TAG_ENCODING ? sp_box_str_new(sp_str_frozen_name(_t%d.v.s))"
+                      " : _t%d.tag == SP_TAG_SYM ? sp_box_str_new(sp_sym_name_str((sp_sym)_t%d.v.i))"
                       " : (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
                       " ? sp_exc_name_acc((sp_Exception *)_t%d.v.p)"
                       " : (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD && _t%d.v.p)"   /* a Thread's name or nil */

@@ -312,7 +312,8 @@ typedef struct {
   int owner;            /* a write's: the class whose constant it is (LR_MAIN:
                            Object's), below LR_MAIN when not known or not a
                            constant's; for a singleton's constant, the class it
-                           is the singleton of; unused in other versions */
+                           is the singleton of; an alias's or copy's: the class
+                           that captured its target; unused in other versions */
   unsigned char unplaced; /* in a body the walk does not place (a builder's
                              block, lr_body_defs): no version, and no query
                              at a point sees it; LR_UNPLACED_LATER for a
@@ -360,6 +361,8 @@ typedef struct {
                            reach: the word changes the names from that one on only where the names ahead of it are present, so it writes the
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
+  int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
+                           Earlier hooks run before this name's version is written. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
@@ -428,6 +431,14 @@ static inline const char *const_key_at(Compiler *c, int node) {
    or NULL for none registered: the analysis readers ask by node (#10787
    PR 3a), so a slot can later be the entity's instead of a name's */
 LocalVar *comp_const_at(Compiler *c, int node);
+/* A constant can hold an ordinary receiver, even one named like a
+   builtin class. Its new is a method call. Keep class aliases on the
+   constructor path and missing constants on the lookup-error path. */
+static inline int const_recv_is_value(Compiler *c, int recv) {
+  return nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
+         const_node_class_ref(c, recv) == CLASS_REF_NONE &&
+         comp_const_at(c, recv) && !comp_const_undefined(c, recv);
+}
 /* The constant writes (`NAME = v`, `NAME ||= v`, ...) of the slot key
    `key` (const_key_at), newest first: const_writes_head gives the first or
    -1, const_writes_next the one after a write or -1. The chain holds until
@@ -475,6 +486,12 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may st
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_class_remove_builtin(Compiler *c, int node, int cls);
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
+int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Is the class's original singleton entry still unshadowed at p? */
+int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Does at first capture the public builtin source, with at most a prior
+   def (*prior, or -1) and only identical captures of name afterwards? */
+int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -1062,6 +1079,7 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
 int elab_has_multi_own(Compiler *c, int cls, int sg, const char *name);
@@ -1164,6 +1182,8 @@ int an_written_call(const Compiler *c, int id);
    method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none; at runs 2
    neither is an attribute declaration's or a visibility call's argument, which defines or restricts the method */
 int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
+/* The literal spelling name other than except, -1 if none, -2 if several. */
+int elab_sole_spelling(Compiler *c, const char *name, int except);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
 /* was a non-nil value written to the variable before p: a write that
@@ -1953,6 +1973,7 @@ int an_program_names_name_error(Compiler *c);   /* the program names NameError o
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
+const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
 int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */

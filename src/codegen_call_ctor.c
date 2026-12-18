@@ -1715,6 +1715,32 @@ static void emit_ctor_bound_args(Compiler *c, int id, int mi, const char *lead, 
   emit_ctor_block_slot(c, id, mi, c->scopes[mi].nparams ? ", " : lead, b);
 }
 
+/* Does the literal block of call id take class ci's object as its own: each
+   of its parameters, plain required ones only, a local typed boxed or that
+   class? Then the splice of ci's yielding initialize runs it as the arm's
+   (`k.new(1, 2) { |pt| pt.x += 100 }` on a Struct class held in a local). */
+static int ctor_struct_block_fits(Compiler *c, int id, int ci) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 1;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int pp = nt_ref(nt, bp, "parameters");
+  if (pp < 0) return 1;
+  int nr = 0, no = 0, np = 0, nk = 0;
+  const int *rq = nt_arr(nt, pp, "requireds", &nr);
+  nt_arr(nt, pp, "optionals", &no); nt_arr(nt, pp, "posts", &np); nt_arr(nt, pp, "keywords", &nk);
+  if (no || np || nk || nt_ref(nt, pp, "rest") >= 0 || nt_ref(nt, pp, "keyword_rest") >= 0 || nt_ref(nt, pp, "block") >= 0) return 0;
+  Scope *sc = comp_scope_of(c, blk);
+  for (int i = 0; i < nr; i++) {
+    const char *pn = nt_kind(nt, rq[i]) == NK_RequiredParameterNode ? nt_str(nt, rq[i], "name") : NULL;
+    LocalVar *lv = pn && sc ? scope_local(sc, pn) : NULL;
+    if (!lv || !(lv->type == TY_POLY || lv->type == ty_object(ci))) return 0;
+  }
+  return 1;
+}
+
 /* The arm of a dynamic `new` (call id) for class ci that splices the
    yielding initialize the plan answers for the arm (cplan_new_arm_initialize),
    as emit_ctor_yield_inline does at a static one with the site's: 0, for
@@ -1735,7 +1761,7 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
      (ctor_struct_proc_block) is the run's, called with the object as built: the splice takes it too. */
   int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
   int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode) || ctor_block_forwards_none(c, id);
-  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci)) return 0;
+  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci) && !ctor_struct_block_fits(c, id, ci)) return 0;
   int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};
@@ -2495,6 +2521,17 @@ int class_value_new_kw_handles_struct(Compiler *c, int id, int ci) {
   return nt_argv_has_splat(nt, argv, argc) || dynamic_new_may_reach(c, id, ci);
 }
 
+/* Build the boxed vector used by builtin and String subclass constructors.
+   Hold each value before the next argument can allocate. */
+static int emit_ctor_arg_vector(Compiler *c, const int *argv, int argc, Buf *b) {
+  int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
+  int args = ++g_tmp;
+  buf_printf(b, "sp_RbVal _t%d[] = {", args);
+  for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", first + i);
+  buf_puts(b, "}; ");
+  return args;
+}
+
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const NodeTable *nt = c->nt;
   const unsigned char *only = poly_new_only_for(id);
@@ -2504,7 +2541,20 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
   buf_printf(b, "({ %s _t%d = ", boxed ? "sp_RbVal" : "sp_Class", kt); emit_expr(c, recv, b);
   buf_puts(b, "; ");
+  /* When &expr follows keywords, take the argument values before it can
+     change them. User initializers bind the operands individually. String
+     subclasses and builtins also need the assembled keyword hash. */
+  int kw_args = argc && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && !nt_argv_has_splat(nt, argv, argc);
+  int staged = -1;
+  ViewMark operands = view_mark();
+  CgPre pre = cg_pre_enter(b, 0);
+  if (kw_args && nt_call_has_block_arg(nt, id)) {
+    int block = nt_ref(nt, id, "block");
+    emit_args_run_before(c, argv, argc, block);
+    staged = emit_ctor_arg_vector(c, argv, argc, b);
+  }
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
+  cg_pre_leave(pre);
   SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, boxed, &sid, b);
   const char *rtid = sid.text;
   /* the operand of a sole `*splat`, or the SplatNode itself for an anonymous
@@ -2546,15 +2596,11 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
         if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode || (ak == NK_KeywordHashNode && a != argc - 1)) plain = 0;
       }
       if (plain) {
-        int ta = ++g_tmp;
-        Buf pre = {0}, av = {0};
-        buf_printf(&pre, "sp_RbVal _t%d[%d]; ", ta, argc);
-        for (int a = 0; a < argc; a++) {
-          buf_printf(&pre, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], &pre); buf_puts(&pre, "; ");
-        }
-        buf_printf(&av, "_t%d", ta);
-        int done = emit_strsub_new_arm(c, id, ci, argc, pre.p, av.p, nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode, rt2, b);
-        free(pre.p); free(av.p);
+        Buf pre = {0};
+        int ta = staged >= 0 ? staged : emit_ctor_arg_vector(c, argv, argc, &pre);
+        char av[24]; snprintf(av, sizeof av, "_t%d", ta);
+        int done = emit_strsub_new_arm(c, id, ci, argc, pre.p, av, nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode, rt2, b);
+        free(pre.p);
         if (done) continue;
       }
     }
@@ -2824,13 +2870,9 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   /* `k.new(a, key: v)` on a builtin class: the positionals and the Hash of
      the keywords, last, to sp_class_value_new_fallback_kw (Time.new's `in:`;
      a `new` with no keywords takes the Hash as one more argument) */
-  else if (spl < 0 && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode &&
-           !nt_argv_has_splat(nt, argv, argc)) {
-    int ta = ++g_tmp;
-    buf_printf(b, "default: { sp_RbVal _t%d[%d]; ", ta, argc);
-    for (int a = 0; a < argc; a++) {
-      buf_printf(b, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], b); buf_puts(b, "; ");
-    }
+  else if (kw_args) {
+    buf_puts(b, "default: { ");
+    int ta = staged >= 0 ? staged : emit_ctor_arg_vector(c, argv, argc, b);
     char blk[24] = "NULL";
     int block = ctor_blk_tmp_of(id);
     if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
@@ -2850,22 +2892,14 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
      hoist asks: ctor_recv_may_be_builtin.) */
   else if (spl < 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) &&
            ctor_block_splices(c, id) && ctor_recv_may_be_builtin(c, id)) {
-    int ta = ++g_tmp;
-    Buf pre = {0};
-    Buf *sv_pre = g_pre; g_pre = &pre;
-    Buf vals = {0};
-    for (int a = 0; a < argc; a++) {
-      buf_printf(&vals, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], &vals); buf_puts(&vals, "; ");
-    }
-    g_pre = sv_pre;
     Buf head = {0};
-    if (argc) buf_printf(&head, "sp_RbVal _t%d[%d]; %s%s", ta, argc, pre.p ? pre.p : "", vals.p ? vals.p : "");
+    int ta = argc ? emit_ctor_arg_vector(c, argv, argc, &head) : -1;
     char an[16], av[24];
     snprintf(an, sizeof an, "%d", argc);
     if (argc) snprintf(av, sizeof av, "_t%d", ta); else snprintf(av, sizeof av, "NULL");
     emit_builtin_new_arms_text(c, id, head.p ? head.p : "", an, av, rt2, kt, boxed, b);
     buf_printf(b, "} _t%d; })", rt2);
-    free(pre.p); free(vals.p); free(head.p);
+    free(head.p);
   }
   else if (boxed)
     buf_printf(b, "default: sp_raise_nomethod(sp_nomethod_msg(\"new\", _t%d)); } _t%d; })", kt, rt2);
@@ -2873,6 +2907,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     buf_printf(b, "default: sp_raise_nomethod(sp_nomethod_msg(\"new\", sp_box_class(_t%d))); } _t%d; })", kt, rt2);
   bind_switch_rt_id(c, &sid, b);
   ctor_block_leave(sv_cbt);
+  view_unwind(operands);
 }
 
 /* The type of the member slot `@name` of class `k`, TY_POLY when untyped. */
@@ -4910,7 +4945,7 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
   }
   buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);
   if (opt.enc)
-    buf_printf(b, "if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ", tm, ts, tm, ts);
+    buf_printf(b, "sp_str_apply_encoding(_t%d, _t%d); ", ts, tm);
   buf_printf(b, "_t%d; })", ts);
 }
 
@@ -5616,6 +5651,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      proc literal's function is: a nested default block's function
      written straight into g_procs landed in the middle of this one. */
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
+  int literals = fzl_mark();
   Buf *pb = &dproc_buf;
   /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
      in a Hash subclass's) has its self in a temporary of the caller's
@@ -5685,6 +5721,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   cg_pre_leave(sv_pre); g_self = sv_self;
   buf_puts(pb, "}\n");
   buf_drain_to(&dproc_buf, &g_procs);
+  fzl_publish(literals);
   if (dp_val) {
     /* (the copy is rooted across the hash's own allocation, which runs
        before the constructor stores it) */
@@ -5908,6 +5945,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       *out = 1;
       return 1;
     }
+    if (const_recv_is_value(c, recv)) return 0;
     ci = const_node_class_index(c, recv);
   }
   else if (rk == NK_CallNode && class_def_is_record_call(nt, recv)) ci = anon_struct_ci_for_value(c, recv);

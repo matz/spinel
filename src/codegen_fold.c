@@ -167,6 +167,13 @@ int resolve_forwarded_block(Compiler *c, int block) {
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b) {
   Repr fr = repr_of(c, fe);
   TyKind t = fr.as_ty;
+  /* A nil result means no block. The expression producing it still runs. */
+  if (t == TY_NIL && nt_kind(c->nt, fe) != NK_NilNode) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, fe, b);
+    buf_puts(b, "), (sp_Proc *)NULL)");
+    return 1;
+  }
   if (t == TY_PROC) { emit_expr(c, fe, b); return 1; }
   if (fr.kind == RK_BOXED) {
     buf_puts(b, "sp_poly_to_block("); emit_boxed(c, fe, b); buf_puts(b, ")");

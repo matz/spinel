@@ -19033,7 +19033,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   else if (nt_kind(c->nt, block) == NK_BlockArgumentNode) {
     block = resolve_forwarded_block(c, block);
     if (block >= 0 && nt_kind(c->nt, block) == NK_BlockArgumentNode) {
-      emit_forwarded_proc_arg(c, block, &fwd_pb);
+      if (!block_arg_typed_nil(c, id)) emit_forwarded_proc_arg(c, block, &fwd_pb);
       if (fwd_pb.p && !sp_streq(fwd_pb.p, "NULL")) fwd_yield_proc = fwd_pb.p;
       explicit_block_arg = 1;
       block = -1;
@@ -19056,6 +19056,8 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
   int saved_nren = g_nren;
+  InlineBlockCtx caller_bc;
+  inline_block_ctx_save(&caller_bc);
   CgYieldState sv_yield = g_cg.yield;
   CgLoopState sv_loop = g_cg.loop;
 
@@ -19142,7 +19144,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     ArgLayout L;
     arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
     if (args_match) g_bind_frame_blk = fwd_yield_proc ? -2 : block;
-    emit_inline_bind_params(c, m, args, argv, argc, &L, tag, saved_nren, din, b);
+    emit_inline_bind_params(c, m, id, argv, argc, &L, tag, saved_nren, din, b, &caller_bc);
     arg_layout_free(&L);
   }
   ZSuper z;

@@ -25,3 +25,5 @@ true
 "#<Class:Source>"
 "#<Class:Outer::Compact>"
 "#<Class:Outer::Opened>"
+"#<Class:Outer::Compact>"
+"#<Class:Record>"

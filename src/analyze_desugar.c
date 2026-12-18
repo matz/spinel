@@ -39724,6 +39724,25 @@ static int sc_walk(NodeTable *nt, int node, const char *cls) {
    singleton class it is as desugar_singleton_body_self names it (NULL: none) */
 void incl_give_sclass_self(NodeTable *nt, int node, const char *cls) { sc_walk(nt, node, cls); }
 
+/* Does the hook body at `node` assign to its parameter `param` (`base = v`,
+   `base ||= v`, a target of a multiple write, a rescue or a for)? Not in a
+   def or a class or module body, which are scopes of their own; a block
+   parameter or block-local of that name was renamed before. */
+int incl_writes_param(NodeTable *nt, int node, const char *param) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || class_def_opens_frame(nt, node)) return 0;
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+      k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && sp_streq(nm, param)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (incl_writes_param(nt, ch, param)) return 1;
+  return 0;
+}
+
 /* A hook body spliced into the singleton class of `cls` (lr_fire_mixin): in a
    block that runs with another self (`base.define_method(:m) { base }`, a
    class_eval block), a read of the parameter `param` is still the singleton

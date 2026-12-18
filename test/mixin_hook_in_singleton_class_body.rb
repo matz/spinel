@@ -132,3 +132,21 @@ class << Outer::Opened
   include Origin
 end
 p Outer::Compact.origin, Outer::Opened.origin
+
+# the path is read from the top, so a constant the body writes does not change it
+module Elsewhere; class Compact; end; end
+class Outer::Compact
+  Outer = Elsewhere
+  class << self
+    include Origin
+  end
+end
+p Outer::Compact.origin
+
+# a class a builder makes
+Record = Struct.new(:a) do
+  class << self
+    include Origin
+  end
+end
+p Record.origin

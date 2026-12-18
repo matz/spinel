@@ -23603,9 +23603,20 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   lr_mark_hook_cref(nt, clone, ds ? ds->frame : -1);
   InclSubst is = { param, v->arg, v->mod, wrap_splice, wrap_splice ? wrap_path : body_cls_node, p };
   const char *sclass_of = is_sclass ? lr_sclass_owner_name(c, frame) : NULL;
-  /* (the constant the singleton class's class is written under, a path or a
-     builder's too: lr_hook_recv) */
-  int sclass_node = is_sclass && param ? lr_hook_recv(c, frame) : -1;
+  /* `base` stays the singleton class in a block: named by the class's own
+     path from the top (`::Outer::K`, which a constant the body writes cannot
+     change), or else the constant the class is written under (lr_hook_recv).
+     A hook that assigns to `base` is refused there: its reads are rewritten
+     to the singleton class, not kept as one variable the blocks share. */
+  if (is_sclass && param && incl_writes_param(nt, clone, param))
+    unsupported_feature(c, node, "a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body");
+  int sclass_node = -1;
+  if (is_sclass && param) {
+    int owner = singleton_visible_ci(c, v->cls);
+    if (owner >= 0 && owner < c->nclasses && !c->classes[owner].is_anon_struct)
+      sclass_node = incl_const_path_node(nt, node, class_ruby_name(c, owner));
+    if (sclass_node < 0) sclass_node = lr_hook_recv(c, frame);
+  }
   if (sclass_node >= 0) incl_sclass_blk_base(nt, clone, param, sclass_node, 0);
   incl_self_ivar_calls(c, nt, clone, &is);
   incl_subst(c, nt, clone, &is, 1);

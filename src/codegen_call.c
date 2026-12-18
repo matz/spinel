@@ -19715,25 +19715,6 @@ void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b) {
   else
     buf_printf(b, "gv_%s == %dLL", g->name, vis);
 }
-/* Is receiver r self: `self`, or the `__self` parameter that stands for it
-   in a scalar reopening copy? */
-static int recv_reads_self(const NodeTable *nt, int r) {
-  if (nt_kind(nt, r) == NK_SelfNode) return 1;
-  const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-  return rn && sp_streq(rn, "__self");
-}
-/* Does call id reach a method whatever its visibility: a call on self, a
-   send, a dispatch arm, or one the desugars let through? (A public_send,
-   stamped vis_enforce, is asked by its callers on its own.) */
-static int call_vis_exempt(const NodeTable *nt, int id, int recv) {
-  return recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_str(nt, id, "send_blind") ||
-         nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
-}
-
-/* See codegen_call_arms.h. */
-int dedit_call_vis_exempt(const NodeTable *nt, int id) {
-  return !nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
-}
 /* --plan-check: a call refused for its visibility binds no method */
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
   int r = emit_vis_refusal_x(c, id, b, 0, -1);
@@ -20187,7 +20168,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   /* a value of a reopened builtin class (Integer, String, true, ...) whose
      reopening declares the name private or protected, keyed as the
      dispatch's switch keys it */
-  if (may_refuse && (stamped || (!nt_int(nt, id, "self_call", 0) && !recv_reads_self(nt, vrecv)))) {
+  if (may_refuse && (stamped || (!nt_int(nt, id, "self_call", 0) && !an_recv_reads_self(nt, vrecv)))) {
     int tk = -1;
     for (int k = 0; k < c->nclasses; k++) {
       if (k == comp_core_class(c, CORE_OBJECT) || !class_is_builtin_reopen(c, k) ||
@@ -24626,7 +24607,7 @@ static int bool_side_closed_vis(Compiler *c, int id, int recv, int mi) {
   int ci = c->scopes[mi].class_id;
   if (!nm || ci < 0 || ci >= c->nclasses) return SP_VIS_PUBLIC;
   if (nt_str(nt, id, "vis_enforce")) return cplan_method_vis(c, id, ci, nm, 0, NULL);
-  if (call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
+  if (an_call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
   return method_vis_for_caller(c, id, ci, nm);
 }
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
@@ -25614,7 +25595,7 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
      answers nil */
   if (sn_guard_pending(c, id)) return 0;
   /* public_send refuses a closed method on self too */
-  if (!nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, recv)) return 0;
+  if (!nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, recv)) return 0;
   int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }

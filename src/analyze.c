@@ -44153,7 +44153,10 @@ static void cm_alias_mark(Compiler *c, int *after, int st, int at, const char *f
       int call = at;
       while (nt_kind(nt, call) == NK_LocalVariableWriteNode) call = nt_ref(nt, call, "value");
       const char *word = vis_word_literal(nt, call, &arg);
-      after[st] = class_method_vis_of_name(word) ? cm_alias_class_ref(c, alias->ci) : nt_clone_subtree(nt, arg);
+      /* An assignment already holds the word's result. Reading it back
+         also preserves the identity of a String argument. */
+      if (at != call) after[st] = ast_lvar_read(nt, nt_str(nt, at, "name"));
+      else after[st] = class_method_vis_of_name(word) ? cm_alias_class_ref(c, alias->ci) : nt_clone_subtree(nt, arg);
     }
   }
   comp_stamp_scope_from(c, base, at);

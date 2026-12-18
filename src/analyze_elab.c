@@ -15296,25 +15296,29 @@ static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved)
   return v->vis;
 }
 
-int elab_public_record_alias(Compiler *c, int cls, const char *name, int at, int *prior) {
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, name, 0) : NULL;
-  int captured = 0;
-  *prior = -1;
+  int capture_vis = -1;
+  *prior = *close = -1;
   for (int j = 0; h && j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (v->absent) continue;
     if (v->unplaced) return 0;
-    if (!captured && *prior < 0 && v->kind == LR_DEF && v->scope > 0) {
+    if (capture_vis < 0 && *prior < 0 && v->kind == LR_DEF && v->scope > 0) {
       if (!elab_def_before_call(c, at, v->node)) return 0;
       *prior = v->scope;
       continue;
     }
-    if (!v->record_ctor || (!captured && v->node != at) || v->vis != SP_VIS_PUBLIC ||
-        nt_str(c->nt, v->node, "alias_absent")) return 0;
-    captured = 1;
+    if (capture_vis == SP_VIS_PUBLIC && v->kind == LR_VIS && *close < 0 && !v->may && !v->body &&
+        v->vis != SP_VIS_PUBLIC && !elab_point_partial(c, v->node)) {
+      *close = v->node;
+      continue;
+    }
+    if (!v->record_ctor || (capture_vis < 0 && v->node != at) || nt_str(c->nt, v->node, "alias_absent")) return 0;
+    if (capture_vis < 0) capture_vis = v->vis;
   }
-  return captured;
+  return capture_vis >= 0;
 }
 
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p) {

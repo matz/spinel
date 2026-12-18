@@ -1,0 +1,43 @@
+private method 'methods' called for an instance of Integer
+private method 'frozen?' called for an instance of Integer
+private method 'methods' called for an instance of Float
+private method 'frozen?' called for an instance of Float
+private method 'methods' called for an instance of String
+private method 'frozen?' called for an instance of String
+private method 'methods' called for an instance of Symbol
+private method 'frozen?' called for an instance of Symbol
+private method 'methods' called for nil
+private method 'frozen?' called for nil
+private method 'methods' called for true
+private method 'frozen?' called for true
+private method 'methods' called for an instance of Array
+private method 'frozen?' called for an instance of Array
+private method 'methods' called for an instance of Hash
+private method 'frozen?' called for an instance of Hash
+private method 'methods' called for an instance of Range
+private method 'frozen?' called for an instance of Range
+private method 'methods' called for an instance of Plain
+private method 'frozen?' called for an instance of Plain
+private method 'methods' called for class Plain
+private method 'frozen?' called for class Plain
+private method 'methods' called for module Kernel
+private method 'frozen?' called for module Kernel
+private method 'methods' called for an instance of Integer
+private method 'frozen?' called for an instance of Integer
+private method 'methods' called for an instance of String
+private method 'frozen?' called for an instance of String
+private method 'methods' called for nil
+private method 'frozen?' called for nil
+private method 'itself' called for an instance of Integer
+private method 'itself' called for an instance of String
+private method 'itself' called for nil
+private method 'methods' called for an instance of Array
+private method 'itself' called for an instance of Array
+private method 'methods' called for an instance of Integer
+private method 'frozen?' called for nil
+Array
+Array
+true
+[1]
+[Array, false, Plain]
+1

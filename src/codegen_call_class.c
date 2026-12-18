@@ -8994,10 +8994,10 @@ static const char *dedit_ruby_name(const char *n, char *buf, size_t sz) {
 }
 static int dedit_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-/* Is instance method s guarded (see above)? */
+/* Is instance method s guarded (see above)? Not a version entry the C does not write (scope_entry_unwritten) */
 static int dedit_guard_scope(Compiler *c, const Scope *s) {
   char nm[256];
-  if (!s->name || s->class_id < 0 || s->is_cmethod || s->cs_synth ||
+  if (!s->name || s->class_id < 0 || s->is_cmethod || s->cs_synth || scope_entry_unwritten(c, s) ||
       dedit_hook_name(c, dedit_ruby_name(s->name, nm, sizeof nm)))
     return 0;
   const ClassInfo *k = &c->classes[s->class_id];

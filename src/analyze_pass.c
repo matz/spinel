@@ -31806,8 +31806,6 @@ static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char **
   }
   int k = ic_node_calls(c, id, buf, 64);
   if (k == 0) return;
-  /* a call that runs a method of the program's runs no builtin: its callbacks are the method's own */
-  if (nt_kind(nt, id) == NK_CallNode && ic_runs_program_method(c, id)) return;
   if (k == IC_ANY) {
     const BopCallback *names = NULL;
     int nn = bop_callback_names(&names);

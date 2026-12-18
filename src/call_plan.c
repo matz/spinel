@@ -4019,7 +4019,8 @@ static int kernel_string_implied_calls(Compiler *c, int id, const BopCallback **
   const BuiltinOp *op = bop_find(BOP_KERNEL, name, argc, nt_ref(nt, id, "block") >= 0);
   if (!op || op->emit != BOPE_KERNEL_STRING) return 0;
   int count = bop_class_callbacks("Kernel", op->name, out);
-  return count > 0 ? count : 0;
+  /* (none where the call runs no builtin: ic_node_runs_builtin) */
+  return count > 0 && ic_node_runs_builtin(c, id) ? count : 0;
 }
 
 static int kernel_string_implies(Compiler *c, int id, int cls, const char *name, unsigned flags) {
@@ -4035,12 +4036,13 @@ static int kernel_string_implies(Compiler *c, int id, int cls, const char *name,
 IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *count) {
   /* A single argument to Array.new is first offered to to_ary. The
      conversion needs the same version discovery and load-order query
-     as destructuring. Builtin aliases are known at this layer. */
+     as destructuring. Builtin aliases are known at this layer. (Not
+     where the call runs no builtin: ic_node_runs_builtin.) */
   if (nt_kind(c->nt, id) == NK_CallNode && is_new_name(nt_str(c->nt, id, "name")) &&
       is_array_class_name(const_recv_builtin_name(c, nt_ref(c->nt, id, "receiver")))) {
     int argc = 0;
     const int *argv = nt_call_args(c->nt, id, &argc);
-    if (argc == 1) {
+    if (argc == 1 && ic_node_runs_builtin(c, id)) {
       IcCall *out = cap ? buf : sp_xmalloc(sizeof *out);
       out[0] = (IcCall){ .name = "to_ary", .operand = argv[0], .side = NTS_INST };
       *count = 1;
@@ -8678,8 +8680,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   if (is_respond_to_name(rn)) ct_version_classes(c, id, qm, pres_ask_one, &a);
   else if (is_method_defined_query(rn)) md_query_classes(c, id, r, rn, qm, fn, arg);
 }
-/* ...each such reader's of the program (written: in a scope the C writes, ver_scope_written) */
-static int ver_scope_written(const Scope *s);
+/* ...each such reader's of the program (written: in a scope the C writes, scope_written) */
 static int presence_reader_name(const char *n) { return is_method_presence_name_query(n) || is_instance_method_list(n) || is_chain_method_list(n); }
 static void presence_readers(Compiler *c, int written, CtClassFn fn, void *arg) {
   static const char *const names[] = {
@@ -8694,7 +8695,7 @@ static void presence_readers(Compiler *c, int written, CtClassFn fn, void *arg) 
   };
   int *ids = NULL, n = an_calls_named_any(c, names, c->nt->count, &ids);
   for (int i = 0; i < n; i++)
-    if (!written || ver_scope_written(comp_scope_of(c, ids[i]))) presence_asks(c, ids[i], fn, arg);
+    if (!written || scope_written(c, comp_scope_of(c, ids[i]))) presence_asks(c, ids[i], fn, arg);
   free(ids);
 }
 /* Does an un-rewritten class-side respond_to? or public_method capture on cls
@@ -13592,7 +13593,7 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
    captures, prototypes and bodies, including live proc-form clones. */
 int scope_is_emitted(Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
-  return !(prog_is_top_scope(c, sc) || sc->yields || (!sc->reachable && (!sc->is_proc_form || !proc_form_live(c, s))) ||
+  return !(prog_is_top_scope(c, sc) || sc->yields || !scope_written(c, sc) ||
            scope_is_shadowed(c, s) || comp_scope_copied_away(c, s));
 }
 
@@ -16059,8 +16060,8 @@ CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
     cplan_resolve(c, id, &ctx, CPX_BOUND);
     return cplan_dep(ctx);
   }
-  const char *name = flags & CPX_TARGET ? view_call_name(c, id) : nt_str(c->nt, id, "name");
   const char *own = nt_str(c->nt, id, "name");
+  const char *name = (flags & (CPX_TARGET | CPX_OWN)) == CPX_TARGET ? view_call_name(c, id) : own;
   if ((flags & CPX_TARGET) && cplan_builtin_call(c, id) && own && name && sp_streq(own, name)) return ctx;
   int mi = name ? call_target(c, id, self_ci, name, 0, NULL) : -1;
   if (mi >= 0) {
@@ -27763,11 +27764,6 @@ static void ver_copy_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
   free(of);
   free(nx);
 }
-/* Does the C write scope s out: reached, or a proc-form clone (emission
-   writes the live ones, proc_form_live; all of them count here) */
-static int ver_scope_written(const Scope *s) {
-  return !s || s->reachable || s->is_proc_form;
-}
 /* (keep the cell `$name` names: ver_cells_settle) */
 static void ver_cell_keep(Compiler *c, const char *name) {
   const LocalVar *g = comp_gvar(c, name + 1);
@@ -27776,7 +27772,7 @@ static void ver_cell_keep(Compiler *c, const char *name) {
 }
 /* (the class whose class method *qm reader id asks the cells of: a respond_to?'s, cplan_presence_class, or a
    public_method capture's of a name a body's word sets the visibility of, cplan_capture_closed; -1 for none, and with
-   written for one in a scope the C does not write, ver_scope_written); in *mask the visibilities it counts, a
+   written for one in a scope the C does not write, scope_written); in *mask the visibilities it counts, a
    respond_to?'s (respond_to_vis_mask), or 0 for a capture, whose NameError names the visibility; the names they go
    by, r 0 to 2 (a public_method's until desugar_public_method names it `method`) */
 static const char *ver_cells_reader_name(int r) { return r == 2 ? PUBLIC_METHOD_NAME : r ? METHOD_NAME : RESPOND_TO_NAME; }
@@ -27785,7 +27781,7 @@ static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, i
   int cap = nm && (nt_int(c->nt, id, "public_capture", 0) || is_public_method_lookup(nm)) && capture_cells_shape(c->nt, id);
   int pc = cap ? cells_reader_class(c, id) : is_respond_to_name(nm) ? cplan_presence_class(c, id) : -1;
   if (mask) *mask = pc >= 0 && !cap ? respond_to_vis_mask(c->nt, id) : 0;
-  *qm = pc >= 0 && (!written || ver_scope_written(comp_scope_of(c, id))) ? method_sym_arg(c, id) : NULL;
+  *qm = pc >= 0 && (!written || scope_written(c, comp_scope_of(c, id))) ? method_sym_arg(c, id) : NULL;
   if (*qm && cap && !elab_method_body_word(c, *qm, 1)) *qm = NULL;
   return *qm ? pc : -1;
 }
@@ -27876,7 +27872,7 @@ static void guard_presence_cells_keep(Compiler *c) {
   int *seen = sp_xcalloc((size_t)c->nclasses + 1, sizeof(int));
   /* (the names the written readers ask, each once; one that names no literal asks every name) */
   for (int i = 0; i < n; i++) {
-    if (!ver_scope_written(comp_scope_of(c, ids[i]))) continue;
+    if (!scope_written(c, comp_scope_of(c, ids[i]))) continue;
     const char *qm = method_sym_arg(c, ids[i]);
     if (qm) qs[nq++] = qm;
     else any = 1;
@@ -28116,6 +28112,31 @@ static void ver_enum_edit_cells(Compiler *c, int keep) {
   }
 }
 
+/* The entries a Method's maker the C writes captures (cplan_method_call), marked in capt by scope; 1 where one may
+   capture any: one of a method the code does not spell, one sent by its name or aliased, or one whose plan names no
+   method. Such a maker copies the tests of the entry it captures (cplan_method_arms), so those entries' reads are the
+   C's though no call reaches them. (A send of a computed name is no such maker: it runs through the run-time method
+   table, whose cells dsend_table_cells keeps.) */
+static int ver_maker_entries(Compiler *c, unsigned char *capt) {
+  const NodeTable *nt = c->nt;
+  if (maker_aliased_or_symproc(c)) return 1;
+  for (int r = 0; send_family_names[r]; r++)
+    for (int id = an_calls_named_first(c, send_family_names[r]); id >= 0; id = an_calls_named_next(id)) {
+      int used = 0;
+      const char *sn = call_sent_name(nt, id, &used);
+      if (sn && is_method_object_maker(sn) && scope_written(c, comp_scope_of(c, id))) return 1;
+    }
+  for (int m = 0; method_object_maker_names[m]; m++)
+    for (int id = an_calls_named_first(c, method_object_maker_names[m]); id >= 0; id = an_calls_named_next(id)) {
+      if (!scope_written(c, comp_scope_of(c, id))) continue;
+      if (!method_sym_arg(c, id)) return 1;
+      CallPlan p = cplan_method_call(c, id);
+      if (p.mi < 0) return 1;
+      if (c->scopes[p.mi].entry != ENTRY_NONE) capt[p.mi] = 1;
+    }
+  return 0;
+}
+
 /* A hook's chain guard records the absence decision made by ver_need_hooks.
    Save the exact tests alongside the cells we keep. A later load record
    over rewritten nodes can give another first instance or another span. */
@@ -28156,19 +28177,16 @@ void ver_cells_settle(Compiler *c) {
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
   if (any) ver_io_edit_cells(c, 1);
   if (any) ver_enum_edit_cells(c, 1);
-  /* (a Method's maker copies the tests of the entry it captures into its
-     own arity and parameters, cplan_method_arms: where the program makes
-     one, an entry's reads count as the C's though no call reaches it) */
-  int makes = 0;
-  for (int m = 0; any && !makes && method_object_maker_names[m]; m++)
-    for (int id = an_calls_named_first(c, method_object_maker_names[m]); id >= 0 && !makes; id = an_calls_named_next(id))
-      makes = ver_scope_written(comp_scope_of(c, id));
+  /* (the entries a Method's maker captures, ver_maker_entries: their reads count as the C's though no call reaches
+     them) */
+  unsigned char *capt = any ? sp_xcalloc((size_t)c->nscopes + 1, 1) : NULL;
+  int capt_all = any && ver_maker_entries(c, capt);
   for (int id = 0; any && id < nt->count; id++) {
     const char *nm = nt_str(nt, id, "name");
     NodeKind k = nt_kind(nt, id);
     const LocalVar *g = nm && nm[0] == '$' ? comp_gvar(c, nm + 1) : NULL;
     const Scope *in = g && g->ver_cell ? comp_scope_of(c, id) : NULL;
-    if (!g || !g->ver_cell || !(ver_scope_written(in) || (makes && in->entry != ENTRY_NONE))) continue;
+    if (!g || !g->ver_cell || !(scope_written(c, in) || (scope_entry_unwritten(c, in) && (capt_all || capt[in - c->scopes])))) continue;
     if (k != NK_GlobalVariableWriteNode || !nt_int(nt, id, "ver_cell", 0) || !an_node_dropped(c, id)) ver_cell_keep(c, nm);
   }
   /* (a guarded call's cell: ask cplan_user for written calls naming a
@@ -28179,7 +28197,7 @@ void ver_cells_settle(Compiler *c) {
     if (c->ver_vis_reads[i].call >= 0 || c->ver_vis_reads[i].live) continue;
     const char *vnm = c->ver_vis_reads[i].name;
     for (int id = an_calls_named_first(c, vnm); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode || !ver_scope_written(comp_scope_of(c, id))) continue;
+      if (nt_kind(nt, id) != NK_CallNode || !scope_written(c, comp_scope_of(c, id))) continue;
       (void)cplan_user(c, id);
     }
   }
@@ -28187,7 +28205,7 @@ void ver_cells_settle(Compiler *c) {
     char cell[32];
     if (c->ver_vis_reads[i].live) ver_cell_name(c->ver_vis_reads[i].cell, cell);
     else ver_vis_cell_name(c->ver_vis_reads[i].cell, cell);
-    if (c->ver_vis_reads[i].call >= 0 && ver_scope_written(comp_scope_of(c, c->ver_vis_reads[i].call))) ver_cell_keep(c, cell);
+    if (c->ver_vis_reads[i].call >= 0 && scope_written(c, comp_scope_of(c, c->ver_vis_reads[i].call))) ver_cell_keep(c, cell);
   }
   for (int i = 0; any && i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
@@ -28211,7 +28229,7 @@ void ver_cells_settle(Compiler *c) {
       if (pc >= 0) ver_cmethod_cells_keep(c, id, qm, pc, mask);
     }
   for (int id = any ? an_calls_named_first(c, SINGLETON_METHODS_NAME) : -1; id >= 0; id = an_calls_named_next(id))
-    if (ver_scope_written(comp_scope_of(c, id))) list_asks(c, id, ver_presence_keep, NULL);
+    if (scope_written(c, comp_scope_of(c, id))) list_asks(c, id, ver_presence_keep, NULL);
   if (any) presence_readers(c, 1, ver_obj_presence_keep, NULL);
   if (any && c->n_prepend_cells) guard_presence_cells_keep(c);
   /* (a conditional mixin's ancestry cell, which the ancestors walk tests: mixin_ancestry_cells) */
@@ -28249,7 +28267,7 @@ void ver_cells_settle(Compiler *c) {
     int *tgts = nrm ? sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)) : NULL;
     for (int i = 0; i < nrm; i++) {
       int id = rms[i], cls = -1, sg = 0, rm = 0;
-      if (!ver_scope_written(comp_scope_of(c, id)) || !ver_is_body_remove_node(c, id, &cls, &sg, &rm)) continue;
+      if (!scope_written(c, comp_scope_of(c, id)) || !ver_is_body_remove_node(c, id, &cls, &sg, &rm)) continue;
       int ntgt = elab_body_call_targets(c, id, tgts, c->nclasses + 1, &sg);
       if (ntgt <= 0) tgts[0] = cls, ntgt = 1;
       char b[ELAB_FORM_NAME_CAP];
@@ -28269,6 +28287,7 @@ void ver_cells_settle(Compiler *c) {
     free(tgts);
     free(rms);
   }
+  free(capt);
 }
 /* See call_plan.h. */
 int cplan_cell_dropped(const Compiler *c, const LocalVar *g) {
@@ -28450,7 +28469,7 @@ static int ver_presence_mark(Compiler *c) {
         marked = 1;
     }
   for (int id = an_calls_named_first(c, SINGLETON_METHODS_NAME); id >= 0; id = an_calls_named_next(id))
-    if (ver_scope_written(comp_scope_of(c, id))) list_asks(c, id, ver_list_presence_mark, &marked);
+    if (scope_written(c, comp_scope_of(c, id))) list_asks(c, id, ver_list_presence_mark, &marked);
   presence_readers(c, 1, ver_obj_presence_mark, &marked);
   return marked;
 }
@@ -30426,12 +30445,12 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
 }
 
 /* Can a conversion hook's switch call method mi by its function: one written out, or a yielding one's proc-form
-   clone, which is written out where its source is reached (proc_form_live) though the reachability pass, which ran
-   before the hooks name it, left the clone's own flag unset */
+   clone the C writes (scope_written) though the reachability pass, which ran before the hooks name it, left the
+   clone's own flag unset */
 static int conv_hook_callable(Compiler *c, int mi) {
   if (scope_has_callable_symbol(c, mi)) return 1;
   const Scope *s = &c->scopes[mi];
-  return s->is_proc_form && proc_form_live(c, mi) && !scope_is_shadowed(c, mi) && !comp_scope_copied_away(c, mi);
+  return s->is_proc_form && scope_written(c, s) && !scope_is_shadowed(c, mi) && !comp_scope_copied_away(c, mi);
 }
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap) {
   if (err_msg && err_cap) err_msg[0] = '\0';

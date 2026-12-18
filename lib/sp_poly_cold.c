@@ -5661,7 +5661,7 @@ sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
   while (h->keys[idx] >= 0) {
     if (h->keys[idx] == k) {
       sp_RbVal removed = h->vals[idx];
-      sp_order_drop_int(h->order, h->len, k);
+      SP_HASH_ORDER_DROP(h, k, sp_order_drop_int);
       h->keys[idx] = -1;
       h->vals[idx] = sp_box_nil();
       h->len--;
@@ -5699,7 +5699,7 @@ static sp_RbVal sp_StrStrHash_delete_value(sp_StrStrHash *h, const char *k) {
   while (h->keys[idx]) {
     if (sp_str_probe_eq(h->keys[idx], k)) {
       sp_strelem removed = h->vals[idx];
-      sp_order_drop_str(h->order, h->len, h->keys[idx]);
+      SP_HASH_ORDER_DROP(h, h->keys[idx], sp_order_drop_str);
       h->keys[idx] = NULL;
       h->vals[idx] = NULL;
       h->len--;
@@ -5728,7 +5728,7 @@ static sp_RbVal sp_IntStrHash_delete_value(sp_IntStrHash *h, sp_int k) {
   while (h->used[idx]) {
     if (h->keys[idx] == k) {
       sp_strelem removed = h->vals[idx];
-      sp_order_drop_int(h->order, h->len, k);
+      SP_HASH_ORDER_DROP(h, k, sp_order_drop_int);
       h->used[idx] = FALSE;
       h->vals[idx] = NULL;
       h->len--;
@@ -13678,7 +13678,7 @@ sp_RbVal sp_StrPolyHash_delete_value(sp_StrPolyHash *h, const char *k) {
   while (h->keys[idx]) {
     if (sp_str_probe_eq(h->keys[idx], k)) {
       sp_RbVal removed = h->vals[idx];
-      sp_order_drop_str(h->order, h->len, h->keys[idx]);
+      SP_HASH_ORDER_DROP(h, h->keys[idx], sp_order_drop_str);
       h->keys[idx] = NULL;
       h->vals[idx] = sp_box_nil();
       h->len--;
@@ -16068,7 +16068,11 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_
   sp_pph_move moves[64];
   sp_int nmoves = 0;
   int dropped_already = 0;
-  if (order_pos >= 0) {
+  if (h->order[0] == idx) {
+    h->order = sp_order_shift(h->hs + h->cap, h->order, h->cap, h->len, sizeof *h->order);
+    h->len--;
+    dropped_already = 1;
+  } else if (order_pos >= 0) {
     sp_int tail = h->len - 1 - order_pos;
     if (tail > 0) memmove(h->order + order_pos, h->order + order_pos + 1, (size_t)tail * sizeof(sp_int));
     h->len--;

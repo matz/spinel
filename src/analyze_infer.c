@@ -7222,6 +7222,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "gethostbyname",      1, 1,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
         { CORE_SOCKET, "ip_address_list",    0, 0,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "__sp_ifaddr_rows",   0, 0,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getnameinfo",        1, 2,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "tcp_server_sockets", 1, 2,          ACM_NO_BLOCK, TY_POLY_ARRAY },
         { CORE_SOCKET, "sockaddr_in",        2, 2,          0,            TY_STRING     },
@@ -8610,7 +8611,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       const char *cs_qm = NULL;
       if (cs_ak == NK_SymbolNode) cs_qm = nt_str(nt, argv[0], "value");
       else if (cs_ak == NK_StringNode) cs_qm = nt_str(nt, argv[0], "content");
-      LocalVar *cv = cs_qm ? comp_const(c, cs_qm) : NULL;
+      const char *key;
+      LocalVar *cv = const_set_slot(c, id, cs_qm, &key) == CS_SLOT ? comp_const(c, key) : NULL;
       if (cv && cv->type != TY_UNKNOWN) { *out = cv->type; return 1; }
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
@@ -11245,7 +11247,9 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
       ((argc == 0 && sp_streq(name, "times")) ||
        (argc == 1 && (is_bounded_int_step(name)))) &&
       ((infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name)) ||
-       infer_type(c, recv) == TY_INT))
+       /* (not where the program's reopen of Integer defines the name, under a run-time condition too: the call is
+          the reopen's entry, which answers what the reopen does) */
+       (infer_type(c, recv) == TY_INT && comp_builtin_kind_reopen_mi(c, id, TY_INT, name) < 0)))
     { *out = an_int_step_range_chain(c, id) ? TY_RANGE : TY_ENUMERATOR; return 1; }
   /* `poly.find { }` / `detect { }` answer the winning ELEMENT, boxed. Without
      an arm here they fell through to the last-resort Hash face below, which
@@ -13306,6 +13310,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   { TyKind r; if (infer_last_resort_call(c, id, nt, name, recv, argc, rt, &r)) return r; }
 
+  /* A Hash's min_by / max_by with a literal block no desugar reached (an arm a forward's block made after the
+     Enumerable calls were lowered: `h.send(m, *args, &blk)`): the [key, value] pair the emitter builds, or nil */
+  if (recv >= 0 && ty_is_hash(rt) && argc == 0 && (sp_streq(name, "max_by") || sp_streq(name, "min_by")) &&
+      nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode && !an_user_defines_or_reads(c, name))
+    return TY_POLY_ARRAY;
   return TY_UNKNOWN;
 }
 
@@ -13510,16 +13519,15 @@ static int branch_diverges(Compiler *c, int b) {
    node_is_empty_container. */
 static int an_empty_container_new(Compiler *c, int b) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, b, "name");
+  if (!nt_name_is(nt, b, SYM_NEW)) return 0;
   int r = nt_ref(nt, b, "receiver");
-  if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, r);
-  int a = nt_ref(nt, b, "arguments");
-  int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
+  int n;
+  nt_call_args(nt, b, &n);
   int k = 0;
-  if (rn && sp_streq(rn, "Array")) k = an == 0 && nt_ref(nt, b, "block") < 0 ? 1 : 0;
-  else if (rn && sp_streq(rn, "Hash")) k = an <= 1 ? 2 : 0;
-  return k && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
+  if (!n && nt_ref(nt, b, "block") < 0 && const_recv_core_class(c, r) == CORE_ARRAY) k = 1;
+  else if (n <= 1 && nt_name_is(nt, r, SYM_HASH_CLS)) k = 2;
+  return k && !cplan_builtin_new_closed(c, b, r) && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
 }
 
 /* An empty `[]` / `{}` carries no element type of its own, so it caches

@@ -6470,7 +6470,9 @@ static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw,
     const char *wnm = nt_str(nt, wi, "name");
     Scope *ws = comp_scope_of(c, wi);
     int wc = ws && ws->class_id >= 0 ? ws->class_id : cls;
-    if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode ||
+    /* (an or-write's value too: `@h ||= {a: 1}`) */
+    if (!wnm || !sp_streq(wnm, inm) ||
+        (nt_kind(nt, wi) != NK_InstanceVariableWriteNode && nt_kind(nt, wi) != NK_InstanceVariableOrWriteNode) ||
         !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
     int wl[16];
     int nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
@@ -7023,7 +7025,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           return 0;
         }
       }
-      else if (rpk != NK_InstanceVariableReadNode) return 0;
+      /* (or a getter that answers an ivar, `def store = (@store ||= {})`,
+         whose ivar the store loop's getter branch finds) */
+      else if (rpk != NK_InstanceVariableReadNode &&
+               !(rpk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0 &&
+                 ty_is_hash(ot)))
+        return 0;
       /* into a parameter, a boxed other that is a parameter too is checked
          at the binding, as a merge!'s is */
       if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
@@ -7034,7 +7041,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          other's keys and values are the evidence a merge! of it is, and
          the fold below widens the Hash where it is built (a boxed other
          is of kinds nothing here knows) */
-      if (!ty_is_hash(infer_type(c, recv))) return 0;
+      if (rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
       is_idx_write = 1; is_merge = 1;
       kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
       vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;
@@ -7437,7 +7444,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int id = iwcu_cache.ids[ci];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
+    /* (a send's arm stores nothing of its own, but a transform_keys! or
+       transform_values! arm lowered to its replace splice, whose Hash the
+       receiver must be able to hold, as the call written does) */
+    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id) && !nt_str(nt, id, "bang_splice"))) continue;
     IwcuStore st;
     if (!iwcu_classify_write(c, nt, &ivw_ix, id, ty_k, &st, &changed)) continue;
     int recv = st.recv, kt = st.kt, vt = st.vt;
@@ -30262,6 +30272,9 @@ int infer_block_params(Compiler *c) {
 
     if (pt == TY_UNKNOWN) continue;
     Scope *s = comp_scope_of(c, block);
+    /* A missing Hash key enters the parameter itself before any writes
+       in the block. The same slot must hold both it and a later Array. */
+    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
     /* When iterating a poly receiver (TY_POLY) with 2+ block params, all params
        are poly (auto-splat from the poly element). Assign TY_POLY to all. */
     if (pt == TY_POLY) {
@@ -30274,7 +30287,7 @@ int infer_block_params(Compiler *c) {
           /* Don't widen a param already typed as a concrete array (e.g. a
              desugared destructure temp bound to an each_cons/each_slice window)
              down to a poly scalar; that mismatches the array the codegen binds. */
-          if (ty_is_array(lp2->type)) {
+          if (!boxed_key && ty_is_array(lp2->type)) {
             /* ...but the program's own parameter, one no write site in the
                scope assigns, took its array type only from a push in the
                body (`e.map { |x, i| x << i.to_s }`) read in a round before
@@ -30296,9 +30309,6 @@ int infer_block_params(Compiler *c) {
        site in the same iteration, before infer_block_params runs), widening
        it to the element scalar type collapses the outer array type to TY_POLY.
        Codegen emits a scoped shadow for the block param instead. */
-    /* A missing Hash key enters the parameter itself before any writes
-       in the block. The same slot must hold both it and a later Array. */
-    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
     if (!boxed_key && ty_is_array(lv->type) && !ty_is_array(pt)) {
       /* ...unless the variable is a PURE block parameter, one no write site
          in the scope assigns: its array type can only have come from the

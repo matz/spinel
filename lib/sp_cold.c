@@ -9988,6 +9988,7 @@ void sp_addrinfo_scan(void *p) {
   if (a->ip) sp_mark_string((void *)a->ip);
   if (a->afname) sp_mark_string((void *)a->afname);
   if (a->canon) sp_mark_string((void *)a->canon);
+  if (a->raw) sp_mark_string((void *)a->raw);
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
@@ -10008,7 +10009,7 @@ sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const ch
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix) {SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = (sp_Addrinfo *)sp_gc_alloc(sizeof(sp_Addrinfo), NULL, sp_addrinfo_scan);
-  a->ip = NULL; a->afname = NULL; a->canon = NULL;
+  a->ip = NULL; a->afname = NULL; a->canon = NULL; a->raw = NULL;
   SP_GC_ROOT(a);
   /* each sprintf can collect and promote the rooted object, so each store
      takes the barrier after the allocation it stores: one barrier after
@@ -10045,6 +10046,7 @@ sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
 const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
   if (a->afamily == AF_UNSPEC) return sp_sprintf("empty-sockaddr");
+  if (a->raw) return sp_sprintf("%s", a->ip);
   if (strcmp(a->afname, "AF_UNIX") == 0) {
     const char *p = a->ip ? a->ip : "";
     size_t n = (size_t)sp_str_byte_len(p);
@@ -10077,7 +10079,7 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
                   : "";
   const char *sa = sp_addrinfo_inspect_sockaddr(a);
   SP_GC_ROOT_STR(sa);
-  if (a->afamily == AF_UNSPEC || strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", sa, ust);
+  if (a->afamily == AF_UNSPEC || a->raw || strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", sa, ust);
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   /* the host name it was resolved from follows in parentheses, as CRuby's */

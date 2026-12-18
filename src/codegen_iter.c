@@ -183,6 +183,18 @@ static int g_inline_depth = 0;
 static int g_inline_mi[SP_INLINE_DEPTH_MAX], g_inline_id[SP_INLINE_DEPTH_MAX], g_inline_blk[SP_INLINE_DEPTH_MAX];   /* each depth's method, call and block in scope */
 int inline_splice_depth(void) { return g_inline_depth; }
 int inline_splice_call(void) { return g_inline_depth > 0 ? g_inline_id[g_inline_depth - 1] : -1; }
+/* The innermost call spliced in flight that is not one of a run-time-name send's builtin helper (`__dtb send
+   Hash`, desugar_dynamic_send's): the call a send in the helper is reached through, as it was before the send moved
+   there (emit_dynamic_send's re-entry). */
+int inline_splice_call_past_dtb(Compiler *c) {
+  for (int d = g_inline_depth - 1; d >= 0; d--) {
+    int id = g_inline_id[d];
+    const char *nm = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+    if (nm && strncmp(nm, "__dtb ", 6) == 0) continue;
+    return id;
+  }
+  return -1;
+}
 void inline_splice_depth_reset(int d) { g_inline_depth = d; }
 
 /* The block a spliced block's own `yield` reaches, per enclosing inline: a
@@ -6493,8 +6505,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     { Scope *usc = comp_scope_of(c, block);
       LocalVar *ulv = usc ? scope_local(usc, p0_orig ? p0_orig : p0) : NULL;
       emit_indent(b, indent + 1);
-      int ulh = repr_of_slot(c, ulv).handle;
-      buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ulh), ta, ti, str_handle_face_close(ulh)); }
+      Repr ur = repr_of_slot(c, ulv);
+      /* (a boxed parameter takes the member's String object in a box) */
+      if (ur.kind == RK_BOXED) buf_printf(b, "lv_%s = SP_SEBOX(_t%d->data[_t%d]);\n", p0, ta, ti);
+      else buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ur.handle), ta, ti, str_handle_face_close(ur.handle)); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;
@@ -8949,7 +8963,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent);
     emit_root_ptr_node(c, "sp_TimeRange", recv, tr, "\n", b);
     emit_indent(b, indent);
-    buf_printf(b, "double _t%d = ", ts); emit_float_expr(c, sargv[0], b);
+    buf_printf(b, "sp_float _t%d = ", ts); emit_float_expr(c, sargv[0], b);
     buf_printf(b, "; sp_trange_step_check_blk(_t%d);\n", tr);
     emit_indent(b, indent);
     emit_root_ptrf(b, "sp_Time", tv, "\n", "_t%d->first", tr);
@@ -9191,7 +9205,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tf = ++g_tmp, tb = ++g_tmp, tu = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "if (sp_poly_cmp_ck(_t%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
       emit_indent(b, indent);
-      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : 0.0;\n",
+      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : SP_FLT(0.0);\n",
                  tf, ts, tb, tc, tu, tf, ts);
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = 0; !(_t%d && isinf(_t%d) && _t%d > 0); _t%d++, _t%d = _t%d ? _t%d : sp_poly_add(_t%d, _t%d))",
@@ -9325,7 +9339,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        boxed receiver's Float arm) unboxes, a typed Integer widens, and a
        non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "1.0");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
     buf_puts(b, ";\n");
     /* a nil limit is ruby_float_step's infinite end in the step's direction */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);

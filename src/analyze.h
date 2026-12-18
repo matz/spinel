@@ -499,6 +499,13 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* The extension that supplies the initial constructor visibility, or -1. */
+int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
+/* The visibility cell for a constructor with no singleton definition.
+   Returns -1 if this history cannot be tracked by visibility writes alone. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls);
 /* Does at first capture the record constructor after at most one prior
    def (*prior, or -1), with only repeats and at most one closing
    visibility declaration (*close, or -1) later? */
@@ -1742,6 +1749,7 @@ int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */
 int poly_blockless_enum_name(const char *name);
+int poly_blockless_walk_enum_name(const char *name);
 
 /* True when node `id`'s value, held in an unboxed scalar slot, can be the
    nil it carries beside the value (an sp_oint / sp_ofloat). The slot type alone

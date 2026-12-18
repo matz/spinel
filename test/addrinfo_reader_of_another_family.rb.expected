@@ -1,0 +1,6 @@
+[SocketError, "need IPv4 or IPv6 address"]
+[SocketError, "need IPv4 or IPv6 address"]
+[SocketError, "need AF_UNIX address"]
+"/tmp/sock"
+"127.0.0.1"
+80

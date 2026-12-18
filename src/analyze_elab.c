@@ -10889,12 +10889,12 @@ static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWin
 /* A saved block starts behind an explicit singleton undef. If there
    is just one possible later definition, the alias can copy its body.
    The source's version cell decides whether it exists at invocation. */
-static const LrDef *lr_kept_alias_source(Compiler *c, const LrHist *h, const LrDef *d) {
+static const LrDef *lr_kept_alias_source(Compiler *c, int cls, const LrDef *d) {
   const LrStmt *st = lr_stmt_of(c->lrec, d->node);
-  if (!h->b || !st || !st->kept) return NULL;
+  if (!st || !st->kept) return NULL;
   LoadPoint p = elab_point_of(c, d->node);
-  if (!elab_cmethod_stops_at(c, h->a, d->target, p)) return NULL;
-  const LrHist *src = lr_hist(c->lrec, h->a, 1, d->target, 0);
+  if (!elab_cmethod_stops_at(c, cls, d->target, p)) return NULL;
+  const LrHist *src = lr_hist(c->lrec, cls, 1, d->target, 0);
   const LrDef *source = NULL;
   for (int q = 0; src && q < src->n; q++) {
     const LrDef *v = &src->v[q];
@@ -10923,7 +10923,7 @@ static void lr_settle_singleton_entries(Compiler *c) {
         int was = v->vis;
         saved = lr_record_alias_visibility(c, r->hist[i].a, v, saved);
         if (v->kind == LR_ALIAS && v->target && !v->body && !v->record_ctor) {
-          const LrDef *source = lr_kept_alias_source(c, &r->hist[i], v);
+          const LrDef *source = lr_kept_alias_source(c, r->hist[i].a, v);
           if (source) {
             /* The surface also reads kept_source when visibility stays
                the same. A core reopening can have cached it already. */

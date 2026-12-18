@@ -17851,6 +17851,10 @@ static int oa_built_array_arg(Compiler *c, int node) {
   if (cplan_const_user(c, node, r, 1).mi >= 0) return 0;
   int blk = nt_ref(nt, node, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  /* (the block builds the elements only after an Integer size or none:
+     `Array.new(xs) { ... }` copies xs and drops the block) */
+  int an = 0; const int *av = nt_call_args(nt, node, &an);
+  if (an > 1 || (an == 1 && infer_type(c, av[0]) != TY_INT)) return 0;
   int body = nt_ref(nt, blk, "body"), bn = 0;
   const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   return bn > 0 && bb && ty_is_object(infer_type(c, bb[bn - 1]));

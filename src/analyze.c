@@ -50393,7 +50393,10 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     for (int s = 0; s < c->nscopes; s++) {
       Scope *sc = &c->scopes[s];
       if (cext_scope(c, s)) continue; /* the external ABI is permanently boxed */
-      if (sc->ret == TY_POLY && !sc->is_ext_entry && !sc->ret_rbs_seeded && !sc->ret_why.reason)
+      /* (a self-recursive method's general Array or Hash too: its recursive
+         arm reads the return back, below) */
+      if ((sc->ret == TY_POLY || (ty_degraded(sc->ret) && scope_calls_itself(c, s))) &&
+          !sc->is_ext_entry && !sc->ret_rbs_seeded && !sc->ret_why.reason)
         retfed[s] = (char)renarrow_resets_read(c, s, sc->ret_why.node, 1);
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = scope_local(sc, sc->pnames[i]);
@@ -50521,10 +50524,33 @@ static void an_phase_infer_fixpoint(Compiler *c) {
         /* a return marked above resets once no parameter its value reads
            binds boxed (one still unknown may wait on the return itself, as
            `mean` waits on `draw` through Node#@value) */
+        int rec_open = 0;
         for (int mi = 0; mi < nretfed && mi < c->nscopes; mi++) {
           Scope *rs = &c->scopes[mi];
-          if (!retfed[mi] || rs->ret != TY_POLY || renarrow_reads_param_unsettled(c, mi, rs->ret_why.node)) continue;
+          if (!retfed[mi] || !ty_degraded(rs->ret) || renarrow_reads_param_unsettled(c, mi, rs->ret_why.node)) continue;
+          int rv = rs->ret_why.node;
           scope_set_ret(rs, TY_UNKNOWN); why_reset(&rs->ret_why); retfed[mi] = 0;
+          /* A self-recursive method reads its return back (`ls =
+             leaf_stats(node.left); [ls[0] + rs[0], ...]`): its locals that
+             hold the old box would put it back, and so would a pessimistic
+             derivation, which reads the unknown recursive call as a box. The
+             locals its value reads reset with it, and the round derives them
+             and the returns once optimistically, as the fixpoint's first
+             stage does; the rounds after it settle them. */
+          if (!scope_calls_itself(c, mi)) continue;
+          for (int i = 0; i < rs->nlocals; i++) {
+            LocalVar *lv = &rs->locals[i];
+            if (lv->is_param || lv->is_block_param || lv->rbs_seeded || !lv->name || !ty_degraded(lv->type)) continue;
+            if (subtree_reads_local(c->nt, rv, lv->name)) { lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); }
+          }
+          rec_open = 1;
+        }
+        if (rec_open) {
+          g_infer_optimistic = 1; comp_touch_global();
+          AN_PASS_T("infer_write_types", infer_write_types(c));
+          AN_PASS_T("infer_return_types", infer_return_types(c));
+          g_infer_optimistic = 0; comp_touch_global();
+          rec_open = 0;
         }
         /* A default is a binding like any call site's argument, and reads the
            same settled state: after the re-clear below, a default reading a

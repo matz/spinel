@@ -41594,37 +41594,42 @@ static int bo_hoist(BoHoist *h, int e, int force) {
   h->stm[h->ns++] = an_temp_node(nt, h->sc, tn, e);
   return an_temp_node(nt, h->sc, tn, -1);
 }
-/* Set ref `key` of `node` to the read that replaces it (bo_hoist); none
-   when nothing was held. */
-static void bo_hold_ref(BoHoist *h, int node, const char *key) {
-  NodeTable *nt = (NodeTable *)h->c->nt;
-  int from = nt_ref(nt, node, key), to = bo_hoist(h, from, 0);
-  if (to != from) nt_node_set_ref(nt, node, key, to);
-}
+static int mrr_rebinds_by_code(Compiler *c, int x, const char *vn, int encl);
 /* Does operand `x` read, in its own evaluation, a variable that block
    expression `be`, which acts, may change before the call: a local `be`
    writes (`fb(s, &(s = +"x"; :upcase))`, `[s].map(&(s = 9; :to_s))`), or an
    instance, global or class variable, which any code may? A block, a
    lambda or a def reads its variables when it runs. */
-static int bo_read_rebound(const NodeTable *nt, int x, int be) {
-  if (x < 0) return 0;
+static int bo_read_rebound(Compiler *c, int x, int be) {
+  const NodeTable *nt = c->nt;
+  if (x < 0 || be < 0) return 0;
   NodeKind k = nt_kind(nt, x);
   if (k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, x, "name");
-    return nm && rr_writes_var(nt, be, "LocalVariable", nm);
+    /* A proc invoked by the block expression can rebind a captured
+       local even when the argument nests the read inside a literal. */
+    int enc = x < c->node_cap ? c->nscope[x] : -1;
+    return nm && (rr_writes_var(nt, be, "LocalVariable", nm) || mrr_rebinds_by_code(c, be, nm, enc));
   }
   if (k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode) return 0;
   int nr = nt_num_refs(nt, x);
   for (int i = 0; i < nr; i++)
-    if (bo_read_rebound(nt, nt_ref_at(nt, x, i), be)) return 1;
+    if (bo_read_rebound(c, nt_ref_at(nt, x, i), be)) return 1;
   int na = nt_num_arrs(nt, x);
   for (int i = 0; i < na; i++) {
     int m = 0; const int *ids = nt_arr_at(nt, x, i, &m);
-    for (int j = 0; j < m; j++) if (bo_read_rebound(nt, ids[j], be)) return 1;
+    for (int j = 0; j < m; j++) if (bo_read_rebound(c, ids[j], be)) return 1;
   }
   return 0;
 }
+static void bo_hold_ref(BoHoist *h, int node, const char *key, int effect, int later) {
+  NodeTable *nt = (NodeTable *)h->c->nt;
+  int from = nt_ref(nt, node, key);
+  int to = bo_hoist(h, from, later || bo_read_rebound(h->c, from, effect));
+  if (to != from) nt_node_set_ref(nt, node, key, to);
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
@@ -41637,17 +41642,6 @@ static int bo_read_rebound(const NodeTable *nt, int x, int be) {
    that only reads is held too when the block expression may change what it
    reads (bo_read_rebound): Ruby read it first. The original node becomes
    the parentheses, keeping its id, line and scope. */
-static int mrr_rebinds_by_code(Compiler *c, int x, const char *vn, int encl);
-/* Is operand x a read of a local that block expression be may rebind by
-   running a proc of the scope that assigns it (`fb(s, &g.call)` with
-   `g = proc { s = +"x"; :upcase }`)? */
-static int bo_local_rebound_by_code(Compiler *c, int x, int be) {
-  const NodeTable *nt = c->nt;
-  if (x < 0 || nt_kind(nt, x) != NK_LocalVariableReadNode || be < 0) return 0;
-  const char *nm = nt_str(nt, x, "name");
-  int enc = x < c->node_cap ? c->nscope[x] : -1;
-  return nm && mrr_rebinds_by_code(c, be, nm, enc);
-}
 static void desugar_block_arg_order(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -41675,25 +41669,27 @@ static void desugar_block_arg_order(Compiler *c) {
     int safe = recv >= 0 && nt_safe_nav(nt, id);
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av0 = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    int ahead = bo_may_act(c, recv), plain = 1;
+    int ahead = bo_may_act(c, recv), plain = 1, last_kw_effect = -1;
     /* (the reads ahead the block expression may change: held in their turn) */
-    int bact = !seq && !lread && bo_may_act(c, be);
-    int rb_recv = bact && (bo_read_rebound(nt, recv, be) || bo_local_rebound_by_code(c, recv, be)), rebound = rb_recv;
+    int effect = !seq && !lread && bo_may_act(c, be) ? be : -1;
+    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av0[k]);
-      if (bact && !nt_is_nonpos_arg_kind(ak) &&
-          ak != NK_ForwardingArgumentsNode)
-        rebound |= bo_read_rebound(nt, av0[k], be) || bo_local_rebound_by_code(c, av0[k], be);
       if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
       else if (ak == NK_SplatNode) ahead |= nt_ref(nt, av0[k], "expression") >= 0;
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el = nt_arr(nt, av0[k], "elements", &en);
         for (int e = 0; e < en; e++) {
           if (nt_kind(nt, el[e]) != NK_AssocNode) { plain = 0; break; }
-          ahead |= bo_may_act(c, nt_ref(nt, el[e], "key")) | bo_may_act(c, nt_ref(nt, el[e], "value"));
+          int key = nt_ref(nt, el[e], "key"), value = nt_ref(nt, el[e], "value");
+          if (bo_may_act(c, key) || bo_may_act(c, value)) { ahead = 1; last_kw_effect = e; }
+          rebound |= bo_read_rebound(c, key, effect) || bo_read_rebound(c, value, effect);
         }
       }
-      else ahead |= bo_may_act(c, av0[k]);
+      else {
+        ahead |= bo_may_act(c, av0[k]);
+        rebound |= bo_read_rebound(c, av0[k], effect);
+      }
     }
     if (lread && !seq && !bo_may_act(c, be)) {
       const char *bn = nt_str(nt, be, "name");
@@ -41722,7 +41718,8 @@ static void desugar_block_arg_order(Compiler *c) {
     if (!bo_hoist_init(&h, c, sc, id, seq, lread, nops)) { free(av); continue; }
     /* A sequence can reassign even a plain read: capture the receiver and
        arguments before it, inside the call's own evaluation site. */
-    int nrecv = bo_hoist(&h, recv, safe || rb_recv);
+    int kw_effect = last_kw_effect >= 0 ? nt_argv_kwh(nt, av, an) : -1;
+    int nrecv = bo_hoist(&h, recv, safe || rb_recv || bo_read_rebound(c, recv, kw_effect));
     int nhead = h.ns;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
@@ -41743,12 +41740,17 @@ static void desugar_block_arg_order(Compiler *c) {
         int *el = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
         for (int e = 0; e < en; e++) el[e] = el0[e];
         for (int e = 0; e < en; e++) {
-          bo_hold_ref(&h, el[e], "key");
-          bo_hold_ref(&h, el[e], "value");
+          /* A literal keyword is the parameter name. It cannot change
+             and replacing it with a temporary loses the binding. */
+          if (nt_kind(nt, nt_ref(nt, el[e], "key")) != NK_SymbolNode)
+            bo_hold_ref(&h, el[e], "key", effect, e <= last_kw_effect);
+          /* A later keyword value may also write a local read here. */
+          bo_hold_ref(&h, el[e], "value", effect, e < last_kw_effect);
         }
         free(el);
       }
-      else av[k] = bo_hoist(&h, av[k], bact && (bo_read_rebound(nt, av[k], be) || bo_local_rebound_by_code(c, av[k], be)));
+      else av[k] = bo_hoist(&h, av[k], bo_read_rebound(c, av[k], effect) ||
+                                          bo_read_rebound(c, av[k], kw_effect));
     }
     /* `&(log; proc { ... })`: the sequence's statements run here, in turn,
        and the proc literal they end in is the block itself -- hoisted whole,

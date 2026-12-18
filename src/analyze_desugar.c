@@ -45935,6 +45935,27 @@ int desugar_nil_count_arg(Compiler *c) {
   free(calls);
   return changed;
 }
+/* The classes a rebound self (ie_rself) that answers no name nm takes to its method_missing: every class of
+   the program whose own or inherited hook a run may reach, as no fact tells which object the run binds. Into
+   miss from nmiss; -1 past 16. */
+static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cls_cache, int *miss, int nmiss,
+                           int *ansg, int *nansg) {
+  for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
+    if (c->classes[k].is_singleton_of) {
+      if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
+        if (*nansg >= 16) return -1;
+        ansg[(*nansg)++] = k;
+      }
+      continue;
+    }
+    if (comp_class_is_module(c, &c->classes[k]) || comp_class_anonymous(c, k)) continue;
+    if (mm_user_cached(c, id, k, mm_cls_cache) < 0) continue;
+    if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
+    if (nmiss >= 16) return -1;
+    miss[nmiss++] = k;
+  }
+  return nmiss;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -46019,7 +46040,11 @@ int desugar_missing_method_calls(Compiler *c) {
        new the lowerings write inside a blank slate's methods are Kernel's,
        and taking them for missing split them again each round) */
     int reaches_obj = any_blank_slate ? mm_site_reaches_object(c, id) : 1;
-    int bare = r < 0 || nt_kind(nt, r) == NK_SelfNode;
+    /* (the self of a literal an untraced instance_exec runs, ie_rself: any object the run binds, asked as a
+       receiver written out is, class by class by its facts) */
+    int rself = r >= 0 && (nt_int(nt, id, "rself_vcall", 0) || nt_int(nt, id, "rself_missing", 0)) &&
+                (nt_int(nt, r, "ie_rself", 0) || nt_int(nt, r, "ie_rself_holder", 0));
+    int bare = r < 0 || (nt_kind(nt, r) == NK_SelfNode && !rself);
     int object_answers = reaches_obj ? mm_object_answers(c, id, nm, BARE_SELF_ANY, 0)
                          : bare      ? mm_object_builtin_answers(nm)
                                      : basicobject_own_method(nm);
@@ -46059,15 +46084,18 @@ int desugar_missing_method_calls(Compiler *c) {
        (nt_self_receiver_made) is the bare call it was, asked where no root answers it; where a root's own
        method_missing answers main, standing for the builtins' values, every object reaches it and the call's own
        dispatch takes it) */
-    int nmm = 0, nroot = !object_answers && (r < 0 || nt_self_receiver_made(nt, id)) ? cplan_root_selves(c, id, &rsel, &rcap, &nmm) : -1;
+    int nmm = 0, nroot = !object_answers && (r < 0 || (nt_self_receiver_made(nt, id) && !rself)) ? cplan_root_selves(c, id, &rsel, &rcap, &nmm) : -1;
     if (nroot >= 0) {
       BareKind mk = cplan_bare_arm(c, id, BARE_SELF_MAIN).kind;
       if (mk == BA_MM || mk == BA_HELD) nroot = -1;
     }
     int made = r >= 0 && nroot >= 0;
-    int ie_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && (ie_block_self_class_of(c, id) >= 0 || r >= c->cls_fact_n || made);
+    int ie_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && !rself && (ie_block_self_class_of(c, id) >= 0 || r >= c->cls_fact_n || made);
     /* (a variable-like call's error is NameError's: a method_missing's super into BasicObject's tells it by the reason) */
-    int vcall_site = (r < 0 || made) && nt_ref(nt, id, "arguments") < 0 && nt_vcall(nt, id), why = vcall_site ? MM_WHY_VCALL : MM_WHY_NONE;
+    /* (so is a rebound self's, whose call the rebinding wrote `self.m` and marked rself_vcall) */
+    int vcall_site = ((r < 0 || made) && nt_ref(nt, id, "arguments") < 0 && nt_vcall(nt, id)) ||
+                     (rself && nt_int(nt, id, "rself_vcall", 0));
+    int why = vcall_site ? MM_WHY_VCALL : MM_WHY_NONE;
     if (r < 0 || ie_self) {
       if (object_answers) continue;
       /* a receiverless call: self is the method's class or a subclass, or
@@ -46292,6 +46320,10 @@ int desugar_missing_method_calls(Compiler *c) {
             int e = cplan_class_name_entry(c, id, k, nm);
             if (e != -1 && e != SP_VIS_PUBLIC) own_vis = 1;
           }
+      } else if (rself && !set && !object_answers && !str_arm) {
+        /* (a rebound self, of no fact: any object, an arm for each class whose hook takes the name) */
+        others = 1;
+        nmiss = mm_rself_misses(c, id, nm, mm_cls_cache, miss, nmiss, ansg, &nansg);
       } else if (!str_arm) continue;
       if (str_arm && nmiss >= 0 && nmiss < 16) {
         miss[nmiss++] = str_class;
@@ -46476,6 +46508,7 @@ int desugar_missing_method_calls(Compiler *c) {
       /* (Kernel's, not a class's own `instance_of?`) */
       nt_mark_builtin_call(nt, q);
       mm_iof_skip_mark(c, nt, q, miss[i], ansg, nansg);
+      if (rself) nt_node_set_int(nt, q, "iof_rebound", miss[i] + 1);
       if (str_arm && miss[i] == str_class) {
         if (str_guard >= 0) {
           int test = fwd_new_node_like(nt, id, "AndNode");

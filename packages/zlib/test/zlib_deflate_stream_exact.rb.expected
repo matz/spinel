@@ -78,3 +78,4 @@ true
 "JI\x05\x00\x00\x00\xFF\xFF"
 "J\x03\x00\x00\x00\xFF\xFF"
 TypeError
+[TypeError, "can't convert FlushFloat to Integer (FlushFloat#to_int gives Float)"]

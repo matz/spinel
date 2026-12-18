@@ -12645,6 +12645,12 @@ int elab_ie_runs_block_now(Compiler *c, const char *nm) {
    one use's reading is the lowest of its parts'. */
 enum { LRB_KEEPS = -1, LRB_UNSURE = 0, LRB_NOW = 1, LRB_RUNS = 2 };
 static int lr_def_block(Compiler *c, int def);
+static int lr_repeat_holds(const LoadRecord *r, const NodeTable *nt, LoadPoint p, int q);
+static int lr_name_runs_block_now(Compiler *c, const char *name, int self, int other);
+static int lr_def_off_chain(Compiler *c, int def, int self);
+static int lr_def_block_self(Compiler *c, int def, int other);
+static int lr_name_taken_away(const NodeTable *nt, const char *name);
+static int lr_ready(Compiler *c, LoadPoint p);
 static int lr_block_value(Compiler *c, int x, int def, const char **names, int *nn);
 
 /* When call q, in the body of def node `def`, runs the block the body
@@ -12959,7 +12965,7 @@ static int lr_def_block(Compiler *c, int def) {
     memset(nb + r->nbread, 0, (size_t)(nt->count - r->nbread));
     r->bread = nb; r->nbread = nt->count;
   }
-  if (r->bread[def]) return r->bread[def] == 1 ? LRB_UNSURE : r->bread[def] - 3;
+  if (r->bread[def]) return r->bread[def] == 1 ? LRB_UNSURE : (r->bread[def] & 15) - 3;
   r->bread[def] = 1;
   int ps = nt_ref(nt, def, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
   const char *names[4] = { bp >= 0 ? nt_str(nt, bp, "name") : NULL };
@@ -13008,8 +13014,69 @@ static int lr_def_block(Compiler *c, int def) {
   }
   free(ids);
   int res = keeps ? (runs || unsure ? LRB_UNSURE : LRB_KEEPS) : unsure ? LRB_UNSURE : runs ? LRB_RUNS : LRB_NOW;
-  r->bread[def] = (signed char)(res + 3);
+  r->bread[def] = (signed char)((res + 3) | (keeps ? 16 : 0));   /* (16: some use keeps the block, lr_def_keeps_some) */
   return res;
+}
+/* lr_def_block for a call that places its block's statements on the caller's self: not proven (LRB_UNSURE) for a
+   body that runs the block now and hands a block on to an eval or exec of another receiver (`Other.instance_exec(&b)`,
+   `Other.class_eval(&b)`, by a send too), which runs it with that receiver as self; `other`: the body's self is not
+   the caller's (a call on a constant), so an eval or exec on self counts too. */
+static int lr_def_block_self(Compiler *c, int def, int other) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int res = lr_def_block(c, def), nids = 0;
+  if (res <= 0) return res;
+  int *ids = nt_subtree_ids(nt, &def, 1, &nids);
+  for (int i = 0; i < nids && res > 0; i++) {
+    int x = ids[i], rv, b;
+    const char *nm = nt_kind(nt, x) == NK_CallNode ? nt_str(nt, x, "name") : NULL;
+    if (!nm || !(is_eval_exec_family(nm) || is_send_family(nm))) continue;
+    rv = nt_ref(nt, x, "receiver"); b = nt_ref(nt, x, "block");
+    if ((other || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) && b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode) res = LRB_UNSURE;
+  }
+  free(ids);
+  return res;
+}
+/* Is def node `def` one a call on class `self` cannot reach: a plain def or a `def self.` in the body of a class
+   of the program's that is neither `self` nor one above it? (A module's, a singleton class body's, a top-level
+   def and a `def X.m` may be on the chain.) */
+static int lr_def_off_chain(Compiler *c, int def, int self) {
+  const NodeTable *nt = c->nt;
+  int n, rv = nt_ref(nt, def, "receiver"), k = -1;
+  const int *par = elab_node_parents(c, &n);
+  if (self < 0 || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) return 0;
+  for (int p = def < n ? par[def] : -1; p >= 0 && p < n; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode || pk == NK_SingletonClassNode || pk == NK_ModuleNode) return 0;
+    if (pk == NK_ClassNode) { k = elab_self_at(c, def); break; }
+  }
+  if (k < 0 || k == self || k >= c->nclasses || is_builtin_class_name(c->classes[k].name)) return 0;
+  for (int a = lr_super(c, self), i = 0; a >= 0 && i <= lr_chain_bound(c); a = lr_super(c, a), i++)
+    if (a == k) return 0;
+  return 1;
+}
+/* Does every method a call of `name` on class `self` may run run the block it is given only before it answers: is
+   each place the program defines the name, but those the call cannot reach (lr_def_off_chain), a def whose reading
+   is that (lr_def_block), with the name taken away nowhere (lr_name_drops_block's conditions)? 1, or 0. */
+static int lr_name_runs_block_now(Compiler *c, const char *name, int self, int other) {
+  const LoadRecord *r = c->lrec;
+  int nn = 0, nd = 0, on = 0;
+  if (r->names_any || r->nanon) return 0;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  if (!nd || nd < nn) return 0;
+  for (int i = 0; i < nd; i++) {
+    if (lr_def_off_chain(c, d[i].node, self)) continue;
+    if (lr_def_block_self(c, d[i].node, other) <= 0) return 0;
+    on++;
+  }
+  return on && !lr_name_taken_away(c->nt, name);
+}
+/* Does some use in def's body keep the block it is given (a store, a closure that escapes, a hand-on to a call
+   that keeps it), whatever its other uses do? */
+static int lr_def_keeps_some(Compiler *c, int def) {
+  LoadRecord *r = c->lrec;
+  if (lr_def_block(c, def) == LRB_KEEPS) return 1;
+  return def >= 0 && def < r->nbread && r->bread[def] > 1 && (r->bread[def] & 16);
 }
 
 /* The method of the program's that call `call` runs, as the record binds
@@ -13028,6 +13095,30 @@ static int lr_target_runs_block(Compiler *c, int call) {
   const char *nm = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
   int rv = nm ? nt_ref(nt, call, "receiver") : -1;
   const char *cls = rv >= 0 ? lr_literal_class(nt_kind(nt, rv)) : NULL;
+  /* (a call in a class or module body on self, or on a constant that is a class or module of the program: the def
+     on that one's singleton chain live at the call, as elab_block_never_runs reads it; `def self.run = yield; run {
+     include M }`) */
+  int on_const = rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv));
+  if (r && nm && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode || on_const)) {
+    LoadPoint sp = elab_point_of(c, call);
+    const LrDef *d = NULL;
+    int self = sp.region < 0 || !lr_ready(c, sp) ? -1 : on_const ? lr_class_ref_at(c, rv, NULL) : elab_self_at(c, call);
+    if (self < 0 || self >= c->nclasses || is_builtin_class_name(c->classes[self].name) ||
+        is_builtin_module_name(c->classes[self].name)) return 0;
+    int found = -1, o = lr_sg_chain_find(c, self, nm, sp, &d, &found);
+    /* (in a body that runs again, a rescued begin's or a block's, the version live at the call is not one: every def
+       of the name a call on self may reach, as lr_name_drops_block reads them) */
+    /* (a constant's method an explicit receiver cannot call does not run: the call goes to method_missing) */
+    if (on_const && (o != ELAB_YES || elab_method_vis_at(c, found, nm, 1, sp) != SP_VIS_PUBLIC)) return 0;
+    if (lr_repeat_holds(r, nt, sp, -1)) return lr_name_runs_block_now(c, nm, self, on_const);
+    /* (no singleton method of the name: Object's, a top-level def of any visibility, where main defines it once) */
+    if (o == ELAB_NO && !on_const && !object_instance_method_name(nm) && lr_defines(r, nm)) {
+      ElabVersion hv[2];
+      d = NULL;
+      if (elab_history_versions(c, LR_MAIN, 0, nm, hv, 2) == 1) o = elab_method_at(c, LR_MAIN, nm, 0, sp, &d);
+    }
+    return o == ELAB_YES && d && d->kind == LR_DEF ? lr_def_block_self(c, d->node, on_const) : 0;
+  }
   if (!r || !cls || !lr_defines(r, nm) || builtin_answers_ahead_of(cls, nm, "Object") || lr_reopen_answers(c, cls, nm)) return 0;
   LoadPoint p = elab_point_of(c, call);
   for (int hop = 0; hop < 8; hop++) {
@@ -26466,10 +26557,52 @@ int elab_conditional_mixin_list(Compiler *c, const LrMixin *m) {
   }
   const LrStmt *s = lr_stmt_of(elab_fresh(c), m->node);
   int frame;
-  if (!s || s->region < 0 || s->kept || !(s->fmay || s->bmay || s->fpartial)) return -1;
+  /* (a block given to a method of the program's is kept, but for one whose method runs it only before it answers,
+     lr_target_runs_block: its statement runs in its list, or not at all) */
+  if (!s || s->region < 0 || (s->kept && elab_in_unplaced_block(c, m->node)) || !(s->fmay || s->bmay || s->fpartial)) return -1;
   if (s->fpartial && (s->rep < 0 || elab_in_unplaced_block(c, m->node))) return -1;
   int list = elab_stmt_list(c, m->node, &frame);
   return list >= 0 && frame == m->open ? list : -1;
+}
+
+/* See analyze.h. */
+int elab_mixin_block_run(Compiler *c, const LrMixin *m) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = elab_fresh(c);
+  const LrStmt *s = m->body > 0 ? NULL : lr_stmt_of(r, m->node);
+  if (!s || s->region < 0 || !s->kept) return ELAB_MIXBLK_NONE;
+  int n, res = ELAB_MIXBLK_NONE;
+  const int *par = elab_node_parents(c, &n);
+  for (int x = m->node, p = x >= 0 && x < n ? par[x] : -1; p >= 0 && p < n; x = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode || nt_is_class_or_mod_kind(k)) break;
+    if (k != NK_CallNode || nt_ref(nt, p, "block") != x || nt_kind(nt, x) != NK_BlockNode) continue;
+    if (elab_block_when(c, p, 0) != ELAB_BLK_UNKNOWN) continue;
+    int rv = nt_ref(nt, p, "receiver"), t = lr_target_runs_block(c, p);
+    if (t > 0) { res = ELAB_MIXBLK_NOW; continue; }
+    int on_const = rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv));
+    if (t < 0 || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !on_const)) return ELAB_MIXBLK_NONE;
+    /* (no reading of the method the call runs: by the defs of its name the call may reach, lr_name_drops_block's) */
+    const char *nm = nt_str(nt, p, "name");
+    LoadPoint sp = elab_point_of(c, p);
+    int nn = 0, nd = 0, on = 0, self = sp.region < 0 || !lr_ready(c, sp) ? -1 : on_const ? lr_class_ref_at(c, rv, NULL) : elab_self_at(c, p);
+    if (!nm || r->names_any || r->nanon) return ELAB_MIXBLK_NONE;
+    if (on_const && self >= 0) {   /* (a method an explicit receiver cannot call: the call runs none of the defs) */
+      const LrDef *dv = NULL;
+      int found = -1, vis = lr_sg_chain_find(c, self, nm, sp, &dv, &found) == ELAB_YES ? elab_method_vis_at(c, found, nm, 1, sp) : -1;
+      if (vis == SP_VIS_PRIVATE || vis == SP_VIS_PROTECTED) return ELAB_MIXBLK_NONE;
+    }
+    lr_name_range(r->names, r->nnames, sizeof *r->names, nm, &nn);
+    const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, nm, &nd);
+    if (!nd || nd < nn) return ELAB_MIXBLK_NONE;
+    for (int i = 0; i < nd; i++) {
+      if (lr_def_off_chain(c, d[i].node, self)) continue;
+      if (lr_def_keeps_some(c, d[i].node)) return ELAB_MIXBLK_NONE;
+      on++;
+    }
+    return on ? ELAB_MIXBLK_UNPROVED : ELAB_MIXBLK_NONE;
+  }
+  return res;
 }
 
 /* See analyze.h. A builtin module's name is asked before the alias chain,
@@ -27803,7 +27936,7 @@ void elab_const_keys(Compiler *c) {
   }
   free(rent);
   r->slot_builds = -1;
-  ((NodeTable *)nt)->version++;
+  nt_version_bump_unnoted((NodeTable *)nt);
   free(ent); free(skip);
   elab_names_end(&nx);
   for (int i = 0; i < ne; i++) { free(es[i].path); free(es[i].key); }

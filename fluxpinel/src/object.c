@@ -1403,7 +1403,7 @@ static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
      none at the start of the program, when the builtin constants are made */
   const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
   const pm_node_t *at = s && s->depth ? s->tr[s->depth - 1].at : NULL;
-  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, at };
+  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, 0, at };
   return &c->consts[c->nconsts++];
 }
 
@@ -1458,6 +1458,7 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
     free((char *)k->autoload);
     k->autoload = NULL;
     k->loading = 0;
+    k->internal = 0;
     k->value = v;
     return;
   }
@@ -1478,6 +1479,13 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   if (!k) k = fx_const_add(c, name, sp_box_nil());
   free((char *)k->autoload);
   k->autoload = strdup(path);
+  k->internal = 0;
+}
+
+static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
+  fx_autoload_set(c, name, path);
+  FxConst *k = fx_const_own(c, name);
+  if (k && k->autoload) k->internal = 1;
 }
 
 /* The path of the autoload of c for autoload?: NULL for a constant that
@@ -1520,15 +1528,27 @@ static const char *fx_autoload_path(const FxClass *c, sp_sym name, int inherit) 
    not define the constant, or a require loaded it already (a `class Set` in
    the file of Set, which a require runs now), the autoload goes and the
    constant is not defined: NULL. */
+static void fx_autoload_require(const char *path) {
+  SP_GC_SAVE();
+  sp_RbVal arg = fx_new_string((const uint8_t *)path, strlen(path));
+  SP_GC_ROOT_RBVAL(arg);
+  fx_send(L.main, "require", 1, &arg);
+}
+
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   /* a copy: the definition of the constant in the file frees k->autoload,
      and the require reads the path after the file ran */
   char *const path = strdup(k->autoload);
+  const int internal = k->internal;
   k->loading = 1;
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) fx_require(NULL, path, 0);
+    /* a feature that a require provided already runs no require, nor the hook of one */
+    if (!internal) {
+      if (!fx_autoload_provided(path)) fx_autoload_require(path);
+    }
+    else if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) fx_require(NULL, path, 0);
     else fx_require_lib(path);
     sp_exc_top--;
     fx_autoload_ran(path);
@@ -2394,12 +2414,36 @@ static const char *fx_default_to_s(int cls_id, void *p) {
   return sp_sprintf("#<%s:0x%016llx>", fx_hook_class_name(cls_id), (unsigned long long)(uintptr_t)p);
 }
 
+/* The Array that instance_variables_to_inspect returns, or NULL for nil or
+   when the object has no such method */
+static sp_PolyArray *fx_ivars_to_inspect(sp_RbVal obj) {
+  FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("instance_variables_to_inspect"));
+  if (!m) return NULL;
+  sp_RbVal v = fx_invoke(m, obj, 0, NULL);
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(v.cls_id))
+    sp_raise_cls("TypeError", sp_sprintf("Expected #instance_variables_to_inspect to return an Array or nil, but it returned %s",
+                                         sp_poly_class_name(v)));
+  return sp_poly_to_poly_array(v);
+}
+
+static int fx_ivar_names_has(const sp_PolyArray *a, sp_sym s) {
+  for (sp_int j = 0; j < a->len; j++)
+    if (a->data[j].tag == SP_TAG_SYM && a->data[j].v.i == (sp_int)s) return 1;
+  return 0;
+}
+
 static const char *fx_default_inspect(int cls_id, void *p) {
   if (p == L.main.v.p) return SPL("main");
   FxClass *c = fx_class_by_id(cls_id);
   if (fx_record_of(c)) return fx_record_inspect(sp_box_obj(p, cls_id));
   if (c->native) return fx_default_to_s(cls_id, p);
   FxObject *o = (FxObject *)p;
+  /* CRuby asks the hook before its recursion check */
+  sp_PolyArray *only = fx_ivars_to_inspect(sp_box_obj(p, cls_id));
+  SP_GC_ROOT(only);
+  /* an empty list: the identity alone, at each visit */
+  if (only && only->len == 0) return fx_default_to_s(cls_id, p);
   if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, p, NULL))
     return sp_sprintf("#<%s:0x%016llx ...>", c->name, (unsigned long long)(uintptr_t)p);
   int mark = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, p, NULL);
@@ -2408,6 +2452,7 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   int first = 1;
   for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++) {
     if (fx_ivar_gone(o->iv->data[i]) || sp_sym_to_s(c->ivars[i])[0] != '@') continue;
+    if (only && !fx_ivar_names_has(only, c->ivars[i])) continue;
     sp_String_append(out, first ? " " : ", ");
     sp_String_append(out, sp_sym_to_s(c->ivars[i]));
     sp_String_append(out, "=");

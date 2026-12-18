@@ -407,7 +407,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (!row) {
     const char *fn = boxed_thread_method_fn(name, argc);
     if (fn && !nt_argv_has_splat(nt, argv, argc) && !cplan_boxed_own_arm(c, name, argc) &&
-        (g_poly_builtin_arm || !comp_name_answered(c, name, 1))) {
+        (g_arm.builtin_arm || !comp_name_answered(c, name, 1))) {
       Buf fv; memset(&fv, 0, sizeof fv);
       if (argc == 0) { buf_printf(&fv, "%s(", fn); emit_boxed(c, recv, &fv); buf_puts(&fv, ")"); }
       else {

@@ -1242,6 +1242,14 @@ int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first inde
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
+/* How the record reads the blocks around mixin m's statement that a call on self hands to a method of the
+   program's: ELAB_MIXBLK_NOW each such method runs its block only before it answers (lr_target_runs_block), so the
+   statement runs in its list or not at all; ELAB_MIXBLK_UNPROVED one of them is a call no def of whose name keeps
+   its block, and the record proves no run now either (a hand-on, a call in a block that repeats): the class would
+   lack the module where the block ran; ELAB_MIXBLK_NONE any other (no such block, or a def that keeps it, whose
+   block another class may run: a concern's `included do`). */
+enum { ELAB_MIXBLK_NONE, ELAB_MIXBLK_NOW, ELAB_MIXBLK_UNPROVED };
+int elab_mixin_block_run(Compiler *c, const LrMixin *m);
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
 /* does a body of cls define name with a def of its own on its instance

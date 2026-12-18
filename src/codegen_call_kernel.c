@@ -191,7 +191,7 @@ int emit_dispatch_row_answer(Compiler *c, int id, const int *atmp, int natmp, Ty
   int argc = 0;
   const int *argv = call_args(c->nt, id, &argc);
   const char *name = nt_str(c->nt, id, "name");
-  int ov = g_n_argov;
+  int ov = g_argov.n;
   if (atmp)
     for (int a = 0; a < argc && a < natmp; a++)
       /* (a keyword argument has no temp of its own, atmp[a] is 0: its values have theirs) */
@@ -230,7 +230,7 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
      dispatch on self has no Kernel arm for these hand-lowered functions, so
      the class this emits decides. */
   if (recv < 0) {
-    switch (cplan_kernel_fn(c, id, name, g_ie_class_id, g_emitting_class_id)) {
+    switch (cplan_kernel_fn(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) {
     case KF_ALL: case KF_SOME: case KF_HELD: return 1;
     case KF_NONE: case KF_TOP: case KF_MISS: return 0;
     }
@@ -882,7 +882,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     }
     /* fork with no block: both processes go on from the call; the parent
        is handed the child's pid, the child nil (sp_kernel_fork_plain) */
-    if (argc == 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+    if (argc == 0 && !cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) {
       buf_puts(b, "sp_kernel_fork_plain()");
       return 1;
     }
@@ -898,7 +898,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
        only, as CRuby does */
     if (recv >= 0 || nt_ref(nt, id, "block") < 0) return 0;
     int end_once = nt_int(nt, id, "end_once", 0);
-    g_needs_at_exit = 1;
+    g_cgp.needs_at_exit = 1;
     int to = end_once ? ++g_tmp : 0;
     /* END's value is nil: the registering expression is run for its effect.
        The first-time flag is swapped atomically, so two threads that run
@@ -1140,13 +1140,13 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
       if (!s->is_cmethod && !c->classes[scid].is_value_type) {
         if (op == KINT_FREEZE)
           buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
-                     c->classes[scid].c_name, g_self ? g_self : "self");
+                     c->classes[scid].c_name, g_cg.self.self ? g_cg.self.self : "self");
         else
-          buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_self ? g_self : "self");
+          buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_cg.self.self ? g_cg.self.self : "self");
         return 1;
       }
       if (op == KINT_FREEZE) {
-        buf_puts(b, g_self ? g_self : "self");
+        buf_puts(b, g_cg.self.self ? g_cg.self.self : "self");
         return 1;
       }
     }
@@ -1163,31 +1163,31 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        (g_block_id >= 0) statically has a block, so fold to 1 even when the
        enclosing method is lowered; only a genuinely lowered scope inspects its
        runtime __yblk__ parameter. */
-    if (g_block_id >= 0 && nt_int(nt, g_block_id, "fwd_yield", 0)) {
+    if (g_cg.yield.block_id >= 0 && nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
       /* the literal a forwarded `&b` became: ask about the enclosing
          method's block (see static_block_given_cond) */
       /* a proc form's own block, NULL where its caller gave none
          (fwd_yield_proc_form_block) */
-      if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_yield_proc_ref_fallback);
-      else if (g_yield_block_fallback >= 0 || g_yield_proc_ref_fallback) buf_puts(b, "1");
-      else if (g_yield_lowered_fallback) {
-        const char *sv = g_lowered_blk_name; g_lowered_blk_name = g_yield_lowered_blk_fallback;
+      if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref_fallback);
+      else if (g_cg.yield.fallback >= 0 || g_cg.yield.proc_ref_fallback) buf_puts(b, "1");
+      else if (g_cg.yield.lowered_fallback) {
+        const char *sv = g_cg.fn.lowered_blk_name; g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
         buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-        g_lowered_blk_name = sv;
+        g_cg.fn.lowered_blk_name = sv;
       }
       else buf_puts(b, "0");
     }
-    else if (g_block_id >= 0) {
+    else if (g_cg.yield.block_id >= 0) {
       buf_puts(b, "1");
     }
-    else if (g_current_scope_is_lowered) {
+    else if (g_cg.fn.current_scope_is_lowered) {
       buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
     }
     /* A proc form receives its block as a parameter, so the question is a
        runtime one about that parameter -- folding to 0 answered `false` inside
        a method the caller had plainly given a block to (#3399). */
-    else if (g_yield_proc_ref) {
-      buf_printf(b, "(%s != NULL)", g_yield_proc_ref);
+    else if (g_cg.yield.proc_ref) {
+      buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref);
     }
     /* a real function that keeps its named &blk (see blk_param_escapes):
        the block is its parameter, present exactly when it is not NULL */
@@ -1246,7 +1246,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
         if (op == KOUT_PUTS) emit_puts_one(c, argv[k], b, 0);
         else emit_print_one(c, argv[k], b, 0);
       }
-      if (g_uses_ors && op == KOUT_PRINT) buf_puts(b, " sp_print_ors();");
+      if (g_cgp.uses_ors && op == KOUT_PRINT) buf_puts(b, " sp_print_ors();");
     }
     buf_puts(b, " sp_box_nil(); })");
     return 1;
@@ -1479,16 +1479,16 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
          inside must pop it (see the statement-form loop). The break base is
          taken AFTER the bump -- a `break` leaves through the code below the
          loop, which pops that frame itself. */
-      if (frame) g_exc_frame_depth++;
+      if (frame) g_cg.fn.exc_frame_depth++;
       CgLoopState sv_loop = cg_loop_enter();
-      g_brk_ser_var = NULL;  /* break here targets this loop */
-      g_ie_res_poly = (bt == TY_POLY);   /* box a scalar `break <v>` into the poly slot */
+      g_cg.loop.brk_ser_var = NULL;  /* break here targets this loop */
+      g_cg.loop.res_poly = (bt == TY_POLY);   /* box a scalar `break <v>` into the poly slot */
       char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
-      g_loop_break_var = lb_buf;
-      g_loop_break_ty = bt;
+      g_cg.loop.break_var = lb_buf;
+      g_cg.loop.break_ty = bt;
       int lbody = kernel_loop_body(c, id, blk);
       emit_stmts(c, lbody, g_pre, ind + 1);
-      if (frame) g_exc_frame_depth--;
+      if (frame) g_cg.fn.exc_frame_depth--;
       cg_loop_leave(sv_loop);
       emit_indent(g_pre, ind); buf_puts(g_pre, "}\n");
       if (frame) {
@@ -1666,7 +1666,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_top++;\n");
     /* a throw out of an ensure body drops the exception that body had in
        flight: the landing gives back the one in flight here */
-    int cic = g_uses_ensure ? ++g_tmp : 0;
+    int cic = g_cgp.uses_ensure ? ++g_tmp : 0;
     /* ...and the handler stack, which such a body pushed it on as $! */
     if (cic) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "void *_cic%d = sp_inflight_cause; int _cicr%d = sp_rescue_sp;\n", cic, cic); }
     /* A throw can leave a method with a Proc return home at this same
@@ -1675,13 +1675,13 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "if (setjmp(sp_catch_stack[sp_catch_top-1]) == 0) {\n");
     /* a bare break in a catch body keeps today's C-break behavior */
-    const char *sv_cser = g_brk_ser_var; g_brk_ser_var = NULL;
+    const char *sv_cser = g_cg.loop.brk_ser_var; g_cg.loop.brk_ser_var = NULL;
     int body = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
     if (bn > 0) {
       int last = bb[bn - 1];
-      int last_throw = cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
+      int last_throw = cplan_kernel_diverges(c, last, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
       Repr lr = repr_of(c, last);
       TyKind lt = lr.as_ty;
       /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
@@ -1711,7 +1711,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       }
     }
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
-    g_brk_ser_var = sv_cser;
+    g_cg.loop.brk_ser_var = sv_cser;
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
@@ -1816,7 +1816,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       if (rn && sp_streq(rn, "Signal")) is_trap = 1;
     }
     if (!is_trap) return 0;
-    g_uses_symbols = 1;   /* :INT designators resolve through the sym table */
+    g_cgp.uses_symbols = 1;   /* :INT designators resolve through the sym table */
     buf_puts(b, "sp_signal_trap(");
     emit_boxed(c, argv[0], b);
     buf_puts(b, ", ");
@@ -1917,7 +1917,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     }
     if (vk == VIS_DECL_NIL) buf_puts(b, "0");
     else if (vk == VIS_DECL_SELF) {
-      Scope *sc = g_class_body_id < 0 ? comp_scope_of(c, id) : NULL;
+      Scope *sc = g_cg.self.class_body_id < 0 ? comp_scope_of(c, id) : NULL;
       int rv = nt_ref(nt, id, "receiver");
       if (sc && sc->is_cmethod && sc->class_id >= 0 && (sc->yields || cmethod_takes_self_cls(c, sc)) &&
           (rv < 0 || nt_kind(nt, rv) == NK_SelfNode))

@@ -123,3 +123,62 @@ end
 size = io.data.bytesize
 gz.finish
 p Zlib.gunzip(io.data), io.data.bytesize == size, io.flushes
+
+# a flush owed while sync was on stays owed after sync is turned off
+io = FlakyIO.new([], 1)
+gz = Zlib::GzipWriter.new(io)
+gz.mtime = 1
+gz.sync = true
+begin
+  gz.write("abc")
+rescue IOError => e
+  p e.message
+end
+gz.sync = false
+gz.finish
+p Zlib.gunzip(io.data), io.flushes
+
+# an owed flush is done before the next write takes its input: when it
+# fails again the write has taken nothing, so retrying it adds it once
+io = FlakyIO.new([], 2)
+gz = Zlib::GzipWriter.new(io)
+gz.mtime = 1
+gz.sync = true
+begin
+  gz.write("abc")
+rescue IOError => e
+  p e.message
+end
+begin
+  gz.write("def")
+rescue IOError => e
+  p e.message
+end
+gz.write("def")
+gz.finish
+p Zlib.gunzip(io.data), io.flushes
+
+# with sync off, an explicit flush is the owed flush too: the IO is
+# flushed once
+io = FlakyIO.new([], 1)
+gz = Zlib::GzipWriter.new(io)
+gz.mtime = 1
+gz.sync = true
+begin
+  gz.write("abc")
+rescue IOError => e
+  p e.message
+end
+gz.sync = false
+gz.flush(Zlib::FULL_FLUSH)
+p io.flushes
+gz.finish
+p Zlib.gunzip(io.data)
+
+# a flush mode whose to_int answers a BasicObject is a TypeError
+class FlushBlank
+  def to_int
+    BasicObject.new
+  end
+end
+p((Zlib::Deflate.new.deflate("a", FlushBlank.new) rescue [$!.class, $!.message]))

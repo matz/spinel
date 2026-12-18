@@ -1264,9 +1264,10 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
   free(fallback.p);
 }
 
-/* Guard a single value slot by the receiver's lookup chain. A miss
-   selects the root library class when one exists, else raises NameError. */
-static void emit_const_get_guard(Compiler *c, int recv, const char *name, const char *key, int library, Buf *b) {
+/* A receiver can see the value, inherit the library class through
+   Object, or see neither. Keep the receiver for a qualified NameError. */
+static void emit_const_get_guard(Compiler *c, int recv, const char *name, const char *key, LocalVar *library_slot, Buf *b) {
+  int root = !key || library_slot;
   int t = ++g_tmp;
   TyKind rt1 = repr_as_ty(c, recv);
   /* (a boxed receiver that holds no class keeps the read: its own
@@ -1275,24 +1276,37 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
   if (rt1 == TY_POLY) {
     buf_printf(b, "(({ sp_RbVal _cv%d = ", t); emit_boxed(c, recv, b);
     buf_printf(b, "; sp_Class _cr%d = _cv%d.tag == SP_TAG_CLASS ? sp_unbox_class(_cv%d) : (sp_Class){SP_CLASS_NIL_ID}; "
-                  "int _ok%d = _cv%d.tag != SP_TAG_CLASS; switch (", t, t, t, t, t);
+                  "int _ok%d = _cv%d.tag != SP_TAG_CLASS; ", t, t, t, t, t);
   } else {
     buf_printf(b, "(({ sp_Class _cr%d = ", t); emit_expr(c, recv, b);
-    buf_printf(b, "; int _ok%d = 0; switch (", t);
+    buf_printf(b, "; int _ok%d = 0; ", t);
   }
+  if (root)
+    buf_printf(b, "int _root%d = _cr%d.cls_id != %d; ", t, t, builtin_class_id("BasicObject"));
+  buf_puts(b, "switch (");
   emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     int kc = -1;
-    const char *kk = c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
-    if (!kk || !sp_streq(kk, key)) continue;
-    buf_printf(b, " case %d: _ok%d = 1; break;", k, t);
+    const char *kk = key && c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
+    int match = kk && sp_streq(kk, key);
+    int isolated = root && class_below_object(c, k);
+    if (!match && !isolated) continue;
+    buf_printf(b, " case %d:", k);
+    if (isolated) buf_printf(b, " _root%d = 0;", t);
+    if (match) buf_printf(b, " _ok%d = 1;", t);
+    buf_puts(b, " break;");
   }
-  if (library) buf_printf(b, " default: break; } _ok%d; })", t);
-  else buf_printf(b, " default: break; } if (!_ok%d) { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
+  buf_puts(b, " default: break; } ");
+  if (library_slot && const_has_flag(library_slot)) buf_printf(b, "_ok%d &= cst_%s__set; ", t, key);
+  buf_printf(b, "if (!_ok%d", t);
+  if (root) buf_printf(b, " && !_root%d", t);
+  buf_printf(b, ") { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
                 "sp_exc_stage_recv(sp_box_class(_cr%d)); "
                 "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
-                "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } }), ",
-             t, t, t, t, t, name, name, t);
+                "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
+             t, t, t, t, name, name, t);
+  if (library_slot) buf_printf(b, "_ok%d; })", t);
+  else buf_puts(b, "}), ");
 }
 
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
@@ -2136,11 +2150,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         LocalVar *cgv = holder_const(c, -1, cg_key, &cgh) ? cgh.lv : NULL;
         int library = cgv && const_get_library_choice(c, cg_rk, cg_qm, cg_inherit);
         int cg_guard = library || const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit);
-        if (cg_guard) emit_const_get_guard(c, recv, cg_qm, cg_key, library, b);
+        if (cg_guard) emit_const_get_guard(c, recv, cg_qm, cg_key, library ? cgv : NULL, b);
         if (library) {
           Buf ref = {0};
           buf_printf(&ref, "cst_%s", cg_key);
-          if (const_has_flag(cgv)) buf_printf(b, " && %s__set", ref.p);
           buf_puts(b, " ? ");
           emit_boxed_repr(c, cgh.r, ref.p, b);
           free(ref.p);
@@ -2184,9 +2197,15 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          (`Model.const_get(:String)`), as Object's constants are looked up last */
       if (!cg_builtin && cg_inherit) cg_builtin = const_get_builtin_name(c, cg_rk, cg_qm, 1);
       if (cg_builtin) {
+        /* Even without a competing value slot, a runtime receiver may
+           have no path to Object. An explicit root bypasses the receiver. */
+        int guard = cg_rk == CG_NONE && !strstr(cg_qm, "::") && is_loaded_stdlib_class(cg_builtin) &&
+                    (repr_as_ty(c, recv) == TY_CLASS || repr_as_ty(c, recv) == TY_POLY);
+        if (guard) emit_const_get_guard(c, recv, cg_qm, NULL, NULL, b);
         Buf vb = {0};
         emit_builtin_class_value(c, cg_builtin, &vb);
         emit_boxed_text(c, TY_CLASS, vb.p, b);
+        if (guard) buf_puts(b, ")");
         free(vb.p);
         return 1;
       }

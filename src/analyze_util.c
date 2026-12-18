@@ -3836,7 +3836,12 @@ const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int in
   if (!path) return NULL;
   int root = !strncmp(path, "::", 2);
   const char *name = root ? path + 2 : path;
-  if (!root && rk != const_root_class(c) && (!inherit || (rk >= 0 && class_below_object(c, rk)))) return NULL;
+  if (!root && rk != const_root_class(c)) {
+    if (!inherit) return NULL;
+    if (!sp_streq(name, "BasicObject") &&
+        (rk >= 0 ? class_below_object(c, rk) : cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") == 0))
+      return NULL;
+  }
   if (is_builtin_class_name(name) || is_builtin_module_name(name)) return name;
   return is_loaded_stdlib_class(name) ? name : NULL;
 }

@@ -2393,17 +2393,13 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
 spinel: 1 refusal, nothing written
 == test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb [default] rc=1
-spinel: test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb:20: an Array of another kind is passed to `take`'s parameter `kinds`, which an rbs seed pins to Array[Integer] and the method mutates: the argument would be copied into it, so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or leave the parameter's element type to inference.
+spinel: test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb:20: a general Array is passed to `take`'s parameter `kinds`, declared Array[Integer], which the method mutates: the argument would be copied into an Array[Integer], so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or declare the parameter as Array[untyped].
 spinel: 1 refusal, nothing written
 == test/reject/inline_rbs_poly_arm_array_arg_alias_mutated.rb [promote] rc=0
 == test/reject/inline_rbs_poly_arm_array_arg_mutated.rb [default] rc=1
-spinel: test/reject/inline_rbs_poly_arm_array_arg_mutated.rb:19: an Array of another kind is passed to `take`'s parameter `kinds`, which an rbs seed pins to Array[Integer] and the method mutates: the argument would be copied into it, so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or leave the parameter's element type to inference.
+spinel: test/reject/inline_rbs_poly_arm_array_arg_mutated.rb:19: a general Array is passed to `take`'s parameter `kinds`, declared Array[Integer], which the method mutates: the argument would be copied into an Array[Integer], so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or declare the parameter as Array[untyped].
 spinel: 1 refusal, nothing written
 == test/reject/inline_rbs_poly_arm_array_arg_mutated.rb [promote] rc=0
-== test/reject/inline_rbs_seeded_array_arg_mutated.rb [default] rc=1
-spinel: test/reject/inline_rbs_seeded_array_arg_mutated.rb:17: an Array of another kind is passed to `take`'s parameter `kinds`, which an rbs seed pins to Array[Integer] and the method mutates: the argument would be copied into it, so the mutation would not reach the caller's array. Build the argument as an Array[Integer], or leave the parameter's element type to inference.
-spinel: 1 refusal, nothing written
-== test/reject/inline_rbs_seeded_array_arg_mutated.rb [promote] rc=0
 == test/reject/instance_eval_def_shadowed_path.rb [default] rc=1
 spinel: test/reject/instance_eval_def_shadowed_path.rb:10: a method defined in an instance_eval block on a receiver other than a class or module the program names is not supported: name the receiver (`def Klass.m`) instead
 == test/reject/instance_eval_def_shadowed_path.rb [promote] rc=1

@@ -1,0 +1,31 @@
+:each
+[]
+true
+:argument
+:each
+[]
+true
+:each
+[]
+true
+:each
+[7]
+true
+NameError
+:each
+:each
+[]
+:each
+[]
+"3 is not a symbol nor a string"
+:converted
+:each
+[]
+"wrong number of arguments (given 0, expected 1..2)"
+"wrong number of arguments (given 0, expected 1..2)"
+:reduce
+"wrong number of arguments (given 0, expected 1..2)"
+:argument
+:count
+[3]
+true

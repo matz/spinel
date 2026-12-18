@@ -3727,8 +3727,18 @@ static int is_bare_super(Compiler *c, int e) {
    count, or -1 when there are more than `max`. */
 static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const char *mname,
                                int *tcls, const char **tiv, int max) {
-  int n = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  int n = 0, nd = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  /* (cid and its descendants, in class order as the walk of every class asking is_descendant took them: a container
+     walk asks this for each getter call it meets, and that walk was most of a large program's analysis) */
+  const int *ds = comp_descendants(c, cid, &nd);
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(nd + 1)), nk = 0;
+  for (int i = 0, put = 0; i <= nd; i++) {
+    if (!put && (i == nd || ds[i] > cid)) { ks[nk++] = cid; put = 1; }
+    if (i < nd && ds[i] != cid) ks[nk++] = ds[i];
+  }
+  for (int ki = 0; ki < nk; ki++) {
+    int k = ks[ki];
     if (k != cid && !is_descendant(c, k, cid)) continue;
     const char *ivs[8];
     int niv = 0, defcls = -1, supered = 0;
@@ -3782,13 +3792,14 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
         for (int j = 0; j < n; j++)
           if (tcls[j] == cc && sp_streq(tiv[j], ivs[i])) seen = 1;
         if (seen) continue;
-        if (n >= max) return -1;
+        if (n >= max) { free(ks); return -1; }
         tcls[n] = cc;
         tiv[n] = dci->ivars[ivx];
         n++;
       }
     }
   }
+  free(ks);
   return n;
 }
 
@@ -6922,7 +6933,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
     }
     else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
              ty_is_array(infer_type(c, argv[0])) &&
-             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0)) {
+             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0 ||
+              (ty_is_array(infer_type(c, recv)) && unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0))) {
       /* replace(other) makes the other's elements the receiver's WHOLE
          contents, which is the same evidence about what it holds -- and a
          local's static type is an upper bound, so the union answers here as
@@ -6935,8 +6947,14 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          argument by its type, and the receiver by having an array written
          into it somewhere. Without the first, `h1.replace(h2)` widened a
          hash local into an array; without the second, `h.replace([1, 2])`
-         did -- and each stopped compiling. */
+         did -- and each stopped compiling. A parameter an Array was bound
+         to is one too: it is the caller's Array, which the binding widens
+         with what the method stores, as it does for a concat, the other
+         Array's boxed elements included (cat_argv: `[2, "s"]`) (838). */
       is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
+      if (!recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
+        cat_argv = argv; cat_an = an;
+      }
     }
     else if (name && sp_streq(name, "default_proc=") && an == 1) {
       /* installing a default proc needs the poly-valued variant (the proc
@@ -8824,7 +8842,19 @@ static int pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, i
    rest of the round reads each slot as its writes derived it, as before, and
    lv_keep_decisions puts the pins back at its end. */
 static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind newt, int val_node) {
-  if (!lv || lv->is_block_param) return 0;
+  if (!lv) return 0;
+  /* A block parameter is typed from its yields (infer_block_params); a write the block's body makes to one a
+     nested block captures, which keeps its slot (desugar_reassigned_block_params), widens it as a parameter's
+     body write does (`|n| n = {} if c; [1].each { p n }`: the Integer slot was given the hash) */
+  if (lv->is_block_param) {
+    /* (a container: another value a write gives one keeps converting into the slot's type, as it did;
+       and the program's own parameter: one a lowering made, `&b` forwarded as a block, is written its
+       Array as before, which widened it every round and the fixpoint did not settle) */
+    if (strncmp(lv->name, "__", 2) == 0) return 0;
+    int ctr = ty_is_array(newt) || ty_is_hash(newt) || (newt == TY_POLY && val_node >= 0 && an_empty_container_kind(c, val_node));
+    if (!ctr || lv->type == TY_UNKNOWN || ty_unify(lv->type, newt) != TY_POLY) return 0;
+    return slot_take(c, lv, newt, val_node);
+  }
   /* Params are typed from call sites (monotonic widen); a body assignment
      of a different type widens them too (e.g. `x = "s"` in an int param's
      body -> poly). Only widen -- never let an unknown RHS reset them. */
@@ -16732,8 +16762,9 @@ static int ivar_writes_all_empty_array(Compiler *c, int cls, const char *ivn) {
    a call that needs the element kind (`list.partition { }`) had been left
    without one. An instance variable the re-narrow clears is filled again by
    the next binding. 1 on a change. */
-static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
+static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, const char *pname) {
   const NodeTable *nt = c->nt;
+  int provided = arg;
   arg = nt_paren_single(c->nt, arg);
   TyRef slot = NULL;
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
@@ -16754,6 +16785,9 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
   if (!slot || (*slot != TY_UNKNOWN && !ty_is_array(*slot))) return 0;
   TyKind was = *slot, now = was;
   if (!fold_evidence(&now, 1, 0, TY_UNKNOWN, elem) || !ty_is_array(now) || now == was) return 0;
+  /* (a pushing callee's record holds only where the Array goes nowhere
+     else in it: param_fill_reads_safe) */
+  if (m && !param_fill_reads_safe(c, m, pname, provided)) return 0;
   ty_ref_set(c, slot, now);
   return 1;
 }
@@ -17220,7 +17254,7 @@ static int cext_pin_array_producer(Compiler *c, int v) {
     nt_replace_ref_in_place(nt, parent, v, parens);
     nt_replace_arr_in_place(nt, parent, v, parens);
   }
-  nt->version++;
+  nt_version_bump_unnoted(nt);
   for (int q = 0; q < c->nscopes; q++) {
     Scope *other = &c->scopes[q];
     if (q != si && other->body == scope->body) {
@@ -17570,7 +17604,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
          became the general Array, and the call converted it into a copy of
          the declared kind that took the callee's pushes in its place */
       if (anode >= 0 && ty_is_array(decl) && decl != TY_POLY_ARRAY)
-        changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl));
+        changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl), NULL, NULL);
       /* An untyped one is the boxed parameter the binding gives it anyway,
          and goes on to the reverse binding: the caller's Array the method
          pushes into is that Array, not a copy of it */
@@ -17683,7 +17717,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     if (boxed_unknown && p->type == TY_POLY) p->poly_dispatch_widened = 1;
     /* Reverse binding for an empty `[]` the method fills (fill_empty_array_arg) */
     if (p->push_fill_elem != TY_UNKNOWN)
-      changed |= fill_empty_array_arg(c, anode, p->push_fill_elem);
+      changed |= fill_empty_array_arg(c, anode, p->push_fill_elem, m, m->pnames[i]);
     changed |= bind_empty_hash_arg(c, p->type, anode);
     /* ...and a parameter of the caller handed on as it came, which no call
        site has typed: every one passed an empty `{}`, or nothing settled.
@@ -30235,9 +30269,12 @@ int infer_block_params(Compiler *c) {
          is; the receiver does, and it says poly. Keeping the array type
          assigned the loop's sp_RbVal element to an sp_FloatArray * and the
          program did not compile. */
-      if (pt == TY_UNKNOWN || !pure_block_param(c, s, p0)) continue;
-      lv_set_type(lv, pt); changed = 1;
-      continue;
+      if (pt == TY_UNKNOWN) continue;
+      if (pure_block_param(c, s, p0)) { lv_set_type(lv, pt); changed = 1; continue; }
+      /* ...and the program's own parameter its body assigns an Array, one a nested block captures (the body's
+         write did not split it from its slot, desugar_reassigned_block_params): the slot holds the element
+         and the Array both, as CRuby's does (`|n| n = nil.to_a if c; [1].each { p n }`) */
+      if (!block_param_is_programs(c, block, 0)) continue;
     }
     if (bp_keeps_oa_pin(lv, pt)) continue;
     if (lv_widen(lv, pt)) changed = 1;

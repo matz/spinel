@@ -386,24 +386,24 @@ static void fx_global_init(void) {
      require (sp_require_preloaded of spinel_parse.c), and splices the
      files of its builtins directory for RbConfig and Gem, which CRuby has
      before the program (sp_splice_named_builtin) */
-  fx_autoload_set(L.object, sp_sym_intern("Set"), "set");
+  fx_autoload_builtin(L.object, sp_sym_intern("Set"), "set");
   /* --disable-gems: neither is defined before the program, as in CRuby
      with no RubyGems (a require of rbconfig or rubygems defines them) */
   if (fx_gems) {
-    fx_autoload_set(L.object, sp_sym_intern("RbConfig"), FX_BUILTINS_DIR "/rbconfig.rb");
-    fx_autoload_set(L.object, sp_sym_intern("Gem"), FX_BUILTINS_DIR "/gem.rb");
+    fx_autoload_builtin(L.object, sp_sym_intern("RbConfig"), FX_BUILTINS_DIR "/rbconfig.rb");
+    fx_autoload_builtin(L.object, sp_sym_intern("Gem"), FX_BUILTINS_DIR "/gem.rb");
   }
   /* ThreadGroup and ObjectSpace: files of the builtins directory that
      spinel splices when a program names them (the finalizers of
      ObjectSpace bind to the runtime with native_func) */
-  fx_autoload_set(L.object, sp_sym_intern("ThreadGroup"), FX_BUILTINS_DIR "/thread_group.rb");
-  fx_autoload_set(L.object, sp_sym_intern("ObjectSpace"), FX_BUILTINS_DIR "/object_space.rb");
-  fx_autoload_set(L.object, sp_sym_intern("MonitorMixin"), FX_BUILTINS_DIR "/monitor_mixin.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("ThreadGroup"), FX_BUILTINS_DIR "/thread_group.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("ObjectSpace"), FX_BUILTINS_DIR "/object_space.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("MonitorMixin"), FX_BUILTINS_DIR "/monitor_mixin.rb");
   /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
      a lazy chain to a loop and has no Lazy object in its runtime. */
-  fx_autoload_set(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
+  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
-  fx_autoload_set(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */
   sp_PolyArray *argv = sp_PolyArray_new();
   SP_GC_ROOT(argv);

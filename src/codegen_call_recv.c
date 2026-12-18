@@ -7152,7 +7152,7 @@ static int emit_hash_update(Compiler *c, int id, int recv, TyKind rt, const char
     buf_printf(b, " _t%d; })", tr);
     return 1;
   }
-  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
+  if (an_hash_merge_splat(nt, id))
     return emit_hash_merge_sources(c, id, recv, rt, b);
   if (rt == TY_POLY_POLY_HASH && (block < 0 || nt_kind(nt, block) == NK_BlockArgumentNode)) {
     for (int i = 0; i < argc; i++) {
@@ -7781,6 +7781,8 @@ else {
       }
       if (is_hash_merge_bang(name))
         return emit_hash_update(c, id, recv, rt, name, argc, argv, b);
+      if (sp_streq(name, "merge") && an_hash_merge_splat(nt, id))
+        return emit_hash_merge_sources(c, id, recv, rt, b);
       if (sp_streq(name, "merge") && argc == 1)
         return emit_hash_merge(c, id, recv, argv[0], rt, hn, b);
       if (sp_streq(name, "delete") && argc == 1 && nt_ref(nt, id, "block") >= 0 &&

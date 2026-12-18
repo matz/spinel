@@ -6469,6 +6469,9 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
   int recv = nt_ref(nt, id, "receiver");
   int an; const int *av0 = nt_call_args(nt, id, &an);
   if (!nm || recv < 0 || an < 2 || an > 64) return 0;
+  /* A source list with splats owns one conflict block. Keep it together
+     so expansion completes before the block operand is evaluated. */
+  if (an_hash_merge_splat(nt, id)) return 0;
   const char *mname = sp_streq(nm, "merge!") ? "merge!" : sp_streq(nm, "update") ? "update" : "merge";
   int base = nt->count;
   int av[64];

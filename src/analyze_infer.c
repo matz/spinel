@@ -11253,9 +11253,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
     { *out = TY_POLY; return 1; }
   /* find_all is NOT the third spelling of select: Hash#select answers a Hash,
      Hash#find_all the [k, v] pairs as an Array, whatever the receiver turns
-     out to be. */
+     out to be. (Not where a class of the program defines or reads the
+     name: its method's answer is one of the call's, an Integer reader's
+     beside the Array.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && argc == 0 &&
-      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY)
+      sp_streq(name, "find_all") && infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
   /* `poly.each_slice(n) { }` / `each_cons(n) { }` answer the receiver, whatever
      kind it turns out to be -- an Array for an Array, the Hash itself for a

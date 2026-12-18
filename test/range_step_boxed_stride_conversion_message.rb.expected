@@ -1,0 +1,18 @@
+"no implicit conversion of Hash into String"
+"no implicit conversion of Array into String"
+"no implicit conversion of Symbol into String"
+"no implicit conversion of nil into String"
+"no implicit conversion of true into String"
+"no implicit conversion of Float into String"
+"no implicit conversion of Rational into String"
+["a", "c", "e"]
+"no implicit conversion of Float into String"
+"Hash can't be coerced into Float"
+"Array can't be coerced into Float"
+":a can't be coerced into Float"
+"nil can't be coerced into Float"
+"true can't be coerced into Float"
+[1.0]
+[1.0, 2.0]
+[1.0]
+[1.0, 1.5, 2.0]

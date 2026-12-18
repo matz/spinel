@@ -1,0 +1,5 @@
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of Integer into Proc"
+[4, 5]
+[4]
+[:mm, :zz]

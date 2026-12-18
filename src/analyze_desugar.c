@@ -33080,7 +33080,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        Array emitters left it to the method no class answers. */
     if (g_enum_late) {
       int lb = nt_ref(nt, id, "block");
-      if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode) continue;
+      if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode && !nt_int(nt, id, "enum_stream_walk", 0)) continue;
       if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && (sp_streq(name, "group_by") || rt == TY_POLY_ARRAY))) continue;
     }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);

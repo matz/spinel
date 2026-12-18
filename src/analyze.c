@@ -15668,7 +15668,8 @@ static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
   for (int i = 0; nm && rows[i].name; i++) if (sp_streq(nm, rows[i].name)) { row = i; break; }
   if (row < 0 || builtin_enum_name_index(nt_str(nt, id, "name")) < 0) return 0;
   int blk = nt_ref(nt, id, "block");
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_int(nt, id, "enum_super", 0)) return 0;
+  int pass = nt_kind(nt, blk) == NK_BlockArgumentNode && cid == comp_core_class(c, CORE_RANGE);
+  if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockNode) || nt_int(nt, id, "enum_super", 0)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
   if (an < rows[row].lo || an > rows[row].hi || nt_argv_has_splat(nt, av, an)) return 0;
   for (int i = 0; i < an; i++)
@@ -15679,6 +15680,10 @@ static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
   int owner = es >= 0 ? c->scopes[es].class_id : -1;
   if (owner < 0 || owner >= c->nclasses || c->classes[owner].enum_yield_arity != 1 ||
       c->classes[owner].enum_yield_packed) return 0;
+  if (pass) {
+    int ready = an_stream_block_pass(c, id, blk);
+    if (ready <= 0) return ready;
+  }
   nt_node_set_int(nt, id, "enum_stream_walk", 1);   /* (desugar_builtin_enum_calls) */
   return 1;
 }
@@ -16082,7 +16087,11 @@ static int desugar_enum_method_recv(Compiler *c) {
            Enumerable call, including an undef followed by a definition. */
         if (an_guard_range_each(c, id, recv) >= 0) { changed = 1; continue; }
         if (!is_each_window(nm) && enum_stream_rename(c, id, rcid)) { changed = 1; continue; }
-        if (enum_stream_builtin_walk(c, id, rcid)) continue;
+        int streamed = enum_stream_builtin_walk(c, id, rcid);
+        if (streamed) {
+          if (streamed < 0) changed = 1;   /* split a possibly nil block pass */
+          continue;
+        }
         int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));
         if (returns_self) nt_node_set_int(nt, id, "enum_self_result", recv);
         if (!enum_hold_range_operands(c, id)) continue;

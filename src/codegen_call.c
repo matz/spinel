@@ -8307,6 +8307,7 @@ static ArmArgEffect arm_conversion_effect(Compiler *c, TyKind at, int at_h, TyKi
   /* Unboxing can rebuild a typed container. A String handle may have
      to be materialized from bytes. */
   if (at == TY_POLY && !ty_is_untyped(pt)) return AA_ALLOC;
+  if (seeded_array_kind_mismatch(pt, at)) return AA_ALLOC;
   if (pt_h && at == TY_STRING && !at_h) return AA_ALLOC;
   if (pt == TY_BIGINT && at != TY_BIGINT && ty_is_numeric(at)) return AA_ALLOC;
   return AA_HELD;
@@ -10843,6 +10844,15 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
     buf_printf(g_pre, "; SP_GC_ROOT(_t%d); ", t);
     buf_printf(pa, "_t%d", t);
   }
+  /* an Array of another kind into a seed-pinned typed Array parameter:
+     boxed, then read back through the parameter's converting entry, as
+     emit_array_store_value converts a store (cplan_arm_args_fit keeps the arm) */
+  else if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt, at)) {
+    Buf bx; memset(&bx, 0, sizeof bx);
+    emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, &bx);
+    emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", pa);
+    free(bx.p);
+  }
   /* a subclass argument into an ancestor-typed parameter: layout-compatible,
      but C wants it spelled (#3418) */
   else { emit_obj_upcast_prefix(c, pt, at, pa); buf_puts(pa, tn); }
@@ -11204,6 +11214,8 @@ static ArmArgEffect emit_poly_arm_param(Compiler *c, Scope *ms, int a, const Arg
       /* the general Array the arm rebuilds (emit_poly_temp_as) is a copy */
       if (pt == TY_POLY_ARRAY && ty_is_prim_array(at))
         refuse_copied_array_arg(c, ms, a, A->argv[k], at);
+      if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt, at))
+        refuse_copied_poly_array_arg(c, ms, a, A->argv[k], pt);
       emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[k], at, at_h, read_root, pa);
       return arm_conversion_effect(c, at, at_h, pt, pt_h);
     }

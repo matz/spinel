@@ -2787,6 +2787,7 @@ void ahead_body_leave(Compiler *c);
 void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b);
 void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at);
+void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt);
 int declare_default_locals(Compiler *c, Scope *m, int dnode);
 int arg_wants_root(Compiler *c, TyKind pt, int provided);
 int boxed_arg_wants_root(Compiler *c, int node);   /* codegen_call_class.c */

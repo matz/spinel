@@ -20900,6 +20900,10 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
     /* a typed Array into a general Array parameter (an `Array[untyped]`
        signature) is rebuilt boxed at the arm, as a direct call rebuilds it */
     if (pt0 == TY_POLY_ARRAY && ty_is_prim_array(at0)) continue;
+    /* an Array of another kind into a parameter an --rbs seed pins to a typed
+       Array is converted at the arm, as a direct call and a store convert it
+       (seeded_array_kind_mismatch): dropping the arm raised NoMethodError */
+    if (pv0 && pv0->rbs_seeded && seeded_array_kind_mismatch(pt0, at0)) continue;
     int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
     int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
     if (pc && ac && pt0 != at0 &&

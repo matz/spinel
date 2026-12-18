@@ -8086,9 +8086,30 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
    (depth-limited)? Asked about a poly-array parameter a caller wants to
    pass a TYPED array to. */
 static int param_rebound_first(Compiler *c, Scope *m, const char *name);
+typedef struct { const char *name; const char *alias[8]; int n; } ArrayAliasScan;
+
+static NtWalkAction array_alias_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  ArrayAliasScan *u = ud; (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return NT_WALK_SKIP;
+  if (k != NK_LocalVariableWriteNode || u->n >= 8) return NT_WALK_CONTINUE;
+  int v = nt_ref(nt, id, "value");
+  const char *wn = nt_str(nt, id, "name");
+  if (v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && wn && !sp_streq(wn, u->name)) {
+    const char *vn = nt_str(nt, v, "name");
+    if (vn && sp_streq(vn, u->name)) u->alias[u->n++] = wn;
+  }
+  return NT_WALK_CONTINUE;
+}
+
 static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 3 || mi < 0) return 0;
+  /* matching the name alone missed `a = name; a << x`, which mutates the same array */
+  ArrayAliasScan as = { name, {0}, 0 };
+  if (c->scopes[mi].body >= 0) nt_walk_preorder(nt, c->scopes[mi].body, array_alias_cb, &as);
+  for (int i = 0; i < as.n; i++)
+    if (scope_mutates_array_local(c, mi, as.alias[i], depth + 1)) return 1;
   for (int q = comp_scall_first(c, mi); q >= 0; q = comp_scall_next(c, q)) {
     int r = nt_ref(nt, q, "receiver");
     if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode) {
@@ -8304,8 +8325,11 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
    `idx` of `m`, an Array[Integer] / [String] / [Float] its RBS seed
    declares, takes as a copy of its kind, which the method mutates: the
    mutation would not reach the caller's array (#825). */
-static void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
+void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
   int direct = 0;
+  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
+  /* an inferred typed Array parameter took this copy before seeds existed (late_ivar_widen_keeps_global_store) */
+  if (!p || !p->rbs_seeded) return;
   if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
     const char *k = pt == TY_INT_ARRAY ? "Integer" : pt == TY_STR_ARRAY ? "String" : "Float";
     char msg[512];

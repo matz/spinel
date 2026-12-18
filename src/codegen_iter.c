@@ -3602,7 +3602,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_indent(&sw, indent + 1);
       Buf rs = {0};
       CgPre sv_pre = cg_pre_enter(&rs, 0);
-      emit_blank_slate_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
+      emit_held_receiver_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
       cg_pre_leave(sv_pre);
       buf_printf(&sw, "{ %s }\n", rs.p ? rs.p : "");
       free(rs.p);
@@ -3721,14 +3721,13 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       g_n_argov + 1 <= MAX_ARG_OVERRIDE) {
     int ts = ++g_tmp, tf = ++g_tmp;
     Buf ab = {0}, fb = {0};
-    int slot = view_bind_temp(recv, ts);
     /* the arm's own call declines where it is the gap (the String or IO
        emission has no route for it), not where a call in the block it
        splices is (ArmCtx.gap_watch) */
     int str_gap = 0, io_gap = 0;
     if (str_iter) {
-      int gw = view_push_gap_watch(id, &str_gap);
-      int v = view_push(c, recv, TY_STRING);
+      ViewMark vm = view_bind_typed_temp(c, recv, ts, TY_STRING);
+      view_push_gap_watch(id, &str_gap);
       /* analysis renames a String's each_grapheme_cluster to each_char (the
          two agree over the text spinel carries); this receiver was not a
          String then, so the arm takes the same spelling for its emission */
@@ -3739,19 +3738,14 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_stmt(c, id, &ab, indent + 2);
       g_grapheme_call = sv_graph;
       if (graph) nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-      view_pop(c, v);
-      view_pop(c, gw);
+      view_unwind(vm);
     }
     if (io_iter) {
-      view_unbind(slot);
-      view_bind_temp(recv, tf);
-      int gw = view_push_gap_watch(id, &io_gap);
-      int v = view_push(c, recv, TY_IO);
+      ViewMark vm = view_bind_typed_temp(c, recv, tf, TY_IO);
+      view_push_gap_watch(id, &io_gap);
       emit_stmt(c, id, &fb, indent + 2);
-      view_pop(c, v);
-      view_pop(c, gw);
+      view_unwind(vm);
     }
-    view_unbind(g_n_argov - 1);
     int str_arm = ab.p && !strstr(ab.p, "sp_raise_nomethod(") && !str_gap;
     int io_arm = fb.p && !strstr(fb.p, "sp_raise_nomethod(") && !io_gap;
     if (str_arm || io_arm) {
@@ -3969,6 +3963,20 @@ void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b) {
   if (whole && depth == 0)
     buf_printf(b, "%s(%.*soget(%s)", oint_box(et), (int)(gl - 4), src, src + gl);
   else emit_boxed_text(c, et, src, b);
+}
+
+/* A native String element goes into the block's own slot. A nested write
+   or another dispatch arm can require a box even on the String arm. */
+void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local,
+                         const char *element, Buf *b) {
+  Scope *scope = param ? comp_scope_of(c, block) : NULL;
+  LocalVar *slot = scope ? scope_local(scope, param) : NULL;
+  if (slot && slot->type == TY_POLY)
+    buf_printf(b, " lv_%s = SP_SEBOX(%s);", local, element);
+  else if (elem_param_is_handle(c, slot, TY_STRING))
+    buf_printf(b, " lv_%s = %s;", local, element);
+  else
+    buf_printf(b, " const char *lv_%s = sp_strbuf_read(%s);", local, element);
 }
 
 /* Block iteration lowered to an inline C for-loop. Handles n.times,
@@ -5878,10 +5886,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int args = nt_ref(nt, id, "arguments");
     int sp_argc = 0; const int *sp_argv = args >= 0 ? nt_arr(nt, args, "arguments", &sp_argc) : NULL;
     if (sp_argc > 2) return 0;
-    TyKind et = TY_STRING;
-    Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    int use_shadow_sp = clv0 && clv0->type != et && et != TY_UNKNOWN;
+    Scope *csc = p0_orig ? comp_scope_of(c, block) : NULL;
+    LocalVar *slot = csc ? scope_local(csc, p0_orig) : NULL;
+    int use_shadow_sp = slot && slot->type != TY_STRING && slot->type != TY_POLY;
     int tm = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     iter_hold_built_str_recv(c, recv, sp_argv, sp_argc, &rb, b, indent);
@@ -5937,13 +5944,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     }
     else {
       if (p0) {
-        LocalVar *splv = (csc && p0_orig) ? scope_local(csc, p0_orig) : clv0;
-        if (!splv) splv = clv0;
+        char elem[64];
+        snprintf(elem, sizeof elem, "sp_StrArray_get_e(_t%d, _t%d)", tm, ti);
         emit_indent(b, spIndent);
-        /* (one representation: the element into the variable's face) */
-        int sph = repr_of_slot(c, splv).handle;
-        buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", p0,
-                   str_handle_face_open(sph), tm, ti, str_handle_face_close(sph));
+        emit_str_elem_param(c, block, p0_orig, p0, elem, b);
+        buf_puts(b, "\n");
       }
       emit_loop_body(c, body, b, spIndent);
     }
@@ -7192,6 +7197,14 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
   return 1;
 }
 
+/* A native walk keeps a generator's feed and takes each_with_object's
+   pair as one item. The proc path would spread the pair into two args. */
+static void emit_collector_test(Buf *b, int op, int walk) {
+  buf_printf(b, "if (_t%d != -1", op);
+  if (walk) buf_printf(b, " && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP", op, op);
+  buf_puts(b, ") ");
+}
+
 /* emit_iteration_stmt_body's Array#each_with_index, zip with a block, and
    each / each_pair on a poly value dispatched at run time (answers 1
    emitted, 0 declined, -1 to go on) */
@@ -7514,6 +7527,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     /* inside an Enumerable definition the walk of its own receiver reports
        the method called (enum_walk_name) */
     const char *wn = enum_walk_name(c, id, recv, name);
+    int memo_walk = is_with_object_alias(wn);
     emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
     emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
     emit_walk_arity_raise(c, id, recv, name, ta, indent, b);
@@ -7528,13 +7542,14 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        takes the block as a proc, run by the collector on the Enumerator's
        source (sp_enum_collector_each). Only a program that makes one has
        the arm, and analysis celled the block's captures for it. */
-    int coll = is_each_name(wn) && an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
+    int coll = an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
     if (coll) {
       int top = ++g_tmp, tproc = ++g_tmp;
       Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
       emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
       emit_indent(b, indent);
-      buf_printf(b, "if (_t%d != -1) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", top, tproc, pb.p ? pb.p : "NULL", tproc);
+      emit_collector_test(b, top, memo_walk);
+      buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
       if (twres) buf_printf(b, "_t%d = ", twres);
       buf_printf(b, "sp_enum_collector_each(_t%d, _t%d, _t%d); }\n", ta, top, tproc);
       emit_indent(b, indent); buf_puts(b, "else {\n");
@@ -8220,14 +8235,11 @@ static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, con
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_boxed(c, recv, &rb);
   Buf ab; memset(&ab, 0, sizeof ab);
-  int slot = view_bind_temp(recv, ts);
   int gap = 0;
-  int gw = view_push_gap_watch(id, &gap);
-  int v = view_push(c, recv, TY_STRING);
+  ViewMark vm = view_bind_typed_temp(c, recv, ts, TY_STRING);
+  view_push_gap_watch(id, &gap);
   emit_stmt(c, id, &ab, indent + 2);
-  view_pop(c, v);
-  view_pop(c, gw);
-  view_unbind(slot);
+  view_unwind(vm);
   if (!ab.p || gap || strstr(ab.p, "sp_raise_nomethod(")) { free(rb.p); free(ab.p); return -1; }
   if (node_is_grapheme(c->nt, id) && nt_str(c->nt, id, "written_name")) name = nt_str(c->nt, id, "written_name");
   emit_indent(b, indent); buf_puts(b, "{\n");
@@ -8331,12 +8343,25 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent + 1);
         buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
         emit_indent(b, indent + 1);
-        buf_printf(b, "if (_t%d != -1 && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ",
-                   top, top, top, tproc, pb.p ? pb.p : "NULL", tproc);
+        emit_collector_test(b, top, 1);
+        buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
         if (tres) buf_printf(b, "_t%d = ", tres);
         buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);
         emit_indent(b, indent + 1); buf_puts(b, "else {\n");
         free(pb.p);
+      }
+      /* a gsub or gsub! Enumerator's substitution, walked match by match with the block's values
+         (sp_enum_gsub_walk_next, as with_index walks it): each's block is the replacement's, where a
+         Ruby-written builtin (each_with_object's) runs it. Only a program that calls gsub has the walk. */
+      int tgw = (an_calls_named_first(c, "gsub") >= 0 || an_calls_named_first(c, "gsub!") >= 0) ? ++g_tmp : 0;
+      int tga = tgw ? ++g_tmp : 0, tgp = tgw ? ++g_tmp : 0, tgd = tgw ? ++g_tmp : 0;
+      if (tgw) {
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_GsubWalk _t%d; sp_enum_gsub_walk_init(&_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d.pat); SP_GC_ROOT_STR(_t%d.s); SP_GC_ROOT(_t%d.out);\n",
+                   tgw, tgw, te, tgw, tgw, tgw);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : NULL; SP_GC_ROOT(_t%d); int _t%d = 0, _t%d = 0;\n",
+                   tga, tgw, tga, tgp, tgd);
       }
       /* the walk starts here and reads a copy of its own
          (sp_enum_walk) */
@@ -8407,6 +8432,14 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, li);
       buf_puts(b, "for (;;) {\n");
       emit_indent(b, li + 1);
+      /* (the match before's block value goes in ahead of the next search) */
+      if (tgw) {
+        buf_printf(b, "if (SP_UNLIKELY(_t%d.e != NULL)) { if (_t%d) sp_enum_gsub_walk_put(&_t%d, _t%d); _t%d = 1; "
+                      "if (!sp_enum_gsub_walk_next(&_t%d, _t%d)) { _t%d = 1; break; } _t%d = sp_PolyArray_get(_t%d, sp_PolyArray_length(_t%d) - 1); }\n",
+                   tgw, tgp, tgw, tbv, tgp, tgw, tga, tgd, tv, tga, tga);
+        emit_indent(b, li + 1);
+        buf_puts(b, "else ");
+      }
       /* The live String byte walk and bsearch each have a separate cursor. */
       if (live_walk) {
         buf_printf(b, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
@@ -8473,6 +8506,13 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       emit_indent(b, li);
       buf_puts(b, "}\n");
+      /* (a substitution walked to its end: gsub! changes the receiver, and each answers what gsub answers) */
+      if (tgw) {
+        emit_indent(b, li);
+        buf_printf(b, "if (_t%d) { ", tgd);
+        if (tres) buf_printf(b, "_t%d = ", tres);
+        buf_printf(b, "sp_enum_gsub_walk_finish(&_t%d); }\n", tgw);
+      }
       if (!region) {
         emit_indent(b, indent + 1);
         buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);

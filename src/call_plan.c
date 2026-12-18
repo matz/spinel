@@ -8865,7 +8865,7 @@ static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name) {
   return id >= 0 && cls >= 0 &&
          (ct_version_named(c, name) || conditional_guard_method_side(c, cls, 1, name) >= 0) &&
          (ver_cside_reads(c, cls, name) || !cplan_cmethod_later(c, id, cls, name)) &&
-         !respond_to_missing_cmethod_answers(c, id, cls) && !elab_method_reflected(c, name, 1);
+         !respond_to_missing_cmethod_answers(c, id, cls) && (!elab_method_reflected(c, name, 1) || ver_cside_reads(c, cls, name));
 }
 static int ver_entry_vis(const Compiler *c, int scope) {
   for (int i = 0; i < c->nver_entries; i++)

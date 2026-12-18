@@ -1268,6 +1268,7 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
   free(fallback.p);
 }
 
+static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
     NodeKind ak = nt_kind(nt, argv[0]);
@@ -1900,6 +1901,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_presence_arms(c, &pl, key, &arms);
         cplan_presence_list_free(&pl);
       }
+      size_t start_len = b->len;
       if (boxed) buf_puts(b, "sp_box_bool(");
       if (t) buf_printf(b, "({ sp_Class _c%d = ", t);
       else buf_puts(b, "sp_refl_method_defined(");
@@ -1913,16 +1915,38 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       else buf_puts(b, self_cls);
       if (t) buf_printf(b, "; %ssp_refl_method_defined(_c%d", arms.p, t);
       free(arms.p);
+      Buf nm = {0};
       if (nty == TY_POLY) {
-        buf_puts(b, ", sp_sym_to_s_frozen(sp_thread_local_key(");
-        emit_boxed(c, argv[0], b);
-        buf_puts(b, ")");
+        buf_puts(&nm, "sp_sym_to_s_frozen(sp_thread_local_key(");
+        emit_boxed(c, argv[0], &nm);
+        buf_puts(&nm, "))");
       }
       else {
-        buf_puts(b, nty == TY_SYMBOL ? ", sp_sym_to_s_frozen(" : ", (");
-        emit_expr(c, argv[0], b);
+        buf_puts(&nm, nty == TY_SYMBOL ? "sp_sym_to_s_frozen(" : "(");
+        emit_expr(c, argv[0], &nm);
+        buf_puts(&nm, ")");
       }
-      buf_printf(b, "), %d, %d)%s%s", mask, inherit_lit, t ? "; })" : "", boxed ? ")" : "");
+      /* (a constant class's names whose visibility at the call is not the one the table holds, a word a later
+         statement or a class method's run makes: their answers at the call, as a literal name's) */
+      Buf site = {0};
+      int sn = 0;
+      if (!t) {
+        sn = ++g_tmp;
+        char nv[24];
+        snprintf(nv, sizeof nv, "_mdn%d", sn);
+        if (!md_site_vis_arms(c, id, recv, inherit_lit, mask, nv, &site)) sn = 0;
+      }
+      if (sn) {
+        /* (the receiver, a constant, runs nothing: the name is read first, into the arms' variable) */
+        Buf pre = {0};
+        buf_printf(&pre, "({ const char *_mdn%d = %s; %s", sn, nm.p, site.p);
+        buf_insert_at(b, start_len, pre.p);
+        free(pre.p);
+        buf_printf(b, ", _mdn%d, %d, %d)%s; })", sn, mask, inherit_lit, boxed ? ")" : "");
+      }
+      else buf_printf(b, ", %s, %d, %d)%s%s", nm.p, mask, inherit_lit, t ? "; })" : "", boxed ? ")" : "");
+      free(nm.p);
+      free(site.p);
       return 1;
     }
   }
@@ -8289,6 +8313,43 @@ int refl_md_dynamic_used(Compiler *c) {
   }
   /* (an undef_method or remove_method by a run-time name reads the table: dedit_edit_call) */
   return dedit_edit_used(c);
+}
+
+/* The arms of a run-time name's method_defined? kin on a constant class (recv) at call id, into out over the name
+   in variable nv: each name of the reflection table whose visibility at the call (a later class-body word, a word a
+   class method has run by then) is not the one the table's row answers, as the literal name's call answers it
+   there. 0 for none. */
+static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked);
+static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || inherit < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  int ci = const_node_class_index(c, recv);
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  ReflNames rn, asked;
+  memset(&rn, 0, sizeof rn);
+  memset(&asked, 0, sizeof asked);
+  refl_md_table_names(c, &rn, &asked);
+  refl_free(&asked);
+  int n = 0;
+  unsigned side = inherit ? CT_REACH : CT_OWN;
+  for (int i = 0; i < rn.n; i++) {
+    const char *qm = rn.v[i];
+    if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm) || is_initialize_hook_name(qm)) continue;
+    if (cplan_undefined(c, ci, 0, qm) || cplan_guarded_presence(c, ci, qm, 0, NULL)) continue;
+    CplanPresence tp, sp;
+    cplan_table_presence(c, ci, inherit ? 0 : CT_OWN, qm, &tp);
+    PresenceKind pk = presence_at(c, id, ci, side, qm, &sp);
+    if (!tp.table || sp.undef || pk == PR_ABSENT || !sp.table) continue;
+    int tv = core_bit_of_vis(tp.vis), v = cplan_program_method_vis(c, id, ci, qm, inherit);
+    if (tv < 0) tv = core_bit_of_vis(SP_VIS_PUBLIC);
+    if (v < 0 || core_bit_of_vis(v) == tv) continue;
+    buf_printf(out, "!strcmp(%s, \"", nv);
+    emit_c_escaped(out, qm);
+    buf_printf(out, "\") ? %d : ", (core_bit_of_vis(v) & mask) != 0);
+    n++;
+  }
+  refl_free(&rn);
+  return n;
 }
 
 /* sp_refl_method_defined(klass, name, mask, inherit): what the literal

@@ -16540,6 +16540,8 @@ static int desugar_file_stat_new(Compiler *c) {
   return changed;
 }
 
+static int sd_safe_nav(NodeTable *nt, int recv, const int *body, int n);
+
 static int desugar_string_upto(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16562,12 +16564,39 @@ static int desugar_string_upto(Compiler *c) {
                      comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name")))) continue;
     }
     if (infer_type(c, recv) != TY_STRING || infer_type(c, av[0]) != TY_STRING) continue;
+    /* (an upto the program defines on String is its own) */
+    if (cplan_user(c, id).mi >= 0) continue;
     /* the second argument is the exclusive flag, which is the range's own */
     int excl = 0;
     if (ac == 2) {
       NodeKind ek = nt_kind(nt, av[1]);
       if (ek == NK_TrueNode) excl = 1;
       else if (!(ek == NK_FalseNode)) continue;
+    }
+    /* `s&.upto(t) { }` answers nil for a nil s, which the Range walk would
+       not see: the receiver is held, tested, and the walk is the call in the
+       other arm, `(h = s; h.nil? ? nil : (h..t).each { })` */
+    if (nt_safe_nav(nt, id)) {
+      int base = nt->count, *pre = NULL;
+      int np = sd_hold_call_all(c, id, &pre);
+      if (np < 0) { free(pre); continue; }
+      nt_set_safe_nav(nt, id, 0);
+      int live = bo_shallow_copy(nt, id);
+      nt_pass_flag_clear(nt, live, NT_PF_NODE_IN_PLACE);
+      pre[np] = live;
+      /* (sd_hold_call_all holds the receiver first; only it runs before
+         the test) */
+      int head = np > 0;
+      int guard = sd_safe_nav(nt, nt_ref(nt, live, "receiver"), pre + head, np + 1 - head);
+      pre[head] = guard;
+      int body = ast_stmts(nt, pre, head + 1);
+      free(pre);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      comp_stamp_scope_from(c, base, id);
+      id = live;
+      recv = nt_ref(nt, id, "receiver");
+      av = nt_call_args(nt, id, &ac);
     }
     int rng = nt_new_node(nt, "RangeNode");
     if (rng < 0) continue;
@@ -56043,6 +56072,7 @@ void analyze_program(Compiler *c) {
   g_an_src_nodes = c->nt->count;
   an_note_written_names(c);
   AN_STEP_V("mark_path_builders", mark_path_builders(c));       /* while the names are as written */
+  AN_STEP_V("mark_builtin_nil_tests", mark_builtin_nil_tests(c));   /* before a pass copies a builtin's body */
   elab_note_const_writes(c);   /* before any pass drops or rewrites one (lr_const_seen) */
   AN_PHASE("desugar_register", an_phase_desugar_register(c));
   AN_PHASE("class_structure", an_phase_class_structure(c));

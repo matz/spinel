@@ -46024,6 +46024,25 @@ static int share_block_returns(const Compiler *c, int blk) {
 
 /* Can the scan's subject be trusted, and through which locals' Strings
    (*nm, each the route's `sole` once)? */
+/* Does local read l's String keep no other name: is every other read of
+   the local, in its scope, the receiver of a String method that answers a
+   new value and takes no block (bop_share's BSH_PURE: `s.size`, `s.dup`)?
+   A read assigned, passed or stored (`t = s`) names the String again, and
+   the block then changes the subject through that name. */
+static int scan_local_reads_unaliased(Compiler *c, int l, int at, const int *par) {
+  const NodeTable *nt = c->nt;
+  if (at < 0) return 1;
+  NodeKind k = nt_kind(nt, at);
+  if (nt_is_scope_owner_kind(k)) return 1;
+  if (k == NK_LocalVariableReadNode && at != l && sp_streq(nt_str(nt, at, "name"), nt_str(nt, l, "name"))) {
+    int pc = par ? par[at] : -1;
+    const char *pn = pc >= 0 && nt_kind(nt, pc) == NK_CallNode ? nt_str(nt, pc, "name") : NULL;
+    if (!pn || nt_ref(nt, pc, "receiver") != at || nt_ref(nt, pc, "block") >= 0 || bop_share_named(TY_STRING, pn) != BSH_PURE)
+      return 0;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, at); nt_child_next(nt, &ci, &ch); ) if (!scan_local_reads_unaliased(c, l, ch, par)) return 0; }
+  return 1;
+}
 static int scan_subject_trusted(Compiler *c, int blk, int subj, ScanNamed *nm) {
   const NodeTable *nt = c->nt;
   /* CRuby checks the subject only when the block returns to the scan, and
@@ -46038,8 +46057,15 @@ static int scan_subject_trusted(Compiler *c, int blk, int subj, ScanNamed *nm) {
   ANameSet used = {0};
   if (returns) a_collect_used(c, nt_ref(nt, blk, "body"), &used);
   int ok = 1;
-  for (int i = 0; returns && ok && i < nm->n; i++)
-    ok = !aname_has(&used, nt_str(nt, nm->v[i], "name")) && scan_local_named_fresh(c, nm->v[i], NULL);
+  const int *par = returns && nm->n ? nt_parents((NodeTable *)nt) : NULL;
+  for (int i = 0; returns && ok && i < nm->n; i++) {
+    Scope *ls = comp_scope_of(c, nm->v[i]);
+    int root = ls ? (ls->body >= 0 ? ls->body : nt->root_id) : -1;
+    /* (a parameter's String is the caller's, which has its own names) */
+    LocalVar *lv = ls ? scope_local(ls, nt_str(nt, nm->v[i], "name")) : NULL;
+    ok = !aname_has(&used, nt_str(nt, nm->v[i], "name")) && scan_local_named_fresh(c, nm->v[i], NULL) &&
+         lv && !lv->is_param && !lv->is_block_param && root >= 0 && scan_local_reads_unaliased(c, nm->v[i], root, par);
+  }
   free(used.v);
   return ok;
 }
@@ -46060,7 +46086,7 @@ static void mark_scan_rtchecks(Compiler *c) {
       for (int k = 0; k < 4; k++) {
         const char *bp = block_param_name(c, blk, k);
         LocalVar *bv = bp ? scope_local(comp_scope_of(c, blk), bp) : NULL;
-        if (bv && (repr_of_slot(c, bv).handle || (bv->type == TY_POLY && strbuf_any_str_mut(c, bp, comp_scope_of(c, blk))))) {
+        if (bv && (repr_of_slot(c, bv).handle || bv->type == TY_POLY)) {
           /* The matches are new Strings, each held by the parameter alone.
              A block that grows or clears a String in place may grow or
              clear the subject under the scan, which CRuby notices at the

@@ -14868,6 +14868,10 @@ static int loop_break_is_oint(void) {
   return g_ie_next_oint && oint_kind(g_ie_next_ty) && g_loop_break_var == g_ie_next_var;
 }
 
+static int loop_break_is_handle(void) {
+  return g_loop_break_ty == TY_STRING && g_loop_break_var == g_ie_next_var && g_ie_next_handle;
+}
+
 /* A second break from inside ensure can itself be canceled by a raise
    rescued there. Keep the pending loop result rooted until the clause
    finishes. A winning jump bypasses the restore. */
@@ -14878,12 +14882,13 @@ static void emit_ensure_body(Compiler *c, int body, int eid, Buf *b, int indent)
   if (pending >= 0) {
     TyKind ty = g_loop_break_ty;
     int opt = loop_break_is_oint();
+    int handle = loop_break_is_handle();
     emit_indent(b, indent);
     if (opt) buf_puts(b, oint_ctype(ty));
-    else emit_ctype(c, ty, b);
+    else emit_repr_ctype(c, repr_rendered(c, ty, handle), b);
     buf_printf(b, " _t%d = _brkf%d ? %s : %s; ", pending, eid, g_loop_break_var,
-               opt ? oint_nil(ty) : ty == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ty));
-    if (!opt && ty_gc_holds_refs(c, ty) && ty != TY_STR_RANGE) emit_gc_root_tmp_refs_h(c, ty, 1, pending, b);
+               opt ? oint_nil(ty) : handle ? "NULL" : ty == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ty));
+    if (!opt && ty_gc_holds_refs(c, ty)) emit_gc_root_tmp_refs_h(c, ty, handle, pending, b);
     buf_puts(b, "\n");
   }
   emit_stmts(c, body, b, indent);
@@ -22979,6 +22984,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_loop_break_var);
         if (g_ie_res_poly) emit_boxed(c, bvargs[0], b);
         else if (bo) emit_oint_expr(c, bvargs[0], g_ie_next_ty, b);
+        else if (loop_break_is_handle()) emit_strbuf_handle_of(c, bvargs[0], b);
         /* (an object of a class below the loop's value's: the store spells
            the cast, by the slot's kind; not every value, as a nil one into a
            plain Integer slot would take an oint's nil there) */

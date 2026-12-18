@@ -5933,6 +5933,10 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       nt_node_set_ref(nt, n, "subsequent", els);
       bst[nbst++] = n;
     }
+    /* The iterator sees the return value of sum's callback. Keep both
+       the running sum and the buffered summands private to the helper. */
+    if (kind == ES_SUM_OBJECT || kind == ES_SUM || kind == ES_SUM_INIT)
+      bst[nbst++] = nt_new_node(nt, "NilNode");
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", es_block_params(nt, yarity, packed));
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, bst, nbst));

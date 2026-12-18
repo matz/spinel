@@ -119,6 +119,7 @@ int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name);
 int method_call_param_shift(Compiler *c, int mn, int mi);
 void mark_path_builders(Compiler *c);   /* analyze_desugar.c */
+void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 
 /* The local whose write's value infer_write_types is typing, or NULL: a read
    of it there is the write reading itself (`t = t.alias(n)`). analyze.c */

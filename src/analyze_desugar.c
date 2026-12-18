@@ -29491,6 +29491,52 @@ static int fold_if_arm(Compiler *c, int id, int pred, int ans, Scope *s, unsigne
   return 1;
 }
 
+/* Whether `read` (a local read) is an optional parameter of the builtin
+   clone whose one call site (copy_site, by def node) leaves it to its `= nil`
+   default, in a body that never writes it: then it is nil there. Only once
+   the site is the copy's own (its enum_site) and calls it (rewritten onto
+   the copy, the receiver its first argument): before that, the call's
+   arguments are one short of the copy's parameters, and a shared copy (a
+   held name's sends, enum_send_copy_take) may take more calls later. */
+static Scope *copy_omitted_nil_param(Compiler *c, int read, const int *copy_site, int n0) {
+  const NodeTable *nt = c->nt;
+  if (!copy_site || read < 0 || nt_kind(nt, read) != NK_LocalVariableReadNode) return NULL;
+  const char *vn = nt_str(nt, read, "name");
+  Scope *ps = vn ? comp_scope_of(c, read) : NULL;
+  if (!ps || ps->def_node < 0 || ps->def_node >= n0 || copy_site[ps->def_node] < 0 || !ps->pdefault) return NULL;
+  int call = copy_site[ps->def_node];
+  const char *cnm = nt_str(nt, call, "name");
+  if (nt_int(nt, ps->def_node, "enum_site", -1) != call || nt_ref(nt, call, "receiver") >= 0 ||
+      !cnm || !ps->name || !sp_streq(cnm, ps->name)) return NULL;
+  int cn; const int *cv = nt_call_args(nt, call, &cn);
+  if (nt_argv_has(nt, cv, cn, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return NULL;
+  for (int pi = 0; pi < ps->nparams; pi++) {
+    if (!ps->pnames || !ps->pnames[pi] || !sp_streq(ps->pnames[pi], vn)) continue;
+    int dv = ps->pdefault[pi];
+    return pi >= cn && dv >= 0 && nt_kind(nt, dv) == NK_NilNode && !scope_writes_local(c, ps, vn) ? ps : NULL;
+  }
+  return NULL;
+}
+
+/* The answer of the test `pred` on such a parameter (copy_omitted_nil_param),
+   or -1: `p` is false, `nil.equal?(p)` true (unless the program defines an
+   `equal?` of its own). *ps is the parameter's scope. */
+static int copy_omitted_nil_test(Compiler *c, int pred, const int *copy_site, int n0, Scope **ps) {
+  const NodeTable *nt = c->nt;
+  if (pred < 0) return -1;
+  if (nt_kind(nt, pred) == NK_LocalVariableReadNode)
+    return (*ps = copy_omitted_nil_param(c, pred, copy_site, n0)) ? 0 : -1;
+  if (nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "block") >= 0) return -1;
+  const char *mn = nt_str(nt, pred, "name");
+  int recv = nt_ref(nt, pred, "receiver");
+  int an; const int *av = nt_call_args(nt, pred, &an);
+  if (!mn || !sp_streq(mn, "equal?") || recv < 0 || nt_kind(nt, recv) != NK_NilNode || an != 1) return -1;
+  if (!(*ps = copy_omitted_nil_param(c, av[0], copy_site, n0))) return -1;
+  /* (the builtin's own test, which no `equal?` the program defines answers:
+     mark_builtin_nil_tests) */
+  return cplan_builtin_call(c, pred) ? 1 : -1;
+}
+
 /* Does the program define an instance method `===` on Class or Module (a
    `class Class` reopening, recorded as the Class reopening's own methods, or
    a Module one), which every `K === v` with K a class calls? */
@@ -29702,12 +29748,16 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
    arms typed, `out << v` beside `out.concat(v)` made every result a boxed
    array where the emitter it replaced answered the element's own kind. */
 int fold_static_is_a(Compiler *c) {
-  if (g_infer_optimistic) return 0;
-  /* A store held until the re-narrow (pivs_hold_box_store) may still
-     widen an Array a local reads its element from: `x = buf[1]` reads an
-     Integer until then, and `x.is_a?(Array)` would lose its arm for good.
-     The fixpoint runs again after the re-narrow, and the folds with it. */
-  if (pivs_arr_stores_pending(c)) return 0;
+  /* The class tests read types, which must have settled: not in the
+     optimistic rounds, nor while a store held until the re-narrow
+     (pivs_hold_box_store) may still widen an Array a local reads its
+     element from: `x = buf[1]` reads an Integer until then, and
+     `x.is_a?(Array)` would lose its arm for good. The fixpoint runs again
+     after the re-narrow, and the folds with it. An omitted `= nil`
+     argument's test reads only the program's shape, so it is decided in
+     every round: the answer a copy gives then types its callers in the
+     same fixpoint, as the passes that read their types expect. */
+  int typed = !g_infer_optimistic && !pivs_arr_stores_pending(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
@@ -29742,35 +29792,25 @@ int fold_static_is_a(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_CaseNode) {
-      if (fold_case_when_classes(c, id, &blocks)) changed = 1;
+      if (typed && fold_case_when_classes(c, id, &blocks)) changed = 1;
       continue;
     }
     if (!nt_is_cond_kind(k)) continue;
     int pred = nt_ref(nt, id, "predicate");
-    /* `if n` on an optional parameter of a builtin clone whose one call site
-       leaves it out: the parameter is its nil default, so the arm is
-       decided. `min_by(n = nil)` and `tally(hash = nil)` otherwise kept both
-       arms, and the answer came back boxed. */
-    if (pred >= 0 && nt_kind(nt, pred) == NK_LocalVariableReadNode && copy_site) {
-      int ans = -1;
-      const char *vn = nt_str(nt, pred, "name");
-      Scope *ps = vn ? comp_scope_of(c, pred) : NULL;
-      if (ps && ps->def_node >= 0 && ps->def_node < n0 && copy_site[ps->def_node] >= 0 && ps->pdefault) {
-        int call = copy_site[ps->def_node];
-        int cn; const int *cv = nt_call_args(nt, call, &cn);
-        int plain = !nt_argv_has(nt, cv, cn, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
-        for (int pi = 0; plain && pi < ps->nparams; pi++) {
-          if (!ps->pnames || !ps->pnames[pi] || !sp_streq(ps->pnames[pi], vn)) continue;
-          int dv = ps->pdefault[pi];
-          if (pi >= cn && dv >= 0 && nt_kind(nt, dv) == NK_NilNode && !scope_writes_local(c, ps, vn)) ans = 0;
-          break;
-        }
-      }
-      if (ans < 0) continue;
-      if (k == NK_UnlessNode) ans = !ans;
-      changed |= fold_if_arm(c, id, pred, ans, ps, is_elsif, n0);
+    /* `if n` or `if nil.equal?(n)` on an optional parameter of a builtin
+       clone whose one call site leaves it out: the parameter is its nil
+       default, so the arm is decided. `min_by(n = nil)` and `tally(hash =
+       nil)` otherwise kept both arms, and the answer came back boxed; so
+       did `find(ifnone = nil)`, whose `ifnone.call` arm boxed the element
+       it found. */
+    Scope *ps = NULL;
+    int nil_ans = copy_omitted_nil_test(c, pred, copy_site, n0, &ps);
+    if (nil_ans >= 0) {
+      if (k == NK_UnlessNode) nil_ans = !nil_ans;
+      changed |= fold_if_arm(c, id, pred, nil_ans, ps, is_elsif, n0);
       continue;
     }
+    if (!typed) continue;
     int recv, exact, case_eq, knode;
     const char *kn;
     if (!local_class_test(c, nt, pred, &recv, &kn, &knode, &exact, &case_eq)) continue;
@@ -42615,6 +42655,24 @@ static void pb_walk(const NodeTable *nt, const int *parent, InhNames *r, char **
     if (!builder) inh_add_name(&r->known, q);
     pb_walk(nt, parent, r, qn, class_def_body(nt, id));
     if (builder) inh_add_name(&r->known, q);
+  }
+}
+
+/* A builtin's `nil.equal?(x)` (builtins/*.rb) is CRuby's own test of
+   whether an optional argument was given: it binds the builtin method,
+   so an `equal?` the program defines on Object or NilClass does not
+   answer it, as CRuby's C implementation calls none. Run once, ahead of
+   the passes; a copy of the method carries the mark. */
+void mark_builtin_nil_tests(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    int an; (void)nt_call_args(nt, id, &an);
+    if (!nm || !sp_streq(nm, "equal?") || recv < 0 || nt_kind(nt, recv) != NK_NilNode || an != 1 ||
+        nt_ref(nt, id, "block") >= 0) continue;
+    if (nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_BUILTIN) continue;
+    nt_mark_builtin_call(nt, id);
   }
 }
 

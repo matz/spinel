@@ -8961,6 +8961,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h);
    that raises, or stores into this hash, cannot catch it half done.
    Rebuilding the table instead -- every remaining key hashed and inserted
    anew -- would cost a delete what filling the table costs. */
+sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h);
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k);
 sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash*h,sp_RbVal k);
 /* Named formatting accepts a stored nil or a non-nil Hash default. */

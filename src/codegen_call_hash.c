@@ -562,24 +562,21 @@ int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const char *hnc = ty_hash_cname(rt);
   if (!hnc) return 0;
+  if (rt == TY_POLY_POLY_HASH) {
+    buf_puts(b, "sp_PolyPolyHash_compact_bang(");
+    emit_hash_recv_named(c, x, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   int th = ++g_tmp, tf = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp, tc2 = ++g_tmp;
   buf_printf(b, "({ sp_%sHash *_t%d = ", hnc, th); emit_hash_recv_named(c, x, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
              th, th, th, th, hash_box_cls(rt));
   int poly = ty_hash_val(rt) == TY_POLY;
   if (!poly && !hash_typed_val_may_nil(c, recv, rt)) { buf_puts(b, " sp_box_nil(); })"); return 1; }
-  /* PolyPoly's order[] holds slot indexes, not keys; the other variants
-     store the key itself in order[] (#2430) */
-  int ppk = rt == TY_POLY_POLY_HASH;
   buf_printf(b, " sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);", hnc, tf, hnc, tf);
-  if (ppk) buf_printf(b, " _t%d->ident = _t%d->ident;", tf, th);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
   if (!poly) emit_hash_compact_pair(c, recv, rt, th, tf, ti, b);
-  else if (ppk)
-    buf_printf(b, " sp_RbVal _k9 = _t%d->keys[_t%d->order[_t%d]];"
-                  " sp_RbVal _t%d = sp_%sHash_get(_t%d, _k9);"
-                  " if (!sp_poly_nil_p(_t%d)) sp_%sHash_set(_t%d, _k9, _t%d); }",
-               th, th, ti, tv, hnc, th, tv, hnc, tf, tv);
   else
     buf_printf(b, " sp_RbVal _t%d = sp_%sHash_get(_t%d, _t%d->order[_t%d]);"
                   " if (!sp_poly_nil_p(_t%d)) sp_%sHash_set(_t%d, _t%d->order[_t%d], _t%d); }",

@@ -15155,6 +15155,14 @@ static int lr_ready(Compiler *c, LoadPoint p) {
   return r && (r->recorded || (r->walk && p.region >= 0 && p.seq <= r->frontier));
 }
 
+const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name) return NULL;
+  const LrDef *d = NULL;
+  int unsure = 0;
+  int o = lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
+  return !unsure && o == ELAB_NO && d && d->kind == LR_UNDEF ? d : NULL;
+}
+
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out) {
   if (out) *out = NULL;
   if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;

@@ -5941,22 +5941,21 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
      pass that split a call since the last ask rebuilt the map, #12542) */
   int framed = elab_plan_enter(c, site);
   LoadPoint p = elab_point_of(c, site);
-  const LrDef *d = NULL;
-  int o = p.region >= 0 && !elab_in_unplaced_block(c, site) ? elab_method_at(c, cls, name, 0, p, &d) : ELAB_UNKNOWN;
-  /* (a site in a method body runs only once its def has run: the undef in
-     force at the def is in force wherever the body runs when it is the one
-     the load phase ends with and no version of the name stands after the
-     def, so that nothing defines the name in between) */
-  if (o == ELAB_UNKNOWN && p.region < 0 && elab_in_method_body(c, site)) {
+  const LrDef *stop = NULL;
+  if (p.region >= 0) {
+    if (!elab_in_unplaced_block(c, site)) stop = elab_instance_undef_at(c, cls, name, p);
+  }
+  /* A method cannot run before its definition. Require the same stop
+     then and at the end of loading, with no intervening version. */
+  else if (elab_in_method_body(c, site)) {
     int def = cplan_enclosing_def(c, site);
     LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
-    const LrDef *at_def = NULL;
-    if (dp.region >= 0 && elab_method_at(c, cls, name, 0, dp, &at_def) == ELAB_NO && at_def && at_def->kind == LR_UNDEF &&
-        elab_method_at(c, cls, name, 0, p, &d) == ELAB_NO && d == at_def && !elab_method_recorded_after(c, cls, name, dp))
-      o = ELAB_NO;
+    const LrDef *at_def = dp.region >= 0 ? elab_instance_undef_at(c, cls, name, dp) : NULL;
+    if (at_def && elab_instance_undef_at(c, cls, name, p) == at_def && !elab_method_recorded_after(c, cls, name, dp))
+      stop = at_def;
   }
   if (framed) elab_plan_leave(c);
-  return o == ELAB_NO && d && d->kind == LR_UNDEF;
+  return stop != NULL;
 }
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml) {
   MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
@@ -10936,22 +10935,23 @@ int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name) {
 }
 
 /* See call_plan.h. */
-static int enum_missing_each(Compiler *c, int id, int ci, int descendants) {
+static int enum_builtin_lookup(Compiler *c, int id, int ci, int descendants, int missing_each) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name || ci < 0 || ci >= c->nclasses) return 0;
   const ClassInfo *k = &c->classes[ci];
   if (!k->name || k->is_native_class || is_builtin_reopen(k->name) ||
       ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) return 0;
   /* The load record can answer unknown for Enumerable's own name.
-     Its each and method_missing must be provably absent. */
-  const char *const names[] = { name, "each", "method_missing" };
+     A custom method_missing precludes a direct raise. Only the
+     missing-each rewrite also needs each to be absent. */
+  const char *const names[] = { name, "method_missing", "each" };
   LoadPoint lp = elab_point_of(c, id);
   int nd = 0;
   const int *ds = descendants ? comp_descendants(c, ci, &nd) : NULL;
   for (int i = -1; i < nd; i++) {
     int j = i < 0 ? ci : ds[i];
     if (i >= 0 && c->classes[j].unreferenced) continue;
-    for (int t = 0; t < 3; t++) {
+    for (int t = 0; t < (missing_each ? 3 : 2); t++) {
       if (call_target(c, id, j, names[t], 0, NULL) >= 0) return 0;
       int el = elab_method_at(c, j, names[t], 0, lp, NULL);
       if (t == 0 ? el == ELAB_YES : el != ELAB_NO) return 0;
@@ -10961,10 +10961,14 @@ static int enum_missing_each(Compiler *c, int id, int ci, int descendants) {
 }
 
 int cplan_enum_missing_each(Compiler *c, int id, int ci) {
-  return enum_missing_each(c, id, ci, 1);
+  return enum_builtin_lookup(c, id, ci, 1, 1);
 }
 int cplan_enum_missing_each_exact(Compiler *c, int id, int ci) {
-  return enum_missing_each(c, id, ci, 0);
+  return enum_builtin_lookup(c, id, ci, 0, 1);
+}
+
+int cplan_enum_builtin_lookup(Compiler *c, int id, int ci) {
+  return enum_builtin_lookup(c, id, ci, 0, 0);
 }
 
 /* See call_plan.h. */
@@ -14463,16 +14467,22 @@ static int bare_main_chain_owns(Compiler *c, int id, const char *nm) {
   int st = cplan_main_chain_step(c, id, nm);
   return st > EMC_CORE && st != EMC_OWN && st != EMC_KERNEL;
 }
+/* A mixin can stop lookup without an undef in the class's copied
+   table. A table undef whose timing is unknown still holds the arm. */
+static int bare_undef(Compiler *c, int id, int self, const char *name) {
+  if (self < 0) return 0;
+  if (cplan_undef_before(c, id, self, name)) return 1;
+  return cplan_undefined(c, self, 0, name) ? -1 : 0;
+}
 /* The method of the roots every object has that answers nm for self past its own chain, or -1: a top-level def
    (Object's, which a blank slate, a class under BasicObject, has none of; main's singleton method, `def self.m` at
    the top level, which the top lookup falls to where it has no def, is main's own, *main_own, and answers no other
    self), then a method of a reopened `class Object` or `module Kernel` at any visibility, as the root lookup walks
    them (cplan_root_method), or an accessor of Object's (*attr), then a module Object includes, which every object's
    chain has (main's own chain asks it, bare_main_chain_owns). A reopened `class BasicObject`'s method, which the root
-   lookup walks too, answers no program object's call yet. None where an undef_method on an instance's chain hides
-   the name. */
+   lookup walks too, answers no program object's call yet. Callers check bare_undef before reaching the roots. */
 static int bare_root_target(Compiler *c, int id, int self, const char *nm, int *main_own, int *attr) {
-  if (!cplan_self_reaches_object(c, self) || (self >= 0 && cplan_undefined(c, self, 0, nm))) return -1;
+  if (!cplan_self_reaches_object(c, self)) return -1;
   int mi = call_target(c, id, -1, nm, CT_TOP, NULL);
   if (mi >= 0 && ((*main_own = c->scopes[mi].is_cmethod && c->scopes[mi].class_id < 0) == 0 || self == BARE_SELF_MAIN))
     return mi;
@@ -14491,7 +14501,8 @@ static int bare_root_target(Compiler *c, int id, int self, const char *nm, int *
 }
 /* See call_plan.h. */
 int cplan_root_answers(Compiler *c, int id, int self, const char *nm, int *mi) {
-  int main_own = 0, attr = 0, t = bare_root_target(c, id, self, nm, &main_own, &attr);
+  int main_own = 0, attr = 0;
+  int t = bare_undef(c, id, self, nm) ? -1 : bare_root_target(c, id, self, nm, &main_own, &attr);
   if (mi) *mi = t;
   return t >= 0 || attr;
 }
@@ -14527,7 +14538,8 @@ static BareArm bare_arm_answer(Compiler *c, int id, int self, int settle) {
   /* (a send onto a blank slate without Kernel misses the send itself, whose raise names send or public_send:
      no reader renders that, so the answer is held) */
   if (blank && (pub || nt_str(nt, id, "send_blind")) && cplan_class_kernel(c, self) != KERN_HAS) a.held = 1;
-  if (!answers) {
+  int undef = answers ? 0 : bare_undef(c, id, self, nm);
+  if (!answers && !undef) {
     int main_own = 0, attr = 0;
     mi = bare_root_target(c, id, self, nm, &main_own, &attr);
     if (mi >= 0 || attr) answers = 1, top = !main_own;
@@ -14550,8 +14562,7 @@ static BareArm bare_arm_answer(Compiler *c, int id, int self, int settle) {
   if (kern == KERN_CELL) a.held = 1, kern = KERN_LACKS;
   /* (an undef of the name on self's chain hides every builtin above it: the raise where the record places it
      before the call, held where it cannot) */
-  int undef = !answers && self >= 0 && cplan_undefined(c, self, 0, nm);
-  if (undef && !cplan_undef_before(c, id, self, nm)) a.held = 1;
+  if (undef < 0) a.held = 1;
   int row = !answers && !undef && (kern == KERN_LACKS ? basicobject_own_method(nm)
                          : self >= 0        ? mm_answers(c, id, self, nm, 1) || cplan_mixin_name(c, self, nm)
                          : cs >= 0          ? bop_class_answers(nm, argc, blk) ||
@@ -15778,15 +15789,14 @@ const char *cplan_bare_fixed_self_text(Compiler *c, int id, char *buf, size_t ca
   *cls = !t ? -1 : cs >= 0 ? cs : BARE_SELF_MAIN;
   return t;
 }
-/* Every self bare call id may run on explicitly undefs the Kernel function and
-   raises NoMethodError / NameError (so even core Kernel names like `puts` or
-   `rand` must raise instead of falling through to the builtin). Only shapes
+/* Every possible self has an active undef for this Kernel or Enumerable
+   method and raises NoMethodError / NameError. Only shapes
    emit_unresolved_self lowers (no evaluated block argument or raw forwarding) return 1 so
    inference, call_plan, and codegen stay symmetric. */
 static int bare_all_undef_raise(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || (!kernel_private_method(nm) && !kernel_fn_alias_name(nm))) return 0;
+  if (!nm || (!kernel_private_method(nm) && !kernel_fn_alias_name(nm) && !name_is_enumerable_module_method(nm))) return 0;
   if (!cplan_bare_site(c, id)) return 0;
   int blk = nt_ref(nt, id, "block");
   if (blk >= 0 && !nt_int(nt, id, "fwd_forwarded", 0)) return 0;
@@ -15797,7 +15807,7 @@ static int bare_all_undef_raise(Compiler *c, int id) {
   if (n <= 0) return 0;
   for (int i = 0; i < n; i++) {
     if (sel[i] < 0) return 0;
-    if (!cplan_undefined(c, sel[i], 0, nm)) return 0;
+    if (!cplan_undef_before(c, id, sel[i], nm)) return 0;
     BareArm a = cplan_bare_arm(c, id, sel[i]);
     if (a.kind != BA_RAISE || a.priv) return 0;
   }

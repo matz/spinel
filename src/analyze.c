@@ -11207,6 +11207,14 @@ static int rms_builtin_receiver(Compiler *c, int id, const char *nm) {
   int mi = call_target(c, id, ty_object_class(rt), nm, CT_METHODS, NULL);
   return mi < 0 || (c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__enum_", 7));
 }
+/* Keep any initial value on the call and remember the operator for
+   lookup failures before the synthesized block runs (ene_guard_receiver). */
+static void reduce_keep_init(NodeTable *nt, int id, int argn, const int *av, int an) {
+  nt_node_set_int(nt, id, "fold_arg", av[an - 1] + 1);
+  if (an == 2) nt_node_set_arr(nt, argn, "arguments", av, 1);
+  else nt_node_set_ref(nt, id, "arguments", -1);
+}
+
 /* `arr.inject(init, s)` / `arr.reduce(s)`, s a local whose value is no one Symbol literal: the method the run
    names, which may be a program method the boxed fold (operators only) does not reach, called as
    `arr.inject(init) { |a, b| a.public_send(s, b) }`. Read off the program as written, ahead of the scopes, so the
@@ -11263,8 +11271,7 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
     nt_node_set_ref(nt, blk, "parameters", bparams);
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
     nt_node_set_ref(nt, id, "block", blk);
-    if (an == 2) nt_node_set_arr(nt, argn, "arguments", av, 1);
-    else nt_node_set_ref(nt, id, "arguments", -1);
+    reduce_keep_init(nt, id, argn, av, an);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
@@ -11408,9 +11415,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
        CRuby's NoMethodError, not fail the C build). See
        desugar_builtin_enum_calls's carve-out. */
     nt_node_set_int(nt, id, "sym_fold", 1);
-    /* drop the symbol argument, keeping any leading init */
-    if (an == 2) nt_node_set_arr(nt, argn, "arguments", av, 1);
-    else nt_node_set_ref(nt, id, "arguments", -1);
+    reduce_keep_init(nt, id, argn, av, an);
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }

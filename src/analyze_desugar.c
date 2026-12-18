@@ -8625,6 +8625,31 @@ static int cvb_name_may_split(const char *nm) {
   if (nmemo < CAP / 2) { memo[h].nm = sp_xstrdup(nm); memo[h].may = (signed char)may; nmemo++; }
   return may;
 }
+/* NoMethodError for a receiver held for dispatch. The message names
+   its actual class, and the exception keeps the arguments of the miss. */
+static int disp_missing_call(Compiler *c, int recv, const char *nm, const int *argv, int argc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char head[160];
+  snprintf(head, sizeof head, "undefined method '%s' for ", nm);
+  int em = ast_str(nt, head);
+  nt_node_set_int(nt, em, "disp_recv_desc", 1);
+  int ea;
+  if (!argc) {
+    /* Array.new(0) is typed even before the next container pass. */
+    int z = nt_new_int(nt, 0);
+    ea = ast_call_args(nt, ast_const_read(nt, "Array"), "new", &z, 1);
+    nt_mark_builtin_call(nt, ea);
+  }
+  else {
+    ea = nt_new_node(nt, "ArrayNode");
+    int *ev = sp_xmalloc(sizeof(int) * (size_t)argc);
+    for (int a = 0; a < argc; a++) ev[a] = nt_clone_subtree(nt, argv[a]);
+    nt_node_set_arr(nt, ea, "elements", ev, argc);
+    free(ev);
+  }
+  return disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), ea, 0, 0);
+}
+
 /* The call a record builder on a value leaves to the dispatch past its
    Data or Struct arm (desugar_class_value_record_builders), on a Class value
    no class answers: CRuby's NoMethodError for the value, after the
@@ -8636,17 +8661,8 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || infer_type(c, recv) != TY_CLASS ||
       !cvb_class_unanswered(c, nm)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  char head[160];
-  snprintf(head, sizeof head, "undefined method '%s' for ", nm);
   int base = nt->count;
-  int em = ast_str(nt, head);
-  nt_node_set_int(nt, em, "disp_recv_desc", 1);
-  int ea = nt_new_node(nt, "ArrayNode");
-  int *ev = sp_xmalloc(sizeof(int) * (size_t)(argc > 0 ? argc : 1));
-  for (int a = 0; a < argc; a++) ev[a] = nt_clone_subtree(nt, argv[a]);
-  nt_node_set_arr(nt, ea, "elements", ev, argc);
-  free(ev);
-  int rs = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), ea, 0, 0);
+  int rs = disp_missing_call(c, recv, nm, argv, argc);
   int body = ast_stmts(nt, &rs, 1);
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   nt_reset_keeping_arm(nt, id, "ParenthesesNode");
@@ -15537,6 +15553,12 @@ done:
   ppd_print_cache.ans = ans;
   return ans;
 }
+/* Is node id the operand of a defined?, which never runs it (`defined?(a.b ||= 1)` is "assignment")?
+   desugar_defined_method_call has looked through any parentheses around it. */
+static int defined_operand(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
+  return 0;
+}
 /* `b.sort`, an Enumerable method that runs each first (enum_call_runs_each_first) on an
    instance of a class that mixes Enumerable in, where neither the class nor a subclass has
    an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
@@ -15546,9 +15568,23 @@ static int ene_class_ok(Compiler *c, int id, int ci, int exact) {
   if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return 0;
   int ac;
   const int *av = nt_call_args(c->nt, id, &ac);
-  return !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
-         (exact ? cplan_enum_missing_each_exact(c, id, ci) : cplan_enum_missing_each(c, id, ci)) &&
-         !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
+  if (nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING) ||
+      !(exact ? cplan_enum_missing_each_exact(c, id, ci) : cplan_enum_missing_each(c, id, ci))) return 0;
+  /* An is_a? arm covers its descendants. A partial guard would send
+     one of them to the missing-each path even if it lost the outer
+     name. Check all reachable histories before making any guard nodes. */
+  const char *name = nt_str(c->nt, id, "name");
+  int nd = 0;
+  const int *ds = exact ? NULL : comp_descendants(c, ci, &nd);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    if (i >= 0 && c->classes[k].unreferenced) continue;
+    CplanEnumUndef lookup;
+    int plan = cplan_enum_undef_cells(c, k, name, &lookup);
+    free(lookup.steps);
+    if (plan < 0 || (!plan && cplan_enum_undefined(c, id, k, name))) return 0;
+  }
+  return 1;
 }
 /* The class of call id's receiver when it is one ene_class_ok takes, or -1 */
 int enum_no_each_call_class(Compiler *c, int id) {
@@ -15559,19 +15595,23 @@ int enum_no_each_call_class(Compiler *c, int id) {
   int ci = ty_object_class(rt);
   return ene_class_ok(c, id, ci, 0) ? ci : -1;
 }
+/* Keep the scope of the missing-each proof with its receiver test. */
+typedef struct { int cls, exact; } EneArm;
 /* Skip subclasses only when their ancestor's guard covers them. Collect into
    q (at most qmax); their count. Only the classes in cand (the program's
    Enumerables with no each, ene_candidates) are asked. */
-static int ene_poly_classes(Compiler *c, int id, const int *cand, int ncand, int *q, int qmax) {
+static int ene_poly_classes(Compiler *c, int id, const int *cand, int ncand, EneArm *q, int qmax) {
   int nq = 0;
   for (int i = 0; i < ncand && nq < qmax; i++) {
     int ci = cand[i], under = 0;
-    for (int j = 0; j < ncand && !under; j++) under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j], 0);
-    if (!under && ene_class_ok(c, id, ci, 1)) {
-      /* (a nested class's name is no constant read: such a program keeps the call) */
-      if (strchr(class_ruby_name(c, ci), ':')) return 0;
-      q[nq++] = ci;
-    }
+    for (int j = 0; j < ncand && !under; j++)
+      under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j], 0);
+    if (under) continue;
+    int exact = !ene_class_ok(c, id, ci, 0);
+    if (exact && !ene_class_ok(c, id, ci, 1)) continue;
+    /* (a nested class's name is no constant read: such a program keeps the call) */
+    if (strchr(class_ruby_name(c, ci), ':')) return 0;
+    q[nq++] = (EneArm){ ci, exact };
   }
   return nq;
 }
@@ -15583,6 +15623,100 @@ static int call_block_shared(const NodeTable *nt, int id, int blk) {
   }
   return 0;
 }
+static int disp_cell_match(NodeTable *nt, const char *sel, int val);
+
+/* A receiver held for an Enumerable call may be an instance of an
+   undefining subclass. Test the same live cells as a call on self. */
+static int ene_undef_test(Compiler *c, int id, int ci, const char *name, const char *tn, int test) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int nd;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    /* A subclass with its own each still inherits an undef of the
+       outer method. Its own implementation or missing hook wins. */
+    if (i >= 0 && (c->classes[k].unreferenced || !cplan_enum_builtin_lookup(c, id, k))) continue;
+    CplanEnumUndef lookup;
+    if (cplan_enum_undef_cells(c, k, name, &lookup) <= 0) continue;
+    int kc = sus_class_const(c, k);
+    if (kc < 0) { free(lookup.steps); continue; }
+    int r = ast_lvar_read(nt, tn);
+    nt_node_set_int(nt, r, "depth", 0);
+    int match = ast_call_args(nt, r, "instance_of?", &kc, 1);
+    nt_mark_builtin_call(nt, match);
+    int gone = nt_new_node(nt, "FalseNode");
+    for (int j = lookup.n - 1; j >= 0; j--) {
+      const CplanEnumStep *step = &lookup.steps[j];
+      int answer = nt_new_node(nt, step->hidden ? "TrueNode" : "FalseNode");
+      gone = disp_cell_test(nt, step->cell, step->val, answer, gone);
+      int pred = nt_ref(nt, gone, "predicate");
+      nt_mark_builtin_call(nt, pred);
+      if (step->gate[0]) {
+        int guard = disp_cell_match(nt, step->gate, 1);
+        nt_mark_builtin_call(nt, guard);
+        int both = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, both, "left", guard);
+        nt_node_set_ref(nt, both, "right", pred);
+        nt_node_set_ref(nt, gone, "predicate", both);
+      }
+    }
+    free(lookup.steps);
+    int t = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, t, "left", match);
+    nt_node_set_ref(nt, t, "right", gone);
+    if (test < 0) { test = t; continue; }
+    int o = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, o, "left", test);
+    nt_node_set_ref(nt, o, "right", t);
+    test = o;
+  }
+  return test;
+}
+
+/* A fold may have turned the final operator into a synthetic block.
+   A failed lookup or a different method on nil still sees the operator. */
+static const int *ene_written_args(const NodeTable *nt, int id, int *ac, int args[2]) {
+  const int *av = nt_call_args(nt, id, ac);
+  int op = (int)nt_int(nt, id, "fold_arg", 0) - 1;
+  if (op < 0 || *ac > 1) return av;
+  if (*ac) args[0] = av[0];
+  args[(*ac)++] = op;
+  return args;
+}
+
+/* Hold the operands once before lookup, then raise with the original
+   receiver and arguments if the outer name has gone away. */
+static int ene_guard_receiver(Compiler *c, int id, int recv, const char *name, int test) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
+  int ac, args[2];
+  const int *av = ene_written_args(nt, id, &ac, args);
+  int raise = disp_missing_call(c, recv, name, av, ac);
+  int guard = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, guard, "predicate", test);
+  nt_node_set_ref(nt, guard, "statements", ast_stmts(nt, &raise, 1));
+  int result = disp_ahead(nt, pre, np, guard);
+  free(pre);
+  return result;
+}
+
+/* A rewrite such as lazy.take(n).force -> lazy.first(n) can leave a
+   detached copy of the last call. Follow the live chain in that case. */
+static int ene_chain_top(NodeTable *nt, int id, int *parent) {
+  const int *par = nt_parents(nt);
+  int *live = NULL, top;
+  for (;;) {
+    top = id;
+    while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode &&
+           nt_ref(nt, par[top], "receiver") == top) top = par[top];
+    if (par[top] >= 0 || live || !(live = du_parent_map(nt))) break;
+    par = live;
+  }
+  *parent = par[top];
+  free(live);
+  return top;
+}
+
 /* An Integer the run knows: an Integer-typed value, or under --int-overflow=promote (where `n - 1` may widen to a
    Bignum and so is boxed) the +, - or * of such values */
 static int ene_int_count(Compiler *c, int id, int depth) {
@@ -15601,6 +15735,7 @@ int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
   /* (the program's classes a boxed receiver may be an instance of: Enumerables with no each) */
+  MrvAsked asked = {0};
   int cand[16], ncand = -1;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -15622,18 +15757,22 @@ int desugar_enum_no_each_call(Compiler *c) {
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY ||
                     (form == ENE_ARGERR && !is_reduce_alias(nm) && nt_ref(nt, id, "block") < 0) ||
                     (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
-    if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    int pair = blk < 0 && ac == 2 && is_reduce_alias(nm);
+    if (!pair && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     /* A boxed receiver (`[b, [1]][i].sort`) that may be such an instance: the call is
-       `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, its arguments pure (they are
-       left out of K's answer and kept in the call) */
-    int q[8], nq = 0;
+       `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, with arguments held
+       before an undef guard or pure and left in the call */
+    EneArm q[8]; int nq = 0;
     int ci = enum_no_each_call_class(c, id);
     if (ci < 0) {
       /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
          left to it, and so is a library's) */
+      /* A boxed each_with_object block needs the original call to
+         specialize its memo for Array, Hash and Range receivers. */
+      if (blk >= 0 && sp_streq(nm, "each_with_object")) continue;
       if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
           nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE || infer_type(c, recv) != TY_POLY) continue;
       if (ncand < 0) {
@@ -15647,50 +15786,61 @@ int desugar_enum_no_each_call(Compiler *c) {
         }
       }
       if (ncand == 0) continue;
-      int impure = 0;
-      for (int i = 0; i < ac && !impure; i++) impure = subtree_has_side_effect(c, av[i]);
-      if (impure) continue;
       nq = ene_poly_classes(c, id, cand, ncand, q, 8);
       if (nq == 0) continue;
     }
-    /* The receiver can also be a subclass that no longer has the
-       reduction. Leave the call in place when its lookup can vary. */
-    if (form == ENE_ARGERR && is_reduce_alias(nm)) {
-      /* A literal Class#new constructs that class. A program's own
-         constructor or a class-valued receiver may return a subclass. */
-      int own = 0;
-      int exact = ci >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_NEW) &&
-                  nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))) &&
-                  cplan_new_class(c, recv, &own) == ci && !own && !cplan_has_method(c, recv, ci, "new", CT_CMETHOD);
-      int varies = ci >= 0 && cplan_enum_may_undef(c, ci, nm, !exact);
-      for (int j = 0; j < nq && !varies; j++)
-        varies = cplan_enum_may_undef(c, q[j], nm, 1);
-      if (varies) continue;
-    }
     /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
     if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;
+    if (defined_operand(nt, id) || mrv_asked_by_defined(c, &asked, id)) continue;
     /* (a call that answers what it answers: the each goes into its receiver,
        `(t = recv; a = arg; t.each; t).member?(a)`, and the call stays, with its block,
        typed as it is without the rewrite, never reached) */
     int in_recv = form == ENE_NONE && !lazy_enum && nq == 0;
     int base = nt->count, sc = c->nscope[id];
-    /* One effect per argument, a count check, the dispatch and up to
-       two receiver operations. zip accepts an arbitrary argument list. */
-    size_t slots = (size_t)ac + 4;
-    int *body = sp_xmalloc(3 * slots * sizeof *body);
-    int *abody = body + slots, *cargs = abody + slots;
-    int nb = 0, na = 0;
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
-    if (form != ENE_LAZY && (nq > 0 || lazy_enum || in_recv || subtree_has_side_effect(c, recv))) {
+    /* A boxed fallback with a block may still be specialized from
+       the original argument expression. Leave such calls intact. */
+    int impure = 0;
+    for (int i = 0; nq && i < ac && !impure; i++) impure = subtree_has_side_effect(c, av[i]);
+    if (impure && blk >= 0) continue;
+    int test = ci >= 0 ? ene_undef_test(c, id, ci, nm, tn, -1) : -1;
+    for (int g = 0; g < nq; g++) test = ene_undef_test(c, id, q[g].cls, nm, tn, test);
+    if (test < 0 && (pair || impure)) continue;
+    /* A typed object slot can also hold nil. Its lookup is separate
+       (including methods such as nil.to_a that really do answer). */
+    int nil_arm = test >= 0 && ci >= 0 && form != ENE_LAZY &&
+                  cplan_nil_program_responds(c, id, nm, 0) == 1;
+    if (nil_arm) q[nq++] = (EneArm){ ci, 0 };
+    else if (test >= 0 && ci >= 0) {
+      int o = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, o, "left", fwd_nil_test(nt, ast_lvar_read(nt, tn)));
+      nt_node_set_ref(nt, o, "right", test);
+      test = o;
+    }
+    int top = id, parent = -1;
+    if (test >= 0 && !nq) top = ene_chain_top(nt, id, &parent);
+    /* zip can take arbitrarily many operands. Reserve space for the
+       receiver, lookup, argument effects, validation and result. */
+    size_t slots = (size_t)ac + 5;
+    int *body = sp_xmalloc((slots + ac) * sizeof *body);
+    int *cargs = body + slots;
+    int nb = 0;
+    if (test >= 0 || (form != ENE_LAZY && (nq > 0 || lazy_enum || in_recv || subtree_has_side_effect(c, recv)))) {
       int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
       body[nb++] = w;
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
       scope_local_intern(comp_scope_of(c, id), tn);
     }
+    if (test >= 0) {
+      body[nb++] = ene_guard_receiver(c, id, r, nm, test);
+      in_recv = 0;
+      av = nt_call_args(nt, id, &ac);
+    }
     /* (an argument with no effect is left out: it changes nothing, and the
        value of a raise the paren ends in is typed when it stands alone) */
+    int *abody = body + nb, na = 0;
     for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
@@ -15704,13 +15854,18 @@ int desugar_enum_no_each_call(Compiler *c) {
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);
     }
-    /* The rewrite discards the fold, but not the operator conversion
-       that precedes each. Only run it on the missing-each branch. */
-    if (blk < 0 && ac == 1 && is_reduce_alias(nm)) {
-      int op = nt_clone_subtree(nt, cargs[0]);
-      int check = ast_call_args(nt, -1, "__reduce_operator", &op, 1);
-      nt_mark_builtin_call(nt, check);
-      abody[na++] = check;
+    /* A missing outer method raises before operator conversion. On
+       the fold path, convert the written operator before looking up
+       each, including one moved into a synthetic block. */
+    if (!lazy_enum && form != ENE_ARGERR && is_reduce_alias(nm)) {
+      int op = (int)nt_int(nt, id, "fold_arg", 0) - 1;
+      if (blk < 0 && ac > 0 && ac <= 2) op = cargs[ac - 1];
+      if (op >= 0) {
+        int arg = nt_clone_subtree(nt, op);
+        int check = ast_call_args(nt, -1, "__reduce_operator", &arg, 1);
+        nt_mark_builtin_call(nt, check);
+        abody[na++] = check;
+      }
     }
     int each = -1;
     if (form == ENE_EMPTY) {
@@ -15742,7 +15897,10 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &rz, 1));
         abody[na++] = ifn;
       }
-      each = ast_call_args(nt, r, "each", NULL, 0);
+      if (test >= 0 && !lazy_enum && form != ENE_ARGERR) {
+        each = disp_missing_call(c, r, "each", NULL, 0);
+      }
+      else each = ast_call_args(nt, r, "each", NULL, 0);
     }
     if (lazy_enum) {
       /* (blockless: the Enumerator, whose walk runs the each) */
@@ -15773,15 +15931,29 @@ int desugar_enum_no_each_call(Compiler *c) {
       LocalVar *yv = scope_local_intern(comp_scope_of(c, id), yn);
       if (yv) yv->is_block_param = 1;
     }
-    if (form == ENE_LAZY) nt_node_set_ref(nt, id, "receiver", each);
+    if (form == ENE_LAZY) {
+      /* A fused chain can fold .class without visiting its source. Lookup
+         still happens when the chain is built, before it is forced. */
+      nt_node_set_ref(nt, id, "receiver", each);
+      if (parent >= 0)
+        nt_replace_child(nt, parent, top, disp_ahead(nt, body, nb, top));
+    }
+    else if (top != id && parent >= 0 && !lazy_enum && form != ENE_EMPTY) {
+      /* Keep the result type expected by later calls in the chain.
+         The lookup, validation or each above the chain always raises. */
+      nb += na;
+      body[nb++] = each;
+      nt_node_set_int(nt, id, "ene_kept", 1);
+      nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, r));
+      nt_replace_child(nt, parent, top, disp_ahead(nt, body, nb, top));
+    }
     else if (nq > 0) {
       /* t.is_a?(K1) || ... ? (effects; K's answer) : t.<the call> */
       int guard = -1;
       for (int g = 0; g < nq; g++) {
         int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
-        int kc = ast_const_read(nt, class_ruby_name(c, q[g]));
-        const char *test = cplan_enum_missing_each(c, id, q[g]) ? "is_a?" : "instance_of?";
-        int t = ast_call_args(nt, rd, test, &kc, 1);
+        int kc = sus_class_const(c, q[g].cls);
+        int t = ast_call_args(nt, rd, q[g].exact ? "instance_of?" : "is_a?", &kc, 1);
         nt_mark_builtin_call(nt, t);
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");
@@ -15792,13 +15964,19 @@ int desugar_enum_no_each_call(Compiler *c) {
       abody[na++] = each;
       int tstmts = ast_stmts(nt, abody, na);
       int orig = nt_new_node(nt, "CallNode");
-      int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
+      int rd = nil_arm ? nt_new_node(nt, "NilNode") : ast_lvar_read(nt, tn);
       nt_node_set_str(nt, orig, "name", nm);
       nt_node_set_int(nt, orig, "ene_kept", 1);
       nt_node_set_ref(nt, orig, "receiver", rd);
       int oargs = nt_ref(nt, id, "arguments");
+      if (nil_arm && nt_int(nt, id, "fold_arg", 0)) {
+        int args[2], n;
+        const int *written = ene_written_args(nt, id, &n, args);
+        oargs = ast_args(nt, written, n);
+        if (blk >= 0 && !call_block_shared(nt, id, blk)) nt_subtree_blank(nt, blk);
+      }
+      else if (blk >= 0) nt_node_set_ref(nt, orig, "block", blk);
       if (oargs >= 0) nt_node_set_ref(nt, orig, "arguments", oargs);
-      if (blk >= 0) nt_node_set_ref(nt, orig, "block", blk);
       int els = nt_new_node(nt, "ElseNode");
       nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &orig, 1));
       int ifn = nt_new_node(nt, "IfNode");
@@ -15811,7 +15989,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       nt_node_set_ref(nt, id, "body", stmts);
     }
     else {
-      for (int i = 0; i < na; i++) body[nb++] = abody[i];
+      nb += na;
       body[nb++] = each;
       if (in_recv) {
         int tr = ast_lvar_read(nt, tn); nt_node_set_int(nt, tr, "depth", 0);
@@ -15838,6 +16016,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     changed = 1;
   }
+  free(asked.ans);
   return changed;
 }
 int desugar_print_last_line(Compiler *c) {
@@ -16176,12 +16355,6 @@ int desugar_lastline_frame_local(Compiler *c) {
   return changed;
 }
 
-/* Is node id the operand of a defined?, which never runs it (`defined?(a.b ||= 1)` is "assignment")?
-   desugar_defined_method_call has looked through any parentheses around it. */
-static int defined_operand(const NodeTable *nt, int id) {
-  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
-  return 0;
-}
 /* Can `recv.attr op= v` (or `||=`, `&&=`) at id reach a method_missing: a
    class the receiver can be (its typed class and those below, or any class
    for a boxed receiver) has one of the program's and no reader or no writer
@@ -26484,11 +26657,14 @@ int disp_raise_arity_text(Compiler *c, int given, const char *count) {
   nt_node_set_ref(nt, raise, "arguments", rargs);
   return raise;
 }
+static int disp_cell_match(NodeTable *nt, const char *sel, int val) {
+  return fwd_new_call(nt, cdef_local(nt, "GlobalVariableReadNode", sel), "==", nt_new_int(nt, val));
+}
 /* ...and `if <sel> == val then <then> else <els> end`, an arm that tests a
    cell beside its own (a version entry's visibility cell) */
 int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els) {
   int iff = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, iff, "predicate", fwd_new_call(nt, cdef_local(nt, "GlobalVariableReadNode", sel), "==", nt_new_int(nt, val)));
+  nt_node_set_ref(nt, iff, "predicate", disp_cell_match(nt, sel, val));
   nt_node_set_ref(nt, iff, "statements", cdef_stmts(nt, then));
   nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, els));
   nt_node_set_ref(nt, iff, "subsequent", el);

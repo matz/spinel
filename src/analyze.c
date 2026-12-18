@@ -17835,6 +17835,26 @@ static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *re
   if (ec == -1 && boxed) sl[S].open_elem = 1;
   return ec;
 }
+/* Is node an Array built where it stands, with nothing it holds yet seen
+   elsewhere: an empty `[]`, or the builtin `Array.new(n) { ... }` whose
+   block's value, the element evidence (oa_classify_value), is an object (a
+   block of rows is a table's, which infer_new_call does not build at the
+   kind the pass settles)? */
+static int oa_built_array_arg(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0) return 0;
+  if (nt_kind(nt, node) == NK_ArrayNode) return is_empty_array_literal(nt, node, c->node_cap);
+  if (nt_kind(nt, node) != NK_CallNode) return 0;
+  int r = nt_ref(nt, node, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !is_array_new(nt_str(nt, r, "name"), nt_str(nt, node, "name")))
+    return 0;
+  if (cplan_const_user(c, node, r, 1).mi >= 0) return 0;
+  int blk = nt_ref(nt, node, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  return bn > 0 && bb && ty_is_object(infer_type(c, bb[bn - 1]));
+}
 /* `[A.new, A.new]` or `[[5, 6], [7, 8]]` passed straight to a method: a
    literal of objects, or with `rows` of Integer or Float rows, only, built
    at the parameter's kind when that narrows (oa_note_src). Which of them it
@@ -22712,6 +22732,16 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
       if (a >= 0 && read_slot[a] >= 0) {
         claimed[a] = 1;
         oa_uf_union(sl, read_slot[a], T);
+      }
+      /* an Array built right at the call (`m([])`, `m(Array.new(n) { W.new })`):
+         a value written into the parameter, classified as the same value
+         written to a local is, and built at the parameter's kind where that
+         narrows */
+      else if (oa_built_array_arg(c, a)) {
+        oa_classify_value(c, sl, n, read_slot, call_ret, claimed, T, a);
+        /* (an empty `[]` is built at the parameter's kind by the call
+           itself, emit_arg_or_default_fill: a stamp would read as a row's) */
+        if (nt_kind(c->nt, a) != NK_ArrayNode) oa_note_src(T, a);
       }
       /* another call's value (`same(same(a))`): the slot it answers,
          which step 4 may not have seen yet -- step 4b settles it */

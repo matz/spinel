@@ -6922,7 +6922,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
     }
     else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
              ty_is_array(infer_type(c, argv[0])) &&
-             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0)) {
+             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0 ||
+              (ty_is_array(infer_type(c, recv)) && unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0))) {
       /* replace(other) makes the other's elements the receiver's WHOLE
          contents, which is the same evidence about what it holds -- and a
          local's static type is an upper bound, so the union answers here as
@@ -6935,8 +6936,14 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          argument by its type, and the receiver by having an array written
          into it somewhere. Without the first, `h1.replace(h2)` widened a
          hash local into an array; without the second, `h.replace([1, 2])`
-         did -- and each stopped compiling. */
+         did -- and each stopped compiling. A parameter an Array was bound
+         to is one too: it is the caller's Array, which the binding widens
+         with what the method stores, as it does for a concat, the other
+         Array's boxed elements included (cat_argv: `[2, "s"]`) (838). */
       is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
+      if (!recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
+        cat_argv = argv; cat_an = an;
+      }
     }
     else if (name && sp_streq(name, "default_proc=") && an == 1) {
       /* installing a default proc needs the poly-valued variant (the proc
@@ -16732,8 +16739,9 @@ static int ivar_writes_all_empty_array(Compiler *c, int cls, const char *ivn) {
    a call that needs the element kind (`list.partition { }`) had been left
    without one. An instance variable the re-narrow clears is filled again by
    the next binding. 1 on a change. */
-static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
+static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, const char *pname) {
   const NodeTable *nt = c->nt;
+  int provided = arg;
   arg = nt_paren_single(c->nt, arg);
   TyRef slot = NULL;
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
@@ -16754,6 +16762,9 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
   if (!slot || (*slot != TY_UNKNOWN && !ty_is_array(*slot))) return 0;
   TyKind was = *slot, now = was;
   if (!fold_evidence(&now, 1, 0, TY_UNKNOWN, elem) || !ty_is_array(now) || now == was) return 0;
+  /* (a pushing callee's record holds only where the Array goes nowhere
+     else in it: param_fill_reads_safe) */
+  if (m && !param_fill_reads_safe(c, m, pname, provided)) return 0;
   ty_ref_set(c, slot, now);
   return 1;
 }
@@ -17570,7 +17581,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
          became the general Array, and the call converted it into a copy of
          the declared kind that took the callee's pushes in its place */
       if (anode >= 0 && ty_is_array(decl) && decl != TY_POLY_ARRAY)
-        changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl));
+        changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl), NULL, NULL);
       /* An untyped one is the boxed parameter the binding gives it anyway,
          and goes on to the reverse binding: the caller's Array the method
          pushes into is that Array, not a copy of it */
@@ -17683,7 +17694,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     if (boxed_unknown && p->type == TY_POLY) p->poly_dispatch_widened = 1;
     /* Reverse binding for an empty `[]` the method fills (fill_empty_array_arg) */
     if (p->push_fill_elem != TY_UNKNOWN)
-      changed |= fill_empty_array_arg(c, anode, p->push_fill_elem);
+      changed |= fill_empty_array_arg(c, anode, p->push_fill_elem, m, m->pnames[i]);
     changed |= bind_empty_hash_arg(c, p->type, anode);
     /* ...and a parameter of the caller handed on as it came, which no call
        site has typed: every one passed an empty `{}`, or nothing settled.

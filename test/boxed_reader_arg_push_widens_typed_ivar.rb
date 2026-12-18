@@ -110,3 +110,38 @@ def fill_k(a) = a << 5
 pick_k = ARGV.size > 5 ? k1 : IntBoxK.new
 fill_k(pick_k.items)
 p pick_k.items, k1.items
+
+# A keyword construction from a declared Array[String] parameter is a
+# construction too: the member stays typed, and the caller compiles.
+class IntBoxW
+  attr_reader :items
+  def initialize = @items = [1]
+end
+SW = Struct.new(:tag, :items, keyword_init: true)
+def mk_w(a) = SW.new(tag: 0, items: a)
+# @rbs (Array[String]) -> untyped
+def outer_w(s) = mk_w(s)
+def fill_w(a) = a << 5
+kw = outer_w(["w"])
+pick_w = ARGV.size > 5 ? kw : IntBoxW.new
+fill_w(pick_w.items)
+p pick_w.items, kw.items
+
+# So is one the walk reaches through another class's write of the slot.
+class IntBoxN
+  attr_reader :items
+  def initialize = @items = [1]
+end
+SN = Struct.new(:items)
+class HoldN
+  attr_reader :items
+  def initialize(s) = @items = s.items
+end
+def mk_n(a) = HoldN.new(SN.new(a))
+# @rbs (Array[String]) -> HoldN
+def outer_n(s) = mk_n(s)
+def fill_n(a) = a << 5
+hn = outer_n(["n"])
+pick_n = ARGV.size > 5 ? hn : IntBoxN.new
+fill_n(pick_n.items)
+p pick_n.items, hn.items

@@ -2463,6 +2463,7 @@ static int src_walk_meth_active(SrcWalk *st, int mi, int depth, int apply) {
 static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth);
 static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth);
 static int ivar_writes_fresh(Compiler *c, int cls, const char *ivn, int apply, int *ch, SrcWalk *st, int depth);
+static int struct_member_widens_no_params(Compiler *c, int cls, int iv, const char *ivn);
 /* 1 when ivar iv of class cls is a member of a Struct with no initialize of
    its own: the constructor's arguments set it, and they widen with it
    (struct_new_types_members_at) or, where they cannot, keep it boxed. */
@@ -13226,7 +13227,10 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
       if (m->hit_cap) st->check_memo.cur_hit_cap = 1;
       return vo_pred_leave(&st->check_memo, &sfr, m->check);
     }
-    int fresh = member ? 1 : ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth);
+    /* (one the walk reaches with no parameter followed, through another
+       class's write `@items = s.items` too, only where it may widen) */
+    int fresh = !member ? ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth)
+              : st->no_params && !struct_member_widens_no_params(c, icls, ivi, ivn) ? -1 : 1;
     AttrArgWalk aw = { st, depth, 0, 0, 0 };
     int writer = fresh >= 0 && call_answers(c, -1, icls, ivn + 1, CT_WRITER, NULL);
     int ok = fresh >= 0 && !attr_writer_calls(c, icls, ivn, slot_write_walk, &aw) &&
@@ -15413,17 +15417,55 @@ static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
           may = class_related(c, k, cls) && !cls_fact_excludes_class_value(c, e->recv, k);
         if (!may) continue;
       }
-      int an = 0;
+      int an = 0, kh = -1;
       const int *av = nt_call_args(nt, e->id, &an);
-      if (iv >= an) continue;
-      for (int k = 0; k <= iv; k++) {
+      for (int k = 0; k < an; k++) {
         NodeKind ak = nt_kind(nt, av[k]);
-        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+        if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) return 0;
+        if (ak == NK_KeywordHashNode) kh = av[k];
       }
-      int a = value_node_or_self(nt, av[iv]);
-      if (nt_kind(nt, a) != NK_ArrayNode || !is_fresh_array(c, a)) return 0;
+      /* (keywords, `S.new(tag: 0, items: a)`: the member's value is the
+         one its name keys; a `**` splat may hold it, as may keywords
+         beside positional arguments) */
+      int a = -1;
+      if (kh >= 0) {
+        if (an > 1) return 0;
+        const char *mname = c->classes[cls].ivars[iv] + 1;
+        int kn = 0;
+        const int *ke = nt_arr(nt, kh, "elements", &kn);
+        for (int q = 0; q < kn; q++) {
+          if (nt_kind(nt, ke[q]) != NK_AssocNode) return 0;
+          int key = nt_ref(nt, ke[q], "key");
+          const char *kv = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+          if (!kv) return 0;
+          if (sp_streq(kv, mname)) a = nt_ref(nt, ke[q], "value");
+        }
+        if (a < 0) continue;
+      }
+      else {
+        if (iv >= an) continue;
+        a = av[iv];
+      }
+      a = value_node_or_self(nt, a);
+      if (a < 0 || nt_kind(nt, a) != NK_ArrayNode || !is_fresh_array(c, a)) return 0;
     }
   return 1;
+}
+/* May Struct class cls's member iv (ivar ivn) widen in a walk that
+   follows no parameter (no_params)? Every construction passes it a new
+   Array (struct_member_args_fresh), and its other writes, `@items = x` in
+   the Struct's block or `s.items = x`, are the constructor's terms: every
+   one followed with no parameter, and no setter from outside. The walk
+   asks it whichever way it reaches the member: from a boxed read of it, or
+   through another class's write (`@items = s.items`). */
+static int struct_member_widens_no_params(Compiler *c, int cls, int iv, const char *ivn) {
+  if (!struct_member_args_fresh(c, cls, iv)) return 0;
+  SrcWalk ws;
+  src_walk_init(&ws, 0);
+  ws.no_params = 1;
+  int wf = ivar_writes_fresh(c, cls, ivn, 0, NULL, &ws, 0);
+  src_walk_free(&ws);
+  return wf >= 0 && !reader_ivar_set_outside(c, cls, ivn);
 }
 /* A plain write `ivn = ...` that class cls itself makes (ivar_node_class),
    else -1: a node of that one class's slot, where a read of the ivar may
@@ -15545,18 +15587,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
              this class's alone. A Struct member's slot widens directly and
              marks nothing; a slot with no write of its own is left.) */
           int mem = struct_member_set_by_new(c, icls, ivi);
-          if (mem && !struct_member_args_fresh(c, icls, ivi)) continue;
-          /* (a member's other writes, `@items = x` in the Struct's block
-             or `s.items = x`, are the constructor's terms: every one the
-             walk follows with no parameter, and no setter from outside) */
-          if (mem) {
-            SrcWalk ws;
-            src_walk_init(&ws, 0);
-            ws.no_params = 1;
-            int wf = ivar_writes_fresh(c, icls, ivn, 0, NULL, &ws, 0);
-            src_walk_free(&ws);
-            if (wf < 0 || reader_ivar_set_outside(c, icls, ivn)) continue;
-          }
+          if (mem && !struct_member_widens_no_params(c, icls, ivi, ivn)) continue;
           int rd = mem ? v : ivar_own_write_node(c, icls, ivn);
           if (rd < 0) continue;
           /* (and only where no parameter feeds the slot, no_params: one a

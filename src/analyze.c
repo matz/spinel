@@ -43643,10 +43643,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   int recv = nt_ref(nt, id, "receiver"), ci = cm_alias_owner(c, id, recv);
   int receiver = ci, owner = nt_int(nt, id, "record_self_owner", 0) - 1;
   if (ci < 0) return;
-  if (owner >= 0) {
-    if (!cplan_record_self_alias(c, id, ci, owner, nm)) return;
-    ci = owner;
-  }
+  if (owner >= 0 && cplan_record_self_alias(c, id, ci, owner, nm)) ci = owner;
   if (!c->classes[ci].name || c->classes[ci].naliases == 0) return;
   int an = batch ? cm_alias_flag_node(ci, nm) : -1;
   int index = an >= 0 && c->classes[ci].is_struct;
@@ -43991,6 +43988,13 @@ static void cm_alias_apply_marks(NodeTable *nt, int n0, const int *after) {
 static void cm_alias_class_word(Compiler *c, int id, int ci, const char *flag, int vis) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, mod = nt_int(nt, id, "vis_word_extend", 0) - 1;
+  /* Only literal method names reach this rewrite, but a block pass
+     still evaluates and converts before either visibility arm runs. */
+  int *pre = NULL, np = 0;
+  if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) {
+    np = sd_hold_call_operands(c, id, &pre, 0);
+    if (np < 0) { free(pre); unsupported_feature(c, id, "forwarded visibility operands"); return; }
+  }
   int ops[] = { ast_gvar_write(nt, flag, vis == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, "TrueNode")), cm_alias_class_ref(c, ci) };
   int arm = ast_paren(nt, ast_stmts(nt, ops, 2));
   if (mod >= 0) {
@@ -44002,7 +44006,7 @@ static void cm_alias_class_word(Compiler *c, int id, int ci, const char *flag, i
     if (nt_ref(nt, user, "receiver") < 0) nt_node_set_ref(nt, user, "receiver", cm_alias_class_ref(c, ci));
     arm = disp_choose(nt, test, user, arm);
   }
-  cm_alias_guard(c, id, base, NULL, 0, arm);
+  cm_alias_guard(c, id, base, pre, np, arm);
 }
 
 /* Validate the whole run before inserting any writes. A word with
@@ -44043,23 +44047,26 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
 
 /* A literal visibility probe of a captured constructor reads the same
    flag as the guarded call. Preserve user reflection hooks. */
-static int cm_alias_presence(Compiler *c, int id) {
+int an_record_alias_pred(Compiler *c, int id, int table_only) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *name = call_node_own_name(nt, id);
-  if (!name || !sp_streq(name, RESPOND_TO_NAME) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!name || !sp_streq(name, RESPOND_TO_NAME) || nt_ref(nt, id, "block") >= 0) return -1;
   int argc, recv = nt_ref(nt, id, "receiver");
   const int *args = nt_call_args(nt, id, &argc);
-  if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return -1;
   const char *nm = vis_arg_name(nt, args[0]);
   int ci = const_node_class_index(c, recv);
-  int an = nm ? cplan_record_index_alias_node(c, ci, nm) : -1;
-  if (an < 0 || !nt_int(nt, an, "record_alias_word", 0) || !elab_def_before_call(c, id, an) ||
-      cplan_respond_to_user_defined(c, id, recv) || cplan_has_method(c, id, ci, "respond_to_missing?", CT_CMETHOD)) return 0;
+  int an = cplan_record_alias_presence(c, id, recv, ci, nm, table_only);
+  if (an < 0) return -1;
   char flag[400];
   cm_alias_flag_name(c, an, flag, sizeof flag);
-  int base = nt->count;
   int open = nt_new_node(nt, "TrueNode");
-  int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
+  return sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
+}
+static int cm_alias_presence(Compiler *c, int id) {
+  int base = c->nt->count;
+  int pred = an_record_alias_pred(c, id, 0);
+  if (pred < 0) return 0;
   cm_alias_guard(c, id, base, NULL, 0, pred);
   return 1;
 }

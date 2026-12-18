@@ -3645,6 +3645,8 @@ typedef struct {
 } CplanRespondTo;
 
 int cplan_respond_to_user_defined(Compiler *c, int id, int recv);
+/* First capture whose live visibility answers this builtin probe, or -1. */
+int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only);
 int cplan_respond_to_runtime_reaches(Compiler *c, int id, TyKind rt);
 int cplan_respond_to_guard_class(Compiler *c, TyKind rt, int cls);
 int cplan_respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);

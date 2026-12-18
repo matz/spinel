@@ -2821,6 +2821,8 @@ int ie_caller_class_value(Compiler *c, int id) {
   if (target >= -1) return target;
   if (ie_class_of(c, id) != -1) return -1;
   if (!ie_rebound_node(c, id)) {
+    int body = self_class_body(c, id);
+    if (body >= 0) return body;
     Scope *s = comp_scope_of(c, id);
     return s && s->is_cmethod ? s->class_id : -1;
   }
@@ -2828,9 +2830,26 @@ int ie_caller_class_value(Compiler *c, int id) {
   const int *par = elab_node_parents(c, &n);
   for (int at = id; at >= 0 && at < n; at = par[at]) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
-    if (nt_kind(c->nt, at) != NK_BlockNode) continue;
+    if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];
-    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) continue;
+    if (nt_kind(c->nt, call) != NK_CallNode || !is_eval_exec_family(nt_str(c->nt, call, "name"))) {
+      if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
+      /* A proc passed by & has a different lexical parent. Only the
+         single-use block proven by the rebound analysis can supply self. */
+      static const char *const names[] = { "instance_eval", "instance_exec" };
+      for (int f = 0; f < 2; f++)
+        for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
+          if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at)
+            return ie_direct_class_runner(c, v);
+      return -1;
+    }
+    /* A receiverless runner keeps the enclosing effective self. Look
+       outside this block, then rule out a user implementation there. */
+    int recv = nt_ref(c->nt, call, "receiver");
+    if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+      int outer = ie_caller_class_value(c, call);
+      return ie_builtin_class_runner(c, call, outer) ? outer : -1;
+    }
     return ie_direct_class_runner(c, call);
   }
   return -1;

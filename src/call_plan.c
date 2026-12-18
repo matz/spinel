@@ -5866,10 +5866,12 @@ static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name) {
     if (vs[i].v->kind == LR_UNDEF) return 1;
   return 0;
 }
+static int pr_alias(Compiler *c, int cls, unsigned side, const char *name);
 int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name) {
   for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
     if (k == owner) return 1;
-    if (comp_sg_accessor_own(c, k, name) || cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
+    if (pr_alias(c, k, CT_CMETHOD | CT_OWN, name) || comp_sg_accessor_own(c, k, name) ||
+        cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
         ver_chain_undef(c, k, 1, name) != 0 || c->classes[k].parent == k) break;
   }
   return 0;
@@ -8786,6 +8788,14 @@ static int respond_to_missing_cmethod_answers(Compiler *c, int id, int cls) {
   }
   return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, CT_CMETHOD) >= 0;
 }
+int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only) {
+  int an = cplan_record_index_alias_node(c, ci, name);
+  if (an < 0 || !nt_int(c->nt, an, "record_alias_word", 0) || !elab_def_before_call(c, id, an) ||
+      cplan_record_index_alias_node(c, ci, RESPOND_TO_NAME) >= 0 ||
+      cplan_respond_to_user_defined(c, id, recv) || (!table_only && respond_to_missing_cmethod_answers(c, id, ci))) return -1;
+  return an;
+}
+
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
 /* Do presence readers of builtin cls's class method `name` read its versions' cells (cplan_cmethod_presence): a
    builtin's class side the program defines the name on, every version on the chain cls's own singleton's (not a
@@ -9057,7 +9067,6 @@ int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int m
   int e = call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, &ml);
   return presence_target_cells(c, id, e, &ml, cls, 1, name, mask, own, out);
 }
-static int pr_alias(Compiler *c, int cls, unsigned side, const char *name);
 /* ...for any reader, a method list among them (cplan_list_cells), which respond_to_missing? does not answer for */
 static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   MethodLookup ml = { .def_class = -1 };

@@ -8593,8 +8593,13 @@ static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
   for (int i = 0; i < td->n; i++) {
     if (!td->show[i]) continue;
     n++;
-    /* (the tail: a builtin module's value reaches it too, which has no Object above it) */
-    buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
+    /* (the tail: a builtin module's value reaches it too, which has no Object above it;
+       main's defs are Object's own, so Object answers them without inherit too: yes == 2) */
+    if (yes == 2)
+      buf_printf(rows, "  if ((inherit || k.cls_id == %d) && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"",
+                 builtin_class_id("Object"));
+    else
+      buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
     if (yes) buf_printf(rows, "\")) return (%d & mask) != 0;\n", td->show[i]);
     else buf_puts(rows, "\")) return 0;\n");
@@ -8820,7 +8825,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     free(rows.p);
   }
   buf_puts(b, "  }\n");
-  refl_md_top_def_rows(&td, 1, b);
+  refl_md_top_def_rows(&td, 2, b);
   refl_md_top_def_rows(&kd, 1, b);
   refl_free(&td);
   refl_free(&kd);

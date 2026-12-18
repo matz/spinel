@@ -137,7 +137,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* the plain form of a sub! / gsub! named in g_sub_bang_id enters the
      runtime through its wrapper (sub_bang_reenters) */
-  if (g_sub_bang_id == x->id) {
+  if (g_sub_bang.id == x->id) {
     if (sp_streq(tmpl, "sp_str_sub($r, $s0, $s1)")) tmpl = "sp_str_sub_own($r, $s0, $s1)";
     else if (sp_streq(tmpl, "sp_str_gsub($r, $s0, $s1)")) tmpl = "sp_str_gsub_own($r, $s0, $s1)";
   }
@@ -753,8 +753,8 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
      the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
   if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) &&
-      (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) ||
-       cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)))
+      (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
+       cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)))
     return 0;
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */

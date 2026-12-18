@@ -30705,9 +30705,15 @@ int cplan_range_each_source(Compiler *c, int mi) {
 int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
   int ci = comp_core_class(c, CORE_RANGE);
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) || ver_chain_undef(c, ci, 0, "each") != 1) return -1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
+  /* A conditional undef can execute without any Ruby definition of
+     each. The method span alone cannot distinguish it from native. */
+  int conditional = 0;
+  for (int i = 0; i < nv; i++) conditional |= vs[i].v->kind == LR_UNDEF && vs[i].v->may;
   /* A generator created while each is missing can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
-  if (!deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
+  if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
     if (!elab_in_method_body(c, id) || cplan_undef_before(c, id, ci, "each")) return -1;
     const LrDef *ds[VER_MAX_ARMS];
     int framed = elab_plan_enter(c, id), some = 0;
@@ -30717,13 +30723,11 @@ int cplan_range_each_undef_guard(Compiler *c, int id, int deferred, int *native,
        distinguishes them even with no Ruby definition in the history. */
     if (!some) return -1;
   }
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
   DispArm arms[VER_MAX_ARMS];
   char sel[VER_MAX_ARMS][32];
   for (int i = 0; i < nv; i++) {
     const LrDef *v = vs[i].v;
-    if (v->body || v->may || vs[i].hist != vs[0].hist) return -1;
+    if (v->body || (v->may && v->kind != LR_UNDEF) || vs[i].hist != vs[0].hist) return -1;
     if (v->kind == LR_DEF || v->kind == LR_ALIAS) continue;
     if (v->kind != LR_UNDEF) return -1;
     ver_cell_name(vs[i].cell, sel[n]);

@@ -15697,11 +15697,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       if (resume >= 0) ci = range_cls;
     }
     int range = ci >= 0 && ci == comp_core_class(c, CORE_RANGE);
-    if ((direct || (counted && form == ENE_NONE)) && !range) continue;
-    if (range && !lazy_enum && an_guard_range_each(c, id, recv) >= 0) {
+    int probe = !range && range_cls >= 0 && !lazy_enum &&
+                infer_type(c, recv) == TY_RANGE && (direct || an_range_uses_each(c, id, nm)) &&
+                an_reopen_owner(c, id, CORE_RANGE) < 0 && !cplan_has_method_missing(c, id, range_cls, 0);
+    if ((range || probe) && !lazy_enum && an_guard_range_each(c, id, recv) >= 0) {
       changed = 1;
       continue;
     }
+    if ((direct || (counted && form == ENE_NONE)) && !range) continue;
     const char *check_count = NULL;
     if (range && counted && ac == 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) {
       check_count = sp_streq(nm, "first") ? "__range_first_count" : "__range_min_count";

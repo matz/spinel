@@ -15978,6 +15978,9 @@ static int desugar_enum_method_recv(Compiler *c) {
           an_reopen_owner(c, id, CORE_RANGE) < 0 &&
           demr_class_may_have_e2a(&ctx, rcid) &&
           call_target(c, id, rcid, "__enum_to_a", CT_METHODS, NULL) >= 0) {
+        /* Resolve changes of iterator before a rename erases the original
+           Enumerable call, including an undef followed by a definition. */
+        if (an_guard_range_each(c, id, recv) >= 0) { changed = 1; continue; }
         if (!is_each_window(nm) && enum_stream_rename(c, id, rcid)) { changed = 1; continue; }
         if (enum_stream_builtin_walk(c, id, rcid)) continue;
         int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));

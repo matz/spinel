@@ -25488,7 +25488,84 @@ static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
   emit_raise_placeholder(c, id, b);
   return 1;
 }
+/* A receiver chain of calls (`a << 1 << 2 ...`, `x + 1 + 2 ...`,
+   `o.f.f ...`) is emitted link by link, each link's emission recursing into
+   its receiver's through about eleven C frames, 4 KiB a link: 2000 links
+   overflowed an 8 MiB stack. A chain longer than CHAIN_HOLD_MIN links
+   holds every CHAIN_HOLD_STEP-th receiver in a temp, innermost first
+   (hold_and_bind_pre), so no emission recurses more than that many links;
+   a shorter one, as any program writes, is emitted as it was.
+   The temps and what the chain hoists sit in a statement expression where
+   the chain stands: each receiver still runs before its link's arguments,
+   and the chain after what the expression ran before it. Not a chain with
+   a `&.` (a nil ends the whole chain, not one link), one that changes a
+   String in place (its links write back to the String they started on),
+   nor one whose receiver never answers (the call is that receiver's
+   raise). The receivers held are plain values -- an Integer, a Float, a
+   String, an Array, an instance of the program's -- and both it and the
+   link that reads it are an operator (`<<`, `+`, `[]`) or a direct call of
+   a method of the program's, with no block: a builtin method's link may
+   fuse with its receiver's (`a.each_slice(2).map { }`, an endless
+   `1.step(t).each_slice(2).first(2)`). */
+#define CHAIN_HOLD_MIN 256
+#define CHAIN_HOLD_STEP 64
+static int g_chain_holding;
+static int chain_link_holdable(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_safe_nav(nt, id)) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  const char *nm = nt_str(nt, id, "name");
+  if (rv >= 0 && nm && (sp_str_mutator(nm, 0) || bop_name_mutates(nm, 0)) && repr_as_ty(c, rv) == TY_STRING) return 0;
+  return 1;
+}
+static int chain_link_plain(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !nm[0] || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!isalpha((unsigned char)nm[0]) && nm[0] != '_') return 1;
+  const CallPlan p = cplan_user(c, id);
+  return p.mi >= 0 && p.dispatch == CP_DIRECT;
+}
+static int chain_value_holdable(Compiler *c, int id) {
+  Repr r = repr_of(c, id);
+  TyKind t = r.as_ty;
+  if (r.kind != RK_SCALAR && r.kind != RK_PTR) return 0;
+  return t == TY_INT || t == TY_FLOAT || t == TY_STRING || ty_is_array(t) || ty_is_object(t);
+}
+static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (g_chain_holding || !g_pre || b == g_pre || !chain_link_holdable(c, id)) return 0;
+  int n = 0, cap = 0, *link = NULL;
+  for (int cur = id;;) {
+    int rv = nt_ref(nt, cur, "receiver");
+    rv = rv >= 0 ? nt_paren_single(nt, rv) : -1;
+    if (rv < 0 || nt_kind(nt, rv) != NK_CallNode) break;
+    if (!chain_link_holdable(c, rv)) { free(link); return 0; }
+    if (n == cap) { cap = cap ? 2 * cap : 256; link = sp_xrealloc(link, sizeof *link * (size_t)cap); }
+    link[n++] = rv;
+    cur = rv;
+  }
+  if (n <= CHAIN_HOLD_MIN || call_never_returns(c, id)) { free(link); return 0; }
+  for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP)
+    if (!chain_value_holdable(c, link[i]) || !chain_link_plain(c, link[i]) ||
+        !chain_link_plain(c, i ? link[i - 1] : id)) { free(link); return 0; }
+  Buf pre = {0}, cb = {0};
+  Buf *sv_pre = cg_pre_capture(&pre);
+  int sv_argov = g_n_argov;
+  g_chain_holding = 1;
+  for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) hold_and_bind_pre(c, link[i], 1);
+  emit_call(c, id, &cb);
+  g_chain_holding = 0;
+  view_unbind(sv_argov);
+  cg_pre_restore(sv_pre);
+  buf_printf(b, "({\n%s", pre.p ? pre.p : "");
+  emit_indent(b, g_indent);
+  buf_printf(b, "%s; })", cb.p ? cb.p : "0");
+  free(pre.p); free(cb.p); free(link);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_call_chain_held(c, id, b)) return;
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;

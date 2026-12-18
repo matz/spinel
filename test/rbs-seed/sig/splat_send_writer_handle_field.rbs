@@ -1,0 +1,6 @@
+class SplatBodyResp
+  @body: String
+
+  def body: () -> String
+  def body=: (untyped b) -> untyped
+end

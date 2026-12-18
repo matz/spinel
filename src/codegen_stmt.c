@@ -16015,9 +16015,17 @@ int boxed_writer_holds_handle(Compiler *c, const char *base, int v) {
    arm that allocates beside it: a String wrapped in a new handle, a handle
    read into a new String, a String lifted to its handle. Collected there,
    the value's bytes were freed while the field kept them. */
+int is_c_ident(const char *s);
 static void emit_writer_arm_src_root(TyKind at, const char *src, Buf *b) {
-  if (at == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(%s); ", src);
-  else if (ty_is_string(at)) buf_printf(b, "SP_GC_ROOT(%s); ", src);
+  if (at != TY_POLY && !ty_is_string(at)) return;
+  char tn[24];
+  /* Not src itself: a splat's element after its count check (`o.send(:x=, *a)`) is an expression, whose address a root cannot take */
+  if (!is_c_ident(src)) {
+    snprintf(tn, sizeof tn, "_t%d", ++g_tmp);
+    buf_printf(b, "__typeof__(%s) %s = %s; ", src, tn, src);
+    src = tn;
+  }
+  buf_printf(b, at == TY_POLY ? "SP_GC_ROOT_RBVAL(%s); " : "SP_GC_ROOT(%s); ", src);
 }
 /* A fresh typed Array of kind at in src, as the general Array a writer arm
    of kind t takes: the Array itself, or boxed as one for a box. The boxed

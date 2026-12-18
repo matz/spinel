@@ -244,8 +244,13 @@ static unsigned long imemo_scopes_ver(void) {
   return g_scopes_ver;
 }
 void imemo_dep_scopes(void) { if (g_imemo_rec_n > 0) { imemo_scopes_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_SCOPES); } }
-/* (group keys count down from below IMEMO_KEY_SCOPES: no scope index reaches INT_MAX / 2) */
-#define IMEMO_KEY_GROUP_TOP (INT_MAX - 2)
+/* Moves with every real node-table edit, wherever it lands: an answer that reads the whole program's call
+   sites (a yield's value) cannot name the scopes a later edit adds a site to. */
+#define IMEMO_KEY_EDITS (INT_MAX - 2)
+static unsigned long g_imemo_edit_ver;
+void imemo_dep_edits(void) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_EDITS); }
+/* (group keys count down from below IMEMO_KEY_EDITS: no scope index reaches INT_MAX / 2) */
+#define IMEMO_KEY_GROUP_TOP (INT_MAX - 3)
 #define IMEMO_KEY_GROUP_MIN (INT_MAX / 2)
 /* (a group is a candidate list's (comp_pc_group_ver), or a list of scopes
    of its own: g_grp_sc[i], g_grp_scn[i] where g_grp[i] is NULL) */
@@ -286,6 +291,7 @@ void imemo_dep_group(int key) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); ime
 static unsigned long imemo_owner_ver(int key) {
   if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == IMEMO_KEY_SCOPES) return imemo_scopes_ver();
+  if (key == IMEMO_KEY_EDITS) return g_imemo_edit_ver;
   if (key >= IMEMO_KEY_GROUP_MIN) {
     int i = IMEMO_KEY_GROUP_TOP - key;
     if (i >= g_grp_n) return ULONG_MAX;
@@ -14092,6 +14098,8 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
      (its `if block_given?` arm is dead at every site, but compiled) had an
      UNKNOWN yield in a condition, which the emitter refused. */
   if (ymi >= 0 && ymi < c->nscopes && c->scopes[ymi].is_lowered_yield) { *out = TY_POLY; return 1; }
+  /* (the sites' blocks decide it below, and an edit anywhere can add or change a site) */
+  imemo_dep_edits();
   /* When the block value diverges across call sites (string block at one,
      int at another) AND this yield is the value of an assignment (its result
      flows into a LOCAL), the local settles its type from the first site and
@@ -16649,6 +16657,7 @@ TyKind infer_type(Compiler *c, int id) {
     unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
     g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
     if (!g_cver.transient) g_nt_real_seen = net;
+    if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
     int every = g_cver.transient || ent->edited_over;
     for (int i = 0; i < ent->nedited && !every; i++) {
       int x = ent->edited[i];

@@ -28670,6 +28670,8 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
         if (idx_p && bp_widen(wis, idx_p, TY_INT)) changed = 1;
         return changed | 2;
       }
+      /* (a receiver known only at run time hands its values boxed, as an Array's each does above) */
+      if (h_t == TY_POLY && p0 && bp_widen(comp_scope_of(c, block), p0, TY_POLY)) changed = 1;
     }
   }
 

@@ -97,3 +97,157 @@ class Kq
 end
 p(case 1; when nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, mq then :hit; else :miss; end)
 p(case 2; in Kq if flag then :k; else :no; end)
+
+# versions of === and self.=== taking a block parameter
+class Bm
+  def ===(x, &b) = x == 1 || x == [1, 2] || x.equal?(self)
+end
+class Bk
+  def self.===(x, &b) = x == 1
+end
+bm = Bm.new
+bmb = [bm, 0][0]
+p(case 1; when bm then :int; else :no; end,
+  case [1, 2]; when bm then :ary; else :no; end,
+  case bm; when bm then :obj; else :no; end,
+  case 1; when bmb then :box; else :no; end,
+  case 1; when Bk then :cls; else :no; end)
+class Bm
+  def ===(x) = x == 2
+end
+class Bk
+  def self.===(x) = x == 2
+end
+p(case 2; when bm then :int; else :no; end,
+  case 2; when bmb then :box; else :no; end,
+  case 2; when Bk then :cls; else :no; end)
+
+# inline-RBS nullable scalar and String parameters on === and self.===
+class Rm
+  #: (Integer?) -> bool
+  def ===(x, &b) = x == 1
+end
+class Rks
+  #: (String) -> bool
+  def self.===(x, &b) = x == "hi"
+end
+class Rki
+  #: (Integer?) -> bool
+  def self.===(x, &b) = x == 1
+end
+rm = Rm.new
+rmb = [rm, 0][0]
+p(case 1; when rm then :hit; else :no; end,
+  case 1; when rmb then :box; else :no; end,
+  case "hi"; when Rks then :ks; else :no; end,
+  case 1; when Rki then :ki; else :no; end)
+class Rm
+  #: (Integer?) -> bool
+  def ===(x) = x == 2
+end
+class Rks
+  #: (String) -> bool
+  def self.===(x) = x == "bye"
+end
+class Rki
+  #: (Integer?) -> bool
+  def self.===(x) = x == 2
+end
+p(case 2; when rm then :hit; else :no; end,
+  case 2; when rmb then :box; else :no; end,
+  case "bye"; when Rks then :ks; else :no; end,
+  case 2; when Rki then :ki; else :no; end)
+
+# optional numeric subjects in case/in preserve the nil flag for class ===
+class OptIntNil
+  #: (Integer?) -> bool
+  def self.===(x) = x.nil?
+end
+class OptIntBoxNil
+  def self.===(x) = x.nil?
+end
+class OptFltNil
+  #: (Float?) -> bool
+  def self.===(x) = x.nil?
+end
+class OptFltBoxNil
+  def self.===(x) = x.nil?
+end
+#: (Integer?) -> Array[bool]
+def match_opt_int(x)
+  [
+    (case x; in OptIntNil then true; else false; end),
+    (case x; in OptIntBoxNil then true; else false; end),
+  ]
+end
+#: (Float?) -> Array[bool]
+def match_opt_flt(x)
+  [
+    (case x; in OptFltNil then true; else false; end),
+    (case x; in OptFltBoxNil then true; else false; end),
+  ]
+end
+p(match_opt_int(nil), match_opt_int(0), match_opt_int(5))
+p(match_opt_flt(nil), match_opt_flt(0.0), match_opt_flt(1.5))
+
+#: (Class, Integer?) -> bool
+def cls_eqq_opt_int(k, x) = k === x
+#: (Class, Float?) -> bool
+def cls_eqq_opt_flt(k, x) = k === x
+p [cls_eqq_opt_int(OptIntNil, nil), cls_eqq_opt_int(OptIntBoxNil, nil), cls_eqq_opt_int(Integer, nil)]
+p [cls_eqq_opt_int(OptIntNil, 0), cls_eqq_opt_int(OptIntBoxNil, 0), cls_eqq_opt_int(Integer, 0)]
+p [cls_eqq_opt_flt(OptFltNil, nil), cls_eqq_opt_flt(OptFltBoxNil, nil), cls_eqq_opt_flt(Float, nil)]
+p [cls_eqq_opt_flt(OptFltNil, 0.0), cls_eqq_opt_flt(OptFltBoxNil, 0.0), cls_eqq_opt_flt(Float, 0.0)]
+
+# a String self.=== typed by RBS: a literal, a built String, a subclass, and
+# an `in` clause
+class Sq
+  #: (String) -> bool
+  def self.===(x) = x == "hi"
+end
+class Sq2 < Sq; end
+sq = +"h"
+sq << "i"
+p(case "hi"; when Sq then :lit; else :no; end, case sq; when Sq then :buf; else :no; end,
+  case "hi"; when Sq2 then :sub; else :no; end, case "hi"; in Sq then :in; else :no; end)
+
+# an optional Integer subject in nested patterns and a predicate
+class Nq
+  def self.===(x) = x.nil?
+end
+#: (Integer?) -> Array[bool]
+def nq(x) = [(case [x]; in [Nq] then true; else false; end), (case {a: x}; in {a: Nq} then true; else false; end),
+             (case x; in String | Nq then true; else false; end), (x in Nq)]
+p nq(nil), nq(1)
+
+
+# with no === of its own, a `when` value or a pin runs the == live there
+class EqLater
+  def ==(x) = true
+end
+el = EqLater.new
+p(case 1; when el then :hit; else :miss; end)
+p(case 1; in ^el then :hit; else :miss; end)
+class EqLater
+  def ==(x) = false
+end
+p(case 1; when el then :hit; else :miss; end)
+p(case 1; in ^el then :hit; else :miss; end)
+
+# a class held in a variable: `when k` runs the self.=== live at the when
+class KLater
+  def self.===(x) = x == 1
+end
+class LLater
+  def self.===(x) = x == 2
+end
+def kt(k, v) = (case v; when k then :a; else :b; end)
+kv = KLater
+p(case 1; when kv then :a; else :b; end)
+p kt(KLater, 1), kt(LLater, 2), kt(LLater, 1)
+class KLater
+  def self.===(x) = x == 3
+end
+p(case 1; when kv then :a; else :b; end)
+p(case 3; when kv then :a; else :b; end)
+p kt(KLater, 3)

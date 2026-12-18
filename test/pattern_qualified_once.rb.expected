@@ -1,0 +1,10 @@
+match?
+array
+1
+match?
+hash
+2
+match?
+:no
+match?
+:no

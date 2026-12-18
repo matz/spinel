@@ -128,7 +128,7 @@ def main
       # the program is, which is exactly what the perf legs measure) (#4198).
       j = i + 1
       while j < ARGV.length
-        extra = extra + " " + ARGV[j]
+        extra = extra + " " + shell_word(ARGV[j])
         j = j + 1
       end
       i = ARGV.length
@@ -155,7 +155,7 @@ def main
   die("usage: spinel-doctor [options] app.rb", 2) if src.length == 0
   die("spinel-doctor: no such file: " + src, 2) if !File.exist?(src)
 
-  sp = find_spinel
+  compiler = shell_word(find_spinel) + " " + shell_word(src) + extra
   cobj = tmp_path("doctor", src, ".c")
   bin = tmp_path("doctor", src, ".bin")
   errs = 0
@@ -163,7 +163,7 @@ def main
   puts "spinel-doctor: " + src
 
   # One codegen-only run with unresolved warnings on feeds three legs.
-  diag = sh("SPINEL_WARN_UNRESOLVED=1 " + sp + " " + src + extra + " -c -o " + cobj)
+  diag = sh("SPINEL_WARN_UNRESOLVED=1 " + compiler + " -c -o " + shell_word(cobj))
   cg_ok = $sh_status == 0
 
   if leg_on("unsupported", only, skip)
@@ -180,7 +180,7 @@ def main
   widened = []
   if leg_on("inference", only, skip) || leg_on("advice", only, skip)
     rbs = tmp_path("doctor", src, ".rbs")
-    sh(sp + " " + src + extra + " --emit-rbs -o " + rbs)
+    sh(compiler + " --emit-rbs -o " + shell_word(rbs))
     if File.exist?(rbs)
       File.read(rbs).split("\n").each { |l|
         widened.push(l.strip) if l.include?("# spinel: widened")
@@ -230,12 +230,12 @@ def main
     fn = -1
     File.read(cobj).split("\n").each { |cl|
       if cl.start_with?("#line ")
-        parts = cl.split(" ")
-        cur_line = parts[1].to_i
-        if parts.length > 2
-          f = parts[2].to_s
-          cur_file = f[1, f.length - 2].to_s if f.length > 2
-        end
+        cur_line = cl.split(" ")[1].to_i
+        # A quoted filename can contain spaces. A directive with only a
+        # line number keeps the previous filename.
+        first = cl.index('"')
+        last = cl.rindex('"')
+        cur_file = cl[first + 1, last - first - 1].to_s if first && last && last > first
       else
         if bd == 0 && cl.include?("(") && cl.include?("{")
           nm = c_fn_name(cl)
@@ -371,7 +371,7 @@ def main
   end
 
   if leg_on("build", only, skip)
-    out = sh(sp + " " + src + extra + " -o " + bin + " --line-map")
+    out = sh(compiler + " -o " + shell_word(bin) + " --line-map")
     if $sh_status == 0
       report("build", "error", [], quiet)
     else
@@ -387,8 +387,8 @@ def main
     elsif !File.exist?(bin)
       puts "  [skip] behavior (build produced no binary)" if !quiet
     else
-      ref = sh("ruby " + src)
-      got = sh(bin)
+      ref = sh("ruby " + shell_word(src))
+      got = sh(shell_word(bin))
       if ref == got
         report("behavior", "error", [], quiet)
       else

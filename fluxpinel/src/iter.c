@@ -1920,6 +1920,8 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     while (e && (e->bare || fx_table_get(fx_entry_table(e), s) != m)) e = fx_entry_up(e);
     ((FxMethodValue *)out->v.p)->at = e;
   }
+  /* a class method: the one that the class of r keeps, not an instance method of Class */
+  if (m && m->single && r.tag == SP_TAG_CLASS && m == fx_find_smethod(fx_class_value(r), s)) ((FxMethodValue *)out->v.p)->sing = 1;
   return 1;
 }
 
@@ -1935,15 +1937,33 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->at = NULL;
   mv->name = name;
   mv->klass = k;
+  mv->sing = 0;
   return sp_box_obj(mv, SP_BUILTIN_METHOD);
 }
+
+/* The singleton class of an object (fx_singleton_of), not of a class */
+static int fx_object_singleton(const FxClass *k) { return k && k->singleton && !k->attached; }
 
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
-  /* a class method of a class: the singleton class of the class */
-  if (mv->m) return mv->m->single ? fx_meta_of(mv->m->owner) : mv->m->owner;
-  if (mv->klass) return mv->klass;
+  if (mv->m) {
+    /* a class method of a class: the singleton class of the class */
+    const FxClass *k = mv->m->single ? fx_meta_of(mv->m->owner) : mv->m->owner;
+    /* a singleton method of an object, which a clone has through the super
+       of its singleton class: the singleton class of the receiver, or the
+       one that gave the UnboundMethod, as the copy of CRuby */
+    if (!fx_object_singleton(k)) return k;
+    const FxClass *own = mv->bm.unbound ? mv->klass : fx_singleton_of(mv->recv, 0);
+    return fx_object_singleton(own) ? own : k;
+  }
+  if (mv->klass) {
+    /* a builtin method through the singleton class of an object: the class
+       of the object */
+    const FxClass *k = mv->klass;
+    while (fx_object_singleton(k)) k = k->super;
+    return k;
+  }
   /* a private method of Kernel (puts, format, require) that the class of
      the receiver does not replace */
   const char *mn = sp_sym_to_s(mv->name);
@@ -1965,13 +1985,160 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
 /* Whether v can be the receiver of a method of k (UnboundMethod#bind):
    any value for Kernel, Object and BasicObject, else an instance of k. */
 static int fx_method_value_bindable(sp_RbVal v, const FxClass *k) {
-  if (k == L.object || !strcmp(k->name, "Kernel") || !strcmp(k->name, "BasicObject")) return 1;
+  if (k == L.object || k->is_module || !strcmp(k->name, "Kernel") || !strcmp(k->name, "BasicObject")) return 1;
+  /* the singleton class of an object: the object alone, and no clone of
+     it, whose singleton class has k as its super */
+  if (fx_object_singleton(k)) return fx_singleton_of(v, 0) == k;
   return fx_is_a(v, k);
+}
+
+/* The class method of k (def self.name) takes k and the classes below it */
+static int fx_method_value_bindable_class(sp_RbVal v, const FxClass *k) {
+  if (k->singleton && k->attached) k = k->attached;
+  if (v.tag != SP_TAG_CLASS || !fx_class_value(v)) return 0;
+  /* a module method takes the module alone: an include gives no class method */
+  return k->is_module ? fx_class_value(v) == k : fx_class_inherits(fx_class_value(v), k);
+}
+
+/* Whether the class k is Object, Kernel or BasicObject, which share the methods of every object. */
+static int fx_object_root(const FxClass *k) {
+  return !strcmp(k->name, "Object") || !strcmp(k->name, "Kernel") || !strcmp(k->name, "BasicObject");
+}
+
+/* Whether the value v answers the conversion name (to_ary, to_hash). */
+static int fx_responds_to_conv(sp_RbVal v, const char *name) {
+  return sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern(name)), sp_box_bool(1)));
+}
+
+/* Hash#eql?: the same size, and each key of a in b with a value eql? to it. */
+static int fx_hash_eql_core(sp_RbVal a, sp_RbVal b) {
+  if (a.v.p == b.v.p) return 1;
+  sp_PolyPolyHash *x = (sp_PolyPolyHash *)a.v.p, *y = (sp_PolyPolyHash *)b.v.p;
+  if (x->len != y->len) return 0;
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  for (sp_int i = 0; i < x->len; i++) {
+    sp_RbVal k, v, w;
+    sp_poly_hash_pair_i(a, i, &k, &v);
+    sp_bool found = FALSE;
+    w = sp_poly_hash_probe(b, k, &found);
+    if (!found || !sp_poly_eql(v, w)) return 0;
+  }
+  return 1;
+}
+
+/* A builtin method that a Method calls on a receiver whose class defines
+   the name, which a call by name would find first: the core of the
+   builtin, as a super from the method of the program reaches it. Answers 0
+   for a method with no such core here. */
+static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const char *mn, int argc, sp_RbVal *argv,
+                                const FxBlock *blk, sp_RbVal *out) {
+  sp_RbVal r = mv->recv;
+  SP_GC_ROOT_RBVAL(r);
+  /* the identity hash of Object */
+  if (argc == 0 && !strcmp(mn, "hash") && fx_object_root(ok) && fx_is_fx_object(r) && r.v.p) {
+    *out = sp_box_int((sp_int)((uintptr_t)r.v.p >> 3));
+    return 1;
+  }
+  /* BasicObject#!= answers the opposite of the == that the receiver has */
+  if (argc == 1 && !strcmp(mn, "!=")) {
+    *out = sp_box_bool(!sp_poly_truthy(fx_send(r, "==", 1, argv)));
+    return 1;
+  }
+  /* Comparable#==: the same object, else the <=> of the receiver answering 0 */
+  if (argc == 1 && !strcmp(mn, "==") && ok->is_module && !strcmp(ok->name, "Comparable")) {
+    if (r.tag == argv[0].tag && r.cls_id == argv[0].cls_id && r.v.i == argv[0].v.i) { *out = sp_box_bool(1); return 1; }
+    sp_RbVal c = fx_send(r, "<=>", 1, argv);
+    SP_GC_ROOT_RBVAL(c);
+    /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
+    sp_RbVal zero = sp_box_int(0);
+    int eq = c.tag == SP_TAG_INT ? c.v.i == 0
+           : c.tag == SP_TAG_NIL ? 0
+           : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+    *out = sp_box_bool(eq);
+    return 1;
+  }
+  /* a method of Enumerable that Object has too, over the each of the receiver */
+  if (ok->is_module && !strcmp(ok->name, "Enumerable") && fx_is_fx_object(r) && fx_enum_core(r, mn, argc, argv, blk, out))
+    return 1;
+  /* the instance of a subclass of Array or Hash: to_s and the equalities of the elements */
+  if (fx_arysub_of(r) && !strcmp(ok->name, "Array")) {
+    int other = argc == 1 && argv[0].tag == SP_TAG_OBJ && argv[0].v.p && sp_poly_is_array_kind(argv[0].cls_id);
+    if (argc == 0 && !strcmp(mn, "to_s")) { *out = sp_box_str_new(sp_str_dup(sp_PolyArray_inspect((sp_PolyArray *)r.v.p))); return 1; }
+    if (argc == 1 && !strcmp(mn, "==")) {
+      /* an argument that is no Array but answers to_ary: its == with the receiver */
+      if (!other && fx_responds_to_conv(argv[0], "to_ary")) { *out = sp_box_bool(sp_poly_truthy(fx_send(argv[0], "==", 1, &r))); return 1; }
+      *out = sp_box_bool(other && sp_PolyArray_eq((sp_PolyArray *)r.v.p, (sp_PolyArray *)argv[0].v.p));
+      return 1;
+    }
+    if (argc == 1 && !strcmp(mn, "eql?")) {
+      int same = other && ((sp_PolyArray *)r.v.p)->len == ((sp_PolyArray *)argv[0].v.p)->len;
+      for (sp_int i = 0; same && i < ((sp_PolyArray *)r.v.p)->len; i++)
+        same = sp_poly_eql(((sp_PolyArray *)r.v.p)->data[i], ((sp_PolyArray *)argv[0].v.p)->data[i]);
+      *out = sp_box_bool(same);
+      return 1;
+    }
+  }
+  if (fx_hashsub_of(r) && !strcmp(ok->name, "Hash")) {
+    int other = argc == 1 && argv[0].tag == SP_TAG_OBJ && argv[0].v.p && sp_poly_is_hash_kind(argv[0].cls_id);
+    if (argc == 0 && !strcmp(mn, "to_s")) { *out = sp_box_str_new(sp_str_dup(sp_PolyPolyHash_inspect((sp_PolyPolyHash *)r.v.p))); return 1; }
+    if (argc == 1 && !strcmp(mn, "==")) {
+      if (!other && fx_responds_to_conv(argv[0], "to_hash")) { *out = sp_box_bool(sp_poly_truthy(fx_send(argv[0], "==", 1, &r))); return 1; }
+      *out = sp_box_bool(other && sp_PolyPolyHash_eq((sp_PolyPolyHash *)r.v.p, (sp_PolyPolyHash *)argv[0].v.p));
+      return 1;
+    }
+    if (argc == 1 && !strcmp(mn, "eql?")) {
+      *out = sp_box_bool(other && fx_hash_eql_core(r, argv[0]));
+      return 1;
+    }
+  }
+  /* Kernel#tap */
+  if (argc == 0 && !strcmp(mn, "tap") && fx_object_root(ok)) {
+    if (!blk) sp_raise_cls("LocalJumpError", "no block given (yield)");
+    fx_y1(blk, r);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    *out = r;
+    return 1;
+  }
+  /* extend and define_singleton_method */
+  if (fx_object_root(ok) && (!strcmp(mn, "extend") || !strcmp(mn, "define_singleton_method")) &&
+      fx_singleton_core(r, mn, argc, argv, blk, out))
+    return 1;
+  return 0;
 }
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
-  return fx_send_b(mv->recv, sp_sym_to_s(mv->name), argc, argv, blk);
+  const char *mn = sp_sym_to_s(mv->name);
+  /* a builtin method on a receiver whose class or singleton class defines
+     the name (def y.frozen?, a clamp of the class): the builtin, not the
+     method that a call by name finds */
+  const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
+  if (rk ? fx_find_smethod(rk, mv->name) != NULL : fx_find_method(fx_lookup_class(mv->recv), mv->name) != NULL) {
+    sp_RbVal out;
+    /* a method of Comparable or Enumerable that Object has too (==), hash,
+       and to_s and the equalities of an instance of a subclass of Array
+       or Hash, which the runtime reads through the method of the
+       receiver: no path here leads to the builtin */
+    const FxClass *ok = fx_method_value_owner(mv);
+    if (fx_mv_builtin_core(mv, ok, mn, argc, argv, blk, &out)) return out;
+    int direct = !(ok->is_module && fx_builtin_module_has(ok, mv->name) && fx_object_method_name(mn)) && strcmp(mn, "hash");
+    if ((fx_arysub_of(mv->recv) || fx_hashsub_of(mv->recv)) &&
+        (!strcmp(mn, "to_s") || !strcmp(mn, "==") || !strcmp(mn, "!=") || !strcmp(mn, "eql?")))
+      direct = 0;
+    /* != of an exception calls the == of the program in CRuby */
+    if (fx_is_exc(mv->recv) && !strcmp(mn, "!=")) direct = 0;
+    /* an object of the program: the defaults of Object first, as a super
+       from its method (fx_super_call), which call no hook of the name */
+    if (direct && fx_is_fx_object(mv->recv) && !blk &&
+        (fx_queue_delegate(mv->recv, mn, argc, argv, blk, &out) || fx_object_core(mv->recv, mn, argc, argv, &out)))
+      return out;
+    if (direct && rk && fx_class_core(NULL, mv->recv, mn, argc, argv, blk, &out)) return out;
+    if (direct && fx_builtin_call(mv->recv, mn, argc, argv, blk, &out)) return out;
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("the builtin method '%s' of a Method on a receiver that defines '%s' is not supported", mn, mn));
+  }
+  return fx_send_b(mv->recv, mn, argc, argv, blk);
 }
 
 /* The C block of the Proc of a Method: a yield calls the method. */
@@ -2239,10 +2406,14 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   const FxMethodValue *mv = (const FxMethodValue *)r.v.p;
   if (mv->bm.unbound) {
     /* bind(obj) and bind_call(obj, *args): the Method of obj */
+    if (FX_IS("bind") && argc != 1) fx_arity_error(argc, 1, 0, 0);
+    if (FX_IS("bind_call") && argc < 1) fx_arity_error(argc, 1, 0, 1);
     if (argc >= 1 && (FX_IS("bind") || FX_IS("bind_call"))) {
       const FxClass *k = fx_method_value_owner(mv);
-      if (!fx_method_value_bindable(argv[0], k))
+      if (mv->sing ? !fx_method_value_bindable_class(argv[0], k) : !fx_method_value_bindable(argv[0], k)) {
+        if (mv->sing || k->singleton) sp_raise_cls("TypeError", "singleton method called for a different object");
         sp_raise_cls("TypeError", sp_sprintf("bind argument must be an instance of %s", k->name));
+      }
       SP_GC_ROOT_RBVAL(r);
       sp_RbVal bound = fx_method_value_make(argv[0], mv->m, mv->name, mv->klass, 0);
       if (FX_IS("bind") && argc == 1) { *out = bound; return 1; }
@@ -2279,6 +2450,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   if (FX_IS("to_proc")) { *out = sp_box_obj(fx_method_value_block(r)->proc, SP_BUILTIN_PROC); return 1; }
   if (FX_IS("unbind")) {
     *out = fx_method_value_make(sp_box_nil(), mv->m, mv->name, fx_method_value_owner(mv), 1);
+    ((FxMethodValue *)out->v.p)->sing = mv->sing;
     return 1;
   }
   if (FX_IS("arity")) { *out = sp_box_int(fx_method_value_arity(mv)); return 1; }

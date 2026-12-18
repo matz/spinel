@@ -854,6 +854,10 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k);
 int cplan_as_new(Compiler *c, int id, int k);
 /* Does call `id`, which has no receiver, take the BOP_KERNEL row of its name: an internal row for a call the compiler made, any other where no method of the program's own (a top-level function or the enclosing class's) answers the name? */
 int cplan_kernel_row(Compiler *c, int id, const char *name);
+/* 1 when call id, on a boxed receiver, has the class value's arm of a
+   reflection that answers an Array (ancestors, included_modules,
+   subclasses: poly_class_reflect_arm) */
+int cplan_poly_reflect_array_arm(Compiler *c, int id);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method's
@@ -1351,7 +1355,14 @@ int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t);
    scope the plan answers called directly behind the String kind's test
    (a box of a String carries no class id of the program's) */
 typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND } CtaHow;
-typedef struct CplanToAry { int mi; CtaHow how; } CplanToAry;
+/* live: mi is a conditional def's dispatch, and the arm runs it only
+   where the run time's test finds a version defined (emit_implied_entry_test);
+   elsewhere the value stays itself, as CRuby's has no to_ary to call */
+typedef struct CplanToAry { int mi; CtaHow how; int live; } CplanToAry;
+/* 1 when instance method mi is a conditional def's dispatch whose else arm
+   raises NoMethodError and whose run-time test of a defined version the
+   emitter can make (emit_implied_entry_test) */
+int cplan_conditional_live(Compiler *c, int mi);
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */
@@ -2968,6 +2979,8 @@ int cplan_program_missing(Compiler *c);
 /* The class mixes in Enumerable, and neither it nor a reachable
    subclass supplies the requested method, each or method_missing. */
 int cplan_enum_missing_each(Compiler *c, int id, int ci);
+/* Only valid behind an exact-class guard. A subclass may provide each. */
+int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
@@ -3129,6 +3142,15 @@ int cplan_presence_class(Compiler *c, int id);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* Each step is a version match, optionally gated by the prepend that
+   makes a wrapper visible. The first live step wins. A prepend may
+   activate a wrapper without installing another Enumerable copy. */
+typedef struct { char cell[32], gate[32]; int val, hidden; } CplanEnumStep;
+typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
+/* 1 for a live test (caller frees steps), 0 for no undef, -1 for a
+   mixed history requiring ordinary method dispatch. */
+int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
+int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
 /* One name removed or undefined by a versioned method-body remove_method,
    undef_method or `undef`: its cell presence test (before the action;
    ans==1 means the method is currently defined, else raise NameError),

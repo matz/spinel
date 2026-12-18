@@ -1,0 +1,3 @@
+class BxConflictRows
+  @rows: Array[Array[Integer]]
+end

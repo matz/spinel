@@ -2610,6 +2610,51 @@ static int hook_base_eval_block(Compiler *c, int b) {
    itself. A function of its own, done before walk_scope_in goes down, so that
    its large frame is not kept at each level of a deep tree: a chain of 4600
    calls overflowed an 8 MiB stack on Linux. */
+/* `obj.define_singleton_method(:m) { |a, k: 1| ... }` -> `def obj.m(a, k: 1) ... end`, in place, and a class body's
+   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`. Call sites bind keywords from a DefNode's parameters,
+   which a define_method scope has not: it dropped them, so the body read each as nil. A body's own statement on self is
+   a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def, and is
+   left as it is; so is one on a method's parameter, which no scope is made of (walk_scope_enter). */
+static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int dsm = is_define_singleton_method_name(cn);
+  if (w->dead || (!dsm && !is_define_method_name(cn))) return;
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1, kn = 0;
+  if (pn >= 0) (void)nt_arr(nt, pn, "keywords", &kn);
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (!kn || an != 1) return;
+  const char *name = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                   : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  if (!name) return;
+  if (rk == NK_SelfNode) {
+    if (w->direct < 0) return;
+  }
+  else if (!dsm || recv_is_method_param(c, recv, w->scope) ||
+           !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
+             rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode)) return;
+  /* (a definer of the program's own takes the block as a block) */
+  if (an_user_method_kinds(c, cn) || an_block_captures(nt, blk, 0)) return;
+  char *mname = sp_xstrdup(name);
+  int body = nt_ref(nt, blk, "body");
+  if (dsm && recv < 0) {   /* (the name's node, which the def has no use for: the walk appends none) */
+    recv = av[0];
+    nt_node_reset_keep_loc(nt, recv, "SelfNode");
+  }
+  nt_node_reset_keep_loc(nt, id, "DefNode");
+  nt_node_set_str(nt, id, "name", mname);
+  nt_node_set_ref(nt, id, "receiver", dsm ? recv : -1);
+  nt_node_set_ref(nt, id, "parameters", pn);
+  nt_node_set_ref(nt, id, "body", body);
+  method_body_next_to_return(nt, body);
+  nt_rekey_scope(nt, id, blk, id);   /* the block's own variables are the def's: plain names */
+  nt_node_reset(nt, blk, "NilNode");
+  free(mname);
+}
+
 __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
   WalkCtx w = *wp;
   if (id < 0 || id >= c->nt->count) return 0;
@@ -2623,6 +2668,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   }
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
+  dm_keywords_to_def(c, id, &w);
   int refused_builder = nt_int(c->nt, id, "class_new_capture", 0) || elab_builder_kind(c, id) != EB_NONE;
   if (proc >= 0 && nt_kind(c->nt, id) == NK_CallNode &&
       (refused_builder || is_ivar_access(nt_str(c->nt, id, "name"))))
@@ -11459,6 +11505,8 @@ static void unbound_module_methods_away(Compiler *c) {
    condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int undefs = 0;
+  for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
     if (!k->name || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
@@ -11466,10 +11514,16 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !elab_mixin_anc_late(c, ci, m) || (m->unplaced && !m->body) || m->node < 0 ||
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      /* A prepend can put Enumerable back ahead of an undef even
+         within a class's first opening, after an earlier call. */
+      int late = elab_mixin_anc_late(c, ci, m);
+      if (!late && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
-      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+      int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
+      if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
+                    (!late && !comp_enum_reaches(c, mod)))) continue;
       int list = elab_conditional_mixin_list(c, m), frame = -1;
       if (list < 0 && !m->cond && !m->may && m->applied && (list = elab_stmt_list(c, m->node, &frame)) >= 0 && frame != m->open &&
           (frame >= 0 || nt_is_class_or_mod_kind(nt_kind(nt, m->open)))) list = -1;
@@ -17162,6 +17216,13 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
             TyKind pvt = infer_type(c, sav[1]);
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
+              /* a native class has no slot: a write rewritten from an instance_exec literal's `@x` goes in the
+                 object's table, as a computed write's does, and the class is marked for the reads of the table */
+              if (pk->is_native_class && nt_int(nt, id, "ie_ivar", 0) && poly_ivar_set_reaches(c, id, k) &&
+                  !pk->computed_ivar_set) {
+                pk->computed_ivar_set = 1;
+                changed = 1;
+              }
               if (!poly_ivar_set_class(c, k)) continue;
               /* a class the receiver cannot be keeps its layout; one
                  that already has the slot still takes the value's type,
@@ -18046,7 +18107,9 @@ typedef struct {
   int dyn_consts;       /* const_set with a computed name: any constant may be here */
   int aliased;          /* named through an assigned constant (bc_aliased) */
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
+  int prepends;           /* ... one of them a prepend: it may come before the module's own constants */
   char **ext; int next;   /* extends: ancestors of the singleton class */
+  int ext_prepends;       /* ... one of them a prepend to it */
   int const_missing;    /* defines `def self.const_missing` in its body */
   int cm_seen;          /* ... one the last walk has passed: defined where the load is */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
@@ -18057,6 +18120,7 @@ typedef struct {
   const NodeTable *nt;
   BcSet defs;            /* every constant's full name ("A::X", top level "X") */
   BcSet nested;          /* leaf names defined inside a namespace */
+  BcSet sg_held;         /* ... those defined in a singleton class's body */
   BcSet unknown_set;     /* names const_set on a receiver the model cannot name */
   BcSet unknown_inc;     /* modules included into a receiver the model cannot name */
   BcSet builtin_held;    /* leaf names the program defines in a builtin class */
@@ -18201,8 +18265,76 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   return r;
 }
 
+/* The constants `n` that module `k` brings as an ancestor: its own, or those
+   of the modules it includes. *hit is the first met, and *many is set when
+   there is another: which of the two CRuby meets first is not modeled. */
+static void bc_mod_hits(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, int *many) {
+  if (bc_has(seen, k)) return;
+  bc_add(seen, k);
+  char *own = NULL;
+  if (bc_own_table(b, k, n, &own) == BC_FOUND) {
+    if (!*hit) *hit = sp_xstrdup(own);
+    else if (!sp_streq(*hit, own)) *many = 1;
+  }
+  BcMod *m = bc_mod(b, k, 0);
+  if (m && (!own || m->prepends))
+    for (int i = 0; i < m->ninc; i++) bc_mod_hits(b, m->inc[i], n, seen, hit, many);
+  free(own);
+}
+
+/* ...of the singleton class of `k` itself: its own constants, then those of
+   the modules it extends. Where several of these hold an `n` and the order
+   between them decides, it is found with no *hit, and *many is set. */
+static int bc_sg_own(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, int *many) {
+  char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", k);
+  char *first = NULL;
+  int r = bc_own_table(b, sc, n, &first), amb = 0;
+  BcMod *m = bc_mod(b, k, 0);
+  if (m) {
+    if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = bc_merge(r, BC_UNSURE);
+    int ask = !first || m->ext_prepends;
+    BcSet met = {0};
+    for (int i = 0; i < m->next; i++) {
+      r = bc_merge(r, bc_anc(b, m->ext[i], n, seen, NULL, 1));
+      if (ask) bc_mod_hits(b, m->ext[i], n, &met, &first, &amb);
+    }
+    bc_set_free(&met);
+  }
+  if (first && !*hit && !*many) {
+    if (amb) *many = 1;
+    else { *hit = first; first = NULL; }
+  }
+  free(first);
+  return r;
+}
+
+/* ...and up k's superclasses, whose singleton classes are the ancestors of
+   k's: the program's as written, then a builtin's own, and Object and
+   BasicObject at the end. A class below BasicObject has no Object there, and
+   a module's has no such chain. */
+static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, int *many) {
+  int r = 0;
+  for (int g = 0; *k; g++) {
+    if (g >= 64) return bc_merge(r, BC_UNSURE);
+    r = bc_merge(r, bc_sg_own(b, k, n, seen, hit, many));
+    BcMod *m = bc_mod(b, k, 0);
+    if (m && m->is_module == 1) return r;
+    if (sp_streq(k, "BasicObject")) return r;
+    if (m && m->super) { k = m->super; continue; }
+    if (is_builtin_module_const_name(k)) return r;
+    if (!m && !builtin_ancestor_at(k, 0)) r = bc_merge(r, BC_UNSURE);   /* not a class the model knows */
+    const char *a;
+    for (int i = 1; (a = builtin_ancestor_at(k, i)) != NULL; i++)
+      if (!is_builtin_module_const_name(a) && !sp_streq(a, "Object") && !sp_streq(a, "BasicObject"))
+        r = bc_merge(r, bc_sg_own(b, a, n, seen, hit, many));
+    break;
+  }
+  r = bc_merge(r, bc_sg_own(b, "", n, seen, hit, many));
+  return bc_merge(r, bc_sg_own(b, "BasicObject", n, seen, hit, many));
+}
+
 /* CRuby's lookup of bare `n` from the current cref. *hit gets the full name
-   found (caller frees). */
+   found (caller frees), or NULL where one is but which is not known. */
 static int bc_lookup(Bc *b, const char *n, char **hit) {
   *hit = NULL;
   int lex = 0;
@@ -18228,14 +18360,9 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
     if (il && inner[il - 1] == '>') inner[il - 1] = 0;
     if (inner[0] == '?') r = BC_UNSURE;
     if (b->ext_global_unknown) r = bc_merge(r, BC_UNSURE);
-    for (BcMod *m = bc_mod(b, inner, 0); m; ) {
-      if (m->ext_unknown || m->super_unknown || m->aliased || bc_aliased(b, m->super)) r = bc_merge(r, BC_UNSURE);
-      for (int i = 0; i < m->next; i++) r = bc_merge(r, bc_anc(b, m->ext[i], n, &seen, hit, 1));
-      char sc[600]; snprintf(sc, sizeof sc, "#<Class:%s>", m->name);
-      r = bc_merge(r, bc_own_table(b, sc, n, hit));
-      m = m->super ? bc_mod(b, m->super, 0) : NULL;
-    }
-    r = bc_merge(r, bc_anc(b, "", n, &seen, hit, 1));
+    int many = 0;
+    r = bc_merge(r, bc_sg_chain(b, inner, n, &seen, hit, &many));
+    r = bc_merge(r, bc_anc(b, "", n, &seen, many ? NULL : hit, 1));
   }
   else {
     r = bc_anc(b, top, n, &seen, hit, 0);
@@ -18277,7 +18404,7 @@ static char *bc_resolve_name(Bc *b, int id) {
   if (k == NK_ConstantReadNode) {
     if (sp_streq(nm, "Object")) return sp_xstrdup("");
     char *hit = NULL;
-    if (bc_lookup(b, nm, &hit) == BC_FOUND && hit) return hit;
+    if (bc_lookup(b, nm, &hit) == BC_FOUND) return hit;
     free(hit);
     return sp_xstrdup(nm);
   }
@@ -18304,7 +18431,7 @@ static void bc_define(Bc *b, const char *full) {
   bc_add(&b->defs, full);
   const char *leaf = strrchr(full, ':');
   if (!leaf) return;
-  bc_add(&b->nested, leaf + 1);
+  bc_add(full[0] == '#' ? &b->sg_held : &b->nested, leaf + 1);
   const char *first = strchr(full, ':');
   if (first == leaf - 1) {
     char head[256];
@@ -18606,7 +18733,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
   const char *n = nt_str(nt, id, "name");
   if (n && !in_defined && bc_missing_call(b, id, n)) return;
-  if (!n || !bc_has(&b->nested, n) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
+  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
   free(hit);
@@ -18823,8 +18950,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       k == NK_ConstantTargetNode) {
     const char *nm = nt_str(nt, id, "name");
     char *full = (nm && top[0] != '?') ? bc_join(top, nm) : NULL;
-    if (mode == 0 && full && *top != '#') bc_define(b, full);
-    else if (mode == 0 && full) bc_add(&b->defs, full);   /* a singleton class's own */
+    if (mode == 0 && full) bc_define(b, full);
     int v = nt_ref(nt, id, "value");
     int am = 0;
     int anon = bc_anon_class_call(nt, v, &am);
@@ -18996,6 +19122,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
           if (sing) { size_t il = strlen(inner); if (il && inner[il - 1] == '>') inner[il - 1] = 0; }
           if (sing && ext) { free(mn); continue; }   /* a singleton's singleton */
           BcMod *m = bc_mod(b, inner, 1);
+          if (sp_streq(m2, "prepend")) { if (sing) m->ext_prepends = 1; else m->prepends = 1; }
           if (ext || sing) {
             if (!mn) m->ext_unknown = 1;
             else { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = mn; mn = NULL; }
@@ -19054,11 +19181,11 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
   bc_follow_aliases(b);
   bc_mark_aliased(b);
-  if ((b->nested.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
+  if ((b->nested.n > 0 || b->sg_held.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
     for (int r = 0; r < nr && !b->give_up; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 2); }
   }
-  bc_set_free(&b->defs); bc_set_free(&b->nested);
+  bc_set_free(&b->defs); bc_set_free(&b->nested); bc_set_free(&b->sg_held);
   bc_set_free(&b->unknown_set); bc_set_free(&b->unknown_inc); bc_set_free(&b->builtin_held);
   bc_set_free(&b->written); bc_set_free(&b->written_leaf); bc_set_free(&b->written_again);
   for (int i = 0; i < b->nal; i++) { free(b->al[i].from); free(b->al[i].to); }

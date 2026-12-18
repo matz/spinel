@@ -1804,6 +1804,7 @@ int ie_own_class_of(Compiler *c, int node);
    (direct or via &block forwarding): static class id (>= 0), -1 for dynamic
    TY_CLASS, or -2 when not a Class/Module instance_eval block. */
 int ie_class_eval_target(Compiler *c, int body);
+enum { IE_RSELF_BOXED = 1, IE_RSELF_INHERITED };
 /* Is the node in an instance_eval/exec block whose receiver this round has not typed yet? */
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);

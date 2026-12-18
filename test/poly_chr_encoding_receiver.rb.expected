@@ -1,0 +1,23 @@
+"A"
+RangeError
+RangeError
+:chr
+[#<Encoding:US-ASCII>]
+true
+:chr
+[#<Encoding:US-ASCII>]
+true
+:chr
+[#<Encoding:US-ASCII>]
+true
+:chr
+[#<Encoding:US-ASCII>]
+true
+:chr
+[#<Encoding:US-ASCII>]
+true
+ArgumentError
+"Ĭ"
+:converted
+"Ĭ"
+#<Encoding:BINARY (ASCII-8BIT)>

@@ -3243,7 +3243,8 @@ int desugar_kernel_reopen(Compiler *c) {
    top-level defs are in statement position and unaliased. */
 typedef struct {
   const char *name;
-  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured;
+  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
+                cmethod_named;
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -3636,6 +3637,7 @@ static int tpo_should_promote(const TpoEntry *e) {
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
   return (e->is_public && (e->reads_self || e->late_public)) ||
          (e->reads_self && (e->ie_called || e->captured)) ||
+         (e->cmethod_named && e->ie_called) ||
          e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
 
@@ -3787,9 +3789,25 @@ int desugar_top_public_object(Compiler *c) {
     int ei = tpo_find(ents, nent, method_sym_arg(c, id));
     if (ei >= 0) ents[ei].captured = 1;
   }
+  /* Where a class method shares the name, ie_rself_cmethod_call gives a
+     bare call the block's self. An ordinary object must still find the
+     top-level def on Object, even if its body never reads self. */
+  const int *par = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int dr = nt_ref(nt, id, "receiver");
+    int sg = dr >= 0 && (nt_kind(nt, dr) == NK_SelfNode || nt_kind(nt, dr) == NK_ConstantReadNode);
+    if (!sg) {
+      int bs = par[id];
+      if (bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode) bs = par[bs];
+      sg = bs >= 0 && nt_kind(nt, bs) == NK_SingletonClassNode;
+    }
+    int ei = sg ? tpo_find(ents, nent, nt_str(nt, id, "name")) : -1;
+    if (ei >= 0) ents[ei].cmethod_named = 1;
+  }
   int need_ie_scan = 0;
   for (int i = 0; i < nent && !need_ie_scan; i++)
-    if (ents[i].has_def && !ents[i].blocked && ents[i].reads_self && !tpo_should_promote(&ents[i]))
+    if (ents[i].has_def && !ents[i].blocked && (ents[i].reads_self || ents[i].cmethod_named) &&
+        !tpo_should_promote(&ents[i]))
       need_ie_scan = 1;
   if (need_ie_scan) {
     int has_ie = 0, has_main_sg = 0;

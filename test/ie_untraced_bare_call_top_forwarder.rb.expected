@@ -1,0 +1,9 @@
+group outer
+group inner
+body
+group kept
+group deeper
+kept body
+a group
+group after a label
+last

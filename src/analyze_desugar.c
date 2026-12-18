@@ -22369,6 +22369,16 @@ static int enum_via_to_a_name(const char *n) {
   return 0;
 }
 
+/* Is recv `(n..).step(k)` or `(n..) % k`, a step over an endless Range
+   literal? */
+static int endless_step_receiver(const NodeTable *nt, int recv) {
+  if (nt_kind(nt, recv) != NK_CallNode) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  if (!rn || !(sp_streq(rn, "step") || sp_streq(rn, "%"))) return 0;
+  int rr = nt_paren_single(nt, nt_ref(nt, recv, "receiver"));
+  return rr >= 0 && nt_kind(nt, rr) == NK_RangeNode && nt_ref(nt, rr, "left") >= 0 && nt_ref(nt, rr, "right") < 0;
+}
+
 int desugar_enumerable_via_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -22386,6 +22396,12 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     /* skip one we already rewrote (its receiver IS the to_a) */
     const char *rnm = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
     if (rnm && sp_streq(rnm, "to_a")) continue;
+    if (is_run_grouping(nm) && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "arguments") < 0 &&
+        endless_step_receiver(nt, recv))
+      unsupported_feature(c, id,
+        "a run grouping with a block (slice_after, slice_before, slice_when, chunk_while) over an endless step "
+        "((1..).step(n)) lists the whole sequence first, which never ends; write a finite range or take the "
+        "elements first");
     TyKind rt = comp_ntype(c, recv);
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
     /* a run grouping with a block over a Range reads the Range as the

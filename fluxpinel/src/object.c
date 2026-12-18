@@ -2523,7 +2523,8 @@ static __attribute__((noreturn)) void fx_cmp_failed(sp_RbVal a, sp_RbVal b) {
 }
 
 /* Comparable on a Fluxpinel object: an operator that the class does not define
-   answers from its <=>. Answers 0 when it does not apply. */
+   answers from its <=>. Answers 0 when it does not apply: a class with a <=>
+   that does not include Comparable has no such operator. */
 static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
   int lt = !strcmp(op, "<"), le = !strcmp(op, "<="), gt = !strcmp(op, ">"), ge = !strcmp(op, ">=");
   int eq = !strcmp(op, "==");
@@ -2533,7 +2534,7 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
      == by its bytes, whatever <=> the program wrote */
   if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
   FxMethod *cmp = fx_find_method(fx_lookup_class(a), sp_sym_intern("<=>"));
-  if (!cmp && !fx_is_a(a, comparable)) return 0;
+  if (!fx_is_a(a, comparable)) return 0;
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
      here), else nil */
@@ -2935,7 +2936,8 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   }
   /* Comparable#between? and #clamp from the operators, which answer from
      <=> (fx_comparable) */
-  if (argc == 2 && fx_is_fx_object(r) && (!strcmp(name, "between?") || !strcmp(name, "clamp"))) {
+  if (argc == 2 && fx_is_fx_object(r) && (!strcmp(name, "between?") || !strcmp(name, "clamp")) &&
+      fx_is_a(r, fx_builtin("Comparable"))) {
     sp_RbVal lo = argv[0], hi = argv[1];
     int below = sp_poly_truthy(fx_send(r, "<", 1, &lo));
     int above = sp_poly_truthy(fx_send(r, ">", 1, &hi));

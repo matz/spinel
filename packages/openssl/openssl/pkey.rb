@@ -84,7 +84,11 @@ module OpenSSL
       class Group
         class Error < OpenSSLError; end
         def curve_name = @curve_name.dup
-        def order = BN.new(Native.ec_group_order(@curve_name))
+        # (a Group that was allocated and not initialized has no curve)
+        def order
+          raise Error, "EC group order unavailable" if @curve_name.nil?
+          BN.new(Native.ec_group_order(@curve_name))
+        end
         def generator
           bytes = Native.ec_point_mul(@curve_name, "".b, "1")
           raise Error, Native.last_error if bytes.empty?

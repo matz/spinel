@@ -1,0 +1,11 @@
+NaN
+FloatDomainError: NaN
+FloatDomainError: Infinity
+FloatDomainError: -Infinity
+TypeError: no implicit conversion of String into Integer
+no raise
+no raise
+no raise
+no raise
+FloatDomainError: -Infinity
+FloatDomainError: Infinity

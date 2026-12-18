@@ -55,6 +55,8 @@ typedef struct {
   const char *target;      /* the builtin class the call converts to, whose values it
                               leaves as they are (the yml's `conversions`); NULL for a
                               call that is no such conversion */
+  signed char args;        /* the plain positional arguments the call passes (the yml's
+                              `args`), -1 where the row does not say */
 } NtImplied;
 
 /* The calls node `id` makes: written to out[0..max), their number answered
@@ -64,6 +66,7 @@ typedef struct {
    one. */
 int nt_implied_calls(const NodeTable *nt, int id, NtImplied *out, int max);
 int nt_implied_possible(const NodeTable *nt, int id);   /* the kind has rows, or is a super */
+int nt_implied_args(const NodeTable *nt, int id, const char *name);   /* the arguments node id's implied call of `name` passes (NtImplied.args), -1 where no row says */
 unsigned nt_implied_name_sides(const char *name);   /* the NTS_ sides some row names `name` for, 0 when none: is it a method CRuby's syntax calls */
 const NtConversion *nt_implied_conversion(const char *name);   /* the implied conversion `name`, NULL for a name that is none (NTM_CALL) */
 const NtConversion *nt_implied_conversion_at(int i);   /* the i-th conversion, NULL past the last */
